@@ -548,6 +548,7 @@ public final class AlphaFloatingOverlayController implements
                 cancelAssistEntry();
                 keyguardHidden = true;
                 interactionGeneration.incrementAndGet();
+                brokerForegroundVisit.incrementAndGet();
                 mainHandler.post(() -> {
                     clearPendingVoiceHandoff();
                     pickerHidden = false;
@@ -863,12 +864,13 @@ public final class AlphaFloatingOverlayController implements
     private boolean lastRenderedWideBar = true;
     private boolean lastRenderedVoiceBar;
     private boolean pillMotionInitialized;
-    private boolean assistantForegroundHidden;
-    private boolean foregroundConfirmed;
+    private volatile boolean assistantForegroundHidden;
+    private volatile boolean foregroundConfirmed;
     private boolean pendingTransientSurface;
     private boolean dodging;
     private boolean turnInFlight;
     private final AtomicLong interactionGeneration = new AtomicLong();
+    private final AtomicLong brokerForegroundVisit = new AtomicLong();
     private final AtomicLong uiTurnEpoch = new AtomicLong();
     private int navBottomInsetPx;
     private int statusTopInsetPx;
@@ -1491,6 +1493,29 @@ public final class AlphaFloatingOverlayController implements
         };
     }
 
+    boolean isBrokerDirectOpenForegroundLive() {
+        if (!AlphaIpcContract.isInteractiveAndUnlocked(appContext)
+            || isDeviceLocked()
+            || keyguardHidden
+            || isSensitiveHidden()
+            || protectedForeground
+            || mode == Mode.SHEET) {
+            return false;
+        }
+        if (foregroundConfirmed) {
+            return assistantForegroundHidden;
+        }
+        return isFullScreenAssistantSurface(AlphaContextRegistryService.currentForegroundRegisteredPackage());
+    }
+
+    BooleanSupplier captureBrokerDirectOpenSource() {
+        if (!isBrokerDirectOpenForegroundLive()) {
+            return () -> false;
+        }
+        long capturedVisit = brokerForegroundVisit.get();
+        return () -> isBrokerDirectOpenForegroundLive() && brokerForegroundVisit.get() == capturedVisit;
+    }
+
     int activeDangerColorForTest() {
         return activePalette.danger();
     }
@@ -1828,6 +1853,7 @@ public final class AlphaFloatingOverlayController implements
         previouslyPresentedReviewIds.clear();
         suppressedReviewOwnerConversations.clear();
         dismissStandaloneReviewCards();
+        brokerForegroundVisit.incrementAndGet();
         if (mode == Mode.SHEET) collapseSheet();
         else {
             endAssist();
@@ -2038,6 +2064,7 @@ public final class AlphaFloatingOverlayController implements
         mainHandler.post(() -> {
             clearPendingVoiceHandoff();
             dismissStandaloneReviewCards();
+            brokerForegroundVisit.incrementAndGet();
             accessibilityHost = null;
             foregroundConfirmed = false;
             cancelPendingEnvRestore();
@@ -2106,6 +2133,9 @@ public final class AlphaFloatingOverlayController implements
             assistantForegroundHidden = assistantHidden;
             boolean changed = !previousPkg.equals(effectivePkg)
                 || (!previousActivity.isEmpty() && !previousActivity.equals(effectiveAct));
+            if (changed || protectedWindow || shouldHide || keyguardHidden || blockedTarget) {
+                brokerForegroundVisit.incrementAndGet();
+            }
             if (mode == Mode.SHEET && (changed || blockedTarget || shouldHide || keyguardHidden)) {
                 boolean eligible = hasPackage && !shouldHide && !keyguardHidden && !assistantHidden && !recentsOrSysUi;
                 boolean repeated = eligible && blockedTarget && !changed && !cleanAct.isEmpty()
@@ -7167,6 +7197,7 @@ public final class AlphaFloatingOverlayController implements
         boolean restoringDraft) {
         if (rootView == null) return;
         dismissStandaloneReviewCards();
+        brokerForegroundVisit.incrementAndGet();
         if (inputField != null && inputField.length() > 0) initialQuery = null;
         if ((action == PillAction.SEND || action == PillAction.TALK) && composerBusy()) {
             action = PillAction.OPEN;

@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaMapsNavigationRelay;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.overlay.AlphaBrokerTurnBridge;
@@ -187,6 +188,10 @@ public final class AlphaAgentBrokerActionsAndReviewsTest {
             metadata -> false
         );
         service.setChannelSupplierForTest(() -> channel);
+        AtomicReference<AlphaAgentService.Session> liveSession = new AtomicReference<>(
+            new AlphaAgentService.Session(1L, "owner-broker-1")
+        );
+        service.setSessionSupplierForTest(liveSession::get);
         service.setMapsRelayOpenerForTest((ch, convId, headers) -> AlphaMapsNavigationRelay.noop());
         service.setTurnBridgeForTest(bridge);
 
@@ -251,6 +256,30 @@ public final class AlphaAgentBrokerActionsAndReviewsTest {
             assertNotNull(sentStreamBody);
             assertFalse(sentStreamBody.getJSONObject("metadata").optString("driveReviewTurn", "").isBlank());
             assertTrue(drivePrepareHit.await(5, TimeUnit.SECONDS));
+
+            streamTurnBody.set(null);
+            liveSession.set(new AlphaAgentService.Session(1L, "owner-broker-2"));
+            CountDownLatch switchedOwnerStreamDone = new CountDownLatch(1);
+            service.executeStreamForTest(
+                "ipc-assistant-1",
+                "call-stream-switched-owner",
+                "POST",
+                "/api/conversations/" + CONV_ID + "/messages/stream",
+                "{\"text\":\"Check Drive after account switch\"}".getBytes(StandardCharsets.UTF_8),
+                "{}",
+                new IAlphaStreamCallback.Stub() {
+                    @Override public void onHead(String callId, long index, int status, String headersJson) {}
+                    @Override public void onChunk(String callId, long index, byte[] data) {}
+                    @Override public void onEnd(String callId, String kind, String code) {
+                        switchedOwnerStreamDone.countDown();
+                    }
+                }
+            );
+            assertTrue(switchedOwnerStreamDone.await(5, TimeUnit.SECONDS));
+            JSONObject switchedBody = streamTurnBody.get();
+            assertNotNull(switchedBody);
+            JSONObject switchedMeta = switchedBody.optJSONObject("metadata");
+            assertTrue(switchedMeta == null || !switchedMeta.has("driveReviewTurn"));
 
             String unaryCid = unaryClientId.get();
             String streamCid = streamClientId.get();

@@ -207,6 +207,10 @@ public final class AlphaAgentBrokerService extends Service {
             return session == null ? null : new AlphaHeadlessViewOpenHandler.ViewOrigin(channel, session.epoch());
         }
 
+        AlphaBrokerTurnBridge.TurnScope turnScope() {
+            return new AlphaBrokerTurnBridge.TurnScope(owner, session);
+        }
+
         boolean attach(AutoCloseable resource) {
             synchronized (channel.policy()) {
                 if (!ended) {
@@ -521,6 +525,8 @@ public final class AlphaAgentBrokerService extends Service {
 
     @Override public void onDestroy() {
         destroyed = true;
+        AlphaBrokerTurnBridge bridge = turnBridge;
+        if (bridge != null) bridge.clearSessionState();
         for (ActiveHandle handle : active.values()) {
             if (handle.finish(true)) handle.canceled.run();
         }
@@ -534,6 +540,10 @@ public final class AlphaAgentBrokerService extends Service {
             long epoch = agentChannel().policy().servingEpoch();
             return epoch == 0L ? null : new AlphaAgentService.Session(epoch, "a".repeat(64));
         };
+    }
+
+    void setSessionSupplierForTest(Supplier<AlphaAgentService.Session> supplier) {
+        this.sessionSupplier = supplier != null ? supplier : () -> AlphaAgentService.servingSession(this);
     }
 
     void setSignalSyncForTest(Function<AlphaAgentService.Session, SignalDeviceSync.Request> prepare) {
@@ -717,6 +727,7 @@ public final class AlphaAgentBrokerService extends Service {
         AlphaBrokerTurnBridge bridge = turnBridge;
         AlphaBrokerTurnBridge.PreparedTurn brokerTurn = bridge != null
             ? bridge.prepareTurn(
+                handle.turnScope(),
                 handle.channel,
                 method,
                 path,
@@ -724,7 +735,7 @@ public final class AlphaAgentBrokerService extends Service {
                 requestHeaders,
                 turn.clientId(),
                 stream != null,
-                () -> !handle.ended && handle.current()
+                handle::current
             )
             : null;
         byte[] outgoingBody = brokerTurn != null ? brokerTurn.body() : turn.body();
@@ -817,7 +828,7 @@ public final class AlphaAgentBrokerService extends Service {
                             if (rejectUnconfirmedWipe(cb, id, outcome.status(), signalWipe)) return;
                             if (outcome.status() >= 200 && outcome.status() < 300) {
                                 if (recordRooms && turnBridge != null) {
-                                    turnBridge.recordConversationRooms(replyBody);
+                                    turnBridge.recordConversationRooms(handle.turnScope(), replyBody);
                                 }
                                 if (clientId != null) {
                                     AlphaHeadlessViewOpenHandler.handleUnaryReplyBytesAsync(

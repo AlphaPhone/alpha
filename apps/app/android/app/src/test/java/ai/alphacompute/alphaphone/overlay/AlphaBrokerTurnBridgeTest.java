@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.control.AlphaAccessibilityService;
@@ -15,6 +16,9 @@ import ai.eliza.os.agent.ChannelPolicy.CallerKind;
 import android.app.Application;
 import android.app.KeyguardManager;
 import android.content.Context;
+import android.os.Looper;
+import android.os.PowerManager;
+import java.time.Duration;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -33,6 +37,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.json.JSONArray;
@@ -46,8 +51,10 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowChoreographer;
 import org.robolectric.shadows.ShadowKeyguardManager;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowSettings;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
@@ -57,6 +64,11 @@ public final class AlphaBrokerTurnBridgeTest {
     private static final String TEST_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     private static final String TEST_AGENT_ID = "agent-broker-1";
     private static final String TEST_ENROLLMENT_ID = "enroll-broker-1";
+    private static final String ASSISTANT_CALLER = "ai.alphacompute.native.assistant";
+    private static final AlphaBrokerTurnBridge.TurnScope DEFAULT_SCOPE = new AlphaBrokerTurnBridge.TurnScope(
+        ASSISTANT_CALLER,
+        new AlphaAgentService.Session(1L, "owner-alpha-1")
+    );
 
     private record RecordedReview(
         String reviewId,
@@ -266,6 +278,7 @@ public final class AlphaBrokerTurnBridgeTest {
                 .getBytes(StandardCharsets.UTF_8);
 
             try (AlphaBrokerTurnBridge.PreparedTurn prepared = bridge.prepareTurn(
+                DEFAULT_SCOPE,
                 channel,
                 "POST",
                 "/api/conversations/" + CONV_ID + "/messages",
@@ -314,6 +327,7 @@ public final class AlphaBrokerTurnBridgeTest {
                 .toString()
                 .getBytes(StandardCharsets.UTF_8);
             try (AlphaBrokerTurnBridge.PreparedTurn second = bridge.prepareTurn(
+                DEFAULT_SCOPE,
                 channel,
                 "POST",
                 "/api/conversations/" + CONV_ID + "/messages",
@@ -335,6 +349,7 @@ public final class AlphaBrokerTurnBridgeTest {
                 metadata -> true
             );
             try (AlphaBrokerTurnBridge.PreparedTurn sensitiveTurn = sensitiveBridge.prepareTurn(
+                DEFAULT_SCOPE,
                 channel,
                 "POST",
                 "/api/conversations/" + CONV_ID + "/messages",
@@ -407,8 +422,8 @@ public final class AlphaBrokerTurnBridgeTest {
                 .put("conversation", new JSONObject().put("id", CONV_ID).put("roomId", ROOM_ID))
                 .toString()
                 .getBytes(StandardCharsets.UTF_8);
-            bridge.recordConversationRooms(convReply);
-            assertEquals(ROOM_ID, bridge.cachedRoomId(CONV_ID));
+            bridge.recordConversationRooms(DEFAULT_SCOPE, convReply);
+            assertEquals(ROOM_ID, bridge.cachedRoomId(DEFAULT_SCOPE, CONV_ID));
 
             byte[] turnBody = new JSONObject()
                 .put("text", "List my Drive files")
@@ -416,6 +431,7 @@ public final class AlphaBrokerTurnBridgeTest {
                 .getBytes(StandardCharsets.UTF_8);
 
             try (AlphaBrokerTurnBridge.PreparedTurn streamed = bridge.prepareTurn(
+                DEFAULT_SCOPE,
                 channel,
                 "POST",
                 "/api/conversations/" + CONV_ID + "/messages/stream",
@@ -459,6 +475,7 @@ public final class AlphaBrokerTurnBridgeTest {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         Application app = RuntimeEnvironment.getApplication();
         ShadowKeyguardManager keyguard = Shadows.shadowOf(app.getSystemService(KeyguardManager.class));
+        Shadows.shadowOf(app.getSystemService(PowerManager.class)).setIsInteractive(true);
         ServiceController<AlphaAccessibilityService> serviceController =
             Robolectric.buildService(AlphaAccessibilityService.class).create();
         AlphaAccessibilityService accessibilityService = serviceController.get();
@@ -559,7 +576,560 @@ public final class AlphaBrokerTurnBridgeTest {
             keyguard.setKeyguardLocked(false);
             overlay.onAccessibilityDisconnected();
             ShadowLooper.idleMainLooper();
+            overlay.chatClientForTest().close();
             serviceController.destroy();
         }
+    }
+
+    @Test
+    public void reusedConversationIdAcrossChangedOwnerOrSessionNeverResolvesOldDriveRoom() throws Exception {
+        ExecutorService exec = Executors.newSingleThreadExecutor();
+        AtomicInteger driveCalls = new AtomicInteger();
+        String rendererRoutes = "[{\"method\":\"GET\",\"path\":\"/api/status\"}]";
+        String nativeRoutes = "[{\"method\":\"POST\",\"path\":\"/api/alpha-runtime/drive-review\"}]";
+        AgentChannel channel = channelWithRoutes(rendererRoutes, nativeRoutes, (routePath, payload) -> {
+            if ("/api/alpha-runtime/drive-review".equals(routePath)) {
+                driveCalls.incrementAndGet();
+            }
+            try {
+                return new JSONObject().put("status", 409).put("body", "{\"error\":\"DRIVE_REVIEW_EXPIRED\"}");
+            } catch (Exception failed) {
+                throw new RuntimeException(failed);
+            }
+        });
+        AlphaHeadlessReviewCoordinator coordinator = new AlphaHeadlessReviewCoordinator(
+            true,
+            query -> null,
+            (to, cc, subject, body) -> false,
+            exec
+        );
+        AlphaHeadlessReviewCoordinator.ReviewPresenter presenter =
+            (reviewId, kind, title, detail, approveLabel, cancelLabel, choose) -> choose.accept(null);
+
+        try {
+            AlphaBrokerTurnBridge bridge = new AlphaBrokerTurnBridge(null, coordinator, presenter, metadata -> false);
+            AlphaBrokerTurnBridge.TurnScope ownerOne = new AlphaBrokerTurnBridge.TurnScope(
+                ASSISTANT_CALLER,
+                new AlphaAgentService.Session(1L, "owner-one")
+            );
+            AlphaBrokerTurnBridge.TurnScope otherCaller = new AlphaBrokerTurnBridge.TurnScope(
+                "ai.alphacompute.native.notes",
+                new AlphaAgentService.Session(1L, "owner-one")
+            );
+            AlphaBrokerTurnBridge.TurnScope ownerTwo = new AlphaBrokerTurnBridge.TurnScope(
+                ASSISTANT_CALLER,
+                new AlphaAgentService.Session(1L, "owner-two")
+            );
+            AlphaBrokerTurnBridge.TurnScope nextSession = new AlphaBrokerTurnBridge.TurnScope(
+                ASSISTANT_CALLER,
+                new AlphaAgentService.Session(2L, "owner-one")
+            );
+
+            byte[] convReply = new JSONObject()
+                .put("conversation", new JSONObject().put("id", CONV_ID).put("roomId", ROOM_ID))
+                .toString()
+                .getBytes(StandardCharsets.UTF_8);
+            bridge.recordConversationRooms(ownerOne, convReply);
+            assertEquals(ROOM_ID, bridge.cachedRoomId(ownerOne, CONV_ID));
+            assertEquals("", bridge.cachedRoomId(otherCaller, CONV_ID));
+
+            byte[] turnBody = new JSONObject()
+                .put("text", "List my Drive files")
+                .toString()
+                .getBytes(StandardCharsets.UTF_8);
+
+            assertEquals("", bridge.cachedRoomId(ownerTwo, CONV_ID));
+            try (AlphaBrokerTurnBridge.PreparedTurn crossOwner = bridge.prepareTurn(
+                ownerTwo,
+                channel,
+                "POST",
+                "/api/conversations/" + CONV_ID + "/messages/stream",
+                turnBody,
+                Map.of(),
+                "alpha-headless-cross-owner",
+                true,
+                () -> true
+            )) {
+                JSONObject outgoing = new JSONObject(new String(crossOwner.body(), StandardCharsets.UTF_8));
+                JSONObject meta = outgoing.optJSONObject("metadata");
+                assertTrue(meta == null || !meta.has("driveReviewTurn"));
+                String sse = "data: " + new JSONObject().put("type", "tool").put("name", "DRIVE_LIST_FILES") + "\n\n";
+                crossOwner.onSseChunk(sse.getBytes(StandardCharsets.UTF_8));
+            }
+            assertEquals("", bridge.cachedRoomId(ownerOne, CONV_ID));
+
+            bridge.recordConversationRooms(ownerOne, convReply);
+            assertEquals(ROOM_ID, bridge.cachedRoomId(ownerOne, CONV_ID));
+            try (AlphaBrokerTurnBridge.PreparedTurn nextEpoch = bridge.prepareTurn(
+                nextSession,
+                channel,
+                "POST",
+                "/api/conversations/" + CONV_ID + "/messages/stream",
+                turnBody,
+                Map.of(),
+                "alpha-headless-next-epoch",
+                true,
+                () -> true
+            )) {
+                JSONObject outgoing = new JSONObject(new String(nextEpoch.body(), StandardCharsets.UTF_8));
+                JSONObject meta = outgoing.optJSONObject("metadata");
+                assertTrue(meta == null || !meta.has("driveReviewTurn"));
+                String sse = "data: " + new JSONObject().put("type", "tool").put("name", "DRIVE_LIST_FILES") + "\n\n";
+                nextEpoch.onSseChunk(sse.getBytes(StandardCharsets.UTF_8));
+            }
+            assertEquals("", bridge.cachedRoomId(ownerOne, CONV_ID));
+            assertEquals(0, driveCalls.get());
+        } finally {
+            coordinator.close();
+            exec.shutdownNow();
+            channel.retire(1L);
+        }
+    }
+
+    @Test
+    public void askFirstOffBlocksCalendarDirectOpenAfterForegroundOrSensitiveTransition() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        Application app = RuntimeEnvironment.getApplication();
+        ShadowKeyguardManager keyguard = Shadows.shadowOf(app.getSystemService(KeyguardManager.class));
+        Shadows.shadowOf(app.getSystemService(PowerManager.class)).setIsInteractive(true);
+        ShadowSettings.setCanDrawOverlays(true);
+        Constructor<AlphaFloatingOverlayController> ctor =
+            AlphaFloatingOverlayController.class.getDeclaredConstructor(Context.class);
+        ctor.setAccessible(true);
+        AlphaFloatingOverlayController overlay = ctor.newInstance(app);
+
+        ExecutorService exec = Executors.newSingleThreadExecutor();
+        AtomicReference<String> activeProposalId = new AtomicReference<>("prop-cal-live");
+        AtomicReference<String> activeMessageId = new AtomicReference<>("msg-cal-live");
+        AtomicInteger calendarDraftsLaunched = new AtomicInteger();
+        CountDownLatch directLaunchLatch = new CountDownLatch(1);
+        CountDownLatch reviewCardShownLatch = new CountDownLatch(1);
+        List<String> reviewedKinds = new CopyOnWriteArrayList<>();
+
+        String rendererRoutes = "["
+            + "{\"method\":\"GET\",\"path\":\"/api/client-devices/capabilities\"},"
+            + "{\"method\":\"GET\",\"path\":\"/api/client-devices/context\"},"
+            + "{\"method\":\"POST\",\"path\":\"/api/client-devices/register\"},"
+            + "{\"method\":\"GET\",\"path\":\"/api/client-devices/proposals\"},"
+            + "{\"method\":\"POST\",\"path\":\"/api/client-devices/proposals/{id}/decision\"},"
+            + "{\"method\":\"POST\",\"path\":\"/api/client-devices/proposals/{id}/claim\"},"
+            + "{\"method\":\"POST\",\"path\":\"/api/client-devices/proposals/{id}/result\"}"
+            + "]";
+
+        AgentChannel channel = channelWithRoutes(rendererRoutes, null, (routePath, payload) -> {
+            try {
+                if (routePath.equals("/api/client-devices/capabilities")) {
+                    return new JSONObject().put("status", 200).put("body", new JSONObject()
+                        .put("protocol", 1)
+                        .put("agentId", TEST_AGENT_ID)
+                        .put("identityId", "identity-cal-1")
+                        .put("deviceActions", new JSONObject()
+                            .put("protocol", 1)
+                            .put("capabilities", new JSONArray()
+                                .put(AlphaHeadlessDeviceActionClient.CAP_CALENDAR_DRAFT_V1)))
+                        .toString());
+                }
+                if (routePath.equals("/api/client-devices/context")) {
+                    return new JSONObject().put("status", 401).put("body", "{\"error\":\"device_unauthorized\"}");
+                }
+                if (routePath.equals("/api/client-devices/register")) {
+                    return new JSONObject().put("status", 200).put("body", new JSONObject()
+                        .put("installationId", TEST_AGENT_ID)
+                        .put("enrollmentId", TEST_ENROLLMENT_ID)
+                        .toString());
+                }
+                if (routePath.startsWith("/api/client-devices/proposals") && !routePath.contains("/decision") && !routePath.contains("/claim") && !routePath.contains("/result")) {
+                    JSONObject calOp = new JSONObject()
+                        .put("type", "calendar_create_local")
+                        .put("fields", new JSONObject()
+                            .put("title", "Team Sync")
+                            .put("start", "2099-01-01T15:00:00Z")
+                            .put("end", "2099-01-01T16:00:00Z"));
+                    JSONObject proposal = new JSONObject()
+                        .put("id", activeProposalId.get())
+                        .put("digest", "b".repeat(64))
+                        .put("state", "pending")
+                        .put("expiresAt", "2099-01-01T00:00:00Z")
+                        .put("payload", new JSONObject()
+                            .put("action", "device_action")
+                            .put("version", 1)
+                            .put("installationId", TEST_AGENT_ID)
+                            .put("enrollmentId", TEST_ENROLLMENT_ID)
+                            .put("requestMessageId", activeMessageId.get())
+                            .put("operation", calOp));
+                    return new JSONObject().put("status", 200).put("body", new JSONObject()
+                        .put("proposals", new JSONArray().put(proposal))
+                        .toString());
+                }
+                if (routePath.contains("/decision")) {
+                    return new JSONObject().put("status", 200).put("body", "{\"ok\":true}");
+                }
+                if (routePath.contains("/claim")) {
+                    return new JSONObject().put("status", 200).put("body", new JSONObject()
+                        .put("claimed", true)
+                        .put("proposal", new JSONObject()
+                            .put("id", activeProposalId.get())
+                            .put("state", "claimed")
+                            .put("execution", new JSONObject().put("attemptId", "attempt-cal-1")))
+                        .toString());
+                }
+                return new JSONObject().put("status", 200).put("body", "{\"ok\":true}");
+            } catch (Exception failed) {
+                throw new RuntimeException(failed);
+            }
+        });
+
+        AlphaHeadlessDeviceActionClient deviceClient = new AlphaHeadlessDeviceActionClient(
+            slot -> TEST_KEY,
+            query -> null,
+            new AlphaHeadlessDeviceActionClient.DeviceActionExecutor() {
+                @Override public boolean isAppInstalled(String appKey) {
+                    return "calendar".equals(appKey);
+                }
+
+                @Override public boolean openComposeDraft(String phoneNumber, String recipientName, String body) {
+                    return false;
+                }
+
+                @Override public boolean openCalendarCreateDraft(AlphaHeadlessDeviceActionClient.CalendarCreateLocalOperation op) {
+                    calendarDraftsLaunched.incrementAndGet();
+                    directLaunchLatch.countDown();
+                    return true;
+                }
+            },
+            exec,
+            () -> false
+        );
+
+        AlphaHeadlessReviewCoordinator.ReviewPresenter recordingPresenter =
+            (reviewId, kind, title, detail, approveLabel, cancelLabel, choose) -> {
+                reviewedKinds.add(kind);
+                reviewCardShownLatch.countDown();
+                choose.accept(null);
+            };
+
+        try {
+            keyguard.setIsDeviceLocked(false);
+            keyguard.setKeyguardLocked(false);
+            overlay.onForegroundWindowChanged(ASSISTANT_CALLER, "AssistantActivity", false, false);
+            overlay.attachFallbackService(app);
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
+
+            AlphaBrokerTurnBridge bridge = new AlphaBrokerTurnBridge(
+                deviceClient,
+                null,
+                recordingPresenter,
+                metadata -> overlay.isSensitiveHidden(),
+                overlay::captureBrokerDirectOpenSource
+            );
+
+            byte[] turnBody = new JSONObject()
+                .put("text", "Add Team Sync tomorrow at 3pm")
+                .toString()
+                .getBytes(StandardCharsets.UTF_8);
+
+            try (AlphaBrokerTurnBridge.PreparedTurn liveTurn = bridge.prepareTurn(
+                DEFAULT_SCOPE,
+                channel,
+                "POST",
+                "/api/conversations/" + CONV_ID + "/messages",
+                turnBody,
+                Map.of(),
+                "cal-live-1",
+                false,
+                () -> true
+            )) {
+                byte[] reply = directCalendarReply("msg-cal-live", "prop-cal-live");
+                liveTurn.onTurnComplete(channel, reply, () -> true);
+                assertTrue(directLaunchLatch.await(5, TimeUnit.SECONDS));
+                assertEquals(1, calendarDraftsLaunched.get());
+            }
+
+            activeProposalId.set("prop-cal-former-fg");
+            activeMessageId.set("msg-cal-former-fg");
+            try (AlphaBrokerTurnBridge.PreparedTurn formerForegroundTurn = bridge.prepareTurn(
+                DEFAULT_SCOPE,
+                channel,
+                "POST",
+                "/api/conversations/" + CONV_ID + "/messages",
+                turnBody,
+                Map.of(),
+                "cal-former-fg-1",
+                false,
+                () -> true
+            )) {
+                overlay.onForegroundWindowChanged("ai.alphacompute.native.notes", "NotesActivity", false, false);
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
+                byte[] reply = directCalendarReply("msg-cal-former-fg", "prop-cal-former-fg");
+                formerForegroundTurn.onTurnComplete(channel, reply, () -> true);
+                assertTrue(reviewCardShownLatch.await(5, TimeUnit.SECONDS));
+                assertEquals(1, calendarDraftsLaunched.get());
+                assertTrue(reviewedKinds.contains(AlphaHeadlessDeviceActionClient.TRACKED_REVIEW_KIND));
+            }
+
+            overlay.onForegroundWindowChanged(ASSISTANT_CALLER, "AssistantActivity", false, false);
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
+
+            AlphaBrokerTurnBridge sensitiveOverlayBridge = new AlphaBrokerTurnBridge(
+                deviceClient,
+                null,
+                overlay.externalReviewPresenter(),
+                metadata -> overlay.isSensitiveHidden(),
+                overlay::captureBrokerDirectOpenSource
+            );
+            activeProposalId.set("prop-cal-sensitive");
+            activeMessageId.set("msg-cal-sensitive");
+            try (AlphaBrokerTurnBridge.PreparedTurn sensitiveTransitionTurn = sensitiveOverlayBridge.prepareTurn(
+                DEFAULT_SCOPE,
+                channel,
+                "POST",
+                "/api/conversations/" + CONV_ID + "/messages",
+                turnBody,
+                Map.of(),
+                "cal-sensitive-1",
+                false,
+                () -> true
+            )) {
+                overlay.onForegroundWindowChanged("ai.alphacompute.native.wallet", "WalletActivity", true, false);
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
+                byte[] reply = directCalendarReply("msg-cal-sensitive", "prop-cal-sensitive");
+                sensitiveTransitionTurn.onTurnComplete(channel, reply, () -> true);
+                exec.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
+                assertEquals(1, calendarDraftsLaunched.get());
+                assertFalse(overlay.hasStandaloneReviewWindowForTest());
+            }
+        } finally {
+            deviceClient.close();
+            exec.shutdownNow();
+            channel.retire(1L);
+            keyguard.setIsDeviceLocked(false);
+            keyguard.setKeyguardLocked(false);
+            overlay.detachFallbackService(app);
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
+            ShadowSettings.setCanDrawOverlays(false);
+            overlay.chatClientForTest().close();
+            ShadowChoreographer.reset();
+        }
+    }
+
+    @Test
+    public void askFirstOffInvalidatesStaleCalendarDraftWhenOwnerOrSessionChanges() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ExecutorService exec = Executors.newSingleThreadExecutor();
+        AtomicBoolean sessionStillLive = new AtomicBoolean(true);
+        AtomicBoolean flipSessionOnProposalPoll = new AtomicBoolean(false);
+        AtomicReference<String> activeProposalId = new AtomicReference<>("prop-cal-stale-1");
+        AtomicReference<String> activeMessageId = new AtomicReference<>("msg-cal-stale-1");
+        AtomicInteger calendarDraftsLaunched = new AtomicInteger();
+        AtomicInteger reviewCardsShown = new AtomicInteger();
+
+        String rendererRoutes = "["
+            + "{\"method\":\"GET\",\"path\":\"/api/client-devices/capabilities\"},"
+            + "{\"method\":\"GET\",\"path\":\"/api/client-devices/context\"},"
+            + "{\"method\":\"POST\",\"path\":\"/api/client-devices/register\"},"
+            + "{\"method\":\"GET\",\"path\":\"/api/client-devices/proposals\"},"
+            + "{\"method\":\"POST\",\"path\":\"/api/client-devices/proposals/{id}/decision\"},"
+            + "{\"method\":\"POST\",\"path\":\"/api/client-devices/proposals/{id}/claim\"},"
+            + "{\"method\":\"POST\",\"path\":\"/api/client-devices/proposals/{id}/result\"}"
+            + "]";
+
+        AgentChannel channel = channelWithRoutes(rendererRoutes, null, (routePath, payload) -> {
+            try {
+                if (routePath.equals("/api/client-devices/capabilities")) {
+                    return new JSONObject().put("status", 200).put("body", new JSONObject()
+                        .put("protocol", 1)
+                        .put("agentId", TEST_AGENT_ID)
+                        .put("identityId", "identity-cal-2")
+                        .put("deviceActions", new JSONObject()
+                            .put("protocol", 1)
+                            .put("capabilities", new JSONArray()
+                                .put(AlphaHeadlessDeviceActionClient.CAP_CALENDAR_DRAFT_V1)))
+                        .toString());
+                }
+                if (routePath.equals("/api/client-devices/context")) {
+                    return new JSONObject().put("status", 401).put("body", "{\"error\":\"device_unauthorized\"}");
+                }
+                if (routePath.equals("/api/client-devices/register")) {
+                    return new JSONObject().put("status", 200).put("body", new JSONObject()
+                        .put("installationId", TEST_AGENT_ID)
+                        .put("enrollmentId", TEST_ENROLLMENT_ID)
+                        .toString());
+                }
+                if (routePath.startsWith("/api/client-devices/proposals") && !routePath.contains("/decision") && !routePath.contains("/claim") && !routePath.contains("/result")) {
+                    if (flipSessionOnProposalPoll.get()) {
+                        sessionStillLive.set(false);
+                    }
+                    JSONObject calOp = new JSONObject()
+                        .put("type", "calendar_create_local")
+                        .put("fields", new JSONObject()
+                            .put("title", "Private Meeting")
+                            .put("start", "2099-01-01T15:00:00Z")
+                            .put("end", "2099-01-01T16:00:00Z"));
+                    JSONObject proposal = new JSONObject()
+                        .put("id", activeProposalId.get())
+                        .put("digest", "c".repeat(64))
+                        .put("state", "pending")
+                        .put("expiresAt", "2099-01-01T00:00:00Z")
+                        .put("payload", new JSONObject()
+                            .put("action", "device_action")
+                            .put("version", 1)
+                            .put("installationId", TEST_AGENT_ID)
+                            .put("enrollmentId", TEST_ENROLLMENT_ID)
+                            .put("requestMessageId", activeMessageId.get())
+                            .put("operation", calOp));
+                    return new JSONObject().put("status", 200).put("body", new JSONObject()
+                        .put("proposals", new JSONArray().put(proposal))
+                        .toString());
+                }
+                if (routePath.contains("/decision")) {
+                    return new JSONObject().put("status", 200).put("body", "{\"ok\":true}");
+                }
+                if (routePath.contains("/claim")) {
+                    return new JSONObject().put("status", 200).put("body", new JSONObject()
+                        .put("claimed", true)
+                        .put("proposal", new JSONObject()
+                            .put("id", activeProposalId.get())
+                            .put("state", "claimed")
+                            .put("execution", new JSONObject().put("attemptId", "attempt-cal-2")))
+                        .toString());
+                }
+                return new JSONObject().put("status", 200).put("body", "{\"ok\":true}");
+            } catch (Exception failed) {
+                throw new RuntimeException(failed);
+            }
+        });
+
+        AlphaHeadlessDeviceActionClient deviceClient = new AlphaHeadlessDeviceActionClient(
+            slot -> TEST_KEY,
+            query -> null,
+            new AlphaHeadlessDeviceActionClient.DeviceActionExecutor() {
+                @Override public boolean isAppInstalled(String appKey) {
+                    return "calendar".equals(appKey);
+                }
+
+                @Override public boolean openComposeDraft(String phoneNumber, String recipientName, String body) {
+                    return false;
+                }
+
+                @Override public boolean openCalendarCreateDraft(AlphaHeadlessDeviceActionClient.CalendarCreateLocalOperation op) {
+                    calendarDraftsLaunched.incrementAndGet();
+                    return true;
+                }
+            },
+            exec,
+            () -> false
+        );
+
+        AlphaHeadlessReviewCoordinator.ReviewPresenter presenter =
+            (reviewId, kind, title, detail, approveLabel, cancelLabel, choose) -> {
+                reviewCardsShown.incrementAndGet();
+                choose.accept(Boolean.TRUE);
+            };
+
+        try {
+            AlphaBrokerTurnBridge bridge = new AlphaBrokerTurnBridge(
+                deviceClient,
+                null,
+                presenter,
+                metadata -> false,
+                () -> () -> true
+            );
+            AlphaBrokerTurnBridge.TurnScope ownerOne = new AlphaBrokerTurnBridge.TurnScope(
+                ASSISTANT_CALLER,
+                new AlphaAgentService.Session(1L, "owner-one")
+            );
+            AlphaBrokerTurnBridge.TurnScope ownerTwo = new AlphaBrokerTurnBridge.TurnScope(
+                ASSISTANT_CALLER,
+                new AlphaAgentService.Session(1L, "owner-two")
+            );
+            byte[] turnBody = new JSONObject()
+                .put("text", "Add Private Meeting tomorrow at 3pm")
+                .toString()
+                .getBytes(StandardCharsets.UTF_8);
+
+            try (AlphaBrokerTurnBridge.PreparedTurn staleByOwnerSwitch = bridge.prepareTurn(
+                ownerOne,
+                channel,
+                "POST",
+                "/api/conversations/" + CONV_ID + "/messages",
+                turnBody,
+                Map.of(),
+                "cal-stale-owner-1",
+                false,
+                sessionStillLive::get
+            )) {
+                try (AlphaBrokerTurnBridge.PreparedTurn ignored = bridge.prepareTurn(
+                    ownerTwo,
+                    channel,
+                    "POST",
+                    "/api/conversations/" + CONV_ID + "/messages",
+                    turnBody,
+                    Map.of(),
+                    "cal-new-owner-1",
+                    false,
+                    () -> true
+                )) {
+                }
+                staleByOwnerSwitch.onTurnComplete(
+                    channel,
+                    directCalendarReply("msg-cal-stale-1", "prop-cal-stale-1"),
+                    () -> true
+                );
+                exec.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                assertEquals(0, calendarDraftsLaunched.get());
+                assertEquals(0, reviewCardsShown.get());
+            }
+
+            activeProposalId.set("prop-cal-mid-poll");
+            activeMessageId.set("msg-cal-mid-poll");
+            sessionStillLive.set(true);
+            flipSessionOnProposalPoll.set(true);
+            try (AlphaBrokerTurnBridge.PreparedTurn midPollSessionSwitch = bridge.prepareTurn(
+                ownerTwo,
+                channel,
+                "POST",
+                "/api/conversations/" + CONV_ID + "/messages",
+                turnBody,
+                Map.of(),
+                "cal-mid-poll-1",
+                false,
+                sessionStillLive::get
+            )) {
+                midPollSessionSwitch.onTurnComplete(
+                    channel,
+                    directCalendarReply("msg-cal-mid-poll", "prop-cal-mid-poll"),
+                    sessionStillLive::get
+                );
+                exec.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                assertEquals(0, calendarDraftsLaunched.get());
+                assertEquals(0, reviewCardsShown.get());
+            }
+        } finally {
+            deviceClient.close();
+            exec.shutdownNow();
+            channel.retire(1L);
+        }
+    }
+
+    private static byte[] directCalendarReply(String userMessageId, String proposalId) throws Exception {
+        JSONObject proposalResult = new JSONObject()
+            .put("action", "PROPOSE_DEVICE_ACTION")
+            .put("data", new JSONObject()
+                .put("proposalId", proposalId)
+                .put("state", "pending")
+                .put("executed", false)
+                .put("approvalRequired", false)
+                .put("directRequest", true)
+                .put("awaitingDeviceExecution", true)
+                .put("awaitingUserInput", false));
+        return new JSONObject()
+            .put("userMessageId", userMessageId)
+            .put("text", "Added calendar draft.")
+            .put("actionResults", new JSONArray().put(proposalResult))
+            .toString()
+            .getBytes(StandardCharsets.UTF_8);
     }
 }

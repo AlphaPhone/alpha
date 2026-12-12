@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaMapsNavigationRelay;
 import ai.alphacompute.alphaphone.ipc.AlphaAgentBrokerService;
@@ -7,7 +8,6 @@ import ai.eliza.os.agent.AgentChannel;
 import android.content.Context;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -15,6 +15,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -28,17 +29,30 @@ public final class AlphaBrokerTurnBridge {
     private static final int MAX_CACHED_ROOMS = 64;
     private static final int MAX_SSE_LINE_BYTES = 256 * 1024;
 
+    /** Verified IPC caller and active resident owner/session binding for broker turn state. */
+    public record TurnScope(String callerOwner, AlphaAgentService.Session session) {
+        public boolean isValid() {
+            return callerOwner != null && !callerOwner.isBlank()
+                && session != null && session.epoch() > 0L
+                && session.ownerScope() != null && !session.ownerScope().isBlank();
+        }
+    }
+
+    private record ConversationRoomKey(String callerOwner, String ownerScope, long epoch, String conversationId) {}
+
     private final AlphaHeadlessDeviceActionClient deviceActionClient;
     private final AlphaHeadlessReviewCoordinator reviewCoordinator;
     private final AlphaHeadlessReviewCoordinator.ReviewPresenter reviewPresenter;
     private final Predicate<JSONObject> sensitiveCheck;
-    private final Map<String, String> conversationRooms = Collections.synchronizedMap(
-        new LinkedHashMap<String, String>(32, 0.75f, true) {
-            @Override protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
-                return size() > MAX_CACHED_ROOMS;
-            }
+    private final Supplier<BooleanSupplier> directSourceCapture;
+    private final Object roomLock = new Object();
+    private AlphaAgentService.Session activeSession;
+    private final Map<ConversationRoomKey, String> conversationRooms = new LinkedHashMap<>(32, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<ConversationRoomKey, String> eldest) {
+            return size() > MAX_CACHED_ROOMS;
         }
-    );
+    };
+    private final Map<TurnScope, String> activeConversations = new LinkedHashMap<>();
 
     public AlphaBrokerTurnBridge(
         AlphaHeadlessDeviceActionClient deviceActionClient,
@@ -46,10 +60,21 @@ public final class AlphaBrokerTurnBridge {
         AlphaHeadlessReviewCoordinator.ReviewPresenter reviewPresenter,
         Predicate<JSONObject> sensitiveCheck
     ) {
+        this(deviceActionClient, reviewCoordinator, reviewPresenter, sensitiveCheck, () -> () -> false);
+    }
+
+    public AlphaBrokerTurnBridge(
+        AlphaHeadlessDeviceActionClient deviceActionClient,
+        AlphaHeadlessReviewCoordinator reviewCoordinator,
+        AlphaHeadlessReviewCoordinator.ReviewPresenter reviewPresenter,
+        Predicate<JSONObject> sensitiveCheck,
+        Supplier<BooleanSupplier> directSourceCapture
+    ) {
         this.deviceActionClient = deviceActionClient;
         this.reviewCoordinator = reviewCoordinator;
         this.reviewPresenter = reviewPresenter;
         this.sensitiveCheck = sensitiveCheck != null ? sensitiveCheck : metadata -> false;
+        this.directSourceCapture = directSourceCapture != null ? directSourceCapture : () -> () -> false;
     }
 
     /** Creates the production Headless Core bridge sharing the floating overlay controller's clients and presenter. */
@@ -60,58 +85,121 @@ public final class AlphaBrokerTurnBridge {
             controller.deviceActionClient(),
             controller.reviewCoordinator(),
             controller.externalReviewPresenter(),
-            metadata -> AlphaHeadlessViewOpenHandler.isTurnSensitive(appContext, metadata)
+            metadata -> AlphaHeadlessViewOpenHandler.isTurnSensitive(appContext, metadata),
+            controller::captureBrokerDirectOpenSource
         );
     }
 
-    /** Caches conversation-to-room mappings from {@code GET}/{@code POST /api/conversations} replies for Drive reviews. */
-    public void recordConversationRooms(byte[] responseBody) {
-        if (responseBody == null || responseBody.length == 0) return;
+    /** Clears all cached Drive room mappings and active conversation bindings across session/broker shutdown. */
+    public void clearSessionState() {
+        synchronized (roomLock) {
+            conversationRooms.clear();
+            activeConversations.clear();
+            activeSession = null;
+        }
+    }
+
+    /** Caches conversation-to-room mappings from {@code GET}/{@code POST /api/conversations} replies bound to owner and session. */
+    public void recordConversationRooms(TurnScope scope, byte[] responseBody) {
+        if (scope == null || !scope.isValid() || responseBody == null || responseBody.length == 0) return;
         try {
             JSONObject root = new JSONObject(new String(responseBody, StandardCharsets.UTF_8));
-            recordRoomObject(root);
-            recordRoomObject(root.optJSONObject("conversation"));
+            Map<String, String> parsed = new LinkedHashMap<>();
+            collectRoomObject(parsed, root);
+            collectRoomObject(parsed, root.optJSONObject("conversation"));
             JSONArray list = root.optJSONArray("conversations");
             if (list != null) {
                 for (int i = 0; i < list.length(); i++) {
-                    recordRoomObject(list.optJSONObject(i));
+                    collectRoomObject(parsed, list.optJSONObject(i));
+                }
+            }
+            if (parsed.isEmpty()) return;
+            synchronized (roomLock) {
+                syncSessionLocked(scope.session());
+                for (Map.Entry<String, String> entry : parsed.entrySet()) {
+                    conversationRooms.put(roomKey(scope, entry.getKey()), entry.getValue());
                 }
             }
         } catch (JSONException ignored) {
         }
     }
 
-    private void recordRoomObject(JSONObject record) {
+    private static void collectRoomObject(Map<String, String> out, JSONObject record) {
         if (record == null) return;
         String id = record.optString("id", "").trim();
         String roomId = record.optString("roomId", "").trim();
         if (!id.isEmpty() && !roomId.isEmpty()) {
-            conversationRooms.put(id, roomId);
+            out.put(id, roomId);
         }
     }
 
-    String cachedRoomId(String conversationId) {
-        if (conversationId == null || conversationId.isBlank()) return "";
-        String room = conversationRooms.get(conversationId.trim());
-        return room == null ? "" : room;
+    private void syncSessionLocked(AlphaAgentService.Session session) {
+        if (activeSession == null || !activeSession.equals(session)) {
+            conversationRooms.clear();
+            activeConversations.clear();
+            activeSession = session;
+        }
+    }
+
+    private static ConversationRoomKey roomKey(TurnScope scope, String conversationId) {
+        return new ConversationRoomKey(
+            scope.callerOwner().trim(),
+            scope.session().ownerScope().trim(),
+            scope.session().epoch(),
+            conversationId.trim()
+        );
+    }
+
+    String cachedRoomId(TurnScope scope, String conversationId) {
+        if (scope == null || !scope.isValid() || conversationId == null || conversationId.isBlank()) return "";
+        synchronized (roomLock) {
+            if (activeSession == null || !activeSession.equals(scope.session())) {
+                conversationRooms.clear();
+                activeConversations.clear();
+                activeSession = scope.session();
+                return "";
+            }
+            String room = conversationRooms.get(roomKey(scope, conversationId));
+            return room == null ? "" : room;
+        }
+    }
+
+    private boolean isTurnScopeActive(TurnScope scope, String conversationId) {
+        if (scope == null || !scope.isValid()) return false;
+        synchronized (roomLock) {
+            if (activeSession == null || !activeSession.equals(scope.session())) return false;
+            if (conversationId == null || conversationId.isEmpty()) return true;
+            return conversationId.equals(activeConversations.get(scope));
+        }
     }
 
     /** Returns a reviewer delegating gated {@code BROWSER_OPEN} cards to the shared owner review presenter. */
     public AlphaHeadlessViewOpenHandler.BrowserOpenReviewer browserReviewer() {
+        return browserReviewer(() -> true);
+    }
+
+    private AlphaHeadlessViewOpenHandler.BrowserOpenReviewer browserReviewer(BooleanSupplier stillCurrent) {
         if (reviewPresenter == null) return null;
-        return (title, detail, approveLabel, cancelLabel, choose) -> reviewPresenter.showReview(
-            null,
-            "browser",
-            title,
-            detail,
-            approveLabel,
-            cancelLabel,
-            choose
-        );
+        return (title, detail, approveLabel, cancelLabel, choose) -> {
+            if (stillCurrent != null && !stillCurrent.getAsBoolean()) {
+                if (choose != null) choose.accept(null);
+                return;
+            }
+            reviewPresenter.showReview(
+                null,
+                "browser",
+                title,
+                detail,
+                approveLabel,
+                cancelLabel,
+                choose
+            );
+        };
     }
 
     /** Enriches a conversation turn with device-action enrollment headers, pre-turn pending reviews, and streaming Drive review. */
     public PreparedTurn prepareTurn(
+        TurnScope scope,
         AgentChannel channel,
         String method,
         String path,
@@ -123,6 +211,15 @@ public final class AlphaBrokerTurnBridge {
     ) {
         if (body == null || body.length == 0 || !AlphaHeadlessViewOpenHandler.isConversationTurnRequest(method, path)) {
             return PreparedTurn.passthrough(body, headers, browserReviewer());
+        }
+        String convId = AlphaMapsNavigationRelay.extractTurnConversationId(method, path);
+        if (scope != null && scope.isValid()) {
+            synchronized (roomLock) {
+                syncSessionLocked(scope.session());
+                if (!convId.isEmpty()) {
+                    activeConversations.put(scope, convId);
+                }
+            }
         }
         String turnPrompt = AlphaHeadlessViewOpenHandler.extractTurnPrompt(body);
         String turnScope = UUID.randomUUID().toString();
@@ -146,10 +243,11 @@ public final class AlphaBrokerTurnBridge {
         AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot preTurnReviews =
             AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot.EMPTY;
         AlphaDriveReview driveReview = null;
+        boolean sensitive = false;
         try {
             JSONObject payload = new JSONObject(new String(body, StandardCharsets.UTF_8));
             JSONObject metadata = payload.optJSONObject("metadata");
-            boolean sensitive = isMetadataSensitive(metadata) || sensitiveCheck.test(metadata);
+            sensitive = isMetadataSensitive(metadata) || sensitiveCheck.test(metadata);
             boolean modified = false;
             if (reviewCoordinator != null && !sensitive) {
                 preTurnReviews = reviewCoordinator.captureSnapshot(false);
@@ -159,15 +257,16 @@ public final class AlphaBrokerTurnBridge {
                     modified = true;
                 }
                 if (streamed && channel != null && reviewPresenter != null) {
-                    String convId = AlphaMapsNavigationRelay.extractTurnConversationId(method, path);
-                    String roomId = cachedRoomId(convId);
+                    String roomId = cachedRoomId(scope, convId);
                     if (!roomId.isEmpty()) {
+                        BooleanSupplier driveLive = () -> (current == null || current.getAsBoolean())
+                            && isTurnScopeActive(scope, convId);
                         driveReview = reviewCoordinator.driveReview(
                             channel,
                             turnScope,
                             roomId,
-                            current != null ? current : () -> true,
-                            reviewPresenter
+                            driveLive,
+                            scopedReviewPresenter(driveLive)
                         );
                         if (driveReview != null) {
                             if (metadata == null) {
@@ -186,17 +285,31 @@ public final class AlphaBrokerTurnBridge {
         } catch (JSONException ignored) {
         }
 
+        BooleanSupplier capturedDirectSource = (!sensitive && scope != null && scope.isValid() && !convId.isEmpty())
+            ? safeDirectSource(directSourceCapture.get())
+            : () -> false;
+        BooleanSupplier browserLive = () -> (current == null || current.getAsBoolean())
+            && isTurnScopeActive(scope, convId);
+
         return new PreparedTurn(
             this,
+            scope,
+            convId,
             outgoingBody,
             finalHeaders,
             turnPrompt,
             turnScope,
+            sensitive,
             hasDeviceHeaders,
+            capturedDirectSource,
             preTurnReviews,
             driveReview,
-            browserReviewer()
+            browserReviewer(browserLive)
         );
+    }
+
+    private static BooleanSupplier safeDirectSource(BooleanSupplier source) {
+        return source != null ? source : () -> false;
     }
 
     private static boolean isMetadataSensitive(JSONObject metadata) {
@@ -205,23 +318,58 @@ public final class AlphaBrokerTurnBridge {
         return observation != null && observation.optBoolean("sensitive", false);
     }
 
-    private AlphaHeadlessDeviceActionClient.TrackedProposalReviewer trackedProposalReviewer() {
+    private AlphaHeadlessReviewCoordinator.ReviewPresenter scopedReviewPresenter(BooleanSupplier stillCurrent) {
+        if (reviewPresenter == null) return null;
+        return new AlphaHeadlessReviewCoordinator.ReviewPresenter() {
+            @Override public void showReview(
+                String reviewId,
+                String kind,
+                String title,
+                String detail,
+                String approveLabel,
+                String cancelLabel,
+                java.util.function.Consumer<Boolean> choose
+            ) {
+                if (stillCurrent != null && !stillCurrent.getAsBoolean()) {
+                    if (choose != null) choose.accept(null);
+                    return;
+                }
+                reviewPresenter.showReview(reviewId, kind, title, detail, approveLabel, cancelLabel, choose);
+            }
+
+            @Override public void dismissReview(String reviewId) {
+                reviewPresenter.dismissReview(reviewId);
+            }
+        };
+    }
+
+    private AlphaHeadlessDeviceActionClient.TrackedProposalReviewer trackedProposalReviewer(BooleanSupplier stillCurrent) {
         if (reviewPresenter == null) {
             return (reviewId, kind, title, detail, approveLabel, cancelLabel, choose) -> {
                 if (choose != null) choose.accept(null);
             };
         }
-        return reviewPresenter::showReview;
+        return (reviewId, kind, title, detail, approveLabel, cancelLabel, choose) -> {
+            if (stillCurrent != null && !stillCurrent.getAsBoolean()) {
+                if (choose != null) choose.accept(null);
+                return;
+            }
+            reviewPresenter.showReview(reviewId, kind, title, detail, approveLabel, cancelLabel, choose);
+        };
     }
 
     /** Per-turn state bound to one Binder conversation request or stream. */
     public static final class PreparedTurn implements AutoCloseable {
         private final AlphaBrokerTurnBridge owner;
+        private final TurnScope turnScopeKey;
+        private final String conversationId;
         private final byte[] body;
         private final Map<String, Object> headers;
         private final String turnPrompt;
         private final String turnScope;
+        private final boolean sensitiveTurn;
         private final boolean hasDeviceHeaders;
+        private final BooleanSupplier capturedDirectSource;
         private final AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot preTurnReviews;
         private final AlphaDriveReview driveReview;
         private final AlphaHeadlessViewOpenHandler.BrowserOpenReviewer browserReviewer;
@@ -232,21 +380,29 @@ public final class AlphaBrokerTurnBridge {
 
         private PreparedTurn(
             AlphaBrokerTurnBridge owner,
+            TurnScope turnScopeKey,
+            String conversationId,
             byte[] body,
             Map<String, Object> headers,
             String turnPrompt,
             String turnScope,
+            boolean sensitiveTurn,
             boolean hasDeviceHeaders,
+            BooleanSupplier capturedDirectSource,
             AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot preTurnReviews,
             AlphaDriveReview driveReview,
             AlphaHeadlessViewOpenHandler.BrowserOpenReviewer browserReviewer
         ) {
             this.owner = owner;
+            this.turnScopeKey = turnScopeKey;
+            this.conversationId = conversationId == null ? "" : conversationId;
             this.body = body;
             this.headers = headers;
             this.turnPrompt = turnPrompt;
             this.turnScope = turnScope;
+            this.sensitiveTurn = sensitiveTurn;
             this.hasDeviceHeaders = hasDeviceHeaders;
+            this.capturedDirectSource = capturedDirectSource != null ? capturedDirectSource : () -> false;
             this.preTurnReviews = preTurnReviews != null
                 ? preTurnReviews
                 : AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot.EMPTY;
@@ -261,11 +417,15 @@ public final class AlphaBrokerTurnBridge {
         ) {
             return new PreparedTurn(
                 null,
+                null,
+                "",
                 body,
                 headers,
                 null,
                 "",
                 false,
+                false,
+                () -> false,
                 AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot.EMPTY,
                 null,
                 browserReviewer
@@ -342,7 +502,9 @@ public final class AlphaBrokerTurnBridge {
             completed = true;
             flushSseLine();
             close();
-            if (channel == null || (current != null && !current.getAsBoolean())) return;
+            BooleanSupplier stillCurrent = () -> (current == null || current.getAsBoolean())
+                && owner.isTurnScopeActive(turnScopeKey, conversationId);
+            if (channel == null || !stillCurrent.getAsBoolean()) return;
             JSONObject root = terminalEvent;
             if (root == null && unaryReplyBody != null && unaryReplyBody.length > 0) {
                 try {
@@ -352,27 +514,32 @@ public final class AlphaBrokerTurnBridge {
             }
             JSONArray actionResults = root != null ? root.optJSONArray("actionResults") : null;
             String turnKey = AlphaHeadlessViewOpenHandler.extractTurnKey(root, turnScope);
-            BooleanSupplier live = current != null ? current : () -> true;
+            BooleanSupplier filesCurrent = () -> !sensitiveTurn
+                && stillCurrent.getAsBoolean()
+                && !owner.sensitiveCheck.test(null);
+            BooleanSupplier liveDirectSource = () -> filesCurrent.getAsBoolean()
+                && capturedDirectSource.getAsBoolean();
 
             if (hasDeviceHeaders && owner.deviceActionClient != null) {
                 AlphaFilesReply terminal = AlphaFilesReply.from(root);
                 AlphaHeadlessDeviceActionClient.FilesTurn filesTurn = new AlphaHeadlessDeviceActionClient.FilesTurn(
                     terminal,
-                    AlphaFilesReply.Mode.TYPED,
-                    live,
-                    () -> true,
+                    sensitiveTurn ? AlphaFilesReply.Mode.NONE : AlphaFilesReply.Mode.TYPED,
+                    filesCurrent,
+                    liveDirectSource,
                     null,
                     owner.reviewPresenter != null ? owner.reviewPresenter::dismissReview : ignored -> {},
-                    AlphaHeadlessDeviceActionClient.calendarPromptAllowsDraft(turnPrompt)
+                    !sensitiveTurn && AlphaHeadlessDeviceActionClient.calendarPromptAllowsDraft(turnPrompt)
                 );
                 owner.deviceActionClient.pollAndReviewPendingProposalsAsync(
                     channel,
-                    owner.trackedProposalReviewer(),
+                    owner.trackedProposalReviewer(stillCurrent),
                     filesTurn
                 );
             }
 
             if (owner.reviewCoordinator != null && owner.reviewPresenter != null) {
+                AlphaHeadlessReviewCoordinator.ReviewPresenter scopedPresenter = owner.scopedReviewPresenter(stillCurrent);
                 AlphaHeadlessReviewCoordinator.EmailDraft emailDraft = actionResults != null
                     ? AlphaHeadlessReviewCoordinator.extractEmailDraft(actionResults, turnKey)
                     : null;
@@ -382,12 +549,12 @@ public final class AlphaBrokerTurnBridge {
                 Set<String> decidedIds = owner.reviewCoordinator.applyDecisions(
                     preTurnReviews,
                     decisions,
-                    owner.reviewPresenter
+                    scopedPresenter
                 );
                 if (emailDraft != null) {
-                    owner.reviewCoordinator.presentEmailDraftAsync(emailDraft, owner.reviewPresenter);
+                    owner.reviewCoordinator.presentEmailDraftAsync(emailDraft, scopedPresenter);
                 }
-                owner.reviewCoordinator.pollAndReviewPendingAsync(channel, owner.reviewPresenter, decidedIds);
+                owner.reviewCoordinator.pollAndReviewPendingAsync(channel, scopedPresenter, decidedIds);
             }
         }
 
