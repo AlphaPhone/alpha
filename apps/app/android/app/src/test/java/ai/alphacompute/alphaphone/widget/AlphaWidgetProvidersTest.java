@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
 import android.app.AlarmManager;
 import android.app.Application;
@@ -207,7 +208,8 @@ public final class AlphaWidgetProvidersTest {
         assertEquals(View.VISIBLE, commsView.findViewById(R.id.alpha_comms_detail).getVisibility());
 
         View mailEmpty = AlphaMailWidgetProvider.buildViews(app).apply(app, parent);
-        assertEquals("Inbox clear", ((TextView) mailEmpty.findViewById(R.id.alpha_mail_subject)).getText().toString());
+        assertEquals(BuildConfig.ALPHA_CORE_HEADLESS ? "Open Inbox" : "Inbox clear",
+            ((TextView) mailEmpty.findViewById(R.id.alpha_mail_subject)).getText().toString());
         assertEquals(View.GONE, mailEmpty.findViewById(R.id.alpha_mail_eyebrow).getVisibility());
         assertEquals(View.GONE, mailEmpty.findViewById(R.id.alpha_mail_sender).getVisibility());
         assertEquals(View.GONE, mailEmpty.findViewById(R.id.alpha_mail_status).getVisibility());

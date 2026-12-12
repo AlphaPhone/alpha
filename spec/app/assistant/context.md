@@ -811,7 +811,12 @@ after the same switch shows the new setting. With Smart bundles off,
 the overlay lists eligible notices separately. The owner controls
 summarization and per-app notification access. Settings lists every
 launcher app visible to the current user and retains saved choices
-through an empty discovery result. It shows no sample apps or unsupported
+through an empty discovery result. Returning to the page shows the latest
+saved switches. Changing one app preserves every other exclusion, even
+when another Settings window made the change. While summaries are off,
+an old view cannot change an app's permission. A failed save leaves the
+previous choice in effect and tells the owner to try again.
+Settings shows no sample apps or unsupported
 model choices.
 Phone Use reports its visible accessibility switch and execution display
 choices with their drawn state. Ask Alpha can open the visible **Preview

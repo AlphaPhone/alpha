@@ -246,6 +246,12 @@ internal fun NotificationsScreen(
             SettingsSectionHeader(title = "Notification summaries")
         }
 
+        state.preferenceError?.let { error ->
+            item(key = "notification_preferences_error") {
+                SettingsInfoBanner(icon = Icons.Rounded.Info, text = error)
+            }
+        }
+
         item(key = SHADE_CHOICES) {
             SettingsCardGroup {
                 item {
@@ -291,7 +297,7 @@ internal fun NotificationsScreen(
         }
 
         item(key = "apps_header") {
-            val appsTitle = if (state.livePackagesDiscovered && state.installedUserAppsCount > 0) {
+            val appsTitle = if (state.livePackagesDiscovered) {
                 "Installed apps (${state.installedUserAppsCount})"
             } else {
                 "App summarization"
@@ -303,7 +309,8 @@ internal fun NotificationsScreen(
             item(key = "apps_unavailable") {
                 SettingsInfoBanner(
                     icon = Icons.Rounded.Info,
-                    text = "Installed apps are unavailable. Your saved choices still apply.",
+                    text = if (state.refreshingApps) "Checking installed apps…"
+                        else "Installed apps are unavailable. Your saved choices still apply.",
                 )
             }
         }
@@ -314,7 +321,7 @@ internal fun NotificationsScreen(
                         title = app.appName,
                         summary = listOfNotNull(app.privacyReason, app.packageName).joinToString(" · "),
                         checked = app.summarizeEnabled,
-                        enabled = !app.lockedByPrivacyShield && state.shadeSummariesEnabled,
+                        enabled = state.livePackagesDiscovered && !app.lockedByPrivacyShield && state.shadeSummariesEnabled,
                         onCheckedChange = { checked -> onAppToggle(app.packageName, checked) },
                     )
                 }

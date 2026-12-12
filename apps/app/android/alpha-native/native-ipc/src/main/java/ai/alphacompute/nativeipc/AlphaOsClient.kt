@@ -396,7 +396,7 @@ class AlphaOsClient(
     // ---- Phone Use & APK Control ----
 
     fun setExecutionMode(mode: PhoneUseExecutionMode) {
-        prefs.putString(SettingsPreferenceStore.KEY_EXECUTION_MODE, mode.id)
+        runCatching { prefs.putString(SettingsPreferenceStore.KEY_EXECUTION_MODE, mode.id) }.getOrElse { return }
         _state.update { current ->
             current.copy(phoneUse = current.phoneUse.copy(executionMode = mode))
         }
@@ -528,11 +528,9 @@ class AlphaOsClient(
     // ---- Notification Summaries ----
 
     fun refreshNotificationApps(): Job = scope.launch {
-        publishNotificationApps(emptyList())
-        publishNotificationApps(withContext(ioDispatcher) { context?.let(::queryInstalledLauncherApps).orEmpty() })
-    }
-
-    private fun publishNotificationApps(apps: List<InstalledAppDescriptor>) {
+        notificationEngine.beginAppDiscovery()
+        _state.update { it.copy(notifications = notificationEngine.currentState()) }
+        val apps = withContext(ioDispatcher) { context?.let(::queryInstalledLauncherApps).orEmpty() }
         notificationEngine.updateInstalledApps(apps)
         _state.update { it.copy(notifications = notificationEngine.currentState()) }
     }
@@ -545,7 +543,7 @@ class AlphaOsClient(
     fun setSmartBundlesEnabled(enabled: Boolean): Boolean {
         val next = notificationEngine.setSmartBundlesEnabled(enabled)
         _state.update { it.copy(notifications = next) }
-        return next.smartBundlesEnabled == enabled
+        return next.preferenceError == null && next.smartBundlesEnabled == enabled
     }
 
     fun setNotificationSummaryMode(mode: NotificationSummaryMode) {
