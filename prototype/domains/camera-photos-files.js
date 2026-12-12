@@ -116,6 +116,7 @@ function makeInitialCameraState() {
     mode: "Photo", // "Video" | "Photo" (exact order in Camera.tsx)
     lens: "Back", // "Back" | "Front"
     flash: "FlashAuto", // "FlashOff" | "FlashAuto" | "FlashOn"
+    ...(P.nativeSuite ? { timer: "Off" } : {}),
     zoom: 10, // tenths: 5 (.5), 10 (1×), 20 (2), 50 (5)
     recording: false,
     recordingSec: 0,
@@ -257,6 +258,7 @@ function fmtBytes(b) {
    Camera Renderer
    ============================================================================ */
 let mediaVisit = 0;
+const nextCameraTimer = { Off: "3s", "3s": "10s", "10s": "Off" };
 
 function renderCamera(S, ctx) {
   const C = S.camera;
@@ -264,6 +266,7 @@ function renderCamera(S, ctx) {
   const hasFlash = C.lens === "Back";
   const lightNoun = isVideo ? "Light" : "Flash";
   const live = P.nativeSuite && C.status === "ready" && !C.recording && !C.flashPulse && !C.agentRequest && !C.said;
+  const timerLabel = live ? "Timer: " + C.timer : "";
   const flashLabel = isVideo ? (C.flash === "FlashOn" ? "Light off" : "Light on") : "Flash: " + C.flash.slice(5);
   const nextFlash = C.flash === "FlashOn" ? "FlashOff" : isVideo || C.flash === "FlashAuto" ? "FlashOn" : "FlashAuto";
   const lastPhoto = S.photos.items.find((p) => p.id === C.lastCaptureId && !p.trashed) || S.photos.items.find((p) => !p.trashed);
@@ -345,6 +348,11 @@ function renderCamera(S, ctx) {
     <div class="mw-camera-root" data-proto-id="camera-root">
       <header class="mw-camera-header" data-proto-id="camera-header">
         <button type="button" class="mw-camera-hdr-btn" data-act="back" aria-label="Back" data-proto-id="camera-back">${icon("chevronLeft")}</button>
+        ${live ? `<button type="button" class="mw-camera-hdr-btn" data-act="cam-cycle-timer" data-proto-id="camera-timer"
+          data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="screenStepAllowed"
+          aria-label="${esc(timerLabel)}" data-native-control="${esc(timerLabel)}">
+          ${C.timer === "Off" ? icon("timer") : icon("timer", "ico-sm") + `<span style="font-size:var(--text-xs)">${esc(C.timer)}</span>`}
+        </button>` : ""}
 
         ${C.recording
           ? `<div class="mw-camera-rec-pill" role="status" data-proto-id="camera-rec-timer">
@@ -1980,6 +1988,7 @@ P.registerDomain("camera-photos-files", {
       S.camera.said = "";
     },
     "cam-set-flash": (S, el) => { S.camera.flash = el.dataset.flash || "FlashAuto"; },
+    "cam-cycle-timer": (S) => { S.camera.timer = nextCameraTimer[S.camera.timer]; },
     "cam-flip": (S) => {
       S.camera.lens = S.camera.lens === "Back" ? "Front" : "Back";
       if (P.nativeSuite) S.camera.zoom = 10;

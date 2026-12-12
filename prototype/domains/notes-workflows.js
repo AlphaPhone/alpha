@@ -21,7 +21,7 @@ function initialNotesState() {
     selectMode: false,
     selectedIds: [],
     openNoteId: null,
-    editorMoreOpen: false,
+    editorPanel: null,
     newItemText: "",
     unsavedDraft: null, // null | { title, body }
     transcriptReviewNoteId: null,
@@ -312,7 +312,7 @@ function noteHasContent(note) {
 function closeNote(nt) {
   if (P.nativeSuite) nt.notes = nt.notes.filter(note => note.id !== nt.openNoteId || noteHasContent(note));
   nt.openNoteId = null;
-  nt.editorMoreOpen = false;
+  nt.editorPanel = null;
   nt.voicePlaying = false;
 }
 
@@ -331,8 +331,12 @@ const noteTints = {
 let checklistSerial = 0;
 
 function renderNoteDetail(nt, note) {
-  const editor = P.nativeSuite && !nt.editorMoreOpen && !nt.transcriptReviewNoteId && !nt.loadError && !nt.voicePlaying;
+  const editor = P.nativeSuite && !nt.editorPanel && !nt.transcriptReviewNoteId && !nt.loadError && !nt.voicePlaying;
   const title = editor ? ' data-native-title="Note editor"' : "";
+  const folder = P.nativeSuite && nt.folders.includes(note.folder)
+    ? ui.chip({ label: note.folder, icon: "files", act: "note-move-open", id: "note-editor-folder",
+        attrs: { "aria-label": "Move to folder", ...ui.native(editor && "Move to folder") } })
+    : `<span class="prod-pill">${esc(note.folder)}</span>`;
   const pin = note.pinned ? "Unpin note" : "Pin note";
   const tint = note.tint || "Default";
   if (note.type === "voice") {
@@ -358,7 +362,7 @@ function renderNoteDetail(nt, note) {
                   <div class="prod-meta tabular">${esc(fmtTime(note.durationSec))} · ${esc(note.updated)}</div>
                 </div>
               </div>
-              <span class="prod-pill">${esc(note.folder)}</span>
+              ${folder}
             </div>
             ${ui.progress({ value: nt.voicePlaying ? 45 : 0, max: 100, label: "Playback progress", id: "note-voice-prog" })}
           </div>
@@ -482,7 +486,7 @@ function renderNoteDetail(nt, note) {
         </div>` : ""}
 
         <div class="prod-row-between">
-          <span class="prod-pill">${esc(note.folder)}</span>
+          ${folder}
           <span class="prod-meta">Saved · ${esc(note.updated)}</span>
         </div>
 
@@ -528,20 +532,25 @@ function renderNoteDetail(nt, note) {
   </div>`;
 }
 
+function noteDestinations(nt, note) {
+  return nt.folders.filter(f => f !== note.folder).map(f => ui.listRow({
+    title: esc(P.nativeSuite ? f : `Move to ${f}`),
+    leading: ui.icon("files", "ico-sm"),
+    act: "note-move-folder",
+    attrs: { "data-id": note.id, "data-folder": f },
+    id: `note-move-${f.toLowerCase()}`,
+  })).join("");
+}
+
 function renderNoteMoreMenu(nt, note) {
-  if (!nt.editorMoreOpen) return "";
+  if (nt.editorPanel !== "options") return "";
   const menu = P.nativeSuite && !nt.transcriptReviewNoteId && !nt.loadError && !nt.voicePlaying;
   return `<div class="prod-menu-box" data-proto-id="note-more-menu"${menu ? ' role="menu" data-native-title="Note options"' : ""}>
     ${menu ? ui.button({ label: "Close note options", act: "note-more-toggle", attrs: ui.native("Close note options"), variant: "ghost" }) : ""}
     ${ui.listRow({ title: note.pinned ? "Unpin" : "Pin", leading: ui.icon("pin", "ico-sm"), act: "note-pin", attrs: { "data-id": note.id }, id: "note-menu-pin" })}
     ${ui.listRow({ title: "Share", leading: ui.icon("share", "ico-sm"), act: "note-share", attrs: { "data-id": note.id }, id: "note-menu-share" })}
-    ${nt.folders.filter((f) => f !== note.folder).map((f) => ui.listRow({
-      title: `Move to ${f}`,
-      leading: ui.icon("files", "ico-sm"),
-      act: "note-move-folder",
-      attrs: { "data-id": note.id, "data-folder": f },
-      id: `note-move-${f.toLowerCase()}`,
-    })).join("")}
+    ${P.nativeSuite ? ui.listRow({ title: "Move to folder", leading: ui.icon("files", "ico-sm"),
+      act: "note-move-open", attrs: ui.native(menu && "Move to folder"), id: "note-menu-move" }) : noteDestinations(nt, note)}
     ${ui.listRow({ title: "Delete", leading: ui.icon("trash", "ico-sm"), act: "note-delete", attrs: { "data-id": note.id }, id: "note-menu-delete" })}
   </div>`;
 }
@@ -550,7 +559,11 @@ function renderNotesView(S) {
   const nt = S.nt;
   if (nt.openNoteId) {
     const note = nt.notes.find((n) => n.id === nt.openNoteId);
-    if (note) return renderNoteDetail(nt, note);
+    if (note) return renderNoteDetail(nt, note) + (P.nativeSuite && nt.editorPanel === "move" ? ui.sheet({
+      id: "note-move-sheet", title: "Move to folder", closeAct: "note-move-close", scrimAct: "note-move-close",
+      closeAttrs: ui.native("Close move to folder"),
+      body: `<div class="list-group" data-native-title="Move to folder">${noteDestinations(nt, note)}</div>`,
+    }) : "");
   }
 
   if (nt.subview === "Recording") {
@@ -608,6 +621,8 @@ function renderNotesView(S) {
         detail: true,
         back: true,
         backAct: "note-sub-list",
+        backLabel: P.nativeSuite ? "Close recently deleted" : "Back",
+        backAttrs: ui.native("Close recently deleted"),
         id: "note-trash-header",
         actions: nt.trash.length ? ui.button({ label: "Empty", size: "sm", variant: "destructive", act: "note-trash-empty", id: "note-trash-empty" }) : "",
       })}
@@ -679,6 +694,8 @@ function renderNotesView(S) {
   const menu = ready && nt.optionsOpen && !nt.folderForm && !nt.selectMode;
   const folder = ready && nt.folderForm && !nt.optionsOpen && !nt.selectMode;
   const search = list && nt.searchOpen;
+  const filteredFolder = P.nativeSuite && nt.folder !== "All";
+  const folders = P.nativeSuite ? nt.folders : ["All", ...nt.folders];
   const layout = nt.grid ? "List view" : "Grid view";
   let position = 0;
   const noteRow = (n) => {
@@ -740,16 +757,19 @@ function renderNotesView(S) {
       ${search && nt.searchQuery ? ui.iconBtn({ icon: "x", ariaLabel: "Clear search", act: "note-search-clear", attrs: ui.native("Clear search") }) : ""}
     </div>` : ""}
 
-    <nav class="chip-row" aria-label="Note folders" data-proto-id="note-folders-nav">
-      ${["All", ...nt.folders].map((f) => ui.chip({
+    ${P.nativeSuite && nt.selectMode ? "" : `<nav class="chip-row" aria-label="Note folders" data-proto-id="note-folders-nav">
+      ${filteredFolder ? ui.chip({
+        label: nt.folder, active: true, icon: "x", act: "note-set-folder", id: "note-folder-clear",
+        attrs: { "data-folder": "All", "aria-label": "Clear folder filter", ...ui.native(list && "Clear folder filter") },
+      }) : folders.map((f, index) => ui.chip({
         label: f,
         active: nt.folder === f,
         act: "note-set-folder",
-        attrs: { "data-folder": f },
+        attrs: { "data-folder": f, ...ui.native(list && `Open folder in position ${index + 1}`) },
         id: `note-fld-${f.toLowerCase().replace(/\s+/g, "-")}`,
       })).join("")}
-      ${ui.chip({ label: `Trash (${nt.trash.length})`, icon: "trash", act: "note-sub-trash", id: "note-fld-trash" })}
-    </nav>
+      ${P.nativeSuite ? "" : ui.chip({ label: `Trash (${nt.trash.length})`, icon: "trash", act: "note-sub-trash", id: "note-fld-trash" })}
+    </nav>`}
 
     <div class="screen-scroll" data-proto-id="note-scroll">
       <div class="prod-stack">
@@ -791,9 +811,12 @@ function renderNotesView(S) {
         ${S.scenario !== "loading" && !nt.loadError && filtered.length === 0 ? ui.emptyState({
           id: "note-empty",
           icon: "notes",
-          title: q ? "No matching notes" : "No notes yet",
-          detail: "Write a text note, checklist, or voice recording.",
-          action: `<div class="prod-row">
+          title: q ? "No matching notes" : filteredFolder ? "No notes in this folder" : "No notes yet",
+          detail: filteredFolder ? "" : "Write a text note, checklist, or voice recording.",
+          action: filteredFolder && !q ? ui.button({
+            label: "Show all notes", size: "sm", variant: "secondary", act: "note-set-folder", id: "note-show-all",
+            attrs: { "data-folder": "All", ...ui.native(list && "Show all notes") },
+          }) : `<div class="prod-row">
             ${ui.button({ label: "New note", size: "sm", icon: "plus", act: "note-new", id: "note-empty-new" })}
             ${ui.button({ label: "Record voice", size: "sm", variant: "secondary", icon: "mic", act: "note-rec-start", id: "note-empty-rec" })}
           </div>`,
@@ -1707,22 +1730,24 @@ P.registerDomain("notes-workflows", {
       S.nt.notes = [{ id, type: "text", title: "", body: "", folder, pinned: false, updated: "Just now", conflict: false }, ...S.nt.notes];
       S.nt.openNoteId = id;
     },
-    "note-open": (S, el) => { S.nt.openNoteId = el.dataset.id; S.nt.editorMoreOpen = false; S.nt.voicePlaying = false; },
+    "note-open": (S, el) => { S.nt.openNoteId = el.dataset.id; S.nt.editorPanel = null; S.nt.voicePlaying = false; },
     "note-close": (S) => { closeNote(S.nt); },
-    "note-more-toggle": (S) => { S.nt.editorMoreOpen = !S.nt.editorMoreOpen; },
+    "note-more-toggle": (S) => { S.nt.editorPanel = S.nt.editorPanel ? null : "options"; },
+    "note-move-open": (S) => { if (P.nativeSuite && S.nt.openNoteId) S.nt.editorPanel = "move"; },
+    "note-move-close": (S) => { S.nt.editorPanel = null; },
     "note-pin": (S, el, ctx) => {
       const n = S.nt.notes.find((x) => x.id === el.dataset.id);
       if (n) { n.pinned = !n.pinned; ctx.showToast(n.pinned ? "Pinned note" : "Unpinned note"); }
-      S.nt.editorMoreOpen = false;
+      S.nt.editorPanel = null;
     },
     "note-move-folder": (S, el, ctx) => {
       const n = S.nt.notes.find((x) => x.id === el.dataset.id);
       if (n) { n.folder = el.dataset.folder; ctx.showToast(`Moved to ${n.folder}`); }
-      S.nt.editorMoreOpen = false;
+      S.nt.editorPanel = null;
     },
     "note-share": (S, el, ctx) => {
       const n = S.nt.notes.find((x) => x.id === el.dataset.id);
-      S.nt.editorMoreOpen = false;
+      S.nt.editorPanel = null;
       ctx.openShare({
         title: "Share note",
         summary: n ? n.title : "Note",
@@ -1788,7 +1813,7 @@ P.registerDomain("notes-workflows", {
       S.nt.notes = S.nt.notes.filter((x) => x.id !== snap.id);
       S.nt.trash = [{ ...snap, deletedOn: "Deleted just now" }, ...S.nt.trash];
       S.nt.openNoteId = null;
-      S.nt.editorMoreOpen = false;
+      S.nt.editorPanel = null;
       ctx.showToast(`Moved "${snap.title || "Note"}" to Trash`, "Undo", () => {
         S.nt.trash = S.nt.trash.filter((x) => x.id !== snap.id);
         S.nt.notes = [snap, ...S.nt.notes];
@@ -2307,20 +2332,23 @@ P.registerDomain("notes-workflows", {
   },
 
   onNavigate: (S, nextView, opts) => {
-    if (nextView === "Notes" && opts && opts.openNoteId) S.nt.openNoteId = opts.openNoteId;
+    if (nextView === "Notes" && opts && opts.openNoteId) {
+      S.nt.openNoteId = opts.openNoteId;
+      if (P.nativeSuite) S.nt.editorPanel = null;
+    }
   },
 
   onBack: (S) => {
     if (S.view === "Notes") {
       if (S.nt.transcriptReviewNoteId) { S.nt.transcriptReviewNoteId = null; return true; }
       if (P.nativeSuite) {
-        if (S.nt.editorMoreOpen) { S.nt.editorMoreOpen = false; return true; }
+        if (S.nt.editorPanel) { S.nt.editorPanel = null; return true; }
         if (S.nt.openNoteId) { closeNote(S.nt); return true; }
         if (S.nt.optionsOpen) { S.nt.optionsOpen = false; return true; }
         if (S.nt.folderForm) { S.nt.folderForm = null; return true; }
         if (S.nt.searchOpen && S.nt.subview === "List") { closeNoteSearch(S.nt); return true; }
       }
-      if (S.nt.openNoteId) { S.nt.openNoteId = null; S.nt.editorMoreOpen = false; return true; }
+      if (S.nt.openNoteId) { S.nt.openNoteId = null; S.nt.editorPanel = null; return true; }
       if (S.nt.selectMode) { S.nt.selectMode = false; S.nt.selectedIds = []; return true; }
       if (S.nt.subview !== "List") { S.nt.subview = "List"; return true; }
     }
