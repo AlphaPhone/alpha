@@ -1,4 +1,4 @@
-import type { ReactNode, Ref } from "react";
+import type { ReactElement, ReactNode, Ref } from "react";
 import * as AlertDialogPrimitive from "@radix-ui/react-alert-dialog";
 import { cn } from "../lib/cn.ts";
 import { useLayerRef, usePortalContainer } from "../lib/layers.tsx";
@@ -17,7 +17,7 @@ type ScreenReview = {
 type GoingAhead =
   | {
     /** The words on the button that goes ahead. */
-    confirmLabel: string;
+    confirmLabel: string | ReactElement;
     /** Called by the button that goes ahead; the parent then closes the dialog, at once or when the work is done. */
     onConfirm: () => void;
   }
@@ -35,7 +35,7 @@ export type ConfirmDialogProps = GoingAhead & {
   /** What going ahead does, where the title leaves it open. */
   children?: ReactNode;
   /** The words on the button that backs out. */
-  cancelLabel?: string;
+  cancelLabel?: string | ReactElement;
   /** Marks going ahead as something that cannot be taken back. */
   destructive?: boolean;
   /** While the work `onConfirm` started is in flight: the confirm button spins, and nothing backs out or presses it again. */

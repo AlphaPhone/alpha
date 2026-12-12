@@ -62,6 +62,7 @@ export interface TelephonyScene {
   beforeThreadPage?: (cursor: string | undefined) => Promise<void> | undefined;
   /** How many messages Android lists on one page, when fewer than Alpha asks for. */
   messagePageLimit?: number;
+  beforeMarkThreadRead?: () => void;
   /** Leaves the staged SMS deletion open so the owner can Undo. */
   holdMessageDeletion: boolean;
   /** What reaches Alpha when it asks Android to stage a deletion. */
@@ -418,9 +419,11 @@ function telephony(world: TelephonyScene): Faked {
         return Promise.resolve(options?.includeAddress ? { status: "found", address: newest.address, threadId: `thread:${newest.thread}` } : { status: "found", numberEnding: newest.address.slice(-4) });
       },
       markThreadRead: ({ threadId, throughDate }) => {
+        world.beforeMarkThreadRead?.();
+        if (!world.defaultSms) return Promise.resolve({ defaultSmsApp: false, updated: 0 });
         const unread = world.texts.filter((one) => `thread:${one.thread}` === threadId && one.box === "inbox" && !one.read && one.date <= throughDate);
         for (const one of unread) one.read = true;
-        return Promise.resolve({ defaultSmsApp: world.defaultSms, updated: unread.length });
+        return Promise.resolve({ defaultSmsApp: true, updated: unread.length });
       },
       deleteMessage: (asked) => {
         world.deletionAttempts.push(asked.id);

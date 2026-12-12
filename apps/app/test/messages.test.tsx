@@ -397,9 +397,24 @@ describe("Messages on an Alpha image", () => {
     await ready(alpha.runtime, Messages, "Messages state", () => world.telephony.texts[1].read);
     await hardware("home");
     await ready(alpha.runtime, Messages, "Messages state", (s) => s.unread === 1);
+
+    // spec/app/messages/index.md, "Story: Read a conversation"; spec/app/messages/index.md, "Messages are marked read only from the open conversation's newest read that showed them, and only where Alpha is the SMS app"
+    let attempts = 0;
+    world.telephony.beforeMarkThreadRead = () => {
+      attempts += 1;
+      if (attempts === 1) world.telephony.defaultSms = false;
+    };
     await openUnreadCard();
-    await ready(alpha.runtime, Messages, "Messages state", (s) => s.front && s.pane === "Conversation" && s.page.status === "Loaded" && s.shown.rows === 1);
-    await ready(alpha.runtime, Messages, "Messages state", () => world.telephony.texts[0].read);
+    await ready(alpha.runtime, Messages, "SMS role lost just before marking read", (s) => s.front && s.pane === "Conversation" && s.page.status === "Loaded" && s.shown.rows === 1 && attempts > 0);
+    expect(world.telephony.texts[0].read).toBe(false);
+    await drawn(() => world.telephony.changed());
+    await ready(alpha.runtime, Messages, "Conversation refreshed without SMS role", (s) => s.page.status === "Loaded" && s.shown.rows === 1 && !s.smsApp);
+    expect(attempts).toBe(1);
+    expect(world.telephony.texts[0].read).toBe(false);
+    world.telephony.defaultSms = true;
+    await drawn(() => world.telephony.changed());
+    await ready(alpha.runtime, Messages, "Conversation read after regaining SMS role", (s) => s.smsApp && world.telephony.texts[0].read);
+    expect(attempts).toBe(2);
 
     const title = () => document.querySelector("[data-alpha-messages-title]")?.textContent;
     expect(title()).toBe("Maya Chen");

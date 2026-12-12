@@ -226,7 +226,12 @@ it("reviews only the newest missed morning digest and retires the offer once acc
   const offer = action("Run missed digest");
   await expect.element(offer).toHaveAttribute("data-quint", "reviewRunNow");
   await offer.click();
+  await expect.element(action("Cancel").getByText("Cancel")).toHaveAttribute("data-quint", "cancelRunNow");
+  await action("Cancel").click();
+  await expect.element(offer).toBeVisible();
   expect(world.workflows.admissions).toEqual([]);
+  await offer.click();
+  await expect.element(action("Run now").getByText("Run now")).toHaveAttribute("data-quint", "confirmRunNow");
   await action("Run now").click();
   await expect.poll(() => world.workflows.admissions.map((attempt) => attempt.version)).toEqual(["monthly-statement-v3"]);
   await expect.element(action("Run now")).not.toBeInTheDocument();
