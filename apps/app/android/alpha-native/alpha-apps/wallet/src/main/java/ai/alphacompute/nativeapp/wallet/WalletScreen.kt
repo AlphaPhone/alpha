@@ -200,7 +200,7 @@ internal fun WalletScreen(
             )
             IconButton(
                 onClick = onRefresh,
-                enabled = activeTab == WalletSectionTab.PASSES || !uiState.isLoading,
+                enabled = activeTab == WalletSectionTab.PASSES || !uiState.isCryptoBusy,
                 modifier = Modifier.size(44.dp),
             ) {
                 if (activeTab == WalletSectionTab.CRYPTO && uiState.isLoading) {
@@ -275,7 +275,7 @@ internal fun WalletScreen(
                             title = "Sign in to open your wallet",
                             subtitle = null,
                             primaryLabel = "Try again",
-                            isBusy = uiState.isLoading,
+                            isBusy = uiState.isCryptoBusy,
                             palette = palette,
                             onPrimary = onRefresh,
                         )
@@ -286,7 +286,7 @@ internal fun WalletScreen(
                             title = if (uiState.canHold) "No wallet yet" else "Wallet unavailable on this phone",
                             subtitle = null,
                             primaryLabel = if (uiState.canHold) "Make wallet" else "Check again",
-                            isBusy = uiState.isMutatingCustody || uiState.isLoading,
+                            isBusy = uiState.isCryptoBusy,
                             palette = palette,
                             onPrimary = if (uiState.canHold) onCreateWallet else onRefresh,
                         )
@@ -297,7 +297,7 @@ internal fun WalletScreen(
                             title = "Wallet is off",
                             subtitle = null,
                             primaryLabel = "Turn on",
-                            isBusy = uiState.isMutatingCustody,
+                            isBusy = uiState.isCryptoBusy,
                             palette = palette,
                             onPrimary = { onSwitchWallet(true) },
                         )
@@ -785,7 +785,7 @@ private fun WalletReadyContent(
                         }
                         PendingWalletRequestRow(
                             request = req,
-                            isBusy = uiState.isDeciding,
+                            isBusy = uiState.isCryptoBusy,
                             palette = palette,
                             onReview = { onOpenTransferReview(req.id) },
                             onDecline = { onDeclineTransferRequest(req.id) },
@@ -802,7 +802,7 @@ private fun WalletReadyContent(
                         }
                         PendingAgentApprovalRow(
                             item = approval,
-                            isBusy = uiState.isDeciding,
+                            isBusy = uiState.isCryptoBusy,
                             palette = palette,
                             onApprove = { onResolveAgentApproval(approval, true) },
                             onDecline = { onResolveAgentApproval(approval, false) },
@@ -922,7 +922,7 @@ private fun WalletReadyContent(
             ) {
                 TextButton(
                     onClick = onTurnOff,
-                    enabled = !uiState.isMutatingCustody,
+                    enabled = !uiState.isCryptoBusy,
                 ) {
                     Text(
                         text = "Turn wallet off",

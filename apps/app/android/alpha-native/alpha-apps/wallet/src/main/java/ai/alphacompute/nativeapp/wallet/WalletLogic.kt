@@ -70,11 +70,16 @@ data class WalletUiState(
 ) {
     val selectedPass: WalletPassRecord?
         get() = selectedPassId?.let { id -> passes.firstOrNull { it.id == id } }
+
+    val isCryptoBusy: Boolean
+        get() = isLoading || isMutatingCustody || isDeciding
+
     val canSend: Boolean
-        get() = custody == WalletCustody.READY && !isLoading && !isMutatingCustody && sendableHoldings.isNotEmpty()
+        get() = custody == WalletCustody.READY && !isCryptoBusy && sendableHoldings.isNotEmpty()
 
     val canReceive: Boolean
-        get() = (custody == WalletCustody.READY || custody == WalletCustody.UNAVAILABLE) && accounts.isNotEmpty()
+        get() = !isCryptoBusy && (custody == WalletCustody.READY || custody == WalletCustody.UNAVAILABLE) &&
+            accounts.isNotEmpty()
 
     val totalPendingApprovalsCount: Int
         get() = pendingRequests.size + pendingAgentApprovals.size
@@ -162,9 +167,11 @@ class WalletStore(
     )
 
     suspend fun refresh() {
+        val connected = apiClient.isAgentLinked
+        if (connected && (_uiState.value.isMutatingCustody || _uiState.value.isDeciding)) return
         val generation = ++refreshGeneration
         val bioAvailable = biometricAuthenticator.isDeviceBiometricAvailable()
-        if (!apiClient.isAgentLinked) {
+        if (!connected) {
             sheetGeneration++
             _uiState.update { it.resetCrypto().copy(biometricAvailable = bioAvailable) }
             return
@@ -282,77 +289,52 @@ class WalletStore(
         }
     }
 
-    suspend fun createWallet() {
-        if (_uiState.value.isMutatingCustody || _uiState.value.isDeciding) return
-        val generation = ++refreshGeneration
-        _uiState.update { it.copy(isMutatingCustody = true, errorMessage = null, noticeMessage = null) }
-        try {
-            when (val res = apiClient.createWallet()) {
-                is WalletApiResult.Ok -> {
-                    if (generation != refreshGeneration) return
-                    _uiState.update {
-                        it.resetCrypto().copy(
-                            isLoading = res.data.custody == WalletCustody.READY,
-                            custody = res.data.custody,
-                            canHold = res.data.canHold,
-                            accounts = res.data.accounts,
-                            noticeMessage = "Alpha Wallet created and sealed on device.",
-                        )
-                    }
-                    if (res.data.custody == WalletCustody.READY) {
-                        loadWalletDetails(generation)
-                    }
-                }
-                is WalletApiResult.Refused -> {
-                    _uiState.update { it.copy(isMutatingCustody = false, errorMessage = res.message) }
-                }
-                is WalletApiResult.Unavailable -> {
-                    _uiState.update { it.copy(isMutatingCustody = false, errorMessage = res.message) }
-                }
-            }
-        } catch (e: CancellationException) {
-            _uiState.update { it.copy(isMutatingCustody = false) }
-            throw e
-        }
+    suspend fun createWallet() = changeCustody("Alpha Wallet created and sealed on device.") {
+        apiClient.createWallet()
     }
 
-    suspend fun switchWallet(on: Boolean) {
-        if (_uiState.value.isMutatingCustody || _uiState.value.isDeciding) return
-        val generation = ++refreshGeneration
+    suspend fun switchWallet(on: Boolean) = changeCustody(if (on) "Wallet turned on." else "Wallet paused.") {
         closeSheet()
+        apiClient.switchWallet(on)
+    }
+
+    private suspend fun changeCustody(
+        notice: String,
+        mutate: suspend () -> WalletApiResult<WalletStatusPayload>,
+    ) {
+        if (_uiState.value.isCryptoBusy) return
+        val generation = ++refreshGeneration
         _uiState.update { it.copy(isMutatingCustody = true, errorMessage = null, noticeMessage = null) }
         try {
-            when (val res = apiClient.switchWallet(on)) {
+            val result = mutate()
+            if (generation != refreshGeneration) return
+            when (result) {
                 is WalletApiResult.Ok -> {
-                    if (generation != refreshGeneration) return
+                    val status = result.data
+                    val ready = status.custody == WalletCustody.READY
                     _uiState.update {
                         it.resetCrypto().copy(
-                            isLoading = res.data.custody == WalletCustody.READY,
-                            custody = res.data.custody,
-                            canHold = res.data.canHold,
-                            accounts = res.data.accounts,
-                            noticeMessage = if (on) "Wallet turned on." else "Wallet paused.",
+                            isLoading = ready,
+                            custody = status.custody,
+                            canHold = status.canHold,
+                            accounts = status.accounts,
+                            noticeMessage = notice,
                         )
                     }
-                    if (res.data.custody == WalletCustody.READY) {
-                        loadWalletDetails(generation)
-                    }
+                    if (ready) loadWalletDetails(generation)
                 }
-                is WalletApiResult.Refused -> {
-                    _uiState.update { it.copy(isMutatingCustody = false, errorMessage = res.message) }
-                }
-                is WalletApiResult.Unavailable -> {
-                    _uiState.update { it.copy(isMutatingCustody = false, errorMessage = res.message) }
-                }
+                is WalletApiResult.Refused -> _uiState.update { it.copy(errorMessage = result.message) }
+                is WalletApiResult.Unavailable -> _uiState.update { it.copy(errorMessage = result.message) }
             }
-        } catch (e: CancellationException) {
-            _uiState.update { it.copy(isMutatingCustody = false) }
-            throw e
+        } finally {
+            if (generation == refreshGeneration) {
+                _uiState.update { it.copy(isMutatingCustody = false, isLoading = false) }
+            }
         }
     }
 
     fun openReceiveSheet(family: WalletFamily? = null) {
-        if (!_uiState.value.canReceive || _uiState.value.isDeciding) return
+        if (!_uiState.value.canReceive) return
         sheetGeneration++
         _uiState.update { state ->
             val targetFamily = family
@@ -380,7 +362,7 @@ class WalletStore(
 
     fun openSendSheet() {
         val sendable = _uiState.value.sendableHoldings
-        if (!_uiState.value.canSend || _uiState.value.isDeciding || sendable.isEmpty()) return
+        if (!_uiState.value.canSend || sendable.isEmpty()) return
         sheetGeneration++
         val defaultKey = holdingKey(sendable.first())
         _uiState.update {
@@ -426,7 +408,7 @@ class WalletStore(
 
     suspend fun submitSendForReview(): Boolean {
         val state = _uiState.value
-        if (!state.canSend || state.sendDraft.isSubmitting || state.isDeciding || state.activeSheet != WalletSheet.SEND) return false
+        if (!state.canSend || state.sendDraft.isSubmitting || state.activeSheet != WalletSheet.SEND) return false
         val holding = resolveSelectedSendHolding(state) ?: return false
         val recipient = state.sendDraft.recipient.trim()
         val amount = state.sendDraft.amount.trim()
@@ -480,7 +462,7 @@ class WalletStore(
         expected: WalletPendingRequest?,
         selected: WalletHolding?,
     ): Boolean {
-        if (requestId <= 0L || _uiState.value.isDeciding || _uiState.value.custody != WalletCustody.READY) return false
+        if (requestId <= 0L || _uiState.value.isCryptoBusy || _uiState.value.custody != WalletCustody.READY) return false
         val generation = ++sheetGeneration
         _uiState.update {
             it.copy(
@@ -531,7 +513,7 @@ class WalletStore(
         }
 
     private suspend fun confirmApproval(title: String, subtitle: String): Boolean {
-        if (_uiState.value.isDeciding) return false
+        if (_uiState.value.isCryptoBusy) return false
         _uiState.update { it.copy(isDeciding = true, errorMessage = null, noticeMessage = null) }
         var verified = false
         try {
@@ -607,7 +589,7 @@ class WalletStore(
     }
 
     suspend fun declineTransferRequest(requestId: Long): Boolean {
-        if (_uiState.value.isDeciding) return false
+        if (_uiState.value.isCryptoBusy) return false
         _uiState.update { it.copy(isDeciding = true, errorMessage = null) }
         val result = apiClient.decideTransfer(requestId = requestId, approve = false)
         return when (result) {
@@ -635,7 +617,7 @@ class WalletStore(
     }
 
     suspend fun resolveAgentApproval(item: AgentApprovalItem, approve: Boolean): Boolean {
-        if (_uiState.value.isDeciding || item !in _uiState.value.pendingAgentApprovals) return false
+        if (_uiState.value.isCryptoBusy || item !in _uiState.value.pendingAgentApprovals) return false
         if (approve) {
             if (!confirmApproval("Approve Agent Request", item.summary)) return false
             if (item !in _uiState.value.pendingAgentApprovals || !apiClient.isAgentLinked) {
@@ -1187,8 +1169,8 @@ object WalletAgentOpenHandler {
             return false
         }
         val state = store.uiState.value
-        if (state.isLoading || state.isMutatingCustody || state.isReviewLoading ||
-            state.activeSheet == WalletSheet.ADD_PASS || state.isDeciding || state.isImportingPass ||
+        if (state.isCryptoBusy || state.isReviewLoading ||
+            state.activeSheet == WalletSheet.ADD_PASS || state.isImportingPass ||
             state.isSavingPass || state.activeSheet == WalletSheet.REVIEW_TRANSFER ||
             (state.activeSheet == WalletSheet.SEND && (state.sendDraft.isSubmitting ||
                 state.sendDraft.recipient.isNotEmpty() || state.sendDraft.amount.isNotEmpty()))

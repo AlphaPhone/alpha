@@ -51,12 +51,15 @@ internal fun WalletStore.walletScreenSurface(frame: WalletScreenFrame): ScreenSu
                 },
             )
         } else {
-            add(
-                ScreenControl.Button("Refresh wallet") {
-                    refresh()
-                    true
-                },
-            )
+            if (!state.isCryptoBusy) {
+                add(
+                    ScreenControl.Button("Refresh wallet") {
+                        if (state !== uiState.value) return@Button false
+                        refresh()
+                        true
+                    },
+                )
+            }
             if (state.canReceive) {
                 add(
                     ScreenControl.Button("Receive") {

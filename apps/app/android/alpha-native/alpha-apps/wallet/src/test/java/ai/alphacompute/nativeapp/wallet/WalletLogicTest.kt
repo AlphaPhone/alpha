@@ -12,6 +12,7 @@ import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -404,6 +405,97 @@ class WalletLogicTest {
         store.switchWallet(on = true)
         assertEquals(WalletCustody.READY, store.uiState.value.custody)
         assertTrue(store.uiState.value.canSend)
+    }
+
+    @Test
+    fun refreshAndOtherCommandsCannotSupersedeWalletCreationOrSwitch() = runTest {
+        for (creating in listOf(true, false)) {
+            val probe = FakeWalletAgentBroker(custody = if (creating) "none" else "ready")
+            val store = WalletStore(BinderWalletApiClient(probe), FakeBiometric())
+            store.refresh()
+            val gate = CompletableDeferred<Unit>()
+            probe.intercept = { frame ->
+                if (frame.method == "POST") gate.await()
+                null
+            }
+            val operation = launch(start = CoroutineStart.UNDISPATCHED) {
+                if (creating) store.createWallet() else store.switchWallet(false)
+            }
+            val busy = store.uiState.value
+            assertTrue(busy.isMutatingCustody)
+            assertFalse(busy.canReceive || busy.canSend)
+            val actions = ScreenActions<Any, WalletScreenFrame>(store::walletScreenSurface)
+            val surface = requireNotNull(actions.offer(Any(), WalletScreenFrames().capture(busy)))
+            assertFalse(surface.targets.any { it.label in listOf("Refresh wallet", "Send", "Receive") })
+            val calls = probe.recordedCalls.toList()
+            probe.intercept = { null }
+            store.refresh()
+            store.createWallet()
+            store.switchWallet(true)
+            assertFalse(store.declineTransferRequest(42))
+            assertFalse(store.openTransferReview(42))
+            assertEquals(calls, probe.recordedCalls)
+            gate.complete(Unit)
+            operation.join()
+            assertFalse(store.uiState.value.isCryptoBusy)
+            assertEquals(if (creating) WalletCustody.READY else WalletCustody.OFF, store.uiState.value.custody)
+        }
+    }
+
+    @Test
+    fun pendingRefreshBlocksCustodyChangesAndCancelledDetailsCanRetry() = runTest {
+        val probe = FakeWalletAgentBroker(custody = "off")
+        val store = WalletStore(BinderWalletApiClient(probe), FakeBiometric())
+        val status = CompletableDeferred<Unit>()
+        probe.intercept = { frame ->
+            if (frame.method == "GET") status.await()
+            null
+        }
+        val refresh = launch(start = CoroutineStart.UNDISPATCHED) { store.refresh() }
+        assertTrue(store.uiState.value.isLoading)
+        store.switchWallet(true)
+        store.createWallet()
+        assertEquals(listOf("GET" to WalletApiPaths.WALLET), probe.recordedCalls)
+        status.complete(Unit)
+        refresh.join()
+        assertFalse(store.uiState.value.isCryptoBusy)
+        val details = CompletableDeferred<Unit>()
+        probe.intercept = { frame ->
+            if (frame.path == WalletApiPaths.HOLDINGS) details.await()
+            null
+        }
+        val switching = launch(start = CoroutineStart.UNDISPATCHED) { store.switchWallet(true) }
+        assertTrue(store.uiState.value.isLoading)
+        switching.cancel()
+        switching.join()
+        assertFalse(store.uiState.value.isCryptoBusy)
+        probe.intercept = { null }
+        store.refresh()
+        assertTrue(store.uiState.value.canSend)
+    }
+
+    @Test
+    fun failedSwitchAfterDetachCannotOverwriteNewWalletState() = runTest {
+        val probe = FakeWalletAgentBroker()
+        val store = WalletStore(BinderWalletApiClient(probe), FakeBiometric())
+        store.refresh()
+        val gate = CompletableDeferred<Unit>()
+        probe.intercept = { frame ->
+            if (frame.path == WalletApiPaths.SWITCH) {
+                gate.await()
+                BrokerResponseFrame(frame.callId, 409, """{"error":"stale"}""")
+            } else null
+        }
+        val switching = launch(start = CoroutineStart.UNDISPATCHED) { store.switchWallet(false) }
+        assertTrue(store.uiState.value.isMutatingCustody)
+        store.detachCrypto()
+        store.refresh()
+        val fresh = store.uiState.value
+        gate.complete(Unit)
+        switching.join()
+        assertTrue(store.uiState.value === fresh)
+        assertFalse(fresh.isCryptoBusy)
+        assertTrue(fresh.canSend)
     }
 
     @Test

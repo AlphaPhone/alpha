@@ -316,7 +316,7 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
         super.onResume()
         isActivityResumed = true
         if (loaded && activeSession != null && activeSession === transport.ownerSession.value &&
-            !store.uiState.value.isDeciding && !store.uiState.value.isLoading
+            !store.uiState.value.isCryptoBusy
         ) {
             val wallet = store
             sessionScope.launch { wallet.refresh() }
