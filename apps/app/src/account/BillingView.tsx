@@ -18,6 +18,7 @@ import type { PlanOffer } from "@elizaos/cloud";
 import { authorityOf, type InvoiceEntry } from "./bridge.vibe";
 import { formatDate, planUsageDescription, formatUsdCents, formatUsdMicros } from "./phone.ts";
 import { billingSubscription } from "./profile.vibe";
+import { permitsAction } from "./change-cloud.vibe";
 import { openInvoiceLink } from "./machines.vibe";
 import { type AccountRuntime, useAccountShelf } from "./useAccount.ts";
 
@@ -298,18 +299,19 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
   if (!sesState || !planState || !billState || !chgState || !codeState) return null;
 
   const signIn = currentSignIn(sesState);
+  const ownerCurrent = signIn > 0 && sesState.work === "Resting" && sesState.store.status !== "Loading"
+    && shelf.identity !== undefined && authorityOf(shelf.identity) === sesState.authority;
   const isMember = planState.standing === "Member";
   const personalCompute = shelf.subscription?.complimentaryCompute && (isMember || planState.standing === "Funded");
   const includedUsage = shelf.snapshot?.includedPlanUsage === true;
   const meteredUsage = shelf.snapshot !== undefined && !includedUsage
     && (isMember || planState.standing === "Funded" || planState.standing === "Unfunded");
   const lifetimePlan = includedUsage && shelf.snapshot?.plan.source === "grant" && shelf.snapshot.plan.effectiveUntil === null;
-  const managingSubscription = isMember ? billingSubscription(shelf.snapshot) : undefined;
+  const managingSubscription = isMember && ownerCurrent ? billingSubscription(shelf.snapshot) : undefined;
   const billingTier = managingSubscription?.planKey === "pro_monthly" ? "Pro" : "Plus";
   const localAiActive = shelf.aiMode === "local" && !aiOn(planState);
   const otherTier = billingTier === "Pro" ? "Plus" : "Pro";
-  const offersCurrent = signIn > 0 && sesState.work === "Resting" && sesState.store.status !== "Loading"
-    && billState.offers.status === "Loaded" && shelf.identity !== undefined && authorityOf(shelf.identity) === sesState.authority;
+  const offersCurrent = ownerCurrent && billState.offers.status === "Loaded";
   const billingBusy = !billingQuiet(billState);
   // spec/app/account/billing.md, "Coming back to Alpha with a visit open confirms and checks once for that visit"
   const checkPayment = { type: "checkPayment", now: untimed } as const;
@@ -393,7 +395,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
                 <Button
                   size="sm"
                   consequence="outward"
-                  disabled={!change.can({ type: "reviewChange", tier: otherTier, member: isMember, tierNow: billingTier, revision: planState.revision, authorized: shelf.billingAuthorized, elsewhere: billingBusy || codesBusy })}
+                  disabled={!permitsAction(managingSubscription, otherTier === "Pro" ? "upgrade" : "downgrade") || !change.can({ type: "reviewChange", tier: otherTier, member: isMember, tierNow: billingTier, revision: planState.revision, authorized: shelf.billingAuthorized, elsewhere: billingBusy || codesBusy })}
                   onClick={() => { void change.send({ type: "reviewChange", tier: otherTier, member: isMember, tierNow: billingTier, revision: planState.revision, authorized: shelf.billingAuthorized, elsewhere: billingBusy || codesBusy }); }}
                 >
                   Switch to {otherTier}
@@ -403,7 +405,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
                 size="sm"
                 variant="ghost"
                 consequence="destructive"
-                disabled={!change.can({ type: "askCancel", member: isMember, ending: planState.ending, elsewhere: billingBusy || codesBusy })}
+                disabled={!permitsAction(managingSubscription, "cancel") || !change.can({ type: "askCancel", member: isMember, ending: planState.ending, elsewhere: billingBusy || codesBusy })}
                 onClick={() => { void change.send({ type: "askCancel", member: isMember, ending: planState.ending, elsewhere: billingBusy || codesBusy }); }}
               >
                 Cancel plan
@@ -413,7 +415,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
           {managingSubscription && planState.ending ? (
             <Button
               size="sm"
-              disabled={!change.can({ type: "keepPlan", member: isMember, ending: planState.ending, revision: planState.revision, authorized: shelf.billingAuthorized, elsewhere: billingBusy || codesBusy })}
+              disabled={!permitsAction(managingSubscription, "undo") || !change.can({ type: "keepPlan", member: isMember, ending: planState.ending, revision: planState.revision, authorized: shelf.billingAuthorized, elsewhere: billingBusy || codesBusy })}
               onClick={() => { void change.send({ type: "keepPlan", member: isMember, ending: planState.ending, revision: planState.revision, authorized: shelf.billingAuthorized, elsewhere: billingBusy || codesBusy }); }}
             >
               Keep plan
@@ -502,9 +504,11 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
         billing={billing}
       />
 
-      {meteredUsage && <AddCredits billing={billing} signIn={signIn} elsewhere={changeBusy || codesBusy} />}
+      {ownerCurrent && meteredUsage && <AddCredits key={`funds-${signIn}`} billing={billing} signIn={signIn} elsewhere={changeBusy || codesBusy} />}
 
-      <CodesCard showRedemption={meteredUsage} runtime={runtime} signIn={signIn} elsewhere={billingBusy || changeBusy} />
+      {ownerCurrent && codeState.authority === shelf.identity?.credentialId && (
+        <CodesCard key={signIn} showRedemption={meteredUsage} runtime={runtime} signIn={signIn} elsewhere={billingBusy || changeBusy} />
+      )}
 
       <ConfirmDialog
         open={chgState.step === "Quoted" && chgState.change.showing}
@@ -515,7 +519,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
         onCancel={() => { void change.send({ type: "notNow" }); }}
       >
         {shelf.quote
-          ? `${formatUsdCents(shelf.quote.review.dueNow.amountDueCents)} now · ${formatUsdCents(shelf.quote.review.recurringEstimate.amountDueCents)}/mo`
+          ? `${formatUsdCents(shelf.quote.answer.review.dueNow.amountDueCents)} now · ${formatUsdCents(shelf.quote.answer.review.recurringEstimate.amountDueCents)}/mo`
           : undefined}
       </ConfirmDialog>
 

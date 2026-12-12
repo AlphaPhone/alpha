@@ -190,6 +190,42 @@ test("the lab restores both initial consent states after explicit capture, activ
   }
 });
 
+test.each(["settled", "changed window", "changed draft"])(
+  'the attachment control must clear the keyboard in the same sheet and draft with %s (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")',
+  async scenario => {
+    const fixture = lab(true, true);
+    const read = fixture.adb;
+    let waiting = false;
+    let observations = 0;
+    let clearSince = 0;
+    let firstTap = 0;
+    fixture.adb = (...args) => {
+      if (args.join(" ") === "shell input tap 20 15" && !firstTap) firstTap = Date.now();
+      const reply = read(...args);
+      if (fixture.actions.includes("20")) return reply;
+      if (reply.includes("mode=SHEET") && reply.includes("seeScreen=false")) {
+        waiting = true;
+        if (scenario === "changed draft" && observations > 0) return reply.replace("composerRevision=0", "composerRevision=1");
+      }
+      if (!waiting || !reply.includes("mCurrentFocus=") || !reply.includes(sheet)) return reply;
+      if (++observations <= 2) return reply + "\nDisplay: mDisplayId=0\nWindowInsetsStateController\n"
+        + "InsetsSource id=1 type=ime frame=[0,1][100,100] visible=true\nControl map:";
+      clearSince ||= Date.now();
+      return scenario === "changed window" ? reply.replace("Window{42", "Window{43") : reply;
+    };
+    const result = await exercise(fixture);
+    expect(result.ok, JSON.stringify(result)).toBe(scenario === "settled");
+    if (scenario === "settled") {
+      expect(clearSince).toBeGreaterThan(0);
+      expect(firstTap - clearSince).toBeGreaterThanOrEqual(650);
+      expect(fixture.actions.filter(action => action === "20")).toHaveLength(5);
+    } else {
+      expect(firstTap).toBe(0);
+    }
+    expect(fixture.restored()).toBe(true);
+  },
+);
+
 test("an intervening keyboard prevents an attachment tap from typing in the composer", async () => {
   const fixture = lab(true, true);
   const read = fixture.adb;
@@ -201,7 +237,7 @@ test("an intervening keyboard prevents an attachment tap from typing in the comp
   };
   const result = await exercise(fixture);
   expect(result.ok).toBe(false);
-  expect(JSON.stringify(result)).toContain("keyboard covers");
+  expect(JSON.stringify(result)).toContain("keyboard covers the attach control");
   expect(fixture.actions).not.toContain("20");
   expect(fixture.restored()).toBe(true);
 });

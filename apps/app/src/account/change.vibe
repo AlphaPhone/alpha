@@ -8,7 +8,7 @@ import { Cloud, openCloudInvoice } from "../platform/index.vibe"
 import { Attempts } from "../runtime/index.vibe"
 import { answer, contained, due, type Job, reacting, run, untimed } from "../runtime/index.vibe"
 import { type BillingVerification, billingSession, BillingSession, reviewedBuyer } from "./change-authority.vibe"
-import { bindCommand, type CommandBinding, CommandBindingSchema, matchesCommand, planTier, type PlanAction, type PlanDirection, readInvoice, readQuote, type ReviewedQuote, sendPlanAction } from "./change-cloud.vibe"
+import { bindCommand, type CommandBinding, CommandBindingSchema, matchesCommand, permitsAction, planTier, samePlan, type PlanAction, type PlanDirection, readInvoice, readQuote, type ReviewedQuote, sendPlanAction } from "./change-cloud.vibe"
 import { accountIsInFront, AccountWrites, billingSubscription, type Buyer, buyerOf, sameBuyer, signInOf } from "./profile.vibe"
 
 type Choice = "Upgrade" | "Downgrade" | "Cancel" | "Keep"
@@ -47,12 +47,6 @@ const changeWords = Layer.sync(ChangeReviewPort, () => {
 
 type View = Effect.Services<typeof accountIsInFront>
 type Inputs = View | Cloud | Change.Machine | ChangeReviewPort | BillingSession | Billing.Machine | Codes.Machine | AccountWrites | KeyValueStore.KeyValueStore
-
-function samePlan(basis: SnapshotSubscription, live: SnapshotSubscription | null | undefined): boolean {
-  return live !== null && live !== undefined && live.id === basis.id && live.revision === basis.revision &&
-    live.planKey === basis.planKey && live.status === basis.status && live.periodEnd === basis.periodEnd &&
-    live.pendingPlanKey === basis.pendingPlanKey && live.cancelAtPeriodEnd === basis.cancelAtPeriodEnd
-}
 
 effect function holdingAccount(): boolean!!(Billing.Machine | Codes.Machine) {
   const bill = try (try Billing.Machine).get()
@@ -135,13 +129,8 @@ export effect function chooseChange(choice: Choice, subscription: SnapshotSubscr
     const shelf = try ChangeReviewPort
     const previous = try shelf.get()
     const state = try machine.get()
-    const tier = planTier(subscription)
-    const direction = directionOf(choice)
-    if (tier === undefined || !Change.quiet(state) ||
-        (direction !== undefined && (subscription.status !== "active" || subscription.pendingPlanKey !== null ||
-          (direction === "upgrade" ? tier !== "Plus" : tier !== "Pro"))) ||
-        (direction === undefined && (!subscription.control.eligible || subscription.control.action !== (choice === "Cancel" ? "cancel" : "undo") ||
-          subscription.control.expectedSubscriptionRevision !== subscription.revision))) return false
+    const action = directionOf(choice) ?? (choice === "Cancel" ? "cancel" : "undo")
+    if (!Change.quiet(state) || !permitsAction(subscription, action)) return false
     try shelf.set({ selection })
     const accepted = choice === "Cancel"
       ? try contained(machine.send({ type: "askCancel", member: true, ending: subscription.cancelAtPeriodEnd, elsewhere: false }), "reviewing cancellation")
@@ -181,7 +170,7 @@ effect function quote(ticket: number, revision: number): Change.Event!!Inputs {
   const direction = directionOf(selected.choice)
   if (direction === undefined) return refused
   const cloud = try Cloud
-  const fetched = readQuote(cloud, selected.buyer, selected.subscription, direction) catch () => undefined
+  const fetched = readQuote((request) => cloud.callBillingFor(request, selected.buyer.credentialId), selected.buyer, selected.subscription, direction) catch () => undefined
   if (fetched === undefined || selected !== (try shelf.get()).selection || !(try liveSelection(selected))) return refused
   try shelf.set({ ...state, quote: fetched })
   return { type: "quoted", ticket, ok: true, quote: ticket, ends: fetched.answer.review.expiresAt }
@@ -296,7 +285,7 @@ export effect function payInvoice(): void!!Inputs {
   if (payment === undefined || !(try accountIsInFront)) return
   const cloud = try Cloud
   if (!sameBuyer(payment.buyer, try reviewedBuyer(cloud))) return
-  const invoice = try readInvoice(cloud, payment.buyer, payment.command)
+  const invoice = try readInvoice((request) => cloud.callBillingFor(request, payment.buyer.credentialId), payment.command)
   if (invoice === undefined || (try shelf.get()).payment !== payment || !(try accountIsInFront) ||
       !sameBuyer(payment.buyer, try reviewedBuyer(cloud))) return
   try openCloudInvoice(invoice)

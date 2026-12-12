@@ -1,5 +1,5 @@
 // spec/app/account/session.md, "Story: Hold the account signed in"; spec/app/account/session.md, "Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it"; spec/app/account/signIn.md, "Story: Choose how to sign in"; spec/app/account/provider.md, "Story: Use my own key"; spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/google.md, "Story: See my Google accounts"
-import type { BillingSnapshot, PlanChangeReview, PlanOffer, Referral, SubscriptionView } from "@elizaos/cloud"
+import type { BillingSnapshot, PlanOffer, Referral, SubscriptionView } from "@elizaos/cloud"
 
 /** One billing invoice row returned by `GET /api/v1/billing/invoices`. */
 export interface InvoiceEntry {
@@ -50,6 +50,7 @@ import {
   writeModeChosen,
 } from "../platform/index.vibe"
 import { type Shelf, createShelf } from "../runtime/index.vibe"
+import type { ReviewedQuote } from "./change-cloud.vibe"
 import { accountIdNumber, toMillis } from "./clock.vibe"
 import { canWriteSharedAccountPreferences } from "../surface.ts"
 
@@ -140,11 +141,8 @@ export interface ConnectedGoogleAccount {
 }
 
 /** Active plan change quote details retained for the review confirmation dialog. */
-export interface ActiveQuote {
+export interface ActiveQuote extends ReviewedQuote {
   readonly number: number
-  readonly quoteId: string
-  readonly kind: "upgrade" | "downgrade"
-  readonly review: PlanChangeReview["review"]
 }
 
 /** Snapshot of non-machine display metadata rendered alongside generated machines. */
