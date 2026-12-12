@@ -757,15 +757,12 @@ public final class AlphaLocalInferenceHost {
 
                     int stopIndex = firstStopIndex(accumulated, stops);
                     if (stopIndex >= 0) {
-                        if (deltaConsumer != null && stopIndex > emittedOffset) {
-                            deltaConsumer.onDelta(accumulated.substring(emittedOffset, stopIndex));
-                        }
                         accumulated.setLength(stopIndex);
-                        emittedOffset = stopIndex;
                         break;
                     }
                     if (deltaConsumer != null) {
-                        int safeEnd = Math.max(emittedOffset, accumulated.length() - maxStopLen);
+                        int safeEnd = AlphaLocalChatTemplate.safeDeltaEnd(
+                            accumulated, emittedOffset, accumulated.length() - maxStopLen);
                         if (safeEnd > emittedOffset) {
                             deltaConsumer.onDelta(accumulated.substring(emittedOffset, safeEnd));
                             emittedOffset = safeEnd;
@@ -775,7 +772,8 @@ public final class AlphaLocalInferenceHost {
                 }
                 if (deltaConsumer != null && accumulated.length() > emittedOffset
                     && !turn.stopped()) {
-                    deltaConsumer.onDelta(accumulated.substring(emittedOffset));
+                    String visible = AlphaLocalChatTemplate.stripPrivateChannels(accumulated.substring(emittedOffset));
+                    if (!visible.isEmpty()) deltaConsumer.onDelta(visible);
                 }
                 if (turn.stopped()) {
                     return AlphaLocalChatTemplate.parseOutput(family, accumulated.toString(), promptTokens.length, produced);

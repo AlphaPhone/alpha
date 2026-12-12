@@ -671,7 +671,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
             if (asksForFirefox && canControl && !toolDispatched && firefoxSnapshotId !== undefined) {
               toolDispatched = true;
               const args = { op: { type: "ui_click", snapshotId: firefoxSnapshotId, expectedPackage: firefoxPackage, nodeId: firefoxNode } };
-              const gemmaToolRaw = `<|tool_call>call:DEVICE_CONTROL${JSON.stringify(args)}<tool_call|><end_of_turn>`;
+              const gemmaToolRaw = `<|channel>thought\n<|tool_call>call:DEVICE_CONTROL{}<tool_call|><channel|><|tool_call>call:DEVICE_CONTROL${JSON.stringify(args)}<tool_call|><turn|>`;
               if (op === "generate_stream") {
                 conn.write(`${JSON.stringify({ id, event: "done", ok: true, text: gemmaToolRaw, finishReason: "stop", usage: { promptTokens: 48, completionTokens: 20, totalTokens: 68 } })}\n`);
               } else {

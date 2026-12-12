@@ -1,7 +1,9 @@
 package ai.alphacompute.nativeapp.maps
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
+import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
@@ -15,6 +17,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
@@ -30,6 +33,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,10 +49,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal class MapsTask(application: Application) : AndroidViewModel(application) {
     private val database = AlphaMapsDatabase(application)
-    private val remote = HybridMapsRemoteService(AndroidMapsPlatformBrokerProbe(application), AndroidMapsHttpGateway())
+    private val probe = AndroidBinderBrokerProbe(application)
+    private val sessions = probe.ownerSession
+    private val custody = probe.alertSession
+    val visits = MapsVisits({ sessions.value }, { custody.value?.ownerScope })
+    private fun current() = visits.accepts(visits.current.value)
+    private val remote = HybridMapsRemoteService(AndroidMapsPlatformBrokerProbe(application, ::current), isCurrent = ::current)
     val store = MapsStore(remote, SqliteSavedPlacesPersistence(database), elapsedMs = SystemClock::elapsedRealtime)
     val tiles = AndroidMapsTileLoader(application)
     private val tracker = AndroidMapsLocationTracker(application, ::acceptFix, ::locationLost)
@@ -57,11 +67,36 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
     private var waiting: Job? = null
     private var fine = false
     private var lastRerouteMs: Long? = null
+    private var awaitingOwner: Job? = null
+    private var binding = false
     var pendingIntent: Intent? = null
-    var permissionPending = false
+        private set
+    var permissionVisit: MapsVisits.Visit? = null
+    val permissionPending get() = permissionVisit != null
     var recenterAfterGrant = false
 
+    init {
+        viewModelScope.launch {
+            combine(sessions, custody) { _, _ -> Unit }.collect { refreshOwner() }
+        }
+    }
+
+    private fun refreshOwner(leaving: Boolean = false) {
+        val running = scope != null
+        val changed = visits.refresh(store, leaving) {
+            stopWork()
+            recenterAfterGrant = false
+        }
+        if (changed && running && !leaving) startWork()
+    }
+
     fun start() {
+        binding = runCatching { probe.tryBind({}, {}) }.getOrDefault(false)
+        refreshOwner()
+        if (scope == null) startWork()
+    }
+
+    private fun startWork() {
         if (scope == null) {
             scope = CoroutineScope(viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[Job]))
             tiles.start()
@@ -76,7 +111,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
     }
 
     fun syncLocation(): Boolean {
-        if (scope == null) return false
+        if (scope == null || !current()) return false
         store.expireFix()
         if (!tracker.hasLocationPermission() || !tracker.isLocationEnabled()) {
             locationLost()
@@ -90,6 +125,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
     }
 
     private fun acceptFix(fix: MapsLocationFix) {
+        if (!current()) return
         val current = scope ?: return
         waiting?.cancel()
         val offRoute = store.onUserLocationUpdated(fix.point, fix.accuracyMeters, fix.isApproximate, fix.capturedAtMs)
@@ -162,26 +198,67 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         if (syncLocation()) store.startNavigation(route)
     }
 
+    fun offer(intent: Intent?) {
+        awaitingOwner?.cancel()
+        pendingIntent?.let { AlphaNativeAgentOpenActivity.consumeHandoff(it)?.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY) }
+        pendingIntent = intent
+    }
+
     fun consumeIntent() {
         val intent = pendingIntent ?: return
-        val current = scope ?: return
-        pendingIntent = null
-        AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
-            val route = verified.parseTarget()?.firstSegment()?.lowercase() in setOf("directions", "navigate")
-            current.launch {
-                MapsAgentOpenHandler.apply(store, verified) {
-                    if (route) tracker.awaitInitialLocation(15_000L) else tracker.awaitInitialLocation()
-                }
-            }
+        val signed = intent.action == AlphaAgentOpenContract.ACTION_AGENT_OPEN
+        if (!signed && intent.dataString == null) {
+            pendingIntent = null
             return
         }
-        val parsed = MapsIntentParser.parseUri(intent.dataString) ?: return
-        current.launch {
-            store.handleParsedIntent(parsed) { tracker.awaitInitialLocation(15_000L) }
+        awaitingOwner?.cancel()
+        awaitingOwner = viewModelScope.launch {
+            if (binding && signed) {
+                withTimeoutOrNull(5_000L) { sessions.first { it != null } }
+            } else if (binding && visits.current.value.owner == null) {
+                withTimeoutOrNull(MapsCloudContract.CONNECT_AWAIT_TIMEOUT_MS) {
+                    combine(sessions, custody) { session, owner -> session != null || owner != null }.first { it }
+                }
+            }
+            if (intent !== pendingIntent || scope == null) return@launch
+            refreshOwner()
+            pendingIntent = null
+            val work = scope ?: return@launch
+            val visit = visits.current.value
+            if (signed) {
+                val verified = AlphaNativeAgentOpenActivity.consumeHandoff(intent, visit.session) ?: return@launch
+                val route = verified.parseTarget()?.firstSegment()?.lowercase() in setOf("directions", "navigate")
+                work.launch handoff@{
+                    if (!visits.accepts(visit)) {
+                        verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                        return@handoff
+                    }
+                    MapsAgentOpenHandler.apply(store, verified) {
+                        if (route) tracker.awaitInitialLocation(15_000L) else tracker.awaitInitialLocation()
+                    }
+                }.invokeOnCompletion { failure ->
+                    if (failure != null) verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                }
+            } else {
+                val parsed = MapsIntentParser.parseUri(intent.dataString) ?: return@launch
+                work.launch {
+                    if (visits.accepts(visit)) store.handleParsedIntent(parsed) { tracker.awaitInitialLocation(15_000L) }
+                }
+            }
         }
     }
 
+    fun pause() {
+        awaitingOwner?.cancel()
+    }
+
     fun stop() {
+        offer(null)
+        stopWork()
+        refreshOwner(leaving = true)
+    }
+
+    private fun stopWork() {
         if (scope == null) return
         scope?.cancel()
         scope = null
@@ -194,13 +271,14 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         stop()
+        probe.unbind()
         tracker.close()
         tiles.close()
         database.close()
     }
 }
 
-private class LocationDisclosure(val network: MapsUiState? = null)
+private class LocationDisclosure(val visit: MapsVisits.Visit, val network: MapsUiState? = null)
 
 class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
     private val task by viewModels<MapsTask>()
@@ -208,6 +286,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private var isActivityResumed by mutableStateOf(false)
     private var displayedState: MapsUiState? = null
+    private var displayedVisit: MapsVisits.Visit? = null
     private val screenFrames = MapsScreenFrames()
     private var disclosure by mutableStateOf<LocationDisclosure?>(null)
     private val access by lazy { getSharedPreferences("maps_permission", MODE_PRIVATE) }
@@ -222,7 +301,9 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
     ) { grants ->
         val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        task.permissionPending = false
+        val visit = task.permissionVisit
+        task.permissionVisit = null
+        if (visit == null || !task.visits.accepts(visit)) return@registerForActivityResult
         if (granted) {
             task.recenterAfterGrant = !isActivityResumed
             if (isActivityResumed) task.recenter()
@@ -237,20 +318,26 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
         enableAlphaEdgeToEdge()
 
         contextPublisher = AlphaContextPublisher.create(applicationContext, "maps")
-        if (savedInstanceState == null) task.pendingIntent = intent
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setRecentsScreenshotEnabled(false)
+        if (savedInstanceState == null) task.offer(intent)
+        setIntent(Intent(this, MapsActivity::class.java))
 
         setContent {
+            val visit by task.visits.current.collectAsState()
             val themeMode = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
             AlphaAppTheme(themeMode = themeMode) {
-                val uiState by store.uiState.collectAsState()
+                if (!task.visits.accepts(visit)) return@AlphaAppTheme
+                fun active() = isActivityResumed && task.visits.accepts(visit)
+                val uiState by key(visit) { store.uiState.collectAsState() }
                 val contextSnapshot = remember(uiState) { MapsContextBuilder.fromState(uiState) }
 
-                LaunchedEffect(isActivityResumed, contextSnapshot, disclosure) {
-                    if (isActivityResumed && disclosure == null) contextPublisher.publish(contextSnapshot)
+                LaunchedEffect(visit, isActivityResumed, contextSnapshot, disclosure) {
+                    if (disclosure?.visit !== visit) disclosure = null
+                    if (active() && disclosure == null) contextPublisher.publish(contextSnapshot)
                     else contextPublisher.clear()
                 }
                 val shown = uiState
-                disclosure?.let { dialog ->
+                disclosure?.takeIf { it.visit === visit }?.let { dialog ->
                     val network = dialog.network != null
                     LaunchedEffect(dialog, shown) {
                         if ((network && shown !== dialog.network || !network && shown.locationPermissionGranted) &&
@@ -279,7 +366,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                         dismissButton = { TextButton(onClick = { disclosure = null }) { Text("Cancel") } },
                         confirmButton = {
                             TextButton(onClick = {
-                                if (isActivityResumed && disclosure === dialog) {
+                                if (active() && disclosure === dialog) {
                                     disclosure = null
                                     if (dialog.network != null) task.tryNetwork(dialog.network) else askForLocation()
                                 }
@@ -289,6 +376,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                 }
 
                 BackHandler(enabled = uiState.activeSheet != MapsSheet.NONE || uiState.isNavigating) {
+                    if (!active()) return@BackHandler
                     when {
                         uiState.isNavigating -> store.stopNavigation()
                         uiState.activeSheet == MapsSheet.DIRECTIONS -> store.clearDirections()
@@ -297,6 +385,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                 }
 
                 val activePlace = uiState.selectedPlace
+                fun samePlace() = active() && activePlace != null && activePlace === store.uiState.value.selectedPlace
                 val shownRoute = uiState.activeRoute
                 MapsScreen(
                     uiState = uiState,
@@ -307,39 +396,40 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                         currentScreen()
                     },
                     onScreenRendered = { style ->
+                        displayedVisit = visit
                         displayedState = uiState
                         displayedStyle = style
                         currentScreen()
                     },
-                    onSearchQueryChange = store::updateSearchQuery,
-                    onSubmitSearch = task::search,
-                    onClearSearch = store::clearSearch,
+                    onSearchQueryChange = { if (active()) store.updateSearchQuery(it) },
+                    onSubmitSearch = { if (active()) task.search() },
+                    onClearSearch = { if (active()) store.clearSearch() },
                     onPanAndZoom = { dx, dy, zoomFactor, tileSize ->
-                        store.panAndZoom(dx, dy, zoomFactor, tileSize)
+                        if (active()) store.panAndZoom(dx, dy, zoomFactor, tileSize)
                     },
-                    onZoomIn = { store.zoomBy(1.0) },
-                    onZoomOut = { store.zoomBy(-1.0) },
-                    onSetMapStyle = store::setMapStyle,
-                    onRecenterGps = { handleGpsRecenterTap() },
-                    onLongPressMap = { point -> store.dropPin(point) },
-                    onSelectPlace = { place -> store.selectPlace(place) },
-                    onSelectSavedPlace = store::selectSavedPlace,
-                    onSaveSelectedPlace = { slot -> store.saveSelectedPlace(slot) },
-                    onDeleteSavedPlace = store::deleteSavedPlace,
-                    onRequestDirections = { mode -> task.directions(activePlace, mode) },
-                    onStartNavigation = { if (isActivityResumed) task.guide(shownRoute) },
-                    onAdvanceNavigationStep = store::advanceNavigationStep,
-                    onStopNavigation = store::stopNavigation,
-                    onClearDirections = store::clearDirections,
-                    onCloseSheet = { store.setActiveSheet(MapsSheet.NONE) },
-                    onShareSelectedPlace = { if (activePlace == store.uiState.value.selectedPlace) shareSelectedPlace() },
-                    onCallPhone = { if (activePlace != null && activePlace == store.uiState.value.selectedPlace) dialPlacePhone(it) },
-                    onCopyPhone = { if (activePlace != null && activePlace == store.uiState.value.selectedPlace) copyPlacePhone(it) },
-                    onOpenWebsite = { if (activePlace != null && activePlace == store.uiState.value.selectedPlace) openPlaceWebsite(it) },
-                    onDismissStatus = task::dismissStatus,
+                    onZoomIn = { if (active()) store.zoomBy(1.0) },
+                    onZoomOut = { if (active()) store.zoomBy(-1.0) },
+                    onSetMapStyle = { if (active()) store.setMapStyle(it) },
+                    onRecenterGps = { if (active()) handleGpsRecenterTap(visit) },
+                    onLongPressMap = { if (active()) store.dropPin(it) },
+                    onSelectPlace = { if (active()) store.selectPlace(it) },
+                    onSelectSavedPlace = { if (active()) store.selectSavedPlace(it) },
+                    onSaveSelectedPlace = { if (samePlace()) store.saveSelectedPlace(it) },
+                    onDeleteSavedPlace = { if (active()) store.deleteSavedPlace(it) },
+                    onRequestDirections = { if (active()) task.directions(activePlace, it) },
+                    onStartNavigation = { if (active()) task.guide(shownRoute) },
+                    onAdvanceNavigationStep = { if (active()) store.advanceNavigationStep() },
+                    onStopNavigation = { if (active()) store.stopNavigation() },
+                    onClearDirections = { if (active()) store.clearDirections() },
+                    onCloseSheet = { if (active()) store.setActiveSheet(MapsSheet.NONE) },
+                    onShareSelectedPlace = { if (samePlace()) shareSelectedPlace() },
+                    onCallPhone = { if (samePlace()) dialPlacePhone(it) },
+                    onCopyPhone = { if (samePlace()) copyPlacePhone(it) },
+                    onOpenWebsite = { if (samePlace()) openPlaceWebsite(it) },
+                    onDismissStatus = { if (active()) task.dismissStatus() },
                     onTryNetwork = {
-                        if (isActivityResumed && shown.canTryNetwork && store.uiState.value === shown) {
-                            disclosure = LocationDisclosure(shown)
+                        if (active() && shown.canTryNetwork && store.uiState.value === shown) {
+                            disclosure = LocationDisclosure(visit, shown)
                         }
                     },
                 )
@@ -349,9 +439,9 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
         disclosure = null
-        task.pendingIntent = intent
+        task.offer(intent)
+        setIntent(Intent(this, MapsActivity::class.java))
         if (isActivityResumed) {
             task.syncLocation()
             task.consumeIntent()
@@ -377,6 +467,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
+        task.pause()
         disclosure = null
         displayedState = null
         currentScreen()
@@ -404,10 +495,11 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
     override fun currentScreen(): MapsScreenFrame? {
         val state = displayedState?.takeIf {
             foregroundVisit != null && isActivityResumed && disclosure == null && !task.permissionPending &&
+                displayedVisit?.let(task.visits::accepts) == true &&
                 task.pendingIntent == null && it === store.uiState.value && it.canOfferMapControls()
         }
         val search = searchPills.capture(state?.takeIf { placements.searchVisible() })
-        val frame = screenFrames.capture(state, displayedStyle, search, placements.visibleTargets())
+        val frame = screenFrames.capture(state, displayedStyle, search, placements.visibleTargets(), displayedVisit)
         screenRendered(frame)
         mounted.value = frame
         return frame
@@ -420,19 +512,20 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
         matches: (MapsScreenFrame) -> Boolean,
     ): Boolean? {
         val visit = foregroundVisit ?: return null
+        val owner = displayedVisit ?: return null
         fun confirmed(live: MapsUiState, rendered: MapsScreenFrame?): Boolean? =
-            if (foregroundVisit !== visit || live !== expected) false
+            if (foregroundVisit !== visit || !task.visits.accepts(owner) || live !== expected) false
             else true.takeIf { rendered != null && rendered.state === expected && matches(rendered) }
 
         val result = combine(store.uiState, mounted, ::confirmed).first { it != null }
         return true.takeIf { result == true && confirmed(store.uiState.value, currentScreen()) == true }
     }
 
-    private fun handleGpsRecenterTap() {
+    private fun handleGpsRecenterTap(visit: MapsVisits.Visit) {
         if (!isActivityResumed || disclosure != null) return
         when (store.uiState.value.locateAction(task.hasPermission(), access.getBoolean("asked", false), task.permissionPending)) {
             LocateAction.IGNORE -> Unit
-            LocateAction.EXPLAIN -> disclosure = LocationDisclosure()
+            LocateAction.EXPLAIN -> disclosure = LocationDisclosure(visit)
             LocateAction.RECENTER -> task.recenter()
             LocateAction.SETTINGS -> {
                 val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
@@ -444,7 +537,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
 
     private fun askForLocation() {
         if (task.hasPermission() || task.permissionPending || !isActivityResumed) return
-        task.permissionPending = true
+        task.permissionVisit = task.visits.current.value
         access.edit().putBoolean("asked", true).apply()
         locationPermissionLauncher.launch(
             arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),

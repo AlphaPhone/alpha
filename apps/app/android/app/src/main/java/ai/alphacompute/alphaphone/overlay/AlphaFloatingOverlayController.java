@@ -21,6 +21,7 @@ import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ComponentCallbacks;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -808,6 +809,7 @@ public final class AlphaFloatingOverlayController implements
     private String voicePartialText = "";
     private long composerRevision;
     private volatile boolean seeScreenEnabled;
+    private volatile Object screenConsent = new Object();
     private volatile boolean keyguardHidden;
     private volatile boolean sensitiveHidden;
     private volatile boolean setupHidden;
@@ -2002,7 +2004,7 @@ public final class AlphaFloatingOverlayController implements
             boolean changed = !previousPkg.equals(effectivePkg)
                 || (!previousActivity.isEmpty() && !previousActivity.equals(effectiveAct));
             if (mode == Mode.SHEET && (changed || blockedTarget || shouldHide || keyguardHidden)) {
-                changeUnderlyingScreen(effectivePkg, hasPackage && !blockedTarget && !shouldHide
+                changeUnderlyingScreen(effectivePkg, blockedTarget, hasPackage && !shouldHide
                     && !keyguardHidden && !assistantHidden && !recentsOrSysUi);
             }
             if (recentsOrSysUi) {
@@ -2077,21 +2079,25 @@ public final class AlphaFloatingOverlayController implements
             && screen.browserPage != null && screen.browserPage.publication() > 0);
     }
 
-    private void changeUnderlyingScreen(String pkg, boolean eligible) {
+    private void changeUnderlyingScreen(String pkg, boolean blocked, boolean eligible) {
         var previous = capturedScreen;
         var visit = coreAssistVisit;
+        boolean admitted = visit != null && visit.hasAdmittedOwnedApp();
         boolean canRefresh = visit == null || visit.retireUnderlyingScreen();
         Object presentation = sheetPresentation;
         boolean follow = presentation != null && seeScreenEnabled && !composerBusy() && canRefresh
             && !controlActive && !keyguardHidden && !isSensitiveHidden()
-            && (followingPresentation == presentation || hasScreenForFollow(previous));
+            && (followingPresentation == presentation || admitted || hasScreenForFollow(previous));
         followingPresentation = follow ? presentation : null;
         pendingScreenRefresh = null;
         capturedScreen = null;
         clearLeasePrompt();
         updatePrivacyBadge();
         if (!follow || !eligible) return;
-        new WindowRead(pkg).schedule(180);
+        ComponentName controls = blocked || AlphaControlPolicy.isBlockedTarget(pkg, foregroundActivity)
+            ? new ComponentName(pkg, foregroundActivity) : null;
+        if (controls != null && (visit == null || !AlphaNativeScreen.requiresAppControls(controls))) return;
+        new WindowRead(pkg, controls).schedule(180);
     }
 
     private void stopFollowingScreen() {
@@ -2109,8 +2115,11 @@ public final class AlphaFloatingOverlayController implements
         private final long expires = SystemClock.elapsedRealtime() + 2_000;
         private boolean retried;
 
-        WindowRead(String pkg) {
+        private final ComponentName appControls;
+
+        WindowRead(String pkg, ComponentName appControls) {
             this.pkg = pkg;
+            this.appControls = appControls;
         }
 
         @Override public boolean getAsBoolean() {
@@ -2129,8 +2138,12 @@ public final class AlphaFloatingOverlayController implements
             pendingScreenRefresh = this;
             mainHandler.postDelayed(() -> {
                 if (pendingScreenRefresh != this) return;
-                if (eligibleOnMain()) chatClient.refreshUnderlyingScreen(this, this);
-                else pendingScreenRefresh = null;
+                if (!eligibleOnMain()) pendingScreenRefresh = null;
+                else if (appControls == null) chatClient.refreshUnderlyingScreen(this, this);
+                else {
+                    pendingScreenRefresh = null;
+                    refreshControls(null);
+                }
             }, delayMs);
         }
 
@@ -2152,12 +2165,18 @@ public final class AlphaFloatingOverlayController implements
             capturedScreen = next;
             updatePrivacyBadge();
             if (visit != null && next.ownedDirectActionApp && next.canShare() && next.primaryWindowId > 0) {
-                visit.refreshOwnedScreen(pkg, () -> capturedScreen == next && coreAssistVisit == visit
-                    && sheetPresentation == presentation && followingPresentation == presentation
-                    && seeScreenEnabled && pkg.equals(foregroundPackage)
-                    && activity.equals(foregroundActivity) && generation == interactionGeneration.get()
-                    && !composerBusy() && !isDeviceLocked() && !isSensitiveHidden() && !controlActive);
+                refreshControls(next);
             }
+        }
+
+        private void refreshControls(AlphaOverlayChatClient.ScreenSnapshot snapshot) {
+            if (visit == null) return;
+            visit.refreshOwnedScreen(pkg, appControls, () -> capturedScreen == snapshot && coreAssistVisit == visit
+                && sheetPresentation == presentation && followingPresentation == presentation
+                && seeScreenEnabled && pkg.equals(foregroundPackage)
+                && activity.equals(foregroundActivity) && generation == interactionGeneration.get()
+                && !composerBusy() && !isDeviceLocked() && !isSensitiveHidden() && !controlActive
+                && !assistantForegroundHidden && !systemOverlayHidden);
         }
     }
 
@@ -7515,6 +7534,12 @@ public final class AlphaFloatingOverlayController implements
         dispatchTurnSubmission(text, speakReply, sentQuote, sentAttachments, true);
     }
 
+    BooleanSupplier currentAssistConsent(AlphaVoiceInteractionSession.CoreAssistVisit visit) {
+        Object consent = screenConsent;
+        if (!seeScreenEnabled || visit == null || visit != coreAssistVisit) return () -> false;
+        return () -> visit == coreAssistVisit && seeScreenEnabled && consent == screenConsent;
+    }
+
     private void dispatchTurnSubmission(
         String text,
         boolean speakReply,
@@ -7543,20 +7568,21 @@ public final class AlphaFloatingOverlayController implements
         updatePillAppearance();
         scrollToLatestMessage();
         AlphaVoiceInteractionSession.CoreAssistVisit visit = coreAssistVisit;
+        BooleanSupplier permitted = currentAssistConsent(visit);
         AlphaOverlayChatClient.NotesReader notes = visit == null ? null : (current, reply) ->
             mainHandler.post(() -> {
                 View sheetHost = activeSheetHostView();
-                if (!current.getAsBoolean() || coreAssistVisit != visit || mode != Mode.SHEET
-                    || !seeScreenEnabled || sheetHost == null || !sheetHost.isShown()) {
+                if (!current.getAsBoolean() || !permitted.getAsBoolean() || mode != Mode.SHEET
+                    || sheetHost == null || !sheetHost.isShown()) {
                     reply.accept(null);
                     return;
                 }
                 visit.describe(description -> reply.accept(description == null ? null
                     : new AlphaNativeScreen.Description(description.metadata(), description.summary(),
-                        () -> current.getAsBoolean() && seeScreenEnabled && coreAssistVisit == visit && description.current().getAsBoolean())));
+                        () -> current.getAsBoolean() && permitted.getAsBoolean() && description.current().getAsBoolean())));
             });
         AlphaOverlayChatClient.CoreScreenAccess core = visit == null ? null
-            : new AlphaOverlayChatClient.CoreScreenAccess(() -> seeScreenEnabled && coreAssistVisit == visit,
+            : new AlphaOverlayChatClient.CoreScreenAccess(permitted,
                 visit::hasAdmittedOwnedApp, visit::hasUnsupportedAospHome, visit::run,
                 () -> yieldScreenFocus(visit));
         var leaseSource = capturedScreen;
@@ -9450,11 +9476,15 @@ public final class AlphaFloatingOverlayController implements
         seeScreenEnabled = next;
         if (attachMediaSheet != null && attachMediaSheet.getVisibility() == View.VISIBLE) refreshScreenContextButton();
         if (!seeScreenEnabled) {
+            screenConsent = new Object();
             if (screenConsentHidden) AlphaScreenContextActivity.cancel();
             stopFollowingScreen();
             AlphaAccessibilityService.clearAssistWebUri();
             if (capturedScreen != null) capturedScreen = capturedScreen.withoutContent();
-            if (coreAssistVisit != null) coreAssistVisit.cancelCameraRetarget();
+            if (coreAssistVisit != null) {
+                coreAssistVisit.cancelCameraRetarget();
+                coreAssistVisit.retireUnderlyingScreen();
+            }
             finishCoreScreenReview();
             clearLeasePrompt();
         }

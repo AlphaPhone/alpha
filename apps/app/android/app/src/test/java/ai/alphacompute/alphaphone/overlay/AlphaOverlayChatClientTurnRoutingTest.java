@@ -23,6 +23,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
@@ -49,6 +50,9 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
         final List<String> errors = new CopyOnWriteArrayList<>();
         final List<AlphaOverlayChatClient.TurnError> structuredErrors = new CopyOnWriteArrayList<>();
         final AtomicReference<CountDownLatch> settled = new AtomicReference<>(new CountDownLatch(1));
+        volatile boolean seeScreen = true;
+
+        @Override public boolean isSeeScreenEnabled() { return seeScreen; }
 
         CountDownLatch resetLatch() {
             CountDownLatch next = new CountDownLatch(1);
@@ -591,6 +595,104 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
         }
     }
 
+    @Test
+    public void externalSummaryCannotRetryAfterWithdrawalOrChangeOfWindow() throws Exception {
+        for (boolean revoke : List.of(false, true)) {
+            var listener = new RecordingListener();
+            var visible = new AtomicBoolean(true);
+            var sent = new CopyOnWriteArrayList<JSONObject>();
+            AgentChannel channel = retryChannel(sent, () -> {
+                if (revoke) listener.seeScreen = false;
+                else visible.set(false);
+            });
+            try (var client = new AlphaOverlayChatClient(app, listener)) {
+                client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+                client.setTransientRetryBackoffMsForTest(1L);
+                client.sendPrompt("Explain this", externalWindow(), true, false, null, null, visible::get, null);
+                assertTrue(listener.settled.get().await(5, TimeUnit.SECONDS));
+                assertEquals(1, sent.size());
+                assertTrue(sent.get(0).getString("text").contains("Private summary"));
+                assertEquals("https://example.com/visible", sent.get(0).getJSONObject("metadata")
+                    .getJSONObject("overlayContext").getString("webUri"));
+                assertEquals(List.of("I couldn’t see the active app screen. Reopen Ask Alpha and try again."), listener.replies);
+                assertTrue(listener.errors.isEmpty());
+            }
+        }
+    }
+
+    @Test
+    public void newConversationCannotInheritARetiredSignedScreenOffer() throws Exception {
+        var listener = new RecordingListener();
+        var visible = new AtomicBoolean(true);
+        var sent = new CopyOnWriteArrayList<JSONObject>();
+        var channel = newMultiConversationChannel(new AtomicInteger(), new CopyOnWriteArrayList<>(), (path, text) -> {
+            visible.set(false);
+            return new StreamResponse(404, null, "{\"error\":\"not_found\"}");
+        }, sent);
+        assertTrue(channel.open(1L, "signed-offer", Path.of("/tmp/signed-offer.sock")));
+        var metadata = new JSONObject().put("screen", new JSONObject().put("view", "notes").put("controls", new JSONArray()));
+        AlphaOverlayChatClient.NotesReader offer = (current, reply) ->
+            reply.accept(new AlphaNativeScreen.Description(metadata, "Notes", visible::get));
+        try (var client = new AlphaOverlayChatClient(app, listener)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            client.sendPrompt("Explain this", null, true, false, offer, null);
+            assertTrue(listener.settled.get().await(5, TimeUnit.SECONDS));
+            assertEquals(1, sent.size());
+            assertEquals("notes", sent.get(0).getJSONObject("metadata").getJSONObject("screen").getString("view"));
+            assertEquals(List.of("I couldn’t see the active app screen. Reopen Ask Alpha and try again."), listener.replies);
+            assertTrue(listener.errors.isEmpty());
+        }
+    }
+
+    @Test
+    public void unchangedScreenAndDeliberateAttachmentRemainRetryable() throws Exception {
+        for (boolean attached : List.of(false, true)) {
+            var listener = new RecordingListener();
+            var sent = new CopyOnWriteArrayList<JSONObject>();
+            AgentChannel channel = retryChannel(sent, () -> {
+                if (attached) listener.seeScreen = false;
+            });
+            var chosen = new AlphaOverlayAttachments.AttachmentItem("chosen", "picked.png", "image/png", "YWJj", true);
+            try (var client = new AlphaOverlayChatClient(app, listener)) {
+                client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+                client.setTransientRetryBackoffMsForTest(1L);
+                client.sendPrompt("Explain this", externalWindow(), true, false, null, null,
+                    attached ? List.of(chosen) : List.of(), "", () -> listener.seeScreen, null);
+                assertTrue(listener.settled.get().await(5, TimeUnit.SECONDS));
+                assertEquals(2, sent.size());
+                assertEquals(List.of("Recovered"), listener.replies);
+                assertTrue(listener.errors.isEmpty());
+                for (JSONObject payload : sent) {
+                    if (attached) {
+                        assertEquals("Explain this", payload.getString("text"));
+                        assertFalse(payload.toString().contains("overlayContext"));
+                        assertEquals("YWJj", payload.getJSONArray("images").getJSONObject(0).getString("data"));
+                    } else {
+                        assertTrue(payload.getString("text").contains("Private summary"));
+                        assertFalse(payload.has("images"));
+                    }
+                }
+            }
+        }
+    }
+
+    private static AlphaOverlayChatClient.ScreenSnapshot externalWindow() {
+        return new AlphaOverlayChatClient.ScreenSnapshot("com.example.viewer", "Viewer", "https://example.com/visible",
+            false, false, "Private summary", 1, 42);
+    }
+
+    private static AgentChannel retryChannel(List<JSONObject> sent, Runnable afterFirst) throws Exception {
+        var channel = newMultiConversationChannel(new AtomicInteger(), new CopyOnWriteArrayList<>(), (path, text) -> {
+            if (sent.size() == 1) {
+                afterFirst.run();
+                return new StreamResponse(200, "data: {\"type\":\"done\",\"fullText\":\"\",\"failureKind\":\"timeout\"}\n\n", null);
+            }
+            return new StreamResponse(200, "data: {\"type\":\"done\",\"fullText\":\"Recovered\"}\n\n", null);
+        }, sent);
+        assertTrue(channel.open(1L, "screen-retry", Path.of("/tmp/screen-retry.sock")));
+        return channel;
+    }
+
     private void assertAgentRestartBeforeOutputIsNotRetried() throws Exception {
         ChannelPolicy policy = new ChannelPolicy();
         assertTrue(policy.loadRouteTable(
@@ -895,10 +997,20 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
         List<String> streamPaths,
         MultiStreamHandler handler
     ) throws Exception {
+        return newMultiConversationChannel(createCount, streamPaths, handler, null);
+    }
+
+    private static AgentChannel newMultiConversationChannel(
+        AtomicInteger createCount,
+        List<String> streamPaths,
+        MultiStreamHandler handler,
+        List<JSONObject> sent
+    ) throws Exception {
         ChannelPolicy policy = new ChannelPolicy();
         assertTrue(policy.loadRouteTable(
             ChannelPolicy.CallerKind.RENDERER,
             "[{\"method\":\"POST\",\"path\":\"/api/conversations\",\"stream\":false},"
+                + "{\"method\":\"GET\",\"path\":\"/api/status\",\"stream\":false},"
                 + "{\"method\":\"GET\",\"path\":\"/api/conversations\",\"stream\":false},"
                 + "{\"method\":\"POST\",\"path\":\"/api/conversations/conv-1/messages/stream\",\"stream\":true},"
                 + "{\"method\":\"POST\",\"path\":\"/api/conversations/conv-2/messages/stream\",\"stream\":true},"
@@ -918,10 +1030,12 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
                     String id = req.getString("id");
                     JSONObject payload = req.getJSONObject("payload");
                     String reqPath = payload.getString("path");
-                    if ("/api/conversations".equals(reqPath)) {
+                    if ("/api/conversations".equals(reqPath) || "/api/status".equals(reqPath)) {
                         List<JSONObject> listed = conversationsByAgent.computeIfAbsent(path, agent -> new CopyOnWriteArrayList<>());
                         String body;
-                        if ("GET".equals(payload.optString("method"))) {
+                        if ("/api/status".equals(reqPath)) {
+                            body = "{\"serverInstanceId\":\"test-agent\"}";
+                        } else if ("GET".equals(payload.optString("method"))) {
                             body = new JSONObject().put("conversations", new JSONArray(listed)).toString();
                         } else {
                             int num = createCount.incrementAndGet();
@@ -940,8 +1054,9 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
                         Base64.getDecoder().decode(payload.optString("bodyBase64", "")),
                         StandardCharsets.UTF_8
                     );
-                    String promptText = new JSONObject(reqBodyJson).optString("text", "");
-                    StreamResponse resp = handler.handle(reqPath, promptText);
+                    JSONObject body = new JSONObject(reqBodyJson);
+                    if (sent != null) sent.add(body);
+                    StreamResponse resp = handler.handle(reqPath, body.optString("text", ""));
                     StringBuilder frames = new StringBuilder();
                     frames.append(new JSONObject().put("id", id).put("stream", "response").put("status", resp.status())).append('\n');
                     if (resp.chunkBody() != null) {

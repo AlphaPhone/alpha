@@ -81,6 +81,22 @@ public final class AlphaLocalLlmTest {
         assertEquals(4, json.getJSONArray("models").length());
     }
 
+    @Test public void bothFamiliesStopBeforeLegacyBoundariesAndSuppressIncompletePrivateChannels() {
+        for (String family : List.of("gemma4", "qwen35")) {
+            for (String stop : List.of("<turn|>", "<end_of_turn>", "<eos>", "<|im_end|>", "<|endoftext|>")) {
+                var reply = AlphaLocalChatTemplate.parseOutput(family,
+                    "Visible" + stop + "discard<tool_call>{\"name\":\"VIEWS\",\"arguments\":{}}</tool_call>", 4, 4);
+                assertEquals("Visible", reply.text());
+                assertTrue(reply.toolCalls().isEmpty());
+            }
+            for (String marker : List.of("<think>", "<|thought>", "<|thought|>", "<|channel>")) {
+                var reply = AlphaLocalChatTemplate.parseOutput(family, "Visible" + marker + "private", 4, 4);
+                assertEquals("Visible", reply.text());
+                assertTrue(reply.toolCalls().isEmpty());
+            }
+        }
+    }
+
     @Test public void gemma4AndQwen35TemplatesRoundTripToolCalls() throws Exception {
         JSONObject params = new JSONObject()
             .put("type", "object")
@@ -94,9 +110,18 @@ public final class AlphaLocalLlmTest {
         );
 
         String gemmaPrompt = AlphaLocalChatTemplate.formatPrompt("gemma4", messages, tools);
-        assertTrue(gemmaPrompt.contains("<start_of_turn>system"));
+        assertTrue(gemmaPrompt.contains("<|turn>system"));
         assertTrue(gemmaPrompt.contains("declaration:DEVICE_CONTROL"));
-        assertTrue(gemmaPrompt.endsWith("<start_of_turn>model\n"));
+        assertTrue(gemmaPrompt.endsWith("<|turn>model\n"));
+
+        assertEquals("<|turn>user\nWhich fields are visible<turn|>\n<|turn>model\n",
+            AlphaLocalChatTemplate.formatPrompt("gemma4", List.of(
+                AlphaLocalChatTemplate.ChatMessage.of("user", "Which fields are visible")), List.of()));
+        var fields = AlphaLocalChatTemplate.parseOutput("gemma4",
+            "<|channel>thought\n<|tool_call>call:DEVICE_CONTROL{}<tool_call|><channel|>1,2<turn|>3", 68, 5);
+        assertEquals("1,2", fields.text());
+        assertTrue(fields.toolCalls().isEmpty());
+        assertEquals("", AlphaLocalChatTemplate.parseOutput("gemma4", "<|channel>thought\n1,2", 68, 5).text());
 
         String gemmaRaw = "<|thought>Plan the tap<thought|>"
             + "<|tool_call>call:DEVICE_CONTROL{\"op\":{\"type\":\"ui_click\",\"nodeId\":\"w1_n0\"}}<tool_call|><end_of_turn>";
@@ -249,10 +274,12 @@ public final class AlphaLocalLlmTest {
         AlphaLocalInferenceHost.NativeLlmEngine fakeEngine = new AlphaLocalInferenceHost.NativeLlmEngine() {
             private int step;
             private final List<String> pieces = List.of(
-                "Opening ",
+                "<|chan",
+                "nel>thought\n<|tool_call>call:DEVICE_CONTROL{}<tool_call|>",
+                "<channel|>Opening ",
                 "Firefox ",
                 "<|tool_call>call:DEVICE_CONTROL{\"op\":{\"type\":\"ui_click\",\"nodeId\":\"w1_n0\"}}<tool_call|>",
-                "<end_of_turn>"
+                "<turn|>discard"
             );
 
             @Override public boolean isAvailable() { return true; }
@@ -312,6 +339,10 @@ public final class AlphaLocalLlmTest {
                 assertNotNull(done);
                 assertTrue(done.getBoolean("ok"));
                 assertFalse(deltas.isEmpty());
+                String visible = String.join("", deltas);
+                assertTrue(visible.startsWith("Opening Firefox "));
+                assertFalse(visible.contains("channel"));
+                assertFalse(visible.contains("discard"));
                 assertEquals("tool_calls", done.getString("finishReason"));
                 assertEquals(1, done.getJSONArray("toolCalls").length());
                 assertEquals("DEVICE_CONTROL", done.getJSONArray("toolCalls").getJSONObject(0).getString("name"));
@@ -506,8 +537,13 @@ public final class AlphaLocalLlmTest {
 
         AlphaLocalInferenceHost.NativeLlmEngine fakeEngine = new AlphaLocalInferenceHost.NativeLlmEngine() {
             private int turn;
+            private int step;
+            private boolean qwen;
             @Override public boolean isAvailable() { return true; }
-            @Override public long openContext(String bundleDir) { return 100L + openContexts.incrementAndGet(); }
+            @Override public long openContext(String bundleDir) {
+                qwen = bundleDir.equals(manager.modelBundleDir("qwen3.5-4b-q4").getAbsolutePath());
+                return 100L + openContexts.incrementAndGet();
+            }
             @Override public void closeContext(long contextHandle) {
                 closeOrder.add("context:" + contextHandle);
                 closeContexts.incrementAndGet();
@@ -516,9 +552,14 @@ public final class AlphaLocalLlmTest {
             @Override public long openStream(long contextHandle, int maxTokens, float temperature, float topP, int topK, int nGpuLayers, String drafterPath) {
                 return 200L + openStreams.incrementAndGet();
             }
-            @Override public void prefill(long streamHandle, int[] tokens) { turn++; }
+            @Override public void prefill(long streamHandle, int[] tokens) { turn++; step = 0; }
             @Override public String nextStep(long streamHandle, int maxStepTokens) {
-                return "{\"text\":\"Turn " + turn + " ok<end_of_turn>\",\"done\":true,\"nout\":3}";
+                if (!qwen) return "{\"text\":\"Turn " + turn + " ok<turn|>\",\"done\":true,\"nout\":3}";
+                List<String> pieces = turn == 4
+                    ? List.of("<thi", "nk>private reasoning across two chunks", "</think>Turn 4 ok<|im", "_end|>discard")
+                    : List.of("Turn 5 ok<end_", "of_turn>discard");
+                String piece = pieces.get(step++);
+                return "{\"text\":" + JSONObject.quote(piece) + ",\"done\":" + (step == pieces.size()) + ",\"nout\":1}";
             }
             @Override public void resetStream(long streamHandle) { resetStreams.incrementAndGet(); }
             @Override public boolean tryResetStream(long streamHandle) {
@@ -591,8 +632,14 @@ public final class AlphaLocalLlmTest {
         assertEquals(1, closeStreams.get());
 
         allowReset.set(true);
-        AlphaLocalChatTemplate.ParsedCompletion switched = host.generate("qwen3.5-4b-q4", msg, List.of(), 32, 0.2f, null);
+        StringBuilder streamed = new StringBuilder();
+        AlphaLocalChatTemplate.ParsedCompletion switched = host.generate("qwen3.5-4b-q4", msg, List.of(), 32, 0.2f, streamed::append);
         assertEquals("Turn 4 ok", switched.text());
+        assertEquals("Turn 4 ok", streamed.toString());
+        streamed.setLength(0);
+        var legacy = host.generate("qwen3.5-4b-q4", msg, List.of(), 32, 0.2f, streamed::append);
+        assertEquals("Turn 5 ok", legacy.text());
+        assertEquals("Turn 5 ok", streamed.toString());
         assertEquals(2, openContexts.get());
         assertEquals(3, openStreams.get());
         assertEquals(2, closeStreams.get());

@@ -573,6 +573,7 @@ export effect function setLocalLlmMode(
   }
   const selectedModel = modelId ?? (try readStoredLocalModel())
   try syncNativeLocalLlmMode(mode, selectedModel)
+  if (!isIOS() && registered("AlphaPreferences") && registered(pluginName)) return savedMode
   const agent = try Agent
   try ignore(timeout(
     tryPromise(() => agent.runtime.request("/api/alpha/local-llm/mode", { mode, modelId: selectedModel })),

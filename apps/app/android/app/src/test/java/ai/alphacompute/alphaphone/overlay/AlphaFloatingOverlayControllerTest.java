@@ -318,7 +318,7 @@ public final class AlphaFloatingOverlayControllerTest {
         var target = new android.content.ComponentName("ai.alphacompute.native.notes",
             "ai.alphacompute.nativeapp.notes.NotesActivity");
         var current = new java.util.concurrent.atomic.AtomicBoolean(true);
-        var ticket = new AlphaVoiceInteractionSession.ScreenRefresh("nonce", target.getPackageName(), 500, current::get, true);
+        var ticket = new AlphaVoiceInteractionSession.ScreenRefresh("nonce", target.getPackageName(), 500, current::get, true, null);
         assertTrue(ticket.accepts(510, 550, 600, target));
         assertFalse(ticket.accepts(499, 550, 600, target));
         assertFalse(ticket.accepts(510, 509, 600, target));
@@ -326,9 +326,19 @@ public final class AlphaFloatingOverlayControllerTest {
         assertFalse(ticket.accepts(510, 550, 2500, target));
         assertFalse(ticket.accepts(510, 550, 600, null));
         assertFalse(ticket.accepts(510, 550, 600, new android.content.ComponentName("other.app", "Other")));
-        assertFalse(new AlphaVoiceInteractionSession.ScreenRefresh("nonce", target.getPackageName(), 500, current::get, false)
+        assertFalse(new AlphaVoiceInteractionSession.ScreenRefresh("nonce", target.getPackageName(), 500, current::get, false, null)
             .accepts(510, 550, 600, target));
+        var settings = new android.content.ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity");
+        var approval = new android.content.ComponentName(settings.getPackageName(), "other.Approval");
+        var blocked = new AlphaVoiceInteractionSession.ScreenRefresh("nonce", settings.getPackageName(), 500, current::get, true, null);
+        var controls = new AlphaVoiceInteractionSession.ScreenRefresh("nonce", settings.getPackageName(), 500, current::get, true, settings);
+        assertFalse(blocked.accepts(510, 550, 600, settings));
+        assertFalse(controls.accepts(510, 550, 600, approval));
+        assertFalse(new AlphaVoiceInteractionSession.ScreenRefresh("nonce", approval.getPackageName(), 500, current::get, true, approval)
+            .accepts(510, 550, 600, approval));
+        assertTrue(controls.accepts(510, 550, 600, settings));
         current.set(false);
+        assertFalse(controls.accepts(510, 550, 600, settings));
         assertFalse(ticket.accepts(510, 550, 600, target));
     }
 
@@ -402,7 +412,7 @@ public final class AlphaFloatingOverlayControllerTest {
             handler.idle();
             assertNull(getField(overlay, "capturedScreen"));
             assertNotNull(getField(overlay, "pendingScreenRefresh"));
-            handler.idleFor(java.time.Duration.ofMillis(250)); // No attached root to read.
+            handler.idleFor(java.time.Duration.ofMillis(250));
             assertNull(getField(overlay, "pendingScreenRefresh"));
             overlay.onForegroundWindowChanged("third.app", "Third", false, false);
             handler.idle();
@@ -1712,8 +1722,25 @@ public final class AlphaFloatingOverlayControllerTest {
         org.robolectric.util.ReflectionHelpers.setStaticField(AlphaScreenContextActivity.class, "pending", pending);
         try {
             overlay.setSeeScreenEnabledForTest(true);
+            var session = new AlphaVoiceInteractionSession(app, new AlphaVoiceInteractionSessionService.WarmOverlayWebViewPool(app));
+            var visit = session.new CoreAssistVisit();
+            setField(session, "coreAssistVisit", visit);
+            setField(overlay, "coreAssistVisit", visit);
+            setField(visit, "admittedOwnedApp", true);
+            var previous = overlay.currentAssistConsent(visit);
+            assertTrue(previous.getAsBoolean());
             setField(overlay, "screenConsentHidden", true);
             overlay.setSeeScreenEnabledForTest(false);
+            assertFalse(previous.getAsBoolean());
+            assertFalse(visit.hasAdmittedOwnedApp());
+            var disabled = overlay.currentAssistConsent(visit);
+            overlay.setSeeScreenEnabledForTest(true);
+            assertFalse(previous.getAsBoolean());
+            assertFalse(disabled.getAsBoolean());
+            var resumed = overlay.currentAssistConsent(visit);
+            assertTrue(resumed.getAsBoolean());
+            setField(overlay, "coreAssistVisit", null);
+            assertFalse(resumed.getAsBoolean());
             pending.complete(AlphaScreenContextActivity.Access.GRANTED);
             assertEquals(List.of(AlphaScreenContextActivity.Access.HIDDEN), results);
         } finally {

@@ -706,8 +706,10 @@ public final class AlphaAgentBrokerService extends Service {
         AgentChannel.Listener listener = unary != null
             ? requestListener(handle, unary, turn.clientId(), signalWipe)
             : streamListener(handle, stream, turn.clientId());
-        return handle.dispatch(() -> handle.channel.ask(handle.owner, handle.id, method, path,
-            stream != null, turn.body(), requestHeaders, listener));
+        return handle.dispatch(() -> AlphaAgentService.admitsInference(handle.session.epoch(), method, path)
+            ? handle.channel.ask(handle.owner, handle.id, method, path, stream != null,
+                turn.body(), requestHeaders, listener)
+            : FailCode.NOT_READY);
     }
 
     private FailCode dispatchSignalSync(ActiveHandle handle, IAlphaRequestCallback callback,

@@ -13,8 +13,10 @@ import org.json.JSONObject;
  * Pure-JVM prompt formatter and structured tool-call parser for Gemma 4 and Qwen 3.5 local GGUF models.
  */
 public final class AlphaLocalChatTemplate {
-    private static final Pattern GEMMA_THOUGHT = Pattern.compile("<\\|thought\\|?>[\\s\\S]*?<\\|?thought\\|?>");
-    private static final Pattern QWEN_THINK = Pattern.compile("<think>[\\s\\S]*?</think>");
+    private static final Pattern PRIVATE_CHANNEL = Pattern.compile("<\\|channel>[\\s\\S]*?(?:<channel\\|>|\\z)");
+    private static final Pattern GEMMA_THOUGHT = Pattern.compile("<\\|thought\\|?>[\\s\\S]*?(?:<\\|?thought\\|?>|\\z)");
+    private static final Pattern QWEN_THINK = Pattern.compile("<think>[\\s\\S]*?(?:</think>|\\z)");
+    private static final List<String> PRIVATE_STARTS = List.of("<|channel>", "<|thought>", "<|thought|>", "<think>");
     private static final Pattern GEMMA_WRAPPED_CALL = Pattern.compile("<\\|tool_call>\\s*call:([A-Za-z0-9_.-]+)(\\{[\\s\\S]*?\\})\\s*<tool_call\\|>");
     private static final Pattern GEMMA_DIRECT_CALL = Pattern.compile("<\\|call:([A-Za-z0-9_.-]+)(\\{[\\s\\S]*?\\})\\|>");
     private static final Pattern QWEN_TOOL_BLOCK = Pattern.compile("<tool_call>([\\s\\S]*?)</tool_call>");
@@ -123,12 +125,12 @@ public final class AlphaLocalChatTemplate {
         return "gemma4";
     }
 
-    /** Returns textual stop markers for the given model family. */
+    /** Native model delimiters first, followed by the legacy output boundaries accepted by both parsers. */
     public static List<String> stopSequences(String familyOrModelId) {
         if ("qwen35".equals(normalizeFamily(familyOrModelId))) {
-            return List.of("<|im_end|>", "<|endoftext|>");
+            return List.of("<|im_end|>", "<|endoftext|>", "<end_of_turn>", "<eos>", "<turn|>");
         }
-        return List.of("<end_of_turn>", "<eos>");
+        return List.of("<turn|>", "<eos>", "<end_of_turn>", "<|im_end|>", "<|endoftext|>");
     }
 
     /** Formats a conversation and optional tool declarations into a prompt string for {@code familyOrModelId}. */
@@ -169,14 +171,14 @@ public final class AlphaLocalChatTemplate {
         }
         StringBuilder out = new StringBuilder();
         if (systemText.length() > 0) {
-            out.append("<start_of_turn>system\n")
+            out.append("<|turn>system\n")
                 .append(systemText)
-                .append("<end_of_turn>\n");
+                .append("<turn|>\n");
         }
         for (ChatMessage msg : nonSystem) {
             String role = msg.role() == null ? "user" : msg.role().toLowerCase(Locale.ROOT);
             if ("assistant".equals(role) || "model".equals(role)) {
-                out.append("<start_of_turn>model\n");
+                out.append("<|turn>model\n");
                 if (msg.content() != null && !msg.content().isEmpty()) {
                     out.append(msg.content());
                 }
@@ -188,21 +190,21 @@ public final class AlphaLocalChatTemplate {
                             .append("<tool_call|>");
                     }
                 }
-                out.append("<end_of_turn>\n");
+                out.append("<turn|>\n");
             } else if ("tool".equals(role)) {
                 String toolName = msg.name() != null && !msg.name().isEmpty() ? msg.name() : "tool";
-                out.append("<start_of_turn>user\n<|tool_response>response:")
+                out.append("<|turn>user\n<|tool_response>response:")
                     .append(toolName)
                     .append("{result:")
                     .append(JSONObject.quote(msg.content() == null ? "" : msg.content()))
-                    .append("}<tool_response|><end_of_turn>\n");
+                    .append("}<tool_response|><turn|>\n");
             } else {
-                out.append("<start_of_turn>user\n")
+                out.append("<|turn>user\n")
                     .append(msg.content() == null ? "" : msg.content())
-                    .append("<end_of_turn>\n");
+                    .append("<turn|>\n");
             }
         }
-        out.append("<start_of_turn>model\n");
+        out.append("<|turn>model\n");
         return out.toString();
     }
 
@@ -279,9 +281,7 @@ public final class AlphaLocalChatTemplate {
         int completionTokens
     ) {
         String family = normalizeFamily(familyOrModelId);
-        String cleaned = stripStopMarkers(rawOutput == null ? "" : rawOutput);
-        cleaned = GEMMA_THOUGHT.matcher(cleaned).replaceAll("");
-        cleaned = QWEN_THINK.matcher(cleaned).replaceAll("");
+        String cleaned = stripPrivateChannels(stripStopMarkers(family, rawOutput == null ? "" : rawOutput));
 
         List<ParsedToolCall> calls = new ArrayList<>();
         String visibleText;
@@ -361,9 +361,23 @@ public final class AlphaLocalChatTemplate {
         return rawContent.toString();
     }
 
-    private static String stripStopMarkers(String text) {
+    static int safeDeltaEnd(StringBuilder text, int from, int end) {
+        for (String marker : PRIVATE_STARTS) {
+            int start = text.indexOf(marker, from);
+            if (start >= 0) end = Math.min(end, start);
+        }
+        return end;
+    }
+
+    static String stripPrivateChannels(String text) {
+        String visible = PRIVATE_CHANNEL.matcher(text).replaceAll("");
+        visible = GEMMA_THOUGHT.matcher(visible).replaceAll("");
+        return QWEN_THINK.matcher(visible).replaceAll("");
+    }
+
+    private static String stripStopMarkers(String family, String text) {
         String out = text;
-        for (String marker : List.of("<end_of_turn>", "<eos>", "<|im_end|>", "<|endoftext|>")) {
+        for (String marker : stopSequences(family)) {
             int idx = out.indexOf(marker);
             if (idx >= 0) {
                 out = out.substring(0, idx);

@@ -20,7 +20,6 @@ import ai.eliza.os.agent.AgentConfig;
 import ai.eliza.os.agent.AgentCredentials;
 import ai.eliza.os.agent.AgentService;
 import ai.eliza.os.agent.ChannelPolicy.CallerKind;
-import ai.eliza.os.agent.ChannelPolicy.Outcome;
 import ai.eliza.os.agent.ScheduledMessagesTransport;
 import ai.eliza.os.agent.inference.InferenceHost;
 import ai.eliza.plugins.messages.ScheduledMessageReader;
@@ -92,6 +91,8 @@ public final class AlphaAgentService extends AgentService {
     thread.setDaemon(true);
     return thread;
   });
+  private static final AlphaInferenceSync INFERENCE =
+    new AlphaInferenceSync(MODE_SYNC_EXECUTOR, AlphaLocalAgentRunner::notifyObservers);
   private static final ExecutorService MESSAGES_READS = Executors.newSingleThreadExecutor(task -> {
     Thread thread = new Thread(task, "AlphaScheduledMessages");
     thread.setDaemon(true);
@@ -234,7 +235,7 @@ public final class AlphaAgentService extends AgentService {
   }
 
   private static HostedInference servingProvider(Context context, Session session) {
-    if (session == null) return null;
+    if (session == null || INFERENCE.pending(session.epoch())) return null;
     var runner = AlphaLocalAgentRunner.shared(context);
     HostedInference provider;
     if (runner.isActive()) {
@@ -244,7 +245,8 @@ public final class AlphaAgentService extends AgentService {
       provider = "cloud".equals(resolvedLlmMode(context)) && hasCloudCredentials(context)
           ? HostedInference.CLOUD : null;
     }
-    return provider != null && session.equals(servingSession(context)) ? provider : null;
+    return provider != null && session.equals(servingSession(context)) && !INFERENCE.pending(session.epoch())
+        ? provider : null;
   }
 
   static HostedInference directProvider(AlphaDirectConfigStore.LlmConfig config, long activeVersion) {
@@ -764,6 +766,10 @@ public final class AlphaAgentService extends AgentService {
     Context appContext = context.getApplicationContext();
     synchronized (AI_MODE_LOCK) {
       if (held(appContext)) return;
+      var policy = AgentService.channel().policy();
+      synchronized (policy) {
+        if (policy.servingEpoch() > 0) INFERENCE.hold(policy.servingEpoch());
+      }
       AlphaLocalModelManager manager = AlphaLocalModelManager.shared(appContext);
       String resolvedMode = resolvedLlmMode(appContext);
       String resolvedModel = resolvedLocalModel(appContext);
@@ -822,7 +828,6 @@ public final class AlphaAgentService extends AgentService {
       if ("running".equals(state)) {
         cancelPendingStartModeSyncLocked();
         notifyRunningAgentModeAsync(appContext, cloud.optLong("epoch"));
-        AlphaLocalAgentRunner.notifyObservers();
       } else if ("starting".equals(state)) {
         scheduleStartModeSyncLocked(appContext, cloud.optLong("epoch"));
       } else if (shouldStartCloudAgentOnPreferenceChange(state, hasCloudCredentials(appContext))) {
@@ -952,6 +957,7 @@ public final class AlphaAgentService extends AgentService {
 
   private static void scheduleStartModeSyncLocked(Context appContext, long epoch) {
     cancelPendingStartModeSyncLocked();
+    if (epoch > 0) INFERENCE.hold(epoch);
     long revision = startModeSyncRevision;
     Runnable ready = () -> {
       synchronized (AI_MODE_LOCK) {
@@ -972,37 +978,27 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
+  /** The caller already holds the channel policy lock. Non-chat routes remain available for recovery. */
+  public static boolean admitsInference(long epoch, String method, String path) {
+    return !isInferenceTurn(method, path) || INFERENCE.admit(epoch);
+  }
+
+  static boolean isInferenceTurn(String method, String path) {
+    return AlphaHeadlessViewOpenHandler.isConversationTurnRequest(method, path)
+        || ("POST".equalsIgnoreCase(method) && path != null
+            && (path.equals("/api/chat") || path.startsWith("/api/chat?")));
+  }
+
   private static void notifyRunningAgentModeAsync(Context context, long epoch) {
     Session expected = servingSession(context);
     if (expected == null || expected.epoch() != epoch) return;
-    MODE_SYNC_EXECUTOR.execute(() -> {
-      try {
-        String mode = resolvedLlmMode(context);
-        String modelId = resolvedLocalModel(context);
-        JSONObject payload = new JSONObject().put("mode", mode);
-        if (modelId != null && !modelId.isBlank()) {
-          payload.put("modelId", modelId);
-        }
-        byte[] body = payload.toString().getBytes(StandardCharsets.UTF_8);
-        String id = "llm-mode-" + UUID.randomUUID();
-        dispatchMode(context, expected, () -> AgentService.channel().ask(
-          CallerKind.RENDERER,
-          "alpha-llm-mode-sync",
-          id,
-          "POST",
-          LOCAL_LLM_MODE_PATH,
-          false,
-          body,
-          Map.of(),
-          new AgentChannel.Listener() {
-            @Override public void head(String callId, long index, int status, Map<String, String> headers) {}
-            @Override public void chunk(String callId, long index, byte[] bytes) {}
-            @Override public void event(String callId, long index, JSONObject event) {}
-            @Override public void settled(String callId, Outcome outcome, byte[] bytes) {}
-          }
-        ));
-      } catch (JSONException | RuntimeException ignored) {
-      }
+    String mode = resolvedLlmMode(context);
+    String model = resolvedLocalModel(context);
+    INFERENCE.select(epoch, mode, model, () -> expected.equals(servingSession(context)), body -> {
+      var reply = new AtomicReference<CompletableFuture<AgentChannel.Response>>();
+      dispatchMode(context, expected, () -> reply.set(AgentService.channel().request(
+          CallerKind.RENDERER, "POST", LOCAL_LLM_MODE_PATH, body)));
+      return reply.get();
     });
   }
 

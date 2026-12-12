@@ -23,7 +23,7 @@ const IosRecipient = lazy(() => import("../account/ProviderView.tsx").then(({ Io
 function describe(recipient: string) {
   return <span data-alpha-inference=""
     data-story='spec/app/assistant/context.md, "Story: Know when my words leave the phone"' data-quint="disclosed"
-    className="block rounded-panel bg-background px-2 py-1 text-center text-caption text-muted-foreground">
+    className="block rounded-panel bg-background px-2 py-0.5 text-center text-caption text-muted-foreground">
     Prompts and the context you share go to {recipient}.
   </span>;
 }
