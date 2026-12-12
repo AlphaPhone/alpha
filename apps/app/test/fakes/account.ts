@@ -43,6 +43,8 @@ export interface AccountScene {
   checkoutStatusCode: number;
   portalStatus: number;
   holdPortal?: Promise<void>;
+  holdInvoices?: Promise<void>;
+  invoicesUnavailable?: boolean;
   holdConfirmation?: Promise<void>;
   holdSnapshot?: Promise<void>;
   confirmCheckoutStatus: "open" | "completed" | "expired";
@@ -253,7 +255,14 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
       return held === undefined ? response : held.then(() => response);
     },
     (req, url) => (req.method === "GET" && url.pathname === "/api/v1/subscriptions/plans" ? Response.json({ plans: scene.offers }) : undefined),
-    (req, url) => (req.method === "GET" && url.pathname === "/api/v1/billing/invoices" ? Response.json({ invoices: scene.invoices, nextCursor: null }) : undefined),
+    (req, url) => {
+      if (req.method !== "GET" || url.pathname !== "/api/v1/billing/invoices") return undefined;
+      const held = scene.holdInvoices;
+      scene.holdInvoices = undefined;
+      const response = scene.invoicesUnavailable ? new Response(null, { status: 503 })
+        : Response.json({ invoices: scene.invoices, nextCursor: null });
+      return held === undefined ? response : held.then(() => response);
+    },
     (req, url) => {
       if (req.method !== "POST" || url.pathname !== "/api/v1/subscriptions/checkout") return undefined;
       if (scene.checkoutStatusCode !== 200) return Response.json({ error: { code: "checkout_unavailable" } }, { status: scene.checkoutStatusCode });

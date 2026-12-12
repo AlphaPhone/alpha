@@ -25,6 +25,7 @@ import * as Layers from "../gen/app__shell__layers.effect.vibe";
 import * as UpdatePage from "../gen/app__update__page.effect.vibe";
 import { AccountShelf } from "../src/account/bridge.vibe";
 import { accountIdNumber } from "../src/account/clock.vibe";
+import { openInvoiceLink } from "../src/account/machines.vibe";
 import { AccountStatus, accountPanelOverlay, accountRuntime } from "../src/account/index.tsx";
 import { normalizePhoneNumber } from "../src/account/phone.ts";
 import { accountLayer, accountProfile, openAccount, profileLive, profileShelf } from "../src/account/profile.vibe";
@@ -615,6 +616,60 @@ describe("Account", () => {
     expect(settled.pending).toBe(false);
     expect(Billing.canReturned(settled, open.visit.number, signIn, open.checkout.session, untimed)).toBe(false);
     expect(scene.openedExternalUrls).toHaveLength(1);
+  });
+
+  it.each(["account switch", "credential renewal"] as const)('retires invoice rows and delayed reads on %s (spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async (change) => {
+    const { runtime, scene } = await bootFreeAccount();
+    const shelf = await runtime.runPromise(AccountShelf);
+    const owner = () => runtime.runPromise(Session.Machine.use((m) => m.get())).then(Session.currentSignIn);
+    const offers = () => runtime.runPromise(Billing.Machine.use((m) => m.get())).then((b) => b.offers);
+    const ask = (signIn: number) => runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "askOffers", signIn })));
+    const former = await owner();
+    await ask(former);
+    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
+    const previous = shelf.snapshot().invoices[0];
+    const ticket = (await offers()).ticket;
+    expect(previous.number).toBe("INV-001");
+    await runtime.runPromise(shelf.setInvoiceUrl("https://invoice.stripe.com/i/previous"));
+    const delayed = Promise.withResolvers<void>();
+    scene.holdInvoices = delayed.promise;
+    try {
+      await ask(former);
+      await vi.waitFor(() => expect(scene.holdInvoices).toBeUndefined());
+      if (change === "account switch") scene.userId = "new-owner";
+      scene.credentialId = "renewed";
+      await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "restart" })));
+      await waitFor(runtime, Session.Machine, (s) => Session.currentSignIn(s) > former);
+      await waitFor(runtime, Billing.Machine, (b) => b.offers.status !== "Loading");
+      expect(shelf.snapshot().invoices).toEqual([]);
+      expect(shelf.snapshot().offers).toEqual([]);
+      expect(await runtime.runPromise(shelf.invoiceUrl())).toBeUndefined();
+    } finally {
+      delayed.resolve();
+    }
+    await drawn(() => runtime.runPromise(Effect.repeat(Effect.yieldNow, { times: 10 })));
+    expect(shelf.snapshot().invoices).toEqual([]);
+    const current = await owner();
+    const url = "https://invoice.stripe.com/i/current";
+    scene.invoices = [{ ...previous, number: "INV-002", hostedInvoiceUrl: url }];
+    await ask(current);
+    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
+    const row = shelf.snapshot().invoices[0];
+    const latest = (await offers()).ticket;
+    expect(row.number).toBe("INV-002");
+    await runtime.runPromise(openInvoiceLink(previous, ticket, former));
+    await runtime.runPromise(openInvoiceLink(previous, latest, current));
+    await runtime.runPromise(openInvoiceLink(row, ticket, current));
+    await runtime.runPromise(openInvoiceLink(row, latest, former));
+    expect(scene.openedExternalUrls).toEqual([]);
+    await runtime.runPromise(openInvoiceLink(row, latest, current));
+    expect(scene.openedExternalUrls).toEqual([url]);
+    scene.invoicesUnavailable = true;
+    await ask(current);
+    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
+    expect(shelf.snapshot().invoices).toEqual([]);
+    await runtime.runPromise(openInvoiceLink(row, latest, current));
+    expect(scene.openedExternalUrls).toEqual([url]);
   });
 
   it('keeps the second sign-in’s checkout usable when the first confirmation arrives late (spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async () => {

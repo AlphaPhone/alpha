@@ -15,7 +15,7 @@ import { useMachine as useSession } from "../../gen/app__account__session.react.
 import { untimed } from "../runtime/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import type { PlanOffer } from "@elizaos/cloud";
-import type { InvoiceEntry } from "./bridge.vibe";
+import { authorityOf, type InvoiceEntry } from "./bridge.vibe";
 import { formatDate, planUsageDescription, formatUsdCents, formatUsdMicros } from "./phone.ts";
 import { billingSubscription } from "./profile.vibe";
 import { openInvoiceLink } from "./machines.vibe";
@@ -171,12 +171,14 @@ function OffersAndInvoices({
   runtime,
   offers,
   invoices,
+  signIn,
   offersTicket,
   billing,
 }: {
   readonly runtime: AccountRuntime;
   readonly offers: ReadonlyArray<PlanOffer>;
   readonly invoices: ReadonlyArray<InvoiceEntry>;
+  readonly signIn: number;
   readonly offersTicket: number;
   readonly billing: ReturnType<typeof useBilling>;
 }) {
@@ -223,10 +225,7 @@ function OffersAndInvoices({
                       size="sm"
                       variant="ghost"
                       aria-label={`Open invoice ${inv.number ?? inv.id}`}
-                      onClick={() => {
-                        const url = inv.hostedInvoiceUrl;
-                        if (url) runtime.runFork(openInvoiceLink(url));
-                      }}
+                      onClick={() => { runtime.runFork(openInvoiceLink(inv, offersTicket, signIn)); }}
                     >
                       <ExternalLink aria-hidden className="size-3.5" />
                     </Button>
@@ -309,6 +308,8 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
   const billingTier = managingSubscription?.planKey === "pro_monthly" ? "Pro" : "Plus";
   const localAiActive = shelf.aiMode === "local" && !aiOn(planState);
   const otherTier = billingTier === "Pro" ? "Plus" : "Pro";
+  const offersCurrent = signIn > 0 && sesState.work === "Resting" && sesState.store.status !== "Loading"
+    && billState.offers.status === "Loaded" && shelf.identity !== undefined && authorityOf(shelf.identity) === sesState.authority;
   const billingBusy = !billingQuiet(billState);
   // spec/app/account/billing.md, "Coming back to Alpha with a visit open confirms and checks once for that visit"
   const checkPayment = { type: "checkPayment", now: untimed } as const;
@@ -494,8 +495,9 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
 
       <OffersAndInvoices
         runtime={runtime}
-        offers={meteredUsage ? shelf.offers : []}
-        invoices={shelf.invoices}
+        offers={meteredUsage && offersCurrent ? shelf.offers : []}
+        invoices={offersCurrent ? shelf.invoices : []}
+        signIn={signIn}
         offersTicket={billState.offers.ticket}
         billing={billing}
       />
