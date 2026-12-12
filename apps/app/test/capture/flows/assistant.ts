@@ -563,6 +563,24 @@ export const assistant: AreaFlows = {
   area: "assistant",
   flows: [
     {
+      id: "inference-disclosure",
+      title: "Where prompts and shared context go",
+      device: "phone",
+      stories: ['spec/app/assistant/context.md, "Story: Know when my words leave the phone"'],
+      async run(capture) {
+        const { page } = capture;
+        const disclosure = "Prompts and the context you share go to Alpha Cloud.";
+        await openChat(page);
+        await shows(page, disclosure);
+        await capture.shot("Alpha Cloud named in an empty chat");
+        await send(page, "Plan my week");
+        await shows(page, "You said: Plan my week");
+        await field(page).fill("What about Friday?");
+        await shows(page, disclosure);
+        await capture.shot("The next draft beside the same hosted destination");
+      },
+    },
+    {
       id: "first-message",
       title: "Ask Alpha from Home: empty chat, typing, sending, the reply",
       stories: [
@@ -3913,10 +3931,6 @@ export const assistant: AreaFlows = {
     {
       story: 'spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"',
       why: "the page never reacts to an invocation: apps/app/src/startup/index.tsx:13 re-exports summonAssistant (apps/app/src/startup/boot.vibe:281) and nothing in apps/app/src calls it, so the chat opening, voice starting and the tile waiting for unlock are never drawn",
-    },
-    {
-      story: 'spec/app/assistant/context.md, "Story: Know when my words leave the phone"',
-      why: "the rule (spec/app/assistant/context.md:554) asks the empty chat and the composer to name a hosted provider (\"Prompts and the context you share go to …\"), but nothing renders it: no file in apps/app/src or packages/ui/src uses the rule's Inference or disclosed, or draws that text, so the empty chat stays blank (captures/assistant/first-message/02)",
     },
   ],
 };

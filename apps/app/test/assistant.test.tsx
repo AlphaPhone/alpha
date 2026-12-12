@@ -3,6 +3,8 @@ import { systemNoticeText } from "@elizaos/core";
 import { Effect } from "effect";
 import { act } from "react";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { Machine as Binding } from "../gen/app__account__binding.effect.vibe";
+import { AccountShelf } from "../src/account/bridge.vibe";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Attachments } from "../gen/app__assistant__attachments.effect.vibe";
 import { Machine as Chats } from "../gen/app__assistant__chats.effect.vibe";
@@ -217,6 +219,37 @@ async function sendTurn({ alpha, runtime }: Opened, prompt: string) {
   await until(alpha, runtime, Composer, (s) => s.away === "Free" && s.draft.sync === "Kept");
   await drawn(() => vi.waitFor(() => expect(lines()).toContain(`You said: ${prompt}`)));
 }
+
+it('Names the hosted destination in an empty chat and beside the next draft only for the current binding (spec/app/assistant/context.md, "Story: Know when my words leave the phone")', async () => {
+  const world = { ...scene(), phone: true };
+  const opened = await openAssistant(world);
+  const { alpha } = opened;
+  const cloud = "Prompts and the context you share go to Alpha Cloud.";
+  const label = () => {
+    const id = document.querySelector("textarea[aria-label='Message Alpha']")?.getAttribute("aria-describedby");
+    return id ? document.getElementById(id)?.querySelector("[data-alpha-inference]")?.textContent : undefined;
+  };
+  const expectCloud = async (active: boolean) => {
+    await until(alpha, alpha.runtime, Binding, (state) => state.status === "Bound" && state.cloud === active);
+    await drawn(() => vi.waitFor(() => expect(label()).toBe(active ? cloud : undefined)));
+  };
+  const mode = (value: "local" | "cloud") => drawn(async () => {
+    expect(await alpha.runtime.runPromise(AccountShelf.use((shelf) => shelf.setAiMode(value)))).toBe(true);
+  });
+  await expectCloud(true);
+  await sendTurn(opened, "A private test question");
+  write("An unsent follow-up");
+  expect(label()).toBe(cloud);
+  await mode("local");
+  await expectCloud(false);
+  await mode("cloud");
+  await expectCloud(true);
+  expect(composerText()).toBe("An unsent follow-up");
+  world.signedIn = false;
+  await seen(false);
+  await seen(true);
+  await drawn(() => vi.waitFor(() => expect(label()).toBeUndefined()));
+});
 
 /** Start a new chat, which becomes chat 2, then go back to chat 1, sending `inNew` in the new one and `backInFirst` in the first. */
 async function acrossChats(opened: Opened, inNew: readonly string[], checkNew: () => Promise<void>, backInFirst: string) {

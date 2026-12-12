@@ -2,7 +2,7 @@
 import { Banner, Button, Card, CardTitle, cn, ConfirmDialog, Input, Label, ListGroup, ListRow, Progress, StatusDot } from "@repo/ui";
 import { Check, ChevronDown, ChevronRight, Cpu, HardDrive, Play, QrCode, Trash2, Volume2 } from "lucide-react";
 import { Schema } from "effect";
-import { useState, useSyncExternalStore } from "react";
+import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
 import { sends, shows, type Mode, type Offer, type Trouble } from "../../gen/app__account__provider.ts";
 import { useMachine as useProvider } from "../../gen/app__account__provider.react.ts";
 import { Schemas as ProviderSchemas } from "../../gen/app__account__provider.effect.vibe";
@@ -474,11 +474,14 @@ const initialIosDirectKeyState: IosDirectKeyStoreState = {
 
 function createIosDirectKeyStore() {
   const listeners = new Set<() => void>();
+  const changedLlm = new Set<() => void>();
   let state: IosDirectKeyStoreState = initialIosDirectKeyState;
   let hydrated = false;
 
   const setState = (next: IosDirectKeyStoreState) => {
+    const changed = state.llmConfig !== next.llmConfig;
     state = next;
+    if (changed) for (const read of changedLlm) read();
     for (const listener of listeners) listener();
   };
 
@@ -534,6 +537,10 @@ function createIosDirectKeyStore() {
           state = initialIosDirectKeyState;
         }
       };
+    },
+    observeLlm: (read: () => void) => {
+      changedLlm.add(read);
+      return () => { changedLlm.delete(read); };
     },
     snapshot: (): IosDirectKeyStoreState => state,
     refresh,
@@ -981,6 +988,47 @@ function createIosHostStore() {
 }
 
 const iosHostStore = createIosHostStore();
+
+// spec/app/assistant/context.md, "Story: Know when my words leave the phone"
+/** Read Keychain again on each new session and provider change, never inheriting another session's snapshot. */
+function promptDestination() {
+  let recipient: string | undefined;
+  return {
+    snapshot: () => recipient,
+    subscribe: (notify: () => void) => {
+      let revision = 0;
+      const read = () => {
+        const ticket = ++revision;
+        const bridge = getIosDirectLlmBridge();
+        recipient = undefined;
+        notify();
+        if (!bridge) return;
+        void bridge.getConfig().then((config) => {
+          if (ticket !== revision || !config.enabled || !config.configured) return;
+          const base = config.baseUrl.trim().replace(/\/+$/u, "");
+          const preset = Object.values(DIRECT_LLM_PRESETS).find((entry) => entry.baseUrl !== "" && entry.baseUrl === base);
+          recipient = (preset?.label ?? "your configured provider") + " using your key";
+          notify();
+        }).catch(() => undefined);
+      };
+      const stop = iosDirectKeyStore.observeLlm(read);
+      read();
+      return () => {
+        revision++;
+        stop();
+      };
+    },
+  };
+}
+
+/** The iOS agent routes to a paired host first, then Direct Key, then its local engines. */
+export function IosPromptRecipient({ describe }: { describe: (recipient: string) => ReactNode }) {
+  const current = useMemo(promptDestination, []);
+  const recipient = useSyncExternalStore(current.subscribe, current.snapshot, current.snapshot);
+  const { host } = useSyncExternalStore(iosHostStore.subscribe, iosHostStore.snapshot, iosHostStore.snapshot);
+  if (host.mode === "remote" && host.remoteUrl !== "") return describe("your paired Mac");
+  return recipient === undefined ? null : describe(recipient);
+}
 
 /** Active mode bucket displayed in the iOS AI control center. */
 export type IosAiModeTab = "on-device" | "api-key" | "mac" | "cloud";

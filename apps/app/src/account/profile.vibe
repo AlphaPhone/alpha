@@ -340,7 +340,7 @@ export effect function readCatalog(ticket: number, publish: (catalog: Catalog | 
   }
 }
 
-/** Reads the account on Settings or in the open Inbox account sheet. Leaving interrupts the read and drops its answer. */
+/** Reads the account on Settings or in the open Inbox account sheet. Retires earlier receipts before loading the visible account. */
 export function profileLive<R = never, C = never>(shelf: ProfileShelf, catalog?: {
   readonly checkPurchase: (owner: CloudProfile) => { readonly purchase: PurchaseVisibility; readonly codesAvailable: boolean }!!R
   readonly open: void!!C
@@ -362,8 +362,6 @@ export function profileLive<R = never, C = never>(shelf: ProfileShelf, catalog?:
     const visible = Stream.switchMap(active, (place) => place === "Away"
       ? Stream.succeed("Away" as const)
       : Stream.map(Stream.changes(Stream.concat(Stream.fromEffect(device.showing()), device.visible)), (showing) => showing ? place : "Away" as const))
-    // Chat can pass through Settings while lowering from full screen. Finish retiring
-    // earlier receipts before reading the plans for the visible account.
     const billing = Stream.callback<boolean>((queue) => acquireRelease(sync(() => {
       const publish = () => { Queue.offerUnsafe(queue, shownSection.snapshot() === "billing") }
       const unsubscribe = shownSection.subscribe(publish)
