@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.wallet
 
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
@@ -532,5 +533,86 @@ class WalletLogicTest {
         assertEquals(WalletCustody.UNLINKED, store.uiState.value.custody)
         assertNull(store.uiState.value.errorMessage)
         assertFalse(shouldShowWalletBanner(WalletSectionTab.CRYPTO, store.uiState.value))
+    }
+
+    @Test
+    fun coldLaunchAgentOpenQueuesSendAndReceiveUntilRefreshCompletesAndFailsWhenIneligible() = runTest {
+        val probe = FakeWalletAgentBroker(connected = false, custody = "ready")
+        val transport = ResilientAlphaAgentTransport(probe = probe)
+        val store = WalletStore(
+            apiClient = BinderWalletApiClient(probe = probe, transport = transport),
+            biometricAuthenticator = FakeBiometric(),
+        )
+
+        val sendReplies = mutableListOf<Pair<Boolean, String?>>()
+        val coldSend = VerifiedAgentOpen(
+            uri = "alpha://wallet/send?recipient=0x52908400098527886E0F7030069857D2E4169EE7&amount=0.42",
+            claimId = "w-cold-send",
+            ticket = 1,
+            nonce = "n-cold-send",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> sendReplies += switched to err },
+        )
+        assertTrue(WalletAgentOpenHandler.apply(store, coldSend))
+        assertEquals(WalletSheet.NONE, store.uiState.value.activeSheet)
+        assertTrue(sendReplies.isEmpty())
+
+        store.refresh()
+        assertTrue(sendReplies.isEmpty())
+
+        probe.connected = true
+        transport.connect()
+        store.refresh()
+        assertEquals(WalletSheet.SEND, store.uiState.value.activeSheet)
+        assertEquals("0x52908400098527886E0F7030069857D2E4169EE7", store.uiState.value.sendDraft.recipient)
+        assertEquals("0.42", store.uiState.value.sendDraft.amount)
+        assertEquals(listOf(true to null), sendReplies)
+
+        val receiveProbe = FakeWalletAgentBroker(connected = false, custody = "ready")
+        val receiveTransport = ResilientAlphaAgentTransport(probe = receiveProbe)
+        val receiveStore = WalletStore(
+            apiClient = BinderWalletApiClient(probe = receiveProbe, transport = receiveTransport),
+            biometricAuthenticator = FakeBiometric(),
+        )
+        val receiveReplies = mutableListOf<Pair<Boolean, String?>>()
+        val coldReceive = VerifiedAgentOpen(
+            uri = "alpha://wallet/receive?family=solana",
+            claimId = "w-cold-recv",
+            ticket = 2,
+            nonce = "n-cold-recv",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> receiveReplies += switched to err },
+        )
+        assertTrue(WalletAgentOpenHandler.apply(receiveStore, coldReceive))
+        assertTrue(receiveReplies.isEmpty())
+
+        receiveProbe.connected = true
+        receiveTransport.connect()
+        receiveStore.refresh()
+        assertEquals(WalletSheet.RECEIVE, receiveStore.uiState.value.activeSheet)
+        assertEquals(WalletFamily.SOLANA, receiveStore.uiState.value.selectedReceiveFamily)
+        assertEquals(listOf(true to null), receiveReplies)
+
+        val noneProbe = FakeWalletAgentBroker(connected = false, custody = "none")
+        val noneTransport = ResilientAlphaAgentTransport(probe = noneProbe)
+        val noneStore = WalletStore(
+            apiClient = BinderWalletApiClient(probe = noneProbe, transport = noneTransport),
+            biometricAuthenticator = FakeBiometric(),
+        )
+        val ineligibleReplies = mutableListOf<Pair<Boolean, String?>>()
+        val coldIneligible = VerifiedAgentOpen(
+            uri = "alpha://wallet/send?amount=1.0",
+            claimId = "w-cold-none",
+            ticket = 3,
+            nonce = "n-cold-none",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> ineligibleReplies += switched to err },
+        )
+        assertTrue(WalletAgentOpenHandler.apply(noneStore, coldIneligible))
+        noneProbe.connected = true
+        noneTransport.connect()
+        noneStore.refresh()
+        assertEquals(WalletSheet.NONE, noneStore.uiState.value.activeSheet)
+        assertEquals(listOf(false to AlphaAgentOpenContract.FAIL_NOT_READY), ineligibleReplies)
     }
 }

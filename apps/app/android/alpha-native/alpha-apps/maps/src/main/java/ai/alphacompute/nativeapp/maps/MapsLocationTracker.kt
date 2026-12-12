@@ -150,6 +150,35 @@ internal object MapsNetworkLocationCodec {
     }
 }
 
+internal data class MapsLocationFixPolicy(
+    val allowNetworkFallback: Boolean,
+    val networkGraceMs: Long,
+)
+
+internal object MapsInitialLocationPolicy {
+    fun forInitialSearch(
+        hasLocationPermission: Boolean,
+        isLocationEnabled: Boolean,
+    ): MapsLocationFixPolicy? {
+        if (!hasLocationPermission || !isLocationEnabled) return null
+        return MapsLocationFixPolicy(
+            allowNetworkFallback = true,
+            networkGraceMs = AndroidMapsLocationTracker.INITIAL_SEARCH_NETWORK_GRACE_MS,
+        )
+    }
+
+    fun forStartupSync(
+        hasLocationPermission: Boolean,
+        isLocationEnabled: Boolean,
+    ): MapsLocationFixPolicy? {
+        if (!hasLocationPermission || !isLocationEnabled) return null
+        return MapsLocationFixPolicy(
+            allowNetworkFallback = true,
+            networkGraceMs = AndroidMapsLocationTracker.NETWORK_GRACE_MS,
+        )
+    }
+}
+
 class AndroidMapsLocationTracker(
     private val context: Context,
     private val onLocationFix: (point: GeoPoint, accuracyMeters: Float?, isApproximate: Boolean) -> Unit,
@@ -239,14 +268,20 @@ class AndroidMapsLocationTracker(
         return sample
     }
 
-    suspend fun awaitInitialLocation(timeoutMs: Long = 1_500L): GeoPoint? {
-        if (!hasLocationPermission() || !isLocationEnabled()) return null
+    suspend fun awaitInitialLocation(timeoutMs: Long = DEFAULT_INITIAL_LOCATION_TIMEOUT_MS): GeoPoint? {
+        val policy = MapsInitialLocationPolicy.forInitialSearch(
+            hasLocationPermission = hasLocationPermission(),
+            isLocationEnabled = isLocationEnabled(),
+        ) ?: return null
         synchronized(fixLock) {
             latestFix?.let { return it }
         }
         readLastKnownLocation()?.point?.let { return it }
         start()
-        requestFreshFix(allowNetworkFallback = false)
+        requestFreshFix(
+            allowNetworkFallback = policy.allowNetworkFallback,
+            networkGraceMs = policy.networkGraceMs,
+        )
         val waiter = synchronized(fixLock) {
             latestFix?.let { return it }
             CompletableDeferred<GeoPoint?>().also { pendingFixWaiters.add(it) }
@@ -588,6 +623,8 @@ class AndroidMapsLocationTracker(
         const val MAX_LAST_KNOWN_AGE_MS = 120_000L
         const val MAX_FUTURE_SKEW_MS = 5_000L
         const val NETWORK_GRACE_MS = 4_000L
+        const val INITIAL_SEARCH_NETWORK_GRACE_MS = 150L
+        const val DEFAULT_INITIAL_LOCATION_TIMEOUT_MS = 2_000L
         private const val WIFI_MAX_AGE_MS = 360_000L
     }
 }
