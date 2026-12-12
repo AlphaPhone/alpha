@@ -434,6 +434,23 @@ class AssistantStateTest {
     }
 
     @Test
+    fun notificationSelectsTheLocalThreadByResidentConversationAndProtectsUnsentDrafts() = runTest {
+        val store = createStore(probe = CalendarBroker())
+        store.startNewThread()
+        store.submitPrompt(explicitPrompt = "first")
+        val first = store.uiState.value.activeThreadId
+        store.startNewThread()
+        store.submitPrompt(explicitPrompt = "second")
+        fun request(id: String) = VerifiedAgentOpen("alpha://assistant/thread/$id", null, 0, null, null)
+        assertTrue(AssistantAgentOpenHandler.apply(store, request("conversation-1")))
+        assertEquals(first, store.uiState.value.activeThreadId)
+        assertFalse(AssistantAgentOpenHandler.apply(store, request("conversation-missing")))
+        store.updateComposer("unfinished")
+        assertFalse(AssistantAgentOpenHandler.apply(store, request("conversation-2")))
+        assertEquals(first, store.uiState.value.activeThreadId)
+    }
+
+    @Test
     fun missingExplicitThreadNeverSendsToLatestOrLegacyChat() = runTest {
         val frames = mutableListOf<BrokerRequestFrame>()
         val failing = object : BinderBrokerProbe by CalendarBroker() {

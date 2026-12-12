@@ -1,6 +1,9 @@
 package ai.alphacompute.nativeapp.inbox
 
+import ai.alphacompute.ipc.IAlphaPlatformBroker
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
+import org.json.JSONObject
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import android.content.ComponentName
 import android.content.Context
@@ -100,6 +103,21 @@ class AndroidPlatformCloudProbe(
 
     override val isConnected: Boolean
         get() = isCurrent() && bound && remoteBinder?.isBinderAlive == true
+
+    internal suspend fun notice(session: ResidentSession, method: String, token: String): JSONObject? {
+        val binder = remoteBinder ?: return null
+        if (!isConnected) return null
+        return withContext(Dispatchers.IO) {
+            if (!isCurrent()) return@withContext null
+            runCatching {
+                val args = JSONObject().put("epoch", session.epoch).put("ownerScope", session.ownerScope)
+                    .put(if (method == "claimNativeTap") "receipt" else "token", token)
+                val broker = IAlphaPlatformBroker.Stub.asInterface(binder)
+                val result = JSONObject(broker.corePluginCall("AlphaInboxNotices", method, args.toString()))
+                if (isCurrent() && result.opt("ok") == true) result.optJSONObject("result") else null
+            }.getOrNull()
+        }
+    }
 
     override fun connect(onConnected: () -> Unit, onDisconnected: () -> Unit): Boolean {
         if (!isCurrent() || !AlphaCrossAppIntents.hasTrustedCore(appContext)) return false
@@ -402,7 +420,9 @@ class InboxCloudClient(
             if (threadResp.isReauthError) return CloudCallResult.ReauthRequired
             if (threadResp.isSuccess) {
                 val parsed = InboxJsonCodec.parseThreadMessages(threadResp.bodyJson)
-                if (parsed.isNotEmpty()) return CloudCallResult.Ok(parsed)
+                if (parsed.any { it.summary.id == messageId && it.summary.threadId == threadId }) {
+                    return CloudCallResult.Ok(parsed)
+                }
             }
         }
         val readResp = probe.cloudRequest(

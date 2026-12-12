@@ -4,9 +4,11 @@ import ai.alphacompute.alphaphone.ipc.AlphaSuitePolicyLoader;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.eliza.plugins.notifications.MailNoticePoster;
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.PowerManager;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -44,31 +46,30 @@ public final class AlphaHeadlessNoticeActivity extends Activity {
         if (!BuildConfig.ALPHA_CORE_HEADLESS || incoming == null) {
             return;
         }
+        var owner = AlphaAgentService.servingSession(this);
+        if (!current(this, owner)) return;
         AlphaSuitePolicy policy = AlphaSuitePolicyLoader.load(this);
-
         InboxNoticeDelivery inbox = InboxNoticeDelivery.get(this);
         MailNoticePoster.Tap gmailTap = inbox.peekTap(incoming);
         if (gmailTap != null) {
-            inbox.capture(incoming);
-            if (gmailTap.question) {
-                if (!AlphaCorePluginDispatch.openAlphaOverlay(this, "gmail_notice", "", false)) {
-                    AlphaCorePluginDispatch.launchSiblingApp(this, policy, "assistant", "alpha://assistant/", null);
-                }
-            } else {
-                AlphaCorePluginDispatch.launchSiblingApp(this, policy, "inbox", "alpha://inbox/", null);
+            String key = inbox.offerNativeTap(gmailTap, owner);
+            if (key != null) {
+                AlphaCorePluginDispatch.launchSiblingApp(this, policy, "inbox", "alpha://inbox/notice/" + key, null, owner);
             }
             return;
         }
 
         Uri verifiedLink = AlphaAgentNoticesPlugin.openedVerifiedLink(this, incoming);
-        if (verifiedLink == null) {
-            return;
-        }
         NativeNoticeTarget target = resolveNativeTarget(verifiedLink);
-        if (target == null) {
-            return;
+        if (target != null) {
+            AlphaCorePluginDispatch.launchSiblingApp(this, policy, target.view(), target.alphaUri(), null, owner);
         }
-        AlphaCorePluginDispatch.launchSiblingApp(this, policy, target.view(), target.alphaUri(), null);
+    }
+
+    static boolean current(Context context, AlphaAgentService.Session expected) {
+        PowerManager power = context.getSystemService(PowerManager.class);
+        return expected != null && power != null && power.isInteractive() && AlphaAssistActivity.unlocked(context)
+            && expected.equals(AlphaAgentService.servingSession(context));
     }
 
     /** Translates a verified notification URI into a signed native Alpha app target and {@code alpha://} URI. */

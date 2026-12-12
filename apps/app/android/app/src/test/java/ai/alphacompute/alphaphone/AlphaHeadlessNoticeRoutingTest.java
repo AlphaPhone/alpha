@@ -14,6 +14,24 @@ import org.junit.Test;
 
 public final class AlphaHeadlessNoticeRoutingTest {
     @Test
+    public void nativeInboxTapRejectsStaleOwnerClockReceiptAndPriorLedgerEntry() throws Exception {
+        var owner = new AlphaAgentService.Session(30, "owner");
+        var offered = new InboxNoticeDelivery.NativeTap("ticket", "opaque", true, owner, 5);
+        assertTrue(offered.valid("ticket", owner, 5));
+        assertFalse(offered.valid("another", owner, 5));
+        assertFalse(offered.valid("ticket", null, 5));
+        assertFalse(offered.valid("ticket", new AlphaAgentService.Session(31, "owner"), 5));
+        assertFalse(offered.valid("ticket", new AlphaAgentService.Session(30, "other"), 5));
+        assertFalse(offered.valid("ticket", owner, 4));
+        assertFalse(offered.valid("ticket", owner, 30005));
+        var captured = new org.json.JSONObject().put("token", "second").put("question", true);
+        assertTrue(InboxNoticeDelivery.matchesCapture("first", captured, true));
+        assertFalse(InboxNoticeDelivery.matchesCapture("second", captured, true));
+        assertFalse(InboxNoticeDelivery.matchesCapture("first", captured, false));
+        assertFalse(InboxNoticeDelivery.matchesCapture("first", new org.json.JSONObject(), true));
+    }
+
+    @Test
     public void headlessNoticeMountAdmitsRemindersAndCalendarWhileKeepingSignalGatedAndPreservingLauncherScope() {
         for (String headlessShown : List.of(
             "/slack/conversations/T1/C1",

@@ -258,6 +258,43 @@ class InboxStore(
         }
     }
 
+    internal fun noticeUnavailable() {
+        _uiState.update { it.copy(statusNotice = "Couldn’t verify this notification. Check the message in Inbox.") }
+    }
+
+    internal suspend fun openNotice(notice: InboxNotice, current: () -> Boolean): MailSummary? {
+        val before = _uiState.value
+        if (!current() || !acceptsExternalNavigation() || before.isOperating || before.isLoadingThread) return null
+        val request = ++threadRead
+        val listed = cloudClient.fetchAccounts() as? CloudCallResult.Ok ?: return null
+        val accounts = listed.value.filter { it.canRead }
+        val target = accounts.singleOrNull { it.connectionId == notice.accountId } ?: return null
+        fun stillCurrent(): Boolean = current() && request == threadRead && !_uiState.value.isOperating &&
+            _uiState.value.composeDraft == before.composeDraft && acceptsExternalNavigation()
+        if (!stillCurrent()) return null
+        val read = cloudClient.readThreadOrMessage(target.connectionId, notice.messageId, notice.threadId)
+        val message = (read as? CloudCallResult.Ok)?.value?.singleOrNull { it.summary.id == notice.messageId } ?: return null
+        if (!notice.matches(message.summary) || !stillCurrent()) return null
+        accessRead++
+        if (before.accounts.any { it !in accounts }) cache.clearAll()
+        cache.saveAccounts(accounts)
+        if (before.activeAccount != target) switchMailbox(accounts, target, InboxConnectionStatus.CONNECTED)
+        _uiState.update {
+            it.copy(
+                connectionStatus = InboxConnectionStatus.CONNECTED,
+                accounts = accounts,
+                selectedMessageId = notice.messageId,
+                threadMessages = listOf(message),
+                composeDraft = null,
+                isLoadingThread = false,
+                isLoadingList = false,
+                shownImageMessageIds = emptySet(),
+                statusNotice = null,
+            )
+        }
+        return message.summary
+    }
+
     suspend fun openMessage(messageId: String): Boolean {
         val state = _uiState.value
         val account = state.activeAccount ?: return false

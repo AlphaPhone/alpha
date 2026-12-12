@@ -1239,12 +1239,14 @@ object AssistantAgentOpenHandler {
         when {
             first == "new" -> store.startNewThread()
             !explicitThreadId.isNullOrBlank() -> {
-                val exists = store.uiState.value.threads.any { it.id == explicitThreadId }
-                if (!exists) {
+                val thread = store.uiState.value.threads.singleOrNull {
+                    it.id == explicitThreadId || it.conversationId == explicitThreadId
+                }
+                if (thread == null) {
                     verified.reply(false, null, "NotFound")
                     return false
                 }
-                store.selectThread(explicitThreadId)
+                store.selectThread(thread.id)
             }
         }
         if (!prompt.isNullOrBlank()) {

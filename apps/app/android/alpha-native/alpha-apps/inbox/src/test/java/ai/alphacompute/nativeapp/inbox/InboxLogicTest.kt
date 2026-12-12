@@ -88,6 +88,48 @@ class InboxLogicTest {
     }
 
     @Test
+    fun notificationSelectsItsExactGrantAndMessageEvenOutsideTheLoadedList() = runTest {
+        val key = "1478b1e8-10d9-4ab2-aa42-0d6bef545961"
+        val reply = org.json.JSONObject().put("token", key).put("question", true)
+            .put("grantId", "grant-1").put("threadId", "t1").put("messageId", "g1")
+        val tap = requireNotNull(InboxNotice.parse(reply))
+        assertNull(InboxNotice.parse(reply.put("question", "true")))
+        assertNull(InboxNotice.parse(reply.put("question", true).put("messageId", "invalid/path")))
+        assertFalse(InboxNotice.validReceipt("not-a-ticket"))
+        val probe = FakeCloudProbe { frame ->
+            val data = when (frame.path) {
+                AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS -> """[
+                    {"connected":true,"connectionId":"grant-1","identity":{"email":"reader@example.org"},
+                     "grantedCapabilities":["google.gmail.triage"]}
+                ]"""
+                AlphaCloudBrokerContract.PATH_GMAIL_THREAD -> """{"threadId":"t1","messages":[
+                    {"message":{"id":"g1","threadId":"t1","subject":"Trip","from":"Sender","to":["owner@example.org"],
+                    "metadata":{"historyId":"19"}},"bodyText":"Read me"}
+                ]}"""
+                else -> return@FakeCloudProbe null
+            }
+            CloudResponseFrame(frame.callId, 200, data)
+        }
+        val store = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence())
+        assertNull(store.openNotice(tap.copy(accountId = "another")) { true })
+        assertNull(store.openNotice(tap.copy(messageId = "another")) { true })
+        assertNull(store.openNotice(tap.copy(threadId = "another")) { true })
+        var reads = 0
+        assertNull(store.openNotice(tap) { ++reads < 3 })
+        assertNull(store.uiState.value.selectedMessageId)
+        val opened = requireNotNull(store.openNotice(tap) { true })
+        assertEquals("g1", store.uiState.value.selectedMessageId)
+        val review = requireNotNull(store.reviewMessage(opened))
+        assertTrue(tap.matches(review))
+        assertFalse(tap.copy(question = false).matches(review))
+        assertFalse(tap.copy(accountId = "another").matches(review))
+        assertTrue(store.recheckMessage(review))
+        store.openCompose(ComposeDraft(subject = "Unsent"))
+        assertNull(store.openNotice(tap) { true })
+        assertEquals("Unsent", store.uiState.value.composeDraft?.subject)
+    }
+
+    @Test
     fun connectedAccountLoadsSearchThreadRelabelsAndSendsTwoPhase() = runTest {
         val probe = FakeCloudProbe { frame ->
             when {

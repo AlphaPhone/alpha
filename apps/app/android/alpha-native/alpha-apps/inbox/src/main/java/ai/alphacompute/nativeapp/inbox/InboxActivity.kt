@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.inbox
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
@@ -40,6 +41,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -100,6 +102,9 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     private var displayedState: InboxUiState? = null
     private val screenFrames = InboxScreenFrames()
     private var activeEmailReview by mutableStateOf<InboxEmailReview?>(null)
+    private var noticeReceipt: String? = null
+    private var openingNotice: Job? = null
+    private var noticeQuestion: InboxNotice? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -118,11 +123,11 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                 cloudProbe = mailbox.cloud
                 store = mailbox.store
                 activeSession = mailbox.owner
-                if (isActivityResumed) refreshSession()
                 pendingIntent?.let { queued ->
                     pendingIntent = null
                     handleIncomingIntent(queued)
                 }
+                if (isActivityResumed) refreshSession()
             }
         }
 
@@ -227,15 +232,23 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
             if (review != null && isActivityResumed && review.matches(uiState)) {
                 InboxReviewDialog(
                     review = review,
-                    onDismiss = { if (activeEmailReview === review) activeEmailReview = null },
+                    onDismiss = { if (activeEmailReview === review) dismissReview() },
                     onSend = { turn ->
-                        store.recheckMessage(review) && activeEmailReview === review && isActivityResumed &&
+                        fun current() = activeEmailReview === review && isActivityResumed &&
                             session === activeSession && session === agentTransport.ownerSession.value &&
-                            AlphaCrossAppIntents.isUnlocked(this) && turn.launch(this, session)
+                            AlphaCrossAppIntents.isUnlocked(this) && review.matches(store.uiState.value)
+                        val notice = noticeQuestion
+                        val checked = current() && store.recheckMessage(review) && current()
+                        val admitted = checked && (notice == null || notice.matches(review) &&
+                            cloudProbe.notice(session, "consume", notice.token) != null)
+                        if (admitted && current()) {
+                            noticeQuestion = null
+                            turn.launch(this, session)
+                        } else false
                     },
                 )
             } else if (review != null) {
-                SideEffect { if (activeEmailReview === review) activeEmailReview = null }
+                SideEffect { if (activeEmailReview === review) dismissReview() }
             }
             SideEffect {
                 displayedState = uiState
@@ -246,7 +259,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        activeEmailReview = null
+        retireNotice()
         setIntent(intent)
         if (activeSession == null || activeSession !== agentTransport.ownerSession.value) pendingIntent = intent
         else handleIncomingIntent(intent)
@@ -279,7 +292,9 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
         }
         val bound = cloudProbe.connect(
             onConnected = {
-                if (activeSession === session) sessionScope.launch { store.refreshAll() }
+                if (activeSession === session && isActivityResumed && !openPendingNotice()) {
+                    sessionScope.launch { store.refreshAll() }
+                }
             },
             onDisconnected = {
                 if (activeSession === session && isActivityResumed) sessionScope.launch { store.refreshAll() }
@@ -289,7 +304,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     }
 
     override fun onPause() {
-        activeEmailReview = null
+        retireNotice()
         isActivityResumed = false
         contextPublisher.clear()
         super.onPause()
@@ -303,8 +318,8 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
 
     private fun closeSession() {
         if (activeSession == null) return
+        retireNotice()
         activeSession = null
-        activeEmailReview = null
         displayedState = null
         currentScreen()
         contextPublisher.clear()
@@ -329,9 +344,74 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
 
     override fun describeScreen(state: InboxScreenFrame) = store.inboxScreenSurface(state)
 
+    private fun dismissReview() {
+        activeEmailReview = null
+        val notice = noticeQuestion ?: return
+        noticeQuestion = null
+        val session = activeSession ?: return
+        val probe = cloudProbe
+        sessionScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            probe.notice(session, "releaseQuestion", notice.token)
+        }
+    }
+
+    private fun retireNotice() {
+        openingNotice?.cancel()
+        openingNotice = null
+        noticeReceipt = null
+        dismissReview()
+    }
+
+    private fun openPendingNotice(): Boolean {
+        if (openingNotice?.isActive == true) return true
+        val receipt = noticeReceipt ?: return false
+        val session = activeSession ?: return false
+        val probe = cloudProbe
+        val mailbox = store
+        fun current() = isActivityResumed && session === activeSession && session === agentTransport.ownerSession.value &&
+            noticeReceipt == receipt && AlphaCrossAppIntents.isUnlocked(this)
+        if (!current() || !probe.isConnected) return false
+        openingNotice = lifecycleScope.launch {
+            try {
+                val notice = InboxNotice.parse(probe.notice(session, "claimNativeTap", receipt))
+                if (!current()) return@launch
+                if (notice == null) {
+                    mailbox.noticeUnavailable()
+                    return@launch
+                }
+                if (notice.question) noticeQuestion = notice
+                val message = mailbox.openNotice(notice, ::current)
+                if (!current()) return@launch
+                if (message == null) {
+                    dismissReview()
+                    mailbox.noticeUnavailable()
+                } else if (notice.question) {
+                    val review = mailbox.reviewMessage(message)
+                    if (review == null || !notice.matches(review)) dismissReview() else activeEmailReview = review
+                } else if (probe.notice(session, "consume", notice.token) == null && current()) {
+                    mailbox.noticeUnavailable()
+                }
+            } finally {
+                if (noticeReceipt == receipt) noticeReceipt = null
+            }
+        }
+        return true
+    }
+
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         AlphaNativeAgentOpenActivity.consumeHandoff(intent, activeSession)?.let { verified ->
+            val target = verified.parseTarget()
+            if (target?.host == "inbox" && target.firstSegment() == "notice") {
+                val receipt = target.secondSegment()
+                if (target.pathSegments.size != 2 || !InboxNotice.validReceipt(receipt) || !store.acceptsExternalNavigation()) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                } else {
+                    noticeReceipt = receipt
+                    openPendingNotice()
+                }
+                return
+            }
             InboxAgentOpenHandler.apply(store, verified) { msgId ->
                 val target = store
                 sessionScope.launch { target.openMessage(msgId) }

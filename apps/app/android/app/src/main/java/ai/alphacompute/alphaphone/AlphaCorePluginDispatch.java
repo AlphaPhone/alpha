@@ -213,6 +213,13 @@ public final class AlphaCorePluginDispatch {
         String rawUri,
         String extrasJson
     ) {
+        return launchSiblingApp(context, policy, targetPackageOrView, rawUri, extrasJson, null);
+    }
+
+    static boolean launchSiblingApp(
+        Context context, AlphaSuitePolicy policy, String targetPackageOrView, String rawUri,
+        String extrasJson, AlphaAgentService.Session noticeOwner
+    ) {
         if (context == null || policy == null || targetPackageOrView == null || targetPackageOrView.isBlank()) {
             return false;
         }
@@ -229,6 +236,7 @@ public final class AlphaCorePluginDispatch {
             return false;
         }
         AlphaAgentService.Session session = parsedUri == null ? null : AlphaAgentService.servingSession(context);
+        if (noticeOwner != null && !noticeOwner.equals(session)) return false;
         PackageManager packages = context.getPackageManager();
         AlphaHeadlessViewOpenHandler.ViewTarget viewRoute =
             AlphaHeadlessViewOpenHandler.resolveViewRoute(targetPackageOrView);
@@ -248,6 +256,7 @@ public final class AlphaCorePluginDispatch {
                     intent = agentOpen;
                 }
             }
+            if (intent == null && noticeOwner != null) continue;
             if (intent == null && AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE.equals(pkg)) {
                 Intent settingsOpen = new Intent(AlphaHeadlessViewOpenHandler.OS_SETTINGS_OPEN_ACTION)
                     .setPackage(pkg)
@@ -279,6 +288,7 @@ public final class AlphaCorePluginDispatch {
                 if (Build.VERSION.SDK_INT >= 34) {
                     options = ActivityOptions.makeBasic().setShareIdentityEnabled(true).toBundle();
                 }
+                if (noticeOwner != null && !AlphaHeadlessNoticeActivity.current(context, noticeOwner)) return false;
                 context.startActivity(intent, options);
                 return true;
             } catch (RuntimeException unavailable) {
@@ -546,7 +556,14 @@ public final class AlphaCorePluginDispatch {
                 return true;
             }
             case "AlphaInboxNotices" -> {
-                handleInboxNotices(appContext, method, args, resolve, reject);
+                boolean nativeInbox = "ai.alphacompute.native.inbox".equals(resolvedCaller);
+                if (nativeInbox && ("claimNativeTap".equals(method) || "consume".equals(method) || "releaseQuestion".equals(method))) {
+                    handleInboxNotices(appContext, method, args, resolve, reject, true);
+                } else if (AlphaIpcContract.CORE_PACKAGE.equals(resolvedCaller) || "ai.alphacompute.inbox".equals(resolvedCaller)) {
+                    handleInboxNotices(appContext, method, args, resolve, reject, false);
+                } else {
+                    reject.accept("UNAUTHORIZED", "Inbox notices require the Inbox app");
+                }
                 return true;
             }
             case "ElizaReset" -> {
@@ -1482,16 +1499,26 @@ public final class AlphaCorePluginDispatch {
         String method,
         JSONObject options,
         Consumer<JSONObject> resolve,
-        BiConsumer<String, String> reject
+        BiConsumer<String, String> reject,
+        boolean nativeInbox
     ) {
         try {
             InboxNoticeDelivery inbox = InboxNoticeDelivery.get(context);
+            var session = nativeInbox ? AlphaAgentService.servingSession(context) : null;
             MailHistoryReconciliation.Guard unlockedGuard = () -> {
-                if (!AlphaAssistActivity.unlocked(context)) {
+                if (!AlphaAssistActivity.unlocked(context) || (nativeInbox &&
+                    (!AlphaHeadlessNoticeActivity.current(context, session)
+                        || !session.ownerScope().equals(options.optString("ownerScope"))
+                        || session.epoch() != options.optLong("epoch", 0)))) {
                     throw new SecurityException("Unlock Alpha to manage Inbox notices");
                 }
             };
             switch (method) {
+                case "claimNativeTap" -> {
+                    if (!nativeInbox) throw new SecurityException("Only the Inbox app can open mail notices");
+                    unlockedGuard.check();
+                    resolve.accept(inbox.claimNativeTap(options.optString("receipt", ""), session, unlockedGuard));
+                }
                 case "status" -> resolve.accept(inbox.delivery.status().put("notificationsAllowed", inbox.allowed()));
                 case "configure" -> {
                     unlockedGuard.check();

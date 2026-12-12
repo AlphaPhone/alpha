@@ -11,6 +11,10 @@ import android.content.Context;
 import android.content.Intent;
 import java.io.IOException;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+import android.os.SystemClock;
+import org.json.JSONObject;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -108,6 +112,50 @@ public final class InboxNoticeDelivery {
  void resume() { execute(() -> { delivery.resume(); changed(); }); }
 
  MailNoticePoster.Tap peekTap(Intent intent) { return poster.tap(intent); }
+
+ record NativeTap(String receipt, String key, boolean question, AlphaAgentService.Session session, long created) {
+  boolean valid(String candidate, AlphaAgentService.Session current, long now) {
+   return receipt.equals(candidate) && session.equals(current) && now >= created && now - created < 30_000L;
+  }
+ }
+
+ private final AtomicReference<NativeTap> nativeTap = new AtomicReference<>();
+
+ String offerNativeTap(MailNoticePoster.Tap tap, AlphaAgentService.Session session) {
+  if (tap == null || tap.key == null || !tap.key.matches("[a-f0-9]{64}") || session == null) return null;
+  String receipt = UUID.randomUUID().toString();
+  nativeTap.set(new NativeTap(receipt, tap.key, tap.question, session, SystemClock.elapsedRealtime()));
+  return receipt;
+ }
+
+ JSONObject claimNativeTap(String receipt, AlphaAgentService.Session session, MailHistoryReconciliation.Guard guard) throws Exception {
+  synchronized (this) {
+   NativeTap tap = nativeTap.get();
+   if (tap == null || !tap.valid(receipt, session, SystemClock.elapsedRealtime()) || !nativeTap.compareAndSet(tap, null)) {
+    throw new SecurityException("Mail notice changed");
+   }
+   MailHistoryReconciliation.Guard active = () -> {
+    guard.check();
+    if (nativeTap.get() != null || !tap.valid(receipt, session, SystemClock.elapsedRealtime())) {
+     throw new SecurityException("Mail notice expired");
+    }
+   };
+   String before = delivery.pending(active).optString("token", "");
+   active.check();
+   delivery.capture(tap.key(), tap.question());
+   JSONObject pending = delivery.pending(active);
+   active.check();
+   if (!matchesCapture(before, pending, tap.question())) throw new SecurityException("Mail notice unavailable");
+   return new JSONObject().put("token", pending.getString("token")).put("question", tap.question())
+     .put("grantId", pending.getString("grantId")).put("threadId", pending.getString("threadId"))
+     .put("messageId", pending.getString("messageId"));
+  }
+ }
+
+ static boolean matchesCapture(String previous, JSONObject pending, boolean question) {
+  String token = pending.optString("token", "");
+  return !token.isEmpty() && !token.equals(previous) && Boolean.valueOf(question).equals(pending.opt("question"));
+ }
 
  void capture(Intent intent) {
   var tap = poster.tap(intent);
