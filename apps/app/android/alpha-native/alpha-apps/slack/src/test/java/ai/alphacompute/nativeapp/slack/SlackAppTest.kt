@@ -410,10 +410,18 @@ class SlackAppTest {
         assertNull(act(SLACK_OPEN_THREAD_LABEL))
         assertTrue(store.uiState.value.threadReplies.any { it.text == "New reply" })
         assertEquals(true, act(SLACK_BACK_CHANNEL_LABEL))
-        val back = requireNotNull(offer()).targets.single { it.label == "Back to channels" }
-        assertEquals(true, act(SLACK_OPEN_THREAD_LABEL))
+        clipped = setOf(own.threadAnchor, SLACK_BACK_CHANNEL_LABEL)
+        val opening = async(start = CoroutineStart.UNDISPATCHED) { act(SLACK_OPEN_THREAD_LABEL) }
         assertEquals(parent.ts, store.uiState.value.activeThreadTs)
         assertTrue(store.uiState.value.repliesLoaded)
+        frame()
+        assertFalse(opening.isCompleted)
+        clipped = setOf(own.threadAnchor)
+        frame()
+        assertEquals(true, opening.await())
+        assertEquals(true, act(SLACK_BACK_CHANNEL_LABEL))
+        val back = requireNotNull(offer()).targets.single { it.label == "Back to channels" }
+        store.openThread("1700000002.000100")
         assertEquals(false, actions.perform(assistant, frame(), back.id, ScreenInput.Press))
         assertEquals("slack-thread", offer()?.layer)
         assertEquals(true, act("Message", ScreenInput.Fill("Thread draft")))

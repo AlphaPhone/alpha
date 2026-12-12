@@ -179,9 +179,8 @@ internal fun SlackStore.slackScreenSurface(
             if (thread == null && state.composerText.isEmpty() && SLACK_BACK_LABEL in frame.visible) {
                 frame.visibleThreadParent()?.let { parent ->
                     add(ScreenControl.Button(SLACK_OPEN_THREAD_LABEL) {
-                        if (uiState.value !== state) return@Button false
                         val visit = Any()
-                        openThread(parent.ts, visit)
+                        openThread(parent.ts, visit, state)
                         drawn(SLACK_BACK_CHANNEL_LABEL, visit) {
                             it.activeChannelId == conversation.id && it.activeThreadTs == parent.ts &&
                                 it.repliesLoaded && it.composerText.isEmpty()

@@ -554,10 +554,11 @@ class SlackStore(
         api.setFront(null, null)
     }
 
-    suspend fun openThread(threadTs: String, visit: Any = Any()) {
-        val accountId = _uiState.value.activeAccount?.accountId ?: return
-        val channelId = _uiState.value.activeChannelId ?: return
+    suspend fun openThread(threadTs: String, visit: Any = Any(), origin: SlackUiState = _uiState.value) {
+        val accountId = origin.activeAccount?.accountId ?: return
+        val channelId = origin.activeChannelId ?: return
         _uiState.update {
+            if (it !== origin) return
             it.copy(
                 panelVisit = visit,
                 activeThreadTs = threadTs,
@@ -571,7 +572,7 @@ class SlackStore(
                 statusMessage = null,
             )
         }
-        loadThreadReplies(accountId, channelId, threadTs)
+        loadThreadReplies(accountId, channelId, threadTs, visit)
     }
 
     fun closeThread() {
@@ -1204,8 +1205,12 @@ class SlackStore(
         }
     }
 
-    private suspend fun loadThreadReplies(accountId: String, channelId: String, threadTs: String) {
-        val visit = _uiState.value.panelVisit
+    private suspend fun loadThreadReplies(
+        accountId: String,
+        channelId: String,
+        threadTs: String,
+        visit: Any = _uiState.value.panelVisit,
+    ) {
         val res = api.getReplies(accountId, channelId, threadTs)
         _uiState.update { current ->
             if (current.panelVisit !== visit || current.activeAccount?.accountId != accountId ||
