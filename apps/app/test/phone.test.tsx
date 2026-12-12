@@ -637,6 +637,11 @@ describe("Phone on an Alpha image", () => {
     } }]);
     expect(transcribe).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(document.body.textContent).toContain("The reviewed read answered the original request."));
+    const receipts = Array.from(document.querySelectorAll("[data-alpha-device-receipt]"));
+    const offered = receipts.map((node) => node.closest("[data-alpha-message-id]")?.getAttribute("data-alpha-message-id"));
+    expect(receipts.map((node) => node.textContent)).toContain("That review expired. Ask again from the current screen.");
+    expect(receipts.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(offered).size).toBe(receipts.length);
   });
 
   it(`Deletes the reviewed voicemail only after Phone confirms the same provider row (spec/app/phone/voicemail.md, "Story: Delete a voicemail")`, async () => {

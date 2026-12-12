@@ -1440,6 +1440,7 @@ describe("Account", () => {
       expect((document.getElementById("ios-direct-llm-model") as HTMLInputElement).value).toBe("claude-sonnet-4-5");
 
       await drawn(() => { cerebrasPreset?.click(); });
+      expect(directLlmCard.textContent).toContain("inkling-2-small");
       expect((document.getElementById("ios-direct-llm-base-url") as HTMLInputElement).value).toBe("https://api.cerebras.ai/v1");
       expect((document.getElementById("ios-direct-llm-model") as HTMLInputElement).value).toBe("qwen-3.8-27b");
 
