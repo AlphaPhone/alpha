@@ -19,7 +19,7 @@ import { useIosLiveAiSummary } from "./ProviderView.tsx";
 import { accountMachines, sheetMachines, usesSheetCommerce } from "./account.vibe";
 import { type checkout, choosePurchase, recheckPlan, tierOf } from "./billing.vibe";
 import { checkCodePlan, type codes, readReferral, referralCode, submitCode } from "./codes.vibe";
-import type { managePlan } from "./change.vibe";
+import { type managePlan, manageSubscription } from "./change.vibe";
 import { planUsageDescription } from "./phone.ts";
 import { ManagePlan } from "./ManagePlan.tsx";
 import { shownSection } from "./sections.vibe";
@@ -129,7 +129,10 @@ function Plans({ runtime, shelf, canSubscribe, subscription, lifetimePlan }: {
         </ul>
       ) : failed || offers ? <p role="status" className="text-sm text-muted-foreground">{failed ? "Plans unavailable" : "No plans available"}</p>
         : <Spinner label="Reading plans" className="text-muted-foreground" />}
-      {subscription && catalog?.buyer && offers ? <ManagePlan key={subscription.id} runtime={runtime} subscription={subscription} offers={lifetimePlan ? [] : offers} refresh={shelf.refresh} /> : null}
+      {subscription && catalog?.buyer && offers ? (
+        <ManagePlan key={subscription.id} runtime={runtime} subscription={subscription} offers={lifetimePlan ? [] : offers}
+          refresh={shelf.refresh} manageBilling={manageSubscription(catalog.buyer, subscription, catalog.ticket)} />
+      ) : null}
       {canSubscribe && shown && catalog && selected?.tag === "PurchaseReview" ? (
         <section aria-label="Review subscription" className="mt-3 grid gap-2 rounded-tile border border-border p-4">
           <p className="text-sm font-medium">{shown.name} · {price(shown.amountCents)}/month</p>

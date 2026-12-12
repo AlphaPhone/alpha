@@ -1640,11 +1640,11 @@ P.registerDomain("assistant", {
     },
     "asst-open-billing": (S, _el, ctx) => {
       S.assistantDetent = "Bar";
-      ctx.navTo("Settings", { settingsPage: "Account", accountTab: "Billing" });
+      ctx.navTo("Settings", { settingsPage: "Account", accountTab: "billing" });
     },
     "asst-open-ai-settings": (S, _el, ctx) => {
       S.assistantDetent = "Bar";
-      ctx.navTo("Settings", { settingsPage: "Account", accountTab: "AI" });
+      ctx.navTo("Settings", { settingsPage: "Account", accountTab: "ai" });
     },
     "asst-draftcard-discard": (S) => {
       S.assistant.draftCard = null;

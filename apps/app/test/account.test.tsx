@@ -607,7 +607,7 @@ describe("Account", () => {
     const { scene, runtime } = await bootFreeAccount({ confirmCheckoutStatus });
     const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
     await loadOffersAndChoosePro(runtime, signIn);
-    await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://checkout.stripe.test/session/cs_1"]));
+    await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://checkout.stripe.com/session/cs_1"]));
     const open = await runtime.runPromise(Billing.Machine.use((m) => m.get()));
     await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "resumed", now: untimed })));
     await waitFor(runtime, Billing.Machine, (b) => b.notice === (confirmCheckoutStatus === "completed" ? "PlanActive" : "CheckoutExpired"));
@@ -616,6 +616,85 @@ describe("Account", () => {
     expect(settled.pending).toBe(false);
     expect(Billing.canReturned(settled, open.visit.number, signIn, open.checkout.session, untimed)).toBe(false);
     expect(scene.openedExternalUrls).toHaveLength(1);
+    expect(scene.billingRequests.map((r) => [r.target, r.expectedCredentialId, r.expectedSessionCredentialId])).toEqual([
+      ["/api/v1/subscriptions/checkout", scene.credentialId, undefined],
+      ["/api/v1/subscriptions/checkout/confirm", scene.credentialId, undefined],
+    ]);
+    const [start, confirm] = scene.billingRequests;
+    const key = new Headers(start.headers).get("idempotency-key");
+    expect(key).toBeTruthy();
+    expect(JSON.parse(start.body ?? "{}")).toMatchObject({ planKey: "pro_monthly", idempotencyKey: key });
+    expect(JSON.parse(confirm.body ?? "{}")).toEqual({ sessionId: "cs_1" });
+  });
+
+  // spec/app/account/billing.md, "Reviewing the exact offer costs nothing until the owner continues"
+  it.each(["price", "plan", "credential", "expiration"] as const)("refuses checkout if the %s changed since loading offers", async (change) => {
+    const { runtime, scene } = await bootFreeAccount();
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "askOffers", signIn })));
+    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
+    if (change === "price") scene.offers = scene.offers.map((o) => o.key === "pro_monthly" ? { ...o, amountCents: o.amountCents + 100 } : o);
+    if (change === "plan") scene.snapshot = makeSnapshot({ nowMs: scene.now });
+    if (change === "credential") scene.credentialId = "new-credential";
+    if (change === "expiration") scene.keyExpiresAt = scene.now;
+    await reviewAndChoosePro(runtime, signIn);
+    await waitFor(runtime, Billing.Machine, (b) => b.visit.number > 0 && !b.visit.open && !b.pending);
+    expect(scene.billingRequests).toEqual([]);
+    expect(scene.openedExternalUrls).toEqual([]);
+  });
+
+  // spec/app/account/billing.md, "Story: Keep billing to its sign-in"
+  it.each(["checkout", "portal", "before confirmation", "during confirmation"] as const)("retires the visit on native credential replacement (%s)", async (step) => {
+    const { runtime, scene } = await bootFreeAccount();
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    const confirming = step === "before confirmation" || step === "during confirmation";
+    const gate = Promise.withResolvers<void>();
+    if (step !== "before confirmation") {
+      const target = confirming ? "/api/v1/subscriptions/checkout/confirm" : `/api/v1/subscriptions/${step}`;
+      scene.holdAccountReply = { target, wait: gate.promise };
+    }
+    try {
+      if (step === "portal") await runtime.runPromise(Billing.Machine.use((m) => m.send({
+        type: "manageBilling", eligible: true, signIn, origin: "ByOwner", elsewhere: false, now: untimed,
+      })));
+      else await loadOffersAndChoosePro(runtime, signIn);
+      if (confirming) {
+        await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://checkout.stripe.com/session/cs_1"]));
+        if (step === "before confirmation") scene.credentialId = "new-credential";
+        await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "resumed", now: untimed })));
+      }
+      if (step !== "before confirmation") {
+        await vi.waitFor(() => expect(scene.holdAccountReply).toBeUndefined());
+        scene.credentialId = "new-credential";
+      }
+    } finally {
+      gate.resolve();
+    }
+    await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.confirm.outcome !== "Sent");
+    const settled = await runtime.runPromise(Billing.Machine.use((m) => m.get()));
+    expect(settled.notice).not.toBe("PlanActive");
+    expect(settled.confirm.outcome).not.toBe("Confirmed");
+    expect(scene.billingRequests).toHaveLength(step === "during confirmation" ? 2 : 1);
+    expect(scene.openedExternalUrls).toHaveLength(confirming ? 1 : 0);
+  });
+
+  // spec/app/account/billing.md, "Story: Pay in the browser"
+  it("shows the Stripe portal only with evidence of a billing customer", async () => {
+    const { alpha, runtime, scene } = await bootFreeAccount({ invoices: [] });
+    await openAccountTab(alpha, "Billing");
+    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
+    expect(button("Manage billing")).toBeUndefined();
+    expect(document.querySelector("#account-funds-amount")).toBeNull();
+    expect(scene.billingRequests).toEqual([]);
+    scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: "pro_monthly" });
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    await runtime.runPromise(Plan.Machine.use((m) => m.send({ type: "checkNow", signIn })));
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
+    await press("Manage billing");
+    await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://billing.stripe.com/portal"]));
+    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "resumed", now: untimed })));
+    await waitFor(runtime, Billing.Machine, (b) => !b.visit.open);
+    expect(scene.billingRequests).toHaveLength(1);
   });
 
   it.each(["account switch", "credential renewal"] as const)('retires invoice rows and delayed reads on %s (spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async (change) => {
@@ -690,12 +769,114 @@ describe("Account", () => {
     const current = await owner();
     await waitFor(runtime, Plan.Machine, (p) => p.check.ticket > priorRead && p.standing === "Unfunded");
     await loadOffersAndChoosePro(runtime, current);
-    await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://checkout.stripe.test/session/cs_2"]));
+    await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://checkout.stripe.com/session/cs_2"]));
     held.resolve();
     await drawn(() => runtime.runPromise(Effect.repeat(Effect.yieldNow, { times: 10 })));
     await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "stopWaiting", now: untimed })));
     await waitFor(runtime, Billing.Machine, (b) => b.confirm.outcome !== "Sent");
     expect((await runtime.runPromise(Billing.Machine.use((m) => m.get()))).notice).toBe("PlanActive");
+  });
+
+  // spec/app/account/plan.md, "Story: Know my plan"; spec/app/account/change.md, "Story: Keep plan changes to their sign-in"
+  // spec/app/account/codes.md, "Story: Keep codes to their sign-in"
+  it.each(["plan", "refusal", "quote", "payment", "referral"] as const)("drops a delayed %s after native credential replacement before the next resume", async (step) => {
+    const { scene, runtime } = await bootAccount({ signedIn: true, planChangeOutcome: "awaiting_payment" });
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
+    await waitFor(runtime, Codes.Machine, (c) => c.authority === scene.credentialId);
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    const shelf = await runtime.runPromise(AccountShelf);
+    const before = shelf.snapshot();
+    const gate = Promise.withResolvers<void>();
+    const target = step === "quote" ? "/api/v1/subscriptions/upgrade/review"
+      : step === "payment" ? /^\/api\/v1\/subscriptions\/upgrade\/cmd_[a-f0-9]{32}\/payment$/
+      : step === "referral" ? "/api/v1/referrals" : "/api/v1/billing/limits";
+    scene.holdAccountReply = { target, wait: gate.promise };
+    try {
+      if (step === "plan" || step === "refusal") {
+        scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: "pro_monthly", source: "subscription" });
+        if (step === "refusal") scene.snapshotStatus = 401;
+        await runtime.runPromise(Plan.Machine.use((m) => m.send({ type: "checkNow", signIn })));
+      } else if (step === "referral") {
+        await runtime.runPromise(Codes.Machine.use((m) => m.send({ type: "readReferral", signIn })));
+      } else {
+        await runtime.runPromise(Change.Machine.use((m) => m.send({ type: "reviewChange", tier: "Pro", member: true,
+          tierNow: "Plus", revision: before.snapshot!.subscription!.revision, authorized: true, elsewhere: false })));
+        if (step === "payment") {
+          await waitFor(runtime, Change.Machine, (c) => c.step === "Quoted");
+          await runtime.runPromise(shelf.setInvoiceUrl("https://invoice.stripe.com/i/old"));
+          await runtime.runPromise(Change.Machine.use((m) => m.send({ type: "confirmChange", now: untimed, authorized: true })));
+        }
+      }
+      await vi.waitFor(() => expect(scene.holdAccountReply).toBeUndefined());
+      scene.credentialId = "replacement-with-same-account";
+      gate.resolve();
+      if (step === "plan" || step === "refusal") await waitFor(runtime, Plan.Machine, (p) => p.check.status === "Failed");
+      else if (step === "referral") await waitFor(runtime, Codes.Machine, (c) => c.referral.status === "Failed");
+      else await waitFor(runtime, Change.Machine, (c) => c.step === "Idle");
+      const after = shelf.snapshot();
+      expect(after.snapshot).toBe(before.snapshot);
+      expect(after.subscription).toBe(before.subscription);
+      expect(after.referral).toBeUndefined();
+      if (step === "quote") expect(after.quote).toBeUndefined();
+      expect(await runtime.runPromise(shelf.invoiceUrl())).toBeUndefined();
+      expect(scene.openedExternalUrls).toEqual([]);
+      expect(scene.signOutCalls).toBe(0);
+    } finally {
+      gate.resolve();
+    }
+  });
+
+  // spec/app/account/change.md, "Story: Change or cancel my plan"
+  it.each(["valid", "wrong command", "stale revision", "wrong invoice origin"] as const)("checks the reviewed upgrade receipt and invoice (%s)", async (fault) => {
+    const payment = fault === "valid" || fault === "wrong invoice origin";
+    const { scene, runtime } = await bootAccount({
+      signedIn: true, planChangeOutcome: payment ? "awaiting_payment" : "succeeded",
+      ...(fault === "valid" ? {} : { planChangeFault: fault }),
+    });
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
+    await runtime.runPromise(Change.Machine.use((m) => m.send({ type: "reviewChange", tier: "Pro", member: true,
+      tierNow: "Plus", revision: scene.snapshot.subscription!.revision, authorized: true, elsewhere: false })));
+    await waitFor(runtime, Change.Machine, (c) => c.step === "Quoted");
+    await runtime.runPromise(Change.Machine.use((m) => m.send({ type: "confirmChange", now: untimed, authorized: true })));
+    await waitFor(runtime, Change.Machine, (c) => c.step === "Idle" && c.attempt.id > 0);
+    expect(scene.changeRequests).toBe(1);
+    if (fault === "valid") {
+      await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://invoice.stripe.com/i/upgrade"]));
+    } else {
+      const result = await runtime.runPromise(Change.Machine.use((m) => m.get()));
+      expect(result.notice).toBe("OutcomeUnknown");
+      expect(await runtime.runPromise(AccountShelf.use((shelf) => shelf.invoiceUrl()))).toBeUndefined();
+      expect(scene.openedExternalUrls).toEqual([]);
+    }
+  });
+
+  // spec/app/account/change.md, "The quote is shown for review; a plan that changed meanwhile is checked again instead"
+  it.each(["immediate downgrade", "downgrade charge"] as const)("rejects an unexpected %s before allowing confirmation", async (planChangeFault) => {
+    const now = 1_700_000_000_000;
+    const { scene, runtime } = await bootAccount({ now, signedIn: true, planChangeFault,
+      snapshot: makeSnapshot({ nowMs: now, planKey: "pro_monthly", source: "subscription" }) });
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
+    await runtime.runPromise(Change.Machine.use((m) => m.send({ type: "reviewChange", tier: "Plus", member: true,
+      tierNow: "Pro", revision: scene.snapshot.subscription!.revision, authorized: true, elsewhere: false })));
+    await waitFor(runtime, Change.Machine, (c) => c.step !== "Quoting");
+    const result = await runtime.runPromise(Change.Machine.use((m) => m.get()));
+    expect(result.notice).toBe("PlanMoved");
+    expect(Change.canConfirmChange(result, now, true)).toBe(false);
+    expect(scene.changeRequests).toBe(0);
+    expect(scene.openedExternalUrls).toEqual([]);
+  });
+
+  it("does not confirm a different quote in place of the one reviewed", async () => {
+    const { scene, runtime } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
+    const shelf = await runtime.runPromise(AccountShelf);
+    await runtime.runPromise(Change.Machine.use((m) => m.send({ type: "reviewChange", tier: "Pro", member: true,
+      tierNow: "Plus", revision: scene.snapshot.subscription!.revision, authorized: true, elsewhere: false })));
+    await waitFor(runtime, Change.Machine, (c) => c.step === "Quoted");
+    await runtime.runPromise(shelf.update((s) => ({ ...s, quote: s.quote && { ...s.quote, number: s.quote.number + 1 } })));
+    await runtime.runPromise(Change.Machine.use((m) => m.send({ type: "confirmChange", now: untimed, authorized: true })));
+    await waitFor(runtime, Change.Machine, (c) => c.notice === "NotChanged");
+    expect(scene.snapshot.plan.key).toBe("plus_monthly");
   });
 
   it("handles checkout, plan upgrade/cancel/keep quotes, gift redemption, and referrals (spec/app/account/billing.md, \"Story: Pay in the browser\")", async () => {
@@ -704,7 +885,7 @@ describe("Account", () => {
 
     await loadOffersAndChoosePro(runtime, signIn);
     await waitFor(runtime, Billing.Machine, (b) => b.visit.open && b.goal === "Subscribe");
-    await vi.waitFor(() => expect(scene.openedExternalUrls.some((u) => u.includes("checkout.stripe.test"))).toBe(true));
+    await vi.waitFor(() => expect(scene.openedExternalUrls.some((u) => u.includes("checkout.stripe.com"))).toBe(true));
 
     await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "stopWaiting", now: untimed })));
     await waitFor(runtime, Billing.Machine, (b) => b.notice === "PlanActive" && !b.pending);
@@ -742,6 +923,55 @@ describe("Account", () => {
 
     await submitInput("#account-referral-code", "FRIEND-2026");
     await waitFor(runtime, Codes.Machine, (c) => c.notice === "ReferralApplied");
+    expect(scene.codeCredentials).toEqual([scene.credentialId, scene.credentialId]);
+  });
+
+  // spec/app/account/codes.md, "Story: Keep codes to their sign-in"
+  it("clears unsubmitted codes when a billing credential is replaced", async () => {
+    const { alpha, scene, runtime } = await bootFreeAccount();
+    await openAccountTab(alpha, "Billing");
+    const fields = ["#account-redeem-code", "#account-referral-code"];
+    const inputs = () => fields.map((selector) => document.querySelector<HTMLInputElement>(selector));
+    await vi.waitFor(() => expect(inputs().every(Boolean)).toBe(true));
+    const defaults = inputs().map((field) => field?.value);
+    const drafts = ["GIFT-ALPHA", "REF-123"];
+    for (const [index, field] of inputs().entries()) {
+      if (field) await drawn(() => typeInto(field, drafts[index]));
+    }
+    expect(inputs().map((field) => field?.value)).toEqual(drafts);
+    scene.credentialId = "replacement-credential";
+    await drawn(() => runtime.runPromise(Session.Machine.use((m) => m.send({ type: "restart" }))));
+    await waitFor(runtime, Codes.Machine, (c) => c.authority === scene.credentialId);
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Unfunded");
+    await vi.waitFor(() => expect(inputs().map((field) => field?.value)).toEqual(defaults));
+    expect(scene.codeCredentials).toEqual([]);
+  });
+
+  // spec/app/account/codes.md, "Redemption belongs to one native credential, including between restarts"
+  it.each(["redeem", "applyReferral"] as const)("binds %s to the credential before and after the request", async (type) => {
+    const { scene, runtime } = await bootAccount({ signedIn: true });
+    const reviewed = scene.credentialId;
+    await waitFor(runtime, Codes.Machine, (c) => c.authority === reviewed);
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    const send = () => runtime.runPromise(Codes.Machine.use((m) => m.send({ type, signIn, code: "TEST-1234", origin: "ByOwner", elsewhere: false })));
+    scene.credentialId = "changed-before-dispatch";
+    await send();
+    await waitFor(runtime, Codes.Machine, (c) => c.notice === (type === "redeem" ? "NotRedeemed" : "ReferralRefused"));
+    expect(scene.codeCredentials).toEqual([]);
+    scene.credentialId = reviewed;
+    const gate = Promise.withResolvers<void>();
+    const target = type === "redeem" ? "/api/v1/subscription/redeem" : "/api/v1/referrals/apply";
+    scene.holdAccountReply = { target, wait: gate.promise };
+    try {
+      await send();
+      await vi.waitFor(() => expect(scene.holdAccountReply).toBeUndefined());
+      scene.credentialId = "changed-before-reply";
+      gate.resolve();
+      await waitFor(runtime, Codes.Machine, (c) => c.notice === "OutcomeUnknown");
+      expect(scene.codeCredentials).toEqual([reviewed]);
+    } finally {
+      gate.resolve();
+    }
   });
 
   it.each([
@@ -1381,7 +1611,7 @@ describe("Account", () => {
     expect(continueStripeBtn).toBeDefined();
     await drawn(async () => {
       continueStripeBtn?.click();
-      await vi.waitFor(() => expect(scene.openedExternalUrls.some((u) => u.includes("checkout.stripe.test"))).toBe(true));
+      await vi.waitFor(() => expect(scene.openedExternalUrls.some((u) => u.includes("checkout.stripe.com"))).toBe(true));
     });
   });
 
@@ -2285,7 +2515,7 @@ describe("Account", () => {
         expect(document.body.textContent).toContain("Unlimited cloud usage · Free for life");
         expectPurchasesHidden();
       } else {
-        expect(document.querySelector("#account-funds-amount")).not.toBeNull();
+        expect(document.querySelector("#account-funds-amount")).toBeNull();
         expect(document.querySelector("#account-redeem-code")).not.toBeNull();
         expect(button("Subscribe")).toBeDefined();
       }
@@ -2331,15 +2561,16 @@ describe("Account", () => {
     await openAccountTab(alpha, "Billing");
     await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
     expect(document.body.textContent).toContain("Alpha Plus - $20.00/month");
-    expect(document.body.textContent).toContain("Amount ($5 - $1000)");
+    expect(document.querySelector("#account-funds-amount")).toBeNull();
+    expect(button("Manage billing")).toBeDefined();
     expect(document.body.textContent).not.toContain("\u2014");
     expect(document.body.textContent).not.toContain("\u2013");
 
-    // spec/app/account/billing.md, "Adding from five to a thousand dollars of funds opens Stripe's page"
+    // spec/app/account/billing.md, "Story: Pay in the browser"
     // spec/app/account/billing.md, "A page the phone could not open in the browser is said so, and ends its visit as coming back does"
     scene.portalStatus = 503;
-    await submitInput("#account-funds-amount", "25");
-    await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.goal === "Fund" && b.notice === "BrowserUnopened");
+    await press("Manage billing");
+    await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.goal === "Portal" && b.notice === "BrowserUnopened");
     await vi.waitFor(() => expect(document.body.textContent).toContain("Could not open Stripe billing. Try again."));
     await press("Dismiss");
     await vi.waitFor(() => expect(document.body.textContent).not.toContain("Could not open Stripe billing. Try again."));
@@ -2347,13 +2578,16 @@ describe("Account", () => {
     // spec/app/account/billing.md, "Coming back from the browser, giving up on it, or waiting too long for it, confirms a checkout of this sign-in with Cloud and checks the plan; the return itself changes nothing"
     const delayedPortal = Promise.withResolvers<void>();
     scene.holdPortal = delayedPortal.promise;
-    await press("Add funds");
+    await press("Manage billing");
     await vi.waitFor(() => expect(scene.holdPortal).toBeUndefined());
     await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "stopWaiting", now: untimed })));
     scene.portalStatus = 200;
-    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "payInvoice", now: untimed })));
-    await waitFor(runtime, Billing.Machine, (b) => b.visit.open && b.goal === "Pay");
-    await vi.waitFor(() => expect(scene.openedExternalUrls).toContain("https://billing.stripe.test/portal"));
+    await press("Manage billing");
+    await waitFor(runtime, Billing.Machine, (b) => b.visit.open && b.goal === "Portal");
+    await vi.waitFor(() => expect(scene.openedExternalUrls).toContain("https://billing.stripe.com/portal"));
+    const portal = scene.billingRequests.at(-1);
+    expect(portal).toMatchObject({ target: "/api/v1/subscriptions/portal", expectedSessionCredentialId: scene.credentialId });
+    expect(portal?.expectedCredentialId).toBeUndefined();
     await drawn(() => { delayedPortal.resolve(); });
     expect(document.body.textContent).not.toContain("Could not open Stripe billing. Try again.");
     await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "stopWaiting", now: untimed })));
@@ -2387,10 +2621,10 @@ describe("Account", () => {
     await reviewAndChoosePro(runtime, signIn);
     await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.pending && b.notice === "ConfirmUnknown");
     await vi.waitFor(() => expect(document.body.textContent).toContain("Rechecking plan…"));
-    const addFunds = await runtime.runPromise(Effect.exit(Billing.Machine.use((m) => m.send({
-      type: "addFunds", amount: 10, signIn, origin: "ByOwner", elsewhere: false, now: untimed,
+    const manage = await runtime.runPromise(Effect.exit(Billing.Machine.use((m) => m.send({
+      type: "manageBilling", eligible: true, signIn, origin: "ByOwner", elsewhere: false, now: untimed,
     }))));
-    expect(addFunds._tag).toBe("Failure");
+    expect(manage._tag).toBe("Failure");
   });
 
   it.each(["completed", "embedded"] as const)(`loads invoices and reconciles a %s checkout without opening a browser (spec/app/account/billing.md, "A checkout Cloud already completed closes its visit and waits for the plan read"; spec/app/account/billing.md, "Cloud opens only the current sign-in's exact checkout before its deadline")`, async (checkoutStatus) => {
@@ -2415,7 +2649,7 @@ describe("Account", () => {
 
     const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
     const planRead = Promise.withResolvers<void>();
-    if (checkoutStatus === "completed") scene.holdSnapshot = planRead.promise;
+    if (checkoutStatus === "completed") scene.holdPlanAfterCheckout = planRead.promise;
     await reviewAndChoosePro(runtime, signIn);
     if (checkoutStatus === "embedded") {
       // spec/app/account/billing.md, "A page that did not open is never told as anything but paid by Cloud's answer to its checkout"
@@ -2450,7 +2684,7 @@ describe("Account", () => {
       try {
         await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.unsettled && !b.pending && b.checkout.session === "" && b.notice === "Quiet");
         expect((await runtime.runPromise(Plan.Machine.use((m) => m.get()))).standing).toBe("Unfunded");
-        const next = await runtime.runPromiseExit(Billing.Machine.use((m) => m.send({ type: "addFunds", amount: 10, signIn, origin: "ByOwner", elsewhere: false, now: untimed })));
+        const next = await runtime.runPromiseExit(Billing.Machine.use((m) => m.send({ type: "manageBilling", eligible: true, signIn, origin: "ByOwner", elsewhere: false, now: untimed })));
         expect(Exit.isFailure(next)).toBe(true);
       } finally {
         planRead.resolve();

@@ -230,15 +230,16 @@ function noteReviewCommand(text: string) {
 // spec/app/messages/index.md, "Back returns from a conversation or the picker to the list, and reads it again"
 function conversationsCommand(text: string) {
   if (!/^(?:go )?back to (?:my |the )?conversations[.!]?$/iu.test(text)) return undefined
-  const draft = frontDocument()?.querySelector("[data-alpha-shell-page] [data-alpha-messages] [data-messages-return]")
-  const revision = draft?.getAttribute("data-messages-return")
-  const root = draft?.closest("[data-alpha-messages]")
-  const pickerState = () => draft?.getAttribute("data-recipient-picker")
+  const draft = frontDocument()?.querySelector("[data-alpha-shell-page] [data-alpha-messages] [data-recipient-picker]")
+  if (!draft) return undefined
+  const revision = draft.getAttribute("data-messages-return")
+  const root = draft.closest("[data-alpha-messages]")
+  const pickerState = () => draft.getAttribute("data-recipient-picker")
   const picker = pickerState() === "open"
-  const sameDraft = () => draft && root?.contains(draft) && draft.getAttribute("data-messages-return") === revision
+  const sameDraft = () => root?.contains(draft) && draft.getAttribute("data-messages-return") === revision
   const open = effect (captured: CapturedScreen | undefined, current: boolean!!Agent): boolean!!Agent => {
     const place = captured?.place
-    if (!draft || !revision || place?.kind !== "dom" || place.layer !== undefined || captured?.description.view !== "messages") return false
+    if (!revision || place?.kind !== "dom" || place.layer !== undefined || captured?.description.view !== "messages") return false
     const visit = screenVisit(captured, text)
     const back = { type: "screen_press", label: "Back" } as const
     const button = named(back, visit)?.target.element
@@ -320,7 +321,7 @@ export function screenReadReply(read: ScreenRead, allowed: boolean): string {
     return details.length === 0 ? label : `${label} (${details.join(", ")})`
   })
   if (read.focus === "sections") return controls.length === 0 ? unavailable : `${description.text}. ${controls.join(" and ")}.`
-  const heading = description.layer ?? parseView(read.view)
+  const heading = read.view === "home" ? "Home" : parseView(read.view)
   return [heading === undefined || description.text.split("\n").includes(heading) ? "" : heading,
     description.text, controls.length === 0 ? "" : `Controls: ${controls.join(", ")}.`,
     description.truncated ? "Some screen content was omitted." : ""].filter(Boolean).join("\n\n")

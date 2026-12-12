@@ -218,7 +218,17 @@ public final class AlphaFloatingOverlayControllerTest {
     }
 
     // spec/app/assistant/composer.md, "Story: Write in the conversation showing"
-    @Test public void accessibilityDisconnectRehostsPlainDraftWithoutOldScreenOrAutoSend() {
+    @Test public void accessibilityDisconnectRehostsPlainDraftWithoutOldScreenOrAutoSend() throws Exception {
+        assertDraftRehost(false);
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Config(sdk = {34, 35})
+    @Test public void accessibilityDisconnectDropsLateScreenshotButRehostsTextAndSelection() throws Exception {
+        assertDraftRehost(true);
+    }
+
+    private void assertDraftRehost(boolean capturing) throws Exception {
         org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16));
@@ -238,14 +248,45 @@ public final class AlphaFloatingOverlayControllerTest {
             assertTrue(overlay.isSheetExpanded());
             EditText original = getField(overlay, "inputField");
             View previousSend = getField(overlay, "sendButton");
+            View previousScreen = getField(overlay, "attachScreenshotTile");
+            View attach = getField(overlay, "attachButton");
             String text = "  review this exact draft  ";
             original.setText(text);
             original.setSelection(2, 8);
-            overlay.setCapturedScreenForTest(new AlphaOverlayChatClient.ScreenSnapshot(
-                "private.app", "private label", "https://private.example", false, false, "private summary", 1, 42));
             setField(overlay, "activeWindowType", android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY);
-            overlay.onAccessibilityDisconnected();
+            overlay.setSeeScreenEnabledForTest(true);
+            if (capturing) {
+                var source = new AlphaAccessibilityService.CapturedObservation(1, "ai.alphacompute.native.notes", "", null,
+                    ai.alphacompute.control.AlphaControlPolicy.ScreenProtection.ScreenClear, 1, 31, List.of());
+                var client = overlay.chatClientForTest();
+                setField(client, "screenObservation", (java.util.function.Supplier<AlphaAccessibilityService.CapturedObservation>) () -> source);
+                setField(client, "screenJpeg", (AlphaOverlayChatClient.ScreenJpeg) (pkg, id) -> {
+                    overlay.onAccessibilityDisconnected();
+                    return new byte[] {(byte) 0xFF, (byte) 0xD8, 1, 2, (byte) 0xFF, (byte) 0xD9};
+                });
+                overlay.setCapturedScreenForTest(AlphaOverlayChatClient.snapshotFromUnpreparedObservation(source, "Notes", true, ""));
+                assertTrue(attach.performClick());
+                handler.idleFor(java.time.Duration.ofMillis(300));
+                assertTrue("Screenshot tile hidden", previousScreen.isShown());
+                assertTrue("Screenshot tile disabled", previousScreen.isEnabled());
+                assertNotNull("Editor window token", original.getWindowToken());
+                org.junit.Assert.assertSame("Screen and editor window", original.getWindowToken(), previousScreen.getWindowToken());
+                assertTrue(previousScreen.performClick());
+                ExecutorService worker = getField(client, "worker");
+                worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                assertNotNull(getField(overlay, "screenshotRequest"));
+                assertFalse(previousSend.isEnabled());
+            } else {
+                overlay.setCapturedScreenForTest(new AlphaOverlayChatClient.ScreenSnapshot(
+                    "private.app", "private label", "https://private.example", false, false, "private summary", 1, 42));
+                assertTrue(attach.performClick());
+                assertTrue(previousScreen.isEnabled());
+                assertTrue(previousScreen.hasOnClickListeners());
+                overlay.onAccessibilityDisconnected();
+            }
             handler.idleFor(java.time.Duration.ofMillis(32));
+            assertNull(getField(overlay, "screenshotRequest"));
+            assertEquals(0, overlay.pendingAttachmentCount());
             assertTrue(overlay.isSheetExpanded());
             EditText replacement = getField(overlay, "inputField");
             assertTrue(replacement != original);
@@ -257,6 +298,22 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(text, replacement.getText().toString());
             assertFalse(overlay.hasPendingExpand());
             assertNull(getField(overlay, "capturedScreen"));
+            if (!capturing) {
+                overlay.setSeeScreenEnabledForTest(true);
+                overlay.setCapturedScreenForTest(new AlphaOverlayChatClient.ScreenSnapshot(
+                    "ai.alphacompute.native.notes", "Notes", null, false, false, "New note", 1, 43));
+                View currentAttach = getField(overlay, "attachButton");
+                View currentTray = getField(overlay, "attachMediaSheet");
+                View currentScreen = getField(overlay, "attachScreenshotTile");
+                assertTrue(currentAttach.performClick());
+                assertTrue(currentScreen.isShown());
+                assertTrue(currentScreen.isEnabled());
+                previousScreen.performClick();
+                assertTrue(currentTray.isShown());
+                assertNull(getField(overlay, "screenshotRequest"));
+                assertEquals(0, overlay.pendingAttachmentCount());
+                assertEquals(text, replacement.getText().toString());
+            }
             assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
         } finally {
             overlay.detachFallbackService(app);
@@ -295,6 +352,7 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertTrue(change, overlay.isSheetExpanded());
                 assertNotNull(change, original);
                 original.setText("unsent");
+                if (change.equals("owner") || change.equals("screen")) setField(overlay, "screenshotRequest", new Object());
                 setField(overlay, "activeWindowType", android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY);
                 org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false);
                 overlay.onAccessibilityDisconnected();
@@ -2296,6 +2354,7 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertTrue(button.isShown());
                 serving.set(null);
                 assertTrue(bind.test(AlphaScreenContextActivity.Access.REQUESTABLE));
+                assertEquals("Connect to Alpha to use screen options.", org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
                 assertFalse(button.isShown());
                 assertFalse(option.isShown());
                 assertFalse(option.hasOnClickListeners());

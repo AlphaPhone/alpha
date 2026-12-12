@@ -13,6 +13,7 @@ import ai.alphacompute.os.settings.account.GoogleDriveAccess
 import ai.alphacompute.os.settings.account.AgentRecoveryStatus
 import ai.alphacompute.os.settings.account.GoogleAccountLink
 import ai.alphacompute.os.settings.account.SignInAccountInfo
+import ai.alphacompute.os.settings.account.SubscriptionControl
 import ai.alphacompute.os.settings.account.formatShortDate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -141,12 +142,13 @@ fun AccountBillingScreen(
         )
     }
 
-    if (showCancelSubConfirm) {
+    if (showCancelSubConfirm && state.availableSubscriptionControl == SubscriptionControl.CANCEL) {
         AlertDialog(
             onDismissRequest = { showCancelSubConfirm = false },
             title = { Text("Cancel subscription at period end?") },
             text = {
-                Text("Your paid subscription remains active through the end of the current billing cycle.")
+                val end = formatShortDate(state.plan?.subscriptionPeriodEndMs)
+                Text("Your paid subscription stays active through $end. It will end without renewing.")
             },
             confirmButton = {
                 TextButton(
@@ -596,36 +598,29 @@ fun AccountBillingScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Button(
-                                    onClick = onOpenBillingPortal,
-                                    enabled = !anyBusy,
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Billing portal")
+                                if (state.hasBillingCustomer) {
+                                    Button(
+                                        onClick = onOpenBillingPortal,
+                                        enabled = !anyBusy && !state.awaitingPortalReturn,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Manage billing")
+                                    }
                                 }
-                                if (plan?.subscriptionId != null) {
-                                    if (plan.cancelAtPeriodEnd) {
-                                        OutlinedButton(
-                                            onClick = onKeepSubscription,
-                                            enabled = !anyBusy,
-                                            modifier = Modifier.weight(1f),
-                                        ) {
-                                            Text("Keep subscription")
-                                        }
-                                    } else {
-                                        OutlinedButton(
-                                            onClick = { showCancelSubConfirm = true },
-                                            enabled = !anyBusy,
-                                            modifier = Modifier.weight(1f),
-                                        ) {
-                                            Text("Cancel subscription")
-                                        }
+                                state.availableSubscriptionControl?.let { action ->
+                                    val cancel = action == SubscriptionControl.CANCEL
+                                    OutlinedButton(
+                                        onClick = { if (cancel) showCancelSubConfirm = true else onKeepSubscription() },
+                                        enabled = !anyBusy,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text(if (cancel) "Cancel subscription" else "Keep subscription")
                                     }
                                 }
                             }

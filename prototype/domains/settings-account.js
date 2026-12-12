@@ -194,11 +194,40 @@ function createSettingsState() {
   };
 }
 
+const billingStory = 'spec/app/account/billing.md, "Story: Pay in the browser"';
+let nextVisit = 0;
+
+function billingReady(S) {
+  return S.account.signedIn && !["signed-out", "loading", "offline"].includes(S.scenario);
+}
+
+function billingBusy(B) {
+  return !!(B.visit || B.purchasePlan || B.stepUpOpen);
+}
+
+function canManageBilling(S) {
+  const B = S.account.billing;
+  return billingReady(S) && !B.visit && !B.purchasePlan && (B.standing === "Active" || B.invoices.length > 0);
+}
+
+function canSubscribe(S) {
+  const B = S.account.billing;
+  return billingReady(S) && !B.visit && !B.stepUpOpen && ["NoPlan", "BillingNeeded"].includes(B.standing);
+}
+
+function closeBillingReview(billing) {
+  billing.stepUpOpen = false;
+  billing.stepUpCode = "";
+  billing.purchasePlan = null;
+}
+
 function setStanding(billing, standing) {
+  closeBillingReview(billing);
   const notice = (value) => value === "NoPlan" || value === "BillingNeeded" ? "NeedsPlan"
     : value === "OfflineGrace" ? "KeptOffline" : null;
   if (notice(billing.standing) !== notice(standing)) billing.dismissed = null;
   billing.standing = standing;
+  if (standing !== "Active") billing.ending = false;
 }
 
 function createAccountState() {
@@ -222,11 +251,11 @@ function createAccountState() {
       plan: "Pro",
       creditsUsd: "24.50",
       graceUntil: "Dec 5",
-      waitingStripe: false,
+      visit: null,
+      ending: false,
       purchasePlan: null,
       stepUpOpen: false,
       stepUpCode: "",
-      addAmount: "20",
       giftCode: "",
       friendCode: "",
       ownReferral: "ALPHA-ALEX-42",
@@ -413,6 +442,9 @@ function renderAccountBilling(S) {
     : B.standing;
 
   const metered = ["Credits", "NoPlan", "BillingNeeded"].includes(standing);
+  const manage = canManageBilling(S);
+  const busy = billingBusy(B);
+  const checking = B.visit?.goal === "CheckPayment";
   const aiDot = S.account.ai.modelMode === "local" && activeChatModel(S.account.ai)
     ? ui.statusDot({ status: "ok", label: "On-device AI" })
     : standing === "Active" || standing === "Credits" || standing === "OfflineGrace"
@@ -421,7 +453,7 @@ function renderAccountBilling(S) {
 
   const standingText = {
     Checking: "Checking…",
-    Active: `Active · Alpha ${B.plan}`,
+    Active: `Alpha ${B.plan} · ${B.ending ? "Ends after this period" : "Active"}`,
     Credits: "Credits",
     NoPlan: "No plan",
     OfflineGrace: `Offline grace · until ${B.graceUntil}`,
@@ -432,7 +464,15 @@ function renderAccountBilling(S) {
   }[standing] || standing;
 
   return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="account-billing">
-    ${B.waitingStripe ? ui.banner({ id: "billing-waiting-stripe", variant: "info", text: "Waiting for Stripe…", action: ui.button({ label: "Done", size: "sm", variant: "primary", act: "acct-stripe-done", id: "billing-stripe-done" }) }) : ""}
+    ${B.visit ? ui.banner({
+      id: "billing-waiting-stripe", variant: "info",
+      text: checking ? "Payment unconfirmed" : B.visit.goal === "Portal" ? "Managing billing in Stripe" : "Waiting for Stripe…",
+      action: ui.button({
+        label: checking ? "Check payment" : "Done", size: "sm", variant: "primary",
+        act: checking ? "acct-check-payment" : "acct-stripe-done", id: "billing-stripe-done",
+        attrs: { "data-story": billingStory, "data-quint": checking ? "checkPayment" : "resumed", "data-visit": B.visit.id },
+      }),
+    }) : ""}
 
     ${ui.card({
       id: "billing-standing-card",
@@ -446,11 +486,14 @@ function renderAccountBilling(S) {
         <div class="sys-kv-row"><span class="sys-kv-key">Current tier</span><span class="sys-kv-val">${standing === "Active" ? `Alpha ${esc(B.plan)} · ${B.plan === "Pro" ? "$20/mo" : "$10/mo"}` : "None"}</span></div>
       </div>
       <div class="sys-inline-actions">
-        ${standing === "Active" ? `
+        ${busy ? "" : standing === "Active" ? `
           ${ui.button({ label: B.plan === "Pro" ? "Switch to Plus" : "Switch to Pro", size: "sm", variant: "secondary", act: "acct-ask-switch-plan", id: "billing-switch-plan-btn" })}
-          ${ui.button({ label: "Cancel plan", size: "sm", variant: "ghost", act: "acct-ask-cancel-plan", id: "billing-cancel-plan-btn" })}
-        ` : metered ? ui.button({ label: "Subscribe to Pro ($20/mo)", size: "sm", variant: "primary", act: "acct-purchase-review", attrs: { "data-plan": "Pro" }, id: "billing-subscribe-pro-btn" }) : ""}
-        ${ui.button({ label: "Manage billing", size: "sm", variant: "outline", act: "acct-stepup-open", id: "billing-manage-btn" })}
+          ${ui.button({ label: B.ending ? "Keep plan" : "Cancel plan", size: "sm", variant: "ghost", act: "acct-ask-cancel-plan", id: "billing-cancel-plan-btn" })}
+        ` : canSubscribe(S) ? ["Plus", "Pro"].map(plan => ui.button({
+          label: `Subscribe to ${plan} ($${plan === "Pro" ? 20 : 10}/mo)`, size: "sm", variant: plan === "Pro" ? "primary" : "secondary",
+          act: "acct-purchase-review", attrs: { "data-plan": plan, "data-story": billingStory, "data-quint": "reviewPlan" }, id: `billing-subscribe-${plan.toLowerCase()}-btn`,
+        })).join("") : ""}
+        ${manage && !B.stepUpOpen ? ui.button({ label: "Manage billing", size: "sm", variant: "outline", act: "acct-stepup-open", id: "billing-manage-btn", attrs: { "data-story": billingStory, "data-quint": "manageBilling" } }) : ""}
       </div>`,
     })}
 
@@ -461,25 +504,15 @@ function renderAccountBilling(S) {
         <div class="sys-kv-row"><span class="sys-kv-key">Due today</span><span class="sys-kv-val tabular">${B.purchasePlan === "Pro" ? "$20.00" : "$10.00"}</span></div>
         <div class="sys-kv-row"><span class="sys-kv-key">Recurring</span><span class="sys-kv-val">${B.purchasePlan === "Pro" ? "$20/mo" : "$10/mo"}</span></div>
       </div>`,
-      footer: `${ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "acct-purchase-cancel", id: "billing-purchase-cancel" })}${ui.button({ label: "Continue to Stripe", size: "sm", variant: "primary", act: "acct-purchase-stripe", id: "billing-purchase-stripe" })}`,
+      footer: `${ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "acct-purchase-cancel", id: "billing-purchase-cancel" })}${ui.button({ label: "Continue to Stripe", size: "sm", variant: "primary", act: "acct-purchase-stripe", id: "billing-purchase-stripe", attrs: { "data-story": billingStory, "data-quint": "choosePlan", "data-plan": B.purchasePlan } })}`,
     }) : ""}
 
-    ${B.stepUpOpen ? ui.card({
+    ${manage && B.stepUpOpen ? ui.card({
       id: "billing-stepup-card",
       title: "Confirm it's you",
       body: `<div style="font-size:var(--text-sm);color:var(--muted-foreground)">Verify before changing billing details in Stripe.</div>
-      <input class="field mono" placeholder="6-digit code" value="${esc(B.stepUpCode)}" data-input="acct-stepup-code" data-proto-id="billing-stepup-input" />`,
-      footer: `${ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "acct-stepup-cancel", id: "billing-stepup-cancel" })}${ui.button({ label: "Continue", size: "sm", variant: "primary", act: "acct-stepup-confirm", id: "billing-stepup-confirm" })}`,
-    }) : ""}
-
-    ${metered ? ui.card({
-      id: "billing-add-credits-card",
-      title: "Add credits",
-      body: `<div style="font-size:var(--text-caption);color:var(--muted-foreground)">Prepay $5 – $1000 for Alpha Cloud usage.</div>
-      <div style="display:flex;gap:0.5rem">
-        <input class="field tabular" inputmode="numeric" placeholder="$5 - $1000" value="${esc(B.addAmount)}" data-input="acct-add-amount" data-proto-id="billing-add-amount-input" />
-        ${ui.button({ label: "Add funds", variant: "primary", act: "acct-add-funds", id: "billing-add-funds-btn" })}
-      </div>`,
+      <input class="field mono" inputmode="numeric" maxlength="6" placeholder="6-digit code" value="${esc(B.stepUpCode)}" data-input="acct-stepup-code" data-proto-id="billing-stepup-input" />`,
+      footer: `${ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "acct-stepup-cancel", id: "billing-stepup-cancel" })}${ui.button({ label: "Continue", size: "sm", variant: "primary", act: "acct-stepup-confirm", id: "billing-stepup-confirm", attrs: { "data-story": billingStory, "data-quint": "manageBilling" } })}`,
     }) : ""}
 
     ${ui.card({
@@ -487,11 +520,11 @@ function renderAccountBilling(S) {
       title: metered ? "Gift & referral codes" : "Referral codes",
       body: `${metered ? `<div style="display:flex;gap:0.5rem">
         <input class="field mono" placeholder="Gift code" value="${esc(B.giftCode)}" data-input="acct-gift-code" data-proto-id="billing-gift-input" />
-        ${ui.button({ label: "Redeem code", size: "sm", variant: "secondary", act: "acct-redeem-gift", id: "billing-redeem-btn" })}
+        ${ui.button({ label: "Redeem code", size: "sm", variant: "secondary", disabled: !billingReady(S) || billingBusy(B), act: "acct-redeem-gift", id: "billing-redeem-btn" })}
       </div>` : ""}
       <div style="display:flex;gap:0.5rem">
         <input class="field mono" placeholder="Friend's referral code" value="${esc(B.friendCode)}" data-input="acct-friend-code" data-proto-id="billing-friend-input" />
-        ${ui.button({ label: "Apply", size: "sm", variant: "secondary", act: "acct-apply-referral", id: "billing-apply-ref-btn" })}
+        ${ui.button({ label: "Apply", size: "sm", variant: "secondary", disabled: !billingReady(S) || billingBusy(B), act: "acct-apply-referral", id: "billing-apply-ref-btn" })}
       </div>
       <div class="sys-code-box" data-proto-id="billing-own-referral">
         <span>Your code: <strong>${esc(B.ownReferral)}</strong> · ${B.referralUsed} used</span>
@@ -1531,9 +1564,8 @@ P.registerDomain("settings-account", {
       S.account.sheetOpen = false;
       S.account.signIn.step = "Closed";
       S.account.billing.dismissed = null;
-      S.account.billing.stepUpOpen = false;
-      S.account.billing.purchasePlan = null;
-      S.account.billing.waitingStripe = false;
+      closeBillingReview(S.account.billing);
+      S.account.billing.visit = null;
       S.account.google.waitingBrowser = false;
       S.sys.network.joinId = null;
       S.sys.passwords.adding = false;
@@ -1545,6 +1577,7 @@ P.registerDomain("settings-account", {
   },
 
   onNavigate: (S, view, opts) => {
+    closeBillingReview(S.account.billing);
     if (view === "Settings" && opts && opts.settingsPage) {
       S.sys.page = opts.settingsPage;
     }
@@ -1554,6 +1587,7 @@ P.registerDomain("settings-account", {
   },
 
   onBack: (S) => {
+    closeBillingReview(S.account.billing);
     if (S.account.sheetOpen) { S.account.sheetOpen = false; return true; }
     if (S.view === "Settings") {
       if (P.nativeSuite && S.sys.preview) { S.sys.preview = null; return true; }
@@ -1636,7 +1670,6 @@ P.registerDomain("settings-account", {
     "acct-signin-code": (S, el) => { S.account.signIn.code = el.value; return false; },
     "acct-signin-second": (S, el) => { S.account.signIn.secondCode = el.value; return false; },
     "acct-stepup-code": (S, el) => { S.account.billing.stepUpCode = el.value; return false; },
-    "acct-add-amount": (S, el) => { S.account.billing.addAmount = el.value; return false; },
     "acct-gift-code": (S, el) => { S.account.billing.giftCode = el.value; return false; },
     "acct-friend-code": (S, el) => { S.account.billing.friendCode = el.value; return false; },
     "acct-key-draft": (S, el) => { const k = el.dataset.key; if (S.account.ai.keys[k]) S.account.ai.keys[k].draft = el.value; return false; },
@@ -1649,13 +1682,14 @@ P.registerDomain("settings-account", {
   actions: {
     "nav-account": (S, _el, ctx) => { ctx.navTo("Settings", { settingsPage: "Account" }); },
     "acct-sheet-open": (S) => { S.account.sheetOpen = true; },
-    "acct-sheet-close": (S) => { S.account.sheetOpen = false; },
+    "acct-sheet-close": (S) => { closeBillingReview(S.account.billing); S.account.sheetOpen = false; },
 
     "os-bundles": (S) => { S.sys.smartBundles = S.sys.smartBundles === false; },
     "os-preview": (S, el) => { S.sys.preview = el.dataset.mode; },
     "os-cancel": (S) => { S.sys.preview = null; },
     "os-status": (S) => { S.sys.statusChecked = true; },
     "sys-page": (S, el) => {
+      closeBillingReview(S.account.billing);
       S.sys.page = el.dataset.page || "Top";
       S.sys.statusChecked = false;
       S.sys.preview = null;
@@ -1849,7 +1883,7 @@ P.registerDomain("settings-account", {
     },
 
     /* Account Tabs, Overview, Records */
-    "acct-tab": (S, el) => { S.account.tab = el.dataset.tab || "overview"; },
+    "acct-tab": (S, el) => { closeBillingReview(S.account.billing); S.account.tab = el.dataset.tab || "overview"; },
     "acct-dismiss-notice": (S) => { S.account.notice = null; },
     "acct-retry-session": (S) => { S.account.trouble = null; },
     "acct-ask-signout": (S, _el, ctx) => {
@@ -1891,11 +1925,15 @@ P.registerDomain("settings-account", {
 
     /* Account Billing */
     "acct-billing-standing": (S, el) => {
+      S.account.billing.visit = null;
       setStanding(S.account.billing, el.dataset.standing || "Active");
       if (S.scenario === "offline" || S.scenario === "loading") S.scenario = "happy";
     },
     "acct-ask-switch-plan": (S, _el, ctx) => {
-      const next = S.account.billing.plan === "Pro" ? "Plus" : "Pro";
+      const B = S.account.billing;
+      if (!billingReady(S) || billingBusy(B) || B.standing !== "Active") return;
+      const current = B.plan;
+      const next = current === "Pro" ? "Plus" : "Pro";
       const price = next === "Pro" ? "$20/mo" : "$10/mo";
       ctx.openConfirm({
         id: "billing-switch-dialog",
@@ -1903,54 +1941,78 @@ P.registerDomain("settings-account", {
         description: `Prorated due now: $0.00. Recurring ${price} starting next cycle.`,
         confirmLabel: `Switch to ${next}`,
         cancelLabel: "Keep current",
-        onConfirm: () => { S.account.billing.plan = next; ctx.showToast(`Switched to Alpha ${next}`); },
+        onConfirm: () => {
+          if (S.account.billing !== B || !billingReady(S) || billingBusy(B) || B.standing !== "Active" || B.plan !== current) return;
+          B.plan = next;
+          ctx.showToast(`Switched to Alpha ${next}`);
+        },
       });
     },
     "acct-ask-cancel-plan": (S, _el, ctx) => {
+      const B = S.account.billing;
+      if (!billingReady(S) || billingBusy(B) || B.standing !== "Active") return;
+      const { ending, plan } = B;
       ctx.openConfirm({
         id: "billing-cancel-dialog",
-        title: "Cancel plan?",
-        description: "Your plan stays active until the end of the current billing period.",
-        confirmLabel: "Cancel plan",
-        cancelLabel: "Keep plan",
-        danger: true,
-        onConfirm: () => { setStanding(S.account.billing, "NoPlan"); ctx.showToast("Plan cancelled"); },
+        title: ending ? "Keep plan?" : "Cancel plan?",
+        description: ending ? "Your plan will renew." : "Your plan stays active until the end of the current billing period.",
+        confirmLabel: ending ? "Keep plan" : "Cancel plan",
+        cancelLabel: "Go back",
+        danger: !ending,
+        onConfirm: () => {
+          if (S.account.billing !== B || !billingReady(S) || billingBusy(B) || B.standing !== "Active" || B.plan !== plan || B.ending !== ending) return;
+          B.ending = !ending;
+          ctx.showToast(B.ending ? "Plan ends after this period" : "Plan kept");
+        },
       });
     },
-    "acct-purchase-review": (S, el) => { S.account.billing.purchasePlan = el.dataset.plan || "Pro"; },
+    "acct-purchase-review": (S, el) => {
+      if (canSubscribe(S) && !S.account.billing.purchasePlan && ["Plus", "Pro"].includes(el.dataset.plan)) S.account.billing.purchasePlan = el.dataset.plan;
+    },
     "acct-purchase-cancel": (S) => { S.account.billing.purchasePlan = null; },
-    "acct-purchase-stripe": (S) => {
-      S.account.billing.purchasePlan = null;
-      S.account.billing.waitingStripe = true;
+    "acct-purchase-stripe": (S, el) => {
+      const B = S.account.billing;
+      if (!canSubscribe(S) || !B.purchasePlan || B.purchasePlan !== el.dataset.plan) return;
+      B.visit = { goal: "Subscribe", id: String(++nextVisit), plan: B.purchasePlan };
+      B.purchasePlan = null;
     },
-    "acct-stripe-done": (S, _el, ctx) => {
-      S.account.billing.waitingStripe = false;
-      setStanding(S.account.billing, "Active");
-      S.account.billing.plan = "Pro";
-      ctx.showToast("Alpha Pro active");
+    "acct-stripe-done": (S, el, ctx) => {
+      const B = S.account.billing;
+      if (!billingReady(S) || !B.visit || B.visit.id !== el.dataset.visit) return;
+      if (B.visit.goal === "Subscribe") B.visit.goal = "CheckPayment";
+      else if (B.visit.goal === "Portal") {
+        B.visit = null;
+        ctx.showToast("Plan checked");
+      }
     },
-    "acct-stepup-open": (S) => { S.account.billing.stepUpOpen = true; },
-    "acct-stepup-cancel": (S) => { S.account.billing.stepUpOpen = false; },
+    "acct-check-payment": (S, el, ctx) => {
+      const B = S.account.billing;
+      if (!billingReady(S) || B.visit?.goal !== "CheckPayment" || B.visit.id !== el.dataset.visit) return;
+      B.plan = B.visit.plan;
+      B.visit = null;
+      setStanding(B, "Active");
+      ctx.showToast(`Cloud confirmed Alpha ${B.plan}`);
+    },
+    "acct-stepup-open": (S) => {
+      if (canManageBilling(S)) S.account.billing.stepUpOpen = true;
+    },
+    "acct-stepup-cancel": (S) => closeBillingReview(S.account.billing),
     "acct-stepup-confirm": (S, _el, ctx) => {
-      S.account.billing.stepUpOpen = false;
+      const B = S.account.billing;
+      if (!B.stepUpOpen || !canManageBilling(S)) return;
+      if (!/^[0-9]{6}$/.test(B.stepUpCode)) { ctx.showToast("Enter the 6-digit code"); return; }
+      closeBillingReview(B);
+      B.visit = { goal: "Portal", id: String(++nextVisit) };
       ctx.showToast("Opened billing portal");
     },
-    "acct-add-funds": (S, _el, ctx) => {
-      const amt = Number.parseFloat(S.account.billing.addAmount);
-      if (!Number.isFinite(amt) || amt < 5 || amt > 1000) {
-        ctx.showToast("Enter an amount between $5 and $1000");
-        return;
-      }
-      const next = Number.parseFloat(S.account.billing.creditsUsd) + amt;
-      S.account.billing.creditsUsd = next.toFixed(2);
-      ctx.showToast(`Added $${amt.toFixed(2)} credits`);
-    },
     "acct-redeem-gift": (S, _el, ctx) => {
+      if (!billingReady(S) || billingBusy(S.account.billing)) return;
       if (!S.account.billing.giftCode.trim()) { ctx.showToast("Enter a gift code"); return; }
       S.account.billing.giftCode = "";
       ctx.showToast("Gift code redeemed");
     },
     "acct-apply-referral": (S, _el, ctx) => {
+      if (!billingReady(S) || billingBusy(S.account.billing)) return;
       if (!S.account.billing.friendCode.trim()) { ctx.showToast("Enter a referral code"); return; }
       S.account.billing.friendCode = "";
       ctx.showToast("Referral code applied");

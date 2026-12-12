@@ -23,7 +23,7 @@ import { Machine as Talk } from "../gen/app__voice.effect.vibe";
 import { Machine as UpdatePage } from "../gen/app__update__page.effect.vibe";
 import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
-import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
+import { screenPanelCommand, screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import { Views } from "../src/assistant/views.vibe";
 import calendar from "../src/calendar/index.tsx";
@@ -1344,11 +1344,38 @@ describe("Notes", () => {
     expect(document.querySelector<HTMLInputElement>("input[aria-label='Title']")).toBe(titleInput);
     expect(editorTitle()).toBe("Stable draft");
 
+    // spec/app/notes/editor.md, "Only the owner discards an unsaved draft, or a new note open in the editor, and never one being saved"
+    const askToDiscard = async () => {
+      const command = screenPanelCommand("Discard this note", "notes");
+      if (!command) throw new Error("Missing note discard review");
+      const captured = screenShown("notes", 1, false, true, false);
+      let opened: Promise<boolean> | undefined;
+      await drawn(() => { opened = runtime.runPromise(command.open(captured, Effect.succeed(true))); });
+      await later(alpha, 1_200);
+      return opened;
+    };
+    expect(await askToDiscard()).toBe(true);
+    expect(world.notes.trash).toEqual([]);
+    await hardware("back");
+    await until(alpha, runtime, Actions, (state) => !state.open);
+    await fill("Note", "Keep this edit");
+    await until(alpha, runtime, Editor, (state) => state.draft.sync === "Edited");
+    expect(await askToDiscard()).toBe(false);
     await hardware("home");
     await until(alpha, runtime, Editor, (state) => !state.showing);
     await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Notes" }))));
     await until(alpha, runtime, List, (state) => state.read.status === "Loaded");
 
+    await control("Open Stable draft");
+    await press("Open Stable draft");
+    await until(alpha, runtime, Editor, (state) => state.showing && !state.fresh);
+    expect(await askToDiscard()).toBe(false);
+    expect((await runtime.runPromise(Actions.use((actions) => actions.get()))).open).toBe(false);
+    expect(editorTitle()).toBe("Stable draft");
+    // spec/app/notes/editor.md, "Story: Delete the note I am writing"
+    await chooseNotesOption("More", "Delete", true);
+    await until(alpha, runtime, Editor, (state) => !state.showing && !state.deleting);
+    expect(world.notes.trash.map(({ note }) => note.body.trim())).toEqual(["Keep this edit"]);
     await control("Open Design sync");
     await press("Open Design sync");
     await until(alpha, runtime, Voice, (state) => state.showing);

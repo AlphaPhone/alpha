@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { gzipSync, zstdCompressSync } from "node:zlib";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { fetch as worker, type CacheBucket, type CacheEnvironment } from "../../remote-cache.ts";
 import { admit, emptyLedger, entryFormat, exchange, pack, platformClass, poolPath, refused, shareParts, slotKey, slotOf, unpack, type EntryFormat, type Ledger, type PackRef, type PackRemote } from "../packs.ts";
 
@@ -496,12 +496,21 @@ describe("packs", () => {
     expect(a.ledger.published).toMatchObject([{ entries: 2 }]);
 
     const kept = a.ledger.published[0]!;
-    a.ledger = { ...a.ledger, published: [{ ...kept, at: new Date(Date.now() - 31 * DAY_MS).toISOString() }] };
-    expect(await a.exchange()).toMatchObject({ pushed: 1 });
-    await a.exchange();
-    expect(a.ledger.published).toEqual([{ ...kept, at: expect.any(String) }]);
-    expect(Date.now() - Date.parse(a.ledger.published[0]!.at)).toBeLessThan(DAY_MS);
-    expect(listed(a.repo, 2)).toEqual([kept.sha256]);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 31 * DAY_MS });
+    try {
+      const used = new Date();
+      for (const item of hot) fs.utimesSync(path.join(a.pool, item), used, used);
+      expect(await a.exchange()).toMatchObject({ pushed: 1 });
+      await a.exchange();
+      expect(a.ledger.published).toEqual([{ ...kept, at: expect.any(String) }]);
+      expect(Date.now() - Date.parse(a.ledger.published[0]!.at)).toBeLessThan(DAY_MS);
+      expect(listed(a.repo, 2)).toEqual([kept.sha256]);
+      const late = box(idFor(5), a.repo);
+      await late.exchange();
+      expect(held(late.pool, items)).toEqual(hot);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("a read-only box imports and never writes, and holds no list of results to publish", async () => {

@@ -7,7 +7,7 @@ import type { InvoicePage } from "../../src/account/bridge.vibe";
 import { type Platform, phonePlatform } from "../../src/platform/platform.vibe";
 import { accountStatus } from "./inbox.ts";
 import { type Faked, plugIn, plugin, rejection, unavailableMessagesReview, unavailableWalletKeys } from "./phone.ts";
-import { type Route, answering } from "./routes.ts";
+import { type Route, answering, readJsonBody } from "./routes.ts";
 
 /** Mutable Google account entry served by the fake Cloud Google endpoints. */
 export type FakeGoogleEntry = Pick<GoogleStatus, "connected" | "identity" | "grantedCapabilities" | "connectionId" | "linkedAt">;
@@ -41,6 +41,8 @@ export interface AccountScene {
   invoices: InvoicePage["invoices"];
   checkoutStatus: "open" | "embedded" | "completed" | "expired";
   checkoutStatusCode: number;
+  billingRequests: NativeCloudRequest[];
+  holdPlanAfterCheckout?: Promise<void>;
   portalStatus: number;
   holdPortal?: Promise<void>;
   holdInvoices?: Promise<void>;
@@ -48,10 +50,14 @@ export interface AccountScene {
   holdConfirmation?: Promise<void>;
   holdSnapshot?: Promise<void>;
   confirmCheckoutStatus: "open" | "completed" | "expired";
+  holdAccountReply?: { readonly target: string | RegExp; readonly wait: Promise<void> };
+  planChangeFault?: "wrong command" | "stale revision" | "wrong invoice origin" | "immediate downgrade" | "downgrade charge";
+  changeRequests: number;
   planChangeOutcome: "succeeded" | "awaiting_payment" | "rejected";
   referral: Referral;
   redeemOutcome: "ok" | "invalid" | "unavailable";
   applyReferralStatus: number;
+  codeCredentials: Array<string | undefined>;
   googleAccounts: FakeGoogleEntry[];
   googleManagementUnavailable?: boolean;
   googleConnectAuthUrl: string;
@@ -181,16 +187,19 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
       { key: "pro_monthly", name: "Alpha Pro", amountCents: 6000, currency: "usd", interval: "month", allowance: { amountUsd: "80" } },
     ],
     invoices: [
-      { id: "inv-1", number: "INV-001", date: now - 86_400_000, status: "paid", amountDueCents: 2000, amountPaidCents: 2000, currency: "usd", hostedInvoiceUrl: "https://stripe.test/inv/1" },
+      { id: "inv-1", number: "INV-001", date: now - 86_400_000, status: "paid", amountDueCents: 2000, amountPaidCents: 2000, currency: "usd", hostedInvoiceUrl: "https://invoice.stripe.com/i/first" },
     ],
     checkoutStatus: "open",
     checkoutStatusCode: 200,
+    billingRequests: [],
     portalStatus: 200,
     confirmCheckoutStatus: "completed",
     planChangeOutcome: "succeeded",
+    changeRequests: 0,
     referral: { code: "ALPHA-REF", total_referrals: 2, is_active: true },
     redeemOutcome: "ok",
     applyReferralStatus: 200,
+    codeCredentials: [],
     googleAccounts: [
       {
         connected: true,
@@ -228,6 +237,7 @@ const toBase64 = (bytes: Uint8Array) => btoa(Array.from(bytes, (one) => String.f
 
 function accountCloudRoutes(scene: AccountScene): Route[] {
   let visit = 0;
+  let paymentTarget: string | undefined;
   const stripePage = () => ({
     commandId: `cmd-chk-${visit}`, sessionId: `cs_${visit}`, expiresAt: scene.now + 3_600_000,
   });
@@ -269,7 +279,7 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
       visit += 1;
       const page = stripePage();
       if (scene.checkoutStatus === "open") {
-        return Response.json({ status: "open", ...page, checkoutUrl: `https://checkout.stripe.test/session/${page.sessionId}` });
+        return Response.json({ status: "open", ...page, checkoutUrl: `https://checkout.stripe.com/session/${page.sessionId}` });
       }
       if (scene.checkoutStatus === "embedded") {
         return Response.json({
@@ -279,6 +289,10 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
         });
       }
       if (scene.checkoutStatus === "completed") {
+        if (scene.holdPlanAfterCheckout !== undefined) {
+          scene.holdSnapshot = scene.holdPlanAfterCheckout;
+          scene.holdPlanAfterCheckout = undefined;
+        }
         scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: "pro_monthly", source: "subscription" });
       }
       return Response.json({ status: scene.checkoutStatus, commandId: page.commandId });
@@ -293,11 +307,11 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
         scene.holdConfirmation = undefined;
         return held === undefined ? response : held.then(() => response);
       }
-      return Response.json({ status: scene.confirmCheckoutStatus, ...page, checkoutUrl: `https://checkout.stripe.test/session/${page.sessionId}` });
+      return Response.json({ status: scene.confirmCheckoutStatus, ...page, checkoutUrl: `https://checkout.stripe.com/session/${page.sessionId}` });
     },
     (req, url) => {
       if (req.method !== "POST" || url.pathname !== "/api/v1/subscriptions/portal") return undefined;
-      const response = scene.portalStatus === 200 ? Response.json({ url: "https://billing.stripe.test/portal" })
+      const response = scene.portalStatus === 200 ? Response.json({ url: "https://billing.stripe.com/portal" })
         : Response.json({ error: { code: "portal_unavailable" } }, { status: scene.portalStatus });
       const held = scene.holdPortal;
       scene.holdPortal = undefined;
@@ -311,44 +325,61 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
         review: {
           kind: upgrade ? "upgrade_estimate" : "downgrade_estimate",
           targetPlanKey: upgrade ? "pro_monthly" : "plus_monthly",
-          dueNow: { amountDueCents: upgrade ? 4000 : 0 },
+          dueNow: { amountDueCents: upgrade ? 4000 : scene.planChangeFault === "downgrade charge" ? 100 : 0 },
           recurringEstimate: { amountDueCents: upgrade ? 6000 : 2000 },
-          effectiveAt: scene.now,
+          effectiveAt: upgrade || scene.planChangeFault === "immediate downgrade" ? scene.now : scene.snapshot.subscription?.periodEnd,
           expiresAt: scene.now + 600_000,
         },
       });
     },
+    // spec/app/account/change.md, "Story: Change or cancel my plan"
     (req, url) => {
-      if (req.method !== "POST" || (url.pathname !== "/api/v1/subscriptions/upgrade/confirm" && url.pathname !== "/api/v1/subscriptions/downgrade/confirm")) return undefined;
-      const upgrade = url.pathname.includes("upgrade");
-      if (scene.planChangeOutcome === "succeeded") {
-        scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: upgrade ? "pro_monthly" : "plus_monthly", source: "subscription", revision: (scene.snapshot.subscription?.revision ?? 1) + 1 });
+      const sub = scene.snapshot.subscription;
+      if (!sub) return undefined;
+      if (req.method === "GET" && url.pathname === "/api/v1/subscriptions/cancel/undo/review") {
+        return Response.json({
+          kind: "renewal_estimate", quoteId: "quote-undo-1", subscriptionId: sub.id, expectedSubscriptionRevision: sub.revision,
+          planKey: sub.planKey, renewalAt: sub.periodEnd, amountDueCents: 2000, currency: "usd", observedAt: scene.now, expiresAt: scene.now + 600_000,
+        });
       }
-      return Response.json({
-        commandId: "cmd-chg-1",
-        kind: upgrade ? "upgrade" : "downgrade",
-        subscriptionId: "sub-1",
-        status: scene.planChangeOutcome,
-        expectedRevision: scene.snapshot.subscription?.revision ?? 1,
-        resultRevision: scene.planChangeOutcome === "succeeded" ? (scene.snapshot.subscription?.revision ?? 1) : null,
-        createdAt: scene.now,
-      });
-    },
-    (req, url) => (req.method === "POST" && url.pathname.endsWith("/payment") ? Response.json({ url: "https://invoice.stripe.test/pay/1" }) : undefined),
-    (req, url) => {
-      if (req.method !== "POST" || url.pathname !== "/api/v1/subscriptions/cancel") return undefined;
-      const rev = (scene.snapshot.subscription?.revision ?? 1) + 1;
-      scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: scene.snapshot.plan.key, source: "subscription", cancelAtPeriodEnd: true, revision: rev });
-      return Response.json({ commandId: "cmd-cancel-1", kind: "cancel", subscriptionId: "sub-1", status: "succeeded", expectedRevision: rev - 1, resultRevision: rev, createdAt: scene.now });
-    },
-    (req, url) => (req.method === "GET" && url.pathname === "/api/v1/subscriptions/cancel/undo/review"
-      ? Response.json({ kind: "renewal_estimate", quoteId: "quote-undo-1", subscriptionId: "sub-1", expectedSubscriptionRevision: scene.snapshot.subscription?.revision ?? 1, planKey: "plus_monthly", renewalAt: scene.now + 30 * 86_400_000, amountDueCents: 2000, currency: "usd", observedAt: scene.now, expiresAt: scene.now + 600_000 })
-      : undefined),
-    (req, url) => {
-      if (req.method !== "POST" || url.pathname !== "/api/v1/subscriptions/cancel/undo") return undefined;
-      const rev = (scene.snapshot.subscription?.revision ?? 1) + 1;
-      scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: scene.snapshot.plan.key, source: "subscription", cancelAtPeriodEnd: false, revision: rev });
-      return Response.json({ commandId: "cmd-undo-1", kind: "undo", subscriptionId: "sub-1", status: "succeeded", expectedRevision: rev - 1, resultRevision: rev, createdAt: scene.now });
+      if (req.method !== "POST") return undefined;
+      if (url.pathname === paymentTarget) {
+        return Response.json({ url: scene.planChangeFault === "wrong invoice origin"
+          ? "https://checkout.stripe.com/i/unrelated" : "https://invoice.stripe.com/i/upgrade" });
+      }
+      const kind = url.pathname === "/api/v1/subscriptions/upgrade/confirm" ? "upgrade"
+        : url.pathname === "/api/v1/subscriptions/downgrade/confirm" ? "downgrade"
+        : url.pathname === "/api/v1/subscriptions/cancel" ? "cancel"
+        : url.pathname === "/api/v1/subscriptions/cancel/undo" ? "undo" : undefined;
+      if (!kind) return undefined;
+      scene.changeRequests += 1;
+      return (async () => {
+        const { quoteId, subscriptionId, expectedSubscriptionRevision, idempotencyKey } = await readJsonBody(req);
+        const change = kind === "upgrade" || kind === "downgrade";
+        const targetMatches = change ? quoteId === (kind === "upgrade" ? "quote-up-1" : "quote-down-1")
+          : subscriptionId === sub.id && sub.control.eligible && sub.control.action === kind &&
+            sub.control.expectedSubscriptionRevision === sub.revision && (kind !== "undo" || quoteId === "quote-undo-1");
+        if (!targetMatches || typeof idempotencyKey !== "string" || !idempotencyKey || expectedSubscriptionRevision !== sub.revision) {
+          return new Response(null, { status: 409 });
+        }
+        const digest = new Uint8Array(await crypto.subtle.digest("SHA-256",
+          new TextEncoder().encode([scene.organizationId, scene.userId, idempotencyKey].join("\n"))));
+        const id = "cmd_" + [...digest.slice(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+        const commandId = scene.planChangeFault === "wrong command" ? "cmd_" + "0".repeat(32) : id;
+        const status = change ? scene.planChangeOutcome : "succeeded";
+        const revision = scene.planChangeFault === "stale revision" ? sub.revision : sub.revision + 1;
+        if (status === "succeeded" && commandId === id && revision > sub.revision) {
+          scene.snapshot = makeSnapshot({
+            nowMs: scene.now, source: "subscription", revision, cancelAtPeriodEnd: kind === "cancel",
+            planKey: kind === "upgrade" ? "pro_monthly" : kind === "downgrade" ? "plus_monthly" : sub.planKey,
+          });
+        }
+        if (status === "awaiting_payment" && kind === "upgrade") paymentTarget = `/api/v1/subscriptions/upgrade/${id}/payment`;
+        return Response.json({
+          commandId, kind, subscriptionId: sub.id, expectedRevision: expectedSubscriptionRevision,
+          status, resultRevision: status === "succeeded" ? revision : null, createdAt: scene.now,
+        });
+      })();
     },
     (req, url) => {
       if (req.method !== "POST" || url.pathname !== "/api/v1/subscription/redeem") return undefined;
@@ -529,7 +560,15 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
   });
 
   const elizaCloudFake = plugin<ElizaCloudPlugin>(() => ({
-    async request({ method, target, headers, body }: NativeCloudRequest) {
+    async request(request: NativeCloudRequest) {
+      const { method, target, headers, body, expectedCredentialId } = request;
+      if (target === "/api/v1/subscriptions/checkout" || target === "/api/v1/subscriptions/checkout/confirm" || target === "/api/v1/subscriptions/portal") {
+        scene.billingRequests.push(request);
+      }
+      if (target === "/api/v1/subscription/redeem" || target === "/api/v1/referrals/apply") {
+        scene.codeCredentials.push(expectedCredentialId);
+        if (expectedCredentialId !== scene.credentialId) throw rejection("sign-in-required");
+      }
       if (target.startsWith("/api/v1/api-keys/")) throw rejection("not-listed");
       if (!scene.signedIn) throw rejection("sign-in-required");
       if (method === "GET" && target.startsWith("/api/v1/billing/invoices?")) {
@@ -540,6 +579,11 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         headers: { ...headers, ...(body === undefined ? {} : { "content-type": "application/json" }) },
         body,
       })).catch(() => { throw rejection("network"); });
+      const held = scene.holdAccountReply;
+      if (held && (typeof held.target === "string" ? held.target === target : held.target.test(target))) {
+        scene.holdAccountReply = undefined;
+        await held.wait;
+      }
       const etag = response.headers.get("etag");
       const contentType = response.headers.get("content-type");
       const retryAfter = response.headers.get("retry-after");

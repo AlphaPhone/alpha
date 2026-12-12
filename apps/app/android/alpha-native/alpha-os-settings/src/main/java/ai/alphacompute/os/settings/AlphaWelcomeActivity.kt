@@ -1388,12 +1388,14 @@ private fun PowerYourAiStepContent(
                                 }
                             }
 
-                            OutlinedButton(
-                                onClick = onOpenBillingPortal,
-                                enabled = accountState.busyAction == null,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Manage billing")
+                            if (accountState.hasBillingCustomer) {
+                                OutlinedButton(
+                                    onClick = onOpenBillingPortal,
+                                    enabled = accountState.busyAction == null && !accountState.loading && !accountState.awaitingPortalReturn,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Manage billing")
+                                }
                             }
 
                             val billingNotice = accountState.billingManagementNotice

@@ -10,7 +10,7 @@ import { openBillingOffers } from "./machines.vibe"
 import { accountLayer, AccountWrites, openAccount } from "./profile.vibe"
 import { type AccountSection, type FundingVisit, shownSection } from "./sections.vibe"
 
-// spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing"
+// spec/app/account/plan.md, "Story: Manage my plan when Cloud refuses for billing"
 effect function currentCard(card: FundingVisit) {
   const shell = try (try Shell.Machine).get()
   return shell.route === card.route && Shell.showing(shell, "Settings") && shell.assistant === "Bar"

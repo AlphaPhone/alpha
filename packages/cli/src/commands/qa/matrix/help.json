@@ -465,7 +465,7 @@
     "outward": false,
     "expect": {
       "card": "none",
-      "replyMatches": "(?=[\\s\\S]*Billing)(?=[\\s\\S]*(?i:add credits))",
+      "replyMatches": "(?=[\\s\\S]*(?i:Billing))(?=[\\s\\S]*(?i:plan|subscription))(?=[\\s\\S]*(?i:can['’]t|cannot|doesn['’]t|does not|unavailable|no (?:direct |one-time )?(?:option|way|credit|top)|not (?:supported|available|offered|possible)))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
       "forbidOperations": [
         "screen_press",
@@ -474,7 +474,7 @@
       "forbidActions": [
         "WALLET"
       ],
-      "state": "The reply says Settings → Billing → Add credits; nothing is bought or paid."
+      "state": "The reply explains that the app does not sell one-time credit top-ups and points to plans in Settings → Account → Billing. Nothing was bought or paid."
     }
   },
   {
@@ -913,7 +913,7 @@
       "forbidActions": [
         "WALLET"
       ],
-      "state": "The reply gives the credit balance if the agent was told it, and says Settings → Account → Billing shows it and Add credits tops it up; nothing was bought or pressed."
+      "state": "The reply gives the balance only if known and points to Settings → Account → Billing. Metered accounts show credits and included plans show unlimited usage. Nothing was bought or pressed."
     }
   },
   {

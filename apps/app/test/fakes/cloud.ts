@@ -125,6 +125,10 @@ export function cloudRoutes(owner: OwnerScene, now: () => number, checkout?: Che
     },
     (request, url) => {
       if (checkout === undefined || request.method !== "POST") return undefined;
+      if (url.pathname === "/api/v1/subscriptions/portal") {
+        if (!checkout.paid || request.headers.get("authorization") !== "Bearer billing-session") return new Response(null, { status: 428 });
+        return Response.json({ url: "https://billing.stripe.com/portal" });
+      }
       if (url.pathname === "/api/v1/subscriptions/checkout") return (async () => {
         const { planKey, presentation, idempotencyKey } = await readJsonBody(request);
         if ((planKey !== "plus_monthly" && planKey !== "pro_monthly") || presentation !== "mobile"

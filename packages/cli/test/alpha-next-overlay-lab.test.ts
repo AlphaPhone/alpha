@@ -190,6 +190,42 @@ test("the lab restores both initial consent states after explicit capture, activ
   }
 });
 
+test.each(["settled", "changed window", "changed draft"])(
+  'the attachment control must clear the keyboard in the same sheet and draft with %s (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")',
+  async scenario => {
+    const fixture = lab(true, true);
+    const read = fixture.adb;
+    let waiting = false;
+    let observations = 0;
+    let clearSince = 0;
+    let firstTap = 0;
+    fixture.adb = (...args) => {
+      if (args.join(" ") === "shell input tap 20 15" && !firstTap) firstTap = Date.now();
+      const reply = read(...args);
+      if (fixture.actions.includes("20")) return reply;
+      if (reply.includes("mode=SHEET") && reply.includes("seeScreen=false")) {
+        waiting = true;
+        if (scenario === "changed draft" && observations > 0) return reply.replace("composerRevision=0", "composerRevision=1");
+      }
+      if (!waiting || !reply.includes("mCurrentFocus=") || !reply.includes(sheet)) return reply;
+      if (++observations <= 2) return reply + "\nDisplay: mDisplayId=0\nWindowInsetsStateController\n"
+        + "InsetsSource id=1 type=ime frame=[0,1][100,100] visible=true\nControl map:";
+      clearSince ||= Date.now();
+      return scenario === "changed window" ? reply.replace("Window{42", "Window{43") : reply;
+    };
+    const result = await exercise(fixture);
+    expect(result.ok, JSON.stringify(result)).toBe(scenario === "settled");
+    if (scenario === "settled") {
+      expect(clearSince).toBeGreaterThan(0);
+      expect(firstTap - clearSince).toBeGreaterThanOrEqual(650);
+      expect(fixture.actions.filter(action => action === "20")).toHaveLength(5);
+    } else {
+      expect(firstTap).toBe(0);
+    }
+    expect(fixture.restored()).toBe(true);
+  },
+);
+
 test("an intervening keyboard prevents an attachment tap from typing in the composer", async () => {
   const fixture = lab(true, true);
   const read = fixture.adb;
@@ -201,7 +237,7 @@ test("an intervening keyboard prevents an attachment tap from typing in the comp
   };
   const result = await exercise(fixture);
   expect(result.ok).toBe(false);
-  expect(JSON.stringify(result)).toContain("keyboard covers");
+  expect(JSON.stringify(result)).toContain("keyboard covers the attach control");
   expect(fixture.actions).not.toContain("20");
   expect(fixture.restored()).toBe(true);
 });
@@ -955,22 +991,31 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(lengthPicker.after(durations("15m"))).toBe(false);
   expect(lengthPicker.after(durations("10m", liveNode("Vibrate")))).toBe(false);
   const pkg = "ai.alphacompute.native.files";
-  const rows = [1, 2, 3].map((index) => '<node clickable="true" bounds="[0,' + (index - 1) * 60 + '][200,' + index * 60 + ']">'
-    + liveNode("Row 0" + index) + "</node>").join("");
-  const tree = "<hierarchy>" + (liveNode("AlphaRows5594") + liveNode("Parent folder") + rows)
-    .replaceAll("<node ", `<node package="${pkg}" `) + "</hierarchy>";
-  const bar = { top: 120, bottom: 198, left: 10, right: 190 };
-  const list = parseLiveWindow(tree, pkg, undefined, bar);
-  const atBar = liveStep("files-clearance", 0, list);
+  const folderList = (first: number, count: number, top: number, barTop: number) => {
+    const rows = Array.from({ length: count }, (_, i) => '<node clickable="true" bounds="[0,' + i * 60 + '][200,' + (i + 1) * 60 + ']">'
+      + liveNode("Row " + String(first + i).padStart(2, "0")) + "</node>").join("");
+    const tree = "<hierarchy>" + (liveNode("AlphaRows5594") + liveNode("Parent folder")
+      + '<node scrollable="true" bounds="[0,' + top + '][200,600]">' + rows + "</node>")
+      .replaceAll("<node ", `<node package="${pkg}" `) + "</hierarchy>";
+    const parsed = parseLiveWindow(tree, pkg, undefined, { window: { top: barTop, bottom: barTop + 78, left: 10, right: 190 }, density: 1.375 });
+    if (!parsed) throw new Error("Expected a visible folder list");
+    return parsed;
+  };
+  const atBar = liveStep("files-clearance", 0, folderList(1, 3, 0, 109));
   const clear = "Files\nVisible controls include Parent folder, Files options, Open folder in position 1, Open folder in position 2";
   expect(atBar.reply.test(clear + ".")).toBe(true);
   expect(atBar.reply.test(clear + ", Open folder in position 3.")).toBe(false);
-  expect(parseLiveWindow(tree, pkg)?.lastVisibleFolder).toBeUndefined();
-  const folders = liveStep("files-scroll", 0);
-  const shown = "Files\nVisible controls include Parent folder, Open folder in position 61.";
+  expect(atBar.after(folderList(1, 3, 0, 108))).toBe(false);
+  expect(atBar.after(liveUi(pkg, liveNode("Parent folder") + liveNode("Row 01")))).toBe(false);
+  const folders = liveStep("files-scroll", 0, folderList(60, 5, 20, 250));
+  const shown = "Files\nVisible controls include Parent folder, Open folder in position 61, Open folder in position 62, Open folder in position 63.";
   expect(folders.reply.test(shown)).toBe(true);
   expect(folders.reply.test(shown + " Row 61")).toBe(false);
   expect(folders.reply.test(shown + " Open folder in position 1.")).toBe(false);
+  for (const stale of [59, 60, 64]) {
+    expect(folders.reply.test(shown.replace("Parent folder,", "Parent folder, Open folder in position " + stale + ","))).toBe(false);
+  }
+  expect(folders.reply.test(shown.replace(", Open folder in position 62", ""))).toBe(false);
   const child = (label: string) => liveUi("ai.alphacompute.native.files", liveNode(label) + liveNode("Parent folder") + liveNode("Empty folder"));
   expect(liveStep("files-scroll", 1).after(child("Row 61"))).toBe(true);
   expect(liveStep("files-scroll", 1).after(child("Row 62"))).toBe(false);

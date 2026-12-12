@@ -5,12 +5,22 @@ import type { AccountIdentity } from "./bridge.vibe"
 import { changeIsOpen } from "./change.vibe"
 import * as Billing from "../../gen/app__account__billing.effect.vibe"
 import type { Tier } from "../../gen/app__account__plan.effect.vibe"
-import { type Account, ask, CLOUD_ENVIRONMENT, Cloud, cloudPlugin, openCloudCheckout, registered } from "../platform/index.vibe"
+import { type Account, CLOUD_ENVIRONMENT, Cloud, cloudPlugin, openCloudCheckout, registered, stripePage } from "../platform/index.vibe"
 import { billReturned, Device, takeBillingReturn } from "../platform/index.vibe"
 import { attemptedUsing } from "../platform/index.vibe"
 import type { Attempts } from "../runtime/index.vibe"
-import { contained, due, type Job, reacting, run, started, together, untimed } from "../runtime/index.vibe"
+import { contained, due, filledStore, type Job, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { accountIsInFront, AccountWrites, type Buyer, buyerOf, type Catalog, type PurchaseVisibility, readAccount, readCatalog, sameBuyer, signInOf } from "./profile.vibe"
+
+// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+// spec/app/account/billing.md, "A visit can be orphaned by a restart"
+/** Both account surfaces read the same record. Only restart may decide what an old visit does. */
+export function storedBilling(key: string, start = Billing.initial) {
+  return Layer.provide(Billing.stored(key, start), filledStore(key, ({ amount, ...kept }) => {
+    if (typeof amount !== "number" || !Number.isSafeInteger(amount) || kept.goal === "Portal") return undefined
+    return { ...kept, goal: kept.goal === "Fund" ? "Portal" : kept.goal }
+  }, Billing.parseState))
+}
 
 interface Purchase {
   readonly visit: number
@@ -71,7 +81,7 @@ export const paidOf = (answered: CheckoutAnswer | undefined, command: string, se
     : answered.status === "completed" ? "Settled" : answered.status !== "open" ? "Expired"
     : "sessionId" in answered && answered.sessionId === session ? "NotPaid" : "NotKnown"
 
-const offerMatches = (one: PlanOffer, other: PlanOffer): boolean => one.key === other.key && one.name === other.name
+export const offerMatches = (one: PlanOffer, other: PlanOffer): boolean => one.key === other.key && one.name === other.name
   && one.amountCents === other.amountCents && one.currency === other.currency && one.interval === other.interval
   && one.includedPlanUsage === other.includedPlanUsage
   && one.allowance.amountUsd === other.allowance.amountUsd
@@ -208,20 +218,28 @@ export effect function recheckPlan() {
 
 schema PortalReply { readonly url: string }
 
-effect function openBillingPortal(visit: number): void!!(Cloud | Billing.Machine) {
+// spec/app/account/billing.md, "Only the signed-in owner can open the billing portal for an eligible account"
+effect function openBillingPortal(visit: number, signIn: number) {
   const billing = try Billing.Machine
-  if (!Billing.canReturned(try billing.get(), visit, 0, "", 0)) return
-  const portal = ask(Cloud, HttpClientRequest.post("/api/v1/subscriptions/portal"), PortalReply) catch () => undefined
-  if (!Billing.canReturned(try billing.get(), visit, 0, "", 0)) return
-  let opened = false
-  if (portal !== undefined && registered("ElizaCloud")) {
-    opened = effect {
-      try tryPromise(() => cloudPlugin().openExternal({ url: portal.url, environment: CLOUD_ENVIRONMENT }))
-      return true
-    } catch () => false
+  const cloud = try Cloud
+  const active = effect {
+    const state = try billing.get()
+    return state.goal === "Portal" && Billing.canReturned(state, visit, signIn, "", untimed)
   }
-  if (!opened) {
-    try contained(billing.send({ type: "unopened", visit, signIn: 0, session: "", now: untimed }), "leaving unopened billing portal")
+  if (!(try active)) return
+  const opened = effect {
+    if (!registered("ElizaCloud") || !(try accountIsInFront)) return false
+    const buyer = try currentBuyer(cloud)
+    if (!buyer || signInOf(buyer) !== signIn || !(try accountIsInFront) || !(try active)) return false
+    const body = try cloud.callBillingFor(HttpClientRequest.post(pathOf(routesByName.portal)), buyer.credentialId)
+    const { url } = try Schema.decodeUnknownEffect(PortalReply)(body)
+    if (!stripePage(url, "billing.stripe.com") || !sameBuyer(buyer, try currentBuyer(cloud))
+        || !(try accountIsInFront) || !(try active)) return false
+    try tryPromise(() => cloudPlugin().openExternal({ url, environment: CLOUD_ENVIRONMENT }))
+    return true
+  } catch () => false
+  if (!opened && (try active)) {
+    try contained(billing.send({ type: "unopened", visit, signIn, session: "", now: untimed }), "leaving unopened billing portal")
   }
 }
 
@@ -234,8 +252,11 @@ function effects(refresh: () => void, publishCatalog: (catalog: Catalog | undefi
       try recheckPlan()
     });
     when { tag: "ReadOffers", let check }: run("read offered plans", readCatalog(check, publishCatalog));
-    when { tag: "OpenFunds", let visit }: run("open balance checkout", openBillingPortal(visit));
-    when { tag: "OpenInvoice", let visit }: run("open invoice checkout", openBillingPortal(visit));
+    when { tag: "OpenPortal", let visit, let signIn }: run("open billing portal", openBillingPortal(visit, signIn));
+    // spec/app/account/billing.md, "A payment a plan change needs opens Stripe's invoice page"
+    when { tag: "OpenInvoice", let visit }: run("decline an unbound invoice", effect {
+      try contained((try Billing.Machine).send({ type: "unopened", visit, signIn: 0, session: "", now: untimed }), "invoice unavailable")
+    });
   }
 }
 
@@ -244,10 +265,13 @@ const returns = started(effect {
   const billing = try Billing.Machine
   const cloud = try Cloud
   const purchases = try Purchases
-  const ready = Stream.changes(Stream.concat(Stream.fromEffect(phone.showing()), phone.visible))
-  try Stream.runForEach(Stream.filter(Stream.merge(ready, billReturned), (event) => event), effect () => {
+  const triggers = Stream.merge(
+    Stream.map(Stream.filter(phone.visible, (shown) => shown), () => "foreground" as const),
+    Stream.map(billReturned, () => "link" as const),
+  )
+  try Stream.runForEach(Stream.concat(Stream.succeed("startup" as const), triggers), effect (source) => {
     const state = try billing.get()
-    if (!(try phone.showing())) return
+    if ((source === "startup" && state.visit.open) || !(try phone.showing())) return
     if (!state.visit.open && !state.visit.orphan) {
       if (state.unsettled) try recheckPlan()
       return
@@ -260,6 +284,12 @@ const returns = started(effect {
       }
       return
     }
+    if (state.goal !== "Subscribe") {
+      if (source === "foreground" && returned === null && Billing.canReturned(try billing.get(), state.visit.number, 0, "", untimed)) {
+        try contained(billing.send({ type: "returned", visit: state.visit.number, signIn: 0, session: "", now: untimed }), "checking the plan after billing")
+      }
+      return
+    }
     const owner = try custodyOf(cloud, state.visit.number, try purchases.get())
     if (owner !== "Matches") {
       if (owner === "Changed") try contained(billing.send({ type: "checkoutOwnerLost", visit: state.visit.number, signIn: state.checkout.signIn }), "retiring checkout owner")
@@ -267,7 +297,9 @@ const returns = started(effect {
     }
     if (returned !== null && returned === state.checkout.session) {
       try contained(billing.send({ type: "returned", visit: state.visit.number, signIn: state.checkout.signIn, session: returned, now: untimed }), "taking checkout return")
-    } else if (returned === null && Billing.canResumed(state, untimed)) {
+    } else if (source === "foreground" && returned === null) {
+      const current = try billing.get()
+      if (current.visit.number !== state.visit.number || !Billing.canResumed(current, untimed)) return
       try contained(billing.send({ type: "resumed", now: untimed }), "checking resumed checkout")
     }
   })
@@ -275,7 +307,7 @@ const returns = started(effect {
 
 /** The subscription journey owns one kept Billing machine, shared by the Account catalog. */
 export function checkout(refresh: () => void, publishCatalog: (catalog: Catalog | undefined) => void) {
-  return Layer.provideMerge(together(reacting(Billing, {
+  return Layer.provideMerge(together(reacting({ ...Billing, stored: storedBilling }, {
     keep: 1,
     open: [{ type: "restart" }],
     carry: effects(refresh, publishCatalog),

@@ -191,6 +191,9 @@ describe("screen-dom and screen-control security hardening", () => {
       '  <button type="button">Confirm delete</button>',
       '  <button type="button">Cancel plan</button>',
       '  <button type="button">Continue to Stripe</button>',
+      '  <button type="button">Manage billing</button>',
+      '  <button type="button">Billing portal</button>',
+      '  <button type="button">Manage plan</button>',
       '  <button type="button">Redeem</button>',
       '  <button type="button">Add city</button>',
       "</main>",
@@ -205,10 +208,13 @@ describe("screen-dom and screen-control security hardening", () => {
     expect(byLabel.get("Choose browser")?.consequence).toBe("outward");
     expect(byLabel.get("Open in browser")?.consequence).toBe("outward");
     expect(byLabel.get("Continue to Stripe")?.consequence).toBe("outward");
+    expect(byLabel.get("Manage billing")?.consequence).toBe("outward");
+    expect(byLabel.get("Billing portal")?.consequence).toBe("outward");
+    expect(byLabel.get("Manage plan")?.consequence).toBeUndefined();
     expect(byLabel.get("Redeem")?.consequence).toBe("outward");
     expect(byLabel.get("Add city")?.consequence).toBeUndefined();
 
-    for (const label of ["Clear data", "Choose browser", "Open in browser", "Confirm delete", "Cancel plan", "Continue to Stripe", "Redeem"]) {
+    for (const label of ["Clear data", "Choose browser", "Open in browser", "Confirm delete", "Cancel plan", "Continue to Stripe", "Manage billing", "Billing portal", "Redeem"]) {
       const control = byLabel.get(label);
       if (!control) throw new Error(`expected control ${label}`);
       expect(screenControlRun(control, false)).toBe("ControlNeedsReview");

@@ -332,14 +332,22 @@
         "c0fc8af098ee"
       ],
       "## Story: Run Alpha's agent on the phone": [
-        "32cad45bf0ac"
+        "567fda7d6d4a"
       ],
       "Story: Run Alpha's agent on the phone / An unreadable credential store pauses startup and preserves the current account": [
         "2037dceb8598",
         "b7ffc22ceb0d"
       ],
+      "Story: Run Alpha's agent on the phone / Settings verifies the current resident session": [
+        "0fca9e9ea87f",
+        "74376bacfbf0"
+      ],
+      "Story: Run Alpha's agent on the phone / Retired overlay bindings cannot reconnect or complete work for a later visit": [
+        "0be61cdd3690",
+        "4edf375b515d"
+      ],
       "Story: Run Alpha's agent on the phone / The agent is Alpha, made by Alpha Compute, with a system prompt": [
-        "cedb26199585",
+        "c749f7fded09",
         "d112cecddc0f"
       ],
       "Story: Run Alpha's agent on the phone / The pack carries the plugins the old phone's agent loaded, under the pinned eliza's names, and the launch loads them with the agent's own modules the old agent had": [
@@ -364,12 +372,20 @@
         "73ac10d3fcc8"
       ],
       "Story: Run Alpha's agent on the phone / Slack questions use the owner's dated message history, and an exact Slack send waits for review": [
-        "d7bbddc4bae2",
-        "e5e29e7a1f11"
+        "f3bc667b113c",
+        "c3c2025522c5"
       ],
       "Story: Run Alpha's agent on the phone / Inbox reads today's incoming mail or important reply candidates through the connected account": [
         "bcbc59b30393",
         "b73d11092628"
+      ],
+      "Story: Run Alpha's agent on the phone / Only a complete, current mailbox read can declare the Inbox empty": [
+        "c63db274f19e",
+        "8c2ccd3436a7"
+      ],
+      "Story: Run Alpha's agent on the phone / Day, Brief and Comms show only current results and distinguish incomplete reads from an empty list": [
+        "f1ac6f8d6689",
+        "58e2e796191e"
       ],
       "Story: Run Alpha's agent on the phone / A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder": [
         "ccf6f2849544",
@@ -408,7 +424,7 @@
         "86d5e945762e"
       ],
       "Story: Run Alpha's agent on the phone / The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by": [
-        "9d34cc690ccd",
+        "07f28ca79094",
         "815b405c4498"
       ],
       "Story: Run Alpha's agent on the phone / The page reaches exactly the routes its platform services call, and nothing else": [
@@ -488,12 +504,12 @@
         "d9d2b7bfb4e2"
       ],
       "Story: Run Alpha's agent on the phone / In local mode the phone fetches the chosen on-device model over an unmetered network": [
-        "146ddc0f5f87",
-        "4138702c0e00"
+        "5e22ede97c6b",
+        "da7c249ca792"
       ],
       "Story: Run Alpha's agent on the phone / In local mode a text turn is answered on the phone or not at all": [
-        "7843193aa600",
-        "1a6070667900"
+        "e5767357b836",
+        "a54006ee29fb"
       ],
       "## Story: Build the pack only from the pinned eliza": [
         "b677227a026d"
@@ -962,7 +978,7 @@
         "c57854c9ed9e"
       ],
       "## Story: Pay in the browser": [
-        "91078d54a348"
+        "2b85c078b5c6"
       ],
       "Story: Pay in the browser / Billing holds the plans offered, the browser visit and what it is for, the checkout waiting to be confirmed, and what to tell the owner": [
         "e3b0c44298fc",
@@ -1026,18 +1042,18 @@
       ],
       "Story: Pay in the browser / Coming back from the browser, giving up on it, or waiting too long for it, confirms a checkout of this sign-in with Cloud and checks the plan; the return itself changes nothing": [
         "19991b5796a9",
-        "f87048516a2e",
+        "527be364a2f9",
         "5a75630ef627"
       ],
       "Story: Pay in the browser / Coming back to Alpha with a visit open confirms and checks once for that visit": [
         "3b17c961349e",
         "7c3dfcc572ee",
-        "26a96ce0846a"
+        "49ec77470a75"
       ],
       "Story: Pay in the browser / A page the phone could not open in the browser is said so, and ends its visit as coming back does": [
         "36fdec09c397",
         "3f6e6ed0d793",
-        "26a96ce0846a"
+        "49ec77470a75"
       ],
       "Story: Pay in the browser / A visit is only ever acted on by confirming its checkout and checking the plan": [
         "e3b0c44298fc",
@@ -1050,9 +1066,9 @@
         "80e0de1a3ad7"
       ],
       "Story: Pay in the browser / Cloud's answer to a confirmation is told as it is: paid ends the checkout, not yet paid keeps it for the next return, and an unknown answer holds every new payment until the plan has been checked": [
-        "2a0e74f2cae0",
-        "58d61e9c7004",
-        "943ed9337f7c"
+        "2fb00605b7d0",
+        "abee211057fb",
+        "43572177e171"
       ],
       "Story: Pay in the browser / A page that did not open is never told as anything but paid by Cloud's answer to its checkout": [
         "a076544f4274",
@@ -1061,8 +1077,8 @@
       ],
       "Story: Pay in the browser / A checkout waiting longer than a day is dropped": [
         "c05d4eed52c4",
-        "941543641dfa",
-        "80e0de1a3ad7"
+        "fd546404dcec",
+        "0e9f5587c23c"
       ],
       "Story: Pay in the browser / A checkout for Pro can be under way": [
         "e3b0c44298fc",
@@ -1081,13 +1097,13 @@
       ],
       "Story: Pay in the browser / Coming back to Alpha can confirm a checkout while Stripe's page is still open": [
         "e3b0c44298fc",
-        "478d613ad8b4",
-        "80e0de1a3ad7"
+        "4c45dd01dcff",
+        "155b88a7bb3b"
       ],
       "Story: Pay in the browser / A checkout can be confirmed on return": [
         "e3b0c44298fc",
-        "deeea97cdaaa",
-        "80e0de1a3ad7"
+        "885c89e82a3e",
+        "155b88a7bb3b"
       ],
       "Story: Pay in the browser / A checkout not yet paid waits for the next return": [
         "e3b0c44298fc",
@@ -1106,21 +1122,21 @@
       ],
       "Story: Pay in the browser / A checkout whose page did not open can wait for its next check, still said": [
         "e3b0c44298fc",
-        "ea86d22571d5",
-        "80e0de1a3ad7"
+        "124719a3edab",
+        "155b88a7bb3b"
       ],
       "Story: Pay in the browser / A confirmation's outcome can be unknown until the plan is checked": [
         "e3b0c44298fc",
-        "9b93a4863c94",
-        "80e0de1a3ad7"
+        "cf1a37b1d04e",
+        "155b88a7bb3b"
       ],
       "## Story: Keep billing to its sign-in": [
         "55ddcb40c422"
       ],
       "Story: Keep billing to its sign-in / A new sign-in, or signing out, ends the visit and the checkout waiting, and leaves nothing under way or to tell": [
         "45e5ab0a27a9",
-        "8127a656502a",
-        "e11276075e7e"
+        "996ed1a061b0",
+        "6965be75c4a5"
       ],
       "Story: Keep billing to its sign-in / A restart orphans the open visit, drops the checkout waiting, and holds new payments until the plan is checked when a confirmation's answer was lost": [
         "e3b0c44298fc",
@@ -1881,10 +1897,10 @@
     },
     "spec/app/account/provider.md": {
       "@document": [
-        "1c5408be20de"
+        "c30f09c9a652"
       ],
       "## Story: See where my requests go": [
-        "d1d117e30806"
+        "a086b863cd9a"
       ],
       "Story: See where my requests go / The provider is undecided, Cloud or the owner's own key, with the keys saved and the phone's revision of that choice": [
         "398ad70dd726",
@@ -1896,15 +1912,15 @@
         "dfb77b94489e",
         "eb73b94598ad"
       ],
-      "Story: See where my requests go / A request sends the message, the conversation it continues and the context the owner allowed, to Alpha Cloud or to Cerebras, and only Cerebras ever receives the owner's key": [
+      "Story: See where my requests go / For providers chosen in Account, a request sends the message, conversation and allowed context to Alpha Cloud or Cerebras, and only Cerebras receives the owner's text key": [
         "219827695415",
         "d903774ceb5b",
         "eb73b94598ad"
       ],
       "Story: See where my requests go / The agent answers with the owner's key, with Cloud while the plan allows, or not at all": [
-        "8f26d5be567a",
-        "2e87fa379f57",
-        "f1821bb345c3"
+        "7b90d8fa92bb",
+        "38be92d07eaa",
+        "b284f88f7b1f"
       ],
       "Story: See where my requests go / The phone says which provider is selected and which keys are saved; only the newest asking is answered, and an answer that contradicts itself is taken as failed": [
         "eaa0391a6f8c",
@@ -3502,7 +3518,7 @@
         "c009df4719cb"
       ],
       "Story: Keep a summary / A phone step's review is live only on the screen its reply was asked from, and once that screen changes an undecided one says it was withdrawn": [
-        "1c20d8672485",
+        "bb94ec7b12b8",
         "f55e2899ec6d"
       ],
       "Story: Keep a summary / A pending phone-step review card stays anchored to the turn that offered it": [
@@ -4166,8 +4182,13 @@
         "467b6267b955"
       ],
       "Story: Move between Home and the apps / On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises": [
-        "1fe52d33264d",
+        "22353216f2a8",
         "7a07211fd80f",
+        "467b6267b955"
+      ],
+      "Story: Move between Home and the apps / Standalone Camera keeps the resting dock off its controls": [
+        "79b297aeb941",
+        "4ade3d43caca",
         "467b6267b955"
       ],
       "Story: Move between Home and the apps / Back closes one layer: Ask Alpha by a step, then the app on top": [
@@ -4395,8 +4416,8 @@
         "712b3333fd50"
       ],
       "Story: Let my agent see the screen in front and work its controls / A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": [
-        "4346553d405e",
-        "c3e83eb794c7",
+        "fa3322578c8e",
+        "4830a03ed03d",
         "e74ec73b2f8e"
       ],
       "Story: Let my agent see the screen in front and work its controls / The Android overlay attaches a picture of an Alpha app only when the owner chooses Screen and the same app stays clear": [
@@ -4404,9 +4425,9 @@
         "7a8a8092e880"
       ],
       "Story: Let my agent see the screen in front and work its controls / A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front": [
-        "072ad4115d2b",
+        "e209cd37924d",
         "c64f79cef094",
-        "48a07448b8e7"
+        "b594745aa00b"
       ],
       "## Story: Keep reviewed email and voice-note context out of my request words": [
         "0e14bcc1cc84"
@@ -4448,7 +4469,7 @@
         "2f9d3965d544"
       ],
       "Story: Know when my words leave the phone / A hosted provider is named wherever the owner can send, and on-device inference is never claimed for it": [
-        "3838ac7b7335",
+        "28f7f3b10bd5",
         "4d4b6e45d45a"
       ]
     },
@@ -4919,6 +4940,11 @@
         "a166c90f2329",
         "adbbb2488415"
       ],
+      "Story: Ask Alpha something / A screen command from Messages, Phone or Contacts can finish on this phone": [
+        "96849135985c",
+        "a0bef745c6b1",
+        "c6f9c3777db5"
+      ],
       "Story: Ask Alpha something / The agent keeps a message, and the attachments sent with it, only once the agent is heard": [
         "8c78279a3e5e",
         "8128350548c5",
@@ -5249,7 +5275,7 @@
         "de409955c5d2"
       ],
       "Story: Understand why a reply did not finish / A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again": [
-        "04bf986894f3",
+        "07dda4ee17d7",
         "a94f63e53418",
         "ffffbe956537"
       ],
@@ -6998,7 +7024,7 @@
         "2999febf4936"
       ],
       "Story: Move through the days / Picking a day in the week strip or the month dialog shows that day's timeline": [
-        "50f316c898fd",
+        "2cb91f0214bc",
         "64e56eee39e8",
         "2999febf4936"
       ],
@@ -8141,7 +8167,7 @@
         "0935c4000ef5"
       ],
       "## Story: Manage my alarms": [
-        "5788c2578f3f"
+        "703c8f8d6b5e"
       ],
       "Story: Manage my alarms / Alarms are bounded and keep valid wall times, repeat masks, snooze lengths, and ringing phases": [
         "e3b0c44298fc",
@@ -8231,7 +8257,7 @@
         "44b8186b176f"
       ],
       "## Story: Move between Clock tabs and sheets": [
-        "c33d85c8fadf"
+        "b7fdce4c6b52"
       ],
       "Story: Move between Clock tabs and sheets / Clock holds its active tab, starting on World, the sheet showing over it, any ringing alarm or timer, and whether alert audio is active": [
         "fcdc9f3344cd",
@@ -8687,7 +8713,7 @@
         "e82d5e940e3b"
       ],
       "## Story: Add or change a contact": [
-        "a789b687f12a"
+        "e4065e3a3040"
       ],
       "Story: Add or change a contact / A new contact starts from a blank form, and a change from the contact as the phone holds it now": [
         "6188ab4842b2",
@@ -10045,7 +10071,7 @@
         "bd02f644da0e"
       ],
       "Story: Browse my storage / The owner opens a volume, a category, a listed folder, a step of the path, or goes back to the top; a category lists exactly the files of its kind": [
-        "36101e9503df",
+        "e76f4eb4aa4b",
         "7b0fe2ccbf4c",
         "8d66abfb0034"
       ],
@@ -15411,7 +15437,7 @@
         "c91514d8dc08"
       ],
       "Story: Read a conversation / Back returns from a conversation or the picker to the list, and reads it again": [
-        "40829654c68e",
+        "74d04ec563a6",
         "6fd98d4a939b",
         "0ecfefc82d0b"
       ],
@@ -15734,7 +15760,7 @@
         "0d32feafa0a5"
       ],
       "Story: Write a note / The owner opens a note, or starts a new one, and the agent opens the one note the owner just named, only when no unsaved draft waits and nothing else of Notes is open; the agent's note may take the place of a saved one": [
-        "81918eb8ec80",
+        "91d08a13e507",
         "cdcac66f6844",
         "e003f84dfee7"
       ],
@@ -15789,7 +15815,7 @@
         "08ed37a4324d"
       ],
       "Story: Write a note / Only the owner discards an unsaved draft, or a new note open in the editor, and never one being saved": [
-        "0745145fbc4e",
+        "f080ef1c1679",
         "355e5d63c0b1",
         "19dce16312d3"
       ],
@@ -17344,8 +17370,8 @@
         "0e7208670965"
       ],
       "Story: Let Alpha see my notifications / The native digest respects the owner's per-app summary choices": [
-        "bd4c7d0528bd",
-        "4e496dddd21d"
+        "a246d80d90e2",
+        "11e816a75b9e"
       ],
       "Story: Let Alpha see my notifications / A secret notification's text is never shown": [
         "e3b0c44298fc",
@@ -18791,7 +18817,7 @@
         "317ef8dbfbde"
       ],
       "## Story: See my recent calls": [
-        "b37ee0f303dd"
+        "f13296d242d5"
       ],
       "Story: See my recent calls / Phone reads the call log whenever Recents comes to the front": [
         "96ecbe8593c7",
@@ -19468,22 +19494,22 @@
         "a26185fe6fcb"
       ],
       "Domain / The library": [
-        "e5c80deeabea",
-        "d0851637b1e5",
+        "bfd287a0421d",
+        "274dda441bbf",
         "6f4be62f64e1"
       ],
       "Domain / What the simulator tries": [
         "e3b0c44298fc",
-        "4e6517c044a8",
+        "4735dbf07e6f",
         "8b146425fef6"
       ],
       "## Story: Choose an image in the browser": [
         "544ba519e914"
       ],
       "Story: Choose an image in the browser / Only the owner can open the browser chooser and act on its current image": [
-        "d80da058dfcd",
-        "5e4b4a110074",
-        "f2979af8a3b7"
+        "6404ebecfb20",
+        "2305c64f0fef",
+        "04c7df8f77ef"
       ],
       "Story: Choose an image in the browser / The chooser takes only a JPEG, PNG or WebP of at most 16 MB": [
         "0356fc8d4cb9",
@@ -19494,48 +19520,48 @@
       ],
       "Story: Give Photos access / Photos asks Android for access only while it lacks it and has not asked before, and never from the lock screen": [
         "e3b0c44298fc",
-        "217d36a06f7d",
-        "eb24e26c3a9f"
+        "1b63fedaa5a7",
+        "3b7fa7877e86"
       ],
       "Story: Give Photos access / With access to some photos only, the owner chooses more of them in Android's picker": [
         "1ac3584e0605",
-        "c933ef67fa4b",
-        "f2979af8a3b7"
+        "bb8446f17c4e",
+        "04c7df8f77ef"
       ],
       "Story: Give Photos access / Once asked, access still lacking or limited to some photos is changed in Android's Settings": [
         "cca924a1a238",
-        "f104110fe1ba",
-        "c1c8b91ac01c"
+        "0e90f5d267e3",
+        "1cf65493d602"
       ],
       "Story: Give Photos access / What the phone reports about access replaces what Photos believed, and the library is read again": [
-        "870118c38306",
-        "9afbb43a5233",
-        "8871d7ed243f"
+        "70d249fe194b",
+        "1186efda33d0",
+        "259f8947fbb0"
       ],
       "Story: Give Photos access / Losing access to the library closes the Viewer and Recently deleted": [
-        "5650df916e10",
-        "db166fa9c7c8",
-        "f2979af8a3b7"
+        "760bef9555f1",
+        "a8ce6f2ec147",
+        "04c7df8f77ef"
       ],
       "Story: Give Photos access / Videos are filtered only with access to them": [
         "e3b0c44298fc",
         "24716cfec229",
-        "f2979af8a3b7"
+        "04c7df8f77ef"
       ],
       "Story: Give Photos access / Nothing in the library changes, and nothing is asked of Android, without access, while hidden or from the lock screen": [
-        "547387e3eeb7",
-        "41f1a257db5e",
-        "f2979af8a3b7"
+        "e8c43927ba67",
+        "8243a1f1ed00",
+        "04c7df8f77ef"
       ],
       "Story: Give Photos access / Access can be limited to some photos while they are listed, or cover photos and not videos": [
         "e3b0c44298fc",
         "beb732dcc269",
-        "f2979af8a3b7"
+        "04c7df8f77ef"
       ],
       "Story: Give Photos access / The owner can be sent to Settings": [
         "e3b0c44298fc",
-        "37c33b2ff028",
-        "c1c8b91ac01c"
+        "879ed7683264",
+        "48273aec18c9"
       ],
       "## Story: See what Alpha took without library access": [
         "1ed6be7d81f7"
@@ -19543,93 +19569,93 @@
       "Story: See what Alpha took without library access / Without access to the library, Photos lists only Alpha's own captures, and opens no album, selection, dialog or change": [
         "e3b0c44298fc",
         "d99f8054b67b",
-        "f2979af8a3b7"
+        "04c7df8f77ef"
       ],
       "Story: See what Alpha took without library access / Alpha's own captures can be listed before access was ever asked for": [
         "e3b0c44298fc",
         "d8841687cc03",
-        "f2979af8a3b7"
+        "04c7df8f77ef"
       ],
       "## Story: Browse the library": [
-        "b2de14d8fe2c"
+        "53846700f33b"
       ],
       "Story: Browse the library / Only the newest read's answer is shown, only while Photos is showing, and a further page only adds older items": [
-        "18cdba9715dd",
-        "37c3156e662f",
-        "0f7207b8139e"
+        "ab4de231446e",
+        "4e0edb4e094a",
+        "62ba453f847e"
       ],
       "Story: Browse the library / The phone can say its library is locked until the phone is unlocked": [
-        "c95be2359174",
-        "6c3ab102d4dd",
-        "f7c1b278659a"
+        "5ebd92986a7b",
+        "f7453f298b63",
+        "a31afa405538"
       ],
       "Story: Browse the library / The owner scrolls on to the next page while there is one, and tries a failed read again": [
         "da1b047aac1c",
         "417708c323fd",
-        "7061f662d324"
+        "ac14f9849f1e"
       ],
       "Story: Browse the library / While Photos is open, the owner can pinch the grid between three, four and five columns": [
         "8c587ab2f5ed",
         "a5328a7f9486",
-        "f2979af8a3b7"
+        "04c7df8f77ef"
       ],
       "Story: Browse the library / Switching between Library and Albums lists the new tab afresh and ends the selection": [
         "f49f63aca423",
-        "17d86bf99dc5",
-        "7061f662d324"
+        "ef4b1d53511b",
+        "ac14f9849f1e"
       ],
       "Story: Browse the library / The owner, or the agent, narrows the Library to favourites, videos, or a search, without changing it": [
         "b70d0693cf4f",
         "cb92881f1476",
-        "7061f662d324"
+        "ac14f9849f1e"
       ],
       "Story: Browse the library / An album opens from the albums listed, and closes back to them": [
         "8dd6d221fccc",
-        "37247d7eba70",
-        "7061f662d324"
+        "ca3d4defe331",
+        "ac14f9849f1e"
       ],
       "Story: Browse the library / The album showing is one of the albums listed, and the Albums tab lists no items": [
         "e3b0c44298fc",
         "665a1f834453",
-        "f2979af8a3b7"
+        "04c7df8f77ef"
       ],
       "Story: Browse the library / The albums the owner made are among the albums listed": [
         "500aa590a358",
         "cbcafe6f2c34",
-        "f2979af8a3b7"
+        "04c7df8f77ef"
       ],
       "Story: Browse the library / Hiding Photos keeps nothing of the library on screen, and showing it reads again": [
-        "424ad62c5be4",
-        "9edfe7f156b5",
-        "7061f662d324"
+        "c4221089911d",
+        "495e63c0e046",
+        "ac14f9849f1e"
       ],
       "Story: Browse the library / A change made outside Photos lists the library again": [
         "d5dc24ff231b",
         "3eb83f1f5834",
-        "7061f662d324"
+        "ac14f9849f1e"
       ],
       "Story: Browse the library / The library can be empty, a search find nothing, and a read be loading or fail": [
         "e3b0c44298fc",
-        "0466ac61820c",
-        "f2979af8a3b7"
+        "9c0c65873f8c",
+        "04c7df8f77ef"
       ],
       "Story: Browse the library / The grid can hold more than one page": [
         "e3b0c44298fc",
-        "d3da23d177e2",
-        "f2979af8a3b7"
+        "db29853b9f1e",
+        "04c7df8f77ef"
       ],
       "## Story: Look at what I just took on the lock screen": [
         "0aa620bed250"
       ],
       "Story: Look at what I just took on the lock screen / From the lock screen, Photos lists only the camera's captures of that session, whatever access it has, and offers no tab, album, search, selection or change": [
         "da4d7aa2c45e",
-        "01471bdc9bcb",
-        "f2979af8a3b7"
+        "b16486b82eff",
+        "04c7df8f77ef"
       ],
       "Story: Look at what I just took on the lock screen / The lock screen can show what was taken there, with or without access to the library": [
         "e3b0c44298fc",
-        "4884683decc4",
-        "f2979af8a3b7"
+        "2239061e02a8",
+        "04c7df8f77ef"
       ],
       "## Story: Select photos": [
         "44175f3e33e0"
@@ -19637,100 +19663,100 @@
       "Story: Select photos / A selection holds only items listed in the grid showing, and is empty outside selection mode": [
         "e3b0c44298fc",
         "956597a756fd",
-        "f2979af8a3b7"
+        "04c7df8f77ef"
       ],
       "Story: Select photos / Selection starts over a grid of items, toggles only items it lists, and has no limit": [
         "bfb3ec2e9c7c",
-        "a4300649b846",
-        "f2979af8a3b7"
+        "80264e78fe65",
+        "04c7df8f77ef"
       ],
       "Story: Select photos / The agent can select items the owner is looking at, while no change runs": [
         "7ee4e7facc70",
-        "f47999915f65",
-        "f2979af8a3b7"
+        "a2b4015186b8",
+        "04c7df8f77ef"
       ],
       "Story: Select photos / Favouriting, sharing or deleting the selection starts one run of changes of exactly the selection, and ends the selection": [
         "da041a887477",
         "9c7fb8911b41",
-        "adb3900dd16e"
+        "0f1bd44137ec"
       ],
       "Story: Select photos / The Viewer's favourite, share or delete of the item open is a change of that one item, at the revision it showed": [
         "3b30f276f39a",
         "92360a20a931",
-        "8c3ba53492c0"
+        "e31e40c40ce1"
       ],
       "Story: Select photos / The phone sends the run's requests one at a time, each naming the change, its items, the revision decided on and who decided it": [
         "e3b0c44298fc",
         "5b2dac71d83b",
-        "969379455ac1"
+        "ed1d71fce93d"
       ],
       "Story: Select photos / A request ends as the phone answers it, item by item; when the run is over the grid is read again": [
-        "e3b0c44298fc",
-        "ead04bb1041b",
-        "d9cdd2942b45"
+        "0a96ad0357fb",
+        "5c03df6b1742",
+        "fac658b77255"
       ],
       "Story: Select photos / The owner stops the requests of a run not yet sent": [
         "e3b0c44298fc",
         "d5ef0b745bcb",
-        "2b5670fd0dfd"
+        "1a0615d256b0"
       ],
       "Story: Select photos / Undo puts back what the deletion moved, at the revision now listed, until Notices says it is gone": [
         "e3b0c44298fc",
         "fef87852851b",
-        "b715cf763a23"
+        "73b11288abaf"
       ],
       "Story: Select photos / Every change is the owner's, of exactly what they chose or confirmed, at the revision they were shown, and nothing is tried again before an unknown outcome is read back": [
         "8fb5dd4f4650",
         "469bde4ce830",
-        "6ff0545affec"
+        "af220ee70591"
       ],
       "Story: Select photos / A favourite of the selection unfavourites it exactly when every item selected is a favourite": [
         "e3b0c44298fc",
         "01a30a5d806f",
-        "f2979af8a3b7"
+        "04c7df8f77ef"
       ],
       "Story: Select photos / Several items can be selected, a favourite can unfavourite them, and a change's outcome can wait to be read back": [
         "e3b0c44298fc",
         "4c9a39e6c3fd",
-        "f2979af8a3b7"
+        "04c7df8f77ef"
       ],
       "## Story: Change albums from what I am looking at": [
         "51ceb9782a0b"
       ],
       "Story: Change albums from what I am looking at / A new album opens over the Albums tab or from \"Add to album\"; Rename and Delete open over the album showing; \"Add to album\" opens over a selection": [
-        "b4b5476b3e87",
-        "8dd68316615e",
-        "f2979af8a3b7"
+        "cc01a24f7c73",
+        "0042f35d6363",
+        "04c7df8f77ef"
       ],
       "Story: Change albums from what I am looking at / The owner can add the Camera capture in the Viewer to an album": [
-        "d324fcc4e3c1",
-        "09299156a97d",
-        "f2979af8a3b7"
+        "e9929cf09212",
+        "7c4da2ecca32",
+        "01af4ab45568"
       ],
       "Story: Change albums from what I am looking at / A dialog about an album is about the album showing, and \"Add to album\" has a subject": [
         "8e86904114a4",
         "2c6685985134",
-        "f2979af8a3b7"
+        "04c7df8f77ef"
       ],
       "Story: Change albums from what I am looking at / Saving a new or renamed album, deleting one once confirmed, adding the selection to one, or taking it out of the album showing sends one album change": [
-        "11ca3bf4b707",
-        "cd91c11d51d2",
-        "f2979af8a3b7"
+        "ba0c391bc408",
+        "8fdc29125caf",
+        "04c7df8f77ef"
       ],
       "Story: Change albums from what I am looking at / An album change is the owner's, carries exactly the selection or the items confirmed, to an album listed or the album showing": [
-        "12e427010141",
-        "8f0f201da1e7",
-        "f2979af8a3b7"
+        "3d607f4e1ab7",
+        "f4b5d9fb0565",
+        "04c7df8f77ef"
       ],
       "Story: Change albums from what I am looking at / An album change ends as the phone answers it; the albums are read again, a change that carried the selection ends it, and a deleted album showing closes": [
         "d8cf1606bdbd",
         "974816a45f82",
-        "0c0a99796352"
+        "d3720508761e"
       ],
       "Story: Change albums from what I am looking at / Items can be added to an album, and a deleted album showing closes": [
         "e3b0c44298fc",
-        "3528942888dc",
-        "f2979af8a3b7"
+        "2eebc8ce96f1",
+        "04c7df8f77ef"
       ],
       "## Story: Carry out what I confirmed for Alpha": [
         "3531e17bdc36"
@@ -19738,17 +19764,17 @@
       "Story: Carry out what I confirmed for Alpha / The owner's confirmation of the agent's change starts a run of exactly those items, while they are still listed at the revision proposed": [
         "2fd7f8d51344",
         "bf9e968affc7",
-        "8c3ba53492c0"
+        "e31e40c40ce1"
       ],
       "Story: Carry out what I confirmed for Alpha / The owner's confirmation of the agent's album makes it with exactly those items, while they are still listed at the revision proposed": [
         "e3b0c44298fc",
-        "6d8adf4f575a",
-        "608aebac242c"
+        "70b8e798d27a",
+        "046d1a273ca9"
       ],
       "Story: Carry out what I confirmed for Alpha / The agent's change can be under way, and its album made": [
         "e3b0c44298fc",
         "bcc20c42b670",
-        "f2979af8a3b7"
+        "04c7df8f77ef"
       ],
       "Story: Carry out what I confirmed for Alpha / A saved copy the earlier Alpha left pending is checked once instead of forgotten": [
         "fdf6f2a7ff3b",
@@ -20011,8 +20037,8 @@
         "4e52d09b4eac"
       ],
       "Story: Look at a photo or video / A video plays and pauses, and its position stays within it, or within the part kept while it is trimmed": [
-        "26028add7f90",
-        "8fc97e454b4d",
+        "e99cc5004adf",
+        "12edb00afb42",
         "4e52d09b4eac"
       ],
       "Story: Look at a photo or video / The info sheet opens over the item showing": [
@@ -20022,7 +20048,7 @@
       ],
       "Story: Look at a photo or video / Zoom stays between one and eight times, the position within the video and the part of it kept, and only what was read plays or shows its info": [
         "e3b0c44298fc",
-        "3ad5e00fe91b",
+        "fe37a299a82d",
         "4e52d09b4eac"
       ],
       "Story: Look at a photo or video / Hiding the viewer stops playback and closes the editor, and showing it reads the item again": [
@@ -20340,7 +20366,7 @@
         "5fb2886d42ea"
       ],
       "## Story: See my saved change on the page I have open": [
-        "6eb19e7a0858"
+        "15cce45d0d03"
       ],
       "Story: See my saved change on the page I have open / Only the newest save's Alpha is drawn, once it is ready, and the one it replaces is let go after it": [
         "076628bb5361",
@@ -21675,7 +21701,7 @@
         "607371bf1661"
       ],
       "Story: Decide whether Alpha asks before it acts / The owner changes Ask before Alpha acts, Load images or what Alpha may share only once the phone has read them, one save at a time, with ten seconds to save": [
-        "e3b0c44298fc",
+        "e32704e1a714",
         "bf294b2e8eb7",
         "c1c8c7a5f248"
       ],
@@ -22182,7 +22208,7 @@
         "fa23fe8b01af"
       ],
       "Story: Know who a message mentions / A mention reads as the person the workspace's directory names, as the label Slack gave it until then, and never as their member id; only a person the directory found opens a profile": [
-        "37718881f46b",
+        "a0a431a6a601",
         "c711eea7a9c6"
       ],
       "Story: Know who a message mentions / The phone asks the agent's directory about each member a shown message mentions once per workspace, and keeps its answer": [
@@ -23319,7 +23345,7 @@
         "b99766d337cc"
       ],
       "Story: Use my Telegram account on my phone / The chats show only while the agent says the account is signed in, and sign-in shows otherwise": [
-        "af0c84364f53",
+        "09f5f4315d99",
         "da097b8c290b"
       ],
       "Story: Use my Telegram account on my phone / A Telegram photo belongs to the current sign-in and photo version": [
@@ -23970,7 +23996,7 @@
         "a815da9bc443"
       ],
       "## Story: Hold a spoken conversation": [
-        "d7a94c77daeb"
+        "cc1db856a573"
       ],
       "Story: Hold a spoken conversation / Voice holds the conversation's phase, its session and turn, the microphone, what was heard, the reply being spoken, and the recorder, permission and route it shares": [
         "4f775b736d39",
@@ -23986,6 +24012,10 @@
         "a98470af7064",
         "bfe5cc521209",
         "c449f9dbccab"
+      ],
+      "Story: Hold a spoken conversation / The floating pill respects the sheet's draft and the active reading": [
+        "ab9b0b67c0af",
+        "e50233edaf4d"
       ],
       "Story: Hold a spoken conversation / The speech pipeline warms on startup, foreground return and account readiness without opening the microphone": [
         "a1a7cd92f3e3",
@@ -24326,7 +24356,7 @@
         "1d104e76a5b3"
       ],
       "## Story: Listen to a message, a note or a page": [
-        "a95a51c60ff7"
+        "4c4e51165c31"
       ],
       "Story: Listen to a message, a note or a page / The speaker holds what it is reading, the ticket of that reading, its stage, whether earlier audio is still being stopped, and how the last reading ended": [
         "1d805982b9f2",
@@ -24345,7 +24375,7 @@
       ],
       "Story: Listen to a message, a note or a page / Only the current reading's audio plays, and it ends once, as its own answer says": [
         "e9b7681d83ad",
-        "8ef3a26355d5",
+        "ec8408aca79a",
         "08321830a2c5"
       ],
       "Story: Listen to a message, a note or a page / Stopping, or losing what is read (another conversation, another screen, a hidden page, a closed chat), stops the reading": [

@@ -161,6 +161,12 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(billing?.content).toContain("Active subscriptions include unlimited cloud usage");
     expect(billing?.content).toContain("automatically receives free lifetime Pro");
 
+    const [credits] = searchAlphaAppGuide("How do I add Alpha Cloud credits?", 1);
+    expect(credits?.id).toBe("guide.settings_account");
+    expect(credits?.content).toContain("doesn’t offer one-time credit purchases");
+    expect(credits?.content).toContain("Manage billing");
+    expect(credits?.content).not.toContain("Add credits");
+
     const scanHits = searchAlphaAppGuide("scan document", 2);
     expect(scanHits[0]?.title).toBe("Files");
     expect(scanHits[0]?.content).toContain("Scan document");

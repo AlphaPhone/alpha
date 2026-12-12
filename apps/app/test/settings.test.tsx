@@ -382,7 +382,7 @@ describe("Settings", () => {
     expect(recovery.starts).toBe(archived === recovery.retained ? 1 : 0);
   });
 
-  it.each(["Sheet", "Full"] as const)('Manage plan lowers %s over Settings, checks the visit and opens only the current plan (spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing")', async (detent) => {
+  it.each(["Sheet", "Full"] as const)('Manage plan lowers %s over Settings, checks the visit and opens only the current plan (spec/app/account/plan.md, "Story: Manage my plan when Cloud refuses for billing")', async (detent) => {
     const checkout: CheckoutScene = { starts: [], confirmations: [], opened: [], returned: null, paid: false };
     const { alpha } = await settingsOpen({ ...scene(), phone: true, checkout });
     const runtime = accountRuntime(alpha);
@@ -470,6 +470,29 @@ describe("Settings", () => {
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Cloud plan"]')?.textContent).toContain("Plus"));
     const key: unknown = expect.any(String);
     expect(redemption.calls).toEqual([{ code: "ABCD2345EFGH6789", key }]);
+  });
+
+  it('only opens Manage billing with the current subscription and verified owner (spec/app/account/billing.md, "Only the signed-in owner can open the billing portal for an eligible account")', async () => {
+    const world = { ...scene(), phone: true, checkout: { starts: [], confirmations: [], opened: [], returned: null, paid: true } };
+    await settingsOpen(world);
+    await tap("Account");
+    await vi.waitFor(() => {
+      const plans = [...document.querySelectorAll("summary")].find((row) => row.textContent?.trim() === "View plans");
+      if (!plans) throw new Error("No Plans control");
+      return drawn(() => plans.click());
+    });
+    await vi.waitFor(() => expect(button("Manage billing")).toBeDefined());
+    await press("Manage billing");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Could not open billing."));
+    expect(world.checkout.opened).toEqual([]);
+    world.voice.billingVerified = world.voice.credentialId;
+    await vi.waitFor(() => expect(button("Manage billing")).toBeDefined());
+    await press("Manage billing");
+    await vi.waitFor(() => expect(world.checkout.opened).toEqual(["https://billing.stripe.com/portal"]));
+    expect(button("Cancel plan")).toBeUndefined();
+    expect(world.checkout.starts).toEqual([]);
+    await press("Stop waiting");
+    await vi.waitFor(() => expect(button("Cancel plan")).toBeDefined());
   });
 
   it('Checks the same cancellation after a lost reply and keeps the plan only once (spec/app/account/change.md, "Story: Change or cancel my plan"; "Story: Keep plan changes to their sign-in")', async () => {

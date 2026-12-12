@@ -73,36 +73,43 @@ function mounted(style: MapViewProps["style"], onSettled: MapViewProps["onSettle
   return { host, show };
 }
 
-describe('Pan (spec/app/maps/credits.md, "Under the provider\'s map lies the same map one zoom coarser, so a part still loading shows coarser instead of blank")', () => {
+describe('Map (spec/app/maps/credits.md, "Story: See the map for what I am looking at")', () => {
+  // spec/app/maps/credits.md, "Under the provider's map lies the same map one zoom coarser, so a part still loading shows coarser instead of blank"
   it("shows the coarse map while sharp tiles load", async ({ annotate }) => {
+    const tiles = new Map(await Promise.all(Object.entries(channels).map(async ([zoom, color]) =>
+      [Number(zoom), await solidTile(color)] as const)));
     const held: Held[] = [];
     const tile = (z: number) => new Promise<Uint8Array>((answer) => { held.push({ z, answer }); });
-    const release = async (zooms: readonly number[]) => {
+    const release = (zooms: readonly number[]) => {
       const ready = held.filter((one) => zooms.includes(one.z));
-      for (const one of ready) one.answer(await solidTile(channels[one.z] ?? [0, 0, 0]));
+      for (const one of ready) {
+        const bytes = tiles.get(one.z);
+        if (bytes === undefined) throw new Error("Missing map tile at zoom " + one.z);
+        one.answer(bytes);
+      }
       held.splice(0, held.length, ...held.filter((one) => !ready.includes(one)));
       return ready.length;
     };
     const { host, show } = mounted({ kind: "raster", tileSize: 256, minZoom: 0, maxZoom: 10, coarseMaxZoom: 9, coarsestMaxZoom: 8, tile: (z) => tile(z) });
 
     await expect.poll(() => held.length, { timeout: 10_000 }).toBeGreaterThan(0);
-    await expect.poll(async () => { await release([3, 4, 5]); return (await shares(host)).sharp; }, { timeout: 10_000 }).toBeGreaterThan(0.95);
+    await expect.poll(async () => { release([3, 4, 5]); return (await shares(host)).sharp; }, { timeout: 10_000 }).toBeGreaterThan(0.95);
     const floor = (await shares(host)).bare;
 
     show({ kind: "centre", key: "east", at: { lat: 0, lng: 15 }, zoom: 4 });
     await expect.poll(() => held.filter((one) => one.z === sharpZoom).length, { timeout: 10_000 }).toBeGreaterThan(0);
     const atOnce = await shares(host);
-    const coarseAsked = await release([3, 4]);
-    await expect.poll(async () => { await release([3, 4]); return (await shares(host)).bare; }, { timeout: 10_000 }).toBeLessThan(floor + 0.01);
+    const coarseAsked = release([3, 4]);
+    await expect.poll(async () => { release([3, 4]); return (await shares(host)).bare; }, { timeout: 10_000 }).toBeLessThan(floor + 0.01);
     const coarseIn = await shares(host);
     const sharpOut = held.filter((one) => one.z === sharpZoom).length;
-    await expect.poll(async () => { await release([3, 4, 5]); return (await shares(host)).sharp; }, { timeout: 10_000 }).toBeGreaterThan(0.95);
+    await expect.poll(async () => { release([3, 4, 5]); return (await shares(host)).sharp; }, { timeout: 10_000 }).toBeGreaterThan(0.95);
 
     show({ kind: "centre", key: "far", at: { lat: 0, lng: 90 }, zoom: 4 });
     await expect.poll(() => held.filter((one) => one.z === sharpZoom).length, { timeout: 10_000 }).toBeGreaterThan(0);
     const farAtOnce = await shares(host);
-    const farCoarseAsked = await release([3, 4]);
-    await expect.poll(async () => { await release([3, 4]); return (await shares(host)).bare; }, { timeout: 10_000 }).toBeLessThan(floor + 0.01);
+    const farCoarseAsked = release([3, 4]);
+    await expect.poll(async () => { release([3, 4]); return (await shares(host)).bare; }, { timeout: 10_000 }).toBeLessThan(floor + 0.01);
     const farCoarseIn = await shares(host);
     const farSharpOut = held.filter((one) => one.z === sharpZoom).length;
 
@@ -111,10 +118,9 @@ describe('Pan (spec/app/maps/credits.md, "Under the provider\'s map lies the sam
     await annotate(`after the pan, before any tile answered: bare ${percent(atOnce.bare - floor)}, coarse ${percent(atOnce.coarse)}, sharp ${percent(atOnce.sharp)}; once ${coarseAsked} coarse tiles answered with ${sharpOut} sharp tiles still out: bare ${percent(coarseIn.bare - floor)}, coarse ${percent(coarseIn.coarse)}, sharp ${percent(coarseIn.sharp)}`);
     expect([atOnce.sharp < 0.95, coarseIn.bare < floor + 0.01, farAtOnce.bare > floor + 0.5, farCoarseIn.bare < floor + 0.01, farCoarseIn.sharp < 0.05]).toEqual([true, true, true, true, true]);
   });
-});
 
-describe('Moving map (spec/app/maps/credits.md, "By the owner\'s choice, the map asks ahead for the tiles it is about to show")', () => {
-  it("asks around the map at rest, moving east on long frames and turned", async ({ annotate }) => {
+  // spec/app/maps/credits.md, "By the owner's choice, the map asks ahead for the tiles it is about to show"
+  it("asks ahead while moving east and turning", async ({ annotate }) => {
     const asked: Array<{ z: number; x: number; y: number }> = [];
     let settledZoom = 4;
     const answer = solidTile(channels[5] ?? [0, 0, 255]);

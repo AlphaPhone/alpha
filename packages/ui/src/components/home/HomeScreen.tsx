@@ -106,7 +106,7 @@ export function HomeScreen({
           {planNotice ? (
             <Alert className="mx-4 mb-3 items-center">
               <span className="flex-1">{planNotice.kind === "NeedsPlan"
-                ? "Cloud AI is off. Choose a plan or add funds in Account."
+                ? "Cloud AI is off. Choose a plan in Account."
                 : "You’re offline. Alpha is using your last verified plan."}</span>
               <Button variant="ghost" className="min-h-11" aria-label="Dismiss plan notice"
                 data-story='spec/app/account/plan.md, "Story: Be told on Home when AI is off"' data-quint="dismissHomeNotice"

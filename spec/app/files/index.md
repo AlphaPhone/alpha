@@ -387,7 +387,9 @@ folder.
 
 In the native Files app this includes the filtered storage listing and
 both grid and list layouts. Only fully visible child folders are eligible,
-at any scroll position. The offer carries at most 16 controls, keeping
+at any settled scroll position. A cached row outside the visible list
+cannot be named or pressed, even when the app retains its last drawing.
+The offer carries at most 16 controls, keeping
 the visible toolbar and filter controls first. Names and paths stay private.
 
 In the options menu of an ordinary settled nested folder, Browse storage
