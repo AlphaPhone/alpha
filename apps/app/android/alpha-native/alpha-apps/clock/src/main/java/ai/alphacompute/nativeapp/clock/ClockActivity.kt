@@ -208,7 +208,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                 setTurnScreenOn(alert != null)
                 if (alert == null) {
                     ringer.stop()
-                } else if (ClockAlarmForegroundService.isRingingAlert(scheduler.wireId(alert.id))) {
+                } else if (ClockAlarmForegroundService.isRingingAlert(scheduler.wireId(alert.id), alert)) {
                     ringer.stop()
                 } else if (isActivityResumed) {
                     val startedService = ClockAlarmForegroundService.startRinging(

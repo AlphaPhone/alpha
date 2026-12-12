@@ -101,7 +101,7 @@ class AndroidClockAlertScheduler(context: Context, private val ownerScope: Strin
 
     override fun scheduleTimer(timer: TimerRecord) {
         val manager = alarmManager ?: return
-        if (timer.status != TimerStatus.RUNNING || timer.endEpochMs <= 0L) {
+        if (!ClockAlarmReceiver.shouldScheduleTimer(timer, restoreRinging = true)) {
             cancelTimer(timer.id)
             return
         }
@@ -111,8 +111,10 @@ class AndroidClockAlertScheduler(context: Context, private val ownerScope: Strin
             title = if (ownerScope != null) "Timer" else timer.label,
             vibrate = true,
             flags = PendingIntent.FLAG_UPDATE_CURRENT,
+            restoredOccurrence = if (timer.status == TimerStatus.RINGING) timer.endEpochMs else 0L,
         ) ?: return
-        scheduleExactOrFallback(manager, timer.endEpochMs, null, pending)
+        val trigger = if (timer.status == TimerStatus.RINGING) System.currentTimeMillis() else timer.endEpochMs
+        scheduleExactOrFallback(manager, trigger, null, pending)
     }
 
     override fun cancelTimer(timerId: String) {
@@ -162,6 +164,7 @@ class AndroidClockAlertScheduler(context: Context, private val ownerScope: Strin
         title: String,
         vibrate: Boolean,
         flags: Int,
+        restoredOccurrence: Long = 0L,
     ): PendingIntent? {
         val intent = Intent(appContext, ClockAlarmReceiver::class.java).apply {
             this.action = action
@@ -169,6 +172,7 @@ class AndroidClockAlertScheduler(context: Context, private val ownerScope: Strin
             putExtra(ClockAlertContract.EXTRA_ALERT_ID, id)
             putExtra(ClockAlertContract.EXTRA_ALERT_TITLE, title)
             putExtra(ClockAlertContract.EXTRA_ALERT_VIBRATE, vibrate)
+            if (restoredOccurrence > 0L) putExtra(ClockAlertContract.EXTRA_OCCURRENCE, restoredOccurrence)
         }
         return PendingIntent.getBroadcast(
             appContext,
@@ -423,6 +427,7 @@ class ClockAlarmReceiver : BroadcastReceiver() {
                     scheduler,
                     clockChanged = action == Intent.ACTION_TIME_CHANGED || action == Intent.ACTION_TIMEZONE_CHANGED,
                     reboot = action == Intent.ACTION_BOOT_COMPLETED,
+                    restoreRingingTimers = action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED,
                 )
                 return
             }
@@ -458,13 +463,10 @@ class ClockAlarmReceiver : BroadcastReceiver() {
 
                 ClockAlertContract.ACTION_TIMER_FIRE -> {
                     val timer = persistence.loadTimers().firstOrNull { it.id == id } ?: return
-                    if (!shouldFireTimer(timer, System.currentTimeMillis())) return
-                    persistence.upsertTimer(
-                        timer.copy(
-                            remainingMs = 0L,
-                            status = TimerStatus.RINGING,
-                        ),
-                    )
+                    val now = System.currentTimeMillis()
+                    val restored = intent.getLongExtra(ClockAlertContract.EXTRA_OCCURRENCE, 0L)
+                    if (!shouldFireTimer(timer, now, restored)) return
+                    if (timer.status == TimerStatus.RUNNING) persistence.upsertTimer(timer.at(now))
                     startRingingOrNotify(
                         context = context,
                         request = ClockAlarmAudioRequest(
@@ -484,7 +486,7 @@ class ClockAlarmReceiver : BroadcastReceiver() {
                 -> {
                     val kind = intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_KIND) ?: return
                     val occurrence = intent.getLongExtra(ClockAlertContract.EXTRA_OCCURRENCE, 0L)
-                    val store = ClockStore(persistence = persistence, scheduler = scheduler)
+                    val store = ClockStore(persistence, scheduler, advanceTimersOnOpen = false)
                     val snooze = action == ClockAlertContract.ACTION_NOTIFICATION_SNOOZE
                     if (!applyControl(store, id, kind, occurrence, snooze)) return
                     val address = scheduler.wireId(id)
@@ -503,6 +505,7 @@ class ClockAlarmReceiver : BroadcastReceiver() {
         scheduler: ClockAlertScheduler,
         clockChanged: Boolean,
         reboot: Boolean,
+        restoreRingingTimers: Boolean,
     ) {
         val now = System.currentTimeMillis()
         val zone = ZoneId.systemDefault()
@@ -515,9 +518,9 @@ class ClockAlarmReceiver : BroadcastReceiver() {
             if (updated.enabled) scheduler.scheduleAlarm(updated)
         }
         for (timer in persistence.loadTimers()) {
-            if (timer.status == TimerStatus.RUNNING && timer.endEpochMs >= now - ClockStore.STALE_EXPIRED_TIMER_GRACE_MS) {
-                scheduler.scheduleTimer(timer)
-            }
+            val current = if (restoreRingingTimers && timer.status == TimerStatus.RINGING) timer.at(now) else timer
+            if (current != timer) persistence.upsertTimer(current)
+            if (shouldScheduleTimer(current, restoreRingingTimers)) scheduler.scheduleTimer(current)
         }
     }
 
@@ -535,8 +538,17 @@ class ClockAlarmReceiver : BroadcastReceiver() {
             alarm != null && alarm.enabled && !alarm.isRinging && alarm.nextTriggerEpochMs in 1L..now &&
                 !alarm.timedOutAt(now)
 
-        internal fun shouldFireTimer(timer: TimerRecord?, now: Long): Boolean =
-            timer != null && timer.status == TimerStatus.RUNNING && timer.endEpochMs in 1L..now
+        internal fun shouldScheduleTimer(timer: TimerRecord, restoreRinging: Boolean): Boolean =
+            timer.endEpochMs > 0L && (timer.status == TimerStatus.RUNNING ||
+                (restoreRinging && timer.status == TimerStatus.RINGING))
+
+        internal fun shouldFireTimer(timer: TimerRecord?, now: Long, restoredOccurrence: Long = 0L): Boolean {
+            if (timer == null) return false
+            if (restoredOccurrence > 0L) {
+                return timer.status == TimerStatus.RINGING && timer.endEpochMs == restoredOccurrence
+            }
+            return timer.status == TimerStatus.RUNNING && timer.endEpochMs in 1L..now
+        }
 
         internal fun applyControl(store: ClockStore, id: String, kind: String, occurrence: Long, snooze: Boolean): Boolean {
             if (occurrence <= 0L) return false
