@@ -11,7 +11,7 @@ import {
   isDriveRevisionConflict,
 } from "@elizaos/plugin-drive-client"
 import type * as KeyValueStore from "effect/persistence/KeyValueStore"
-import * as Session from "../../gen/app__account__session.effect.vibe"
+import type * as Session from "../../gen/app__account__session.effect.vibe"
 import * as Drive from "../../gen/app__drive.effect.vibe"
 import {
   type FileKind,
