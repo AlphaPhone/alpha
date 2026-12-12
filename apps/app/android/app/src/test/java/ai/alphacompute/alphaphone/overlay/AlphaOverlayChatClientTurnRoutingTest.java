@@ -39,6 +39,19 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public final class AlphaOverlayChatClientTurnRoutingTest {
+    @Test public void screenMustStillBeCurrentAfterProviderVerification() {
+        var permitted = new AtomicBoolean(true);
+        org.junit.Assert.assertThrows(AlphaOverlayChatClient.ScreenChanged.class,
+            () -> AlphaOverlayChatClient.verifyTurnSource(() -> {
+                permitted.set(false);
+                return true;
+            }, permitted::get));
+        AlphaOverlayChatClient.verifyTurnSource(() -> true, () -> true);
+        AlphaOverlayChatClient.verifyTurnSource(() -> true, null);
+        org.junit.Assert.assertThrows(IllegalStateException.class,
+            () -> AlphaOverlayChatClient.verifyTurnSource(() -> false, () -> true));
+    }
+
 
     private Context app;
 

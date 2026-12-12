@@ -6,6 +6,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertThrows;
 
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.ipc.HostedInference;
@@ -101,9 +102,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
 
     private Application app;
 
-    @Before
-    public void setUp() {
-        app = RuntimeEnvironment.getApplication();
+    static void resetRunnerForApplication(Application app) {
         var previous = AlphaLocalAgentRunner.shared(app);
         if (ReflectionHelpers.getField(previous, "appContext") != app) {
             assertTrue(previous.stopAndAwait(5_000L));
@@ -111,6 +110,12 @@ public final class AlphaAgentServiceLocalHandoffTest {
             launches.shutdown();
             ReflectionHelpers.setStaticField(AlphaLocalAgentRunner.class, "instance", null);
         }
+    }
+
+    @Before
+    public void setUp() {
+        app = RuntimeEnvironment.getApplication();
+        resetRunnerForApplication(app);
         RuntimeUpdatePause.configureStartAdmission(() -> true);
         setUserForeground(true);
         AlphaAgentService.stopRuntime(app);
@@ -264,6 +269,87 @@ public final class AlphaAgentServiceLocalHandoffTest {
         var token = new DeviceCredentialStore.Token(id, "test-fixture-" + id, account, expires);
         assertEquals(DeviceCredentialStore.Kept.KEPT, store.tokenAnswered(attempt, token));
         assertEquals(DeviceCredentialStore.Outcome.ACCEPTED, store.acknowledged(attempt, id, expires));
+    }
+
+    // spec/app/account/provider.md, "The owner's own key is selected only while a text key is saved"
+    @Test
+    public void missingOwnKeyCannotBorrowTheSignedInCloudLaunchOrDispatchAfterAHotSwitch() throws Exception {
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        try {
+            signIn(store, "alice", "first");
+            assertTrue(AlphaAgentService.hasCloudCredentials(app));
+            var credentials = new AlphaAgentCredentials(app);
+            var channel = AgentService.channel();
+            long epoch = channel.policy().firstOpenable(1L);
+            String path = "/api/conversations/thread/messages/stream";
+            try (var seal = credentials.storageKey(credentials.current().account(), epoch)) {
+                assertTrue(channel.open(epoch, ai.eliza.os.agent.LaunchFrame.newToken(), app.getCacheDir().toPath().resolve("fake.sock")));
+                try {
+                    var prior = AlphaAgentService.servingSession(app);
+                    assertTrue(prior != null);
+                    assertTrue(AlphaAgentService.admitsInference(epoch, "POST", path));
+                    assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "own-key"));
+                    assertTrue(AlphaAgentService.hasCloudCredentials(app));
+                    assertNull(AlphaAgentService.servingSession(app));
+                    assertFalse(AlphaAgentService.admitsInference(epoch, "POST", path));
+                    assertTrue(AlphaAgentService.admitsInference(epoch, "GET", path));
+                    AlphaAgentService.dispatchMode(app, prior, () -> org.junit.Assert.fail("stale Cloud session"));
+                    AlphaAgentService.onCloudCredentialNotice(app, true);
+                    assertFalse(AlphaAgentService.ensureStartedIfEligibleAt(app, "test", 15_000L,
+                        () -> org.junit.Assert.fail("missing provider cannot auto-start Cloud")));
+                    assertFalse(AlphaAgentService.isOwnerStopped(app));
+                    assertFalse(AlphaLocalAgentRunner.shared(app).isActive());
+                    JSONObject status = AlphaAgentService.suiteStatus(app);
+                    assertEquals("failed", status.getString("state"));
+                    assertEquals("config", status.getString("failure"));
+                    assertTrue(status.getString("error").contains("Settings"));
+                    assertFalse(status.has("ownerScope"));
+                    assertFalse(status.has("inferenceProvider"));
+                    assertNull(AlphaAgentService.inferenceDisclosure(app));
+                } finally {
+                    channel.retire(epoch);
+                }
+            }
+        } finally {
+            store.signOut();
+        }
+    }
+
+    @Test
+    public void missingOwnKeyBlocksExplicitAndSdkRestartsUntilTheOwnerChangesTheirChoice() throws Exception {
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        try {
+            signIn(store, "alice", "first");
+            AlphaAgentService.stopForOwner(app);
+            assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "own-key"));
+            AlphaAgentService.startAgent(app);
+            AlphaAgentService.restartAgent(app);
+            AlphaAgentService.ensureAgentStarted(app);
+            assertFalse(AlphaAgentService.isOwnerStopped(app));
+            assertEquals("config", AlphaAgentService.status(app).getString("failure"));
+            assertFalse(AlphaLocalAgentRunner.shared(app).isActive());
+            ServiceController<AlphaAgentService> controller = Robolectric.buildService(AlphaAgentService.class).create();
+            try {
+                var service = controller.get();
+                var start = new Intent(app, AlphaAgentService.class).setAction(AgentService.ACTION_RESTART);
+                assertEquals(Service.START_NOT_STICKY, service.onStartCommand(start, 0, 7));
+                var env = new LinkedHashMap<String, String>();
+                var refusal = assertThrows(AgentService.LaunchRefused.class, () -> service.configureLaunch(env));
+                assertTrue(refusal.getMessage().contains("provider key"));
+                assertTrue(env.isEmpty());
+            } finally {
+                controller.destroy();
+            }
+            AlphaAgentService.stopForOwner(app);
+            assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud"));
+            AlphaAgentService.onDirectConfigChanged(app);
+            assertTrue(AlphaAgentService.isOwnerStopped(app));
+            assertFalse(AlphaAgentService.shouldUseLocalRunner(app));
+            assertTrue(AlphaAgentService.hasCloudCredentials(app));
+            assertFalse(AlphaAgentService.status(app).has("failure"));
+        } finally {
+            store.signOut();
+        }
     }
 
     private static final class Journal implements DeviceCredentialStore.Slots {

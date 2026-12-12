@@ -1567,6 +1567,105 @@ public final class AlphaOverlayChatClientVoiceTest {
     }
 
     @Test
+    public void losingTheHandedOffSessionAsListeningIsAnnouncedNeverOpensTheMicrophone() {
+        var listener = new RecordingListener();
+        try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+            throw new AssertionError("Unexpected recorder dispatch: " + method);
+        })) {
+            client.continueHandedOffVoice("chat-before-switch", "", listener.transcripts::add, null,
+                () -> !listener.listeningStates.contains(true));
+            assertEquals(List.of(true, false), listener.listeningStates);
+            assertFalse(client.isVoiceActivityActive());
+            assertTrue(client.recorderReleased());
+            assertTrue(listener.transcripts.isEmpty());
+        }
+    }
+
+    @Test
+    public void mutedHandoffKeepsItsLaunchGuardBeforeAndDuringRecorderReleaseAndRecognition() {
+        for (String change : List.of("before-unmute", "main-mic", "while-draining", "while-recognizing", "unchanged")) {
+            var listener = new RecordingListener();
+            var epoch = new AtomicInteger(1);
+            var starts = new AtomicInteger();
+            var released = new AtomicReference<Consumer<JSONObject>>();
+            var recognized = new AtomicReference<Consumer<JSONObject>>();
+            try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                switch (method) {
+                    case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of(
+                        "recordingId", "mic-" + starts.incrementAndGet(), "status", "recording")));
+                    case "cancelRecording" -> released.set(resolve);
+                    case "stopRecording", "discardRecording" -> resolve.accept(new JSONObject());
+                    case "transcribeLocalRecording" -> recognized.set(resolve);
+                    default -> throw new AssertionError(method);
+                }
+                return true;
+            })) {
+                client.continueHandedOffVoice("dinner", "discard these words", listener.transcripts::add, null,
+                    () -> epoch.get() == 1);
+                client.toggleVoiceInput(listener.transcripts::add);
+                client.carrySheetVoiceCapture(listener.transcripts::add);
+                client.pauseVoiceCapture();
+                if ("before-unmute".equals(change) || "main-mic".equals(change)) epoch.incrementAndGet();
+                if ("main-mic".equals(change)) client.toggleAmbientVoiceInput(listener.transcripts::add);
+                else client.resumeVoiceCapture();
+                assertEquals(1, starts.get());
+                assertFalse(client.isVoicePaused());
+                if ("while-draining".equals(change)) epoch.incrementAndGet();
+                released.get().accept(new JSONObject());
+                boolean resumed = epoch.get() == 1;
+                assertEquals(resumed ? 2 : 1, starts.get());
+                assertEquals(resumed, client.finishAmbientRecording());
+                if (resumed) {
+                    if ("while-recognizing".equals(change)) epoch.incrementAndGet();
+                    recognized.get().accept(new JSONObject(java.util.Map.of("text", "fresh words")));
+                }
+                assertEquals("unchanged".equals(change) ? List.of("fresh words") : List.of(), listener.transcripts);
+                assertTrue(listener.drafts.isEmpty());
+                assertFalse(client.isVoiceActivityActive());
+                assertTrue(client.recorderReleased());
+            }
+        }
+    }
+
+    @Test
+    public void interruptingAHandedOffReplyCannotResumeAReplacedOrUnavailableSession() {
+        for (String change : List.of("restarted", "unavailable", "unchanged")) {
+            var listener = new RecordingListener();
+            var changed = new AtomicBoolean();
+            var starts = new AtomicInteger();
+            try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                switch (method) {
+                    case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of(
+                        "recordingId", "mic-" + starts.incrementAndGet(), "status", "recording")));
+                    case "stopRecording", "discardRecording", "cancel", "play", "stopPlayback" -> resolve.accept(new JSONObject());
+                    case "synthesizeLocal" -> resolve.accept(new JSONObject(java.util.Map.of("playbackId", "spoken")));
+                    case "transcribeLocalRecording" -> resolve.accept(new JSONObject(java.util.Map.of("text", "next")));
+                    default -> throw new AssertionError(method);
+                }
+                return true;
+            })) {
+                client.continueHandedOffVoice("dinner", "first", listener.transcripts::add, null, () -> {
+                    if (!changed.get()) return true;
+                    if ("unavailable".equals(change)) throw new IllegalStateException("Service unavailable");
+                    return "unchanged".equals(change);
+                });
+                assertTrue(client.finishAmbientRecording());
+                assertEquals(List.of("first next"), listener.transcripts);
+                assertTrue(client.speakText("Checking now."));
+                changed.set(true);
+                client.interruptSpeechAndListen();
+                boolean resumed = "unchanged".equals(change);
+                assertEquals(resumed ? 2 : 1, starts.get());
+                assertEquals(resumed, client.finishAmbientRecording());
+                assertEquals(resumed ? List.of("first next", "next") : List.of("first next"), listener.transcripts);
+                assertEquals(List.of(true, false), listener.playbackStates);
+                assertTrue(listener.drafts.isEmpty());
+                assertFalse(client.isVoiceActivityActive());
+            }
+        }
+    }
+
+    @Test
     public void failedHandoffRecognitionKeepsOnlyADraftAndDoesNotSendPartialSpeech() {
         RecordingListener listener = new RecordingListener();
         AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {

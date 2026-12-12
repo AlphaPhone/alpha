@@ -84,6 +84,7 @@ public final class AlphaAgentService extends AgentService {
   private static final String DIRECT_VOICE_ID_ENV = "ALPHA_DIRECT_VOICE_VOICE_ID";
   private static final String LOCAL_LLM_MODE_PATH = "/api/alpha/local-llm/mode";
   private static volatile AlphaAgentCredentials.Owner stoppedOwner;
+  private static volatile long unavailableProviderEpoch;
   private static final Object AI_MODE_LOCK = new Object();
   private static final Object SHARED_SPEECH_LOCK = new Object();
   private static final ExecutorService MODE_SYNC_EXECUTOR = Executors.newSingleThreadExecutor(task -> {
@@ -179,6 +180,22 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
+  // spec/app/account/provider.md, "The owner's own key is selected only while a text key is saved"
+  private record TextSelection(String mode, AlphaDirectConfigStore.LlmConfig direct) {
+    boolean missingKey() {
+      return "own-key".equals(mode) && direct == null;
+    }
+
+    boolean usesLocalRunner(Context context) {
+      return direct != null || ("local".equals(mode) && !hasCloudCredentials(context));
+    }
+  }
+
+  private static TextSelection textSelection(Context context) {
+    String mode = resolvedLlmMode(context);
+    return new TextSelection(mode, "own-key".equals(mode) ? AlphaDirectConfigStore.loadActiveLlm(context) : null);
+  }
+
   /**
    * True when {@link AlphaLocalAgentRunner} should supervise Node 26: either Direct-Key (BYOK)
    * mode with a saved provider key (works both signed out and signed in via stdin credential frame)
@@ -186,30 +203,37 @@ public final class AlphaAgentService extends AgentService {
    * {@link AgentService} stays resident and hot-switches LLM routing per turn with zero restart.
    */
   public static boolean shouldUseLocalRunner(Context context) {
-    if (isOwnKeyLlmMode(context) && hasDirectLlmConfig(context)) {
-      return true;
-    }
-    return isLocalLlmMode(context) && !hasCloudCredentials(context);
+    return textSelection(context).usesLocalRunner(context);
   }
 
   /** Unified resident agent status across both zero-cloud local runner and Cloud {@link AgentService}. */
   public static JSONObject status(Context context) {
     if (context == null) return AgentService.status(null);
     if (!AlphaApplication.credentialsReady(context)) {
-      try {
-        return new JSONObject().put("available", true).put("state", "failed").put("epoch", 0)
-            .put("requestBodyLimit", AgentService.REQUEST_BODY_LIMIT).put("failure", "credential")
-            .put("error", "Credential storage is unavailable. Unlock the phone. Alpha will retry automatically.");
-      } catch (JSONException impossible) {
-        throw new IllegalStateException(impossible);
-      }
+      return failedStatus("credential", "Credential storage is unavailable. Unlock the phone. Alpha will retry automatically.");
     }
     Context appContext = context.getApplicationContext();
+    TextSelection selected = textSelection(appContext);
+    if (selected.missingKey()) {
+      return failedStatus("config", "Your AI provider key is unavailable. Unlock the phone or check your key in Settings.");
+    }
     AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(appContext);
-    if (runner.isActive() || shouldUseLocalRunner(appContext)) {
+    if (selected.direct() != null && runner.isRunning() && !runner.matchesDirect(selected.direct())) {
+      return failedStatus("config", "Your AI provider key changed. Restart Alpha to use the new key.");
+    }
+    if (runner.isActive() || selected.usesLocalRunner(appContext)) {
       return runner.statusJson();
     }
     return AgentService.status(appContext);
+  }
+
+  private static JSONObject failedStatus(String failure, String detail) {
+    try {
+      return new JSONObject().put("available", true).put("state", "failed").put("epoch", 0)
+          .put("requestBodyLimit", AgentService.REQUEST_BODY_LIMIT).put("failure", failure).put("error", detail);
+    } catch (JSONException impossible) {
+      throw new IllegalStateException(impossible);
+    }
   }
 
   public record Session(long epoch, String ownerScope) {}
@@ -221,6 +245,9 @@ public final class AlphaAgentService extends AgentService {
     long epoch = AgentService.channel().policy().servingEpoch();
     if (epoch <= 0L || !isUnlockedForegroundUser(context)) return null;
     var local = AlphaLocalAgentRunner.shared(context);
+    if (epoch == unavailableProviderEpoch) return null;
+    var direct = AlphaLocalAgentRunner.directLaunch(epoch);
+    if (direct != null && !direct.currentDirect(epoch)) return null;
     var owner = local.isActive() ? local.servingOwner(epoch) : AlphaAgentCredentials.cloudOwner(epoch);
     if (owner == null || owner.equals(stoppedOwner) || !owner.equals(AlphaAgentCredentials.owner(context))
         || AgentService.channel().policy().servingEpoch() != epoch) return null;
@@ -367,7 +394,9 @@ public final class AlphaAgentService extends AgentService {
     if (context == null) return;
     synchronized (AI_MODE_LOCK) {
       if (held(context)) return;
-      if (shouldUseLocalRunner(context)) {
+      TextSelection selected = textSelection(context);
+      if (selected.missingKey()) return;
+      if (selected.usesLocalRunner(context)) {
         var runner = AlphaLocalAgentRunner.shared(context);
         if (runner.exhausted()) {
           var owner = AlphaAgentCredentials.owner(context);
@@ -478,7 +507,9 @@ public final class AlphaAgentService extends AgentService {
     } catch (IllegalStateException paused) {
       updatePaused = true;
     }
-    boolean useLocal = shouldUseLocalRunner(appContext);
+    TextSelection selected = textSelection(appContext);
+    if (selected.missingKey()) return false;
+    boolean useLocal = selected.usesLocalRunner(appContext);
     boolean hasCloud = !useLocal && hasCloudCredentials(appContext);
     String state = status(appContext).optString("state", "");
     if (!shouldAutoStartOnEnsure(state, true, false, updatePaused, useLocal, hasCloud)) {
@@ -515,8 +546,12 @@ public final class AlphaAgentService extends AgentService {
       stopRuntime(appContext);
       return;
     }
-    if (shouldUseLocalRunner(appContext)) {
-      launchLocalRunner(appContext, restart);
+    TextSelection selected = textSelection(appContext);
+    if (stopIfMissingKey(appContext, selected)) return;
+    if (selected.usesLocalRunner(appContext)) {
+      var runner = AlphaLocalAgentRunner.shared(appContext);
+      boolean replaced = selected.direct() != null && runner.isRunning() && !runner.matchesDirect(selected.direct());
+      launchLocalRunner(appContext, restart || replaced, selected);
       AgentService.stop(appContext);
       return;
     }
@@ -551,7 +586,9 @@ public final class AlphaAgentService extends AgentService {
   static void startLocalForSelfTest(Context context) {
     if (context == null) return;
     Context appContext = context.getApplicationContext();
-    launchLocalRunner(appContext, false);
+    TextSelection selected = textSelection(appContext);
+    if (selected.missingKey()) return;
+    launchLocalRunner(appContext, false, selected);
     AgentService.stop(appContext);
   }
 
@@ -579,8 +616,14 @@ public final class AlphaAgentService extends AgentService {
       teardownLocalRuntime(this);
       return super.onStartCommand(new Intent(this, AlphaAgentService.class).setAction(ACTION_STOP), flags, startId);
     }
-    if (shouldUseLocalRunner(this)) {
-      launchLocalRunner(this, ACTION_RESTART.equals(action));
+    TextSelection selected = textSelection(this);
+    if (selected.missingKey() || selected.usesLocalRunner(this)) {
+      if (selected.missingKey()) {
+        holdServingInference(true);
+        teardownLocalRuntime(this);
+      } else {
+        launchLocalRunner(this, ACTION_RESTART.equals(action), selected);
+      }
       return super.onStartCommand(new Intent(this, AlphaAgentService.class).setAction(ACTION_STOP), flags, startId);
     }
     AlphaLocalAgentRunner.shared(this).stop();
@@ -592,12 +635,14 @@ public final class AlphaAgentService extends AgentService {
       throw new LaunchRefused("Resident agent runs only for the foreground user");
     }
     if (held(this)) throw new LaunchRefused("Resident agent was stopped by its owner");
-    if (shouldUseLocalRunner(this)) {
+    TextSelection selected = textSelection(this);
+    if (selected.missingKey()) throw new LaunchRefused("The selected AI provider key is unavailable");
+    if (selected.usesLocalRunner(this)) {
       throw new LaunchRefused("Local AI mode uses AlphaLocalAgentRunner");
     }
     RuntimeUpdatePause.beforeStart();
     AlphaLegacyAgentArchive.prepareLaunch(this, launchAccount(), variables);
-    configureLocalLlm(this, variables);
+    configureLocalLlm(this, variables, selected.mode());
     injectDirectVoiceMetadata(this, variables);
     long epoch = AgentService.status(this).optLong("epoch");
     var owner = AlphaAgentCredentials.cloudOwner(epoch);
@@ -631,16 +676,14 @@ public final class AlphaAgentService extends AgentService {
     AlphaContactsBridge.retireIfStale();
   }
 
-  private static void launchLocalRunner(Context context, boolean restart) {
+  private static void launchLocalRunner(Context context, boolean restart, TextSelection selected) {
     if (!AlphaApplication.credentialsReady(context)) return;
     Context appContext = context.getApplicationContext();
     RuntimeUpdatePause.beforeStart();
     AlphaControlRuntimeBridge.attach(appContext);
     Map<String, String> variables = new LinkedHashMap<>();
-    configureLocalLlm(appContext, variables);
-    AlphaDirectConfigStore.LlmConfig directLlm = isOwnKeyLlmMode(appContext)
-      ? AlphaDirectConfigStore.loadActiveLlm(appContext)
-      : null;
+    configureLocalLlm(appContext, variables, selected.mode());
+    AlphaDirectConfigStore.LlmConfig directLlm = selected.direct();
     AlphaDirectConfigStore.VoiceConfig directVoice = AlphaDirectConfigStore.loadActiveVoice(appContext);
     Map<String, String> secretEnv = new LinkedHashMap<>();
     injectDirectVoiceEnvironment(directVoice, variables, secretEnv);
@@ -687,9 +730,8 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
-  private static void configureLocalLlm(Context context, Map<String, String> variables) {
+  private static void configureLocalLlm(Context context, Map<String, String> variables, String llmMode) {
     AlphaLocalModelManager manager = AlphaLocalModelManager.shared(context);
-    String llmMode = resolvedLlmMode(context);
     String localModel = resolvedLocalModel(context);
     if (!llmMode.equals(manager.mode()) || !localModel.equals(manager.activeModelId())) {
       try {
@@ -766,12 +808,11 @@ public final class AlphaAgentService extends AgentService {
     Context appContext = context.getApplicationContext();
     synchronized (AI_MODE_LOCK) {
       if (held(appContext)) return;
-      var policy = AgentService.channel().policy();
-      synchronized (policy) {
-        if (policy.servingEpoch() > 0) INFERENCE.hold(policy.servingEpoch());
-      }
+      holdServingInference(false);
+      TextSelection selected = textSelection(appContext);
+      if (stopIfMissingKey(appContext, selected)) return;
       AlphaLocalModelManager manager = AlphaLocalModelManager.shared(appContext);
-      String resolvedMode = resolvedLlmMode(appContext);
+      String resolvedMode = selected.mode();
       String resolvedModel = resolvedLocalModel(appContext);
       if (!resolvedMode.equals(manager.mode()) || !Objects.equals(resolvedModel, manager.activeModelId())) {
         try {
@@ -792,22 +833,19 @@ public final class AlphaAgentService extends AgentService {
         }
       }
       AlphaLocalAgentRunner localRunner = AlphaLocalAgentRunner.shared(appContext);
-      if (shouldUseLocalRunner(appContext)) {
+      if (selected.usesLocalRunner(appContext)) {
         cancelPendingStartModeSyncLocked();
-        AlphaDirectConfigStore.LlmConfig activeDirectLlm = isOwnKeyLlmMode(appContext)
-          ? AlphaDirectConfigStore.loadActiveLlm(appContext)
-          : null;
+        AlphaDirectConfigStore.LlmConfig activeDirectLlm = selected.direct();
         AlphaDirectConfigStore.VoiceConfig activeDirectVoice = AlphaDirectConfigStore.loadActiveVoice(appContext);
         String desiredLaunchMode = activeDirectLlm != null ? "own-key" : "local";
-        long desiredDirectVersion = activeDirectLlm != null ? activeDirectLlm.version() : 0L;
         long desiredVoiceUpdatedAtMs = activeDirectVoice != null ? activeDirectVoice.updatedAtMs() : 0L;
         boolean launchConfigChanged = !desiredLaunchMode.equals(localRunner.activeLaunchMode())
-          || desiredDirectVersion != localRunner.activeDirectLlmVersion()
+          || (activeDirectLlm != null && !localRunner.matchesDirect(activeDirectLlm))
           || desiredVoiceUpdatedAtMs != localRunner.activeDirectVoiceUpdatedAtMs();
         if (localRunner.isRunning() && !launchConfigChanged && localRunner.matchesOwner(AlphaAgentCredentials.owner(appContext))) {
           notifyRunningAgentModeAsync(appContext, localRunner.statusJson().optLong("epoch"));
         } else {
-          launchLocalRunner(appContext, localRunner.isActive());
+          launchLocalRunner(appContext, localRunner.isActive(), selected);
         }
         AgentService.stop(appContext);
         return;
@@ -865,15 +903,18 @@ public final class AlphaAgentService extends AgentService {
       stopRuntime(appContext);
       return;
     }
-    if (shouldUseLocalRunner(appContext)) {
+    TextSelection selected = textSelection(appContext);
+    if (stopIfMissingKey(appContext, selected)) return;
+    if (selected.usesLocalRunner(appContext)) {
       AgentService.stop(appContext);
       AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(appContext);
       var owner = AlphaAgentCredentials.owner(appContext);
-      if (runner.isActive() && runner.matchesOwner(owner)) return;
+      if (runner.isActive() && runner.matchesOwner(owner)
+          && (selected.direct() == null || runner.matchesDirect(selected.direct()))) return;
       runner.stop();
       if (owner == null) return;
       try {
-        launchLocalRunner(appContext, false);
+        launchLocalRunner(appContext, false, selected);
       } catch (IllegalStateException deferred) {
         return;
       }
@@ -949,6 +990,23 @@ public final class AlphaAgentService extends AgentService {
     return variables;
   }
 
+  private static void holdServingInference(boolean unavailable) {
+    var policy = AgentService.channel().policy();
+    synchronized (policy) {
+      long epoch = policy.servingEpoch();
+      if (unavailable) unavailableProviderEpoch = epoch;
+      if (epoch > 0) INFERENCE.hold(epoch);
+    }
+  }
+
+  private static boolean stopIfMissingKey(Context context, TextSelection selected) {
+    if (!selected.missingKey()) return false;
+    holdServingInference(true);
+    cancelPendingStartModeSyncLocked();
+    stopRuntime(context);
+    return true;
+  }
+
   private static void cancelPendingStartModeSyncLocked() {
     startModeSyncRevision++;
     closeQuietly(pendingStartModeSync);
@@ -963,7 +1021,8 @@ public final class AlphaAgentService extends AgentService {
       synchronized (AI_MODE_LOCK) {
         if (revision != startModeSyncRevision) return;
         cancelPendingStartModeSyncLocked();
-        if (!shouldUseLocalRunner(appContext)) notifyRunningAgentModeAsync(appContext, epoch);
+        TextSelection selected = textSelection(appContext);
+        if (!selected.missingKey() && !selected.usesLocalRunner(appContext)) notifyRunningAgentModeAsync(appContext, epoch);
       }
     };
     pendingStartModeSync = AgentService.onReady(ready);
@@ -978,15 +1037,37 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
-  /** The caller already holds the channel policy lock. Non-chat routes remain available for recovery. */
-  public static boolean admitsInference(long epoch, String method, String path) {
-    return !isInferenceTurn(method, path) || INFERENCE.admit(epoch);
+  public static boolean requiresInferenceCheck(long epoch, String method, String path) {
+    return isInferenceTurn(method, path) && AlphaLocalAgentRunner.directLaunch(epoch) != null;
   }
 
-  static boolean isInferenceTurn(String method, String path) {
-    return AlphaHeadlessViewOpenHandler.isConversationTurnRequest(method, path)
-        || ("POST".equalsIgnoreCase(method) && path != null
-            && (path.equals("/api/chat") || path.startsWith("/api/chat?")));
+  /** Called once on the turn worker, before taking the channel policy lock. */
+  public static boolean verifyInference(long epoch, String method, String path) {
+    if (!isInferenceTurn(method, path)) return true;
+    var runner = AlphaLocalAgentRunner.directLaunch(epoch);
+    return runner == null || runner.verifyDirect(epoch);
+  }
+
+  /** The caller already holds the channel policy lock. Only compare the in-memory snapshot here. */
+  public static boolean admitsInference(long epoch, String method, String path) {
+    if (!isInferenceTurn(method, path)) return true;
+    var runner = AlphaLocalAgentRunner.directLaunch(epoch);
+    return (runner == null || runner.currentDirect(epoch)) && INFERENCE.admit(epoch);
+  }
+
+  private static final java.util.regex.Pattern READ_COMPLETION =
+      java.util.regex.Pattern.compile("/api/client-devices/proposals/[^/]+/read-completion");
+
+  public static boolean isInferenceTurn(String method, String path) {
+    if (method == null || !"POST".equalsIgnoreCase(method.trim()) || path == null) return false;
+    if (AlphaHeadlessViewOpenHandler.isConversationTurnRequest(method, path)) return true;
+    path = path.trim();
+    int query = path.indexOf('?');
+    String route = query < 0 ? path : path.substring(0, query);
+    return switch (route) {
+      case "/api/chat", "/api/messages/reply-draft", "/api/workflow/phone/generate" -> true;
+      default -> READ_COMPLETION.matcher(route).matches();
+    };
   }
 
   private static void notifyRunningAgentModeAsync(Context context, long epoch) {
