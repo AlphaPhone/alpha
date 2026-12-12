@@ -639,7 +639,10 @@ private fun SignalOnboardingScreen(
                         }
                     }
                 }
-                uiState.onboardingChoice == SignalOnboardingChoice.LINK && uiState.isLinkingFlow && !provisioningUri.isNullOrBlank() -> {
+                uiState.onboardingChoice == SignalOnboardingChoice.LINK &&
+                    (uiState.isLinkingFlow || uiState.isQrExpired) &&
+                    !uiState.hasLinkError &&
+                    !provisioningUri.isNullOrBlank() -> {
                     QrProvisioningCard(
                         title = "Link with Signal",
                         subtitle = "Scan with Signal on your phone",
@@ -650,11 +653,12 @@ private fun SignalOnboardingScreen(
                             "3. Scan this QR code",
                         ),
                         statusLabel = if (uiState.isQrExpired) {
-                            "QR code expired. Tap refresh for a new code."
+                            "QR code expired. Tap New QR for a new code."
                         } else {
-                            "Waiting for scan…"
+                            "Waiting for scan..."
                         },
                         isRefreshing = uiState.linkingBusy,
+                        showSpinner = !uiState.isQrExpired,
                         onCopyLink = {
                             ChatClipboardHelper.copyText(context, "Signal Link URI", provisioningUri)
                         },
@@ -668,14 +672,22 @@ private fun SignalOnboardingScreen(
                     }
                 }
                 uiState.onboardingChoice == SignalOnboardingChoice.LINK -> {
+                    val failedLink = uiState.hasLinkError || !uiState.errorBanner.isNullOrBlank()
                     HairlineCard(modifier = Modifier.fillMaxWidth()) {
                         Column(
                             modifier = Modifier.padding(22.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            Text("Link existing account", style = MaterialTheme.typography.titleLarge)
                             Text(
-                                "Link this phone to your existing Signal account.",
+                                if (failedLink) "Linking failed" else "Link existing account",
+                                style = MaterialTheme.typography.titleLarge,
+                            )
+                            Text(
+                                if (failedLink) {
+                                    "Device linking did not finish. Generate a new QR code to try again."
+                                } else {
+                                    "Link this phone to your existing Signal account."
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -703,7 +715,7 @@ private fun SignalOnboardingScreen(
                                     } else {
                                         Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Generate QR code")
+                                        Text(if (failedLink) "New QR" else "Generate QR code")
                                     }
                                 }
                             }
