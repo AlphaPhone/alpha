@@ -77,7 +77,7 @@ import { TelegramDesk } from "../telegram/desk.vibe"
 import { agentWarmUp } from "./warm-up.vibe"
 import { type Locating, heldForTurn } from "./locating.vibe"
 import { type ContactAttachmentScope, contactFileSendCurrent, contactFileTargetCurrent } from "./contact-attachments.vibe"
-import { type Attached, type Board, type BrowserPageOffer, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type StoredNotice, Talk, keepUpTo, recentVoiceTurnsPayload, talk } from "./talk.vibe"
+import { type Attached, type Board, type BrowserPageOffer, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type Seen, type StoredNotice, Talk, keepUpTo, recentVoiceTurnsPayload, talk } from "./talk.vibe"
 import { Views, carried, carriedAloud, delivery, handoffs, openingReceipt, pageIn, preparedIn, resendWithoutMode } from "./views.vibe"
 import { attachmentAuthority, dropFiles, readFiles, rememberFiles, retireTranscript, sameBinding, stageFiles } from "./attachments.vibe"
 import { readMessage, readPage } from "./read-aloud.vibe"
@@ -284,6 +284,16 @@ function replied(turn: number, result: TurnResult | undefined, untold: readonly 
   if (result.kind === "AgentFailed") return isCloudFundsRefusal(result) || result.code === "allowance_exhausted" ? { type: "failed", turn, kind: "OutOfFunds" } : failed(result.reply, result.code)
   if (result.kind === "StoppedByOwner") return { type: "stop", turn }
   return { type: "failed", turn, kind: "OtherFailure" }
+}
+
+function replyEndingChange(ending: Reply.Event, result: TurnResult | undefined, messageId: string | undefined): Partial<Seen> {
+  const keepStreamed = ending.type === "stop" || (ending.type === "failed" && !Reply.refusedBeforeOutput(ending.kind))
+  return {
+    ...(keepStreamed ? {} : { reply: "", replyUntold: [] }), label: "", steps: [],
+    ...(ending.type === "failed" ? { failure: {
+      kind: ending.kind, fix: fixOf(result), waitMs: waitOf(result), cutOff: cutOffOf(result), ...(messageId === undefined ? {} : { messageId }),
+    } } : {}),
+  }
 }
 
 function fixOf(result: TurnResult | undefined): Reply.Fix {
@@ -1318,13 +1328,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     }
     const ending = replied(ticket, result, untold)
     if (ending.type === "failed" && ending.kind === "OutOfFunds") try allowanceSpent(chargedTo)
-    const keepStreamed = ending.type === "stop" || (ending.type === "failed" && !Reply.refusedBeforeOutput(ending.kind))
-    show(ending, () => board.change({
-      ...(keepStreamed ? {} : { reply: "", replyUntold: [] }), label: "", steps: [],
-      ...(ending.type === "failed" ? { failure: {
-        kind: ending.kind, fix: fixOf(result), waitMs: waitOf(result), cutOff: cutOffOf(result), ...(messageId === undefined ? {} : { messageId }),
-      } } : {}),
-    }))
+    show(ending, () => board.change(replyEndingChange(ending, result, messageId)))
     const pendingShow = shown
     if (pendingShow !== undefined) try promise(() => pendingShow)
     // spec/app/assistant/reply.md, "Read again from history, a reply the owner stopped here before any text settled keeps no bubble, any other stopped or dropped one only says it did not finish, and text that settled before a Stop stays"
