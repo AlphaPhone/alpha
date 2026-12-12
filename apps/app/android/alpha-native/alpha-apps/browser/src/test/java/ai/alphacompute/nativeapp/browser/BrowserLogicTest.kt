@@ -10,6 +10,7 @@ import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import android.view.View
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -671,6 +672,18 @@ class BrowserLogicTest {
                 "https://github.com/favicon.ico",
             ),
             skippingSvg,
+        )
+    }
+
+    @Test
+    fun privateTabsDisableAutofillAndNormalTabsKeepAutoAutofill() {
+        assertEquals(
+            View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS,
+            BrowserAutofillPolicy.importantForAutofill(isPrivate = true),
+        )
+        assertEquals(
+            View.IMPORTANT_FOR_AUTOFILL_AUTO,
+            BrowserAutofillPolicy.importantForAutofill(isPrivate = false),
         )
     }
 

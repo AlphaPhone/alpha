@@ -2501,10 +2501,10 @@ export async function osBuildOf(zip: string, plan: OsSigningPlan, pin: ToolsPin,
 }
 
 /** Reads the application's actual compiled updater before an installer receives signing keys. */
-export async function checkImageUpdater(archive: string, profile: ImageUpdaterProfile, aapt2 = resolveAapt2Path() ?? "aapt2") {
+export async function checkImageUpdater(archive: string, profile: ImageUpdaterProfile, aapt2 = resolveAapt2Path()) {
   const work = mkdtempSync(join(tmpdir(), "alpha-updater-admission-"));
   try {
-    await verifyImageUpdater({ archive: resolve(archive), work, profile, aapt: join(dirname(aapt2), "aapt") });
+    await verifyImageUpdater({ archive: resolve(archive), work, profile, aapt: aapt2 ? join(dirname(aapt2), "aapt") : "aapt" });
     return true;
   } finally { rmSync(work, { recursive: true, force: true }); }
 }

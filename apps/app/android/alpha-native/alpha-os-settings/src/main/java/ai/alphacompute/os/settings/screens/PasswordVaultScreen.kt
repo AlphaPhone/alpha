@@ -418,7 +418,20 @@ fun PasswordVaultScreen(
                                             )
                                         }
                                     },
-                                    onEdit = { onOpenEditEntry(entry.id) },
+                                    onEdit = {
+                                        if (isRevealed) {
+                                            onOpenEditEntry(entry.id)
+                                        } else {
+                                            authenticateAndRun(
+                                                title = "Edit credential",
+                                                subtitle = "Verify your identity to edit the password for ${entry.label}.",
+                                                onSuccess = {
+                                                    onRevealAuthenticated(entry.id)
+                                                    onOpenEditEntry(entry.id)
+                                                },
+                                            )
+                                        }
+                                    },
                                     onDelete = { deleteTarget = entry },
                                 )
                             }
@@ -772,7 +785,7 @@ private fun VaultCredentialEditorDialog(
     onSave: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var showPassword by remember { mutableStateOf(false) }
+    var showPassword by remember(draft.editingId) { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,

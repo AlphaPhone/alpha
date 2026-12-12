@@ -40,6 +40,7 @@ fun interface BrandIconFetcher<T : Any> {
 internal class InboxSenderAvatarResolver<T : Any>(
     private val contactFetcher: ContactPhotoFetcher<T>,
     private val brandFetcher: BrandIconFetcher<T>,
+    private val brandImageValidator: (T) -> Boolean = { true },
     private val maxContactEntries: Int = DEFAULT_CONTACT_CACHE_ENTRIES,
     private val maxBrandEntries: Int = DEFAULT_BRAND_CACHE_ENTRIES,
 ) {
@@ -114,7 +115,7 @@ internal class InboxSenderAvatarResolver<T : Any>(
             for (url in candidates) {
                 if (brandGeneration.get() != startedGeneration) break
                 val loaded = try {
-                    brandFetcher.loadUrl(url)
+                    brandFetcher.loadUrl(url)?.takeIf(brandImageValidator)
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (_: Throwable) {

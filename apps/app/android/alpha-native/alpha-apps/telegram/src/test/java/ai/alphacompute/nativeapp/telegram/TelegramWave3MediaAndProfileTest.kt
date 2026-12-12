@@ -1,0 +1,308 @@
+package ai.alphacompute.nativeapp.telegram
+
+import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
+import ai.alphacompute.nativeapp.chatkit.JsonNumber
+import ai.alphacompute.nativeapp.chatkit.JsonObject
+import ai.alphacompute.nativeapp.chatkit.JsonParser
+import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import java.util.Base64
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TelegramWave3MediaAndProfileTest {
+
+    private val sampleJpegBytes = byteArrayOf(
+        0xFF.toByte(),
+        0xD8.toByte(),
+        0xFF.toByte(),
+        0xE0.toByte(),
+        0x00,
+        0x10,
+        0x4A,
+        0x46,
+        0x49,
+        0x46,
+    )
+
+    private val samplePngBytes = byteArrayOf(
+        0x89.toByte(),
+        0x50,
+        0x4E,
+        0x47,
+        0x0D,
+        0x0A,
+        0x1A,
+        0x0A,
+    )
+
+    private class Wave3TelegramProbe(
+        private val jpegBytes: ByteArray,
+        private val pngBytes: ByteArray,
+    ) : BinderBrokerProbe {
+        val calls = mutableListOf<Pair<String, JsonObject?>>()
+        var rawBinaryForMedia = false
+        private var meFirstName = "Nubs"
+        private var meLastName = "Carson"
+        private var meAbout = "Building Alpha"
+        private var mePhotoVersion = "777"
+
+        override val isConnected: Boolean = true
+
+        override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+            onConnected("""{"model":"Gemma 4 E2B"}""")
+            return true
+        }
+
+        override fun unbind() {}
+
+        override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+            val basePath = frame.path.substringBefore('?')
+            val body = JsonParser.parseObjectOrNull(frame.bodyJson)
+            calls.add(frame.path to body)
+            return when (basePath) {
+                "/api/telegram/account/status" -> BrokerResponseFrame(
+                    frame.callId,
+                    200,
+                    """{"configured":true,"now":1700000100000,"auth":{"stage":"Authenticated","work":"Idle","trouble":"Fine"},"user":{"id":1001,"firstName":"$meFirstName","lastName":"$meLastName","username":"nubs","photoVersion":"$mePhotoVersion"}}""",
+                )
+                "/api/telegram/account/chats" -> BrokerResponseFrame(
+                    frame.callId,
+                    200,
+                    """
+                    {
+                      "chats": [
+                        {"chat":"user:1001","title":"Saved Messages","kind":"DirectMessage","photoVersion":"777","unread":0,"mentions":0,"pinned":false,"archived":false,"muteUntil":0,"canPost":true},
+                        {"chat":"user:42","title":"Ada","kind":"DirectMessage","username":"ada","photoVersion":"9001","unread":1,"mentions":0,"pinned":false,"archived":false,"muteUntil":0,"canPost":true,"lastMessage":{"id":10,"chat":"user:42","date":1700000001,"text":"","out":false,"media":{"kind":"photo","id":"5501","mime":"image/jpeg","size":1024},"reactions":[]}},
+                        {"chat":"chat:88","title":"Alpha Core","kind":"GroupChat","photoVersion":"8801","unread":0,"mentions":0,"pinned":false,"archived":false,"muteUntil":0,"canPost":true}
+                      ],
+                      "unread":1,"mentions":0
+                    }
+                    """.trimIndent(),
+                )
+                "/api/telegram/account/history" -> BrokerResponseFrame(
+                    frame.callId,
+                    200,
+                    """
+                    {
+                      "messages": [
+                        {"id":10,"chat":"user:42","date":1700000001,"text":"","out":false,"from":"user:42","fromName":"Ada","fromPhotoVersion":"9001","media":{"kind":"photo","id":"5501","mime":"image/jpeg","size":1024,"width":800,"height":600},"reactions":[]},
+                        {"id":11,"chat":"user:42","date":1700000002,"text":"Shipped it","out":true,"reactions":[]}
+                      ]
+                    }
+                    """.trimIndent(),
+                )
+                "/api/telegram/account/photo" -> {
+                    val b64 = Base64.getEncoder().encodeToString(jpegBytes)
+                    BrokerResponseFrame(frame.callId, 200, """{"photo":{"mime":"image/jpeg","base64":"$b64"}}""")
+                }
+                "/api/telegram/account/media" -> {
+                    if (rawBinaryForMedia) {
+                        BrokerResponseFrame(frame.callId, 200, "", bodyBytes = pngBytes)
+                    } else {
+                        val b64 = Base64.getEncoder().encodeToString(pngBytes)
+                        BrokerResponseFrame(frame.callId, 200, """{"media":{"mime":"image/png","base64":"$b64","name":"shot.png"}}""")
+                    }
+                }
+                "/api/telegram/account/profile" -> {
+                    val isPage2 = frame.path.contains("offset=1")
+                    if (frame.path.contains("user%3A1001")) {
+                        BrokerResponseFrame(
+                            frame.callId,
+                            200,
+                            """{"chat":"user:1001","kind":"DirectMessage","title":"$meFirstName $meLastName","firstName":"$meFirstName","lastName":"$meLastName","username":"nubs","about":"$meAbout","photoVersion":"$mePhotoVersion"}""",
+                        )
+                    } else if (isPage2) {
+                        BrokerResponseFrame(
+                            frame.callId,
+                            200,
+                            """{"chat":"chat:88","kind":"GroupChat","title":"Alpha Core","memberCount":2,"members":[{"id":"user:43","name":"Ben","username":"ben","photoVersion":"4301","role":"member"}],"canViewMembers":true}""",
+                        )
+                    } else {
+                        BrokerResponseFrame(
+                            frame.callId,
+                            200,
+                            """{"chat":"chat:88","kind":"GroupChat","title":"Alpha Core","about":"Core team","memberCount":2,"members":[{"id":"user:42","name":"Ada","username":"ada","photoVersion":"9001","role":"admin"}],"nextMembersOffset":1,"canViewMembers":true}""",
+                        )
+                    }
+                }
+                "/api/telegram/account/me/profile" -> {
+                    meFirstName = body?.stringOrNull("firstName") ?: meFirstName
+                    meLastName = body?.stringOrNull("lastName") ?: meLastName
+                    meAbout = body?.stringOrNull("about") ?: meAbout
+                    val hasPhoto = body?.objectOrNull("photo") != null
+                    if (hasPhoto) {
+                        mePhotoVersion = "778"
+                    }
+                    BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"user":{"id":1001,"firstName":"$meFirstName","lastName":"$meLastName","username":"nubs","photoVersion":"$mePhotoVersion"},"about":"$meAbout"}""",
+                    )
+                }
+                "/api/telegram/account/forward" -> BrokerResponseFrame(
+                    frame.callId,
+                    200,
+                    """{"outcome":"delivered","messages":[{"id":99,"chat":"chat:88","date":1700000010,"text":"Shipped it","out":true,"reactions":[]}]}""",
+                )
+                "/api/telegram/account/pin" -> {
+                    val msgId = body?.longOrNull("message") ?: 11L
+                    val unpin = body?.boolOrNull("unpin") == true
+                    BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"outcome":"delivered","chat":"user:42","message":$msgId,"pinned":${!unpin}}""",
+                    )
+                }
+                "/api/telegram/account/proposals" -> BrokerResponseFrame(frame.callId, 200, """{}""")
+                "/api/telegram/account/front",
+                "/api/telegram/account/read",
+                -> BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+                else -> BrokerResponseFrame(frame.callId, 404, """{"error":{"code":"NOT_FOUND","message":"Missing"}}""")
+            }
+        }
+    }
+
+    @Test
+    fun parseChatAndMessageCapturePhotoVersionAndInlineMediaWithoutLiteralPhotoText() = runTest {
+        val probe = Wave3TelegramProbe(sampleJpegBytes, samplePngBytes)
+        val client = BinderResidentAgentClient(probe, clientTag = "tg-wave3-parse")
+        client.connect()
+        val api = TelegramApiClient(client)
+        val store = TelegramStore(api)
+
+        store.refreshStatusAndData()
+        assertEquals("777", store.uiState.value.status?.user?.photoVersion)
+        val savedChat = store.uiState.value.chats.first { it.chat == "user:1001" }
+        val adaChat = store.uiState.value.chats.first { it.chat == "user:42" }
+        assertTrue(store.uiState.value.isSavedMessages(savedChat))
+        assertFalse(store.uiState.value.isSavedMessages(adaChat))
+        assertEquals("9001", adaChat.photoVersion)
+        assertEquals("[Photo]", adaChat.lastMessage?.previewText)
+
+        store.openChat("user:42")
+        val photoMsg = store.uiState.value.messages.first { it.id == 10L }
+        assertEquals("", photoMsg.text)
+        assertEquals("[Photo]", photoMsg.previewText)
+        assertEquals("user:42", photoMsg.from)
+        assertEquals("9001", photoMsg.fromPhotoVersion)
+        assertNotNull(photoMsg.media)
+        assertTrue(photoMsg.media!!.isInlineImage)
+        assertEquals("5501", photoMsg.media!!.id)
+
+        val fetchedPhoto = api.fetchChatPhotoBytes("user:42", "9001")
+        assertNotNull(fetchedPhoto)
+        assertArrayEquals(sampleJpegBytes, fetchedPhoto)
+
+        val fetchedJsonMedia = api.fetchMessageMediaBytes("user:42", 10L, "5501")
+        assertNotNull(fetchedJsonMedia)
+        assertArrayEquals(samplePngBytes, fetchedJsonMedia)
+
+        probe.rawBinaryForMedia = true
+        val fetchedRawMedia = api.fetchMessageMediaBytes("user:42", 10L, "5501")
+        assertNotNull(fetchedRawMedia)
+        assertArrayEquals(samplePngBytes, fetchedRawMedia)
+    }
+
+    @Test
+    fun mediaLoaderDeduplicatesAndRecoversCleanlyAfterCancellation() = runTest {
+        val fetches = AtomicInteger(0)
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val loader = TelegramMediaLoader<String>(
+            fetchPhotoBytes = { _, _ ->
+                val count = fetches.incrementAndGet()
+                if (count == 1) {
+                    started.complete(Unit)
+                    gate.await()
+                }
+                sampleJpegBytes
+            },
+            fetchMediaBytes = { _, _, _ -> samplePngBytes },
+            decodePhoto = { bytes -> "photo-${bytes.size}" },
+            decodeMedia = { bytes -> "media-${bytes.size}" },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        val cancelledJob = launch(Dispatchers.Unconfined) {
+            loader.loadPhoto("user:42", "9001")
+        }
+        started.await()
+        cancelledJob.cancel()
+
+        assertNull(loader.peekPhoto("user:42", "9001"))
+        val retried = loader.loadPhoto("user:42", "9001")
+        assertEquals("photo-${sampleJpegBytes.size}", retried)
+        assertEquals("photo-${sampleJpegBytes.size}", loader.peekPhoto("user:42", "9001"))
+
+        val secondRead = loader.loadPhoto("user:42", "9001")
+        assertEquals("photo-${sampleJpegBytes.size}", secondRead)
+        assertEquals(2, fetches.get())
+    }
+
+    @Test
+    fun peerProfileEditMeProfileForwardAndPinWireExactPayloads() = runTest {
+        val probe = Wave3TelegramProbe(sampleJpegBytes, samplePngBytes)
+        val client = BinderResidentAgentClient(probe, clientTag = "tg-wave3-ops")
+        client.connect()
+        val store = TelegramStore(TelegramApiClient(client))
+
+        store.refreshStatusAndData()
+        assertTrue(store.openProfile("chat:88"))
+        assertEquals("Core team", store.uiState.value.loadedProfile?.about)
+        assertEquals(1, store.uiState.value.loadedProfile?.members?.size)
+        assertEquals(1, store.uiState.value.loadedProfile?.nextMembersOffset)
+
+        assertTrue(store.loadMoreProfileMembers())
+        assertEquals(2, store.uiState.value.loadedProfile?.members?.size)
+        assertNull(store.uiState.value.loadedProfile?.nextMembersOffset)
+        store.closeProfile()
+
+        store.openEditProfile()
+        assertEquals("Building Alpha", store.uiState.value.meAbout)
+        val (validPfp, pfpErr) = TelegramMediaPolicy.validateProfilePhoto(samplePngBytes, "me.png", "image/png")
+        assertNull(pfpErr)
+        assertNotNull(validPfp)
+        store.stageProfilePhoto(validPfp!!)
+        assertTrue(store.saveMeProfile("Nubs", "Prime", "Updated bio"))
+
+        val meReq = probe.calls.lastOrNull { it.first == "/api/telegram/account/me/profile" }
+        assertNotNull(meReq)
+        assertEquals("Prime", meReq?.second?.stringOrNull("lastName"))
+        assertEquals("Updated bio", meReq?.second?.stringOrNull("about"))
+        assertEquals("image/png", meReq?.second?.objectOrNull("photo")?.stringOrNull("mime"))
+        assertEquals(Base64.getEncoder().encodeToString(samplePngBytes), meReq?.second?.objectOrNull("photo")?.stringOrNull("base64"))
+        assertEquals("778", store.uiState.value.status?.user?.photoVersion)
+
+        store.openChat("user:42")
+        val targetMsg = store.uiState.value.messages.first { it.id == 11L }
+        store.openForwardSheet(targetMsg)
+        assertTrue(store.forwardMessageTo("chat:88", dropAuthor = true))
+        val fwdReq = probe.calls.lastOrNull { it.first == "/api/telegram/account/forward" }
+        assertNotNull(fwdReq)
+        assertEquals("user:42", fwdReq?.second?.stringOrNull("fromChat"))
+        assertEquals("chat:88", fwdReq?.second?.stringOrNull("toChat"))
+        assertEquals(true, fwdReq?.second?.boolOrNull("dropAuthor"))
+        val fwdIds = fwdReq?.second?.arrayOrNull("messages")?.items?.mapNotNull { (it as? JsonNumber)?.asLongOrNull() }
+        assertEquals(listOf(11L), fwdIds)
+        assertNull(store.uiState.value.forwardingMessage)
+
+        assertTrue(store.pinMessage(11L, unpin = false))
+        assertEquals(11L, store.uiState.value.activePinnedMessageId)
+        assertEquals(11L, store.uiState.value.activePinnedMessage?.id)
+
+        assertTrue(store.pinMessage(11L, unpin = true))
+        assertNull(store.uiState.value.activePinnedMessageId)
+    }
+}

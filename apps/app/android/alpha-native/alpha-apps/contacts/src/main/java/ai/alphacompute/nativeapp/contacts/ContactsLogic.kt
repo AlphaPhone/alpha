@@ -76,6 +76,8 @@ data class ContactRecord(
     val address: String = "",
     val notes: String = "",
     val isFavorite: Boolean = false,
+    val photoUri: String? = null,
+    val photoThumbnailUri: String? = null,
 ) {
     val primaryPhone: String?
         get() = phones.firstOrNull { it.number.isNotBlank() }?.number

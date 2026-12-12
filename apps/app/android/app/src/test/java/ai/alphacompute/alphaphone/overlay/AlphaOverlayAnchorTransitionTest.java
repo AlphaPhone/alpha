@@ -454,6 +454,57 @@ public final class AlphaOverlayAnchorTransitionTest {
         assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, controller.currentPlacement().yMarginDp());
     }
 
+    @Test public void systemSheetEnvHideSurvivesUnderlyingAppForegroundEventAndRestoresCleanlyOnDismiss() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        controller.onForegroundWindowChanged("ai.alphacompute.native.telegram", "TelegramActivity", false, false);
+        advanceMs(200);
+        layoutDockRoot();
+        View root = controller.debugRootView();
+        assertNotNull(root);
+        assertEquals(View.VISIBLE, root.getVisibility());
+
+        controller.onOverlayEnvironmentChanged(true, false, false);
+        advanceMs(200);
+        assertTrue(controller.isSystemOverlayHidden());
+        assertEquals(View.INVISIBLE, root.getVisibility());
+        android.view.WindowManager.LayoutParams hiddenLp = getField(controller, "layoutParams");
+        assertNotNull(hiddenLp);
+        assertTrue((hiddenLp.flags & android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0);
+
+        controller.onForegroundWindowChanged("ai.alphacompute.native.telegram", "TelegramActivity", false, false);
+        advanceMs(200);
+        assertTrue(controller.isSystemOverlayHidden());
+        assertEquals(View.INVISIBLE, root.getVisibility());
+
+        controller.onOverlayEnvironmentChanged(false, false, false);
+        advanceMs(320);
+        assertFalse(controller.isSystemOverlayHidden());
+        assertEquals(View.VISIBLE, root.getVisibility());
+        android.view.WindowManager.LayoutParams restoredLp = getField(controller, "layoutParams");
+        assertNotNull(restoredLp);
+        assertEquals(0, restoredLp.flags & android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+    }
+
+    @Test public void accessibilityDisconnectClearsActiveSystemSheetHideWithoutStuckOverlay() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        controller.onForegroundWindowChanged("ai.alphacompute.native.telegram", "TelegramActivity", false, false);
+        advanceMs(200);
+        layoutDockRoot();
+        View root = controller.debugRootView();
+        assertNotNull(root);
+        assertEquals(View.VISIBLE, root.getVisibility());
+
+        controller.onOverlayEnvironmentChanged(true, false, false);
+        advanceMs(200);
+        assertTrue(controller.isSystemOverlayHidden());
+        assertEquals(View.INVISIBLE, root.getVisibility());
+
+        controller.onAccessibilityDisconnected();
+        advanceMs(64);
+        assertFalse(controller.isSystemOverlayHidden());
+        assertEquals(View.VISIBLE, root.getVisibility());
+    }
+
     private void layoutDockRoot() {
         View root = controller.debugRootView();
         assertNotNull(root);
