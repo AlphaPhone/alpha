@@ -1,5 +1,6 @@
 // spec/app/assistant/index.md, "Story: Ask Alpha something"; spec/app/assistant/index.md, "Story: Stop a reply"
 import { allowanceOwner, allowanceSpent } from "../account/allowance.vibe"
+import { AccountShelf } from "../account/bridge.vibe"
 import { BrowserPage, type ClientMessageId, type ShownStep, ConversationRecord, TurnController, encodeTurnContext, findStoppedUserTurn, learnPeer, notLearned, sendsOptionalFields, statusRead, type ChatHeight, type LocationObservation, type PhoneStatus, type ReviewedEmail, type TurnContext, type TurnReply, type TurnResult, type TurnTransport } from "@elizaos/agent"
 import { systemNoticeText } from "@elizaos/core"
 import type { NoteFolder } from "@elizaos/plugin-notes-client"
@@ -2805,6 +2806,13 @@ export const openDockSheet = resting.withPermits(1)(effect {
   }
 })
 
+// spec/app/account/provider.md, "A confirmed change to what the agent runs on waits for a reply in flight, then holds the agent; a voice key, or a text key saved beside Cloud, is used at once"
+const providerTurns = applying(Conversation.Machine, (c) => Conversation.inFlight(c.turn), effect () => {
+  const conversation = try Conversation.Machine
+  const shelf = try AccountShelf
+  shelf.replying.set(() => Conversation.inFlight(Effect.runSync(conversation.get()).turn))
+})
+
 // spec/app/assistant/dock.md, "A keyboard closed while typing puts Ask Alpha back on the bar"
 const keyboardRest = applying(Canvas, (canvas) => canvas.released, effect (releases) => {
   if (releases === 0) return
@@ -3013,6 +3021,7 @@ function storedComposer(key: string, start = Composer.initial) {
 export const assisting = Layer.provideMerge(
   together(
     mediaReview,
+    providerTurns,
     reacting({ ...Conversation, stored: storedConversation }, { keep: 1, open: [{ type: "restart" }], carry: carryTurn }),
     reacting({ ...Chats, stored: storedChats }, { keep: 1, open: [{ type: "restart" }], carry: carryChats }),
     reacting({ ...Composer, stored: storedComposer }, { keep: 1, open: [{ type: "reopen" }], carry: carryComposer }),

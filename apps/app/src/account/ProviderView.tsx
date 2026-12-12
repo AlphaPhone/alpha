@@ -3,7 +3,7 @@ import { Banner, Button, Card, CardTitle, cn, ConfirmDialog, Input, Label, ListG
 import { Check, ChevronDown, ChevronRight, Cpu, HardDrive, Play, QrCode, Trash2, Volume2 } from "lucide-react";
 import { Schema } from "effect";
 import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
-import { sends, shows, type Mode, type Offer, type Trouble } from "../../gen/app__account__provider.ts";
+import { sends, shows, type Kind, type Mode, type Offer, type Trouble } from "../../gen/app__account__provider.ts";
 import { useMachine as useProvider } from "../../gen/app__account__provider.react.ts";
 import { Schemas as ProviderSchemas } from "../../gen/app__account__provider.effect.vibe";
 import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
@@ -44,6 +44,7 @@ import {
 } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
+import { AccountShelf } from "./bridge.vibe";
 import {
   type AccountRuntime,
   type LocalLlmController,
@@ -1111,6 +1112,20 @@ function computeIosLiveAiSummary(options: {
 }
 
 const noopSubscribe = () => () => undefined;
+
+function useProviderTurn(runtime: AccountRuntime) {
+  const turn = runtime.cachedContext === undefined ? undefined : runtime.runSync(AccountShelf).replying;
+  const replying = () => turn?.get()() ?? true;
+  const busy = useSyncExternalStore(turn?.subscribe ?? noopSubscribe, replying, replying);
+  const change = (apply: () => unknown, disabled = false) => ({
+    disabled: disabled || busy,
+    onClick: () => { if (!replying()) void apply(); },
+  });
+  return { busy, replying, change };
+}
+
+type ProviderTurn = ReturnType<typeof useProviderTurn>;
+
 const emptyLocalLlmSnapshot = (): IosLocalLlmStoreState => initialIosLocalLlmState;
 const emptyDirectKeySnapshot = (): IosDirectKeyStoreState => initialIosDirectKeyState;
 const emptyHostState: IosHostStoreState = {
@@ -1160,6 +1175,7 @@ const IOS_MODE_SEGMENTS: ReadonlyArray<{ readonly id: IosAiModeTab; readonly lab
 
 /** Compact single-line model row used for both chat and embedding Metal GGUF models on iOS. */
 function IOSCompactGgufRow({
+  turn,
   model,
   title,
   subtitle,
@@ -1172,6 +1188,7 @@ function IOSCompactGgufRow({
   primaryDownload,
   onUse,
 }: {
+  readonly turn?: ProviderTurn;
   readonly model: ElizaLocalLlmModelEntry;
   readonly title: string;
   readonly subtitle: string;
@@ -1232,8 +1249,8 @@ function IOSCompactGgufRow({
                   variant="secondary"
                   className="h-8 px-3 text-xs"
                   loading={busy}
-                  disabled={busy || !engineAvailable}
-                  onClick={onUse}
+                  disabled={busy || !engineAvailable || turn?.busy}
+                  onClick={() => { if (!turn?.replying()) onUse(); }}
                 >
                   Use
                 </Button>
@@ -1243,8 +1260,8 @@ function IOSCompactGgufRow({
                 variant="ghost"
                 aria-label={`Delete ${shortName}`}
                 className="size-8 rounded-full text-muted-foreground hover:text-destructive [&_svg:not([class*='size-'])]:size-3.5"
-                disabled={busy}
-                onClick={() => { void iosLocalLlmStore.deleteModel(model.id); }}
+                disabled={busy || (isActive && turn?.busy)}
+                onClick={() => { if (!isActive || !turn?.replying()) void iosLocalLlmStore.deleteModel(model.id); }}
               >
                 <Trash2 aria-hidden />
               </Button>
@@ -1269,6 +1286,7 @@ function IOSCompactGgufRow({
 
 /** On-Device chat models (Apple Intelligence + Metal GGUF) and Memory Search embedding row on iOS. */
 function IOSOnDevicePanel({
+  turn,
   activeMode,
   localLlmState,
   directLlmEnabled,
@@ -1277,6 +1295,7 @@ function IOSOnDevicePanel({
   runtime,
   onActivatedOnDevice,
 }: {
+  readonly turn: ProviderTurn;
   readonly activeMode: IosAiModeTab;
   readonly localLlmState: IosLocalLlmStoreState;
   readonly directLlmEnabled: boolean;
@@ -1302,12 +1321,15 @@ function IOSOnDevicePanel({
   const appleIntelligenceActive = activeMode === "on-device" && !activeChatModelId;
 
   const ensureOnDeviceRouting = async (modelLabel: string) => {
+    if (turn.replying()) return;
     if (directLlmEnabled) {
       await iosDirectKeyStore.saveLlmConfig({ enabled: false });
     }
     if (hostMode === "remote") {
+      if (turn.replying()) return;
       await iosHostStore.disconnect(remoteUrl);
     }
+    if (turn.replying()) return;
     await setAccountAiMode(runtime, "local", modelLabel);
     onActivatedOnDevice();
   };
@@ -1372,8 +1394,7 @@ function IOSOnDevicePanel({
                   variant="secondary"
                   className="h-8 px-3 text-xs"
                   loading={switchingApple}
-                  disabled={switchingApple || localLlmState.busyModelId !== undefined}
-                  onClick={() => { void handleUseAppleIntelligence(); }}
+                  {...turn.change(handleUseAppleIntelligence, switchingApple || localLlmState.busyModelId !== undefined)}
                 >
                   Use
                 </Button>
@@ -1390,6 +1411,7 @@ function IOSOnDevicePanel({
             return (
               <IOSCompactGgufRow
                 key={model.id}
+                turn={turn}
                 model={model}
                 title={shortName}
                 subtitle={formatGgufChatSubtitle(model)}
@@ -1444,12 +1466,14 @@ function IOSOnDevicePanel({
 
 /** Keychain-backed Direct API Key configuration panel on iOS. */
 function IOSApiKeyPanel({
+  turn,
   directKeyState,
   hostMode,
   remoteUrl,
   runtime,
   onActivatedApiKey,
 }: {
+  readonly turn: ProviderTurn;
   readonly directKeyState: IosDirectKeyStoreState;
   readonly hostMode: "on-device" | "remote";
   readonly remoteUrl: string;
@@ -1486,10 +1510,11 @@ function IOSApiKeyPanel({
       model: effectiveModel.trim(),
       ...(apiKeyInput.trim() ? { apiKey: apiKeyInput.trim() } : {}),
     });
-    if (!ok) return;
+    if (!ok || turn.replying()) return;
     if (hostMode === "remote") {
       await iosHostStore.disconnect(remoteUrl);
     }
+    if (turn.replying()) return;
     await setAccountAiMode(runtime, "local", formatDirectShortLabel({ provider: effectiveProvider, model: effectiveModel }));
     setApiKeyInput("");
     setProviderOverride(undefined);
@@ -1603,8 +1628,7 @@ function IOSApiKeyPanel({
           size="sm"
           className="h-9 px-4 text-xs"
           loading={directKeyState.llmBusy}
-          disabled={!bridgePresent || !canSave}
-          onClick={() => { void handleSaveAndUse(); }}
+          {...turn.change(handleSaveAndUse, !bridgePresent || !canSave)}
         >
           Save &amp; Use
         </Button>
@@ -1625,8 +1649,8 @@ function IOSApiKeyPanel({
             size="sm"
             variant="ghost"
             className="h-9 px-3 text-xs text-muted-foreground"
-            disabled={!bridgePresent || busy}
-            onClick={() => { void handleClear(); }}
+            disabled={!bridgePresent || busy || (llmConfig?.enabled && turn.busy)}
+            onClick={() => { if (!llmConfig?.enabled || !turn.replying()) void handleClear(); }}
           >
             Clear
           </Button>
@@ -1704,9 +1728,11 @@ function IOSApiKeyPanel({
 
 /** AlphaMac LAN / Tailscale pairing panel on iOS. */
 function IOSMacPanel({
+  turn,
   hostState,
   onPairedChanged,
 }: {
+  readonly turn: ProviderTurn;
   readonly hostState: IosHostStoreState;
   readonly onPairedChanged: () => void;
 }) {
@@ -1724,6 +1750,7 @@ function IOSMacPanel({
   const qrScannerPresent = hasIosQrScannerBridge();
 
   const applyAndPairEndpoint = async (targetUrl: string, targetToken: string, targetName?: string) => {
+    if (turn.replying()) return;
     const trimmedUrl = targetUrl.trim().replace(/\/+$/, "");
     if (!trimmedUrl) {
       setNotice({ variant: "warn", text: "Enter your AlphaMac URL to connect." });
@@ -1737,6 +1764,7 @@ function IOSMacPanel({
         setNotice({ variant: "destructive", text: check.error ?? `Couldn’t reach ${trimmedUrl} (HTTP ${check.status}).` });
         return;
       }
+      if (turn.replying()) return;
       const saved = await updateIosAgentHostConfig({
         mode: "remote",
         remoteUrl: trimmedUrl,
@@ -1809,8 +1837,7 @@ function IOSMacPanel({
             size="sm"
             variant="ghost"
             className="h-8 px-2.5 text-xs"
-            disabled={busy}
-            onClick={() => { void handleDisconnect(); }}
+            {...turn.change(handleDisconnect, busy)}
           >
             Disconnect
           </Button>
@@ -1825,8 +1852,7 @@ function IOSMacPanel({
         <Button
           className="h-11 w-full text-sm"
           variant="primary"
-          disabled={busy}
-          onClick={() => { void handleScanQr(); }}
+          {...turn.change(handleScanQr, busy)}
         >
           <QrCode aria-hidden className="size-4" />
           Scan QR Code
@@ -1851,8 +1877,7 @@ function IOSMacPanel({
             variant="secondary"
             className="h-10 px-4 text-xs"
             loading={busy}
-            disabled={busy || pairingLink.trim() === ""}
-            onClick={() => { void applyPairingUri(pairingLink); }}
+            {...turn.change(() => applyPairingUri(pairingLink), busy || pairingLink.trim() === "")}
           >
             Connect
           </Button>
@@ -1903,8 +1928,7 @@ function IOSMacPanel({
               size="sm"
               className="h-9 px-4 text-xs"
               loading={busy}
-              disabled={busy || effectiveRemoteUrl.trim() === ""}
-              onClick={() => { void applyAndPairEndpoint(effectiveRemoteUrl, remoteToken); }}
+              {...turn.change(() => applyAndPairEndpoint(effectiveRemoteUrl, remoteToken), busy || effectiveRemoteUrl.trim() === "")}
             >
               Connect manually
             </Button>
@@ -1917,6 +1941,7 @@ function IOSMacPanel({
 
 /** Alpha Cloud mode panel on iOS. */
 function IOSCloudPanel({
+  turn,
   activeMode,
   signedInContact,
   directLlmEnabled,
@@ -1927,6 +1952,7 @@ function IOSCloudPanel({
   onUseCloud,
   onActivatedCloud,
 }: {
+  readonly turn: ProviderTurn;
   readonly activeMode: IosAiModeTab;
   readonly signedInContact: string | undefined;
   readonly directLlmEnabled: boolean;
@@ -1947,8 +1973,10 @@ function IOSCloudPanel({
         await iosDirectKeyStore.saveLlmConfig({ enabled: false });
       }
       if (hostMode === "remote") {
+        if (turn.replying()) return;
         await iosHostStore.disconnect(remoteUrl);
       }
+      if (turn.replying()) return;
       await setAccountAiMode(runtime, "cloud");
       if (canUseCloud) {
         onUseCloud();
@@ -1981,8 +2009,7 @@ function IOSCloudPanel({
             size="sm"
             className="h-9 px-4 text-xs"
             loading={switching}
-            disabled={switching}
-            onClick={() => { void handleSwitchCloud(); }}
+            {...turn.change(handleSwitchCloud, switching)}
           >
             Use Alpha Cloud
           </Button>
@@ -2724,6 +2751,7 @@ function IOSCollapsibleVoiceRow({
 /** Dedicated cohesive iOS AI & Voice control center replacing stacked desktop/Android cards. */
 function IOSProviderExperience({
   runtime,
+  turn,
   aiMode,
   providerMode,
   signedInContact,
@@ -2736,6 +2764,7 @@ function IOSProviderExperience({
   onDeclineChoice,
 }: {
   readonly runtime: AccountRuntime;
+  readonly turn: ProviderTurn;
   readonly aiMode: AiMode;
   readonly providerMode: Mode;
   readonly signedInContact: string | undefined;
@@ -2744,7 +2773,7 @@ function IOSProviderExperience({
   readonly providerOffer: Offer;
   readonly canUseCloud: boolean;
   readonly onUseCloud: () => void;
-  readonly onConfirmChoice: () => void;
+  readonly onConfirmChoice: (() => void) | undefined;
   readonly onDeclineChoice: () => void;
 }) {
   const localLlmState = useSyncExternalStore(
@@ -2824,6 +2853,7 @@ function IOSProviderExperience({
 
       {selectedMode === "on-device" ? (
         <IOSOnDevicePanel
+          turn={turn}
           activeMode={summary.mode}
           localLlmState={localLlmState}
           directLlmEnabled={directLlmEnabled}
@@ -2839,6 +2869,7 @@ function IOSProviderExperience({
 
       {selectedMode === "api-key" ? (
         <IOSApiKeyPanel
+          turn={turn}
           directKeyState={directKeyState}
           hostMode={hostState.host.mode}
           remoteUrl={hostState.host.remoteUrl}
@@ -2852,6 +2883,7 @@ function IOSProviderExperience({
 
       {selectedMode === "mac" ? (
         <IOSMacPanel
+          turn={turn}
           hostState={hostState}
           onPairedChanged={() => {
             setCloudChosen(false);
@@ -2862,6 +2894,7 @@ function IOSProviderExperience({
 
       {selectedMode === "cloud" ? (
         <IOSCloudPanel
+          turn={turn}
           activeMode={summary.mode}
           signedInContact={signedInContact}
           directLlmEnabled={directLlmEnabled}
@@ -2882,8 +2915,7 @@ function IOSProviderExperience({
       <ConfirmDialog
         open={providerChoiceOpen}
         title="Switch to Alpha Cloud?"
-        confirmLabel="Confirm"
-        onConfirm={onConfirmChoice}
+        {...(onConfirmChoice ? { confirmLabel: "Confirm", onConfirm: onConfirmChoice } : { cancelLabel: "Cancel" })}
         onCancel={onDeclineChoice}
       >
         <p>{offerDescription(providerOffer)}</p>
@@ -2896,9 +2928,11 @@ function IOSProviderExperience({
 function LocalModelsSection({
   runtime,
   localLlm,
+  turn,
 }: {
   readonly runtime: AccountRuntime;
   readonly localLlm: LocalLlmController;
+  readonly turn: ProviderTurn;
 }) {
   const { status: llmStatus, models } = localLlm.catalog;
   const deleteTarget = models.find((model) => model.id === localLlm.deletePromptModelId && model.downloaded);
@@ -2995,12 +3029,11 @@ function LocalModelsSection({
                       <Button
                         size="sm"
                         loading={busy}
-                        disabled={busy}
-                        onClick={() => {
+                        {...turn.change(() => {
                           void localLlm.activate(model.id).then((ok) => {
-                            if (ok) void setAccountAiMode(runtime, "local", model.id);
+                            if (ok && !turn.replying()) void setAccountAiMode(runtime, "local", model.id);
                           });
-                        }}
+                        }, busy)}
                       >
                         Activate
                       </Button>
@@ -3010,8 +3043,7 @@ function LocalModelsSection({
                         size="sm"
                         variant="secondary"
                         loading={busy}
-                        disabled={busy}
-                        onClick={() => { void localLlm.unload(); }}
+                        {...turn.change(localLlm.unload, busy)}
                       >
                         Unload
                       </Button>
@@ -3019,7 +3051,7 @@ function LocalModelsSection({
                     <Button
                       size="sm"
                       variant="ghost"
-                      disabled={busy}
+                      disabled={busy || (model.active && turn.busy)}
                       onClick={() => { localLlm.askDelete(model.id); }}
                     >
                       Delete
@@ -3035,10 +3067,11 @@ function LocalModelsSection({
       <ConfirmDialog screen="asks"
         open={deleteTarget !== undefined}
         title={deleteTarget ? `Delete ${deleteTarget.name}?` : "Delete model?"}
-        confirmLabel="Delete model"
-        cancelLabel="Cancel"
         destructive
-        onConfirm={() => { void localLlm.confirmDelete(); }}
+        {...(deleteTarget?.active && turn.busy ? { cancelLabel: "Cancel" } : {
+          confirmLabel: "Delete model",
+          onConfirm: () => { if (!deleteTarget?.active || !turn.replying()) void localLlm.confirmDelete(); },
+        })}
         onCancel={localLlm.cancelDelete}
       >
         {deleteTarget
@@ -3115,6 +3148,7 @@ function VoiceModeCard({
 /** Independent Language Model and Voice provider switchers, local GGUF catalog, and API key management UI. */
 export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) {
   const provider = useTimed(runtime, useProvider);
+  const turn = useProviderTurn(runtime);
   const session = useTimed(runtime, useSession);
   const signIn = useTimed(runtime, useSignIn);
   const shelf = useAccountShelf(runtime);
@@ -3129,8 +3163,9 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
   const openVoiceEvent = { type: "openKeyForm", kind: "VoiceKey" } as const;
   const useCloudEvent = { type: "offer", what: "UseCloud", origin: "ByOwner" } as const;
   const useOwnEvent = { type: "offer", what: "UseText", origin: "ByOwner" } as const;
-  const removeTextEvent = { type: "removeKey", kind: "TextKey", busy: false, origin: "ByOwner", now: untimed } as const;
-  const removeVoiceEvent = { type: "removeKey", kind: "VoiceKey", busy: false, origin: "ByOwner", now: untimed } as const;
+  const choose = (busy: boolean) => ({ type: "choose", busy, origin: "ByOwner", now: untimed } as const);
+  const confirmChoice = provider.can(choose(turn.busy)) ? () => { void provider.send(choose(turn.replying())); } : undefined;
+  const remove = (kind: Kind, busy: boolean) => ({ type: "removeKey", kind, busy, origin: "ByOwner", now: untimed } as const);
   const beginSignInEvent = { type: "begin", origin: "ByOwner" } as const;
   const enterKeyEvent = { type: "enterKey", key: Schema.decodeUnknownSync(ProviderSchemas.SecretKey)(keyInput) } as const;
   const canEnterKey = keyInput.trim() !== "" && provider.can(enterKeyEvent);
@@ -3140,6 +3175,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
     return (
       <IOSProviderExperience
         runtime={runtime}
+        turn={turn}
         aiMode={shelf.aiMode}
         providerMode={state.mode}
         signedInContact={signedInContact}
@@ -3148,7 +3184,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
         providerOffer={state.offer}
         canUseCloud={provider.can(useCloudEvent)}
         onUseCloud={() => { void provider.send(useCloudEvent); }}
-        onConfirmChoice={() => { void provider.send({ type: "choose", busy: false, origin: "ByOwner", now: untimed }); }}
+        onConfirmChoice={confirmChoice}
         onDeclineChoice={() => { void provider.send({ type: "decline" }); }}
       />
     );
@@ -3188,9 +3224,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
             variant={aiMode === "local" ? "primary" : "secondary"}
             size="sm"
             aria-pressed={aiMode === "local"}
-            onClick={() => {
-              void setAccountAiMode(runtime, "local", shelf.localModel).then(() => { localLlm.refresh(); });
-            }}
+            {...turn.change(() => setAccountAiMode(runtime, "local", shelf.localModel).then(localLlm.refresh))}
           >
             On-Device (Gemma 4)
           </Button>
@@ -3198,10 +3232,10 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
             variant={aiMode === "cloud" ? "primary" : "secondary"}
             size="sm"
             aria-pressed={aiMode === "cloud"}
-            onClick={() => {
+            {...turn.change(() => {
               void setAccountAiMode(runtime, "cloud").then(() => { localLlm.refresh(); });
               if (provider.can(useCloudEvent)) void provider.send(useCloudEvent);
-            }}
+            })}
           >
             Alpha Cloud
           </Button>
@@ -3209,8 +3243,10 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
             variant={aiMode === "own-key" ? "primary" : "secondary"}
             size="sm"
             aria-pressed={aiMode === "own-key"}
+            disabled={state.text && turn.busy}
             onClick={() => {
               if (state.text) {
+                if (turn.replying()) return;
                 void setAccountAiMode(runtime, "own-key").then(() => { localLlm.refresh(); });
                 if (provider.can(useOwnEvent)) void provider.send(useOwnEvent);
               } else if (provider.can(openTextEvent)) {
@@ -3240,7 +3276,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
         onBeginSignIn={() => { void signIn.send(beginSignInEvent); }}
       />
 
-      <LocalModelsSection runtime={runtime} localLlm={localLlm} />
+      <LocalModelsSection runtime={runtime} localLlm={localLlm} turn={turn} />
 
       <ListGroup heading="Saved keys">
         <ListRow
@@ -3260,8 +3296,8 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
             <Button
               variant="ghost"
               size="sm"
-              disabled={!provider.can(removeTextEvent)}
-              onClick={() => { void provider.send(removeTextEvent); }}
+              disabled={!provider.can(remove("TextKey", turn.busy))}
+              onClick={() => { void provider.send(remove("TextKey", turn.replying())); }}
             >
               Remove
             </Button>
@@ -3285,8 +3321,8 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
             <Button
               variant="ghost"
               size="sm"
-              disabled={!provider.can(removeVoiceEvent)}
-              onClick={() => { void provider.send(removeVoiceEvent); }}
+              disabled={!provider.can(remove("VoiceKey", turn.busy))}
+              onClick={() => { void provider.send(remove("VoiceKey", turn.replying())); }}
             >
               Remove
             </Button>
@@ -3353,8 +3389,10 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
       <ConfirmDialog
         open={state.choice.showing}
         title={state.offer === "UseCloud" ? "Switch to Alpha Cloud?" : state.offer === "UseVoice" ? "Save voice key?" : state.offer === "SaveText" ? "Save Cerebras key beside Cloud?" : "Use your Cerebras key?"}
-        confirmLabel={state.offer === "UseVoice" ? "Save voice key" : state.offer === "SaveText" ? "Save key" : "Confirm"}
-        onConfirm={() => { void provider.send({ type: "choose", busy: false, origin: "ByOwner", now: untimed }); }}
+        {...(confirmChoice ? {
+          confirmLabel: state.offer === "UseVoice" ? "Save voice key" : state.offer === "SaveText" ? "Save key" : "Confirm",
+          onConfirm: confirmChoice,
+        } : { cancelLabel: "Cancel" })}
         onCancel={() => { void provider.send({ type: "decline" }); }}
       >
         <div className="space-y-2">

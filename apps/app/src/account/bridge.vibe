@@ -49,6 +49,7 @@ import {
   subscribeSharedPreferences,
   writeModeChosen,
 } from "../platform/index.vibe"
+import { type Shelf, createShelf } from "../runtime/index.vibe"
 import { accountIdNumber, toMillis } from "./clock.vibe"
 import { canWriteSharedAccountPreferences } from "../surface.ts"
 
@@ -229,6 +230,7 @@ const providerStorageKey = "alpha/account/provider-meta@1"
 
 /** Shared custody and display metadata shelf for all account machines and React screens. */
 export service AccountShelf {
+  readonly replying: Shelf<() => boolean>
   snapshot(): AccountDetailsSnapshot
   subscribe(listener: () => void): () => void
   update(fn: (current: AccountDetailsSnapshot) => AccountDetailsSnapshot): void!!
@@ -276,6 +278,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   const store = try KeyValueStore.KeyValueStore
   const wifi = try WiFi
   const agent = try Agent
+  const replying = createShelf<() => boolean>(() => false)
   effect function readAiPreferences(): {
     readonly llmMode: AiMode | undefined
     readonly legacyMode: AiMode | undefined
@@ -342,6 +345,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   })
   try addFinalizer(() => sync(() => {
     stopSharedPrefs()
+    replying.reset()
     activeCrossAreaShelf = emptySnapshot
   }))
 
@@ -383,6 +387,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   ], { concurrency: "unbounded" })
 
   effect function setAiMode(mode: AiMode, localModel?: string): boolean!! {
+    if (replying.get()()) return false
     const selectedModel = localModel !== undefined && localModel.trim() !== "" ? localModel.trim() : current.localModel
     provide KeyValueStore.KeyValueStore = store, Agent = agent {
       if (!(try writeModeChosen(LLM_MODE_CHOSEN_KEY, true))) return false
@@ -472,6 +477,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   })
 
   return {
+    replying,
     snapshot: () => current,
     subscribe: (listener: () => void) => {
       listeners.add(listener)
