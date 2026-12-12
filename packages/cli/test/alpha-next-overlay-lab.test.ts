@@ -4,7 +4,7 @@
 import { expect, test, vi } from "vitest";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "../src/commands/pixel-native-suite.ts";
 import { isSerial } from "../src/commands/qa/device-adb.ts";
-import { hostResult, initialBlocker, liveJourneys, lockedOverlayResult, NATIVE_CRITERIA, NATIVE_DOCK_HOSTS, overlayState, parseLiveWindow, stableReply, voiceControl } from "../src/commands/qa/native.ts";
+import { hostResult, initialBlocker, liveJourneys, lockedOverlayResult, NATIVE_CRITERIA, NATIVE_DOCK_HOSTS, overlayState, parseLiveWindow, replyAfterPrompt, stableReply, voiceControl } from "../src/commands/qa/native.ts";
 import { runOverlayLab } from "../src/commands/alpha-next-overlay-lab.ts";
 
 const flags = { serial: "emulator-5630", avd: "alpha_disposable_36", dryRun: false };
@@ -84,11 +84,14 @@ function lab(original: boolean, resident: boolean, brokenConsent = false, backPr
     if (command.startsWith("shell cmd role")) return core;
     if (command.startsWith("shell cmd package query-activities")) {
       return [...PIXEL_NATIVE_SUITE_ENTRIES.map(app => app.applicationId), clock, "com.android.gallery3d", "com.android.calendar"]
-        .map(pkg => "  " + pkg + "/.Activity").join("\n");
+        .map(pkg => "  " + pkg + "/" + (PIXEL_NATIVE_SUITE_ENTRIES.find(app => app.applicationId === pkg)?.launcherActivity ?? ".Activity"))
+        .concat("  ai.alphacompute.native.files/ai.alphacompute.nativeapp.files.drive.DriveActivity").join("\n");
     }
     if (command.startsWith("shell am start")) {
       if (!args.includes("-n") || args.includes("-p")) throw new Error("Requires an explicit component");
-      host = args[args.indexOf("-n") + 1].split("/")[0];
+      const component = args[args.indexOf("-n") + 1];
+      if (component.endsWith("DriveActivity")) throw new Error("Wrong Files launcher");
+      host = component.split("/")[0];
       return "Status: ok";
     }
     if (command === "shell dumpsys window displays") return "mCurrentFocus=Window{42 u0 " + (expanded ? sheet : host + "/.Activity") + "}";
@@ -153,6 +156,22 @@ test("the lab restores both initial consent states after explicit capture, activ
     expect(fixture.actions.slice(-2)).toEqual(["50", "60"]);
     expect(fixture.restored()).toBe(true);
   }
+});
+
+test("an intervening keyboard prevents an attachment tap from typing in the composer", async () => {
+  const fixture = lab(true, true);
+  const read = fixture.adb;
+  fixture.adb = (...args) => {
+    const dump = read(...args);
+    if (!dump.includes("mCurrentFocus=") || !dump.includes(sheet)) return dump;
+    return dump + "\nDisplay: mDisplayId=0\nWindowInsetsStateController\n"
+      + "InsetsSource id=1 type=ime frame=[0,1][100,100] visible=true\nControl map:";
+  };
+  const result = await exercise(fixture);
+  expect(result.ok).toBe(false);
+  expect(JSON.stringify(result)).toContain("keyboard covers");
+  expect(fixture.actions).not.toContain("20");
+  expect(fixture.restored()).toBe(true);
 });
 
 test("Back dismisses the keyboard, full-height sheet and detent without sending Back into the underlying app", async () => {
@@ -331,9 +350,9 @@ test('dock coverage reports every launchable host and never passes a partial ins
   expect(NATIVE_DOCK_HOSTS).toContain(settings);
   expect(hostResult("ok", [], []).verdict).toBe("pass");
   expect(hostResult("ok", ["missing"], []).verdict).toBe("needs-setup");
-  expect(hostResult("ok", ["missing"], ["lost focus"])).toMatchObject({
-    verdict: "fail", evidence: expect.stringMatching(/lost focus.*missing/),
-  });
+  const failed = hostResult("ok", ["missing"], ["lost focus"]);
+  expect(failed.verdict).toBe("fail");
+  expect(failed.evidence).toMatch(/lost focus.*missing/);
 });
 
 test('voice requires a current recorder and a visible stop control (spec/app/voice/index.md, "Story: Go where the conversation takes me")', () => {
@@ -350,6 +369,12 @@ test('voice requires a current recorder and a visible stop control (spec/app/voi
   expect(overlayState("mode=PILL voiceListening=false voiceSpeaking=false recorderStarted=false recorderReleased=true")?.released).toBe(true);
 });
 
+test('screen replies exclude old messages and unreadable prompts (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+  const prompt = "What is on my screen?";
+  expect(replyAfterPrompt("Files\nMessage Alpha", prompt)).toBe("");
+  expect(replyAfterPrompt([prompt, "Files", prompt, "Clock", "Message Alpha"].join("\n"), prompt)).toBe("Clock");
+});
+
 const visible = "isOnScreen=true isVisible=true mViewVisibility=0x0 frame=[70,1100][820,1260]";
 const windowBlock = (title: string, state = visible) => "\n  Window #1 Window{a1 u0 " + title + "}:\n    " + state + "\n";
 
@@ -360,8 +385,8 @@ test('the dock opens over Calendar and Back must restore its activity (spec/app/
   const activity = "ai.alphacompute.native.calendar/ai.alphacompute.nativeapp.calendar.CalendarActivity";
   for (const variant of ["restored", "wrong host", "other sheet", "did not close"]) {
     let opened = false;
-    const shell = async (command: string) => {
-      if (command === "input tap 40 4" || command.startsWith("monkey -p ")) return "";
+    const read = (command: string) => {
+      if (command === "input tap 40 4" || command.startsWith("am start -W ")) return "";
       if (command.startsWith("input swipe ")) opened = true;
       else if (command === "input keyevent KEYCODE_BACK" && opened) opened = variant === "did not close";
       else if (command === "dumpsys window windows") return windowBlock(opened ? sheet : "AskAlphaOverlay");
@@ -375,7 +400,8 @@ test('the dock opens over Calendar and Back must restore its activity (spec/app/
       } else throw new Error("Unexpected command " + command);
       return "";
     };
-    const unsupported = async () => { throw new Error("Unexpected device input"); };
+    const shell = (command: string) => Promise.resolve(read(command));
+    const unsupported = () => Promise.reject(new Error("Unexpected device input"));
     const adb = { serial, shell, capture: async () => {}, host: unsupported, root: unsupported };
     vi.useFakeTimers();
     try {

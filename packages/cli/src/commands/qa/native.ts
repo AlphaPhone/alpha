@@ -69,13 +69,14 @@ const DOCK_WINDOW = "AskAlphaOverlay";
 const ACCESSIBILITY_OVERLAY = 2032;
 const SHEET_WINDOW = "AskAlphaOverlaySheet";
 const SCREEN_UNAVAILABLE = "I couldn’t see the active app screen";
-// Camera keeps its preview clear and Assistant owns the full chat surface.
+/** Camera keeps its preview clear and Assistant owns the full chat surface. */
 const HIDDEN_AT_REST = ["ai.alphacompute.native.camera", "ai.alphacompute.native.assistant"];
 const LAUNCHERS = PIXEL_NATIVE_SUITE_ENTRIES.filter(app => app.launcherActivity).map(app => app.applicationId);
 /** All launchers that should keep the resting dock visible. */
 export const NATIVE_DOCK_HOSTS = LAUNCHERS.filter(pkg => !HIDDEN_AT_REST.includes(pkg));
 const APP_BAR_APPS = ["messages", "phone", "contacts"] as const;
-const OTHER_APPS = ["org.mozilla.firefox", "com.android.documentsui"] as const;
+const FILES_HOSTS = ["com.android.documentsui", "com.google.android.documentsui"] as const;
+const OTHER_APPS = ["org.mozilla.firefox", ...FILES_HOSTS] as const;
 const STOWED_MAX_HEIGHT_DP = 72;
 const STOWED_MAX_WIDTH_DP = 140;
 const APP_BAR_CLEARANCE_DP = 64;
@@ -161,7 +162,9 @@ async function home(phone: NativePhone): Promise<void> {
 
 async function launch(phone: NativePhone, pkg: string): Promise<boolean> {
   await enterTouchMode(phone);
-  await phone.adb.shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
+  const entry = PIXEL_NATIVE_SUITE_ENTRIES.find(app => app.applicationId === pkg)?.launcherActivity;
+  if (entry) await phone.adb.shell(`am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${pkg}/${entry}`);
+  else await phone.adb.shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
   return (await waitFor(async () => ((await focusedWindow(phone.adb)).startsWith(`${pkg}/`) ? true : undefined), 8000)) === true;
 }
 
@@ -284,14 +287,20 @@ async function ask(phone: NativePhone, prompt: string): Promise<string> {
   while (Date.now() < until) {
     await sleepMs(2500);
     const now = await state(phone);
-    if (now?.sheet === undefined) return last;
+    if (now?.sheet === undefined) return "";
     if (now.turnInFlight !== false) continue;
     const said = await readText(phone, now.sheet, name);
-    if (said === last && said !== "") break;
+    if (said === last && said !== "") return replyAfterPrompt(said, prompt);
     last = said;
   }
-  const lines = last.split("\n");
+  return "";
+}
+
+/** Only use text after the requested turn in a settled, idle chat. */
+export function replyAfterPrompt(text: string, prompt: string) {
+  const lines = text.split("\n");
   const asked = lines.findLastIndex((line) => line.toLowerCase().includes(prompt.toLowerCase()) && line.length <= prompt.length + 4);
+  if (asked < 0) return "";
   return lines.slice(asked + 1).filter((line) => !/Message Alpha/i.test(line)).join(" ").trim();
 }
 
@@ -399,7 +408,8 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
         }
         const at = await waitFor(() => dock(phone), 6000);
         file = await shot(phone, `floats-${pkg}`);
-        if (at === undefined) problems.push(`missing over ${pkg}`);
+        if (!(await focusedWindow(phone.adb)).startsWith(pkg + "/")) problems.push(`${pkg} lost focus`);
+        else if (at === undefined) problems.push(`missing over ${pkg}`);
       }
       await home(phone);
       if (seen === 0) return setup(`none of ${OTHER_APPS.join(", ")} is installed`);
@@ -600,7 +610,8 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
     criterion: "Asked what is on screen over another app, Alpha describes that app",
     needsAgent: true,
     run: async (phone) => {
-      if (!(await launch(phone, "com.android.documentsui"))) return setup("Files did not open");
+      const pkg = await installed(phone, FILES_HOSTS[0]) ? FILES_HOSTS[0] : FILES_HOSTS[1];
+      if (!await installed(phone, pkg) || !await launch(phone, pkg)) return setup("Files did not open");
       await sleepMs(1500);
       if ((await openSheet(phone)) === undefined) return fail("the sheet did not open over Files");
       const reply = await ask(phone, "What is on my screen?");
@@ -619,7 +630,7 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
       await unstowOnHome(phone);
       if ((await openSheet(phone)) === undefined) return fail("the sheet did not open");
       const reply = await ask(phone, "Open Calendar");
-      const opened = await waitFor(async () => (/calendar/i.test(await focusedWindow(phone.adb)) ? true : undefined), 8000);
+      const opened = await waitFor(async () => await inFront(phone.adb, "Calendar") ? true : undefined, 8000);
       const at = await waitFor(async () => (await dock(phone)) ?? (await sheet(phone)), 3000);
       const file = await shot(phone, "agent-opens-app");
       await home(phone);
@@ -643,7 +654,7 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
       if (!launcher || !talk) return fail("No idle Ask Alpha Talk control on Home");
       const problems: string[] = [];
       let file: string | undefined;
-      let stopped = false;
+      let stopped: boolean;
       try {
         await tapAt(phone, talk);
         if (!await waitFor(async () => (await state(phone))?.recording ? true : undefined, 6000)) {
