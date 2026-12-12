@@ -484,6 +484,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
       children: <RecordingSummaryReview runtime={runtime} offer={offer} /> }] : [];
   const mediaNote = notes.filter((note, at) => note.offer === undefined || (at === notes.length - 1 && !offerDrawn(note))).map(receipt);
   const failure = seen.failure;
+  // spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing"
   const liveFix = failure?.kind === "OutOfFunds" ? "FundingFix" : failure?.fix ?? "NoFix";
   const readAgain = failure?.messageId !== undefined && lines.some((line) => line.id === failure.messageId && line.failure === failure.kind);
   const failed = failure === undefined || (readAgain && !liveAddsToHistory(failure.kind, liveFix, failure.waitMs)) ? [] : [{ id: "failure", author: "alpha", text: "", children: <ReplyFailure kind={failure.kind} fix={liveFix} waitMs={failure.waitMs} cutOff={failure.cutOff} live runtime={runtime} onRetry={retry} onSettings={settingsAction ? onSettings : undefined} /> } as const];

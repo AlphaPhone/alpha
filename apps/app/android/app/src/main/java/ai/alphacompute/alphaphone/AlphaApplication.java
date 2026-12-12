@@ -20,14 +20,25 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.UserManager;
+import android.util.Log;
 import androidx.core.content.ContextCompat;
+import androidx.work.Configuration;
+import androidx.work.WorkManager;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 public final class AlphaApplication extends Application {
+ private static final String TAG = "AlphaApplication";
+ private final AtomicBoolean unlockedInitialized = new AtomicBoolean(false);
+ private final AtomicBoolean unlockReceiverRegistered = new AtomicBoolean(false);
+ private final Runnable unlockedInitOverride;
+ private volatile BroadcastReceiver unlockReceiver;
  private CredentialReader.Subscription listening;
  private volatile CredentialStartup credentialStartup;
  private BroadcastReceiver credentialWake;
@@ -38,7 +49,15 @@ public final class AlphaApplication extends Application {
   return startup != null && startup.ready;
  }
 
- @Override protected void attachBaseContext(android.content.Context base) {
+ public AlphaApplication() {
+  this(null);
+ }
+
+ AlphaApplication(Runnable unlockedInitOverride) {
+  this.unlockedInitOverride = unlockedInitOverride;
+ }
+
+ @Override protected void attachBaseContext(Context base) {
   super.attachBaseContext(base);
   AlphaResetPlugin.RESET.admitBeforeStartup(base, getProcessName());
   if (!android.os.Process.isIsolated() && !AlphaResetPlugin.RESET.isRecoveryProcess(base, getProcessName())) LauncherUpdateCoordinator.configureOnBoot(base);
@@ -47,7 +66,96 @@ public final class AlphaApplication extends Application {
  @Override public void onCreate() {
   super.onCreate();
   if (android.os.Process.isIsolated() || AlphaResetPlugin.RESET.isRecoveryProcess(this, getProcessName())) return;
+  if (!isUserUnlocked(this)) {
+   Log.i(TAG, "Deferring unlocked application startup during Direct Boot");
+   registerUnlockReceiverOnce();
+   return;
+  }
+  ensureUnlockedInit();
+ }
+
+ public static boolean ensureUnlockedInit(Context context) {
+  if (context == null) return false;
+  if (context instanceof AlphaApplication) {
+   return ((AlphaApplication) context).ensureUnlockedInit();
+  }
+  Context app = context.getApplicationContext();
+  if (app instanceof AlphaApplication) {
+   return ((AlphaApplication) app).ensureUnlockedInit();
+  }
+  return false;
+ }
+
+ boolean ensureUnlockedInit() {
+  if (android.os.Process.isIsolated() || AlphaResetPlugin.RESET.isRecoveryProcess(this, getProcessName())) return false;
+  if (!isUserUnlocked(this)) return false;
+  if (!unlockedInitialized.compareAndSet(false, true)) return false;
+  unregisterUnlockReceiverQuietly();
+  if (unlockedInitOverride != null) {
+   unlockedInitOverride.run();
+  } else {
+   runUnlockedInit();
+  }
+  return true;
+ }
+
+ boolean isUnlockedInitCompleted() {
+  return unlockedInitialized.get();
+ }
+
+ static boolean isUserUnlocked(Context context) {
+  if (context == null) return false;
+  UserManager users = context.getSystemService(UserManager.class);
+  return users == null || users.isUserUnlocked();
+ }
+
+ private void registerUnlockReceiverOnce() {
+  if (!unlockReceiverRegistered.compareAndSet(false, true)) return;
+  BroadcastReceiver receiver = new BroadcastReceiver() {
+   @Override public void onReceive(Context context, Intent intent) {
+    if (intent != null && Intent.ACTION_USER_UNLOCKED.equals(intent.getAction())) {
+     ensureUnlockedInit();
+    }
+   }
+  };
+  unlockReceiver = receiver;
+  IntentFilter filter = new IntentFilter(Intent.ACTION_USER_UNLOCKED);
+  try {
+   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
+   } else {
+    registerReceiver(receiver, filter);
+   }
+  } catch (RuntimeException unavailable) {
+   unlockReceiver = null;
+   unlockReceiverRegistered.set(false);
+   Log.w(TAG, "Unable to register user-unlock listener: " + unavailable.getMessage());
+  }
+ }
+
+ private void unregisterUnlockReceiverQuietly() {
+  BroadcastReceiver receiver = unlockReceiver;
+  if (receiver == null) return;
+  unlockReceiver = null;
+  try {
+   unregisterReceiver(receiver);
+  } catch (IllegalArgumentException ignored) {
+  }
+ }
+
+ private static void ensureWorkManagerInitialized(Context context) {
+  if (WorkManager.isInitialized()) return;
+  try {
+   WorkManager.initialize(context.getApplicationContext(), new Configuration.Builder().build());
+  } catch (IllegalStateException ignored) {
+  } catch (RuntimeException unavailable) {
+   Log.w(TAG, "WorkManager initialization deferred: " + unavailable.getMessage());
+  }
+ }
+
+ private void runUnlockedInit() {
   boolean main = getPackageName().equals(getProcessName());
+  if (main) ensureWorkManagerInitialized(this);
   if (main) AlphaTelephonyRoles.follow(this, AlphaImageCapabilities.IMAGE);
   if (main) AlphaEarlier.retireWork(this);
   if (main) LauncherUpdateScheduler.ensureScheduled(this);

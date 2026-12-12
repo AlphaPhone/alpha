@@ -236,6 +236,7 @@ export interface WorkflowsScene {
   beforeTaskRead?: () => Promise<void>;
   failTaskFire?: string;
   readonly promptEdits: Record<string, unknown>[];
+  cancellationAttempts: number;
   readonly admissions: Array<{ submission: string; version: string }>;
   /** Each lifecycle change the agent applied, in order: what it did and the version it was asked on. */
   readonly changes: Array<{ operation: string; version: string }>;
@@ -282,7 +283,7 @@ export const workflowsScene = (): WorkflowsScene => ({
   }],
   taskActions: [],
   promptEdits: [],
-  admissions: [], changes: [], stops: [], statement: { ...record }, created: [], saves: new Map(), decisions: [], run: false, stage: "Done", executionListReads: 0, receiptReads: 0, approvalTitle: "Review the statement preview", failingPrompts: false,
+  cancellationAttempts: 0, admissions: [], changes: [], stops: [], statement: { ...record }, created: [], saves: new Map(), decisions: [], run: false, stage: "Done", executionListReads: 0, receiptReads: 0, approvalTitle: "Review the statement preview", failingPrompts: false,
 });
 
 function execution(world: WorkflowsScene) {
@@ -420,6 +421,15 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
     },
     (request, url) => {
       if (request.method !== "POST") return;
+      if (url.pathname === `${executionPath}/cancel`) {
+        if (!world.run || world.stage !== "Running") return Response.json({}, { status: 409 });
+        world.cancellationAttempts += 1;
+        world.stops.push(receipt.id);
+        if (world.stopReply !== undefined) return world.stopReply;
+        if (world.refuseStop) return Response.json({}, { status: 409 });
+        world.stage = "Stopped";
+        return Response.json({ execution: { ...execution(world), cancellationRequested: true } }, { status: 202 });
+      }
       const taskHit = /^\/api\/scheduled-tasks\/([^/]+)\/(fire|reopen|snooze|complete|dismiss|skip)$/.exec(url.pathname);
       if (taskHit !== null) {
         const id = decodeURIComponent(taskHit[1] ?? "");
@@ -501,13 +511,6 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
           world.saves.set(body.mutationId, receipt);
           return Response.json({ receipt });
         });
-      }
-      if (url.pathname === `${executionPath}/cancel`) {
-        world.stops.push(receipt.id);
-        if (world.stopReply !== undefined) return world.stopReply;
-        if (world.refuseStop || !world.run) return Response.json({}, { status: 409 });
-        if (world.stage !== "Done") world.stage = "Stopped";
-        return Response.json({ execution: execution(world) }, { status: 202 });
       }
       if (url.pathname === `${executionPath}/approvals/${approvalNode}/0`) {
         return readJsonBody(request).then(async (body) => {

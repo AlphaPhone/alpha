@@ -1,21 +1,11 @@
 import type { Page } from "playwright";
 import type { Scene } from "../../fakes/scene.ts";
-import { morningLoop, phoneSource, type WorkflowsScene } from "../../fakes/workflows.ts";
+import type { WorkflowsScene } from "../../fakes/workflows.ts";
 import type { AreaFlows, Capture, PhoneWorld } from "../flow.ts";
 import { DIGEST_MISSED_TEXT } from "@elizaos/plugin-workflow-client";
 import { away, control, draftHeld, draftLetGo, fourWaiting, gate, openChat, pictured, pictures, send, shows, write } from "./assistant.ts";
 import { moveToCards } from "./home.ts";
-
-type Result = NonNullable<WorkflowsScene["hosted"]>["entries"][number];
-
-/** A digest result the agent kept, `hours` ago. */
-const result = (cursor: number, status: string, output: string, hours: number): Result => {
-  const at = new Date(Date.now() - hours * 3_600_000).toISOString();
-  return { cursor, runId: `run-${String(cursor)}`, workflowId: "workflow", workflowVersionId: "version", templateVersion: "template",
-    scheduledAt: at, startedAt: at, completedAt: at, source: {}, status, output, error: null };
-};
-
-const morning = "Good morning. Today: the 1:1 with Maya at 10:00, the design review at 3:00 PM in Room 4, and dinner with Sam at 7:30. Two reminders are due: call the landlord about the heating, and renew the parking permit before Friday.";
+import { hour, morning, morningLoop, phoneSource, result, scheduled } from "../../fakes/digests.ts";
 
 /** The digests panel: Workflows, Add to Workflows, Scheduled digest. */
 export async function digestsPanel(capture: Capture) {
@@ -35,15 +25,6 @@ async function briefInSight(capture: Capture) {
     await page.waitForTimeout(300);
   }
 }
-
-const hour = 3_600_000;
-
-/** The agent keeping the morning schedule, its source and `entries`, the newest a morning it missed two hours ago. */
-const scheduled = (world: Scene) => {
-  const missed = { ...result(3, "missed", "The scheduled time was missed. No backlog was executed.", 2), workflowId: morningLoop.id, workflowVersionId: morningLoop.versionId };
-  world.workflows.hosted = { entries: [result(1, "finished", morning, 26), missed], reads: 0, acknowledgements: [],
-    loops: [structuredClone(morningLoop)], sources: [phoneSource()] };
-};
 
 /** The digests panel with visible checks on and the morning schedule in focus. */
 async function focused(capture: Capture) {

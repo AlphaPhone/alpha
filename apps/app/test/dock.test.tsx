@@ -175,11 +175,12 @@ describe("Ask Alpha dock and shell navigation", () => {
     const picture = button(preview)?.querySelector("img")?.src;
     if (!picture) throw new Error("Missing attached photo");
     await press(preview);
-    const openedPhoto = () => document.querySelector<HTMLImageElement>(`[role="dialog"] img[alt="${keptPhoto.name}"]`);
+    const openedPhoto = () => document.querySelector<HTMLImageElement>(`[role="dialog"][data-screen-withheld] img[alt="${keptPhoto.name}"]`);
     await expect.poll(() => openedPhoto()?.src).toBe(picture);
     await pressOnTop("Close");
     await expect.poll(openedPhoto).toBeNull();
     expect([detent(), Boolean(button(preview))]).toEqual(["sheet", true]);
+    expect(named("Attached")?.textContent).toContain(keptPhoto.name);
 
     await showAttachments();
     await expect.poll(() => button(keptPhoto.name)).toBeDefined();

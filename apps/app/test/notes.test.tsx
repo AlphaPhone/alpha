@@ -16,6 +16,7 @@ import { Machine as PreviousNotes } from "../gen/app__notes__previous.effect.vib
 import { Machine as Recorder } from "../gen/app__notes__recording.effect.vibe";
 import { Machine as Transfer } from "../gen/app__notes__transfer.effect.vibe";
 import { Machine as Trash } from "../gen/app__notes__trash.effect.vibe";
+import { canFinished } from "../gen/app__notes__trash.ts";
 import { Machine as Voice } from "../gen/app__notes__voice.effect.vibe";
 import { Machine as List, nothing, writing as listWriting } from "../gen/app__notes.effect.vibe";
 import { Machine as Talk } from "../gen/app__voice.effect.vibe";
@@ -75,7 +76,7 @@ const rendered = (assert: () => unknown) => vi.waitFor(async () => {
 
 const control = (name: string) => rendered(() => expect(button(name)).toBeDefined());
 
-async function chooseNotesOption(menu: string, title: string, enabled = false) {
+async function shownNotesOption(menu: string, title: string, enabled = false) {
   await control(menu);
   await drawn(() => button(menu)?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
   const option = () => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((entry) => entry.textContent?.trim() === title);
@@ -83,6 +84,11 @@ async function chooseNotesOption(menu: string, title: string, enabled = false) {
     if (enabled) expect(option()?.getAttribute("aria-disabled")).toBeNull();
     else expect(option()).toBeDefined();
   });
+  return option;
+}
+
+async function chooseNotesOption(menu: string, title: string, enabled = false) {
+  const option = await shownNotesOption(menu, title, enabled);
   await drawn(() => option()?.click());
 }
 
@@ -169,6 +175,74 @@ async function startRecordingAndAskDiscard(
 }
 
 describe("Notes", () => {
+  // spec/app/notes/index.md, "Story: Leave Notes and come back"
+  it("Dismisses the proposal on Back and on Home without losing the decision awaiting me", async () => {
+    const world = scene();
+    const { alpha, runtime } = await openLoadedNotes(world);
+    const read = () => runtime.runPromise(Effect.flatMap(List, (machine) => machine.get()));
+    const proposed = { ...nothing, op: "AddFolder" as const, name: "Later", base: (await read()).shelf };
+    const present = () => drawn(() => runtime.runPromise(List.use((machine) => machine.send({ type: "showProposal", covered: false }, From.owner))));
+    await drawn(() => runtime.runPromise(List.use((machine) => machine.send({ type: "propose", c: proposed }, From.agent))));
+    await present();
+    await until(alpha, runtime, List, (state) => state.review.showing);
+    await hardware("back");
+    await until(alpha, runtime, List, (state) => !state.review.showing);
+    expect(await read()).toMatchObject({ proposed: true, proposal: proposed });
+    await present();
+    await until(alpha, runtime, List, (state) => state.review.showing);
+    await goHome(alpha);
+    await until(alpha, runtime, List, (state) => !state.review.showing);
+    await control("Notes");
+    await press("Notes");
+    await control("Open Groceries");
+    expect(await read()).toMatchObject({ proposed: true, proposal: proposed, review: { showing: false } });
+    await present();
+    await drawn(() => runtime.runPromise(List.use((machine) => machine.send({ type: "decline" }, From.owner))));
+    expect(await read()).toMatchObject({ proposed: false, declined: true, folders: [] });
+  });
+
+  // spec/app/notes/trash.md, "Story: Stay honest when an action is cut off"
+  it("Recovers the interrupted trash action number, refuses its late answer and reads the store without repeating it", async () => {
+    const world = scene();
+    world.now = Date.now();
+    const deleted = world.notes.notes.pop();
+    if (!deleted) throw new Error("The fixture needs a note to recover");
+    world.notes.trash.push({ note: deleted, deletedAt: new Date(world.now - 60_000).toISOString() });
+    const first = await openLoadedNotes(world);
+    await openRecentlyDeleted(first.alpha, first.runtime, 1);
+    await press(deleted.title);
+    await control("Recover");
+    const answer = Promise.withResolvers<void>();
+    const refresh = Promise.withResolvers<void>();
+    world.notes.interactGate = answer.promise;
+    world.notes.interactions = [];
+    try {
+      await press("Recover");
+      await rendered(() => expect(world.notes.interactions).toEqual(["restore-note"]));
+      const sent = await first.runtime.runPromise(Trash.use((machine) => machine.get()));
+      expect(sent.attempt.outcome).toBe("Sent");
+      await goHome(first.alpha);
+      await first.close();
+      world.notes.stateGate = refresh.promise;
+      const next = await openNotesFromHome(world);
+      await until(next.alpha, next.runtime, Trash, (state) => state.attempt.outcome === "Unknown");
+      const read = () => next.runtime.runPromise(Effect.flatMap(Trash, (machine) => machine.get()));
+      const pending = await read();
+      expect(pending).toMatchObject({ unsure: true, subject: sent.subject, act: "Recover", attempt: { id: sent.attempt.id } });
+      expect(canFinished(pending, sent.attempt.id, "Done", sent.revision, "Phone")).toBe(false);
+      answer.resolve();
+      await rendered(() => expect(world.notes.trash).toHaveLength(0));
+      expect((await read()).attempt.outcome).toBe("Unknown");
+      refresh.resolve();
+      await until(next.alpha, next.runtime, List, (state) => state.read.status === "Loaded" && state.version === world.notes.revision + 1);
+      await control("Open " + deleted.title);
+      expect(world.notes.interactions).toEqual(["restore-note"]);
+    } finally {
+      answer.resolve();
+      refresh.resolve();
+    }
+  });
+
   it.each([
     { row: "Enclave launch", kind: "event", destination: undefined, words: "Confirm attestation flow" },
     { row: "Design sync", kind: "reminder", destination: "Reminders", words: "Book a review with Jordan" },
@@ -493,6 +567,34 @@ describe("Notes", () => {
     await until(reopened.alpha, reopened.runtime, Editor, (s) => !s.showing && s.draft.sync === "Kept");
     expect(world.notes.notes.find((note) => note.id === "enclave")?.title).toBe("Enclave launch plan");
     await until(reopened.alpha, reopened.runtime, List, (s) => s.read.status === "Loaded" && s.version === world.notes.revision + 1);
+  });
+
+  // spec/app/notes/voice.md, "Pinning writes the chosen flag over the revision shown"
+  // spec/app/notes/index.md, "Opening Notes, or trying again, reads the owner's notes"
+  it("Rereads a saved voice note after a restart without submitting the interrupted pin twice", async () => {
+    const world = scene();
+    const first = await openSavedVoiceNote(world);
+    const answer = Promise.withResolvers<void>();
+    world.notes.interactGate = answer.promise;
+    world.notes.interactions = [];
+    const before = world.notes.revision;
+    try {
+      await chooseNotesOption("More", "Pin", true);
+      await rendered(() => expect(world.notes.interactions).toEqual(["update-note"]));
+      await goHome(first.alpha);
+      await first.close();
+      answer.resolve();
+      await rendered(() => expect(world.notes.revision).toBe(before + 1));
+      const next = await openLoadedNotes(world);
+      expect((await next.runtime.runPromise(Voice.use((voice) => voice.get()))).showing).toBe(false);
+      await control("Open Design sync");
+      await press("Open Design sync");
+      await until(next.alpha, next.runtime, Voice, (state) => state.showing && state.revision === world.notes.revision + 1);
+      await shownNotesOption("More", "Unpin", true);
+      expect(world.notes.interactions).toEqual(["update-note"]);
+    } finally {
+      answer.resolve();
+    }
   });
 
   it('Pins the exact saved voice note from More (spec/app/notes/voice.md, "Pinning writes the chosen flag over the revision shown")', async () => {
@@ -1566,6 +1668,7 @@ describe("Notes", () => {
     await until(alpha, runtime, List, (state) => state.owner === expected && state.read.status === "Loaded");
   }
 
+  // spec/kit/draft.md, "Story: Keep what I am writing"
   it('Keeps unsaved edits across Back and Home, then isolates drafts and listed notes for another owner (spec/app/notes/editor.md, "Story: Leave the editor"; spec/app/notes/editor.md, "Story: Another owner never sees my draft"; spec/app/notes/index.md, "Story: Another owner never sees my notes")', async () => {
     const world = scene();
     world.notes.interactGate = new Promise(() => {});

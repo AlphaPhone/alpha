@@ -318,6 +318,7 @@ effect function pinned(at: Point): Ev!!Atlas {
 }
 
 // spec/app/maps/index.md, "Routes are asked for the place on screen, under the trip's newest ticket"
+// spec/app/maps/navigation.md, "Story: Reroute"
 effect function planned(ticket: number, origin: Origin, travel: Travel, place: number, start: Point): Ev!!(Cloud | Time | Screen.Machine | Atlas) {
   const store = try Atlas
   const from = origin === "MyLocation" ? store.snapshot().here?.at : origin === "Unset" ? undefined : start

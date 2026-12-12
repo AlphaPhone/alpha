@@ -538,6 +538,14 @@ describe("Phone on an Alpha image", () => {
     const signed = [...document.querySelectorAll('[aria-label="Ask Alpha"] article')].filter((row) => row.textContent?.includes("You have 1 new voicemail."));
     expect(signed).toHaveLength(0);
 
+    world.telephony.live = [{ id: "incoming", state: "ringing", connectedAt: null }];
+    world.telephony.report();
+    await until(alpha, alpha.runtime, Comms, (state) => state.height === "SheetOpen" && state.ring === "incoming");
+    expect(button("End call")).toBeUndefined();
+    world.telephony.live = [];
+    world.telephony.report();
+    await until(alpha, alpha.runtime, Comms, (state) => state.height === "SheetOpen" && state.ring === "");
+
     // spec/app/phone/index.md, "The Voicemail tab is offered only while the carrier's visual voicemail is ready"
     world.telephony.carrier = "unconfigured";
     await hardware("home");

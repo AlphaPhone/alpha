@@ -3,10 +3,8 @@ import { Alert, Button } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
 import type { Machine } from "../../gen/app__sample__size.effect.vibe";
 import { useMachine } from "../../gen/app__sample__size.react.ts";
-import { useTimed } from "../../src/runtime/react.ts";
-import { untimed } from "../../src/runtime/reactor.vibe";
-import type { Time } from "../../src/runtime/time.vibe";
-import * as From from "../../src/runtime/senders.auth.vibe";
+import { useTimed } from "../runtime/ui.tsx";
+import { type Time, From, untimed } from "../runtime/index.vibe";
 
 export interface TextSizeProps {
   /** Provides the text size machine, `size` of size.vibe, and Alpha's time, at which `can` is asked. */
@@ -24,7 +22,7 @@ export function TextSize({ runtime }: TextSizeProps) {
       {state.unkept && <Alert variant="warn">The phone did not keep that size</Alert>}
       {sizes.map((percent) => {
         const choose = { type: "choose", percent, at: untimed } as const;
-        return can(choose, "Owner") && <Button key={percent} variant="outline" onClick={() => void send(choose, From.owner)}>{`Text at ${percent}%`}</Button>;
+        return can(choose, "Owner") && <Button data-story='spec/app/sample/size.md, "Story: Read Alpha at my size"' data-quint="choose" key={percent} variant="outline" onClick={() => void send(choose, From.owner)}>{`Text at ${percent}%`}</Button>;
       })}
     </section>
   );

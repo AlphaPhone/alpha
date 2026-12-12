@@ -34,6 +34,48 @@ it('Returns from the drawer preview and opens Notes from Home (spec/app/home/ind
   await phone.locator('[data-alpha-view="Notes"]').waitFor();
 });
 
+it('Reviews the newest missed morning digest and requests it once (spec/app/digests/schedules.md, "Story: Run a missed digest")', async () => {
+  const { action, phone } = await preview("index");
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  await button("Workflows").click();
+  await button("Add to Workflows").click();
+  await phone.getByRole("button", { name: /^Scheduled digest/ }).click();
+  const morning = phone.getByRole("button", { name: /^Morning digest/ });
+  const evening = phone.getByRole("button", { name: /^Evening digest/ });
+  const offer = action("reviewRunNow").and(button("Run missed digest"));
+  const results = phone.locator('[data-proto-id="wf-dig-results"]');
+  await results.getByText(/Missed Today/).waitFor();
+  const kept = await results.innerText();
+  await evening.click();
+  await button("Resume").waitFor();
+  expect(await button("Run missed digest").count()).toBe(0);
+  await morning.click();
+  await offer.waitFor();
+  await button("Pause").click();
+  await phone.getByRole("dialog").getByRole("button", { name: "Pause" }).click();
+  expect(await button("Run missed digest").count()).toBe(0);
+  await button("Resume").click();
+  await phone.getByRole("dialog").getByRole("button", { name: "Resume" }).click();
+  await offer.waitFor();
+  await button("Schedule digest").click();
+  expect(await button("Run missed digest").count()).toBe(0);
+  await button("Cancel").click();
+  await offer.click();
+  const review = phone.getByRole("dialog", { name: "Run missed “Morning digest” now?" });
+  await review.getByText("Runs missed digest once.").waitFor();
+  expect(await offer.count()).toBe(0);
+  await action("cancelRunNow").and(button("Cancel")).click();
+  await offer.click();
+  expect(await results.innerText()).toBe(kept);
+  await action("confirmRunNow").and(button("Run now")).click();
+  await phone.getByText("Morning digest requested", { exact: true }).waitFor();
+  expect(await review.count()).toBe(0);
+  await evening.click();
+  await morning.click();
+  expect(await button("Run missed digest").count()).toBe(0);
+  expect(await results.innerText()).toBe(kept);
+});
+
 it('Offers to send only a nonblank draft (spec/app/assistant/composer.md, "Story: Keep what I am writing")', async () => {
   const { action, phone } = await preview("assistant");
   const field = action("edit").and(phone.getByRole("textbox", { name: "Ask Alpha" }));

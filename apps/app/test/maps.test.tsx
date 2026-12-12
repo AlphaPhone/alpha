@@ -8,6 +8,7 @@ import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe
 import { Machine as Reply } from "../gen/app__assistant__reply.effect.vibe";
 import { alwaysTheTripKeepsItsRules, alwaysTheConnectionKeepsItsRules } from "../gen/app__maps.ts";
 import { Machine as Screen, type Maps as ScreenState } from "../gen/app__maps.effect.vibe";
+import { alwaysTheConnectionKeepsItsRules, alwaysTheTripKeepsItsRules, canAnswerRoute } from "../gen/app__maps.ts";
 import { Machine as Credits } from "../gen/app__maps__credits.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Canvas } from "../gen/app__shell__keyboard.effect.vibe";
@@ -118,6 +119,53 @@ async function startHarbourGuidance(world: ReturnType<typeof scene>, ready: (s: 
 }
 
 describe("Maps on a phone", () => {
+  // spec/app/maps/navigation.md, "Story: Reroute"
+  // spec/app/maps/index.md, "Story: Keep the trip's and the connection's rules"
+  it("Keeps directions on screen while rerouting and refuses the old journey's late route", async () => {
+    const world = { ...scene(), phone: true };
+    const { alpha, runtime } = await startHarbourGuidance(world, (s) => s.trip.guidance === "Going" && s.link.locator === "Guide" && s.trip.service === "Running");
+    const snapshot = async () => {
+      const state = await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
+      expect(alwaysTheTripKeepsItsRules(state)).toBe(true);
+      expect(alwaysTheConnectionKeepsItsRules(state)).toBe(true);
+      return state;
+    };
+    const previous = (await snapshot()).trip;
+    const delayed = Promise.withResolvers<void>();
+    onTestFinished(() => delayed.resolve());
+    world.maps.routeAnswer = delayed.promise;
+    const from = { latitude: 43.735, longitude: 7.415 };
+    world.maps.routes = [cloudRoute("detour", from, harbour.coordinate, 950, 5)];
+    move(world.maps, from.latitude, from.longitude, 8, world.now);
+    await until(alpha, runtime, Screen, (s) => s.trip.rerouting);
+    await vi.waitFor(() => expect(world.maps.asked.filter((r) => r.path.endsWith("/routes"))).toHaveLength(2));
+    expect(document.body.textContent).toContain("Rerouting");
+    const pending = (await snapshot()).trip;
+    expect([pending.route, pending.turns, pending.journey]).toEqual([previous.route, previous.turns, previous.journey]);
+    delayed.resolve();
+    await until(alpha, runtime, Screen, (s) => !s.trip.rerouting && s.trip.route === pending.plan.ticket && s.trip.turns === 5);
+    expect(document.body.textContent).not.toContain("Rerouting");
+    const replacement = (await snapshot()).trip;
+    expect(replacement.route).not.toBe(previous.route);
+    const late = Promise.withResolvers<void>();
+    onTestFinished(() => late.resolve());
+    world.maps.routeAnswer = late.promise;
+    move(world.maps, 43.724, 7.433, 8, world.now);
+    await until(alpha, runtime, Screen, (s) => s.trip.rerouting);
+    await vi.waitFor(() => expect(world.maps.asked.filter((r) => r.path.endsWith("/routes"))).toHaveLength(3));
+    const stale = (await snapshot()).trip.plan.ticket;
+    await press("End navigation");
+    await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Stopped");
+    world.maps.here = { ...from, accuracy: 8 };
+    await press("Start");
+    await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Going" && s.trip.journey > previous.journey);
+    late.resolve();
+    await drawn(() => undefined);
+    const restarted = await snapshot();
+    expect(canAnswerRoute(restarted, stale, true, 5, 1)).toBe(false);
+    expect(restarted.trip.route).toBe(replacement.route);
+  });
+
   it.each(["completed reply", "card tap"])('Passes the directions to the nearest Starbucks to standalone Maps via %s (spec/app/maps/index.md, "Story: Let the agent help with Maps"; spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows")', async (opensFrom) => {
     const world = { ...scene(), phone: true };
     const originalUrl = window.location.href;

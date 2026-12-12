@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
+import ai.alphacompute.alphaphone.AlphaApplication;
 import ai.alphacompute.alphaphone.BuildConfig;
 import android.Manifest;
 import android.content.BroadcastReceiver;
@@ -43,6 +44,7 @@ public final class AlphaBootReceiver extends BroadcastReceiver {
             return;
         }
         Context appContext = context.getApplicationContext();
+        AlphaApplication.ensureUnlockedInit(context);
         if (Intent.ACTION_BOOT_COMPLETED.equals(action) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
             AlphaAgentService.clearOwnerStopped(appContext);
         }

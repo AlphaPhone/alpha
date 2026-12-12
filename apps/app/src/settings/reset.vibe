@@ -22,6 +22,7 @@ effect function reviewOf(ticket: number): Event!! {
 
 function carry(fx: Out): Job<Event, never, SentBy<Sender>> {
   return match (fx) {
+    // spec/app/account/session.md, "Story: Erase Alpha"
     when { tag: "ReviewReset", let review }: answer("review", reviewOf(review), { type: "giveUpOnReview", now: untimed }, From.phone);
   }
 }

@@ -18,6 +18,7 @@ public final class ReversibleProfileControllerTest {
         if (!condition) throw new AssertionError(message);
     }
 
+    // spec/app/control/profile.md, "Story: Enforce reversible profile invariants"
     @Test
     public void testReadPreviewApplyRestorePreservesManualEditsIdempotently() {
         Map<ReversibleProfileController.SettingKey, String> initial = new EnumMap<>(ReversibleProfileController.SettingKey.class);

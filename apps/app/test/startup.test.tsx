@@ -9,7 +9,7 @@ import { Install, attemptsOf } from "../src/runtime/attempts.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
-import { Machine as Startup } from "../gen/app__startup.effect.vibe";
+import { Machine as Startup, Rejected as StartupRejected } from "../gen/app__startup.effect.vibe";
 import * as AccessGen from "../gen/app__startup__access.ts";
 import { Machine as Access } from "../gen/app__startup__access.effect.vibe";
 import * as JournalGen from "../gen/app__startup__journal.ts";
@@ -194,6 +194,39 @@ describe("startup", () => {
     expect([current.assistant, current.route, world.launcher.finishedTasks]).toEqual(["Full", replaced.route, 0]);
   });
 
+  it('Takes an assistant call once and permits listening only for fresh trusted voice calls (spec/app/startup/index.md, "Story: Be called up as the assistant"; spec/app/startup/call.md, "Story: Listen only when I just asked for it")', async () => {
+    underAct();
+    const world = { ...scene(), phone: true, image: true };
+    world.launcher.assistant = true;
+    const { alpha } = await open(world, startupMounts());
+    await until(alpha, alpha.runtime, Startup, (s) => s.assistant && s.connection !== "Pending");
+    const call = { type: "summon", origin: "WakeWord", trusted: true, locked: false, cold: false, at: 0, account: 7 } as const;
+    const take = { type: "take", over: false, account: 7, now: 0 } as const;
+    const receive = (event: unknown) => alpha.runtime.runPromise(Effect.flatMap(Startup, (machine) => machine.receive(event)));
+    await drawn(async () => {
+      await receive(call);
+      await receive({ ...call, origin: "Gesture" });
+      expect((await receive(take)).out).toEqual([{ tag: "Raise", origin: "Gesture", listening: false, cold: false }]);
+    });
+    await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Full");
+    const duplicate = await alpha.runtime.runPromise(Effect.flatMap(Startup, (machine) => Effect.flip(machine.receive(take))));
+    expect(duplicate).toBeInstanceOf(StartupRejected);
+    expect([world.voice.startCloudSpeechCalls, world.voice.startLiveCaptureCalls]).toEqual([0, 0]);
+    await drawn(async () => {
+      for (const request of [{ ...call, trusted: false }, { ...call, locked: true }, { ...call, account: 8 }]) {
+        await receive(request);
+        expect((await receive(take)).out).toEqual([{ tag: "Raise", origin: "WakeWord", listening: false, cold: false }]);
+      }
+      await receive(call);
+      expect((await receive(take)).out).toEqual([{ tag: "Raise", origin: "WakeWord", listening: true, cold: false }]);
+      await receive(call);
+    });
+    await later(alpha, 5001);
+    await drawn(async () => {
+      expect((await receive(take)).out).toEqual([{ tag: "Raise", origin: "WakeWord", listening: false, cold: false }]);
+    });
+  });
+
   // spec/app/startup/access.md, "Story: Walk through each access in order"; spec/app/startup/access.md, "Story: Be asked when Alpha is ready for it"
   it("Walks permissions in fixed order once the owner is signed in, and keeps the saved progress through a restart (spec/app/startup/access.md, \"Story: Walk through each access in order\"; spec/app/startup/access.md, \"Story: Be asked when Alpha is ready for it\")", async () => {
     underAct();
@@ -254,8 +287,13 @@ describe("startup", () => {
       await until(second.alpha, second.alpha.runtime, Access, (s) => AccessGen.completed(s) || AccessGen.canSkip(s, "Owner"));
       if (button("Skip")) await press("Skip");
     }
+    // spec/app/startup/finish.md, "Story: Hear that all is set"
     await until(second.alpha, second.alpha.runtime, Access, (s) => AccessGen.panel(s) === "AllSet" && s.finish.trouble === "ConnectionFailed");
+    expect(document.body.textContent).toContain("All set");
     expect(document.body.textContent).toContain("Connection failed");
+    await press("Done");
+    await until(second.alpha, second.alpha.runtime, Access, (s) => AccessGen.panel(s) === "Hidden");
+    await expect.poll(() => document.body.textContent).not.toContain("All set");
   });
 
   it("Asks nothing on a phone where Android already allows every access, and stops only at one it does not (spec/app/startup/access.md, \"An access Android already allows passes by itself, as continued, unless Android's prompt or a request is waiting\"; spec/app/image/index.md, \"Story: Start a fresh phone with nothing to allow\")", async () => {

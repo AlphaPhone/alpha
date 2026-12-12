@@ -2245,6 +2245,7 @@ const bridgeEvents = hearing(
         if (event.reason === "ended") return undefined
         if (event.reason === "call-active") return { type: "callInterrupted", session: event.session, foreground: try (try Device).showing() }
         if (event.reason === "insufficient_credits") return try stopForFunds(event.session, (try voice.get()).turn)
+        // spec/app/voice/route.md, "Story: Keep talking when the network fails"
         const classified = event.fault !== undefined
           ? { fault: event.fault, waitMs: event.waitMs ?? 0 }
           : classifyVoiceFault(event.cause ?? event.reason, (try voice.get()).network)
