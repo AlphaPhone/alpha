@@ -59,7 +59,7 @@ internal class MessagesTask(application: Application) : AndroidViewModel(applica
         replyDraftClient = BinderMessagesReplyDraftClient(probe = broker),
         notificationController = notifications,
     )
-    var pendingIntent: Intent? = null
+    var pendingIntent by mutableStateOf<Intent?>(null)
 
     init {
         notifications.ensureChannel()
@@ -140,8 +140,25 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                                 mounts.searchPills.placed(pill, visible)
                                 currentScreen()
                             },
-                            onOpenThread = store::openThread,
+                            onOpenThread = { id ->
+                                if (store.uiState.value === uiState && ready && isActivityResumed) {
+                                    store.openThread(id)
+                                    requestRefresh()
+                                }
+                            },
                             onCloseThread = store::closeThread,
+                            onRetry = ::requestRefresh,
+                            onEarlier = {
+                                store.loadEarlier()
+                                requestRefresh()
+                            },
+                            visible = isActivityResumed && ready && task.pendingIntent == null,
+                            onShown = { ids ->
+                                store.acknowledgeShown(uiState, ids) {
+                                    isActivityResumed && verifiedOwner == owner &&
+                                        (transport.ownerSession.value?.ownerScope ?: DEVICE_DRAFTS) == owner
+                                }
+                            },
                             onComposerChange = store::updateComposer,
                             canSend = {
                                 isActivityResumed && verifiedOwner == owner &&
@@ -227,15 +244,18 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
         smsChangeJob?.cancel()
         smsRefreshJob = lifecycleScope.launch {
             for (request in refreshRequests) {
-                if (!store.refreshOffMainThread()) {
+                val queued = task.pendingIntent
+                val notice = MessageNotice.fromEntry(queued?.component?.className, queued?.dataString)
+                if (!store.refreshOffMainThread(target = notice)) {
                     requestRefresh()
                     continue
                 }
-                if (verifiedOwner == null || verifiedOwner != store.uiState.value.draftOwner) continue
-                task.pendingIntent?.let { queued ->
-                    task.pendingIntent = null
-                    handleIntent(queued)
-                }
+                if (!isActivityResumed || verifiedOwner == null || verifiedOwner != store.uiState.value.draftOwner ||
+                    queued == null || task.pendingIntent !== queued
+                ) continue
+                if (notice != null && !store.canReadConversationRows(store.uiState.value)) continue
+                task.pendingIntent = null
+                if (notice != null) store.openNotice(notice) else handleIntent(queued)
             }
         }
         smsChangeJob = lifecycleScope.launch {

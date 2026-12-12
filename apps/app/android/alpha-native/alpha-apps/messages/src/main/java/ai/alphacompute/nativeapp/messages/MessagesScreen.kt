@@ -79,6 +79,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,6 +99,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -114,6 +116,10 @@ internal fun MessagesScreen(
     onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onOpenThread: (String) -> Unit,
     onCloseThread: () -> Unit,
+    onRetry: () -> Unit,
+    onEarlier: () -> Unit,
+    visible: Boolean,
+    onShown: suspend (Set<String>) -> Unit,
     onComposerChange: (String) -> Unit,
     canSend: () -> Boolean,
     onSubmitted: () -> Unit,
@@ -135,6 +141,8 @@ internal fun MessagesScreen(
             onSearchChange = onSearchChange,
             onSearchPillPlaced = onSearchPillPlaced,
             onOpenThread = onOpenThread,
+            onEarlier = onEarlier,
+            onRetry = onRetry,
             onOpenDraft = { if (it.isEmpty()) onNewChatDialogChange(true) else onStartChat("", it, "") },
             onDismissDigest = onDismissDigest,
             onNewChatClick = { onNewChatDialogChange(true) },
@@ -143,6 +151,12 @@ internal fun MessagesScreen(
     } else {
         ConversationThreadScreen(
             thread = activeThread,
+            visible = visible && uiState.newChatDraft == null && uiState.dataSource == MessagesDataSource.SYSTEM_TELEPHONY,
+            onShown = onShown,
+            noticeAnchor = uiState.noticeAnchor,
+            hasEarlier = uiState.earlierMessages,
+            onEarlier = onEarlier,
+            status = { MessageReadStatus(uiState, onRetry) },
             readVisit = uiState.readConversationVisit,
             composerText = uiState.composerText,
             attachmentVisit = uiState.attachmentVisit,
@@ -179,12 +193,24 @@ internal fun MessagesScreen(
 }
 
 @Composable
+private fun MessageReadStatus(state: MessagesUiState, onRetry: () -> Unit) {
+    val text = when {
+        state.dataSource == MessagesDataSource.PROVIDER_UNAVAILABLE -> "Could not refresh messages."
+        state.noticeMissing -> "This message is no longer available."
+        else -> return
+    }
+    TextButton(onClick = onRetry, modifier = Modifier.fillMaxWidth()) { Text("$text Retry") }
+}
+
+@Composable
 private fun ConversationListScreen(
     uiState: MessagesUiState,
     mounts: MessagesScreenMounts,
     onSearchChange: (String) -> Unit,
     onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onOpenThread: (String) -> Unit,
+    onRetry: () -> Unit,
+    onEarlier: () -> Unit,
     onOpenDraft: (String) -> Unit,
     onDismissDigest: () -> Unit,
     onNewChatClick: () -> Unit,
@@ -206,8 +232,9 @@ private fun ConversationListScreen(
     val visibleThreads = remember(uiState.threads, uiState.searchQuery) {
         MessagesOrganizer.filterThreads(uiState.threads, uiState.searchQuery)
     }
-    val digestSubtitle = remember(uiState.threads, uiState.digestDismissed) {
-        if (uiState.digestDismissed) null else MessagesOrganizer.buildGroupedNotificationSummary(uiState.threads)
+    val digestSubtitle = remember(uiState.threads, uiState.digestDismissed, uiState.unreadTotal) {
+        if (uiState.digestDismissed) null
+        else MessagesOrganizer.buildGroupedNotificationSummary(uiState.threads, uiState.unreadTotal)
     }
 
     Scaffold(
@@ -238,6 +265,7 @@ private fun ConversationListScreen(
                 if (uiState.newChatDraft == null && uiState.searchQuery.isBlank() && uiState.draftOwner != null) {
                     SavedMessageDrafts(uiState.draftOwner, onOpenDraft)
                 }
+                MessageReadStatus(uiState, onRetry)
             }
         },
         floatingActionButton = {
@@ -346,7 +374,7 @@ private fun ConversationListScreen(
                 }
             }
 
-            if (visibleThreads.isEmpty()) {
+            if (visibleThreads.isEmpty() && uiState.dataSource != MessagesDataSource.PROVIDER_UNAVAILABLE) {
                 item(key = "messages-empty") {
                     Column(
                         modifier = Modifier
@@ -409,6 +437,11 @@ private fun ConversationListScreen(
                         if (thread.canOpenReadConversation()) mounts.row(row.mount, true)
                     },
                 )
+            }
+            if (uiState.moreThreads) {
+                item(key = "earlier-threads") {
+                    TextButton(onClick = onEarlier, modifier = Modifier.fillMaxWidth()) { Text("Load earlier conversations") }
+                }
             }
         }
     }
@@ -525,6 +558,12 @@ private fun ConversationRow(
 @Composable
 private fun ConversationThreadScreen(
     thread: MessageThread,
+    visible: Boolean,
+    onShown: suspend (Set<String>) -> Unit,
+    noticeAnchor: MessageNotice?,
+    hasEarlier: Boolean,
+    onEarlier: () -> Unit,
+    status: @Composable () -> Unit,
     readVisit: ReadConversationVisit?,
     composerText: String,
     revision: Long,
@@ -568,10 +607,26 @@ private fun ConversationThreadScreen(
         }
         SideEffect { reportReadThread() }
     }
-    LaunchedEffect(thread.messages.size) {
-        if (thread.messages.isNotEmpty()) {
-            listState.animateScrollToItem(thread.messages.lastIndex)
-        }
+    val lastId = thread.messages.lastOrNull()?.id
+    var positioned by remember(visit, noticeAnchor, lastId) { mutableStateOf(false) }
+    LaunchedEffect(visit, noticeAnchor, lastId) {
+        if (thread.messages.isEmpty()) return@LaunchedEffect
+        val target = noticeAnchor?.let { notice -> thread.messages.indexOfFirst { it.notice == notice } }
+        val index = target?.takeIf { it >= 0 } ?: thread.messages.lastIndex
+        listState.scrollToItem(index + if (hasEarlier) 1 else 0)
+        positioned = true
+    }
+    val report by rememberUpdatedState(onShown)
+    val acknowledge = visible && positioned && readVisit == null && attachmentVisit == null &&
+        LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(acknowledge, thread, visit) {
+        if (!acknowledge) return@LaunchedEffect
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            if (listState.isScrollInProgress) emptySet() else layout.visibleItemsInfo.mapNotNullTo(mutableSetOf()) {
+                if (it.offset < layout.viewportEndOffset && it.offset + it.size > layout.viewportStartOffset) it.key as? String else null
+            }
+        }.collect { ids -> if (ids.isNotEmpty()) report(ids) }
     }
 
     Scaffold(
@@ -643,6 +698,7 @@ private fun ConversationThreadScreen(
                 },
             )
             HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            status()
             }
         },
         bottomBar = {
@@ -780,6 +836,11 @@ private fun ConversationThreadScreen(
                 }),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         ) {
+            if (hasEarlier) {
+                item(key = "earlier-messages") {
+                    TextButton(onClick = onEarlier, modifier = Modifier.fillMaxWidth()) { Text("Load earlier messages") }
+                }
+            }
             itemsIndexed(thread.messages, key = { _, msg -> msg.id }) { index, msg ->
                 val prev = thread.messages.getOrNull(index - 1)
                 val next = thread.messages.getOrNull(index + 1)

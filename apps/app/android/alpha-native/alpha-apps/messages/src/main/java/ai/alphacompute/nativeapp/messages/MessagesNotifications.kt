@@ -7,7 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
+import androidx.core.net.toUri
 import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -25,6 +25,31 @@ data class MessagesNotificationChannelSpec(
     val showBadge: Boolean = true,
 )
 
+/** Provider rows are independent across SMS and MMS. Their original timestamp guards ID reuse. */
+data class MessageNotice(val mms: Boolean, val row: Long, val atMs: Long) {
+    init {
+        require(row > 0 && atMs > 0 && (!mms || atMs % 1_000L == 0L))
+    }
+
+    val messageId get() = (if (mms) "mms-" else "sms-") + row
+    val tag get() = "$messageId-$atMs"
+    val route get() = "alpha-message://open/$tag"
+
+    companion object {
+        const val ENTRY = "ai.alphacompute.nativeapp.messages.MessageNoticeEntry"
+        const val NOTIFICATION_ID = 4100
+
+        fun fromEntry(component: String?, route: String?): MessageNotice? {
+            if (component != ENTRY || route == null) return null
+            val parts = route.removePrefix("alpha-message://open/").split('-')
+            if (parts.size != 3) return null
+            return runCatching {
+                MessageNotice(parts[0] == "mms", parts[1].toLong(), parts[2].toLong())
+            }.getOrNull()?.takeIf { it.route == route }
+        }
+    }
+}
+
 data class IncomingSmsNotificationPayload(
     val notificationId: Int,
     val channelId: String,
@@ -33,6 +58,7 @@ data class IncomingSmsNotificationPayload(
     val body: String,
     val timestampMs: Long,
     val badgeCount: Int,
+    val notice: MessageNotice? = null,
 )
 
 object MessagesNotificationContract {
@@ -83,21 +109,18 @@ object MessagesNotificationContract {
 
 interface MessagesNotificationController {
     fun ensureChannel()
-    fun cancelForAddress(address: String)
-    fun cancelAll()
+    fun cancelShown(notice: MessageNotice)
 }
 
 object NoOpMessagesNotificationController : MessagesNotificationController {
     override fun ensureChannel() = Unit
-    override fun cancelForAddress(address: String) = Unit
-    override fun cancelAll() = Unit
+    override fun cancelShown(notice: MessageNotice) = Unit
 }
 
 interface MessagesNotificationSink {
     fun ensureChannel(spec: MessagesNotificationChannelSpec)
     fun post(payload: IncomingSmsNotificationPayload)
-    fun cancel(notificationId: Int)
-    fun cancelAll()
+    fun cancel(notice: MessageNotice)
 }
 
 class MessagesNotificationHelper(
@@ -111,7 +134,7 @@ class MessagesNotificationHelper(
         sink.ensureChannel(MessagesNotificationContract.defaultChannelSpec)
     }
 
-    fun notifyIncomingMedia(sender: String?, timestampMs: Long) {
+    fun notifyIncomingMedia(sender: String?, timestampMs: Long, notice: MessageNotice? = null) {
         if (!hasPostNotificationsPermission()) return
         ensureChannel()
         val address = sender.orEmpty().trim()
@@ -125,6 +148,7 @@ class MessagesNotificationHelper(
                 body = "Multimedia message",
                 timestampMs = timestampMs,
                 badgeCount = queryUnreadSmsCount().coerceAtLeast(1),
+                notice = notice,
             ),
         )
     }
@@ -167,6 +191,7 @@ class MessagesNotificationHelper(
                 body = body,
                 timestampMs = latest.dateEpochMs,
                 badgeCount = badgeCount,
+                notice = latest.notice,
             )
             sink.post(payload)
             posted += payload
@@ -174,14 +199,7 @@ class MessagesNotificationHelper(
         return posted
     }
 
-    override fun cancelForAddress(address: String) {
-        if (address.isBlank()) return
-        sink.cancel(MessagesNotificationContract.notificationIdForAddress(address))
-    }
-
-    override fun cancelAll() {
-        sink.cancelAll()
-    }
+    override fun cancelShown(notice: MessageNotice) = sink.cancel(notice)
 }
 
 internal fun hasAndroidPostNotificationsPermission(context: Context): Boolean {
@@ -216,11 +234,10 @@ class AndroidMessagesNotificationSink(
         ) {
             return
         }
-        val openIntent = Intent(appContext, MessagesActivity::class.java).apply {
-            if (payload.address.isNotBlank()) {
-                action = Intent.ACTION_SENDTO
-                data = Uri.fromParts("smsto", payload.address, null)
-            }
+        val target = payload.notice ?: return
+        val openIntent = Intent().apply {
+            setClassName(appContext, MessageNotice.ENTRY)
+            data = target.route.toUri()
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -242,31 +259,21 @@ class AndroidMessagesNotificationSink(
             .setNumber(payload.badgeCount)
             .setWhen(payload.timestampMs)
             .setShowWhen(true)
-            .setAutoCancel(true)
+            .setAutoCancel(false)
             .setContentIntent(openPendingIntent)
             .build()
         try {
-            NotificationManagerCompat.from(appContext).notify(payload.notificationId, notification)
+            NotificationManagerCompat.from(appContext).notify(target.tag, MessageNotice.NOTIFICATION_ID, notification)
         } catch (err: SecurityException) {
             Log.w(MESSAGES_NOTIF_LOG_TAG, "Skipping incoming SMS notification without POST_NOTIFICATIONS", err)
         }
     }
 
-    override fun cancel(notificationId: Int) {
+    override fun cancel(notice: MessageNotice) {
         try {
-            NotificationManagerCompat.from(appContext).cancel(notificationId)
+            NotificationManagerCompat.from(appContext).cancel(notice.tag, MessageNotice.NOTIFICATION_ID)
         } catch (err: SecurityException) {
-            Log.w(MESSAGES_NOTIF_LOG_TAG, "Failed to cancel SMS notification $notificationId", err)
-        }
-    }
-
-    override fun cancelAll() {
-        try {
-            val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
-            manager.activeNotifications.filter { it.notification.channelId == MessagesNotificationContract.CHANNEL_ID }
-                .forEach { manager.cancel(it.tag, it.id) }
-        } catch (err: SecurityException) {
-            Log.w(MESSAGES_NOTIF_LOG_TAG, "Failed to cancel all SMS notifications", err)
+            Log.w(MESSAGES_NOTIF_LOG_TAG, "Could not dismiss the displayed message", err)
         }
     }
 }

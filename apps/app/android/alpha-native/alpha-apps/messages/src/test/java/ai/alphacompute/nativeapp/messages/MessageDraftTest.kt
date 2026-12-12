@@ -33,7 +33,7 @@ class MessageDraftTest {
         var rows = listOf(thread, thread.copy(id = "sys-thread-2"))
         val provider = object : SmsSystemProvider by NoOpSmsSystemProvider() {
             override fun permissionsSnapshot() = SmsPermissionsSnapshot(readSms = true)
-            override fun readSystemThreads(): List<MessageThread> = rows
+            override fun readPage(limit: Int, activeThreadId: String?, target: MessageNotice?): MessagePage = MessagePage(rows)
         }
         val store = MessagesStore(provider)
         store.refreshFromSystemTelephony()

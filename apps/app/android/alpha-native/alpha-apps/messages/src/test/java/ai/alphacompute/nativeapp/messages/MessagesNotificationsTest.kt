@@ -1,6 +1,12 @@
 package ai.alphacompute.nativeapp.messages
 
 import android.app.NotificationManager
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -12,8 +18,7 @@ class MessagesNotificationsTest {
     private class RecordingNotificationSink : MessagesNotificationSink {
         val channels = mutableListOf<MessagesNotificationChannelSpec>()
         val posted = mutableListOf<IncomingSmsNotificationPayload>()
-        val cancelledIds = mutableListOf<Int>()
-        var cancelAllCount = 0
+        val cancelled = mutableListOf<MessageNotice>()
 
         override fun ensureChannel(spec: MessagesNotificationChannelSpec) {
             channels += spec
@@ -23,12 +28,8 @@ class MessagesNotificationsTest {
             posted += payload
         }
 
-        override fun cancel(notificationId: Int) {
-            cancelledIds += notificationId
-        }
-
-        override fun cancelAll() {
-            cancelAllCount += 1
+        override fun cancel(notice: MessageNotice) {
+            cancelled += notice
         }
     }
 
@@ -37,14 +38,16 @@ class MessagesNotificationsTest {
         var threads: List<MessageThread> = emptyList(),
     ) : SmsSystemProvider {
         var writesAllowed = true
+        var unavailable = false
         val markedRead = mutableListOf<String>()
         val sent = mutableListOf<Pair<String, String>>()
 
         override fun permissionsSnapshot(): SmsPermissionsSnapshot = perms
 
-        override fun readSystemThreads(): List<MessageThread>? = if (perms.readSms) threads else null
+        override fun readPage(limit: Int, activeThreadId: String?, target: MessageNotice?): MessagePage? =
+            if (perms.readSms && !unavailable) MessagePage(threads) else null
 
-        override fun markThreadRead(threadId: String): Boolean {
+        override fun markShownRead(threadId: String, notice: MessageNotice): Boolean {
             markedRead += threadId
             return writesAllowed
         }
@@ -197,20 +200,23 @@ class MessagesNotificationsTest {
     }
 
     @Test
-    fun multimediaAndTextShareBadgeAndCancellationIdentityAndRedactCodes() {
+    fun multimediaAndTextShareBadgeButKeepDistinctReadReceiptsAndRedactCodes() {
         val sink = RecordingNotificationSink()
         val helper = MessagesNotificationHelper(sink, { true }, { null }, { 2 })
-        helper.notifyIncomingMedia("+14155550142", 1_765_240_060_000L)
+        val media = MessageNotice(true, 42, 1_765_240_060_000L)
+        val text = MessageNotice(false, 42, 1_765_240_070_000L)
+        helper.notifyIncomingMedia("+14155550142", media.atMs, media)
         helper.notifyIncomingMessages(
-            listOf(SmsPersistenceRecord("+14155550142", "Code 453100", 1_765_240_070_000L, 1, 0, 0)),
+            listOf(SmsPersistenceRecord("+14155550142", "Code 453100", text.atMs, 1, 0, 0, text)),
         )
         assertEquals(2, sink.posted.size)
         assertEquals("Multimedia message", sink.posted.first().body)
         assertFalse(sink.posted.last().body.contains("453100"))
         assertEquals(sink.posted.first().notificationId, sink.posted.last().notificationId)
         assertTrue(sink.posted.all { it.badgeCount == 2 })
-        helper.cancelForAddress("+14155550142")
-        assertEquals(sink.posted.last().notificationId, sink.cancelledIds.single())
+        assertEquals(listOf(media, text), sink.posted.map { it.notice })
+        helper.cancelShown(text)
+        assertEquals(text, sink.cancelled.single())
     }
 
     @Test
@@ -234,115 +240,133 @@ class MessagesNotificationsTest {
         assertTrue(sink.posted.isEmpty())
     }
 
+    private fun unreadThread(threadId: String, address: String, vararg rows: MessageNotice) = MessageThread(
+        threadId, "Maya", address, MessageTransportKind.SMS, 120L, "Now", rows.size,
+        messages = rows.map { MessageBubble(it.messageId, false, "Hey", "Now", unread = true, notice = it) },
+    )
+
     @Test
-    fun openingThreadsCancelsSenderNotificationAndClearsAllWhenUnreadHitsZero() {
+    fun privateTapUsesExactReceivedMessageEvenForDuplicateSenderOrGroup() = runTest {
+        val notice = MessageNotice(true, 12, 42_000)
+        val old = MessageNotice(true, 10, 38_000)
+        val direct = unreadThread("sys-thread-31", "+14155550142", old)
+        val group = unreadThread("sys-thread-12", "+14155550142, +14155550188", notice)
+        val provider = NotificationTestSmsProvider(threads = listOf(direct, group))
         val sink = RecordingNotificationSink()
-        val helper = MessagesNotificationHelper(
-            sink = sink,
-            hasPostNotificationsPermission = { true },
-            resolveContactName = { null },
-            queryUnreadSmsCount = { 2 },
-        )
-        val mayaThread = MessageThread(
-            id = "sys-thread-10",
-            senderName = "Maya Lin",
-            phoneNumber = "+14155550142",
-            transport = MessageTransportKind.SMS,
-            lastUpdatedEpochSec = 1_764_750_100L,
-            timeLabel = "2:14 PM",
-            unreadCount = 2,
-            messages = listOf(MessageBubble("sms-1", false, "Hey", "2:14 PM")),
-        )
-        val samThread = MessageThread(
-            id = "sys-thread-11",
-            senderName = "Sam Patel",
-            phoneNumber = "(415) 555-0188",
-            transport = MessageTransportKind.SMS,
-            lastUpdatedEpochSec = 1_764_750_050L,
-            timeLabel = "2:10 PM",
-            unreadCount = 1,
-            messages = listOf(MessageBubble("sms-2", false, "Door code", "2:10 PM")),
-        )
-        val blocked = NotificationTestSmsProvider(threads = listOf(mayaThread)).apply { writesAllowed = false }
-        val readOnly = MessagesStore(smsProvider = blocked, notificationController = helper)
-        readOnly.refreshFromSystemTelephony()
-        readOnly.openThread(mayaThread.id)
-        assertEquals(2, readOnly.uiState.value.activeThread?.unreadCount)
-        assertTrue(sink.cancelledIds.isEmpty())
-        assertEquals(0, sink.cancelAllCount)
-        val provider = NotificationTestSmsProvider(threads = listOf(mayaThread, samThread))
-        val store = MessagesStore(smsProvider = provider, notificationController = helper)
-
+        val store = MessagesStore(provider, notificationController = MessagesNotificationHelper(sink, { true }, { null }, { 2 }))
         store.refreshFromSystemTelephony()
-        assertEquals(0, sink.cancelAllCount)
-
-        store.openThread("sys-thread-10")
-        assertEquals(listOf("sys-thread-10"), provider.markedRead)
-        assertEquals(
-            listOf(MessagesNotificationContract.notificationIdForAddress("+14155550142")),
-            sink.cancelledIds,
-        )
-        assertEquals(0, sink.cancelAllCount)
-
-        val parsedFromNotif = requireNotNull(
-            SmsIntentParser.parse(
-                action = "android.intent.action.SENDTO",
-                dataUri = "smsto:%2B14155550188",
-                smsBodyExtra = null,
-                extraText = null,
-            ),
-        )
-        store.startOrOpenChat(
-            recipientName = "",
-            phoneNumber = requireNotNull(parsedFromNotif.primaryRecipient),
-            initialMessage = parsedFromNotif.body,
-            userInitiatedSend = false,
-        )
-        assertEquals("sys-thread-11", store.uiState.value.activeThreadId)
+        store.updateSearch("Not on screen")
+        assertNull(MessageNotice.fromEntry("ai.alphacompute.nativeapp.messages.MessagesActivity", notice.route))
+        assertNull(MessageNotice.fromEntry(MessageNotice.ENTRY, notice.route + "?wrong"))
+        assertEquals(notice, MessageNotice.fromEntry(MessageNotice.ENTRY, notice.route))
+        assertFalse(store.openNotice(notice.copy(atMs = 41_000)))
+        assertFalse(store.openNotice(notice.copy(mms = false)))
+        assertTrue(store.uiState.value.noticeMissing)
+        assertNull(store.uiState.value.activeThread)
+        assertTrue(store.openNotice(notice))
+        assertEquals(group, store.uiState.value.activeThread)
+        assertTrue(provider.markedRead.isEmpty())
         assertTrue(provider.sent.isEmpty())
-        assertEquals(listOf("sys-thread-10", "sys-thread-11"), provider.markedRead)
-        assertEquals(
-            listOf(
-                MessagesNotificationContract.notificationIdForAddress("+14155550142"),
-                MessagesNotificationContract.notificationIdForAddress("(415) 555-0188"),
-            ),
-            sink.cancelledIds,
-        )
-        assertEquals(1, sink.cancelAllCount)
+        store.acknowledgeShown(store.uiState.value, setOf(notice.messageId), Dispatchers.Unconfined)
+        assertEquals(listOf(group.id), provider.markedRead)
+        assertEquals(listOf(notice), sink.cancelled)
+        assertEquals(0, store.uiState.value.activeThread?.unreadCount)
+        assertEquals(1, store.uiState.value.threads.first { it.id == direct.id }.unreadCount)
     }
 
     @Test
-    fun refreshFromSystemTelephonyCancelsAllOnlyWhenGrantedAndUnreadIsZero() {
+    fun onlyVisibleUnreadRowsAreAcknowledgedAndRoleLossKeepsNotifications() = runTest {
+        val older = MessageNotice(false, 41, 22_000)
+        val newer = MessageNotice(false, 42, 24_000)
+        val thread = unreadThread("sys-thread-8", "+14155550142", older, newer)
+        val provider = NotificationTestSmsProvider(threads = listOf(thread))
         val sink = RecordingNotificationSink()
-        val helper = MessagesNotificationHelper(
-            sink = sink,
-            hasPostNotificationsPermission = { true },
-            resolveContactName = { null },
-            queryUnreadSmsCount = { 0 },
-        )
-        val provider = NotificationTestSmsProvider(
-            perms = SmsPermissionsSnapshot(readSms = false, sendSms = false, readContacts = false),
-            threads = emptyList(),
-        )
-        val store = MessagesStore(smsProvider = provider, notificationController = helper)
-
+        val store = MessagesStore(provider, notificationController = MessagesNotificationHelper(sink, { true }, { null }, { 2 }))
         store.refreshFromSystemTelephony()
-        assertEquals(0, sink.cancelAllCount)
+        store.openThread(thread.id)
+        assertTrue(provider.markedRead.isEmpty())
+        val drawn = store.uiState.value
+        provider.writesAllowed = false
+        store.acknowledgeShown(drawn, setOf(newer.messageId), Dispatchers.Unconfined)
+        assertEquals(2, store.uiState.value.activeThread?.unreadCount)
+        assertTrue(sink.cancelled.isEmpty())
+        provider.writesAllowed = true
+        store.acknowledgeShown(drawn, setOf(newer.messageId, "sms-45"), Dispatchers.Unconfined)
+        assertEquals(1, store.uiState.value.activeThread?.unreadCount)
+        assertEquals(listOf(newer), sink.cancelled)
+        val filter = requireNotNull(newer.readFilter(thread.id))
+        assertTrue(filter.first.contains("read=0 AND type=1"))
+        assertEquals(listOf("42", "24000", "8"), filter.second.toList())
+        assertEquals(listOf("42", "24", "8"), newer.copy(mms = true).readFilter(thread.id)?.second?.toList())
+        assertNull(newer.readFilter("sys-thread-mms-42"))
+    }
 
-        provider.perms = SmsPermissionsSnapshot(readSms = true, sendSms = true, readContacts = true)
-        provider.threads = listOf(
-            MessageThread(
-                id = "sys-thread-20",
-                senderName = "Elena",
-                phoneNumber = "+16505550131",
-                transport = MessageTransportKind.SMS,
-                lastUpdatedEpochSec = 1_764_750_200L,
-                timeLabel = "3:00 PM",
-                unreadCount = 0,
-                messages = listOf(MessageBubble("sms-9", false, "All set", "3:00 PM")),
-            ),
-        )
+    @Test
+    fun leavingOrRefreshingTheConversationInvalidatesDelayedReadWork() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val first = MessageNotice(false, 22, 42_000)
+        val latest = MessageNotice(false, 23, 43_000)
+        val thread = unreadThread("sys-thread-17", "+14155550142", first)
+        val provider = NotificationTestSmsProvider(threads = listOf(thread))
+        val store = MessagesStore(provider)
         store.refreshFromSystemTelephony()
-        assertEquals(1, sink.cancelAllCount)
+        store.openThread(thread.id)
+        val before = store.uiState.value
+        val stale = async(start = CoroutineStart.UNDISPATCHED) {
+            store.acknowledgeShown(before, setOf(first.messageId), dispatcher)
+        }
+        store.closeThread()
+        store.openThread(thread.id)
+        stale.await()
+        val opened = store.uiState.value
+        provider.threads = listOf(unreadThread(thread.id, thread.phoneNumber, first, latest))
+        store.refreshFromSystemTelephony()
+        store.acknowledgeShown(opened, setOf(first.messageId), dispatcher)
+        store.acknowledgeShown(store.uiState.value, setOf(latest.messageId), dispatcher) { false }
+        provider.perms = SmsPermissionsSnapshot()
+        store.acknowledgeShown(store.uiState.value, setOf(first.messageId), dispatcher)
+        assertTrue(provider.markedRead.isEmpty())
+    }
+
+    @Test
+    fun unavailableProviderNeverBecomesAnEmptySuccessOrClearsNotices() {
+        val notice = MessageNotice(false, 41, 22_000)
+        val thread = unreadThread("sys-thread-32", "+14155550142", notice)
+        val provider = NotificationTestSmsProvider(threads = listOf(thread))
+        val sink = RecordingNotificationSink()
+        val store = MessagesStore(provider, notificationController = MessagesNotificationHelper(sink, { true }, { null }, { 1 }))
+        store.refreshFromSystemTelephony()
+        provider.unavailable = true
+        store.refreshFromSystemTelephony()
+        assertEquals(MessagesDataSource.PROVIDER_UNAVAILABLE, store.uiState.value.dataSource)
+        assertEquals(thread, store.uiState.value.threads.single())
+        assertFalse(store.openNotice(notice))
+        provider.perms = SmsPermissionsSnapshot()
+        store.refreshFromSystemTelephony()
+        assertTrue(store.uiState.value.threads.isEmpty())
+        assertTrue(sink.cancelled.isEmpty())
+    }
+
+    @Test
+    fun aTapOutsideTheRecentWindowFetchesTheRowAndItsOwnConversation() {
+        val rows = (1L..405L).map {
+            RawSmsRow(it.toString(), if (it < 204) "4" else "7", "123", "Hi", it, 1, false)
+        }.reversed()
+        fun load(query: MessageQuery) = if (query.mms) emptyList() else rows.filter {
+            (query.thread == null || query.thread.toString() == it.threadId) &&
+                (query.target == null || query.target == it.notice)
+        }.take(query.limit)
+        val first = loadMessageRows(MESSAGE_PAGE_SIZE, null, null, ::load)
+        assertTrue(first.more)
+        assertEquals(200, first.rows.size)
+        val target = requireNotNull(rows.last().notice)
+        val tapped = loadMessageRows(MESSAGE_PAGE_SIZE, null, target, ::load)
+        assertTrue(tapped.earlier)
+        assertEquals(1, tapped.rows.count { it.notice == target })
+        assertTrue(tapped.rows.any { it.id == "203" })
+        val complete = loadMessageRows(600, "sys-thread-4", target, ::load)
+        assertFalse(complete.earlier)
+        assertFalse(complete.more)
+        assertEquals(rows.size, complete.rows.size)
     }
 }

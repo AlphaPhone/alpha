@@ -99,7 +99,7 @@ internal object MmsInbox {
     )
 
     @Synchronized
-    fun insert(context: Context, notice: MmsNotification, subscription: Int, nowSeconds: Long): Boolean {
+    fun insert(context: Context, notice: MmsNotification, subscription: Int, nowSeconds: Long): MessageNotice? {
         val resolver = context.contentResolver
         val duplicate = resolver.query(
             Mms.CONTENT_URI,
@@ -107,8 +107,8 @@ internal object MmsInbox {
             "${Mms.CONTENT_LOCATION}=? AND ${Mms.TRANSACTION_ID}=? AND ${Mms.SUBSCRIPTION_ID}=?",
             arrayOf(notice.location, notice.transaction, subscription.toString()),
             null,
-        )?.use { it.moveToFirst() } ?: return false
-        if (duplicate) return false
+        )?.use { it.moveToFirst() } ?: return null
+        if (duplicate) return null
         val sender = notice.sender
         val values = ContentValues().apply {
             put(Mms.TRANSACTION_ID, notice.transaction)
@@ -122,11 +122,12 @@ internal object MmsInbox {
             put(Mms.SEEN, 0)
             if (sender != null) put(Mms.THREAD_ID, Telephony.Threads.getOrCreateThreadId(context, sender))
         }
-        val uri = resolver.insert(Mms.Inbox.CONTENT_URI, values) ?: return false
+        val uri = resolver.insert(Mms.Inbox.CONTENT_URI, values) ?: return null
         if (sender != null) runCatching {
             insertAddress(context, requireNotNull(uri.lastPathSegment).toLong(), sender, MmsNotification.FROM)
         }
-        return true
+        val id = uri.lastPathSegment?.toLongOrNull()?.takeIf { it > 0 } ?: return null
+        return MessageNotice(true, id, nowSeconds * 1_000L)
     }
 
     fun insertAddress(context: Context, row: Long, address: String, type: Int): Uri {
@@ -173,17 +174,17 @@ internal object MmsInbox {
         }
     }
 
-    fun notices(context: Context): List<RawSmsRow> {
+    fun notices(context: Context, query: MessageQuery): List<RawSmsRow> {
         val rows = mutableListOf<RawSmsRow>()
         val ownNumbers = mutableMapOf<Int, String?>()
         val resolver = context.contentResolver
-        resolver.query(
+        checkNotNull(resolver.query(
             Mms.CONTENT_URI, mediaColumns,
-            "${Mms.MESSAGE_TYPE} IN (?,?,?) AND ${Mms.MESSAGE_BOX} IN (1,2,4,5)",
-            arrayOf(MmsNotification.TYPE.toString(), MmsNotification.RETRIEVED.toString(), MmsPdu.SEND_REQ.toString()),
-            "${Mms.DATE} DESC",
-        )?.use { cursor ->
-            while (rows.size < 200 && cursor.moveToNext()) {
+            "${Mms.MESSAGE_TYPE} IN (?,?,?) AND ${Mms.MESSAGE_BOX} IN (1,2,4,5)" + query.clause,
+            arrayOf(MmsNotification.TYPE.toString(), MmsNotification.RETRIEVED.toString(), MmsPdu.SEND_REQ.toString()) + query.args,
+            "date DESC, _id DESC",
+        )).use { cursor ->
+            while (rows.size < query.limit && cursor.moveToNext()) {
                 val id = cursor.getLong(0)
                 val thread = cursor.getLong(1)
                 val box = cursor.getInt(6)

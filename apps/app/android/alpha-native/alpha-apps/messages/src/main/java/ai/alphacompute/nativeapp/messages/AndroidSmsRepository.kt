@@ -148,6 +148,8 @@ object SmsProviderMappers {
                             else -> null
                         },
                         timestampEpochMs = row.dateEpochMs,
+                        unread = row.type == MESSAGE_TYPE_INBOX && !row.read,
+                        notice = row.notice,
                     )
                 }
                 val threadTimeLabel = when {
@@ -186,10 +188,10 @@ object SmsProviderMappers {
 
 interface SmsSystemProvider {
     fun permissionsSnapshot(): SmsPermissionsSnapshot
-    fun readSystemThreads(): List<MessageThread>?
     fun resolveContactName(address: String): String? = null
     fun queryUnreadSmsCount(): Int = 0
-    fun markThreadRead(threadId: String): Boolean = false
+    fun readPage(limit: Int, activeThreadId: String?, target: MessageNotice?): MessagePage?
+    fun markShownRead(threadId: String, notice: MessageNotice): Boolean = false
     fun sendUserInitiatedSms(
         destinationAddress: String,
         body: String,
@@ -199,7 +201,7 @@ interface SmsSystemProvider {
 
 class NoOpSmsSystemProvider : SmsSystemProvider {
     override fun permissionsSnapshot(): SmsPermissionsSnapshot = SmsPermissionsSnapshot()
-    override fun readSystemThreads(): List<MessageThread>? = null
+    override fun readPage(limit: Int, activeThreadId: String?, target: MessageNotice?): MessagePage? = null
     override fun sendUserInitiatedSms(
         destinationAddress: String,
         body: String,
@@ -225,6 +227,7 @@ data class SmsPersistenceRecord(
     val type: Int,
     val read: Int,
     val seen: Int,
+    val notice: MessageNotice? = null,
 )
 
 object SmsPersistencePlanner {
@@ -322,58 +325,46 @@ class AndroidSmsSystemProvider(private val context: Context) : SmsSystemProvider
         readContacts = isGranted(Manifest.permission.READ_CONTACTS),
     )
 
-    override fun readSystemThreads(): List<MessageThread>? {
+    override fun readPage(limit: Int, activeThreadId: String?, target: MessageNotice?): MessagePage? {
         if (!isGranted(Manifest.permission.READ_SMS)) return null
-        val rows = mutableListOf<RawSmsRow>()
-        val projection = arrayOf(
-            Telephony.Sms._ID,
-            Telephony.Sms.THREAD_ID,
-            Telephony.Sms.ADDRESS,
-            Telephony.Sms.BODY,
-            Telephony.Sms.DATE,
-            Telephony.Sms.TYPE,
-            Telephony.Sms.READ,
-        )
-        runCatching {
-            appContext.contentResolver.query(
-                Telephony.Sms.CONTENT_URI,
-                projection,
-                null,
-                null,
-                "${Telephony.Sms.DATE} DESC",
-            )?.use { cursor ->
-                val idIdx = cursor.getColumnIndex(Telephony.Sms._ID)
-                val threadIdx = cursor.getColumnIndex(Telephony.Sms.THREAD_ID)
-                val addrIdx = cursor.getColumnIndex(Telephony.Sms.ADDRESS)
-                val bodyIdx = cursor.getColumnIndex(Telephony.Sms.BODY)
-                val dateIdx = cursor.getColumnIndex(Telephony.Sms.DATE)
-                val typeIdx = cursor.getColumnIndex(Telephony.Sms.TYPE)
-                val readIdx = cursor.getColumnIndex(Telephony.Sms.READ)
-                var count = 0
-                while (cursor.moveToNext() && count < 200) {
-                    count += 1
-                    rows += RawSmsRow(
-                        id = if (idIdx >= 0) cursor.getString(idIdx).orEmpty() else count.toString(),
-                        threadId = if (threadIdx >= 0) cursor.getString(threadIdx).orEmpty() else "",
-                        address = if (addrIdx >= 0) cursor.getString(addrIdx).orEmpty() else "",
-                        body = if (bodyIdx >= 0) cursor.getString(bodyIdx).orEmpty() else "",
-                        dateEpochMs = if (dateIdx >= 0) cursor.getLong(dateIdx) else System.currentTimeMillis(),
-                        type = if (typeIdx >= 0) cursor.getInt(typeIdx) else Telephony.Sms.MESSAGE_TYPE_INBOX,
-                        read = readIdx >= 0 && cursor.getInt(readIdx) == 1,
-                    )
-                }
+        return runCatching {
+            val page = loadMessageRows(limit, activeThreadId, target) { query ->
+                if (query.mms) MmsInbox.notices(appContext, query) else smsRows(query)
             }
-        }.getOrElse { return null }
-        rows += runCatching { MmsInbox.notices(appContext) }.getOrDefault(emptyList())
-        val nameCache = HashMap<String, String?>()
-        return SmsProviderMappers.groupRowsIntoThreads(
-            rows = rows,
-            resolveContactName = { address ->
-                if (address !in nameCache) nameCache[address] = resolveContactName(address)
-                nameCache[address]
-            },
-            nowEpochMs = System.currentTimeMillis(),
+            val names = HashMap<String, String?>()
+            val threads = SmsProviderMappers.groupRowsIntoThreads(
+                rows = page.rows,
+                resolveContactName = { address ->
+                    if (address !in names) names[address] = resolveContactName(address)
+                    names[address]
+                },
+                nowEpochMs = System.currentTimeMillis(),
+            )
+            MessagePage(threads, page.more, page.earlier, queryUnreadSmsCount().takeIf { it >= 0 })
+        }.getOrNull()
+    }
+
+    private fun smsRows(query: MessageQuery): List<RawSmsRow> = buildList {
+        val projection = arrayOf(
+            Telephony.Sms._ID, Telephony.Sms.THREAD_ID, Telephony.Sms.ADDRESS, Telephony.Sms.BODY,
+            Telephony.Sms.DATE, Telephony.Sms.TYPE, Telephony.Sms.READ,
         )
+        checkNotNull(appContext.contentResolver.query(
+            Telephony.Sms.CONTENT_URI, projection, "type != 3" + query.clause, query.args,
+            "date DESC, _id DESC",
+        )).use { cursor ->
+            while (size < query.limit && cursor.moveToNext()) {
+                add(RawSmsRow(
+                    id = cursor.getString(0),
+                    threadId = cursor.getString(1).orEmpty(),
+                    address = cursor.getString(2).orEmpty(),
+                    body = cursor.getString(3).orEmpty(),
+                    dateEpochMs = cursor.getLong(4),
+                    type = cursor.getInt(5),
+                    read = cursor.getInt(6) == 1,
+                ))
+            }
+        }
     }
 
     override fun sendUserInitiatedSms(
@@ -403,56 +394,32 @@ class AndroidSmsSystemProvider(private val context: Context) : SmsSystemProvider
         }
     }
 
-    override fun markThreadRead(threadId: String): Boolean {
-        val rawThreadId = threadId.removePrefix("sys-thread-")
-        val noticeId = rawThreadId.takeIf { it.startsWith("mms-") }?.substringAfter("mms-")?.toLongOrNull()
-        if (noticeId == null && rawThreadId.toLongOrNull() == null) return false
-        if (!isDefaultSmsApp(appContext)) return false
-        val values = ContentValues().apply {
-            put(Telephony.Sms.READ, 1)
-            put(Telephony.Sms.SEEN, 1)
-        }
-        val sms = noticeId == null && runCatching {
+    override fun markShownRead(threadId: String, notice: MessageNotice): Boolean {
+        if (!isDefaultSmsApp(appContext) || !isGranted(Manifest.permission.READ_SMS)) return false
+        val filter = notice.readFilter(threadId) ?: return false
+        return runCatching {
+            val values = ContentValues().apply {
+                put(Telephony.Sms.READ, 1)
+                put(Telephony.Sms.SEEN, 1)
+            }
             appContext.contentResolver.update(
-                Telephony.Sms.CONTENT_URI,
-                values,
-                "${Telephony.Sms.THREAD_ID} = ? AND ${Telephony.Sms.READ} = 0",
-                arrayOf(rawThreadId),
-            ) > 0
+                if (notice.mms) Telephony.Mms.CONTENT_URI else Telephony.Sms.CONTENT_URI,
+                values, filter.first, filter.second,
+            ) == 1
         }.getOrDefault(false)
-        val mms = runCatching {
-            appContext.contentResolver.update(
-                Telephony.Mms.CONTENT_URI,
-                values,
-                if (noticeId != null) "${Telephony.Mms._ID} = ? AND ${Telephony.Mms.READ} = 0"
-                else "${Telephony.Mms.THREAD_ID} = ? AND ${Telephony.Mms.READ} = 0",
-                arrayOf(noticeId?.toString() ?: rawThreadId),
-            ) > 0
-        }.getOrDefault(false)
-        return sms || mms
     }
 
-    override fun queryUnreadSmsCount(): Int {
-        if (!isGranted(Manifest.permission.READ_SMS)) return 0
-        val incomingMms = runCatching {
-            appContext.contentResolver.query(
-                Telephony.Mms.Inbox.CONTENT_URI,
-                arrayOf(Telephony.Mms._ID),
-                "${Telephony.Mms.READ} = 0 AND ${Telephony.Mms.MESSAGE_TYPE} IN (?, ?)",
-                arrayOf(MmsNotification.TYPE.toString(), MmsNotification.RETRIEVED.toString()),
-                null,
-            )?.use { it.count } ?: 0
-        }.getOrDefault(0)
-        return incomingMms + runCatching {
-            appContext.contentResolver.query(
-                Telephony.Sms.Inbox.CONTENT_URI,
-                arrayOf(Telephony.Sms._ID),
-                "${Telephony.Sms.READ} = 0",
-                null,
-                null,
-            )?.use { cursor -> cursor.count } ?: 0
-        }.getOrDefault(0)
-    }
+    override fun queryUnreadSmsCount(): Int = runCatching {
+        val resolver = appContext.contentResolver
+        val mms = checkNotNull(resolver.query(
+            Telephony.Mms.Inbox.CONTENT_URI, arrayOf(Telephony.Mms._ID),
+            "read = 0 AND m_type IN (?, ?)",
+            arrayOf(MmsNotification.TYPE.toString(), MmsNotification.RETRIEVED.toString()), null,
+        )).use { it.count }
+        mms + checkNotNull(resolver.query(
+            Telephony.Sms.Inbox.CONTENT_URI, arrayOf(Telephony.Sms._ID), "read = 0", null, null,
+        )).use { it.count }
+    }.getOrDefault(-1)
 
     override fun resolveContactName(address: String): String? {
         if (!isGranted(Manifest.permission.READ_CONTACTS) || address.isBlank()) return null
@@ -546,7 +513,8 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                 Log.w(SMS_REPO_LOG_TAG, "Failed to persist incoming SMS into Telephony.Sms.Inbox", err)
             }.getOrNull()
             if (inserted != null) {
-                persistedRecords += record
+                val row = inserted.lastPathSegment?.toLongOrNull()?.takeIf { it > 0L } ?: continue
+                persistedRecords += record.copy(notice = MessageNotice(false, row, record.dateEpochMs))
             } else {
                 Log.w(SMS_REPO_LOG_TAG, "Telephony.Sms.Inbox insert returned null URI")
             }
@@ -572,10 +540,9 @@ class MmsDeliverReceiver : BroadcastReceiver() {
             if (!isDefaultSmsApp(appContext)) return@persistAsync
             val data = intent.getByteArrayExtra("data") ?: return@persistAsync
             val notice = MmsNotification.decode(data, now) ?: return@persistAsync
-            if (MmsInbox.insert(appContext, notice, intent.subscriptionId(), now)) {
-                SmsStoreChangeBus.notifyChanged()
-                AndroidMessagesNotifications.create(appContext).notifyIncomingMedia(notice.sender, now * 1_000L)
-            }
+            val target = MmsInbox.insert(appContext, notice, intent.subscriptionId(), now) ?: return@persistAsync
+            SmsStoreChangeBus.notifyChanged()
+            AndroidMessagesNotifications.create(appContext).notifyIncomingMedia(notice.sender, target.atMs, target)
         }
     }
 }

@@ -36,8 +36,8 @@ class MessagesLogicTest {
 
         override fun permissionsSnapshot(): SmsPermissionsSnapshot = perms
 
-        override fun readSystemThreads(): List<MessageThread>? {
-            return if (perms.readSms) systemThreads else null
+        override fun readPage(limit: Int, activeThreadId: String?, target: MessageNotice?): MessagePage? {
+            return if (perms.readSms) MessagePage(systemThreads) else null
         }
 
         override fun resolveContactName(address: String): String? {
@@ -48,7 +48,7 @@ class MessagesLogicTest {
             }?.value
         }
 
-        override fun markThreadRead(threadId: String): Boolean {
+        override fun markShownRead(threadId: String, notice: MessageNotice): Boolean {
             markedReadThreads += threadId
             return true
         }
@@ -891,7 +891,7 @@ class MessagesLogicTest {
     }
 
     @Test
-    fun startChatResolvesContactNamePreservesLocalDraftAcrossRefreshAndMarksThreadRead() {
+    fun startChatResolvesContactNamePreservesLocalDraftAndDoesNotMarkUnshownMessages() {
         val provider = FakeSmsSystemProvider(
             perms = SmsPermissionsSnapshot(readSms = true, sendSms = true, readContacts = true),
             systemThreads = emptyList(),
@@ -930,7 +930,7 @@ class MessagesLogicTest {
         assertEquals("sys-thread-42", store.uiState.value.activeThreadId)
 
         store.openThread("sys-thread-42")
-        assertTrue(provider.markedReadThreads.contains("sys-thread-42"))
+        assertTrue(provider.markedReadThreads.isEmpty())
     }
 
     @Test

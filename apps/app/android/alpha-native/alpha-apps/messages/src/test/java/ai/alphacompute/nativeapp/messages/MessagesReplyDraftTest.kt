@@ -18,7 +18,7 @@ class MessagesReplyDraftTest {
     private class RecordingSmsProvider : SmsSystemProvider {
         var sendAttempts = 0
         override fun permissionsSnapshot(): SmsPermissionsSnapshot = SmsPermissionsSnapshot(true, true, true)
-        override fun readSystemThreads(): List<MessageThread> = emptyList()
+        override fun readPage(limit: Int, activeThreadId: String?, target: MessageNotice?): MessagePage = MessagePage(emptyList())
         override fun sendUserInitiatedSms(
             destinationAddress: String,
             body: String,

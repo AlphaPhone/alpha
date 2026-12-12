@@ -50,6 +50,11 @@
             </intent-filter>
         </activity>
 
+        <activity-alias
+            android:name="ai.alphacompute.nativeapp.messages.MessageNoticeEntry"
+            android:exported="false"
+            android:targetActivity=".MessagesActivity" />
+
         <activity
             android:name="ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity"
             android:excludeFromRecents="true"

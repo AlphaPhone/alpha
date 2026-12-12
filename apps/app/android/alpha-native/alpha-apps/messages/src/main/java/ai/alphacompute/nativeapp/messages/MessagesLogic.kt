@@ -11,6 +11,8 @@ import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,6 +26,7 @@ enum class MessageTransportKind(val label: String, val composerLabel: String) {
 
 enum class MessagesDataSource {
     SYSTEM_TELEPHONY,
+    PROVIDER_UNAVAILABLE,
     PERMISSION_REQUIRED,
 }
 
@@ -36,6 +39,8 @@ data class MessageBubble(
     val deliveryLabel: String? = null,
     val timestampEpochMs: Long = 0L,
     val media: MessageMedia? = null,
+    val unread: Boolean = false,
+    val notice: MessageNotice? = null,
 )
 
 data class MessageThread(
@@ -106,6 +111,11 @@ data class MessagesUiState(
     internal val conversationVisit: Long = 0L,
     val replyDraftStatus: String? = null,
     val readConversationVisit: ReadConversationVisit? = null,
+    val moreThreads: Boolean = false,
+    val earlierMessages: Boolean = false,
+    val unreadTotal: Int? = null,
+    val noticeAnchor: MessageNotice? = null,
+    val noticeMissing: Boolean = false,
 ) {
     val activeThread: MessageThread?
         get() = activeThreadId?.let { id -> threads.firstOrNull { it.id == id } }
@@ -279,11 +289,10 @@ object MessagesOrganizer {
      * Builds a concise Android 16 grouped notification summary subtitle for unread threads
      * while strictly redacting 2FA/OTP verification codes fail-closed.
      */
-    fun buildGroupedNotificationSummary(threads: List<MessageThread>): String? {
+    fun buildGroupedNotificationSummary(threads: List<MessageThread>, unreadTotal: Int? = null): String? {
         val unreadThreads = sortThreads(threads).filter { it.unreadCount > 0 }
-        if (unreadThreads.isEmpty()) return null
-
-        val totalUnread = totalUnreadCount(unreadThreads)
+        val totalUnread = unreadTotal ?: totalUnreadCount(unreadThreads)
+        if (totalUnread == 0) return null
         val (sensitiveThreads, ordinaryThreads) = unreadThreads.partition(::looksLikeSensitiveOtp)
         val safeFragments = ordinaryThreads
             .take(2)
@@ -318,6 +327,7 @@ class MessagesStore(
 
     private var messageCounter = 100
     private var providerRevision = 0L
+    private var pageLimit = MESSAGE_PAGE_SIZE
     private var epochClock = System.currentTimeMillis() / 1_000L
 
     /**
@@ -326,8 +336,8 @@ class MessagesStore(
      */
     fun refreshFromSystemTelephony() {
         val perms = smsProvider.permissionsSnapshot()
-        val sysThreads = if (perms.readSms) smsProvider.readSystemThreads() else null
-        applySnapshot(perms, sysThreads)
+        val page = if (perms.readSms) smsProvider.readPage(pageLimit, _uiState.value.activeThreadId, null) else null
+        applySnapshot(perms, page)
     }
 
     internal fun suspendSystemRows() {
@@ -359,31 +369,49 @@ class MessagesStore(
         }
     }
 
-    internal suspend fun refreshOffMainThread(dispatcher: CoroutineDispatcher = Dispatchers.IO): Boolean {
-        val revision = providerRevision
+    internal fun loadEarlier() {
+        if (pageLimit < Int.MAX_VALUE - MESSAGE_PAGE_SIZE) pageLimit += MESSAGE_PAGE_SIZE
+        providerRevision++
+    }
+
+    internal suspend fun refreshOffMainThread(
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        target: MessageNotice? = null,
+    ): Boolean {
+        val revision = ++providerRevision
+        val before = _uiState.value
+        val limit = pageLimit
         val perms = smsProvider.permissionsSnapshot()
-        val threads = if (perms.readSms) withContext(dispatcher) { smsProvider.readSystemThreads() } else null
-        if (perms != smsProvider.permissionsSnapshot() || revision != providerRevision) {
+        val page = if (perms.readSms) withContext(dispatcher) {
+            smsProvider.readPage(limit, before.activeThreadId, target ?: before.noticeAnchor)
+        } else null
+        if (perms != smsProvider.permissionsSnapshot() || revision != providerRevision ||
+            before.conversationVisit != _uiState.value.conversationVisit
+        ) {
             discardRevokedRows()
             return false
         }
-        applySnapshot(perms, threads)
+        applySnapshot(perms, page)
         return true
     }
 
-    private fun applySnapshot(perms: SmsPermissionsSnapshot, sysThreads: List<MessageThread>?) {
-        if (perms.readSms && sysThreads == null) return
-        var syncedTotalUnread: Int? = null
+    private fun applySnapshot(perms: SmsPermissionsSnapshot, page: MessagePage?) {
+        if (perms.readSms && page == null) {
+            _uiState.update { it.copy(permissions = perms, dataSource = MessagesDataSource.PROVIDER_UNAVAILABLE) }
+            return
+        }
         _uiState.update { state ->
-            if (sysThreads == null) {
+            if (page == null) {
                 val systemOpen = state.activeThreadId?.startsWith("sys-thread-") == true
                 val safe = if (systemOpen) state.enterThread(null) else state
                 safe.copy(
                     permissions = perms,
                     threads = state.threads.filterNot { it.id.startsWith("sys-thread-") },
                     dataSource = MessagesDataSource.PERMISSION_REQUIRED,
+                    moreThreads = false, earlierMessages = false, unreadTotal = null,
                 )
             } else {
+                val sysThreads = page.threads
                 val activeLocal = state.activeThread?.takeIf { it.id.startsWith("msg-") }
                 val matchedSys = activeLocal?.let { local ->
                     sysThreads.firstOrNull { sys -> SmsSendGate.sameRecipient(local.phoneNumber, sys.phoneNumber) }
@@ -393,7 +421,6 @@ class MessagesStore(
                 } else {
                     sysThreads
                 }
-                syncedTotalUnread = MessagesOrganizer.totalUnreadCount(mergedThreads)
                 val nextActiveId = when {
                     matchedSys != null -> matchedSys.id
                     state.activeThread?.let { previous ->
@@ -410,12 +437,11 @@ class MessagesStore(
                     threads = mergedThreads,
                     activeThreadId = nextActiveId,
                     dataSource = MessagesDataSource.SYSTEM_TELEPHONY,
+                    moreThreads = page.more, earlierMessages = page.earlier, unreadTotal = page.unreadTotal,
+                    noticeMissing = false,
                     readConversationVisit = state.readConversationVisit?.takeIf { it.thread.id == nextActiveId },
                 )
             }
-        }
-        if (syncedTotalUnread == 0) {
-            notificationController.cancelAll()
         }
     }
 
@@ -436,21 +462,67 @@ class MessagesStore(
     }
 
     fun openThread(threadId: String) {
-        val openedThread = _uiState.value.threads.firstOrNull { it.id == threadId } ?: return
-        val marked = !threadId.startsWith("sys-thread-") || smsProvider.markThreadRead(threadId)
-        if (marked && threadId.startsWith("sys-thread-")) providerRevision++
-        var remainingUnread = 0
         _uiState.update { state ->
-            val updated = state.threads.map { thread ->
-                if (marked && thread.id == threadId) thread.copy(unreadCount = 0) else thread
-            }
-            remainingUnread = MessagesOrganizer.totalUnreadCount(updated)
-            state.enterThread(threadId).copy(threads = updated)
+            val thread = state.threads.firstOrNull { it.id == threadId } ?: return@update state
+            val opened = state.enterThread(threadId)
+            if (threadId.startsWith("sys-thread-")) opened
+            else opened.copy(threads = state.threads.map { if (it === thread) it.copy(unreadCount = 0) else it })
         }
-        if (!marked) return
-        notificationController.cancelForAddress(openedThread.phoneNumber)
-        if (remainingUnread == 0) {
-            notificationController.cancelAll()
+    }
+
+    internal fun openNotice(target: MessageNotice): Boolean {
+        val before = _uiState.value
+        if (!canReadConversationRows(before)) return false
+        val thread = before.threads.singleOrNull { row -> row.messages.any { !it.fromMe && it.notice == target } }
+        if (thread == null) {
+            _uiState.compareAndSet(before, before.copy(noticeMissing = true))
+            return false
+        }
+        val next = if (before.activeThreadId == thread.id) before else before.enterThread(thread.id)
+        return _uiState.compareAndSet(before, next.copy(
+            noticeAnchor = target, newChatDraft = null, attachmentVisit = null, readConversationVisit = null,
+            noticeMissing = false, earlierMessages = before.earlierMessages,
+        ))
+    }
+
+    internal suspend fun acknowledgeShown(
+        before: MessagesUiState, visible: Set<String>,
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        current: () -> Boolean = { true },
+    ) {
+        val thread = before.activeThread ?: return
+        if (!thread.id.startsWith("sys-thread-") || !canReadConversationRows(before)) return
+        fun stillHere(): Boolean {
+            val live = _uiState.value
+            return current() && live.conversationVisit == before.conversationVisit &&
+                live.draftOwner == before.draftOwner && live.activeThread == thread &&
+                live.readConversationVisit == null && live.attachmentVisit == null && live.newChatDraft == null &&
+                canReadConversationRows(live)
+        }
+        val rows = thread.messages.filter {
+            it.id in visible && !it.fromMe && it.notice != null && (it.unread || it.notice == before.noticeAnchor)
+        }
+        if (rows.isEmpty() || !stillHere()) return
+        val acknowledged = withContext(dispatcher) {
+            rows.mapNotNull { message ->
+                currentCoroutineContext().ensureActive()
+                val notice = requireNotNull(message.notice)
+                if (!stillHere() || message.unread && !smsProvider.markShownRead(thread.id, notice)) return@mapNotNull null
+                notificationController.cancelShown(notice)
+                message.id.takeIf { message.unread }
+            }.toSet()
+        }
+        if (acknowledged.isEmpty() || !stillHere()) return
+        providerRevision++
+        val updated = thread.copy(
+            unreadCount = (thread.unreadCount - acknowledged.size).coerceAtLeast(0),
+            messages = thread.messages.map { if (it.id in acknowledged) it.copy(unread = false) else it },
+        )
+        _uiState.update { state ->
+            state.copy(
+                threads = state.threads.map { if (it == thread) updated else it },
+                unreadTotal = state.unreadTotal?.let { (it - acknowledged.size).coerceAtLeast(0) },
+            )
         }
     }
 
@@ -491,6 +563,9 @@ class MessagesStore(
 
     private fun MessagesUiState.enterThread(threadId: String?) = copy(
         activeThreadId = threadId,
+        noticeAnchor = null,
+        noticeMissing = false,
+        earlierMessages = false,
         conversationVisit = conversationVisit + 1,
         draftRevision = draftRevision + 1,
         composerText = "",
@@ -706,7 +781,6 @@ class MessagesStore(
             timestampEpochMs = epochClock * 1_000L,
         )
 
-        var remainingUnread = 0
         _uiState.update { state ->
             val updated = state.threads.map { candidate ->
                 if (candidate.id == thread.id) {
@@ -720,17 +794,12 @@ class MessagesStore(
                     candidate
                 }
             }
-            remainingUnread = MessagesOrganizer.totalUnreadCount(updated)
             state.copy(
                 threads = updated,
                 composerText = if (explicitBody == null) "" else state.composerText,
                 attachmentVisit = null,
                 lastSendError = null,
             )
-        }
-        notificationController.cancelForAddress(thread.phoneNumber)
-        if (remainingUnread == 0) {
-            notificationController.cancelAll()
         }
         return outcome
     }
@@ -789,13 +858,14 @@ class MessagesStore(
             messages = emptyList(),
         )
 
-        var remainingUnread = 0
         _uiState.update { state ->
             val nextThreads = listOf(created) + state.threads
-            remainingUnread = MessagesOrganizer.totalUnreadCount(nextThreads)
             state.copy(
                 threads = nextThreads,
                 activeThreadId = newId,
+                noticeAnchor = null,
+                noticeMissing = false,
+                earlierMessages = false,
                 conversationVisit = state.conversationVisit + 1,
                 draftRevision = state.draftRevision + 1,
                 isDraftingReply = false,
@@ -805,10 +875,6 @@ class MessagesStore(
                 attachmentVisit = null,
                 composerText = if (userInitiatedSend) "" else initialMessage.trim(),
             )
-        }
-        notificationController.cancelForAddress(cleanPhone)
-        if (remainingUnread == 0) {
-            notificationController.cancelAll()
         }
 
         if (userInitiatedSend && initialMessage.isNotBlank()) {
