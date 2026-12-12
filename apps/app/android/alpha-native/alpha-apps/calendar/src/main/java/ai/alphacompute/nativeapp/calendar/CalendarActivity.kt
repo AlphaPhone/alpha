@@ -286,12 +286,12 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
         val state = store.uiState.value
         if (state.draft != null || state.pendingDeletion != null) return
         val beginExtra = if (intent.hasExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME)) {
-            intent.getLongExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, -1L).takeIf { it > 0L }
+            intent.getLongExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, -1L)
         } else {
             null
         }
         val endExtra = if (intent.hasExtra(CalendarContract.EXTRA_EVENT_END_TIME)) {
-            intent.getLongExtra(CalendarContract.EXTRA_EVENT_END_TIME, -1L).takeIf { it > 0L }
+            intent.getLongExtra(CalendarContract.EXTRA_EVENT_END_TIME, -1L)
         } else {
             null
         }

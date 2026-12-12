@@ -384,6 +384,11 @@ object CalendarDateMath {
         }
     }
 
+    /** Calendar requests accept four-digit civil years. The month grid also needs space on both sides of a date. */
+    internal fun supports(date: LocalDate) = date.year in 1..9999
+
+    internal fun supportsEpoch(ms: Long) = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).year in 1..9999
+
     fun queryWindowForMonth(month: YearMonth, zone: ZoneId): Pair<Long, Long> {
         val start = month.minusMonths(1).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
         val end = month.plusMonths(2).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
@@ -613,6 +618,8 @@ object CalendarIntentParser {
         descriptionExtra: String?,
         allDayExtra: Boolean,
     ): ParsedCalendarIntent? {
+        if (beginTimeExtra != null && !CalendarDateMath.supportsEpoch(beginTimeExtra)) return null
+        if (endTimeExtra != null && !CalendarDateMath.supportsEpoch(endTimeExtra)) return null
         return when (action) {
             ACTION_INSERT -> ParsedCalendarIntent(
                 mode = ParsedCalendarIntent.Mode.INSERT_EVENT,
@@ -644,7 +651,7 @@ object CalendarIntentParser {
         if (cleaned.isEmpty()) return null
         val segments = cleaned.substringBefore('?').substringBefore('#').split('/').filter { it.isNotEmpty() }
         val last = segments.lastOrNull() ?: return null
-        return last.toLongOrNull()?.takeIf { it > 0L }
+        return last.toLongOrNull()?.takeIf { it > 0L && CalendarDateMath.supportsEpoch(it) }
     }
 }
 
@@ -801,6 +808,7 @@ class CalendarStore(
     }
 
     fun selectDate(date: LocalDate) {
+        if (!CalendarDateMath.supports(date)) return
         val targetMonth = YearMonth.from(date)
         val monthChanged = targetMonth != _uiState.value.visibleMonth
         _uiState.update {
@@ -834,6 +842,7 @@ class CalendarStore(
         val events = _uiState.value.events
         val target = events.singleOrNull { it.id == eventId } ?: events.singleOrNull { it.eventId == eventId }
             ?: return false
+        if (!CalendarDateMath.supportsEpoch(target.startEpochMs) || !CalendarDateMath.supportsEpoch(target.endEpochMs)) return false
         val eventDate = if (target.isAllDay) {
             Instant.ofEpochMilli(target.startEpochMs).atZone(ZoneOffset.UTC).toLocalDate()
         } else {
@@ -855,7 +864,9 @@ class CalendarStore(
         _uiState.update { it.copy(selectedEventId = null, pendingDeletion = null) }
     }
 
-    fun openInsertDraft(parsed: ParsedCalendarIntent): Long {
+    fun openInsertDraft(parsed: ParsedCalendarIntent): Long? {
+        if (parsed.epochMs != null && !CalendarDateMath.supportsEpoch(parsed.epochMs)) return null
+        if (parsed.endEpochMs != null && !CalendarDateMath.supportsEpoch(parsed.endEpochMs)) return null
         val zone = if (parsed.isAllDay) ZoneOffset.UTC else zoneProvider()
         val start = parsed.epochMs?.let { Instant.ofEpochMilli(it).atZone(zone) }
         val end = parsed.endEpochMs?.let { Instant.ofEpochMilli(it).atZone(zone) }
@@ -920,6 +931,7 @@ class CalendarStore(
 
     fun openEditEventDraft(eventId: String): Long? {
         val event = _uiState.value.events.firstOrNull { it.id == eventId && it.supportsEditing } ?: return null
+        if (!CalendarDateMath.supportsEpoch(event.startEpochMs) || !CalendarDateMath.supportsEpoch(event.endEpochMs)) return null
         val zone = zoneProvider()
         val visit = nextDraftVisit++
         val startDate: LocalDate
@@ -997,8 +1009,9 @@ class CalendarStore(
 
     fun shiftDraftStartDate(visit: Long, deltaDays: Long): Boolean {
         val current = editableDraft(visit) ?: return false
-        val newStart = current.startDate.plusDays(deltaDays)
-        val newEnd = current.endDate.plusDays(deltaDays)
+        val newStart = runCatching { current.startDate.plusDays(deltaDays) }.getOrNull() ?: return false
+        val newEnd = runCatching { current.endDate.plusDays(deltaDays) }.getOrNull() ?: return false
+        if (!CalendarDateMath.supports(newStart) || !CalendarDateMath.supports(newEnd)) return false
         _uiState.update { it.copy(draft = current.copy(startDate = newStart, endDate = newEnd)) }
         return true
     }
@@ -1431,17 +1444,18 @@ object CalendarAgentOpenHandler {
         verified: VerifiedAgentOpen,
         zone: ZoneId = ZoneId.systemDefault(),
     ): Boolean {
+        fun refuse(): Boolean {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return false
+        }
         val target = verified.parseTarget()
         val state = store.uiState.value
         if (state.draft != null || state.pendingDeletion != null ||
             target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "calendar")
-        ) {
-            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
-            return false
-        }
+        ) return refuse()
         val segment = target.firstSegment()?.lowercase(Locale.ROOT)
         val parsedDate = target.queryOrPayload("date")?.let { raw ->
-            runCatching { LocalDate.parse(raw) }.getOrNull()
+            runCatching { LocalDate.parse(raw) }.getOrNull()?.takeIf(CalendarDateMath::supports) ?: return refuse()
         }
         val handled = when (segment) {
             null, "", "month" -> {
@@ -1467,10 +1481,10 @@ object CalendarAgentOpenHandler {
                 true
             }
             "new", "create" -> {
-                val startMs = target.queryOrPayload("startMs", "begin")?.toLongOrNull()
-                val endMs = target.queryOrPayload("endMs", "end")?.toLongOrNull()
-                val startZoned = startMs?.let { Instant.ofEpochMilli(it).atZone(zone) }
-                val endZoned = endMs?.let { Instant.ofEpochMilli(it).atZone(zone) }
+                fun readTime(value: String) = value.toLongOrNull()?.takeIf(CalendarDateMath::supportsEpoch)
+                    ?.let { Instant.ofEpochMilli(it).atZone(zone) }
+                val startZoned = target.queryOrPayload("startMs", "begin")?.let { readTime(it) ?: return refuse() }
+                val endZoned = target.queryOrPayload("endMs", "end")?.let { readTime(it) ?: return refuse() }
                 val date = parsedDate ?: startZoned?.toLocalDate() ?: store.uiState.value.selectedDate
                 store.openNewEventDraft(
                     date = date,
@@ -1494,9 +1508,7 @@ object CalendarAgentOpenHandler {
         if (handled) {
             val resultJson = """{"view":"calendar","route":"${BinderJsonCodec.escape(verified.uri)}"}"""
             verified.reply(true, resultJson, null)
-        } else {
-            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
-        }
-        return handled
+        } else return refuse()
+        return true
     }
 }

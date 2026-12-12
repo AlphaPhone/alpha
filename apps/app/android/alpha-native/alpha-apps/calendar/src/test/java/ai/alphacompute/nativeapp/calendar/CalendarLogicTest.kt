@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.calendar
 
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
@@ -291,6 +292,45 @@ class CalendarLogicTest {
         assertEquals(setOf("Agent Standup", "Board Call"), state.events.map { it.title }.toSet())
         assertEquals(1, capturedCloudQueries.size)
         assertTrue(capturedCloudQueries.single().contains("\"timeZone\":\"Z\""))
+    }
+
+    @Test
+    fun extremeExtraAndUriEpochsCannotOverflowCalendarWindowsOrDraftRendering() {
+        fun insert(begin: Long?, end: Long?) = CalendarIntentParser.parse(
+            CalendarIntentParser.ACTION_INSERT, null, begin, end, null, null, null, false,
+        )
+        val store = CalendarStore(zoneProvider = { utc }, todayProvider = { fixedToday })
+        for (epoch in listOf(Long.MIN_VALUE, Long.MAX_VALUE)) {
+            assertNull(CalendarIntentParser.extractEpochFromUri("content://com.android.calendar/time/$epoch"))
+            assertNull(insert(epoch, null))
+            assertNull(insert(null, epoch))
+            assertNull(store.openInsertDraft(ParsedCalendarIntent(ParsedCalendarIntent.Mode.INSERT_EVENT, epoch)))
+        }
+        store.selectDate(LocalDate.MAX)
+        store.selectDate(LocalDate.MIN)
+        assertEquals(fixedToday, store.uiState.value.selectedDate)
+        assertNull(store.uiState.value.draft)
+        val visit = store.openNewEventDraft()
+        assertFalse(store.shiftDraftStartDate(visit, Long.MAX_VALUE))
+        assertFalse(store.shiftDraftStartDate(visit, Long.MIN_VALUE))
+        assertEquals(fixedToday, store.uiState.value.draft?.startDate)
+    }
+
+    @Test
+    fun invalidAgentDatesRefuseExactlyOnceWithoutNavigatingOrStartingADraft() {
+        val store = CalendarStore(zoneProvider = { utc }, todayProvider = { fixedToday })
+        val initial = store.uiState.value
+        for (path in listOf(
+            "month?date=%2B999999999-12-31", "agenda?date=-999999999-01-01", "day?date=2026-02-31",
+            "new?startMs=${Long.MAX_VALUE}", "create?end=${Long.MIN_VALUE}", "create?begin=bad",
+        )) {
+            val replies = mutableListOf<Pair<Boolean, String?>>()
+            val verified = VerifiedAgentOpen("alpha://calendar/$path", "cal", 1, "nonce", null,
+                AgentOpenReplySink { _, switched, _, error -> replies += switched to error })
+            assertFalse(CalendarAgentOpenHandler.apply(store, verified, utc))
+            assertEquals(false to AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, replies.single())
+            assertEquals(initial, store.uiState.value)
+        }
     }
 
     @Test
