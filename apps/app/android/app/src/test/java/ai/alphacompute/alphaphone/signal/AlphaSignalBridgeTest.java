@@ -665,6 +665,40 @@ public final class AlphaSignalBridgeTest {
         assertTrue(new JSONObject(delReply.body).getBoolean("deleted"));
     }
 
+    @Test
+    public void bridgeSyncEndpointSupportsOnDemandSyncAndRateLimiting() throws Exception {
+        AlphaSignalBridge.Session session = bridge.startSession();
+        String host = "127.0.0.1:" + session.port();
+        String auth = "Bearer " + session.bearerToken();
+
+        RawReply wrongMethod = sendRaw(session.port(), buildHttp("GET", "/api/signal/account/sync", host, auth, null, null));
+        assertEquals(405, wrongMethod.status);
+
+        RawReply unlinked = sendRaw(session.port(), buildHttp("POST", "/api/signal/account/sync", host, auth, null, "{}"));
+        assertEquals(409, unlinked.status);
+        assertEquals("NOT_LINKED", new JSONObject(unlinked.body).getString("code"));
+
+        fakeBackend.completeFakeLink("self-aci-sync", "+14155550199");
+
+        RawReply firstSync = sendRaw(session.port(), buildHttp("POST", "/api/signal/account/sync", host, auth, null, "{}"));
+        assertEquals(200, firstSync.status);
+        JSONObject firstJson = new JSONObject(firstSync.body);
+        assertTrue(firstJson.getBoolean("ok"));
+        assertTrue(firstJson.getBoolean("requested"));
+
+        RawReply rateLimited = sendRaw(session.port(), buildHttp("POST", "/api/alpha/signal/sync", host, auth, null, "{}"));
+        assertEquals(429, rateLimited.status);
+        assertEquals("RATE_LIMITED", new JSONObject(rateLimited.body).getString("code"));
+
+        RawReply aliasRateLimited = sendRaw(session.port(), buildHttp("POST", "/sync", host, auth, null, "{}"));
+        assertEquals(429, aliasRateLimited.status);
+        assertEquals("RATE_LIMITED", new JSONObject(aliasRateLimited.body).getString("code"));
+
+        AlphaSignalBridge.DirectReply directLimited = bridge.requestSyncDirect();
+        assertEquals(429, directLimited.status());
+        assertEquals("RATE_LIMITED", new JSONObject(new String(directLimited.body(), StandardCharsets.UTF_8)).getString("code"));
+    }
+
     private record RawReply(int status, String body) {}
 
     private static String buildHttp(
@@ -867,6 +901,14 @@ public final class AlphaSignalBridgeTest {
             return new JSONObject().put("ok", true).put("chat", store.upsertGroup(
                 groupId, title, null, null, null, adminOnly, description
             ).toJson());
+        }
+
+        @Override public JSONObject requestSync() throws SignalClientEngine.BridgeException, JSONException {
+            SignalEncryptedStore.AccountState acct = store.account();
+            if (acct == null || !acct.isLinked()) {
+                throw new SignalClientEngine.BridgeException(409, "Conflict", "NOT_LINKED", "Not linked");
+            }
+            return new JSONObject().put("ok", true).put("requested", true).put("chatCount", store.chatCount());
         }
 
         @Override public JSONObject disconnect(boolean wipe) throws JSONException {

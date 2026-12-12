@@ -25,6 +25,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -55,9 +56,13 @@ public final class AlphaSignalBridge {
     private static final int MAX_TEXT_CHARS = 4_096;
     private static final int MAX_DEVICE_NAME_CHARS = 64;
     private static final int TOKEN_BYTE_LENGTH = 32;
+    static final long SYNC_ROUTE_COOLDOWN_MS = 15_000L;
 
     /** Immutable snapshot of a started Signal loopback bridge session. */
     public record Session(int port, String baseUrl, String bearerToken) {}
+
+    /** In-process HTTP-equivalent reply for direct Core broker interception. */
+    public record DirectReply(int status, byte[] body) {}
 
     private record Reply(int status, String reason, JSONObject body) {
         static Reply ok(JSONObject payload) {
@@ -86,6 +91,7 @@ public final class AlphaSignalBridge {
     private final SignalClientEngine.SignalBackend backend;
     private final SecureRandom secureRandom;
     private final Object lifecycleLock = new Object();
+    private final AtomicLong lastSyncRouteRequestAtMs = new AtomicLong(0L);
     private volatile boolean active;
     private volatile int listeningPort;
     private volatile String activeToken;
@@ -200,6 +206,49 @@ public final class AlphaSignalBridge {
             workersToStop.shutdownNow();
         }
         backend.close();
+    }
+
+    /** Invokes rate-limited Signal on-demand sync directly in-process for Core broker interception. */
+    public DirectReply requestSyncDirect() {
+        Reply reply = executeRateLimitedSync();
+        byte[] payload = reply.body().toString().getBytes(StandardCharsets.UTF_8);
+        return new DirectReply(reply.status(), payload);
+    }
+
+    private Reply executeRateLimitedSync() {
+        long nowMs = System.currentTimeMillis();
+        long prevMs = lastSyncRouteRequestAtMs.get();
+        if (prevMs > 0L && nowMs - prevMs < SYNC_ROUTE_COOLDOWN_MS) {
+            return Reply.fail(
+                429,
+                "Too Many Requests",
+                "RATE_LIMITED",
+                "Signal sync was already requested recently"
+            );
+        }
+        if (!lastSyncRouteRequestAtMs.compareAndSet(prevMs, nowMs)) {
+            return Reply.fail(
+                429,
+                "Too Many Requests",
+                "RATE_LIMITED",
+                "Signal sync was already requested recently"
+            );
+        }
+        try {
+            return Reply.ok(backend.requestSync());
+        } catch (SignalClientEngine.BridgeException bridgeError) {
+            if (bridgeError.statusCode != 429) {
+                lastSyncRouteRequestAtMs.compareAndSet(nowMs, prevMs);
+            }
+            return Reply.fail(bridgeError.statusCode, bridgeError.reasonPhrase, bridgeError.code, bridgeError.getMessage());
+        } catch (JSONException malformed) {
+            lastSyncRouteRequestAtMs.compareAndSet(nowMs, prevMs);
+            return Reply.fail(500, "Internal Server Error", "INTERNAL_ERROR", "Signal sync response error");
+        } catch (RuntimeException failed) {
+            lastSyncRouteRequestAtMs.compareAndSet(nowMs, prevMs);
+            Log.e(TAG, "Unhandled Signal bridge sync error", failed);
+            return Reply.fail(500, "Internal Server Error", "INTERNAL_ERROR", "Signal bridge error");
+        }
     }
 
     /** True while the loopback socket is bound and serving requests. */
@@ -760,6 +809,12 @@ public final class AlphaSignalBridge {
                 JSONObject req = parseOptionalJson(body);
                 boolean wipe = req.optBoolean("wipe", true);
                 return Reply.ok(backend.disconnect(wipe));
+            }
+            if ("/sync".equals(path) || "/api/signal/account/sync".equals(path) || "/api/alpha/signal/sync".equals(path)) {
+                if (!"POST".equals(method)) {
+                    return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected POST");
+                }
+                return executeRateLimitedSync();
             }
             return Reply.fail(404, "Not Found", "NOT_FOUND", "Unknown endpoint: " + path);
         } catch (SignalClientEngine.BridgeException bridgeError) {
