@@ -39,8 +39,9 @@ UPLOAD_ARTIFACT_REF = "330a01c490aca151604b8cf639adc76d48f6c5d4"
 PIXEL_BOARD = "apps/app/aosp/pixel10a.json"
 PIXEL_BRANDING = "apps/app/aosp/branding"
 PIXEL_PATCH_LIST = f"{PIXEL_BRANDING}/pixel-image-patches.json"
+PIXEL_ENROLLMENT = "apps/app/aosp/pixel10a-enrollment.json"
 PIXEL_INPUTS = (".nvmrc", "eliza.lock.json", "apps/app/scripts/pixel-source.ts", "apps/app/aosp/pixel10a-release.json",
-                "apps/app/aosp/pixel10a-ota-channel.json", "apps/app/aosp/pixel10a-enrollment.json",
+                "apps/app/aosp/pixel10a-ota-channel.json", PIXEL_ENROLLMENT,
                 "apps/app/aosp/pilot-system-update-enrollment.json", "apps/app/aosp/signing")
 SHA = re.compile(r"[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
@@ -512,6 +513,13 @@ def queue_pixel(publication, identity_poll=2, identity_window=120):
     if existing:
         run_id = max(r["id"] for r in existing)
     else:
+        history = urlencode({"sha": "main", "path": PIXEL_ENROLLMENT, "per_page": 1})
+        enrollment = gh_json(f"repos/{REPOSITORY}/commits?{history}")
+        require(isinstance(enrollment, list) and len(enrollment) <= 1, "Invalid Pixel enrollment history")
+        if not enrollment:
+            print("::notice title=Pixel OS on hold::Launcher published. No OS build requested before first fleet enrollment.")
+            return
+        require(matches(COMMIT, enrollment[0]["sha"]), "Invalid Pixel enrollment commit")
         payload = {"ref": "main", "inputs": {"purpose": "release", "publish_run": publication, "publish_attempt": attempt}}
         result = subprocess.check_output(["gh", "api", "--method", "POST", "-H", "X-GitHub-Api-Version: 2026-03-10",
                                           f"repos/{REPOSITORY}/{workflow}/dispatches", "--input", "-"],
