@@ -203,8 +203,11 @@ prompt is in `apps/agent/host/character.json`.
 For a new email the agent calls `INBOX_COMPOSE_EMAIL` directly on the
 owner's phone. It copies supplied addresses or their masked references
 into `to` and names without addresses into `toContacts` for lookup on
-the phone. This prepares a local draft only. Edits to an open draft use
-its screen fields. Sending still requires the owner's review in Inbox.
+the phone. On the Inbox page with Compose available, an explicit new
+draft for one masked address can select only that draft action for the
+same verified address. A quoted email title or body names the Subject or
+Message field only when both are present in the open draft. Sending
+still requires the owner's review in Inbox.
 
 The model searches from the phone's current location for nearby places,
 chooses the first matching result in distance order for a nearest place,
