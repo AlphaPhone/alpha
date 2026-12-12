@@ -160,12 +160,22 @@ data class SignalAttachment(
     val caption: String? = null,
     val cdnNumber: Int = 0,
     val cached: Boolean = false,
+    val voiceNote: Boolean = false,
 ) {
+    val isVoiceMessage: Boolean
+        get() = voiceNote && contentType.startsWith("audio/", ignoreCase = true)
+
     val isImage: Boolean
         get() = contentType.startsWith("image/", ignoreCase = true)
 
     val displayName: String
-        get() = fileName?.takeIf { it.isNotBlank() } ?: if (isImage) "Photo" else "Attachment"
+        get() = fileName?.takeIf { it.isNotBlank() } ?: when {
+            isVoiceMessage && contentType == "audio/ogg" -> "voice-note.ogg"
+            isVoiceMessage && contentType == "audio/aac" -> "voice-note.aac"
+            isVoiceMessage -> "Voice message"
+            isImage -> "Photo"
+            else -> "Attachment"
+        }
 }
 
 data class PendingSignalAttachment(
@@ -175,6 +185,7 @@ data class PendingSignalAttachment(
     val bytes: ByteArray,
     val width: Int = 0,
     val height: Int = 0,
+    val voiceNote: Boolean = false,
 ) {
     val sizeBytes: Int
         get() = bytes.size
@@ -190,6 +201,7 @@ data class PendingSignalAttachment(
             fileName == other.fileName &&
             width == other.width &&
             height == other.height &&
+            voiceNote == other.voiceNote &&
             bytes.contentEquals(other.bytes)
     }
 
@@ -199,6 +211,7 @@ data class PendingSignalAttachment(
         result = 31 * result + fileName.hashCode()
         result = 31 * result + width
         result = 31 * result + height
+        result = 31 * result + voiceNote.hashCode()
         result = 31 * result + bytes.contentHashCode()
         return result
     }
@@ -292,6 +305,7 @@ data class SignalMessage(
             if (text.isNotBlank()) return text
             val first = attachments.firstOrNull() ?: return ""
             return when {
+                first.isVoiceMessage -> "[Voice message]"
                 first.isImage -> if (attachments.size > 1) "[Photos]" else "[Photo]"
                 !first.fileName.isNullOrBlank() -> "[File: ${first.fileName}]"
                 else -> "[File]"

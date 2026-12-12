@@ -64,6 +64,25 @@ private val SUPPORTED_UPLOAD_MIMES = setOf(
 )
 private val SUPPORTED_PICKER_MIMES = SUPPORTED_UPLOAD_MIMES.toTypedArray()
 
+internal fun signalUploadMime(supplied: String?, fileName: String?, fallback: String): String? {
+    val mime = supplied?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    if (mime in SUPPORTED_UPLOAD_MIMES) return mime
+    if (mime.startsWith("audio/")) return null
+    return when (fileName?.substringAfterLast('.', "")?.lowercase(Locale.ROOT).orEmpty()) {
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "webp" -> "image/webp"
+        "gif" -> "image/gif"
+        "pdf" -> "application/pdf"
+        "txt", "md", "csv", "log", "json" -> "text/plain"
+        "mp4" -> "video/mp4"
+        "ogg", "opus" -> "audio/ogg"
+        "aac" -> "audio/aac"
+        "" -> fallback.takeIf { mime.isEmpty() && it in SUPPORTED_UPLOAD_MIMES }
+        else -> null
+    }
+}
+
 internal class SignalSessions(scope: CoroutineScope, private val probe: BinderBrokerProbe) {
     class Binding(val session: ResidentSession, val store: SignalStore, val jobs: CoroutineScope)
     val client = BinderResidentAgentClient(probe, "signal")
@@ -163,14 +182,8 @@ internal class SignalTask(application: Application) : AndroidViewModel(applicati
     private fun readBoundedAttachmentFromUri(uri: Uri, fallbackContentType: String): Result<PendingSignalAttachment> =
         runCatching {
             val rawName = resolveDisplayName(uri)
-            val resolvedMime = contentResolver.getType(uri)?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
-            val inferred = inferMimeFromFileName(rawName)
-            val rawMime = when {
-                resolvedMime != null && resolvedMime in SUPPORTED_UPLOAD_MIMES -> resolvedMime
-                inferred != null && inferred in SUPPORTED_UPLOAD_MIMES -> inferred
-                fallbackContentType in SUPPORTED_UPLOAD_MIMES && resolvedMime == null -> fallbackContentType
-                else -> error("Unsupported file type. Supported formats: JPEG, PNG, WebP, GIF, MP4, AAC, OGG, PDF, and plain text.")
-            }
+            val rawMime = signalUploadMime(contentResolver.getType(uri), rawName, fallbackContentType)
+                ?: error("Unsupported file type. Supported formats: JPEG, PNG, WebP, GIF, MP4, AAC, OGG, PDF, and plain text.")
             val fileName = rawName ?: if (rawMime.startsWith("image/", ignoreCase = true)) {
                 "photo.jpg"
             } else {
@@ -224,22 +237,6 @@ internal class SignalTask(application: Application) : AndroidViewModel(applicati
             }
         }
     }.getOrNull()
-
-    private fun inferMimeFromFileName(fileName: String?): String? {
-        val ext = fileName?.substringAfterLast('.', "")?.lowercase(Locale.US).orEmpty()
-        return when (ext) {
-            "jpg", "jpeg" -> "image/jpeg"
-            "png" -> "image/png"
-            "webp" -> "image/webp"
-            "gif" -> "image/gif"
-            "pdf" -> "application/pdf"
-            "txt", "md", "csv", "log", "json" -> "text/plain"
-            "mp4" -> "video/mp4"
-            "ogg", "opus" -> "audio/ogg"
-            "aac", "m4a" -> "audio/aac"
-            else -> null
-        }
-    }
 
     override fun onCleared() {
         sessions.client.disconnect()

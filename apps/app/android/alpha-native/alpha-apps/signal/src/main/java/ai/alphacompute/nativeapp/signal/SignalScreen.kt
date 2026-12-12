@@ -2791,7 +2791,7 @@ private fun SignalAttachmentActionCard(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = att.displayName,
+                    text = if (att.isVoiceMessage) "Voice message" else att.displayName,
                     style = MaterialTheme.typography.labelLarge,
                     color = fg,
                     maxLines = 1,

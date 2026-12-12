@@ -501,6 +501,9 @@ class SignalApiClient(
         attachments: List<PendingSignalAttachment>,
     ): SignalApiResult<SignalMessage> {
         checkText(text)?.let { return it }
+        if (attachments.any { it.voiceNote && it.contentType != "audio/ogg" && it.contentType != "audio/aac" }) {
+            return SignalApiResult.Error("A Signal voice message requires Ogg or AAC audio.")
+        }
         val attachmentIds = mutableListOf<String>()
         for (item in attachments) {
             when (val uploaded = uploadAttachment(item)) {
@@ -536,6 +539,7 @@ class SignalApiClient(
             put("mime", item.contentType)
             put("base64", Base64.getEncoder().encodeToString(item.bytes))
             put("fileName", item.fileName.take(128))
+            if (item.voiceNote) put("voiceNote", true)
         }
         return when (val res = agent.post("$ROOT/attachments", body, timeoutMs = MEDIA_TIMEOUT_MS)) {
             is AgentHttpResult.Success -> res.json?.nonBlankStringOrNull("id")?.let { SignalApiResult.Ok(it) }
@@ -579,6 +583,7 @@ class SignalApiClient(
                     caption = metaObj?.nonBlankStringOrNull("caption"),
                     cdnNumber = (metaObj?.intOrNull("cdnNumber") ?: 0).coerceAtLeast(0),
                     cached = true,
+                    voiceNote = json.boolOrNull("voiceNote") ?: metaObj?.boolOrNull("voiceNote") ?: false,
                 )
                 SignalApiResult.Ok(SignalAttachmentPayload(attachment, bytes))
             }
@@ -1018,6 +1023,7 @@ class SignalApiClient(
                 caption = json.nonBlankStringOrNull("caption"),
                 cdnNumber = (json.intOrNull("cdnNumber") ?: 0).coerceAtLeast(0),
                 cached = json.boolOrNull("cached") ?: false,
+                voiceNote = json.boolOrNull("voiceNote") ?: false,
             )
         }
 

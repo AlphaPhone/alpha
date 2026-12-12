@@ -1263,6 +1263,69 @@ class SignalAppTest {
     }
 
     @Test
+    fun filePickerPreservesSupportedAudioWithoutRelabelingMp4OrWebmAsAac() {
+        val generic = "application/octet-stream"
+        assertEquals("audio/ogg", signalUploadMime("audio/ogg; codecs=opus", null, generic))
+        assertEquals("audio/ogg", signalUploadMime(generic, "clip.OPUS", generic))
+        assertEquals("audio/aac", signalUploadMime(null, "clip.aac", generic))
+        assertNull(signalUploadMime("audio/mp4", "clip.aac", generic))
+        assertNull(signalUploadMime("audio/webm", "clip.ogg", generic))
+        assertNull(signalUploadMime(generic, "clip.m4a", generic))
+        assertNull(signalUploadMime(null, "clip.m4a", "image/jpeg"))
+        assertEquals("image/jpeg", signalUploadMime(null, null, "image/jpeg"))
+    }
+
+    @Test
+    fun voiceMetadataRoundTripsHistoryUploadReceiptAndAttachmentDownload() = runTest {
+        val metadata = """{"id":"voice1","mime":"audio/ogg","voiceNote":true}"""
+        val received = SignalApiClient.parseMessage(
+            JsonParser.parseObjectOrNull("""{"id":32,"chat":"aci:maya","attachments":[$metadata]}""")!!,
+        )!!
+        assertEquals("[Voice message]", received.previewLabel)
+        val note = received.attachments.single()
+        assertTrue(note.isVoiceMessage)
+        assertEquals("voice-note.ogg", note.displayName)
+        assertFalse(note.copy(voiceNote = false).isVoiceMessage)
+        assertFalse(note.copy(contentType = "image/jpeg").isVoiceMessage)
+
+        val markers = mutableListOf<Boolean?>()
+        val fake = FakeSignalProbe()
+        fake.intercept = { frame ->
+            val json = when (frame.path) {
+                "/api/signal/account/attachments" -> {
+                    markers.add(JsonParser.parseObjectOrNull(frame.bodyJson)?.boolOrNull("voiceNote"))
+                    metadata
+                }
+                "/api/signal/account/send" ->
+                    """{"outcome":"delivered","message":{"id":33,"chat":"aci:maya","out":true,"attachments":[$metadata]}}"""
+                "/api/signal/account/attachments/voice1" -> """{"attachment":$metadata,"dataBase64":"YWJj"}"""
+                "/api/signal/account/attachments/voice2" ->
+                    """{"id":"voice2","mime":"audio/aac","voiceNote":true,"base64":"YWJj"}"""
+                else -> null
+            }
+            json?.let { BrokerResponseFrame(frame.callId, 200, it) }
+        }
+        val client = BinderResidentAgentClient(fake, "signal-voice")
+        client.connect()
+        val api = SignalApiClient(client)
+        val pending = PendingSignalAttachment("local", "audio/ogg", "note.ogg", "abc".toByteArray(), voiceNote = true)
+        val rejected = api.sendMediaMessage("aci:maya", "Caption", listOf(pending.copy(contentType = "text/plain")))
+        assertTrue(rejected is SignalApiResult.Error)
+        assertTrue(markers.isEmpty())
+        val sent = api.sendMediaMessage("aci:maya", "Caption", listOf(pending))
+        check(sent is SignalApiResult.Ok)
+        assertTrue(sent.value.attachments.single().isVoiceMessage)
+        api.sendMediaMessage("aci:maya", "Caption", listOf(pending.copy(voiceNote = false)))
+        assertEquals(listOf(true, null), markers)
+        for (id in listOf("voice1", "voice2")) {
+            val loaded = api.getAttachment(id)
+            check(loaded is SignalApiResult.Ok)
+            assertTrue(loaded.value.attachment.isVoiceMessage)
+            assertTrue("abc".toByteArray().contentEquals(loaded.value.bytes))
+        }
+    }
+
+    @Test
     fun encryptedMediaAttachmentsSendDownloadCacheAndEnforceLimits() = runTest {
         val sampleInboundBytes = "decrypted-photo-bytes".toByteArray()
         val probe = FakeSignalProbe().apply {
