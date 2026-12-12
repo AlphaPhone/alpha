@@ -10,11 +10,21 @@ internal const val NEXT_PERIOD_LABEL = "Next"
 internal const val CLOSE_EVENT_LABEL = "Close event"
 internal const val EDIT_EVENT_LABEL = "Edit event"
 internal const val CANCEL_EVENT_DRAFT_LABEL = "Cancel"
+internal const val CLOSE_CALENDAR_APPROVAL_LABEL = "Done"
 
 internal fun CalendarStore.calendarScreenSurface(state: CalendarUiState): ScreenSurface? {
     if (state.pendingDeleteEventId != null) return null
 
     state.draft?.let { draft ->
+        if (draft.approvalPending) {
+            return ScreenSurface(
+                view = "calendar",
+                layer = "calendar-approval-pending",
+                controls = listOf(ScreenControl.Button(CLOSE_CALENDAR_APPROVAL_LABEL) {
+                    closeDraft(draft.visit)
+                }),
+            )
+        }
         return ScreenSurface(
             view = "calendar",
             layer = if (draft.isEditing) "calendar-edit-event" else "calendar-new-event",

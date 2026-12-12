@@ -150,6 +150,6 @@ class CalendarFeedTest {
         }, isConnected = true)
         val target = CalendarSyncJsonParser.parseGoogleCloudEvents(sameEvent, null, "one").single()
         assertFalse(BinderCalendarRemoteSyncClient(agent).deleteAgentEvent(target))
-        assertEquals(listOf("GET"), requests)
+        assertTrue(requests.isEmpty())
     }
 }

@@ -39,6 +39,8 @@ enum class CalendarDataSource {
     READY,
 }
 
+data class CalendarOrigin(val provider: String, val side: String, val connectorAccountId: String)
+
 data class CalendarAccount(
     val id: String,
     val displayName: String,
@@ -47,6 +49,7 @@ data class CalendarAccount(
     val writable: Boolean,
     val isPrimary: Boolean = false,
     val grantId: String? = null,
+    val origin: CalendarOrigin? = null,
 )
 
 data class CalendarEvent(
@@ -71,16 +74,23 @@ data class CalendarEvent(
     val repeating: Boolean = !recurrenceRule.isNullOrBlank(),
     val providerTitle: String? = null,
     val iCalUid: String? = null,
+    val origin: CalendarOrigin? = null,
 ) {
     internal fun sameProviderEvent(other: CalendarEvent): Boolean =
-        source == other.source && grantId == other.grantId && calendarId == other.calendarId && eventId == other.eventId
-
+        source == other.source && origin == other.origin && grantId == other.grantId &&
+            calendarId == other.calendarId && eventId == other.eventId
 
     val fromProvider: Boolean
         get() = source == CalendarSource.DEVICE && !id.startsWith("local-ev-")
 
+    internal val canWriteRemote: Boolean
+        get() = backedByLifeOps && editable && origin != null && !grantId.isNullOrBlank() && !repeating
+
+    internal val deletion: CalendarMutation
+        get() = if (cancellationMode == DECLINE_CANCELLATION_MODE) CalendarMutation.DECLINE else CalendarMutation.DELETE
+
     val supportsEditing: Boolean
-        get() = editable && !(fromProvider && repeating)
+        get() = editable && !repeating && (!backedByLifeOps || cancellationMode != DECLINE_CANCELLATION_MODE)
 
     val numericEventId: Long?
         get() = eventId.removePrefix("dev-").toLongOrNull()
@@ -114,9 +124,14 @@ data class CalendarDraft(
     val targetGrantId: String? = null,
     val targetSource: CalendarSource = CalendarSource.DEVICE,
     val errorMessage: String? = null,
+    val targetOrigin: CalendarOrigin? = null,
+    val writeNonce: String = UUID.randomUUID().toString(),
+    val unconfirmedKey: String? = null,
+    val approvalPending: Boolean = false,
 ) {
     fun targets(calendar: CalendarAccount): Boolean =
-        calendar.id == targetCalendarId && calendar.source == targetSource && calendar.grantId == targetGrantId
+        calendar.id == targetCalendarId && calendar.source == targetSource &&
+            calendar.grantId == targetGrantId && calendar.origin == targetOrigin
 
     val requiresProviderWrite: Boolean
         get() = editingEvent?.fromProvider ?: (targetSource == CalendarSource.DEVICE && targetCalendarId != null)
@@ -125,7 +140,10 @@ data class CalendarDraft(
         get() = editingEvent != null
 
     val canSave: Boolean
-        get() = title.trim().isNotEmpty()
+        get() = !approvalPending && title.trim().isNotEmpty()
+
+    val canSelectCalendar: Boolean
+        get() = !isEditing && !approvalPending && unconfirmedKey == null
 }
 
 enum class CalendarDraftField(val label: String) {
@@ -193,7 +211,8 @@ data class CalendarUiState(
         get() = pendingDeleteEvent?.id
 
     val writableCalendars: List<CalendarAccount>
-        get() = calendars.filter { it.writable }.distinctBy { Triple(it.source, it.id, it.grantId) }
+        get() = calendars.filter { it.writable }
+            .groupBy { Triple(it.source, it.id, it.grantId) }.values.mapNotNull { it.singleOrNull() }
 }
 
 interface DayWidgetBroadcaster {
@@ -437,7 +456,7 @@ object CalendarDateMath {
         val occurrences = mutableSetOf<Triple<String, Long, Boolean>>()
         val sources = mutableSetOf<SourceOccurrence>()
         for (event in deviceEvents + remoteEvents) {
-            val source = SourceOccurrence(event.source, event.grantId, event.calendarId, event.eventId, event.startEpochMs)
+            val source = SourceOccurrence(event.source, event.origin, event.grantId, event.calendarId, event.eventId, event.startEpochMs)
             if (!sources.add(source)) continue
             val uid = event.iCalUid?.takeIf { it.isNotBlank() }
             if (uid != null && !occurrences.add(Triple(uid, event.startEpochMs, event.isAllDay))) continue
@@ -452,6 +471,7 @@ object CalendarDateMath {
 
     private data class SourceOccurrence(
         val source: CalendarSource,
+        val origin: CalendarOrigin?,
         val grant: String?,
         val calendar: String,
         val event: String,
@@ -463,7 +483,8 @@ object CalendarDateMath {
         if (counts.values.none { it > 1 }) return events
         return events.map { event ->
             if (counts[event.id] == 1) event else {
-                val fields = listOf(event.id, event.source.name, event.grantId.orEmpty(), event.calendarId, event.startEpochMs.toString())
+                val fields = listOf(event.id, event.source.name, event.origin.toString(), event.grantId.orEmpty(),
+                    event.calendarId, event.startEpochMs.toString())
                 val key = fields.joinToString("") { it.length.toString() + ":" + it }
                 event.copy(id = "occurrence-" + UUID.nameUUIDFromBytes(key.toByteArray()))
             }
@@ -868,6 +889,7 @@ class CalendarStore(
                     isAllDay = isAllDay,
                     targetCalendarId = preferredCal?.id,
                     targetGrantId = preferredCal?.grantId,
+                    targetOrigin = preferredCal?.origin,
                     targetSource = preferredCal?.source ?: CalendarSource.DEVICE,
                 ),
                 pendingDeletion = null,
@@ -922,6 +944,7 @@ class CalendarStore(
                     isAllDay = event.isAllDay,
                     targetCalendarId = event.calendarId,
                     targetGrantId = event.grantId,
+                    targetOrigin = event.origin,
                     targetSource = event.source,
                 ),
                 pendingDeletion = null,
@@ -931,28 +954,30 @@ class CalendarStore(
         return visit
     }
 
+    private fun editableDraft(visit: Long): CalendarDraft? = _uiState.value.draft?.takeIf {
+        it.visit == visit && !it.approvalPending && visit !in savingVisits
+    }
+
     fun updateDraftField(visit: Long, field: CalendarDraftField, value: String): Boolean {
-        val current = _uiState.value.draft ?: return false
-        if (current.visit != visit) return false
+        val current = editableDraft(visit) ?: return false
+        val notice = current.errorMessage?.takeIf { current.unconfirmedKey != null }
         val updated = when (field) {
-            CalendarDraftField.TITLE -> current.copy(title = value, errorMessage = null)
-            CalendarDraftField.LOCATION -> current.copy(location = value, errorMessage = null)
-            CalendarDraftField.NOTES -> current.copy(description = value, errorMessage = null)
+            CalendarDraftField.TITLE -> current.copy(title = value, errorMessage = notice)
+            CalendarDraftField.LOCATION -> current.copy(location = value, errorMessage = notice)
+            CalendarDraftField.NOTES -> current.copy(description = value, errorMessage = notice)
         }
         _uiState.update { it.copy(draft = updated) }
         return true
     }
 
     fun setDraftAllDay(visit: Long, allDay: Boolean): Boolean {
-        val current = _uiState.value.draft ?: return false
-        if (current.visit != visit) return false
+        val current = editableDraft(visit) ?: return false
         _uiState.update { it.copy(draft = current.copy(isAllDay = allDay)) }
         return true
     }
 
     fun shiftDraftStartDate(visit: Long, deltaDays: Long): Boolean {
-        val current = _uiState.value.draft ?: return false
-        if (current.visit != visit) return false
+        val current = editableDraft(visit) ?: return false
         val newStart = current.startDate.plusDays(deltaDays)
         val newEnd = current.endDate.plusDays(deltaDays)
         _uiState.update { it.copy(draft = current.copy(startDate = newStart, endDate = newEnd)) }
@@ -960,8 +985,7 @@ class CalendarStore(
     }
 
     fun adjustDraftStartTime(visit: Long, deltaMinutes: Int): Boolean {
-        val current = _uiState.value.draft ?: return false
-        if (current.visit != visit) return false
+        val current = editableDraft(visit) ?: return false
         val start = current.startDate.atTime(current.startHour, current.startMinute)
         val end = current.endDate.atTime(current.endHour, current.endMinute)
         val duration = java.time.Duration.between(start, end).toMinutes().takeIf { it > 0 } ?: 60L
@@ -983,8 +1007,7 @@ class CalendarStore(
     }
 
     fun adjustDraftDuration(visit: Long, deltaMinutes: Int): Boolean {
-        val current = _uiState.value.draft ?: return false
-        if (current.visit != visit) return false
+        val current = editableDraft(visit) ?: return false
         val start = current.startDate.atTime(current.startHour, current.startMinute)
         val end = current.endDate.atTime(current.endHour, current.endMinute)
         val duration = java.time.Duration.between(start, end).toMinutes().takeIf { it > 0 } ?: 60L
@@ -996,14 +1019,14 @@ class CalendarStore(
     }
 
     fun selectDraftCalendar(visit: Long, calendar: CalendarAccount): Boolean {
-        val current = _uiState.value.draft ?: return false
-        if (current.visit != visit || !calendar.writable || calendar !in _uiState.value.calendars) return false
-        if (visit in savingVisits || (current.editingEvent != null && !current.targets(calendar))) return false
+        val current = editableDraft(visit) ?: return false
+        if (!current.canSelectCalendar || calendar !in _uiState.value.writableCalendars) return false
         _uiState.update {
             it.copy(
                 draft = current.copy(
                     targetCalendarId = calendar.id,
                     targetGrantId = calendar.grantId,
+                    targetOrigin = calendar.origin,
                     targetSource = calendar.source,
                 ),
             )
@@ -1030,6 +1053,7 @@ class CalendarStore(
     private suspend fun persistDraft(visit: Long): CalendarEvent? {
         val current = _uiState.value.draft ?: return null
         if (current.visit != visit) return null
+        if (current.approvalPending) return null
         if (!current.canSave) {
             _uiState.update {
                 it.copy(draft = current.copy(errorMessage = "Enter an event title."))
@@ -1056,7 +1080,7 @@ class CalendarStore(
 
         val isRemoteBacked = editing?.backedByLifeOps
             ?: (current.targetSource == CalendarSource.AGENT || current.targetSource == CalendarSource.GOOGLE_CLOUD)
-        val localUid = UUID.randomUUID().toString()
+        val localUid = current.writeNonce
         val candidate = CalendarEvent(
             id = editing?.id ?: "local-ev-$localUid",
             eventId = editing?.eventId ?: "local-$localUid",
@@ -1077,14 +1101,34 @@ class CalendarStore(
             backedByLifeOps = isRemoteBacked,
             conferenceUrl = editing?.conferenceUrl,
             iCalUid = editing?.iCalUid,
+            origin = current.targetOrigin,
         )
 
         var persistedEvent: CalendarEvent? = null
         if (isRemoteBacked) {
             val client = remoteSyncClient
+            val key = (if (editing == null) CalendarMutation.CREATE else CalendarMutation.EDIT).key(candidate, zone)
+            fun unresolved(notice: CalendarWriteUnconfirmed) {
+                if (client !== remoteSyncClient) return
+                _uiState.update { latest ->
+                    val draft = latest.draft
+                    if (draft?.visit != visit) latest else latest.copy(
+                        draft = draft.copy(errorMessage = notice.message, approvalPending = notice.approval, unconfirmedKey = key),
+                    )
+                }
+            }
+            if (current.unconfirmedKey != null && current.unconfirmedKey != key) {
+                _uiState.update { it.copy(draft = current.copy(errorMessage =
+                    "An earlier save is unconfirmed. Check Calendar before starting a different change.")) }
+                return null
+            }
             val remoteSaved = try {
                 if (editing != null) client.updateAgentEvent(candidate, zone) else client.createAgentEvent(candidate, zone)
+            } catch (notice: CalendarWriteUnconfirmed) {
+                unresolved(notice)
+                return null
             } catch (e: CancellationException) {
+                unresolved(CalendarWriteUnconfirmed())
                 throw e
             } catch (_: Exception) {
                 null
@@ -1174,6 +1218,7 @@ class CalendarStore(
                         editingEvent = finalEvent,
                         targetCalendarId = finalEvent.calendarId,
                         targetGrantId = finalEvent.grantId,
+                        targetOrigin = finalEvent.origin,
                         targetSource = finalEvent.source,
                     ) else draft,
                 )
@@ -1240,6 +1285,15 @@ class CalendarStore(
                 val client = remoteSyncClient
                 val deleted = try {
                     client.deleteAgentEvent(target)
+                } catch (notice: CalendarWriteUnconfirmed) {
+                    if (client === remoteSyncClient) {
+                        _uiState.update { state ->
+                            if (state.pendingDeletion !== review) state else state.copy(
+                                pendingDeletion = null, statusBanner = notice.message,
+                            )
+                        }
+                    }
+                    return false
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -1319,6 +1373,14 @@ object CalendarContextBuilder {
         val selected = state.selectedEvent
         val dayEvents = CalendarDateMath.eventsOnDate(state.events, state.selectedDate, zone)
         return when {
+            draft?.approvalPending == true -> ForegroundContextSnapshot(
+                view = "calendar",
+                route = "alpha://calendar/approval",
+                screen = "approval_pending",
+                summary = "Calendar change awaiting approval",
+                sensitive = false,
+                metadata = emptyMap(),
+            )
             draft != null -> ForegroundContextSnapshot(
                 view = "calendar",
                 route = if (draft.isEditing) "alpha://calendar/edit" else "alpha://calendar/new",

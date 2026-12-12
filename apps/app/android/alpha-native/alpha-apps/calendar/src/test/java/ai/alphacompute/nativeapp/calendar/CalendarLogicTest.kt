@@ -416,6 +416,9 @@ class CalendarLogicTest {
     fun lifeOpsGoogleAndAgentEditAndDeleteSendExpectedProviderVersionNotesAndCancellationMode() = runTest {
         val requests = mutableListOf<BrokerRequestFrame>()
         var failNextDelete = false
+        val original = CalendarReceipts.original()
+        val invite = CalendarReceipts.invited()
+        val updatedRow = CalendarReceipts.updated()
         val agentProbe = object : BinderBrokerProbe {
             override val isConnected: Boolean = true
             override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean {
@@ -431,12 +434,12 @@ class CalendarLogicTest {
                     frame.method == "GET" && frame.path.startsWith(CalendarRemoteRoutes.AGENT_CALENDAR_FEED) -> BrokerResponseFrame(
                         callId = frame.callId,
                         status = 200,
-                        bodyJson = """{"state":"complete","events":[{"id":"g-ev-1","calendarId":"primary","calendarSummary":"Primary Google","provider":"google","grantId":"grant-42","title":"Product Sync","location":"Conf A","description":"Initial notes","conferenceUrl":"https://meet.google.com/team","startAt":"2026-12-08T15:00:00Z","endAt":"2026-12-08T16:00:00Z","isAllDay":false,"updatedAt":"2026-12-08T10:00:00Z","metadata":{"etag":"etag-g-1"},"organizer":{"self":true}},{"id":"g-inv-2","calendarId":"primary","calendarSummary":"Primary Google","provider":"google","grantId":"grant-42","title":"Vendor Demo","location":"","description":"","startAt":"2026-12-08T17:00:00Z","endAt":"2026-12-08T18:00:00Z","isAllDay":false,"updatedAt":"2026-12-08T11:00:00Z","metadata":{},"organizer":{"email":"host@vendor.example","self":false}}]}""",
+                        bodyJson = """{"state":"complete","events":[$original,$invite]}""",
                     )
                     frame.method == "GET" && frame.path.startsWith(CalendarRemoteRoutes.AGENT_CALENDAR_LIST) -> BrokerResponseFrame(
                         callId = frame.callId,
                         status = 200,
-                        bodyJson = """{"calendars":[{"id":"primary","summary":"Primary Google","provider":"google","grantId":"grant-42","primary":true}]}""",
+                        bodyJson = """{"calendars":[${CalendarReceipts.calendar()}]}""",
                     )
                     frame.method == "PATCH" && frame.path == "${CalendarRemoteRoutes.AGENT_CALENDAR_EVENTS}/g-ev-1" -> {
                         val body = frame.bodyJson.orEmpty()
@@ -449,14 +452,19 @@ class CalendarLogicTest {
                         BrokerResponseFrame(
                             callId = frame.callId,
                             status = 200,
-                            bodyJson = """{"event":{"id":"g-ev-1","calendarId":"primary","calendarSummary":"Primary Google","provider":"google","grantId":"grant-42","title":"Product Sync v2","location":"Conf A","description":"Updated agenda notes","startAt":"2026-12-08T15:00:00Z","endAt":"2026-12-08T16:00:00Z","isAllDay":false,"updatedAt":"2026-12-08T12:00:00Z","metadata":{"etag":"etag-g-2"}}}""",
+                            bodyJson = CalendarReceipts.checked("modify_event", original, updatedRow).toString(),
                         )
                     }
                     frame.method == "DELETE" && frame.path.startsWith("${CalendarRemoteRoutes.AGENT_CALENDAR_EVENTS}/") -> {
                         if (failNextDelete) {
                             BrokerResponseFrame(frame.callId, 409, """{"code":"CALENDAR_TARGET_CHANGED"}""")
                         } else {
-                            BrokerResponseFrame(frame.callId, 200, """{"deleted":true}""")
+                            val reply = if (frame.path.contains("g-inv-2")) {
+                                CalendarReceipts.checked("respond_invitation", invite, CalendarReceipts.invited("declined"))
+                            } else {
+                                CalendarReceipts.checked("cancel_event", updatedRow, null)
+                            }
+                            BrokerResponseFrame(frame.callId, 200, reply.toString())
                         }
                     }
                     else -> BrokerResponseFrame(frame.callId, 404, "{}")
@@ -974,6 +982,7 @@ class CalendarLogicTest {
         val first = store.openNewEventDraft(prefillTitle = "First event")
         val saving = async(start = CoroutineStart.UNDISPATCHED) { store.saveDraft(first) }
         assertNull(store.saveDraft(first))
+        assertFalse(store.updateDraftField(first, CalendarDraftField.TITLE, "Change while saving"))
         val second = store.openNewEventDraft(prefillTitle = "Second event")
         gate.complete(Unit)
         assertEquals("First event", saving.await()?.title)

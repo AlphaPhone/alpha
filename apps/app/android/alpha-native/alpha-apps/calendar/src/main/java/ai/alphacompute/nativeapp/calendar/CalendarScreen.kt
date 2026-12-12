@@ -254,6 +254,22 @@ fun CalendarScreen(
     val selectedEvent = uiState.selectedEvent
     val pendingDelete = uiState.pendingDeletion?.takeIf { it.event == selectedEvent }
 
+    if (draft?.approvalPending == true) {
+        val done = { onCloseDraft(draft.visit) }
+        Box(modifier = Modifier.fillMaxSize().background(palette.canvas)) {
+            AlertDialog(
+                onDismissRequest = done,
+                containerColor = palette.surface,
+                titleContentColor = palette.foreground,
+                textContentColor = palette.secondary,
+                title = { Text("Approval requested") },
+                text = { Text("Review this change in Alpha, then refresh Calendar to see the outcome.") },
+                confirmButton = { TextButton(onClick = done) { Text(CLOSE_CALENDAR_APPROVAL_LABEL) } },
+            )
+        }
+        return
+    }
+
     if (draft != null) {
         CalendarFormPage(
             palette = palette,
@@ -1696,9 +1712,10 @@ private fun CalendarEventPage(
                 if (statusBanner != null) {
                     OgCalendarStatusPill(palette = palette, message = statusBanner, onDismiss = onDismissStatus)
                 }
-                if (event.fromProvider && event.repeating) {
+                if ((event.fromProvider || event.backedByLifeOps) && event.repeating) {
                     Text(
-                        "To edit a repeating event, use the calendar that created the series.",
+                        if (event.fromProvider) "To edit a repeating event, use the calendar that created the series."
+                        else "To change a repeating event, choose the occurrence or series in its original calendar.",
                         color = palette.secondary,
                     )
                 }
@@ -2175,7 +2192,7 @@ private fun CalendarFormPage(
                     onValueChange = { onFieldChange(CalendarDraftField.NOTES, it) },
                 )
 
-                if (writableCalendars.size > 1) {
+                if (draft.canSelectCalendar && writableCalendars.size > 1) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
