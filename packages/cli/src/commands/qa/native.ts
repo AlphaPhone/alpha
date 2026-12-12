@@ -823,8 +823,11 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     const matches = controls.filter((node) => node.description === description);
     const target = matches[0];
     if (matches.length !== 1 || !target || !target.attrs.includes('enabled="true"')) return undefined;
-    if (target.attrs.includes('selected="true"')) return true;
-    return target.attrs.includes('selected="false"') ? false : undefined;
+    const control = target.attrs.includes('clickable="true"') ? target.attrs : target.parent;
+    if (!control?.includes(`package="${pkg}"`) || !control.includes('enabled="true"')
+      || !control.includes('clickable="true"') || !control.includes('checkable="true"')) return undefined;
+    if (control.includes('checked="true"')) return true;
+    return control.includes('checked="false"') ? false : undefined;
   };
   const disabled = (label: string) => {
     const matches = controls.filter((node) => node.label === label || node.description === label);

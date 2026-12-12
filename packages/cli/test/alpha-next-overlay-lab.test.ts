@@ -848,7 +848,9 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   const step = liveStep("clock-city", 3);
   const result = liveStep("clock-city");
   const city = liveStep("clock-pin");
-  const choice = (name: string, selected: boolean) => liveNode("", `content-desc="${name}" selected="${selected}" enabled="true"`);
+  const choice = (name: string, checked: boolean) =>
+    `<node bounds="[1,2][20,34]" clickable="true" checkable="true" checked="${checked}" enabled="true">`
+    + liveNode("", `content-desc="${name}" selected="false" enabled="true" clickable="false"`) + "</node>";
   const repeat = (days: readonly string[]) => liveUi("ai.alphacompute.native.clock",
     ["New alarm", "Cancel", "Weekdays", "Every day"].map((name) => liveNode(name)).join("")
     + ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
@@ -856,6 +858,8 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   const monday = liveStep("clock-weekday", 2);
   expect(monday.after(repeat(["Monday"]))).toBe(true);
   expect(monday.after(repeat(["Monday", "Tuesday"]))).toBe(false);
+  expect(liveUi("ai.alphacompute.native.clock", liveNode("", 'content-desc="Repeat on Monday" selected="false" enabled="true"'))
+    .selected("Repeat on Monday")).toBeUndefined();
   expect(liveStep("clock-weekday").after(repeat([]))).toBe(true);
   const contact = (phone: boolean, email: boolean) => liveUi("ai.alphacompute.native.contacts",
     liveNode("New contact") + liveNode("Cancel") + liveNode("Save") + liveField("").repeat(8)
