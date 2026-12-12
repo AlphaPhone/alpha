@@ -104,14 +104,14 @@ const windowText = (value = "") => value.replaceAll("&quot;", '"').replaceAll("&
   .replaceAll("&#13;", "\r").replaceAll("&#9;", "\t").replaceAll("&amp;", "&");
 
 function* windowNodes(xml: string) {
-  const ancestors: string[] = [];
-  for (const [attrs] of xml.matchAll(/<node [^>]*>|<\/node>/g)) {
+  const ancestors: { attrs: string; index: number }[] = [];
+  for (const { 0: attrs, index } of xml.matchAll(/<node [^>]*>|<\/node>/g)) {
     if (attrs === "</node>") {
       ancestors.pop();
       continue;
     }
     const parent = ancestors.at(-1);
-    if (!attrs.endsWith("/>")) ancestors.push(attrs);
+    if (!attrs.endsWith("/>")) ancestors.push({ attrs, index });
     const bounds = /\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(attrs);
     if (bounds === null) continue;
     const [, l = 0, t = 0, r = 0, b = 0] = bounds.map(Number);
@@ -119,7 +119,8 @@ function* windowNodes(xml: string) {
     const text = windowText(/\btext="([^"]*)"/.exec(attrs)?.[1]);
     const description = windowText(/\bcontent-desc="([^"]*)"/.exec(attrs)?.[1]);
     const label = text || description;
-    yield { label, pkg, x: (l + r) / 2, y: (t + b) / 2, bottom: b, text, description, attrs, parent, sized: r > l && b > t };
+    yield { label, pkg, x: (l + r) / 2, y: (t + b) / 2, bottom: b, text, description, attrs,
+      index, parent: parent?.attrs, parentIndex: parent?.index, sized: r > l && b > t };
   }
 }
 
@@ -833,18 +834,23 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     if (control.includes('checked="true"')) return true;
     return control.includes('checked="false"') ? false : undefined;
   };
-  const disabled = (label: string) => {
+  const buttonEnabled = (label: string) => {
     const matches = controls.filter((node) => node.label === label || node.description === label);
     const match = matches[0];
-    if (matches.length !== 1 || !match) return false;
-    const buttonCaption = match.attrs.includes('class="android.widget.TextView"') && match.attrs.includes('clickable="false"');
-    if (buttonCaption) {
-      const parent = match.parent;
-      return !!parent && parent.includes(`package="${pkg}"`) && parent.includes('clickable="true"')
-        && parent.includes('enabled="false"');
-    }
-    return match.attrs.includes('enabled="false"') && (match.attrs.includes('clickable="true"')
-      || match.attrs.includes('class="android.widget.Button"'));
+    if (matches.length !== 1 || !match) return undefined;
+    const caption = match.attrs.includes('clickable="false"') && (match.attrs.includes('class="android.widget.TextView"')
+      || (match.attrs.includes('class="android.view.View"') && match.description === label && !match.text));
+    const owner = caption ? controls.find((node) => node.index === match.parentIndex) : match;
+    if (!owner) return undefined;
+    if (caption && (owner.label || !owner.attrs.includes('clickable="true"')
+      || nodes.some((node) => node.parentIndex === owner.index && node !== match && node.label))) return undefined;
+    if (!owner.attrs.includes('clickable="true"') && !owner.attrs.includes('class="android.widget.Button"')) return undefined;
+    return owner.attrs.includes('enabled="true"') ? true : owner.attrs.includes('enabled="false"') ? false : undefined;
+  };
+  const disabled = (label: string) => buttonEnabled(label) === false;
+  const dialReadout = (expected: string) => {
+    const displays = controls.filter(({ attrs }) => attrs.includes('class="android.widget.HorizontalScrollView"'));
+    return displays.length === 1 && displays[0]?.text === expected;
   };
   const exposes = (value: string) => controls.some((node) => node.label.includes(value) || node.description.includes(value));
   const button = (label: "Send" | "Minimize chat" | "Expand chat") => {
@@ -863,7 +869,8 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     return [{ iso, month: iso.slice(0, 7), day: Number(iso.slice(-2)), today: !!day[2], selected: node.includes('checked="true"') }];
   }) : [];
   const selectedDates = dates.filter((date) => date.selected);
-  return { labels, has, selected, disabled, exposes, button, field, fields, review, dates, selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
+  return { labels, has, selected, disabled, buttonEnabled, dialReadout, exposes, button, field, fields, review, dates,
+    selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
 }
 
 type LiveWindow = NonNullable<Awaited<ReturnType<typeof liveWindow>>>;
@@ -1180,7 +1187,7 @@ const localAi: Matches = ({ has, fields }) => fields.length === 0 && has("Local 
 const workflowFilters = (query: string): Matches => ({ has, field }) => has("Close filters") && has("Filter workflows")
   && has("Type") && has("Status") && field?.text === query && has("Clear search") === (query !== "");
 const refreshableFilters: Matches = (ui) => workflowFilters("")(ui) && ui.has("Done")
-  && ui.has("Refresh workflows") && !ui.disabled("Refresh workflows");
+  && ui.buttonEnabled("Refresh workflows") === true;
 const newFolder: Matches = ({ has, field }) => has("New folder") && has("Cancel") && has("Create")
   && has("Folder name") && field?.text === "";
 const fileTools: Matches = ({ has }) => has("Filter files") && has("New folder") && has("Open a file") && has("Scan document");
@@ -1193,8 +1200,9 @@ const emptyPasses: Matches = ({ has, fields }) => fields.length === 0 && has("Cr
 const manualPass: Matches = ({ has, fields }) => has("Add to Passes") && has("Close add pass") && has("Pass title")
   && fields.length > 0 && fields.every(({ text }) => text === "");
 const emptyRecents: Matches = ({ has }) => has("No recent calls") && has("Keypad") && !has("Place call");
-const keypad = (two: boolean): Matches => ({ has, fields, labels }) => has("Place call") && has("*") && has("#")
-  && !has("No recent calls") && fields.every(({ text }) => text === "") && has("Backspace") === two
+const keypad = (two: boolean): Matches => ({ has, fields, labels, buttonEnabled, dialReadout }) =>
+  buttonEnabled("Place call") === two && dialReadout(two ? "2" : "") && has("*") && has("#")
+  && !has("No recent calls") && fields.length === 0 && has("Backspace") === two
   && labels.filter((label) => label === "2").length === (two ? 2 : 1);
 const photoMode: Matches = ({ has }) => has("Take photo") && has("Switch camera") && has("Video") && !has("Start recording");
 const mapWith = (next: "Light map" | "Dark map"): Matches => ({ has, field }) => field?.text === ""
