@@ -57,8 +57,51 @@ data class CalendarAccount(
     val origin: CalendarOrigin? = null,
     val detailsVisible: Boolean = true,
 ) {
+    val selectionKey: String = listOf(
+        source.name, id, grantId.orEmpty(),
+        if (grantId.isNullOrBlank()) accountName.trim().lowercase(Locale.ROOT) else "",
+        origin?.provider.orEmpty(), origin?.side.orEmpty(), origin?.connectorAccountId.orEmpty(),
+    ).joinToString("") { "${it.length}:$it" }
+
+    internal val pickerName: String
+        get() = displayName.trim().ifEmpty { accountName.trim().ifEmpty { source.label } }
+
     internal val destinationLabel: String
         get() = listOf(source.label, displayName, accountName).filter { it.isNotBlank() }.distinct().joinToString(" · ")
+}
+
+internal fun dedupeCalendars(calendars: List<CalendarAccount>): List<CalendarAccount> {
+    val merged = linkedMapOf<String, CalendarAccount>()
+    for (calendar in calendars) {
+        val existing = merged[calendar.selectionKey]
+        merged[calendar.selectionKey] = when {
+            existing == null -> calendar
+            !existing.detailsVisible || !calendar.detailsVisible -> existing.copy(writable = false, detailsVisible = false)
+            existing.writable != calendar.writable && (calendar.origin != null || calendar.source == CalendarSource.DEVICE) ->
+                existing.copy(writable = false)
+            existing.writable != calendar.writable -> if (calendar.writable) calendar else existing
+            calendar.isPrimary && !existing.isPrimary -> calendar
+            else -> existing
+        }
+    }
+    val scoped = merged.values.filter { it.source == CalendarSource.DEVICE || !it.grantId.isNullOrBlank() }
+    val counts = scoped.groupingBy { Triple(it.source, it.id, it.grantId) }.eachCount()
+    return merged.values.map {
+        if (it.writable && (counts[Triple(it.source, it.id, it.grantId)] ?: 0) > 1) it.copy(writable = false) else it
+    }
+}
+
+internal fun formatCalendarPickerLabel(calendar: CalendarAccount, calendars: List<CalendarAccount>): String {
+    val name = calendar.pickerName
+    val duplicates = calendars.filter { it.pickerName.equals(name, ignoreCase = true) }
+    if (duplicates.size < 2) return name
+    val account = calendar.accountName.trim()
+    val detail = account.takeIf { it.isNotEmpty() && !it.equals(name, ignoreCase = true) } ?: calendar.source.label
+    val sameAccount = duplicates.filter { it.accountName.trim().equals(account, ignoreCase = true) }
+    if (sameAccount.size < 2) return "$name ($detail)"
+    val position = sameAccount.indexOfFirst { it.selectionKey == calendar.selectionKey } + 1
+    val scope = listOf(detail, calendar.source.label).distinct().joinToString(" · ")
+    return "$name ($scope $position)"
 }
 
 data class CalendarEvent(
@@ -134,12 +177,14 @@ data class CalendarDraft(
     val targetSource: CalendarSource = CalendarSource.DEVICE,
     val errorMessage: String? = null,
     val targetOrigin: CalendarOrigin? = null,
+    val targetCalendarKey: String? = null,
     val writeNonce: String = UUID.randomUUID().toString(),
     val unconfirmedKey: String? = null,
     val approvalPending: Boolean = false,
 ) {
-    fun targets(calendar: CalendarAccount): Boolean =
-        calendar.id == targetCalendarId && calendar.source == targetSource &&
+    fun matchesCalendar(calendar: CalendarAccount): Boolean =
+        calendar.selectionKey == targetCalendarKey &&
+            calendar.id == targetCalendarId && calendar.source == targetSource &&
             calendar.grantId == targetGrantId && calendar.origin == targetOrigin
 
     val requiresProviderWrite: Boolean
@@ -156,10 +201,10 @@ data class CalendarDraft(
 
     internal fun destination(calendars: List<CalendarAccount>): String? =
         if (targetSource == CalendarSource.DEVICE && !requiresProviderWrite) "On this device"
-        else calendars.singleOrNull(::targets)?.destinationLabel
+        else calendars.singleOrNull(::matchesCalendar)?.destinationLabel
 
     internal fun hasOtherDestination(calendars: List<CalendarAccount>): Boolean =
-        canSelectCalendar && calendars.any { !targets(it) }
+        canSelectCalendar && calendars.any { !matchesCalendar(it) }
 }
 
 sealed interface CalendarDraftControl {
@@ -269,8 +314,7 @@ data class CalendarUiState(
         get() = pendingDeleteEvent?.id
 
     val writableCalendars: List<CalendarAccount>
-        get() = calendars.filter { it.writable }
-            .groupBy { Triple(it.source, it.id, it.grantId) }.values.mapNotNull { it.singleOrNull() }
+        get() = dedupeCalendars(calendars).filter { it.writable && it.detailsVisible }
 }
 
 interface DayWidgetBroadcaster {
@@ -774,7 +818,7 @@ class CalendarStore(
         val limit = CalendarProviderMappers.VISIBLE_EVENT_LIMIT
         val incomplete = local == null || (perms.readCalendar &&
             (!granted || calendars == null || provider == null || provider.size > limit))
-        deviceCalendarsCache = if (perms.readCalendar) calendars.orEmpty() else emptyList()
+        deviceCalendarsCache = if (perms.readCalendar) dedupeCalendars(calendars.orEmpty()) else emptyList()
         val visible = if (perms.readCalendar) provider.orEmpty().take(limit) else emptyList()
         deviceEventsCache = CalendarDateMath.mergeEvents(visible, local.orEmpty())
         val combinedEvents = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
@@ -825,7 +869,7 @@ class CalendarStore(
         }
         val perms = systemProvider.permissionsSnapshot()
         if (perms != _uiState.value.permissions) refreshLocalCalendar()
-        remoteCalendarsCache = result.calendars
+        remoteCalendarsCache = dedupeCalendars(result.calendars)
         remoteEventsCache = CalendarDateMath.distinctRemoteIds(result.events)
         val combinedCalendars = deviceCalendarsCache + remoteCalendarsCache
         val combinedEvents = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
@@ -1081,6 +1125,7 @@ class CalendarStore(
                     endMinute = endMinute.coerceIn(0, 59),
                     isAllDay = isAllDay,
                     targetCalendarId = preferredCal?.id,
+                    targetCalendarKey = preferredCal?.selectionKey,
                     targetGrantId = preferredCal?.grantId,
                     targetOrigin = preferredCal?.origin,
                     targetSource = preferredCal?.source ?: CalendarSource.DEVICE,
@@ -1121,6 +1166,9 @@ class CalendarStore(
             endHour = e.hour
             endMinute = e.minute
         }
+        val account = _uiState.value.calendars.singleOrNull {
+            it.id == event.calendarId && it.source == event.source && it.origin == event.origin && it.grantId == event.grantId
+        }
         updateScreen {
             it.copy(
                 draft = CalendarDraft(
@@ -1137,6 +1185,7 @@ class CalendarStore(
                     endMinute = endMinute,
                     isAllDay = event.isAllDay,
                     targetCalendarId = event.calendarId,
+                    targetCalendarKey = account?.selectionKey,
                     targetGrantId = event.grantId,
                     targetOrigin = event.origin,
                     targetSource = event.source,
@@ -1231,6 +1280,7 @@ class CalendarStore(
             it.copy(
                 draft = current.copy(
                     targetCalendarId = calendar.id,
+                    targetCalendarKey = calendar.selectionKey,
                     targetGrantId = calendar.grantId,
                     targetOrigin = calendar.origin,
                     targetSource = calendar.source,
@@ -1279,7 +1329,7 @@ class CalendarStore(
         }
         val editing = current.editingEvent
         val state = _uiState.value
-        val selectedAccount = state.writableCalendars.singleOrNull(current::targets)
+        val selectedAccount = state.writableCalendars.singleOrNull(current::matchesCalendar)
         val editingLocal = editing?.id?.startsWith("local-ev-") == true
         if ((editing != null && editing !in state.events) ||
             (!editingLocal && current.targetCalendarId != null && selectedAccount == null)
@@ -1423,6 +1473,7 @@ class CalendarStore(
                     draft = if (draft?.visit == visit) draft.copy(
                         editingEvent = finalEvent,
                         targetCalendarId = finalEvent.calendarId,
+                        targetCalendarKey = current.targetCalendarKey,
                         targetGrantId = finalEvent.grantId,
                         targetOrigin = finalEvent.origin,
                         targetSource = finalEvent.source,

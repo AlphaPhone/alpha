@@ -6,7 +6,7 @@ import { CleanupReceipt } from "@elizaos/plugin-notes-client"
 import { verifyWorkerArtifact } from "@elizaos/plugin-workflow-worker"
 import { type RecordedRequest, type Reply, consentToSlack, packagedWorkflowWorker, said, slackNetwork, startSlackProvider } from "@repo/eliza-harness"
 import {
-  calendarEdits, configurationExit, coreActions, entryCarried, gmailChanges, googleAdmitted, launchViews, loadList, packedPlugins, productPluginName, proposalsAdmitted, refusedActions,
+  calendarEdits, configurationExit, coreActions, driveChanges, entryCarried, gmailChanges, googleAdmitted, launchViews, loadList, packedPlugins, productPluginName, proposalsAdmitted, refusedActions,
   serviceAvailable, pageBodyLimits, viewsAdmitted, workerAdmitted,
 } from "../gen/agent.effect.vibe"
 import { type Running, call, hostFile, launchFor, listed, manifest, pinnedWorker, policy, readWorkerWithExtra, ready, socketBridge, startInboxBroker, startPhoneAgent, startRun, taskStorageKey } from "./phone.ts"
@@ -115,7 +115,7 @@ describe("Build the pack only from the pinned eliza", () => {
   // spec/agent/index.md, "The pack carries the plugins the old phone's agent loaded, under the pinned eliza's names, and the launch loads them with the agent's own modules the old agent had"
   // spec/agent/index.md, "A proposed device step goes through eliza's device-action module, and the phone says which steps it takes"
   // spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"
-  // spec/agent/index.md, "The agent changes the owner's mail and calendar through Google only where the launch consents, and the pack's host file consents to neither"
+  // spec/agent/index.md, "The agent changes the owner's mail, calendar and Drive through Google only where the launch consents, and the pack's host file consents to none"
   // spec/agent/index.md, "Only Android's native control executor can post UI observations, poll queued operations, submit receipts, or fire native interrupts"
   // spec/agent/index.md, "The page reaches exactly the routes its platform services call, and nothing else"
   it("Build the pack only from the pinned eliza", async () => {
@@ -174,7 +174,7 @@ describe("Build the pack only from the pinned eliza", () => {
     expect(Object.keys(actions.refused).sort()).toEqual(refusedActions(registered).sort())
     expect(Object.keys(actions.refused)).toContain("CALCULATE")
     expect({ loaded: plugins.load, proposals: proposalsAdmitted(plugins.load, actions.allowed) }).toEqual({ loaded: loadList, proposals: true })
-    expect({ google: googleAdmitted(host.google.gmailChanges, host.google.calendarEdits), consented: host.google }).toEqual({ google: true, consented: { gmailChanges, calendarEdits } })
+    expect({ google: googleAdmitted(host.google.gmailChanges, host.google.calendarEdits, host.google.driveChanges), consented: host.google }).toEqual({ google: true, consented: { gmailChanges, calendarEdits, driveChanges } })
     expect(viewsAdmitted(host.views.map(({ id, label, path, aliases }) => ({ id, label, path, aliases: aliases ?? [] })))).toBe(true)
     expect(host.views.filter(({ path }) => path.startsWith("/settings/")).map(({ id, path }) => [id, path])).toEqual([
       ["account", "/settings/account"],

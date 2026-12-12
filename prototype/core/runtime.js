@@ -2,25 +2,25 @@
 const P = (window.AlphaProto = window.AlphaProto || {});
 P.nativeSuite = new URLSearchParams(window.location.search).get("build") === "native";
 
-/** Exact 19 canonical Alpha built-in views from apps/app/src/shell/order.ts */
+/** Exact 20 canonical Alpha built-in views */
 const VIEW_ORDER = [
   "Phone", "Messages", "Inbox", "Telegram", "Slack", "Signal",
   "Calendar", "Clock", "Reminders", "Browser", "Camera", "Photos",
-  "Maps", "Notes", "Contacts", "Files", "Workflows", "Wallet", "Settings",
+  "Maps", "Notes", "Contacts", "Files", "Drive", "Workflows", "Wallet", "Settings",
 ];
 
-/** Exact 17 default Home tiles from spec/app/home/tiles.md (no Contacts, no Wallet by default) */
+/** Default Home tiles (no Contacts, no Wallet by default) */
 const DEFAULT_HOME_TILES = [
   "view:Phone", "view:Messages", "view:Inbox", "view:Telegram", "view:Slack", "view:Signal",
   "view:Calendar", "view:Clock", "view:Reminders", "view:Browser", "view:Camera", "view:Photos",
-  "view:Maps", "view:Notes", "view:Files", "view:Workflows", "view:Settings",
+  "view:Maps", "view:Notes", "view:Files", "view:Drive", "view:Workflows", "view:Settings",
 ];
 
-/** All 18 views Home can hold (spec/app/home/tiles.md homeOrder; Contacts is never a Home tile) */
+/** All views Home can hold (Contacts is never a Home tile) */
 const HOME_ORDER = [
   "Phone", "Messages", "Inbox", "Telegram", "Slack", "Signal",
   "Calendar", "Clock", "Reminders", "Browser", "Camera", "Photos",
-  "Maps", "Notes", "Files", "Workflows", "Wallet", "Settings",
+  "Maps", "Notes", "Files", "Drive", "Workflows", "Wallet", "Settings",
 ];
 
 /** Only these 6 views carry a Home wait-dot badge, never while editing (spec/app/home/tiles.md) */
@@ -32,7 +32,7 @@ const COMMS_VIEWS = new Set(["Phone", "Messages", "Contacts"]);
 /** Views whose first page on the launcher draws no Back button (spec/app/shell/index.md) */
 const NO_LAUNCHER_BACK = new Set([
   "Settings", "Workflows", "Inbox", "Calendar", "Notes",
-  "Files", "Photos", "Phone", "Messages", "Contacts",
+  "Files", "Drive", "Photos", "Phone", "Messages", "Contacts",
 ]);
 
 const VIEWS = {
@@ -52,6 +52,7 @@ const VIEWS = {
   Notes: { id: "Notes", label: "Notes", icon: "notes" },
   Contacts: { id: "Contacts", label: "Contacts", icon: "contacts", comms: true },
   Files: { id: "Files", label: "Files", icon: "files" },
+  Drive: { id: "Drive", label: "Drive", icon: "drive" },
   Workflows: { id: "Workflows", label: "Workflows", icon: "workflows" },
   Wallet: { id: "Wallet", label: "Wallet", icon: "wallet" },
   Settings: { id: "Settings", label: "Settings", icon: "settings" },
@@ -87,6 +88,7 @@ const PAGES = [
   ["signal.html", "Signal"],
   ["assistant.html", "Ask Alpha"],
   ["inbox.html", "Inbox"],
+  ["drive.html", "Drive"],
   ["approvals.html", "Approvals"],
   ["account.html", "Account"],
   ["apps.html", "Apps"],
@@ -152,6 +154,7 @@ const ROUTE_MAP = {
   notes: { view: "Notes" },
   contacts: { view: "Contacts" },
   files: { view: "Files" },
+  drive: { view: "Drive" },
   workflows: { view: "Workflows" },
   wallet: { view: "Wallet" },
   settings: { view: "Settings", settingsPage: "Top" },

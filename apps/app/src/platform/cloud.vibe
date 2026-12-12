@@ -33,6 +33,7 @@ export type CloudClient = ReturnType<typeof createCloudClient>
  */
 export interface Account extends Remote {
   readonly client: CloudClient
+  readonly fetch: typeof globalThis.fetch
   readonly clientFor: (credential: CredentialId) => CloudClient | undefined
   callFor(request: HttpClientRequest.HttpClientRequest, credential: CredentialId): unknown!Failure
   callBillingFor(request: HttpClientRequest.HttpClientRequest, credential: CredentialId): unknown!Failure
@@ -142,7 +143,8 @@ function fetching(direct: Wired): typeof globalThis.fetch {
 export function cloudAt(base: string) {
   return Layer.effect(Cloud, effect {
     const direct = try remoteAt(base)
-    return { call: direct.call, events: direct.events, client: typed(fetching(direct)),
+    const fetch = fetching(direct)
+    return { call: direct.call, events: direct.events, client: typed(fetch), fetch,
       clientFor: () => undefined,
       callFor: () => Effect.fail(new Unsent({ cause: "A browser has no device credential" })),
       callBillingFor: () => Effect.fail(new Unsent({ cause: "A browser has no account session" })) }
@@ -205,7 +207,7 @@ function singleValuedQuery(params: URLSearchParams): Record<string, string> | un
 }
 
 /** Send the owner’s reviewed request through the phone’s device-key custody. */
-function plugged(relay: Relay, wifi: WiFi.Shape): Omit<Account, "client" | "clientFor"> {
+function plugged(relay: Relay, wifi: WiFi.Shape): Omit<Account, "client" | "clientFor" | "fetch"> {
   effect function send(request: HttpClientRequest.HttpClientRequest, binding: Pick<CloudRequest, "expectedCredentialId" | "expectedSessionCredentialId">): unknown!Failure {
     if (request.body._tag !== "Empty" && request.body._tag !== "Uint8Array") {
       throw new Unsent({ cause: "the phone relays only JSON to the cloud" })
@@ -316,7 +318,8 @@ export effect function openGoogleAuthorization(url: URL): boolean!! {
 export const relayedCloud = Layer.provide(Layer.effect(Cloud, effect {
   const wifi = try WiFi
   const relay = client()
-  return { ...plugged(relay, wifi), client: typed(relaying(relay, wifi)), clientFor: (credential: CredentialId) => typed(relaying(relay, wifi, credential)) }
+  const fetch = relaying(relay, wifi)
+  return { ...plugged(relay, wifi), client: typed(fetch), fetch, clientFor: (credential: CredentialId) => typed(relaying(relay, wifi, credential)) }
 }), phoneWiFi)
 
 // spec/app/platform/index.md, "The owner's tap on a mail sign-in control starts the phone's one more sign-in for mail where the phone wants it, then reads again once"

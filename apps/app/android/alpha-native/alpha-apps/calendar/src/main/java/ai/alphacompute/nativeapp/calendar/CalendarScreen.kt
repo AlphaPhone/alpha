@@ -619,6 +619,8 @@ private fun OgCalendarPill(
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             color = if (selected) palette.pillActiveFg else palette.pillInactiveFg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -1943,11 +1945,11 @@ private fun CalendarFormPage(
                 )
                 if (draft.hasOtherDestination(writableCalendars)) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(writableCalendars) { calendar ->
+                        items(writableCalendars, key = { it.selectionKey }) { calendar ->
                             OgCalendarPill(
                                 palette = palette,
-                                label = calendar.destinationLabel,
-                                selected = draft.targets(calendar),
+                                label = formatCalendarPickerLabel(calendar, writableCalendars),
+                                selected = draft.matchesCalendar(calendar),
                                 onClick = { onSelectCalendar(calendar) },
                             )
                         }

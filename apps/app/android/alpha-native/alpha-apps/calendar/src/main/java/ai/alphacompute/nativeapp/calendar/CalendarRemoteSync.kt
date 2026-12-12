@@ -348,7 +348,7 @@ class BinderCalendarRemoteSyncClient(
             if (calResp?.isSuccess == true) {
                 val parsedCals = CalendarSyncJsonParser.parseLifeOpsCalendars(calResp.bodyJson)
                 if (parsedCals.isNotEmpty()) {
-                    calendars += parsedCals
+                    calendars += dedupeCalendars(parsedCals)
                 }
             }
             val writable = calendars.filter { it.writable }
@@ -427,7 +427,15 @@ class BinderCalendarRemoteSyncClient(
                 cloudConnected = true
                 if (cloudEmail == null) cloudEmail = account.email
                 val calAccountId = if (account.grantId.isNotBlank()) "google-${account.grantId}" else "google-primary"
-                if (calendars.none { it.id == calAccountId }) {
+                val represented = calendars.any {
+                    it.source == CalendarSource.GOOGLE_CLOUD && if (account.grantId.isNotBlank()) {
+                        it.grantId == account.grantId
+                    } else {
+                        it.id == calAccountId && it.grantId.isNullOrBlank() &&
+                            it.accountName.equals(account.email ?: "Google", ignoreCase = true)
+                    }
+                }
+                if (!represented) {
                     calendars += CalendarAccount(
                         id = calAccountId,
                         displayName = account.email?.takeIf { it.isNotBlank() } ?: "Google Calendar",
@@ -646,7 +654,7 @@ object CalendarSyncJsonParser {
         return parseObject(json)?.optJSONArray("calendars").objects().mapNotNull { obj ->
             val id = obj.string("id", "calendarId") ?: return@mapNotNull null
             val summary = obj.string("summary", "title", "name") ?: "Alpha Calendar"
-            val account = obj.string("accountEmail", "provider") ?: "Alpha Agent"
+            val account = obj.string("accountEmail", "email", "account", "provider") ?: "Alpha Agent"
             val provider = obj.string("provider")
             val grantId = obj.string("grantId")
             val origin = obj.calendarOrigin()
@@ -663,7 +671,7 @@ object CalendarSyncJsonParser {
                 source = source,
                 writable = writable,
                 isPrimary = obj.opt("primary") == true,
-                grantId = grantId,
+                grantId = grantId ?: obj.string("connectionId"),
                 origin = origin,
             )
         }

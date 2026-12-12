@@ -12,7 +12,7 @@ module web {
     haptic(options: { kind: string }): Promise<void>
     recommendedTimeout(options: { baseMs: number }): Promise<{ timeoutMs: number }>
     setSystemBarAppearance(options: { dark: boolean }): Promise<void>
-    setAgentGoogleConsent(options: { gmailChanges: boolean; calendarEdits: boolean }): Promise<void>
+    setAgentGoogleConsent(options: { gmailChanges: boolean; calendarEdits: boolean; driveChanges: boolean }): Promise<void>
     diagnosticsFacts(): Promise<unknown>
     imageProvisioning(): Promise<{ readonly admitted: boolean }>
     textAsk(): Promise<{ readonly ticket: number }>
@@ -181,6 +181,7 @@ export interface Capabilities {
 export interface GoogleConsent {
   readonly gmailChanges: boolean
   readonly calendarEdits: boolean
+  readonly driveChanges: boolean
 }
 
 /** A hardware or gesture button the system hands to the launcher. */

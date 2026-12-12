@@ -1,6 +1,9 @@
-import { CalendarGlyph } from "@repo/ui";
+import { CalendarGlyph, DriveBrandIcon } from "@repo/ui";
 import { Camera, Clock, Folder, Globe, Hash, Image, ListChecks, type LucideIcon, Mail, MapPin, MessageCircle, MessageSquare, Phone, Send, Settings, StickyNote, UserRound, Wallet, Workflow } from "lucide-react";
+import type { ComponentType } from "react";
 import type { View } from "../../gen/app__shell.ts";
+
+type ViewIcon = LucideIcon | ComponentType<{ className?: string }>;
 
 export const views = {
   Phone: { label: "Phone", icon: Phone },
@@ -19,13 +22,14 @@ export const views = {
   Notes: { label: "Notes", icon: StickyNote },
   Contacts: { label: "Contacts", icon: UserRound },
   Files: { label: "Files", icon: Folder },
+  Drive: { label: "Drive", icon: DriveBrandIcon },
   Workflows: { label: "Workflows", icon: Workflow },
   Wallet: { label: "Wallet", icon: Wallet },
   Settings: { label: "Settings", icon: Settings },
-} satisfies Record<View, { label: string; icon: LucideIcon }>;
+} satisfies Record<View, { label: string; icon: ViewIcon }>;
 
 const commsViews = new Set<View>(["Phone", "Messages", "Contacts"]);
-const ownHeader = new Set<View>(["Browser", "Calendar", "Camera", "Inbox", "Photos", "Files", "Maps", "Notes", "Reminders", "Settings", "Workflows", "Telegram", "Slack", "Signal", ...commsViews]);
+const ownHeader = new Set<View>(["Browser", "Calendar", "Camera", "Drive", "Inbox", "Photos", "Files", "Maps", "Notes", "Reminders", "Settings", "Workflows", "Telegram", "Slack", "Signal", ...commsViews]);
 
 /** Whether the app shares the conversation stage with Ask Alpha. */
 export const isCommsView = (view: View | undefined) => view !== undefined && commsViews.has(view);

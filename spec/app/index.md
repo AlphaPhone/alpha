@@ -25,6 +25,7 @@ two builds. Each build needs its own evidence.
 - [Workflows](./workflows/): scheduled and on-demand workflows, runs and hosted results
 - [Settings](./settings/): the phone's facts, preferences, agent activity and reset
 - [Inbox](./inbox/): Gmail's list, a message, drafts and the agent's operations
+- [Drive](./drive/): Google Drive browsing, Docs/Sheets/Slides editors, native viewers, sharing and agent actions
 - [Telegram](./telegram/): the owner's Telegram account as the agent holds it, on the phone
 - [Slack](./slack/): the owner's Slack workspaces as the agent holds them, on the phone
 - [Signal](./signal/): the owner's Signal account as the agent holds it, on the phone

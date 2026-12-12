@@ -195,6 +195,7 @@ const shareNames: Record<PrefsGen.Share, SettingsShare> = {
   BrowserPage: "browser-page",
   GmailChanges: "gmail-changes",
   CalendarEdits: "calendar-edits",
+  DriveChanges: "drive-changes",
   TelegramContext: "telegram-context",
   SlackContext: "slack-context",
   SignalContext: "signal-context",

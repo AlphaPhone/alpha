@@ -1,0 +1,76 @@
+// spec/cloud/local.md, "Story: Check Alpha's contract on my computer"
+import { prepared } from "@repo/eliza-harness"
+import { ChildProcess } from "effect/process"
+import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
+import { profileNamed } from "../../src/alpha.vibe"
+
+module node {
+  import http from "node:http"
+  import type { AddressInfo } from "node:net"
+  import type { EnvironmentProfile } from "@elizaos/cloud"
+
+  type Plans = NonNullable<EnvironmentProfile["billing"]>["plans"]
+
+  /** Read-only local Stripe catalog stub serving eliza's plan products and prices. @throws {never} */
+  export function stripeCatalog(plans: Plans): Promise<{ readonly origin: string; readonly close: () => Promise<void> }> {
+    const cents = { plus_monthly: 3_000, pro_monthly: 10_000 }
+    const monthly = { interval: "month", interval_count: 1, usage_type: "licensed", trial_period_days: null }
+    const listed = new Map<string, object>()
+    for (const [plan, binding] of Object.entries(plans) as [keyof Plans, Plans[keyof Plans]][]) {
+      if (binding === undefined) continue
+      const { priceId, productId } = binding
+      listed.set(`/v1/products/${productId}`, { object: "product", id: productId, livemode: false, active: true })
+      listed.set(`/v1/prices/${priceId}`, {
+        object: "price", id: priceId, product: productId, unit_amount: cents[plan], currency: "usd", recurring: monthly,
+        type: "recurring", billing_scheme: "per_unit", transform_quantity: null, livemode: false, active: true,
+      })
+    }
+    const server = http.createServer((request, response) => {
+      const found = listed.get(request.url ?? "")
+      response.writeHead(found === undefined ? 404 : 200, { "content-type": "application/json" }).end(JSON.stringify(found ?? { error: { type: "invalid_request_error" } }))
+    })
+    const close = () => new Promise<void>((closed) => { server.close(() => closed()); server.closeAllConnections() })
+    return new Promise((done) => server.listen(0, "127.0.0.1", () => done({ origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close })))
+  }
+}
+
+import { stripeCatalog } from node
+export { stripeCatalog }
+
+/** The local cloud stopped, or said nothing of serving, before its deadline. */
+export error LocalCloudNotServing { output: string }
+
+/** Starts eliza's cloud command in a cleared environment over a PGlite run directory and returns its listening origin. */
+export effect function serveLocalCloud(cloud: string, run: string) {
+  const spawner = try ChildProcessSpawner
+  const environment = { PATH: try Config.String("PATH"), HOME: try Config.String("HOME") }
+  const child = try spawner.spawn(ChildProcess.make("node", [
+    "--no-warnings", `--env-file=${run}/secrets.env`, "dist/src/main.js", "serve", "--profile", `${run}/profile.json`, "--environment", "staging",
+    "--store", `pglite:${run}/cloud.pglite`, "--seed", `${run}/seed.json`, "--port", "0", "--host", "127.0.0.1",
+  ], { cwd: cloud, env: environment, stdin: "ignore" }))
+  const output = try Ref.make("")
+  const origin = try Deferred.make<string>()
+  try fork.scoped (child.all |> Stream.decodeText(%) |> Stream.runForEach(%, (text) => effect {
+    try Ref.update(output, (before) => before + text)
+    const said = /url: '(http:\/\/127\.0\.0\.1:\d+)'/.exec(try Ref.get(output))
+    if (said !== null) try Deferred.succeed(origin, said[1] ?? "")
+  }))
+  const stopped = effect {
+    try child.exitCode
+    throw new LocalCloudNotServing({ output: try Ref.get(output) })
+  }
+  const served = effect {
+    return timeout(Deferred.await(origin), "180 seconds") catch effect () => { throw new LocalCloudNotServing({ output: try Ref.get(output) }) }
+  }
+  return try raceFirst(served, stopped)
+}
+
+/** Loads the prepared cloud path, staging profile, and a scoped local Stripe catalog server. */
+export effect function stagingCloudContext() {
+  const files = try FileSystem.FileSystem
+  const cloud = try Effect.try(() => prepared().cloud)
+  const profile = try profileNamed("staging")
+  const settings = profile.environments.staging
+  const prices = try acquireRelease(tryPromise(() => stripeCatalog(settings.billing!.plans)), (opened) => promise(() => opened.close()))
+  return { files, cloud, profile, settings, prices }
+}

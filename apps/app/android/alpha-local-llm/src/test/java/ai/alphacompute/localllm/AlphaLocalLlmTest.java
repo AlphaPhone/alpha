@@ -762,6 +762,8 @@ public final class AlphaLocalLlmTest {
 
         CountDownLatch inDecode = new CountDownLatch(1);
         CountDownLatch releaseDecode = new CountDownLatch(1);
+        CountDownLatch secondDecode = new CountDownLatch(1);
+        CountDownLatch releaseSecond = new CountDownLatch(1);
         AtomicInteger openContexts = new AtomicInteger(0);
         AlphaLocalInferenceHost.NativeLlmEngine slowEngine = new AlphaLocalInferenceHost.NativeLlmEngine() {
             private int step;
@@ -779,9 +781,10 @@ public final class AlphaLocalLlmTest {
             @Override public void prefill(long streamHandle, int[] tokens) { step = 0; }
             @Override public String nextStep(long streamHandle, int maxStepTokens) {
                 if (step++ == 0) {
-                    inDecode.countDown();
+                    boolean first = inDecode.getCount() > 0;
+                    (first ? inDecode : secondDecode).countDown();
                     try {
-                        assertTrue(releaseDecode.await(5, TimeUnit.SECONDS));
+                        assertTrue((first ? releaseDecode : releaseSecond).await(5, TimeUnit.SECONDS));
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                     }
@@ -854,6 +857,14 @@ public final class AlphaLocalLlmTest {
                 assertEquals(1, openContexts.get());
             }
 
+            JSONObject cancel = new JSONObject().put("op", "cancel").put("id", "cancel-early").put("targetId", "early");
+            assertTrue(firstFrame(socketPath, cancel).getBoolean("ok"));
+            JSONObject generation = new JSONObject().put("op", "generate").put("id", "early").put("modelId", gemma.id())
+                .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", "37 * 41")));
+            assertEquals("CANCELLED", firstFrame(socketPath, generation).getString("code"));
+            generation.put("id", "waiting").put("timeoutMs", 50);
+            assertEquals("TIMEOUT", firstFrame(socketPath, generation).getString("code"));
+            assertFalse(generateFuture.isDone());
             releaseDecode.countDown();
             JSONObject done = generateFuture.get(5, TimeUnit.SECONDS);
             assertNotNull(done);
@@ -871,8 +882,20 @@ public final class AlphaLocalLlmTest {
                 assertTrue(statusAfter.getBoolean("ok"));
                 assertFalse(statusAfter.getBoolean("generating"));
             }
+            generation.put("id", "active").put("op", "generate_stream").remove("timeoutMs");
+            Future<JSONObject> active = exec.submit(() -> firstFrame(socketPath, generation));
+            assertTrue(secondDecode.await(5, TimeUnit.SECONDS));
+            assertTrue(firstFrame(socketPath, cancel.put("id", "cancel-active").put("targetId", "active")).getBoolean("ok"));
+            releaseSecond.countDown();
+            JSONObject stopped = active.get(5, TimeUnit.SECONDS);
+            assertFalse(stopped.getBoolean("ok"));
+            assertEquals("active", stopped.getString("id"));
+            assertEquals("error", stopped.getString("event"));
+            assertEquals("CANCELLED", stopped.getString("code"));
+            assertFalse(stopped.has("text"));
         } finally {
             releaseDecode.countDown();
+            releaseSecond.countDown();
             exec.shutdownNow();
             host.stop();
         }
@@ -2036,6 +2059,17 @@ public final class AlphaLocalLlmTest {
                 throw new IOException("Host JDK Unix domain sockets unavailable", e);
             }
         };
+    }
+
+    private static JSONObject firstFrame(Path socketPath, JSONObject request) throws Exception {
+        try (SocketChannel client = openHostUnixClient(socketPath)) {
+            BufferedWriter out = new BufferedWriter(new OutputStreamWriter(Channels.newOutputStream(client), StandardCharsets.UTF_8));
+            BufferedReader in = new BufferedReader(new InputStreamReader(Channels.newInputStream(client), StandardCharsets.UTF_8));
+            out.write(request.toString());
+            out.write('\n');
+            out.flush();
+            return new JSONObject(in.readLine());
+        }
     }
 
     private static SocketChannel openHostUnixClient(Path path) throws IOException {

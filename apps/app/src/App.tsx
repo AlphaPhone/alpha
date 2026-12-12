@@ -535,6 +535,19 @@ async function handleAppViewIntent(
     );
     return shown ? { switched: true, result: { filesPlace: "Downloads" } } : { switched: false, errorCode: "FilesPlaceUnavailable" };
   }
+  if (view === "Drive" && (typeof payload.fileId === "string" || typeof payload.folderId === "string")) {
+    const [{ default: drive }, { openDriveTarget }] = await Promise.all([
+      import("./drive/index.tsx"),
+      import("./drive/agent-shell.vibe"),
+    ]);
+    const opened = await drive.runtime(alpha).runPromise(openDriveTarget({
+      ...(typeof payload.fileId === "string" ? { fileId: payload.fileId } : {}),
+      ...(typeof payload.folderId === "string" ? { folderId: payload.folderId } : {}),
+    }));
+    return opened
+      ? { switched: true, result: { view, uri: detail.uri, opened: true } }
+      : { switched: false, errorCode: "DriveTargetUnavailable" };
+  }
   if (view === "Maps" && Object.hasOwn(payload, "mapsDirections")) {
     const directions = parseMapsDirections(payload.mapsDirections);
     if (payload.view !== view || detail.uri !== "alpha://maps/" || detail.claimId.length === 0 || detail.nonce.length === 0 || directions === undefined) {
