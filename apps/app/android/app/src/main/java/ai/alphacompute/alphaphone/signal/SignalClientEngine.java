@@ -5,7 +5,6 @@ import android.util.Log;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
-import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -259,6 +258,7 @@ public final class SignalClientEngine {
         private volatile boolean websocketConnected;
         private volatile String lastError;
         private volatile int reconnectAttempt;
+        private SafetyReview pendingSafetyReview;
 
         public LibSignalClientEngine(SignalEncryptedStore store) {
             this(store, new SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient());
@@ -321,10 +321,16 @@ public final class SignalClientEngine {
                 .put("error", lastError != null ? lastError : JSONObject.NULL);
         }
 
-        @Override public JSONObject startLinking(String deviceName, int timeoutMs) throws BridgeException, JSONException {
+        @Override public synchronized JSONObject startLinking(String deviceName, int timeoutMs) throws BridgeException, JSONException {
             String resolvedName = (deviceName == null || deviceName.isBlank()) ? DEFAULT_DEVICE_NAME : deviceName.trim();
             int waitMs = timeoutMs > 0 ? Math.min(timeoutMs, 30_000) : DEFAULT_LINK_TIMEOUT_MS;
             closeProvisioningQuietly();
+            synchronized (stateLock) {
+                if (store.account() != null) {
+                    throw new BridgeException(409, "Conflict", "ALREADY_LINKED",
+                        "Disconnect and clear the existing Signal link before linking another account");
+                }
+            }
 
             ECKeyPair ephemeralKeyPair;
             Network net;
@@ -395,6 +401,9 @@ public final class SignalClientEngine {
                 String uri = SignalProtoWire.buildProvisioningUri(uuid, ephemeralKeyPair.getPublicKey().serialize());
                 long expiresAt = System.currentTimeMillis() + LINK_EXPIRY_MS;
                 synchronized (stateLock) {
+                    if (scheduler.isShutdown() || conn != provisioningConnection) {
+                        throw new BridgeException(409, "Conflict", "LINK_RETIRED", "Signal link retired");
+                    }
                     state = "linking";
                     activeProvisioningUri = uri;
                     activeDeviceName = resolvedName;
@@ -543,6 +552,7 @@ public final class SignalClientEngine {
                 );
                 synchronized (stateLock) {
                     if (source != provisioningConnection || scheduler.isShutdown()) return;
+                    if (store.account() != null) return;
                     store.saveAccount(linkedAccount);
                     state = "connected";
                     activeProvisioningUri = null;
@@ -706,7 +716,7 @@ public final class SignalClientEngine {
          * Processes an incoming Signal envelope and returns true when safe to ACK to Signal's server.
          * Returns false on transient local store failures so Signal redelivers the message rather than deleting it.
          */
-        private boolean handleIncomingEnvelope(byte[] envelopeBytes, long serverDeliveryTimestamp) {
+        boolean handleIncomingEnvelope(byte[] envelopeBytes, long serverDeliveryTimestamp) {
             try {
                 SignalEncryptedStore.AccountState acct = store.account();
                 if (acct == null || !acct.isLinked()) return false;
@@ -758,9 +768,8 @@ public final class SignalClientEngine {
                         new SignalProtocolAddress(senderId, envelope.sourceDevice())
                     );
                     paddedPlaintext = cipher.decrypt(new SignalMessage(envelope.content()));
-                } else if (envelope.type() == SignalProtoWire.ENVELOPE_TYPE_PLAINTEXT_CONTENT) {
-                    paddedPlaintext = envelope.content();
                 } else {
+                    // Plaintext control envelopes cannot authenticate a message, an author or a mutation.
                     return true;
                 }
 
@@ -812,13 +821,14 @@ public final class SignalClientEngine {
                         store.applyReaction(
                             chatId,
                             dm.reaction().targetSentTimestamp(),
+                            dm.reaction().targetAuthorAci(),
                             senderId != null ? senderId : chatId,
                             dm.reaction().emoji(),
                             dm.reaction().remove()
                         );
                     }
                     if (dm.delete() != null && dm.delete().targetSentTimestamp() > 0L) {
-                        store.applyDelete(chatId, dm.delete().targetSentTimestamp(), true);
+                        store.applyDelete(chatId, dm.delete().targetSentTimestamp(), senderId, true);
                     }
                     if ((dm.flags() & SignalProtoWire.DATA_FLAG_EXPIRATION_TIMER_UPDATE) != 0) {
                         store.updateChatSettings(chatId, null, null, null, null, Math.max(0, dm.expireTimer()));
@@ -865,7 +875,7 @@ public final class SignalClientEngine {
                     ? "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(dm.groupMasterKey())
                     : (senderId != null && !senderId.isBlank() ? senderId : senderE164);
                 if (chatId != null && !chatId.isBlank() && edit.targetSentTimestamp() > 0L && dm.body() != null) {
-                    store.applyEdit(chatId, edit.targetSentTimestamp(), dm.body(), ts);
+                    store.applyEdit(chatId, edit.targetSentTimestamp(), senderId, dm.body(), ts);
                 }
             }
 
@@ -913,10 +923,10 @@ public final class SignalClientEngine {
                         : sent.destinationE164());
                 if (targetId != null && !targetId.isBlank()) {
                     if (dm.reaction() != null && dm.reaction().targetSentTimestamp() > 0L) {
-                        store.applyReaction(targetId, dm.reaction().targetSentTimestamp(), acct.aci(), dm.reaction().emoji(), dm.reaction().remove());
+                        store.applyReaction(targetId, dm.reaction().targetSentTimestamp(), dm.reaction().targetAuthorAci(), acct.aci(), dm.reaction().emoji(), dm.reaction().remove());
                     }
                     if (dm.delete() != null && dm.delete().targetSentTimestamp() > 0L) {
-                        store.applyDelete(targetId, dm.delete().targetSentTimestamp(), true);
+                        store.applyDelete(targetId, dm.delete().targetSentTimestamp(), acct.aci(), true);
                     }
                     if ((dm.flags() & SignalProtoWire.DATA_FLAG_EXPIRATION_TIMER_UPDATE) != 0) {
                         store.updateChatSettings(targetId, null, null, null, null, Math.max(0, dm.expireTimer()));
@@ -1296,12 +1306,12 @@ public final class SignalClientEngine {
             if (acct == null || !acct.isLinked()) {
                 throw new BridgeException(409, "Conflict", "NOT_LINKED", "Signal account is not linked");
             }
-            AuthenticatedChatConnection activeConn = requireConnectedChat();
-
             SignalEncryptedStore.ChatRecord existingChat = store.findChat(chatId);
             boolean isGroup = chatId.startsWith("group:") || (existingChat != null && "group".equals(existingChat.type()));
             byte[] groupMasterKey = isGroup ? decodeGroupMasterKey(chatId) : null;
             List<ServiceId> recipientServiceIds = resolveRecipients(chatId, existingChat, isGroup, acct.aci());
+            requireTrustedRecipients(recipientServiceIds);
+            AuthenticatedChatConnection activeConn = requireConnectedChat();
 
             UploadedAttachmentBundle uploaded = (attachments == null || attachments.isEmpty())
                 ? new UploadedAttachmentBundle(List.of(), List.of(), Map.of())
@@ -1394,6 +1404,15 @@ public final class SignalClientEngine {
             }
         }
 
+        private void requireTrustedRecipients(List<ServiceId> recipients) throws BridgeException {
+            for (ServiceId recipient : recipients) {
+                if ("changed".equals(store.getSafetyState(recipient.toServiceIdString()))) {
+                    throw new BridgeException(409, "Conflict", "SAFETY_NUMBER_CHANGED",
+                        "Review the changed Signal safety number before sending");
+                }
+            }
+        }
+
         private List<ServiceId> resolveRecipients(
             String chatId,
             SignalEncryptedStore.ChatRecord existingChat,
@@ -1468,6 +1487,7 @@ public final class SignalClientEngine {
             String recipientKey = recipientServiceId.toServiceIdString();
 
             for (int attempt = 0; attempt < MAX_MISMATCH_RETRY_ATTEMPTS; attempt++) {
+                requireTrustedRecipients(List.of(recipientServiceId));
                 List<Integer> targetDevices = store.getAllDeviceSessionIds(recipientKey);
                 if (targetDevices.isEmpty()) {
                     targetDevices = fetchAndEstablishSessions(keysService, localAddress, recipientServiceId, DeviceSpecifier.AllDevices.INSTANCE);
@@ -1630,14 +1650,25 @@ public final class SignalClientEngine {
             return store.pollEvents(afterSeq, limit);
         }
 
+        private SignalEncryptedStore.MessageRecord requireTarget(String chatId, long timestamp, boolean own)
+            throws BridgeException {
+            SignalEncryptedStore.MessageRecord target = store.findMessage(chatId, timestamp);
+            if (target == null || target.deletedForMe() || target.deletedForEveryone() || target.senderId().isBlank()) {
+                throw new BridgeException(409, "Conflict", "MESSAGE_UNAVAILABLE", "Select a current Signal message");
+            }
+            if (own) {
+                SignalEncryptedStore.AccountState account = store.account();
+                if (account == null || !"outbound".equals(target.direction()) || !target.senderId().equalsIgnoreCase(account.aci())) {
+                    throw new BridgeException(403, "Forbidden", "NOT_AUTHOR", "Only the author can change this message");
+                }
+            }
+            return target;
+        }
+
         @Override public JSONObject replyMessage(String chatId, long replyToTimestamp, String text)
             throws BridgeException, JSONException {
-            SignalEncryptedStore.MessageRecord target = store.findMessage(chatId, replyToTimestamp);
-            SignalProtoWire.Quote quote = new SignalProtoWire.Quote(
-                replyToTimestamp,
-                target != null ? target.senderId() : null,
-                target != null ? target.text() : ""
-            );
+            SignalEncryptedStore.MessageRecord target = requireTarget(chatId, replyToTimestamp, false);
+            SignalProtoWire.Quote quote = new SignalProtoWire.Quote(replyToTimestamp, target.senderId(), target.text());
             return deliverDataMessage(chatId, text, List.of(), quote, null, null, 0, null);
         }
 
@@ -1647,14 +1678,13 @@ public final class SignalClientEngine {
             if (acct == null || !acct.isLinked()) {
                 throw new BridgeException(409, "Conflict", "NOT_LINKED", "Signal account is not linked");
             }
-            SignalEncryptedStore.MessageRecord target = store.findMessage(chatId, targetTimestamp);
-            String targetAuthor = target != null ? target.senderId() : chatId;
+            String targetAuthor = requireTarget(chatId, targetTimestamp, false).senderId();
             SignalProtoWire.Reaction reaction = new SignalProtoWire.Reaction(emoji, remove, targetAuthor, targetTimestamp);
             deliverDataMessage(chatId, "", List.of(), null, reaction, null, 0, null);
-            SignalEncryptedStore.MessageRecord updated = store.applyReaction(chatId, targetTimestamp, acct.aci(), emoji, remove);
+            SignalEncryptedStore.MessageRecord updated = store.applyReaction(chatId, targetTimestamp, targetAuthor, acct.aci(), emoji, remove);
             JSONObject resp = new JSONObject().put("ok", true);
-            if (updated != null) resp.put("message", store.toPublicMessageJson(updated));
-            return resp;
+            if (updated == null) throw new BridgeException(409, "Conflict", "MESSAGE_UNAVAILABLE", "Signal message changed");
+            return resp.put("message", store.toPublicMessageJson(updated));
         }
 
         @Override public JSONObject editMessage(String chatId, long targetTimestamp, String newText)
@@ -1663,11 +1693,13 @@ public final class SignalClientEngine {
             if (acct == null || !acct.isLinked()) {
                 throw new BridgeException(409, "Conflict", "NOT_LINKED", "Signal account is not linked");
             }
-            AuthenticatedChatConnection activeConn = requireConnectedChat();
+            requireTarget(chatId, targetTimestamp, true);
             SignalEncryptedStore.ChatRecord existingChat = store.findChat(chatId);
             boolean isGroup = chatId.startsWith("group:") || (existingChat != null && "group".equals(existingChat.type()));
             byte[] groupMasterKey = isGroup ? decodeGroupMasterKey(chatId) : null;
             List<ServiceId> recipients = resolveRecipients(chatId, existingChat, isGroup, acct.aci());
+            requireTrustedRecipients(recipients);
+            AuthenticatedChatConnection activeConn = requireConnectedChat();
             long now = System.currentTimeMillis();
             SignalProtoWire.DataMessage editedData = new SignalProtoWire.DataMessage(
                 newText,
@@ -1686,10 +1718,10 @@ public final class SignalClientEngine {
             } catch (Exception failed) {
                 throw new BridgeException(502, "Bad Gateway", "UPSTREAM_ERROR", "Could not edit Signal message");
             }
-            SignalEncryptedStore.MessageRecord updated = store.applyEdit(chatId, targetTimestamp, newText, now);
+            SignalEncryptedStore.MessageRecord updated = store.applyEdit(chatId, targetTimestamp, acct.aci(), newText, now);
             JSONObject resp = new JSONObject().put("ok", true);
-            if (updated != null) resp.put("message", store.toPublicMessageJson(updated));
-            return resp;
+            if (updated == null) throw new BridgeException(409, "Conflict", "MESSAGE_UNAVAILABLE", "Signal message changed");
+            return resp.put("message", store.toPublicMessageJson(updated));
         }
 
         @Override public JSONObject deleteMessage(String chatId, long targetTimestamp, boolean forEveryone)
@@ -1698,14 +1730,15 @@ public final class SignalClientEngine {
             if (acct == null || !acct.isLinked()) {
                 throw new BridgeException(409, "Conflict", "NOT_LINKED", "Signal account is not linked");
             }
+            SignalEncryptedStore.MessageRecord target = requireTarget(chatId, targetTimestamp, forEveryone);
             if (forEveryone) {
                 SignalProtoWire.Delete del = new SignalProtoWire.Delete(targetTimestamp);
                 deliverDataMessage(chatId, "", List.of(), null, null, del, 0, null);
             }
-            SignalEncryptedStore.MessageRecord updated = store.applyDelete(chatId, targetTimestamp, forEveryone);
+            SignalEncryptedStore.MessageRecord updated = store.applyDelete(chatId, targetTimestamp, target.senderId(), forEveryone);
             JSONObject resp = new JSONObject().put("ok", true).put("forEveryone", forEveryone);
-            if (updated != null) resp.put("message", store.toPublicMessageJson(updated));
-            return resp;
+            if (updated == null) throw new BridgeException(409, "Conflict", "MESSAGE_UNAVAILABLE", "Signal message changed");
+            return resp.put("message", store.toPublicMessageJson(updated));
         }
 
         @Override public JSONObject markRead(String chatId, long upToTimestamp) throws BridgeException, JSONException {
@@ -1811,73 +1844,75 @@ public final class SignalClientEngine {
             return new JSONObject().put("ok", true).put("chatId", chatId).put("deleted", deleted);
         }
 
-        @Override public JSONObject getSafetyNumber(String chatId) throws BridgeException, JSONException {
-            SignalEncryptedStore.AccountState acct = store.account();
-            if (acct == null || !acct.isLinked()) {
-                throw new BridgeException(409, "Conflict", "NOT_LINKED", "Signal account is not linked");
-            }
-            SignalEncryptedStore.ChatRecord chat = store.findChat(chatId);
-            String peerId = (chat != null && chat.aci() != null) ? chat.aci() : chatId;
-            IdentityKey remoteKey = store.getIdentityByName(peerId);
-            String digits;
-            String qrData = "";
-            if (remoteKey != null) {
-                try {
-                    IdentityKey localKey = store.getIdentityKeyPair().getPublicKey();
-                    byte[] localIdBytes = parseServiceIdNormalized(acct.aci()).toServiceIdFixedWidthBinary();
-                    byte[] remoteIdBytes = parseServiceIdNormalized(peerId).toServiceIdFixedWidthBinary();
-                    Fingerprint fp = new NumericFingerprintGenerator(5200).createFor(
-                        2,
-                        localIdBytes,
-                        localKey,
-                        remoteIdBytes,
-                        remoteKey
-                    );
-                    digits = fp.getDisplayableFingerprint().getDisplayText();
-                    qrData = Base64.getEncoder().encodeToString(fp.getScannableFingerprint().getSerialized());
-                } catch (Exception fallback) {
-                    digits = fallbackSafetyDigits(acct.aci(), peerId);
+        // The loopback plugin sends an empty verify body. Consume only the last successful
+        // read for this link, then compare the identity again under the encrypted store lock.
+        private record SafetyReview(String chatId, String peerId, IdentityKey peerKey, String digits, String fingerprint) {
+            JSONObject response(String state) throws JSONException {
+                StringBuilder grouped = new StringBuilder(71);
+                for (int i = 0; i < digits.length(); i += 5) {
+                    if (i != 0) grouped.append(' ');
+                    grouped.append(digits, i, i + 5);
                 }
-            } else {
-                digits = fallbackSafetyDigits(acct.aci(), peerId);
+                return new JSONObject()
+                    .put("ok", true)
+                    .put("chatId", chatId)
+                    .put("digits60", grouped.toString())
+                    .put("fingerprint", fingerprint)
+                    .put("digits", digits)
+                    .put("qrData", fingerprint)
+                    .put("state", SignalEncryptedStore.safetyWireState(state));
             }
-            return new JSONObject()
-                .put("ok", true)
-                .put("chatId", chatId)
-                .put("digits", digits)
-                .put("qrData", qrData)
-                .put("state", store.getSafetyState(peerId));
         }
 
-        private static String fallbackSafetyDigits(String localId, String peerId) {
-            try {
-                String a = localId.compareTo(peerId) <= 0 ? localId : peerId;
-                String b = localId.compareTo(peerId) <= 0 ? peerId : localId;
-                byte[] digest = MessageDigest.getInstance("SHA-512")
-                    .digest((a + ":" + b).getBytes(StandardCharsets.UTF_8));
-                StringBuilder sb = new StringBuilder(60);
-                for (int i = 0; i < 12; i++) {
-                    int off = (i * 5) % (digest.length - 4);
-                    long val = ((digest[off] & 0xffL) << 32)
-                        | ((digest[off + 1] & 0xffL) << 24)
-                        | ((digest[off + 2] & 0xffL) << 16)
-                        | ((digest[off + 3] & 0xffL) << 8)
-                        | (digest[off + 4] & 0xffL);
-                    sb.append(String.format(Locale.ROOT, "%05d", Math.floorMod(val, 100_000L)));
+        @Override public JSONObject getSafetyNumber(String chatId) throws BridgeException, JSONException {
+            synchronized (stateLock) {
+                pendingSafetyReview = null;
+                SignalEncryptedStore.AccountState acct = store.account();
+                if (acct == null || !acct.isLinked()) {
+                    throw new BridgeException(409, "Conflict", "NOT_LINKED", "Signal account is not linked");
                 }
-                return sb.toString();
-            } catch (GeneralSecurityException impossible) {
-                return "0".repeat(60);
+                SignalEncryptedStore.ChatRecord chat = store.findChat(chatId);
+                String peerId = (chat != null && chat.aci() != null) ? chat.aci() : chatId;
+                if (chat == null || !"direct".equals(chat.type())) throw safetyUnavailable();
+                try {
+                    IdentityKey remoteKey = store.getIdentityByName(peerId);
+                    if (remoteKey == null) throw safetyUnavailable();
+                    ServiceId localId = parseServiceIdNormalized(acct.aci());
+                    ServiceId remoteId = parseServiceIdNormalized(peerId);
+                    if (!(localId instanceof ServiceId.Aci) || !(remoteId instanceof ServiceId.Aci)) throw safetyUnavailable();
+                    Fingerprint fp = new NumericFingerprintGenerator(5200).createFor(
+                        2, localId.toServiceIdBinary(), store.getIdentityKeyPair().getPublicKey(),
+                        remoteId.toServiceIdBinary(), remoteKey
+                    );
+                    String digits = fp.getDisplayableFingerprint().getDisplayText();
+                    if (!digits.matches("[0-9]{60}")) throw safetyUnavailable();
+                    pendingSafetyReview = new SafetyReview(chatId, peerId, remoteKey, digits,
+                        Base64.getEncoder().encodeToString(fp.getScannableFingerprint().getSerialized()));
+                    return pendingSafetyReview.response(store.getSafetyState(peerId));
+                } catch (ServiceId.InvalidServiceIdException | RuntimeException | LinkageError unavailable) {
+                    pendingSafetyReview = null;
+                    throw safetyUnavailable();
+                }
             }
+        }
+
+        // 404 and 501 tell the plugin the endpoint is absent, which would enable a synthetic fallback.
+        private static BridgeException safetyUnavailable() {
+            return new BridgeException(409, "Conflict", "SAFETY_NUMBER_UNAVAILABLE",
+                "Signal identity keys are unavailable. Exchange a message before comparing safety numbers.");
         }
 
         @Override public JSONObject verifySafetyNumber(String chatId) throws BridgeException, JSONException {
-            SignalEncryptedStore.AccountState acct = store.account();
-            if (acct == null || !acct.isLinked()) {
-                throw new BridgeException(409, "Conflict", "NOT_LINKED", "Signal account is not linked");
+            synchronized (stateLock) {
+                SafetyReview review = pendingSafetyReview;
+                pendingSafetyReview = null;
+                if (review == null || !review.chatId().equals(chatId)
+                    || !store.markSafetyVerified(chatId, review.peerId(), review.peerKey())) {
+                    throw new BridgeException(409, "Conflict", "SAFETY_REVIEW_REQUIRED",
+                        "Read and compare the current Signal safety number before verifying");
+                }
+                return review.response("Verified");
             }
-            store.markSafetyVerified(chatId);
-            return getSafetyNumber(chatId);
         }
 
         @Override public JSONObject getProfile() throws JSONException {
@@ -2059,6 +2094,7 @@ public final class SignalClientEngine {
                 activeDeviceName = null;
                 websocketConnected = false;
                 lastError = null;
+                pendingSafetyReview = null;
                 if (wipe) store.wipe();
             }
             return new JSONObject()
@@ -2070,6 +2106,7 @@ public final class SignalClientEngine {
         @Override public void close() {
             synchronized (stateLock) {
                 scheduler.shutdownNow();
+                pendingSafetyReview = null;
                 cancelReconnect();
             }
             store.retire();

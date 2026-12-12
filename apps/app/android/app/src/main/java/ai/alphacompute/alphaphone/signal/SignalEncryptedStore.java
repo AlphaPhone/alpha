@@ -119,7 +119,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         String description
     ) {
         public ChatRecord {
-            safetyState = (safetyState == null || safetyState.isBlank()) ? "unverified" : safetyState;
+            safetyState = safetyWireState(safetyState).toLowerCase(Locale.ROOT);
             memberIds = memberIds == null ? List.of() : List.copyOf(memberIds);
             adminIds = adminIds == null ? List.of() : List.copyOf(adminIds);
         }
@@ -159,7 +159,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 .put("archived", archived)
                 .put("blocked", blocked)
                 .put("disappearingSeconds", Math.max(0, disappearingSeconds))
-                .put("safetyState", safetyState)
+                .put("safetyState", safetyWireState(safetyState))
                 .put("memberCount", memberIds.size())
                 .put("members", membersArr)
                 .put("admins", adminsArr)
@@ -345,8 +345,11 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
 
         JSONObject toPublicJson(SignalEncryptedStore ownerStore) throws JSONException {
+            // The plugin sends numeric IDs back as Signal target timestamps. Preserve the
+            // opaque server GUID separately for deduplication and existing readers.
             JSONObject obj = new JSONObject()
-                .put("id", id)
+                .put("id", timestamp)
+                .put("messageId", id)
                 .put("chatId", chatId)
                 .put("senderId", senderId)
                 .put("senderName", senderName)
@@ -1038,15 +1041,23 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
     }
 
+    private MessageRecord mutableTarget(String chatId, long timestamp, String author) {
+        MessageRecord target = findMessage(chatId, timestamp);
+        if (target == null || author == null || author.isBlank() || !author.equalsIgnoreCase(target.senderId())
+            || target.deletedForMe() || target.deletedForEveryone()) return null;
+        return target;
+    }
+
     /** Applies an inbound or outbound emoji reaction to a stored message matching {@code targetTimestamp}. */
-    public MessageRecord applyReaction(String chatId, long targetTimestamp, String senderId, String emoji, boolean remove) {
+    public MessageRecord applyReaction(String chatId, long targetTimestamp, String author, String senderId, String emoji, boolean remove) {
         if (chatId == null || targetTimestamp <= 0L || senderId == null || senderId.isBlank()) return null;
         synchronized (lock) {
+            MessageRecord target = mutableTarget(chatId, targetTimestamp, author);
+            if (target == null) return null;
             List<MessageRecord> list = messagesByChat.get(chatId.trim());
-            if (list == null) return null;
             for (int i = 0; i < list.size(); i++) {
                 MessageRecord m = list.get(i);
-                if (m.timestamp() == targetTimestamp) {
+                if (m == target) {
                     Map<String, String> nextReactions = new LinkedHashMap<>(m.reactions());
                     if (remove || emoji == null || emoji.isBlank()) {
                         nextReactions.remove(senderId);
@@ -1071,14 +1082,15 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     }
 
     /** Applies an edit to a stored message matching {@code targetTimestamp}. */
-    public MessageRecord applyEdit(String chatId, long targetTimestamp, String newText, long editedAt) {
+    public MessageRecord applyEdit(String chatId, long targetTimestamp, String author, String newText, long editedAt) {
         if (chatId == null || targetTimestamp <= 0L || newText == null) return null;
         synchronized (lock) {
+            MessageRecord target = mutableTarget(chatId, targetTimestamp, author);
+            if (target == null) return null;
             List<MessageRecord> list = messagesByChat.get(chatId.trim());
-            if (list == null) return null;
             for (int i = 0; i < list.size(); i++) {
                 MessageRecord m = list.get(i);
-                if (m.timestamp() == targetTimestamp) {
+                if (m == target) {
                     MessageRecord updated = new MessageRecord(
                         m.id(), m.chatId(), m.senderId(), m.senderName(), m.direction(),
                         newText, m.timestamp(), m.read(), m.attachments(),
@@ -1099,14 +1111,15 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     }
 
     /** Applies a local or remote delete to a stored message matching {@code targetTimestamp}. */
-    public MessageRecord applyDelete(String chatId, long targetTimestamp, boolean forEveryone) {
+    public MessageRecord applyDelete(String chatId, long targetTimestamp, String author, boolean forEveryone) {
         if (chatId == null || targetTimestamp <= 0L) return null;
         synchronized (lock) {
+            MessageRecord target = mutableTarget(chatId, targetTimestamp, author);
+            if (target == null) return null;
             List<MessageRecord> list = messagesByChat.get(chatId.trim());
-            if (list == null) return null;
             for (int i = 0; i < list.size(); i++) {
                 MessageRecord m = list.get(i);
-                if (m.timestamp() == targetTimestamp) {
+                if (m == target) {
                     for (AttachmentRecord att : m.attachments()) {
                         attachmentsById.remove(att.id());
                         deleteAttachmentBlobQuietly(att.id());
@@ -1160,16 +1173,19 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
     }
 
-    /** Looks up a message in {@code chatId} by its timestamp (or message id string). */
+    /** A timestamp shared by two messages cannot safely identify a mutation target. */
     public MessageRecord findMessage(String chatId, long timestamp) {
         if (chatId == null || timestamp <= 0L) return null;
         synchronized (lock) {
             List<MessageRecord> list = messagesByChat.get(chatId.trim());
             if (list == null) return null;
+            MessageRecord found = null;
             for (MessageRecord m : list) {
-                if (m.timestamp() == timestamp) return m;
+                if (m.timestamp() != timestamp) continue;
+                if (found != null) return null;
+                found = m;
             }
-            return null;
+            return found;
         }
     }
 
@@ -1188,21 +1204,37 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
     }
 
-    /** Marks a contact's current identity key as verified and clears any safety-number-changed send lock. */
-    public void markSafetyVerified(String addressOrChatId) {
-        if (addressOrChatId == null || addressOrChatId.isBlank()) return;
+    static String safetyWireState(String state) {
+        if ("verified".equalsIgnoreCase(state)) return "Verified";
+        if ("changed".equalsIgnoreCase(state)) return "Changed";
+        return "Unverified";
+    }
+
+    /** Verification must still refer to the same linked account, chat and key that were displayed. */
+    boolean markSafetyVerified(String chatId, String expectedPeer, IdentityKey reviewedKey) {
         synchronized (lock) {
-            String key = addressOrChatId.trim();
-            ChatRecord chat = findChat(key);
-            String identityName = (chat != null && chat.aci() != null) ? chat.aci() : key;
-            identityTrustStates.put(identityName, "verified");
-            if (chat != null) {
-                chats.put(chat.id(), copyChatWith(
-                    chat, null, null, null, null, null, null, null, "verified", null, null, null, null
-                ));
+            requireCurrent();
+            ChatRecord chat = findChat(chatId);
+            if (account == null || !account.isLinked() || chat == null || !"direct".equals(chat.type())) return false;
+            String identityName = chat.aci() == null ? chatId : chat.aci();
+            if (!identityName.equals(expectedPeer) || reviewedKey == null ||
+                !Base64.getEncoder().encodeToString(reviewedKey.serialize()).equals(remoteIdentities.get(identityName))) {
+                return false;
             }
-            persistLocked();
-            appendEventLocked("safety_verified", chat != null ? chat.id() : key, null, System.currentTimeMillis());
+            String prior = identityTrustStates.put(identityName, "verified");
+            chats.put(chat.id(), copyChatWith(
+                chat, null, null, null, null, null, null, null, "verified", null, null, null, null
+            ));
+            try {
+                persistLocked();
+            } catch (RuntimeException failed) {
+                if (prior == null) identityTrustStates.remove(identityName);
+                else identityTrustStates.put(identityName, prior);
+                chats.put(chat.id(), chat);
+                throw failed;
+            }
+            appendEventLocked("safety_verified", chat.id(), null, System.currentTimeMillis());
+            return true;
         }
     }
 
@@ -1300,6 +1332,9 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 .put("chatId", chatId == null ? JSONObject.NULL : chatId)
                 .put("messageId", messageId == null ? JSONObject.NULL : messageId)
                 .put("timestamp", timestamp > 0L ? timestamp : System.currentTimeMillis());
+            if ("safety_verified".equals(type) || "safety_changed".equals(type)) {
+                ev.put("type", "safety").put("state", "safety_verified".equals(type) ? "Verified" : "Changed");
+            }
             if (extra != null) {
                 for (Iterator<String> it = extra.keys(); it.hasNext(); ) {
                     String k = it.next();
@@ -1462,6 +1497,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 new JSONObject()
                     .put("chatId", hit.chatId())
                     .put("chatTitle", titles.getOrDefault(hit.chatId(), hit.chatId()))
+                    .put("id", hit.timestamp())
+                    .put("direction", hit.direction())
                     .put("messageId", hit.id())
                     .put("senderId", hit.senderId())
                     .put("senderName", hit.senderName())

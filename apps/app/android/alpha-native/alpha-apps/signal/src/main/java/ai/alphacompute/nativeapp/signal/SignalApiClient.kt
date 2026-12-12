@@ -1073,12 +1073,39 @@ class SignalApiClient(
             )
         }
 
+        /** Signal's v2 CombinedFingerprints contains two 32-byte logical fingerprints. */
+        private fun displayedDigits(fingerprint: String): String? {
+            if (fingerprint.length != 100) return null
+            val bytes = try {
+                Base64.getDecoder().decode(fingerprint)
+            } catch (_: IllegalArgumentException) {
+                return null
+            }
+            if (bytes.size != 74 || Base64.getEncoder().encodeToString(bytes) != fingerprint) return null
+            if (!bytes.copyOfRange(0, 6).contentEquals(byteArrayOf(8, 2, 18, 34, 10, 32)) ||
+                !bytes.copyOfRange(38, 42).contentEquals(byteArrayOf(26, 34, 10, 32))
+            ) return null
+            fun half(offset: Int) = buildString(30) {
+                for (start in offset until offset + 30 step 5) {
+                    var group = 0L
+                    for (index in start until start + 5) {
+                        group = (group shl 8) or (bytes[index].toLong() and 255L)
+                    }
+                    append((group % 100_000).toString().padStart(5, '0'))
+                }
+            }
+            val first = half(6)
+            val second = half(42)
+            return if (first <= second) first + second else second + first
+        }
+
         internal fun parseSafetyNumber(json: JsonObject, chatId: String): SignalSafetyNumber? {
             val owner = json.nonBlankStringOrNull("chat") ?: json.nonBlankStringOrNull("chatId")
             if (owner != chatId) return null
             val digits = (json.stringOrNull("digits60") ?: json.stringOrNull("digits")
                 ?: json.stringOrNull("safetyNumber"))?.filterNot(Char::isWhitespace) ?: return null
-            if (digits.length != 60 || digits.any { it !in '0'..'9' }) return null
+            val fingerprint = json.nonBlankStringOrNull("fingerprint") ?: return null
+            if (digits.length != 60 || displayedDigits(fingerprint) != digits) return null
             val state = json.stringOrNull("state") ?: return null
             if (state != "Verified" && state != "Changed" && state != "Unverified") return null
             return SignalSafetyNumber(
@@ -1086,7 +1113,7 @@ class SignalApiClient(
                 digits = digits,
                 state = state,
                 verifiedAt = (json.longOrNull("verifiedAt") ?: 0L).coerceAtLeast(0L),
-                fingerprint = json.nonBlankStringOrNull("fingerprint"),
+                fingerprint = fingerprint,
             )
         }
 

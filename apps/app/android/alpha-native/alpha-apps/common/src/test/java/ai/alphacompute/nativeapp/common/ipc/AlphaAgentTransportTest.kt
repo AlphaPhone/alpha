@@ -22,6 +22,22 @@ class AlphaAgentTransportTest {
     }
 
     @Test
+    fun signalLoopbackCapabilityIsScopedToTheVerifiedLaunch() {
+        val owner = "a".repeat(64)
+        val status = """{"ownerScope":"$owner","epoch":1,"state":"running","signalBackend":"android-loopback"}"""
+        val active = requireNotNull(ResidentSession.read(status))
+        assertTrue(active.signalLoopback)
+        assertTrue(active === ResidentSession.read(status, active))
+        val changed = requireNotNull(ResidentSession.read(status.replace("android-loopback", "other"), active))
+        assertFalse(changed.signalLoopback)
+        assertTrue(active !== changed)
+        assertTrue(requireNotNull(ResidentSession.read(status, changed)).signalLoopback)
+        val next = """{"ownerScope":"$owner","epoch":2,"state":"running"}"""
+        assertFalse(requireNotNull(ResidentSession.read(next, active)).signalLoopback)
+        assertNull(ResidentSession.read(status.replace("running", "starting"), active))
+    }
+
+    @Test
     fun onlyTheSameLiveOwnerAndEpochKeepTheSameSession() {
         val owner = "a".repeat(64)
         val next = "b".repeat(64)

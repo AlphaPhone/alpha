@@ -48,6 +48,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -187,6 +188,9 @@ public final class AlphaAgentService extends AgentService {
 
   public record Session(long epoch, String ownerScope) {}
 
+  private record SignalLaunch(Session session, BooleanSupplier current) {}
+  private static final AtomicReference<SignalLaunch> signalLaunch = new AtomicReference<>();
+
   public static Session servingSession(Context context) {
     long epoch = AgentService.channel().policy().servingEpoch();
     if (epoch <= 0L || !isUnlockedForegroundUser(context)) return null;
@@ -210,17 +214,33 @@ public final class AlphaAgentService extends AgentService {
         }
       }
     }
-    if ("running".equals(result.optString("state"))) {
-      Session session = servingSession(context);
-      if (session != null && session.epoch() == result.optLong("epoch")) {
-        try {
-          result.put("ownerScope", session.ownerScope());
-        } catch (JSONException impossible) {
-          throw new IllegalStateException(impossible);
-        }
-      }
-    }
+    Session serving = "running".equals(result.optString("state")) ? servingSession(context) : null;
+    SignalLaunch bridge = signalLaunch.get();
+    Session loopback = bridge != null && serving != null && serving.equals(bridge.session())
+        && bridge.current().getAsBoolean() ? bridge.session() : null;
+    describeSuiteSession(result, serving, loopback);
     return result;
+  }
+
+  /** Only the launched Android provider needs a local wipe receipt. Remote providers own their own result. */
+  public static BooleanSupplier signalWipeReceipt(Session serving) {
+    SignalLaunch launch = signalLaunch.get();
+    if (launch == null || !launch.session().equals(serving)) return null;
+    BooleanSupplier wiped = AlphaSignalBridge.observeWipe();
+    return () -> signalLaunch.get() == launch && launch.current().getAsBoolean() && wiped.getAsBoolean();
+  }
+
+  static void describeSuiteSession(JSONObject result, Session serving, Session loopback) {
+    result.remove("ownerScope");
+    result.remove("signalBackend");
+    if (serving == null || !"running".equals(result.optString("state"))
+        || serving.epoch() <= 0 || serving.epoch() != result.optLong("epoch")) return;
+    try {
+      result.put("ownerScope", serving.ownerScope());
+      if (serving.equals(loopback)) result.put("signalBackend", "android-loopback");
+    } catch (JSONException impossible) {
+      throw new IllegalStateException(impossible);
+    }
   }
 
   /** Subscribes to status updates from both {@link AgentService} and {@link AlphaLocalAgentRunner}. */
@@ -384,7 +404,7 @@ public final class AlphaAgentService extends AgentService {
     var owner = AlphaAgentCredentials.cloudOwner(epoch);
     if (owner == null) throw new LaunchRefused("Resident owner unavailable");
     Context app = getApplicationContext();
-    injectResidentBridges(app, variables, owner, () -> {
+    injectResidentBridges(app, variables, owner, epoch, () -> {
       var snapshot = AgentService.status(app);
       String state = snapshot.optString("state");
       return snapshot.optLong("epoch") == epoch && ("starting".equals(state) || "running".equals(state));
@@ -396,14 +416,18 @@ public final class AlphaAgentService extends AgentService {
   }
 
   static void injectResidentBridges(Context app, Map<String, String> variables, AlphaAgentCredentials.Owner owner,
-                                    BooleanSupplier currentLaunch) {
+                                    long epoch, BooleanSupplier currentLaunch) {
     BooleanSupplier current = () -> currentLaunch.getAsBoolean() && !owner.equals(stoppedOwner) && isUnlockedForegroundUser(app)
       && owner.equals(AlphaAgentCredentials.owner(app));
-    AlphaSignalBridge.injectEnvironment(app, variables, owner.scope(), current);
+    boolean injected = AlphaSignalBridge.injectEnvironment(app, variables, owner.scope(), current);
+    SignalLaunch launch = injected ? new SignalLaunch(new Session(epoch, owner.scope()), current) : null;
+    signalLaunch.updateAndGet(previous -> current.getAsBoolean() ? launch : previous);
     AlphaContactsBridge.injectEnvironment(app, variables, current);
   }
 
   static void retireStaleBridges() {
+    SignalLaunch bridge = signalLaunch.get();
+    if (bridge != null && !bridge.current().getAsBoolean()) signalLaunch.compareAndSet(bridge, null);
     AlphaSignalBridge.retireIfStale();
     AlphaContactsBridge.retireIfStale();
   }
@@ -795,6 +819,7 @@ public final class AlphaAgentService extends AgentService {
   private static void teardownLocalRuntime(Context context) {
     Context appContext = context.getApplicationContext();
     AlphaLinuxLoopbackBridge.stopIfRunning();
+    signalLaunch.set(null);
     AlphaSignalBridge.stopIfRunning();
     AlphaContactsBridge.stopIfRunning();
     AlphaControlRuntimeBridge.detach();

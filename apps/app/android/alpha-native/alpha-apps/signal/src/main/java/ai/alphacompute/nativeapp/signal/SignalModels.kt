@@ -332,8 +332,8 @@ data class SignalSafetyNumber(
     val chatId: String,
     val digits: String,
     val state: String,
+    val fingerprint: String,
     val verifiedAt: Long = 0L,
-    val fingerprint: String? = null,
 ) {
     val digitGroups: List<String>
         get() {

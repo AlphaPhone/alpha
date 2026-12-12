@@ -90,6 +90,7 @@ public final class AlphaSignalBridge {
     private final BooleanSupplier current;
     private final Object lifecycleLock = new Object();
     private volatile boolean active;
+    private volatile Object lastConfirmedWipe;
     private volatile int listeningPort;
     private volatile String activeToken;
     private ServerSocket listenerSocket;
@@ -122,6 +123,18 @@ public final class AlphaSignalBridge {
                 return false;
             }
         }
+    }
+
+    /** Observe only a new, completed local wipe on this exact listener. Nothing is sent over Binder. */
+    public static BooleanSupplier observeWipe() {
+        AlphaSignalBridge bridge = sharedInstance;
+        if (bridge == null || !bridge.active || !bridge.current.getAsBoolean()) return () -> false;
+        Object previous = bridge.lastConfirmedWipe;
+        return () -> {
+            Object result = bridge.lastConfirmedWipe;
+            return result != null && result != previous && sharedInstance == bridge
+                && bridge.active && bridge.current.getAsBoolean();
+        };
     }
 
     /** A credential callback can arrive after a replacement launch. Only retire the stale instance. */
@@ -197,6 +210,7 @@ public final class AlphaSignalBridge {
         ThreadPoolExecutor workersToStop;
         synchronized (lifecycleLock) {
             active = false;
+            lastConfirmedWipe = null;
             listeningPort = 0;
             activeToken = null;
             toClose = listenerSocket;
@@ -434,7 +448,10 @@ public final class AlphaSignalBridge {
                     return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "deviceName must be <= 64 printable chars");
                 }
                 int timeoutMs = req.optInt("timeoutMs", 0);
-                return Reply.ok(backend.startLinking(deviceName, timeoutMs));
+                lastConfirmedWipe = null;
+                JSONObject linked = backend.startLinking(deviceName, timeoutMs);
+                lastConfirmedWipe = null;
+                return Reply.ok(linked);
             }
             if ("/chats".equals(path)) {
                 if (!"GET".equals(method)) {
@@ -779,7 +796,16 @@ public final class AlphaSignalBridge {
                 }
                 JSONObject req = parseOptionalJson(body);
                 boolean wipe = req.optBoolean("wipe", true);
-                return Reply.ok(backend.disconnect(wipe));
+                lastConfirmedWipe = null;
+                JSONObject result = backend.disconnect(wipe);
+                if (wipe) {
+                    if (!Boolean.TRUE.equals(result.opt("ok")) || !Boolean.TRUE.equals(result.opt("wiped"))
+                        || !"disconnected".equals(result.opt("state"))) {
+                        return Reply.fail(409, "Conflict", "WIPE_UNCONFIRMED", "Signal data removal was not confirmed");
+                    }
+                    lastConfirmedWipe = new Object();
+                }
+                return Reply.ok(result);
             }
             return Reply.fail(404, "Not Found", "NOT_FOUND", "Unknown endpoint: " + path);
         } catch (SignalClientEngine.BridgeException bridgeError) {

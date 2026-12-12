@@ -87,7 +87,11 @@ internal class SignalSessions(scope: CoroutineScope, private val probe: BinderBr
                     val scoped = BinderResidentAgentClient(probe.forSession(it), "signal")
                     Binding(
                         it,
-                        SignalStore(SignalApiClient(scoped), initiallyResumed = resumed),
+                        SignalStore(
+                            SignalApiClient(scoped),
+                            initiallyResumed = resumed,
+                            linkedDeviceOnly = it.signalLoopback,
+                        ),
                         CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job])),
                     )
                 }

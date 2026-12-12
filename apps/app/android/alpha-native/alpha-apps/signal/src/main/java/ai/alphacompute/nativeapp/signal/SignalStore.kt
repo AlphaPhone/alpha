@@ -22,6 +22,7 @@ data class SignalUiState(
     val loadingStatus: Boolean = false,
     val checkingIdentity: Boolean = false,
     val onboardingChoice: SignalOnboardingChoice = SignalOnboardingChoice.HUB,
+    val linkedDeviceOnly: Boolean = false,
     val deviceNameInput: String = SignalApiClient.DEFAULT_DEVICE_NAME,
     val registerPhoneInput: String = "",
     val registerCaptchaInput: String = "",
@@ -141,9 +142,11 @@ private fun SignalStatus.withoutLinkSession(): SignalStatus =
 class SignalStore(
     private val api: SignalApiClient,
     initiallyResumed: Boolean = true,
+    linkedDeviceOnly: Boolean = false,
 ) {
     private val presence = ConversationPresence<String>(initiallyResumed) { api.setFrontChat(it.orEmpty()) }
-    private val _uiState = MutableStateFlow(SignalUiState())
+    private val emptyState = SignalUiState(linkedDeviceOnly = linkedDeviceOnly)
+    private val _uiState = MutableStateFlow(emptyState)
     val uiState: StateFlow<SignalUiState> = _uiState.asStateFlow()
     private var accountRevision = 0L
     private var statusRequest = 0L
@@ -193,7 +196,7 @@ class SignalStore(
         val revision = ++statusRequest
         chatVisit++
         pendingExport = null
-        _uiState.value = SignalUiState()
+        _uiState.value = emptyState
         presence.clear()
         return revision == statusRequest
     }
@@ -237,18 +240,20 @@ class SignalStore(
                         status.authStage == "LinkSecondaryNaming" ||
                         (!status.isLinking && status.provisioningUri.isNullOrBlank())
                     val nextLink = if (shouldClearLink) null else current.activeLink
+                    val linksOnly = current.linkedDeviceOnly || status.backend == "android-loopback"
                     val nextChoice = inferOnboardingChoice(status, current.onboardingChoice)
                     val nextError = when {
                         status.error != null -> status.error
                         isBackgroundPoll && status.isLinked && !current.unreachable -> current.errorBanner
                         else -> null
                     }
-                    val retained = if (status.isLinked && !current.isLinked) SignalUiState() else current
+                    val retained = if (status.isLinked && !current.isLinked) emptyState else current
                     retained.copy(
                         status = status,
                         checkingIdentity = !foreground && status.isLinked,
                         activeLink = nextLink,
-                        onboardingChoice = nextChoice,
+                        linkedDeviceOnly = linksOnly,
+                        onboardingChoice = nextChoice.supportedChoice(linksOnly),
                         linkDismissed = stillDismissed,
                         notOffered = false,
                         unreachable = false,
@@ -296,8 +301,17 @@ class SignalStore(
 
     // ---- Onboarding inputs & actions ----
 
+    private fun SignalOnboardingChoice.supportedChoice(linksOnly: Boolean) =
+        if (linksOnly && (this == SignalOnboardingChoice.REGISTER || this == SignalOnboardingChoice.MIGRATE)) {
+            SignalOnboardingChoice.HUB
+        } else this
+
     fun selectOnboardingChoice(choice: SignalOnboardingChoice) {
-        _uiState.update { it.copy(onboardingChoice = choice, errorBanner = null, statusMessage = null) }
+        val current = _uiState.value
+        if (current.isLinked || current.linkingBusy || current.status?.configured == false) return
+        _uiState.update {
+            it.copy(onboardingChoice = choice.supportedChoice(it.linkedDeviceOnly), errorBanner = null, statusMessage = null)
+        }
     }
 
     fun updateDeviceName(name: String) {
@@ -429,18 +443,36 @@ class SignalStore(
         return runOnboardingStatusOp { api.migrateImportBackup(passphrase, payload) }
     }
 
-    private suspend fun runOnboardingStatusOp(op: suspend () -> SignalApiResult<SignalStatus>): Boolean {
+    private suspend fun runOnboardingStatusOp(
+        requiresPrimary: Boolean = true,
+        op: suspend () -> SignalApiResult<SignalStatus>,
+    ): Boolean {
+        if (_uiState.value.status?.configured == false) return false
+        if (requiresPrimary && _uiState.value.linkedDeviceOnly) {
+            reportError("Use Link existing account to connect this phone to Signal.")
+            return false
+        }
         if (_uiState.value.linkingBusy || _uiState.value.isLinked || !foreground) return false
         val request = ++onboardingRequest
         statusRequest++
         _uiState.update { it.copy(linkingBusy = true, loadingStatus = false, errorBanner = null, statusMessage = null) }
         val res = op()
         if (request != onboardingRequest) return false
+        if (requiresPrimary && res is SignalApiResult.Error && res.code == "BRIDGE_UNSUPPORTED") {
+            _uiState.value = emptyState.copy(
+                status = _uiState.value.status?.withoutLinkSession() ?: SignalStatus(
+                    SignalConnectionState.DISCONNECTED, connected = false, linking = false,
+                ),
+                errorBanner = "This setup method is unavailable. Use Link existing account instead.",
+                linkedDeviceOnly = true,
+            )
+            return false
+        }
         return when (res) {
             is SignalApiResult.Ok -> {
                 val next = res.value
                 _uiState.update { current ->
-                    val retained = if (next.isLinked) SignalUiState() else current
+                    val retained = if (next.isLinked) emptyState else current
                     retained.copy(
                         status = next,
                         activeLink = if (next.isLinked) null else current.activeLink,
@@ -451,7 +483,9 @@ class SignalStore(
                         migratePassphraseInput = "",
                         migrateBackupPayloadInput = "",
                         checkingIdentity = !foreground && next.isLinked,
-                        onboardingChoice = inferOnboardingChoice(next, current.onboardingChoice),
+                        linkedDeviceOnly = current.linkedDeviceOnly,
+                        onboardingChoice = inferOnboardingChoice(next, current.onboardingChoice)
+                            .supportedChoice(current.linkedDeviceOnly),
                         linkingBusy = false,
                         unreachable = false,
                         errorBanner = next.error,
@@ -542,7 +576,7 @@ class SignalStore(
 
     suspend fun confirmDeviceLink(): Boolean {
         val deviceName = _uiState.value.deviceNameInput.trim().ifEmpty { SignalApiClient.DEFAULT_DEVICE_NAME }
-        return runOnboardingStatusOp { api.confirmLink(deviceName) }
+        return runOnboardingStatusOp(requiresPrimary = false) { api.confirmLink(deviceName) }
     }
 
     suspend fun pollLinkStatus(): Boolean {
@@ -555,7 +589,7 @@ class SignalStore(
         if (state.isLinked || state.linkingBusy) return
         val pending = state.status?.isLinking == true || state.activeLink != null
         cancelDeviceLinking()
-        if (pending) runOnboardingStatusOp { api.cancelOnboarding() }
+        if (pending) runOnboardingStatusOp(requiresPrimary = false) { api.cancelOnboarding() }
     }
 
     fun cancelDeviceLinking() {
@@ -564,7 +598,8 @@ class SignalStore(
         statusRequest++
         _uiState.update { current ->
             val resetStatus = current.status?.takeIf { !it.isLinked }?.withoutLinkSession()
-            SignalUiState(
+            emptyState.copy(
+                linkedDeviceOnly = current.linkedDeviceOnly,
                 status = resetStatus ?: current.status,
                 activeLink = null,
                 linkDismissed = resetStatus != null,

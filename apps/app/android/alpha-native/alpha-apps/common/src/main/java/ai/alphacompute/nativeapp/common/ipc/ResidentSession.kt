@@ -16,7 +16,11 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 /** Stable cache scope, with a new session identity on every change of owner, epoch or binding. */
-class ResidentSession private constructor(val ownerScope: String, val epoch: Long) {
+class ResidentSession private constructor(
+    val ownerScope: String,
+    val epoch: Long,
+    val signalLoopback: Boolean,
+) {
     companion object {
         private val ownerPattern = Regex("[0-9a-f]{64}")
         internal val unavailable: StateFlow<ResidentSession?> = MutableStateFlow(null)
@@ -31,8 +35,11 @@ class ResidentSession private constructor(val ownerScope: String, val epoch: Lon
                 else -> return null
             }
             if (epoch <= 0L || !ownerPattern.matches(owner)) return null
-            if (previous?.ownerScope == owner && previous.epoch == epoch) return previous
-            return ResidentSession(owner, epoch)
+            val loopback = json.opt("signalBackend") == "android-loopback"
+            if (previous?.ownerScope == owner && previous.epoch == epoch && previous.signalLoopback == loopback) {
+                return previous
+            }
+            return ResidentSession(owner, epoch, loopback)
         }
     }
 }

@@ -26,6 +26,7 @@ import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
 import android.util.Log;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -36,6 +37,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -651,17 +653,41 @@ public final class AlphaAgentBrokerService extends Service {
         if (headers == null) return FailCode.NOT_READY;
         byte[] body = normalizeRequestBody(PfdStreams.unpack(inlineBody, handle.bodyFd, AlphaIpcContract.MAX_PFD_BODY_BYTES));
         if (handle.ended || !handle.current()) return FailCode.NOT_READY;
+        BooleanSupplier signalWipe = isSignalSignOut(method, path)
+            ? AlphaAgentService.signalWipeReceipt(handle.session) : null;
+        // A streaming head cannot be retracted once the UI has seen a successful status.
+        if (signalWipe != null && stream != null) return FailCode.ROUTE_REFUSED;
         var turn = AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(this, policy, method, path, body);
         var requestHeaders = alignClientIdHeader(headers, turn.clientId());
         if (!handle.attach(openMapsNavigationRelay(handle.channel, method, path, requestHeaders))) return FailCode.BROKEN;
         AgentChannel.Listener listener = unary != null
-            ? requestListener(handle, unary, turn.clientId())
+            ? requestListener(handle, unary, turn.clientId(), signalWipe)
             : streamListener(handle, stream, turn.clientId());
         return handle.dispatch(() -> handle.channel.ask(handle.owner, handle.id, method, path,
             stream != null, turn.body(), requestHeaders, listener));
     }
 
-    private AgentChannel.Listener requestListener(ActiveHandle handle, IAlphaRequestCallback cb, String clientId) {
+    static boolean isSignalSignOut(String method, String path) {
+        if (!"POST".equals(method)) return false;
+        String route = AlphaSuitePolicy.normalizePath(path);
+        if (route == null) return false;
+        for (int i = 0; i < 3 && route.indexOf('%') >= 0; i++) route = android.net.Uri.decode(route);
+        return "/api/signal/account/sign-out".equals(route) || "/api/signal/account/sign-out/".equals(route);
+    }
+
+    // The account plugin can report SignedOut even when its loopback disconnect failed.
+    // Suppress that body and expose no credentials, owner metadata or wipe marker.
+    static boolean rejectUnconfirmedWipe(IAlphaRequestCallback cb, String id, long status, BooleanSupplier receipt)
+        throws RemoteException {
+        if (receipt == null || status < 200 || status >= 300 || receipt.getAsBoolean()) return false;
+        String error = "{\"code\":\"SIGNAL_UNLINK_UNCONFIRMED\",\"message\":"
+            + "\"Signal could not confirm removing this device's link. Check linked devices on your primary phone.\"}";
+        cb.onResponse(id, 409, error.getBytes(StandardCharsets.UTF_8), null);
+        return true;
+    }
+
+    private AgentChannel.Listener requestListener(ActiveHandle handle, IAlphaRequestCallback cb, String clientId,
+                                                  BooleanSupplier signalWipe) {
         return new AgentChannel.Listener() {
             @Override public void head(String id, long index, int status, Map<String, String> headers) {}
             @Override public void chunk(String id, long index, byte[] data) {}
@@ -682,6 +708,7 @@ public final class AlphaAgentBrokerService extends Service {
                                 notifyRequestError(cb, id, AlphaIpcContract.FAIL_NOT_READY, "Resident changed");
                                 return;
                             }
+                            if (rejectUnconfirmedWipe(cb, id, outcome.status(), signalWipe)) return;
                             if (clientId != null && outcome.status() >= 200 && outcome.status() < 300) {
                                 AlphaHeadlessViewOpenHandler.handleUnaryReplyBytesAsync(
                                     AlphaAgentBrokerService.this, handle.viewOrigin(), replyBody, clientId);

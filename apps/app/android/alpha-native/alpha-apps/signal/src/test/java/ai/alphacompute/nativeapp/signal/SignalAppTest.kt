@@ -24,6 +24,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SignalAppTest {
+    private val digits60 = "272118869461206461925804777114775942157899894487988143090366"
+    private val scannable = "CAISIgogdvBHyjr9sTpq6uGmCcW20y7xDJ4gpGvL1qMFTlq+R7IaIgogFKYOs2vlJVXEtpbLzd72ElJGPRDrq6bsn/AeQ0j6wQA="
 
     internal interface VerifiedProbe : BinderBrokerProbe {
         override val ownerSession
@@ -273,10 +275,60 @@ class SignalAppTest {
     }
 
     @Test
+    fun loopbackRetainsQrLinkingWithoutCollectingPrimaryAccountSecrets() = runTest {
+        val fake = FakeSignalProbe()
+        val client = BinderResidentAgentClient(fake, "signal-capabilities")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client), linkedDeviceOnly = true)
+        store.refreshStatusAndData()
+        assertTrue(store.uiState.value.linkedDeviceOnly)
+        store.selectOnboardingChoice(SignalOnboardingChoice.REGISTER)
+        assertEquals(SignalOnboardingChoice.HUB, store.uiState.value.onboardingChoice)
+        store.updateRegisterPhone("+14155550199")
+        assertFalse(store.startRegistration("Sms"))
+        store.selectOnboardingChoice(SignalOnboardingChoice.MIGRATE)
+        assertEquals(SignalOnboardingChoice.HUB, store.uiState.value.onboardingChoice)
+        assertFalse(store.startMigration("DirectDeviceTransfer"))
+        assertFalse(fake.recordedTimeouts.any { (path, _) -> "/register/" in path || "/migrate/" in path })
+        store.selectOnboardingChoice(SignalOnboardingChoice.LINK)
+        assertTrue(store.startDeviceLinking())
+        assertNotNull(store.uiState.value.activeProvisioningUri)
+        store.cancelDeviceLinking()
+        assertTrue(store.uiState.value.linkedDeviceOnly)
+        assertEquals("", store.uiState.value.registerPhoneInput)
+    }
+
+    @Test
+    fun unsupportedProviderReturnsToTheHubWithoutLeavingSecretsOrRetrying() = runTest {
+        val fake = FakeSignalProbe()
+        var attempts = 0
+        fake.intercept = { frame ->
+            if ("/register/" in frame.path) {
+                attempts++
+                BrokerResponseFrame(frame.callId, 501, """{"error":{"code":"BRIDGE_UNSUPPORTED","message":"Unsupported."}}""")
+            } else null
+        }
+        val client = BinderResidentAgentClient(fake, "provider-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.selectOnboardingChoice(SignalOnboardingChoice.REGISTER)
+        store.updateRegisterPhone("+14155550199")
+        assertFalse(store.startRegistration())
+        assertEquals(1, attempts)
+        assertTrue(store.uiState.value.linkedDeviceOnly)
+        assertEquals(SignalOnboardingChoice.HUB, store.uiState.value.onboardingChoice)
+        assertEquals("", store.uiState.value.registerPhoneInput)
+        assertTrue(store.uiState.value.errorBanner.orEmpty().contains("Link existing account"))
+        assertFalse(store.startMigration())
+        assertEquals(1, attempts)
+        assertTrue(store.startDeviceLinking())
+    }
+
+    @Test
     fun safetyNumberRequiresTheSameVisitDigitsFingerprintAndVerifiedReceipt() = runTest {
-        val digits = List(12) { "12345" }.joinToString(" ")
+        val digits = digits60.chunked(5).joinToString(" ")
         val fake = FakeSignalProbe().apply { state = "connected" }
-        var fingerprint = "first"
+        var fingerprint = scannable
         var chat = "aci:maya"
         var supplied = digits
         var verified = false
@@ -299,9 +351,16 @@ class SignalAppTest {
         val store = SignalStore(SignalApiClient(client))
         store.refreshStatusAndData()
         store.openChat(chat)
-        supplied = "12345"
-        assertFalse(store.openSafetyNumber(chat))
+        for (invalid in listOf("12345", digits60.take(32), digits60.reversed())) {
+            supplied = invalid
+            assertFalse(store.openSafetyNumber(chat))
+        }
         supplied = digits
+        for (invalid in listOf("", "abcd".repeat(8), "0".repeat(100), scannable.replaceFirst("CAIS", "CAES"))) {
+            fingerprint = invalid
+            assertFalse(store.openSafetyNumber(chat))
+        }
+        fingerprint = scannable
         chat = "aci:other"
         assertFalse(store.openSafetyNumber("aci:maya"))
         chat = "aci:maya"
@@ -309,7 +368,9 @@ class SignalAppTest {
         val first = requireNotNull(store.uiState.value.safetyNumberSheet)
         assertEquals(12, first.digitGroups.size)
         assertNull(store.signalScreenSurface(SignalScreenFrame(store.uiState.value)))
-        fingerprint = "second"
+        fingerprint = Base64.getEncoder().encodeToString(
+            Base64.getDecoder().decode(scannable).also { it[72] = (it[72].toInt() xor 1).toByte() },
+        )
         assertFalse(store.verifySafetyNumber(chat, first))
         assertNull(store.uiState.value.safetyNumberSheet)
         assertTrue(store.openSafetyNumber(chat))
@@ -1517,14 +1578,14 @@ class SignalAppTest {
                     path == "/api/signal/account/safety-number/aci%3Ahidden" -> BrokerResponseFrame(
                         frame.callId,
                         200,
-                        """{"chat":"aci:hidden","digits":"${"12345".repeat(12)}","state":"${if (safetyVerified) "Verified" else "Unverified"}"}""",
+                        """{"chat":"aci:hidden","digits60":"$digits60","fingerprint":"$scannable","state":"${if (safetyVerified) "Verified" else "Unverified"}"}""",
                     )
                     path == "/api/signal/account/safety-number/aci%3Ahidden/verify" -> {
                         safetyVerified = true
                         BrokerResponseFrame(
                             frame.callId,
                             200,
-                            """{"chat":"aci:hidden","digits":"${"12345".repeat(12)}","state":"Verified"}""",
+                            """{"chat":"aci:hidden","digits60":"$digits60","fingerprint":"$scannable","state":"Verified"}""",
                         )
                     }
                     path == "/api/signal/account/policy" && frame.method == "GET" -> BrokerResponseFrame(

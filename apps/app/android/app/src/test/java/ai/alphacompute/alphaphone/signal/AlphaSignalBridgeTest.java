@@ -41,6 +41,11 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.signal.libsignal.protocol.IdentityKeyPair;
+import org.signal.libsignal.protocol.ServiceId;
+import org.signal.libsignal.protocol.SignalProtocolAddress;
+import org.signal.libsignal.protocol.fingerprint.NumericFingerprintGenerator;
+import org.signal.libsignal.protocol.state.IdentityKeyStore;
 
 /**
  * Verifies loopback auth/host/origin hardening, Keystore AES-256-GCM store persistence and wipe,
@@ -277,6 +282,122 @@ public final class AlphaSignalBridgeTest {
     }
 
     @Test
+    public void refusesRelinkAndUnverifiedSafetyNumbersThroughTheProductionBridge() throws Exception {
+        fakeBackend.completeFakeLink("owner-aci", "+14155550199");
+        store.recordMessage("alice", "direct", "Alice", null, "alice", "m-1", "alice",
+            "Alice", "inbound", "hello", 1_733_600_001_000L, false);
+        var engine = new SignalClientEngine.LibSignalClientEngine(store, new SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient());
+        bridge = new AlphaSignalBridge(engine);
+        var session = bridge.startSession();
+        String host = "127.0.0.1:" + session.port();
+        String auth = "Bearer " + session.bearerToken();
+        RawReply relink = sendRaw(session.port(), buildHttp("POST", "/link/start", host, auth, null, "{}"));
+        assertEquals(409, relink.status);
+        assertTrue(relink.body.contains("ALREADY_LINKED"));
+        assertEquals("owner-aci", store.account().aci());
+
+        RawReply missing = sendRaw(session.port(), buildHttp("GET", "/safety-number/alice", host, auth, null, null));
+        assertEquals(409, missing.status);
+        assertTrue(missing.body.contains("SAFETY_NUMBER_UNAVAILABLE"));
+        assertFalse(missing.body.contains("digits"));
+        RawReply verify = sendRaw(session.port(), buildHttp("POST", "/safety-number/alice/verify", host, auth, null, "{}"));
+        assertEquals(409, verify.status);
+        assertEquals("unverified", store.getSafetyState("alice"));
+        assertEquals("Unverified", store.findChat("alice").toJson().getString("safetyState"));
+        assertEquals(1, store.listMessages("alice", 10, 0L).size());
+    }
+
+    @Test
+    public void verifiesTheDisplayedLibsignalFingerprintOnceAndRejectsRotatedKeys() throws Exception {
+        String self = "11111111-2222-4333-8444-555555555555";
+        String peer = "66666666-7777-4888-8999-aaaaaaaaaaaa";
+        IdentityKeyPair localKeys = IdentityKeyPair.generate();
+        var original = IdentityKeyPair.generate().getPublicKey();
+        var replacement = IdentityKeyPair.generate().getPublicKey();
+        var address = new SignalProtocolAddress(peer, 1);
+        store.saveAccount(new SignalEncryptedStore.AccountState(
+            self, null, "+14155550199", 2, "Test device", "local-fixture", null,
+            1234, 5678, Base64.getEncoder().encodeToString(localKeys.serialize()), null, 1L));
+        store.recordMessage(peer, "direct", "Alice", null, peer, "message", peer,
+            "Alice", "inbound", "hello", 1_733_600_001_000L, false);
+        store.saveIdentity(address, original);
+        var engine = new SignalClientEngine.LibSignalClientEngine(store, new SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient());
+        bridge = new AlphaSignalBridge(engine);
+
+        // Reconstruct the other phone's display with the compact ACI encoding used by Signal Android.
+        var onPeer = new NumericFingerprintGenerator(5200).createFor(
+            2, ServiceId.Aci.parseFromString(peer).toServiceIdBinary(), original,
+            ServiceId.Aci.parseFromString(self).toServiceIdBinary(), localKeys.getPublicKey());
+        JSONObject first = engine.getSafetyNumber(peer);
+        assertEquals("Unverified", first.getString("state"));
+        assertTrue(first.getString("digits60").matches("[0-9]{5}( [0-9]{5}){11}"));
+        assertEquals(onPeer.getDisplayableFingerprint().getDisplayText(), first.getString("digits60").replace(" ", ""));
+        assertTrue(onPeer.getScannableFingerprint().compareTo(Base64.getDecoder().decode(first.getString("fingerprint"))));
+
+        store.saveIdentity(address, replacement);
+        assertEquals(409, assertThrows(SignalClientEngine.BridgeException.class, () -> engine.verifySafetyNumber(peer)).statusCode);
+        assertFalse(store.isTrustedIdentity(address, replacement, IdentityKeyStore.Direction.SENDING));
+        assertEquals("Changed", store.findChat(peer).toJson().getString("safetyState"));
+        JSONObject changed = engine.getSafetyNumber(peer);
+        assertFalse(first.getString("fingerprint").equals(changed.getString("fingerprint")));
+        assertEquals("Changed", changed.getString("state"));
+        JSONObject result = engine.verifySafetyNumber(peer);
+        assertEquals("Verified", result.getString("state"));
+        assertEquals(changed.getString("fingerprint"), result.getString("fingerprint"));
+        assertTrue(store.isTrustedIdentity(address, replacement, IdentityKeyStore.Direction.SENDING));
+        assertEquals(409, assertThrows(SignalClientEngine.BridgeException.class, () -> engine.verifySafetyNumber(peer)).statusCode);
+
+        JSONArray events = store.pollEvents(0, 10).getJSONArray("events");
+        JSONObject last = events.getJSONObject(events.length() - 1);
+        assertEquals("safety", last.getString("type"));
+        assertEquals("Verified", last.getString("state"));
+    }
+
+    @Test
+    public void loopbackTargetsOnlyTheUniqueTimestampAndAuthenticatedAuthor() throws Exception {
+        fakeBackend.completeFakeLink("owner-aci", "+14155550199");
+        var engine = new SignalClientEngine.LibSignalClientEngine(store, new SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient());
+        bridge = new AlphaSignalBridge(engine);
+        long ts = 1_733_600_001_000L;
+        String guid = "11223344-1234-1234-1234-112233445566";
+        var msg = store.recordMessage("alice", "direct", "Alice", null, "alice", guid,
+            "alice", "Alice", "inbound", "hello", ts, false);
+        JSONObject row = store.toPublicMessageJson(msg);
+        assertTrue(row.get("id") instanceof Number);
+        assertEquals(ts, row.getLong("id"));
+        assertEquals(guid, row.getString("messageId"));
+        JSONObject hit = store.searchMessages("hello", 10).get(0);
+        assertEquals(ts, hit.getLong("id"));
+        assertEquals(guid, hit.getString("messageId"));
+
+        // A guessed, stale or ambiguous ID must fail before invoking Signal.
+        assertEquals(409, assertThrows(SignalClientEngine.BridgeException.class,
+            () -> engine.replyMessage("alice", ts + 1, "wrong")).statusCode);
+        assertEquals(403, assertThrows(SignalClientEngine.BridgeException.class,
+            () -> engine.editMessage("alice", ts, "wrong")).statusCode);
+        assertEquals(403, assertThrows(SignalClientEngine.BridgeException.class,
+            () -> engine.deleteMessage("alice", ts, true)).statusCode);
+        assertNull(store.applyEdit("alice", ts, "another", "wrong", ts + 2));
+        assertNull(store.applyDelete("alice", ts, "another", true));
+        assertNull(store.applyReaction("alice", ts, "another", "owner-aci", "+", false));
+        assertEquals("updated", store.applyEdit("alice", ts, "alice", "updated", ts + 3).text());
+        assertTrue(engine.deleteMessage("alice", ts, false).getJSONObject("message").getBoolean("deletedForMe"));
+        assertNull(store.applyEdit("alice", ts, "alice", "resurrected", ts + 4));
+
+        store.recordMessage("alice", "direct", "Alice", null, "alice", "second-guid",
+            "alice", "Alice", "inbound", "also at ts", ts, false);
+        assertNull(store.findMessage("alice", ts));
+        assertEquals(409, assertThrows(SignalClientEngine.BridgeException.class,
+            () -> engine.deleteMessage("alice", ts, false)).statusCode);
+
+        byte[] forged = SignalProtoWire.encodeDataContent("unverified", ts + 5, List.of());
+        var plaintext = new SignalProtoWire.Envelope(SignalProtoWire.ENVELOPE_TYPE_PLAINTEXT_CONTENT,
+            "alice", null, 1, ts + 5, SignalProtoWire.padMessage(forged), "guid-3", ts + 5, "owner-aci");
+        assertTrue(engine.handleIncomingEnvelope(SignalProtoWire.encodeEnvelope(plaintext), ts + 5));
+        assertNull(store.findMessage("alice", ts + 5));
+    }
+
+    @Test
     public void refusesToConfirmDisconnectWhenTheEncryptedFileCouldNotBeDeleted() throws Exception {
         Path blocked = tempDir.resolve("blocked.enc");
         var blockedStore = new SignalEncryptedStore(blocked, SignalEncryptedStore.aesGcmCipher(new byte[32]));
@@ -289,6 +410,41 @@ public final class AlphaSignalBridgeTest {
         assertEquals(500, sendRaw(session.port(), request).status);
         Files.delete(blocked.resolve("unrelated"));
         assertEquals(200, sendRaw(session.port(), request).status);
+    }
+
+    @Test
+    public void signOutRequiresANewSuccessfulWipeOnTheSameLiveBridge() throws Exception {
+        var current = new AtomicBoolean(true);
+        var env = new LinkedHashMap<String, String>();
+        var absent = AlphaSignalBridge.observeWipe();
+        assertTrue(AlphaSignalBridge.injectEnvironment(env, current::get, () -> fakeBackend));
+        int port = java.net.URI.create(env.get(AlphaSignalBridge.ENV_BRIDGE_URL)).getPort();
+        String host = "127.0.0.1:" + port;
+        String auth = "Bearer " + env.get(AlphaSignalBridge.ENV_BRIDGE_TOKEN);
+        String wipe = buildHttp("POST", "/disconnect", host, auth, null, "{\"wipe\":true}");
+        var observed = AlphaSignalBridge.observeWipe();
+        assertFalse(observed.getAsBoolean());
+        assertEquals(200, sendRaw(port, buildHttp("POST", "/disconnect", host, auth, null, "{\"wipe\":false}")).status);
+        assertFalse(observed.getAsBoolean());
+        Path blocked = Files.createDirectories(tempDir.resolve("store.enc"));
+        Files.write(blocked.resolve("still-here"), new byte[] { 1 });
+        assertEquals(500, sendRaw(port, wipe).status);
+        assertFalse(observed.getAsBoolean());
+        Files.delete(blocked.resolve("still-here"));
+        assertEquals(200, sendRaw(port, wipe).status);
+        assertTrue(observed.getAsBoolean());
+        assertFalse(absent.getAsBoolean());
+        assertFalse(AlphaSignalBridge.observeWipe().getAsBoolean());
+
+        assertEquals(200, sendRaw(port, buildHttp("POST", "/link/start", host, auth, null, "{}")).status);
+        assertFalse(observed.getAsBoolean());
+        var next = AlphaSignalBridge.observeWipe();
+        assertEquals(200, sendRaw(port, wipe).status);
+        assertTrue(next.getAsBoolean());
+        current.set(false);
+        assertFalse(next.getAsBoolean());
+        assertTrue(AlphaSignalBridge.injectEnvironment(env, () -> true, () -> new FakeSignalBackend(store)));
+        assertFalse(next.getAsBoolean());
     }
 
     @Test

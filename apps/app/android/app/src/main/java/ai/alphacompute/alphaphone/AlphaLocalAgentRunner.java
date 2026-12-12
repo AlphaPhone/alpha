@@ -381,7 +381,7 @@ public final class AlphaLocalAgentRunner {
   Map<String, String> providerEnvironment(long epoch, AlphaAgentCredentials.Owner owner, Map<String, String> base) {
     var environment = new LinkedHashMap<>(base);
     bridgeEpoch = epoch;
-    AlphaAgentService.injectResidentBridges(appContext, environment, owner,
+    AlphaAgentService.injectResidentBridges(appContext, environment, owner, epoch,
       () -> bridgeEpoch == epoch && status.epoch() == epoch && matchesOwner(owner));
     return environment;
   }

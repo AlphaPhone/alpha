@@ -218,7 +218,7 @@ internal fun SignalScreen(
 ) {
     val activeChat = uiState.activeChat
     when {
-        uiState.notOffered -> {
+        uiState.notOffered || uiState.status?.configured == false -> {
             SignalUnavailableScreen(
                 title = "Signal unavailable",
                 subtitle = "Signal is not configured on this device yet.",
@@ -746,6 +746,7 @@ private fun SignalOnboardingScreen(
                 }
                 else -> {
                     SignalOnboardingHub(
+                        linkedDeviceOnly = uiState.linkedDeviceOnly,
                         onChooseCreate = { onSelectChoice(SignalOnboardingChoice.REGISTER) },
                         onChooseLink = { onSelectChoice(SignalOnboardingChoice.LINK) },
                         onChooseMigrate = { onSelectChoice(SignalOnboardingChoice.MIGRATE) },
@@ -758,6 +759,7 @@ private fun SignalOnboardingScreen(
 
 @Composable
 private fun SignalOnboardingHub(
+    linkedDeviceOnly: Boolean,
     onChooseCreate: () -> Unit,
     onChooseLink: () -> Unit,
     onChooseMigrate: () -> Unit,
@@ -765,7 +767,10 @@ private fun SignalOnboardingHub(
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SignalOnboardingOptionCard(
             title = "Create new account",
-            subtitle = "Register with your phone number",
+            subtitle = if (linkedDeviceOnly) {
+                "Create your account on your primary phone, then link this device."
+            } else "Register with your phone number",
+            enabled = !linkedDeviceOnly,
             icon = Icons.Outlined.PersonAdd,
             onClick = onChooseCreate,
         )
@@ -777,7 +782,10 @@ private fun SignalOnboardingHub(
         )
         SignalOnboardingOptionCard(
             title = "Transfer or restore",
-            subtitle = "Recover with your Signal PIN, transfer from another phone, or import a backup.",
+            subtitle = if (linkedDeviceOnly) {
+                "Restore on your primary Signal phone before linking this device."
+            } else "Recover with your Signal PIN, transfer from another phone, or import a backup.",
+            enabled = !linkedDeviceOnly,
             icon = Icons.Outlined.Restore,
             onClick = onChooseMigrate,
         )
@@ -789,12 +797,13 @@ private fun SignalOnboardingOptionCard(
     title: String,
     subtitle: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     HairlineCard(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick),
     ) {
         Row(
             modifier = Modifier
@@ -806,7 +815,7 @@ private fun SignalOnboardingOptionCard(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = AlphaBrandBlue,
+                tint = if (enabled) AlphaBrandBlue else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(26.dp),
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

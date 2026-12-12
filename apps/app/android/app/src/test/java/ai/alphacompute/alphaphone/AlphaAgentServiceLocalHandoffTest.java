@@ -495,6 +495,31 @@ public final class AlphaAgentServiceLocalHandoffTest {
     }
 
     @Test
+    public void signalCapabilityRequiresTheExactServingOwnerAndLaunch() throws Exception {
+        var active = new AlphaAgentService.Session(7, "a".repeat(64));
+        var status = new JSONObject().put("state", "running").put("epoch", 7);
+        AlphaAgentService.describeSuiteSession(status, active, active);
+        assertEquals("android-loopback", status.getString("signalBackend"));
+        assertEquals(4, status.length());
+        AlphaAgentService.describeSuiteSession(status, active, new AlphaAgentService.Session(7, "b".repeat(64)));
+        assertFalse(status.has("signalBackend"));
+        AlphaAgentService.describeSuiteSession(status, active, new AlphaAgentService.Session(6, active.ownerScope()));
+        assertFalse(status.has("signalBackend"));
+        AlphaAgentService.describeSuiteSession(status, active, null);
+        assertFalse(status.has("signalBackend"));
+        assertEquals(active.ownerScope(), status.getString("ownerScope"));
+        AlphaAgentService.describeSuiteSession(status, null, active);
+        assertFalse(status.has("ownerScope"));
+        assertFalse(status.has("signalBackend"));
+        AlphaAgentService.describeSuiteSession(status.put("state", "starting"), active, active);
+        assertFalse(status.has("signalBackend"));
+        status.put("state", "running").put("epoch", 8);
+        AlphaAgentService.describeSuiteSession(status, active, active);
+        assertFalse(status.has("signalBackend"));
+        assertFalse(status.has("ownerScope"));
+    }
+
+    @Test
     public void deviceScopeSurvivesRelaunchAndDisappearsWhenCustodyOrUserChanges() throws Exception {
         var runner = AlphaLocalAgentRunner.shared(app);
         assertTrue(runner.stopAndAwait(5_000L));
