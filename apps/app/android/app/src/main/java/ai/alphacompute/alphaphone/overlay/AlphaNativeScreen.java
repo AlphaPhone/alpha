@@ -115,8 +115,9 @@ final class AlphaNativeScreen {
     private static final Control CALENDAR_ADD = new Control("button", "New event");
     private static final Control CALENDAR_CANCEL = new Control("button", "Cancel");
     private static final Set<Control> CALENDAR_OVERVIEW = Set.of(CALENDAR_MONTH_PICKER, CALENDAR_TODAY, CALENDAR_ADD);
-    private static final Set<Control> CALENDAR_DRAFT = Set.of(CALENDAR_CANCEL, new Control("field", "Title"),
-        new Control("field", "Location"), new Control("field", "Notes"));
+    private static final Set<Control> CALENDAR_DRAFT = withButtons(Set.of(CALENDAR_CANCEL, new Control("field", "Title"),
+        new Control("field", "Location"), new Control("field", "Notes")),
+        "Earlier start", "Later start", "Shorter duration", "Longer duration");
     private static final ComponentName NATIVE_CLOCK = new ComponentName("ai.alphacompute.native.clock",
         "ai.alphacompute.nativeapp.clock.ClockActivity");
     private static final String CLOCK_NEW_ALARM = "clock-new-alarm";
@@ -148,9 +149,9 @@ final class AlphaNativeScreen {
     private static final String REMINDERS_EDIT_EDITOR = "reminders-edit-editor";
     private static final Control REMINDERS_BACK = new Control("button", "Back");
     private static final Control REMINDERS_NEW = new Control("button", "New reminder");
-    private static final Set<Control> REMINDERS_EDITOR_CONTROLS = Set.of(REMINDERS_BACK, new Control("field", "Title"),
-        new Control("field", "Notes"), new Control("button", "List"), new Control("button", "Priority"),
-        new Control("button", "Repeat"), new Control("button", "Alert"));
+    private static final Set<Control> REMINDERS_EDITOR_CONTROLS = withButtons(Set.of(REMINDERS_BACK, new Control("field", "Title"),
+        new Control("field", "Notes")), "List", "Priority", "Repeat", "Alert", "Date", "Time",
+        "Today", "Tomorrow", "Next week", "9:00 AM", "12:00 PM", "3:00 PM", "6:00 PM");
     private static final Set<Control> REMINDERS_EDITOR_PAGE = Set.of(REMINDERS_BACK);
     private static final ComponentName NATIVE_TELEGRAM = new ComponentName("ai.alphacompute.native.telegram",
         "ai.alphacompute.nativeapp.telegram.TelegramActivity");

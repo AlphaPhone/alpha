@@ -32,7 +32,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -45,7 +45,8 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
     private var savingDraft = false
     private var displayedCalendar: Pair<CalendarUiState, LocalDate>? = null
     private val renderedCalendar = MutableStateFlow<CalendarScreenFrame?>(null)
-    private val placedDraftFields = mutableMapOf<CalendarDraftField, Pair<Long, LayoutCoordinates>>()
+    private val foregroundVisit = MutableStateFlow<Any?>(null)
+    private val placedDraftControls = mutableMapOf<CalendarDraftControl, Pair<Long, LayoutCoordinates>>()
     private var draftViewport: Pair<Long, LayoutCoordinates>? = null
 
     private val permissionLauncher = registerForActivityResult(
@@ -136,8 +137,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                     onDraftFieldChange = store::updateDraftField,
                     onDraftAllDayChange = store::setDraftAllDay,
                     onDraftShiftDate = store::shiftDraftStartDate,
-                    onDraftAdjustStartTime = store::adjustDraftStartTime,
-                    onDraftAdjustDuration = store::adjustDraftDuration,
+                    onDraftTimeStep = store::stepDraftTime,
                     onDraftSelectCalendar = store::selectDraftCalendar,
                     onCloseDraft = { store.closeDraft(it) },
                     onSaveDraft = ::saveDraft,
@@ -155,8 +155,8 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                         )
                     },
                     onDismissStatusBanner = store::clearStatusBanner,
-                    onDraftFieldPlaced = { field, coordinates ->
-                        uiState.draft?.let { placedDraftFields[field] = it.visit to coordinates }
+                    onDraftControlPlaced = { control, coordinates ->
+                        uiState.draft?.let { placedDraftControls[control] = it.visit to coordinates }
                         currentScreen()
                     },
                     onDraftViewportPlaced = { coordinates ->
@@ -226,12 +226,19 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
         super.onDestroy()
     }
 
+    override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        foregroundVisit.value = if (topResumed) foregroundVisit.value ?: Any() else null
+        currentScreen()
+    }
+
     override fun currentScreen(): CalendarScreenFrame? {
-        val frame = displayedCalendar?.takeIf { !savingDraft && it.first === store.uiState.value }?.let { (state, today) ->
+        val frame = displayedCalendar?.takeIf {
+            foregroundVisit.value != null && !savingDraft && it.first === store.uiState.value
+        }?.let { (state, today) ->
             val viewport = draftViewport?.takeIf { (visit, coordinates) ->
                 state.draft?.visit == visit && coordinates.isAttached
             }?.second?.boundsInWindow()
-            val visible = placedDraftFields.filterValues { (visit, coordinates) ->
+            val visible = placedDraftControls.filterValues { (visit, coordinates) ->
                 if (viewport == null || state.draft?.visit != visit || !coordinates.isAttached) return@filterValues false
                 val bounds = coordinates.boundsInWindow()
                 !bounds.isEmpty && bounds.width + 1 >= coordinates.size.width && bounds.height + 1 >= coordinates.size.height &&
@@ -239,7 +246,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                     bounds.right <= viewport.right && bounds.bottom <= viewport.bottom
             }.keys
             val last = renderedCalendar.value
-            if (last != null && last.state === state && last.today == today && last.visibleDraftFields == visible) last
+            if (last != null && last.state === state && last.today == today && last.visibleDraftControls == visible) last
             else CalendarScreenFrame(state, today, visible)
         }
         screenRendered(frame)
@@ -248,10 +255,13 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
     }
 
     override fun describeScreen(state: CalendarScreenFrame) = store.calendarScreenSurface(state) { matches ->
-        renderedCalendar.filterNotNull().first { frame ->
-            frame.state === store.uiState.value && matches(frame)
-        }
-        true
+        val visit = foregroundVisit.value
+        val expected = store.uiState.value
+        fun confirmed(frame: CalendarScreenFrame?) = frame != null && frame.state === expected && matches(frame)
+        val observed = combine(foregroundVisit, store.uiState, renderedCalendar) { active, live, frame ->
+            if (active == null || active !== visit || live !== expected) false else true.takeIf { confirmed(frame) }
+        }.first { it != null }
+        true.takeIf { observed == true && foregroundVisit.value === visit && confirmed(currentScreen()) }
     }
 
     private fun saveDraft(visit: Long) {

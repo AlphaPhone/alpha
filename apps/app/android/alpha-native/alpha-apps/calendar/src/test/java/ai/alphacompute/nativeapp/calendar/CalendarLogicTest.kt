@@ -192,6 +192,21 @@ class CalendarLogicTest {
         val editVisit = requireNotNull(store.openEditEventDraft(created.id))
         assertTrue(store.updateDraftField(editVisit, CalendarDraftField.TITLE, "Kernel Sync v2"))
         assertTrue(store.adjustDraftDuration(editVisit, 30))
+        val owner = Any()
+        val steps = CalendarTimeStep.entries.toSet()
+        val frame = CalendarScreenFrame(store.uiState.value, fixedToday, steps)
+        val actions = ScreenActions<Any, CalendarScreenFrame> {
+            store.calendarScreenSurface(it) { matches ->
+                matches(CalendarScreenFrame(store.uiState.value, fixedToday, steps))
+            }
+        }
+        val editing = requireNotNull(actions.offer(owner, frame))
+        assertEquals("calendar-edit-event", editing.layer)
+        val later = editing.targets.single { it.label == "Later start" }
+        assertEquals(true, actions.perform(owner, frame, later.id, ScreenInput.Press))
+        assertEquals(15, store.uiState.value.draft?.startMinute)
+        assertEquals(45, store.uiState.value.draft?.endMinute)
+        assertEquals(1, broadcaster.count)
         val updated = requireNotNull(store.saveDraft(editVisit))
         assertEquals("Kernel Sync v2", updated.title)
         assertEquals(2, broadcaster.count)
@@ -324,11 +339,11 @@ class CalendarLogicTest {
         )
         store.refreshLocalCalendar()
         val caller = Any()
-        var visibleFields = emptySet<CalendarDraftField>()
-        var mounted = CalendarScreenFrame(store.uiState.value, fixedToday, visibleFields)
+        var visibleControls = emptySet<CalendarDraftControl>()
+        var mounted = CalendarScreenFrame(store.uiState.value, fixedToday, visibleControls)
         val actions = ScreenActions<Any, CalendarScreenFrame> {
             store.calendarScreenSurface(it) { matches ->
-                mounted = CalendarScreenFrame(store.uiState.value, fixedToday, visibleFields)
+                mounted = CalendarScreenFrame(store.uiState.value, fixedToday, visibleControls)
                 if (matches(mounted)) true else null
             }
         }
@@ -359,7 +374,7 @@ class CalendarLogicTest {
         assertEquals(true, press(CalendarViewMode.AGENDA.label))
         assertEquals(CalendarViewMode.AGENDA, store.uiState.value.viewMode)
 
-        visibleFields = setOf(CalendarDraftField.TITLE)
+        visibleControls = setOf(CalendarDraftField.TITLE)
         assertEquals(true, press(NEW_EVENT_LABEL))
         val initialDraft = requireNotNull(store.uiState.value.draft)
 
@@ -372,13 +387,32 @@ class CalendarLogicTest {
         assertEquals(initialDraft.visit, store.uiState.value.draft?.visit)
         assertEquals("Dentist", store.uiState.value.draft?.title)
         assertEquals(false, actions.perform(caller, mounted, titleField, ScreenInput.Fill("Stale field")))
+        assertFalse(offer().targets.any { it.label == "Earlier start" })
+        visibleControls = CalendarTimeStep.entries.toSet()
+        mounted = CalendarScreenFrame(store.uiState.value, fixedToday, visibleControls)
+        val staleStep = offer().targets.single { it.label == "Later start" }.id
+        assertEquals(true, press("Earlier start"))
+        assertEquals(initialDraft.copy(title = "Dentist", startHour = 8, startMinute = 45, endHour = 9, endMinute = 45),
+            store.uiState.value.draft)
+        assertEquals(false, actions.perform(caller, mounted, staleStep, ScreenInput.Press))
+        assertEquals(true, press("Later start"))
+        assertEquals(initialDraft.copy(title = "Dentist"), store.uiState.value.draft)
+        assertEquals(true, press("Shorter duration"))
+        assertEquals(initialDraft.copy(title = "Dentist", endHour = 9, endMinute = 45), store.uiState.value.draft)
+        visibleControls = emptySet()
+        assertNull(press("Longer duration"))
+        assertEquals(initialDraft.copy(title = "Dentist"), store.uiState.value.draft)
+        assertTrue(store.setDraftAllDay(initialDraft.visit, true))
+        mounted = CalendarScreenFrame(store.uiState.value, fixedToday, CalendarTimeStep.entries.toSet())
+        assertEquals(listOf(CANCEL_EVENT_DRAFT_LABEL), offer().targets.map { it.label })
+        assertTrue(store.setDraftAllDay(initialDraft.visit, false))
         mounted = CalendarScreenFrame(store.uiState.value, fixedToday, setOf(CalendarDraftField.LOCATION))
-        visibleFields = emptySet()
+        visibleControls = emptySet()
         assertNull(fill(CalendarDraftField.LOCATION.label, "Clinic"))
         assertEquals("Clinic", store.uiState.value.draft?.location)
         assertFalse(offer().targets.any { it.label == CalendarDraftField.LOCATION.label })
-        visibleFields = setOf(CalendarDraftField.NOTES)
-        mounted = CalendarScreenFrame(store.uiState.value, fixedToday, visibleFields)
+        visibleControls = setOf(CalendarDraftField.NOTES)
+        mounted = CalendarScreenFrame(store.uiState.value, fixedToday, visibleControls)
         assertEquals(true, fill(CalendarDraftField.NOTES.label, "First line\nSecond line"))
         assertEquals("First line\nSecond line", store.uiState.value.draft?.description)
 
@@ -386,6 +420,14 @@ class CalendarLogicTest {
         assertNull(store.uiState.value.draft)
         assertTrue(store.uiState.value.events.isEmpty())
         assertEquals("calendar-agenda", offer().layer)
+
+        visibleControls = CalendarTimeStep.entries.toSet()
+        for (minute in listOf(30, 45)) {
+            store.openNewEventDraft(startHour = 23, startMinute = minute, endHour = 23, endMinute = 45)
+            mounted = CalendarScreenFrame(store.uiState.value, fixedToday, visibleControls)
+            assertEquals(setOf("Earlier start", CANCEL_EVENT_DRAFT_LABEL), offer().targets.map { it.label }.toSet())
+            assertEquals(true, press(CANCEL_EVENT_DRAFT_LABEL))
+        }
 
         val replies = mutableListOf<Pair<Boolean, String?>>()
         val openDay = VerifiedAgentOpen(

@@ -155,6 +155,8 @@ class RemindersStore(
         _uiState.update { it.copy(statusNotice = null) }
     }
 
+    internal fun editorToday() = ReminderTimeMath.todayCivilDate(nowProvider(), zoneProvider())
+
     private var nextEditorVisit = 1L
 
     fun openNewEditor(
@@ -162,13 +164,11 @@ class RemindersStore(
         initialDueDate: String? = null,
         initialDueMinute: Int? = null,
     ) {
-        val now = nowProvider()
-        val zone = zoneProvider()
         val state = _uiState.value
         val defaultDue = initialDueDate ?: when (val nav = state.navView) {
             is ReminderNavView.Smart -> when (nav.view) {
                 ReminderSmartView.TODAY, ReminderSmartView.SCHEDULED, ReminderSmartView.OVERDUE ->
-                    ReminderTimeMath.todayCivilDate(now, zone)
+                    editorToday()
                 ReminderSmartView.ALL, ReminderSmartView.COMPLETED -> null
             }
             is ReminderNavView.CustomList -> null

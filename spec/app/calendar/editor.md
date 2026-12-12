@@ -31,7 +31,11 @@ Calendar.
 In the signed native Calendar, Ask Alpha can also move between the day,
 schedule, month picker and event search using their visible controls.
 It can open a new draft and fill **Title**, **Location** or **Notes** while
-the corresponding field is fully visible. Descriptions share labels
+the corresponding field is fully visible. On a new or edited timed event
+it can press **Earlier start**, **Later start**, **Shorter duration** or
+**Longer duration** in fifteen-minute steps. Calendar offers only visible
+steps that change the draft within the day and confirms them when the same
+draft displays the change. Descriptions share labels
 without event details or field contents. **Cancel** discards the open
 native draft only after the owner reviews the exact request. The owner
 uses Calendar's own Save and Delete controls.

@@ -269,14 +269,16 @@ class RemindersLogicTest {
     // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
     @Test
     fun screenActionsContextAndAgentOpenWorkEndToEnd() = runTest {
-        val store = newStore()
+        val scheduler = RecordingAlarmScheduler()
+        val persistence = InMemoryRemindersPersistence()
+        val store = newStore(persistence, scheduler = scheduler)
         val assistant = Any()
         val frames = RemindersScreenFrames()
         var visibleAfter = setOf(REMINDERS_SEARCH_LABEL, REMINDERS_NEW_LABEL, ReminderSmartView.TODAY.label)
-        var rendered = requireNotNull(frames.capture(store.uiState.value, visibleAfter))
+        var rendered = requireNotNull(frames.capture(store.uiState.value, visibleAfter, store.editorToday()))
         val actions = ScreenActions<Any, RemindersScreenFrame> { frame ->
             store.remindersScreenSurface(frame) { matches ->
-                rendered = requireNotNull(frames.capture(store.uiState.value, visibleAfter))
+                rendered = requireNotNull(frames.capture(store.uiState.value, visibleAfter, store.editorToday()))
                 if (matches(rendered)) true else null
             }
         }
@@ -312,21 +314,51 @@ class RemindersLogicTest {
         assertFalse(offer().targets.any { it.label == "Add" || it.label == "Add quick reminder" })
         val seeded = requireNotNull(store.quickCreateFromInput(null))
         assertEquals(1, store.uiState.value.items.size)
-        rendered = requireNotNull(frames.capture(store.uiState.value, listControls))
+        rendered = requireNotNull(frames.capture(store.uiState.value, listControls, store.editorToday()))
 
-        val editorControls = setOf(REMINDERS_BACK_LABEL, REMINDERS_TITLE_LABEL, REMINDERS_NOTES_LABEL, ReminderEditorPage.PRIORITY.title)
+        val originalAlarms = scheduler.scheduled.toMap()
+        val originalCancellations = scheduler.cancelled.toList()
+        val timingControls = setOf(
+            "Date", "Time", "Today", "Tomorrow", "Next week", "9:00 AM", "12:00 PM", "3:00 PM", "6:00 PM",
+            "Pick date", "Pick time", "Save",
+        )
+        val editorControls = timingControls + setOf(
+            REMINDERS_BACK_LABEL, REMINDERS_TITLE_LABEL, REMINDERS_NOTES_LABEL, ReminderEditorPage.PRIORITY.title,
+        )
         visibleAfter = editorControls
         assertEquals(true, press(REMINDERS_NEW_LABEL))
         val draft = requireNotNull(store.uiState.value.editorDraft)
         assertEquals("reminders-editor", offer().layer)
         assertEquals(true, fill(REMINDERS_TITLE_LABEL, "A local draft"))
+        assertFalse(offer().targets.any { it.label in setOf("Pick date", "Pick time", "Save", "Today", "9:00 AM") })
+        val staleTime = offer().targets.single { it.label == "Time" }
+        assertEquals(true, press("Tomorrow"))
+        assertEquals("2026-12-09", store.uiState.value.editorDraft?.dueDate)
+        assertEquals(false, actions.perform(assistant, rendered, staleTime.id, ScreenInput.Press))
+        assertEquals(true, press("Next week"))
+        assertEquals("2026-12-15", store.uiState.value.editorDraft?.dueDate)
+        assertEquals(true, press("Time"))
+        assertEquals(540, store.uiState.value.editorDraft?.dueMinute)
+        assertFalse(offer().targets.any { it.label == "9:00 AM" })
+        assertEquals(true, press("3:00 PM"))
+        assertEquals(900, store.uiState.value.editorDraft?.dueMinute)
+        assertEquals(true, press("Date"))
+        assertNull(store.uiState.value.editorDraft?.dueDate)
+        assertNull(store.uiState.value.editorDraft?.dueMinute)
+        assertNull(store.uiState.value.editorDraft?.alertMinutes)
+        assertFalse(offer().targets.any { it.label == "Next week" || it.label == "6:00 PM" })
+        assertEquals(true, press("Time"))
+        assertEquals("2026-12-08", store.uiState.value.editorDraft?.dueDate)
+        assertEquals(0, store.uiState.value.editorDraft?.alertMinutes)
+        assertEquals(true, press("Time"))
+        assertNull(store.uiState.value.editorDraft?.dueMinute)
         val oldTitle = offer().targets.single { it.label == REMINDERS_TITLE_LABEL }
         visibleAfter = setOf(REMINDERS_BACK_LABEL)
         assertNull(fill(REMINDERS_NOTES_LABEL, "Line one\nLine two"))
         assertEquals("Line one\nLine two", store.uiState.value.editorDraft?.notes)
         assertEquals(false, actions.perform(assistant, rendered, oldTitle.id, ScreenInput.Fill("Stale")))
 
-        rendered = requireNotNull(frames.capture(store.uiState.value, editorControls))
+        rendered = requireNotNull(frames.capture(store.uiState.value, editorControls, store.editorToday()))
         assertEquals(true, press(ReminderEditorPage.PRIORITY.title))
         assertEquals("reminders-editor-priority", offer().layer)
         visibleAfter = editorControls
@@ -341,12 +373,23 @@ class RemindersLogicTest {
 
         assertTrue(store.openEditEditor(seeded.id))
         visibleAfter = editorControls
-        rendered = requireNotNull(frames.capture(store.uiState.value, editorControls))
+        rendered = requireNotNull(frames.capture(store.uiState.value, editorControls, store.editorToday()))
         assertEquals("reminders-edit-editor", offer().layer)
         assertTrue(requireNotNull(store.uiState.value.editorDraft).visit != draft.visit)
         assertEquals(true, fill(REMINDERS_TITLE_LABEL, "Edited locally"))
         assertEquals("Edited locally", store.uiState.value.editorDraft?.title)
         assertEquals("Buy espresso beans", store.uiState.value.items.single().title)
+
+        assertEquals(true, press("Time"))
+        visibleAfter = editorControls - "6:00 PM"
+        assertNull(press("6:00 PM"))
+        assertEquals(1080, store.uiState.value.editorDraft?.dueMinute)
+        assertEquals(true, press("Date"))
+        assertEquals(true, press("Date"))
+        assertEquals("2026-12-08", store.uiState.value.editorDraft?.dueDate)
+        assertEquals(listOf(seeded), persistence.loadItems())
+        assertEquals(originalAlarms, scheduler.scheduled)
+        assertEquals(originalCancellations, scheduler.cancelled)
 
         var replySwitched = false
         val verified = VerifiedAgentOpen(

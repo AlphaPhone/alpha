@@ -441,6 +441,12 @@ public final class AlphaFloatingOverlayControllerTest {
         assertFalse(controls.getJSONObject(0).has("consequence"));
         assertEquals("destructive", controls.getJSONObject(1).getString("consequence"));
         assertFalse(description.toString().contains("private event title"));
+        for (String label : List.of("Earlier start", "Later start", "Shorter duration", "Longer duration")) {
+            for (String layer : List.of("calendar-new-event", "calendar-edit-event")) {
+                assertNotNull(AlphaNativeScreen.Offer.parse(calendar, List.of(nativeAction("calendar", layer, "button", label)), 3));
+            }
+            assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(nativeAction("calendar", "calendar-search", "button", label)), 3));
+        }
         for (String label : List.of("Save", "Delete event", "Allow")) {
             assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(title, nativeAction("calendar", "calendar-new-event", "button", label)), 3));
         }
@@ -511,6 +517,12 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNotNull(AlphaNativeScreen.Offer.parse(reminders, List.of(quick), 2));
         assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(quick,
             nativeAction("reminders", "reminders-list", "button", "Add")), 2));
+        for (String label : List.of("Date", "Time", "Today", "Tomorrow", "Next week", "9:00 AM", "12:00 PM", "3:00 PM", "6:00 PM")) {
+            for (String layer : List.of("reminders-editor", "reminders-edit-editor")) {
+                assertNotNull(AlphaNativeScreen.Offer.parse(reminders, List.of(nativeAction("reminders", layer, "button", label)), 3));
+            }
+            assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(nativeAction("reminders", "reminders-editor-alert", "button", label)), 3));
+        }
         for (String layer : List.of("reminders-list", "reminders-editor", "reminders-editor-alert")) {
             var back = AlphaNativeScreen.Offer.parse(reminders, List.of(nativeAction("reminders", layer, "button", "Back")), 3);
             assertNotNull(back);

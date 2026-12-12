@@ -345,7 +345,10 @@ pure def deleteList(s: Reminders, listId: int, mode: DeleteMode): Moved =
 The signed native Reminders activity offers its visible smart views, search,
 list sort and priority filters, and new and edit draft controls. A fill of
 **New reminder...**, **Title** or **Notes** keeps the value in the mounted
-draft. **Back** from a draft submenu returns to the same draft. **Back**
+draft. Ask Alpha can switch **Date** and **Time** on or off and press a
+visible date or time preset that changes the draft. Each press applies to
+the same visit and day. Android pickers stay with the owner. **Back** from
+a draft submenu returns to the same draft. **Back**
 from the form or a list that can hold quick reminder text waits for the
 owner's review because it can discard edits. The owner uses Reminders to
 add, save, complete or delete an item.

@@ -19,7 +19,7 @@ internal const val CANCEL_EVENT_DRAFT_LABEL = "Cancel"
 class CalendarScreenFrame(
     val state: CalendarUiState,
     val today: LocalDate,
-    val visibleDraftFields: Set<CalendarDraftField>,
+    val visibleDraftControls: Set<CalendarDraftControl>,
 )
 
 internal fun CalendarStore.calendarScreenSurface(
@@ -31,14 +31,22 @@ internal fun CalendarStore.calendarScreenSurface(
     suspend fun confirmState(matches: (CalendarUiState) -> Boolean) = confirm { matches(it.state) }
 
     state.draft?.let { draft ->
-        val fields = frame.visibleDraftFields.map { field ->
+        val fields = frame.visibleDraftControls.filterIsInstance<CalendarDraftField>().map { field ->
             ScreenControl.Field(field.label, multiline = field == CalendarDraftField.NOTES) { value ->
                 if (!updateDraftField(draft.visit, field, value)) return@Field false
                 confirm { rendered ->
                     val current = rendered.state.draft
-                    current != null && current.visit == draft.visit && field in rendered.visibleDraftFields &&
+                    current != null && current.visit == draft.visit && field in rendered.visibleDraftControls &&
                         field.read(current) == value
                 }
+            }
+        }
+        val steps = frame.visibleDraftControls.filterIsInstance<CalendarTimeStep>().filter { it.available(draft) }.map { step ->
+            ScreenControl.Button(step.label) {
+                if (uiState.value !== state || !stepDraftTime(draft.visit, step)) return@Button false
+                val expected = uiState.value.draft ?: return@Button null
+                if (expected.visit != draft.visit || expected == draft) return@Button false
+                confirm { rendered -> rendered.state.draft === expected && step in rendered.visibleDraftControls }
             }
         }
         val cancel = ScreenControl.Button(CANCEL_EVENT_DRAFT_LABEL) {
@@ -48,7 +56,7 @@ internal fun CalendarStore.calendarScreenSurface(
         return ScreenSurface(
             view = "calendar",
             layer = if (draft.isEditing) "calendar-edit-event" else "calendar-new-event",
-            controls = fields + cancel,
+            controls = fields + steps + cancel,
         )
     }
 

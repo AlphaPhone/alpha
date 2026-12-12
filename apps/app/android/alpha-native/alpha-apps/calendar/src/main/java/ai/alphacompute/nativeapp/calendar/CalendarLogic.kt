@@ -108,10 +108,34 @@ data class CalendarDraft(
         get() = title.trim().isNotEmpty()
 }
 
-enum class CalendarDraftField(val label: String) {
+sealed interface CalendarDraftControl {
+    val label: String
+}
+
+enum class CalendarDraftField(override val label: String) : CalendarDraftControl {
     TITLE("Title"),
     LOCATION("Location"),
     NOTES("Notes"),
+}
+
+private const val LATEST_DRAFT_END = 23 * 60 + 45
+
+enum class CalendarTimeStep(override val label: String, val minutes: Int) : CalendarDraftControl {
+    EARLIER("Earlier start", -15),
+    LATER("Later start", 15),
+    SHORTER("Shorter duration", -15),
+    LONGER("Longer duration", 15);
+
+    fun available(draft: CalendarDraft): Boolean {
+        if (draft.isAllDay) return false
+        val start = draft.startHour * 60 + draft.startMinute
+        val end = draft.endHour * 60 + draft.endMinute
+        return when (this) {
+            EARLIER, LATER -> start + minutes in 0..(LATEST_DRAFT_END - 15)
+            SHORTER -> start + 15 <= LATEST_DRAFT_END && end > start + 15
+            LONGER -> start + 15 <= LATEST_DRAFT_END && end < LATEST_DRAFT_END
+        }
+    }
 }
 
 data class CalendarSyncStatus(
@@ -896,13 +920,22 @@ class CalendarStore(
         return true
     }
 
-    fun adjustDraftStartTime(visit: Long, deltaMinutes: Int): Boolean {
+    fun stepDraftTime(visit: Long, step: CalendarTimeStep): Boolean {
+        val draft = _uiState.value.draft ?: return false
+        if (draft.visit != visit || !step.available(draft)) return false
+        return when (step) {
+            CalendarTimeStep.EARLIER, CalendarTimeStep.LATER -> adjustDraftStartTime(visit, step.minutes)
+            CalendarTimeStep.SHORTER, CalendarTimeStep.LONGER -> adjustDraftDuration(visit, step.minutes)
+        }
+    }
+
+    private fun adjustDraftStartTime(visit: Long, deltaMinutes: Int): Boolean {
         val current = _uiState.value.draft ?: return false
         if (current.visit != visit) return false
-        val startTotal = (current.startHour * 60 + current.startMinute + deltaMinutes).mod(1440)
+        val startTotal = current.startHour * 60 + current.startMinute + deltaMinutes
         val duration = ((current.endHour * 60 + current.endMinute) - (current.startHour * 60 + current.startMinute))
             .let { if (it in 15..720) it else 60 }
-        val endTotal = (startTotal + duration).coerceAtMost(23 * 60 + 45)
+        val endTotal = (startTotal + duration).coerceAtMost(LATEST_DRAFT_END)
         updateScreen {
             it.copy(
                 draft = current.copy(
@@ -921,7 +954,8 @@ class CalendarStore(
         if (current.visit != visit) return false
         val startTotal = current.startHour * 60 + current.startMinute
         val currentEnd = current.endHour * 60 + current.endMinute
-        val nextEnd = (currentEnd + deltaMinutes).coerceIn(startTotal + 15, 23 * 60 + 45)
+        if (startTotal + 15 > LATEST_DRAFT_END) return false
+        val nextEnd = (currentEnd + deltaMinutes).coerceIn(startTotal + 15, LATEST_DRAFT_END)
         updateScreen {
             it.copy(
                 draft = current.copy(

@@ -28,7 +28,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -39,8 +39,10 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
     private lateinit var database: AlphaRemindersDatabase
     private lateinit var store: RemindersStore
     private var isActivityResumed by mutableStateOf(false)
+    private var displayedToday = ""
     private var displayedState: RemindersUiState? = null
     private val screenFrames = RemindersScreenFrames()
+    private val foreground = MutableStateFlow<Any?>(null)
     private val renderedReminders = MutableStateFlow<RemindersScreenFrame?>(null)
     private val placedControls = mutableMapOf<String, Pair<Long?, LayoutCoordinates>>()
     private val covers = mutableMapOf<Any, RemindersCover>()
@@ -101,7 +103,9 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                     }
                 }
 
+                val today = store.editorToday()
                 RemindersScreen(
+                    editorToday = today,
                     uiState = uiState,
                     onOpenSmartView = store::openSmartView,
                     onOpenCustomList = store::openCustomList,
@@ -146,6 +150,7 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                 )
 
                 SideEffect {
+                    displayedToday = today
                     displayedState = uiState
                     currentScreen()
                 }
@@ -190,9 +195,14 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
         super.onDestroy()
     }
 
+    override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        foreground.value = if (topResumed) foreground.value ?: Any() else null
+        currentScreen()
+    }
+
     override fun currentScreen(): RemindersScreenFrame? {
         val state = displayedState?.takeIf {
-            !savingDraft && it === store.uiState.value && RemindersCover.OWNER !in covers.values &&
+            foreground.value != null && !savingDraft && it === store.uiState.value && RemindersCover.OWNER !in covers.values &&
                 it.sortMenuOpen == (RemindersCover.FILTERS in covers.values)
         }
         val visit = state?.editorDraft?.visit
@@ -211,15 +221,20 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                 bounds.left >= viewport.left && bounds.top >= viewport.top &&
                 bounds.right <= viewport.right && bounds.bottom <= viewport.bottom))
         }.keys
-        return screenFrames.capture(state, visible).also { frame ->
+        return screenFrames.capture(state, visible, displayedToday).also { frame ->
             screenRendered(frame)
             renderedReminders.value = frame
         }
     }
 
     override fun describeScreen(state: RemindersScreenFrame) = store.remindersScreenSurface(state) { matches ->
-        renderedReminders.filterNotNull().first { it.state === store.uiState.value && matches(it) }
-        true
+        val visit = foreground.value
+        val expected = store.uiState.value
+        fun confirmed(frame: RemindersScreenFrame?) = frame != null && frame.state === expected && matches(frame)
+        val observed = combine(foreground, store.uiState, renderedReminders) { active, live, frame ->
+            if (active == null || active !== visit || live !== expected) false else true.takeIf { confirmed(frame) }
+        }.first { it != null }
+        true.takeIf { observed == true && foreground.value === visit && confirmed(currentScreen()) }
     }
 
     private fun saveDraft() {

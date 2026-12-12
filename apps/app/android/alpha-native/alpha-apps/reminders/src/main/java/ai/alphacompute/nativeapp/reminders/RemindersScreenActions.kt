@@ -12,6 +12,30 @@ internal const val REMINDERS_FILTERS_LABEL = "Sort and filter"
 internal const val REMINDERS_TITLE_LABEL = "Title"
 internal const val REMINDERS_NOTES_LABEL = "Notes"
 
+internal const val REMINDERS_DATE_LABEL = "Date"
+internal const val REMINDERS_TIME_LABEL = "Time"
+internal const val DEFAULT_MORNING_MINUTE = 9 * 60
+internal val reminderTimePresets = listOf(DEFAULT_MORNING_MINUTE, 12 * 60, 15 * 60, 18 * 60)
+    .associateBy(ReminderTimeMath::formatMinute)
+
+internal fun reminderDatePresets(today: String) = mapOf(
+    "Today" to today,
+    "Tomorrow" to ReminderTimeMath.addDays(today, 1),
+    "Next week" to ReminderTimeMath.addDays(today, 7),
+)
+
+internal fun ReminderEditorDraft.withDate(on: Boolean, today: String) = if (on) {
+    copy(dueDate = today, alertMinutes = alertMinutes ?: 0)
+} else {
+    copy(dueDate = null, dueMinute = null, recurrence = ReminderRecurrence.NONE, alertMinutes = null)
+}
+
+internal fun ReminderEditorDraft.withTime(on: Boolean, today: String) = if (on) {
+    copy(dueDate = dueDate ?: today, dueMinute = DEFAULT_MORNING_MINUTE, alertMinutes = alertMinutes ?: 0)
+} else {
+    copy(dueMinute = null)
+}
+
 internal enum class RemindersCover { FILTERS, OWNER }
 
 internal val reminderPriorityOptions = mapOf(
@@ -24,16 +48,17 @@ internal val reminderPriorityOptions = mapOf(
 class RemindersScreenFrame internal constructor(
     internal val state: RemindersUiState,
     internal val visibleControls: Set<String>,
+    internal val today: String,
 )
 
 internal class RemindersScreenFrames {
     private var current: RemindersScreenFrame? = null
 
-    fun capture(state: RemindersUiState?, visibleControls: Set<String>): RemindersScreenFrame? {
+    fun capture(state: RemindersUiState?, visibleControls: Set<String>, today: String): RemindersScreenFrame? {
         if (state == null) {
             current = null
-        } else if (current?.state !== state || current?.visibleControls != visibleControls) {
-            current = RemindersScreenFrame(state, visibleControls)
+        } else if (current?.state !== state || current?.visibleControls != visibleControls || current?.today != today) {
+            current = RemindersScreenFrame(state, visibleControls, today)
         }
         return current
     }
@@ -58,6 +83,24 @@ internal fun RemindersStore.remindersScreenSurface(
     val layer = if (draft != null) {
         fun sameDraft(candidate: RemindersUiState) = candidate.editorDraft?.visit == draft.visit
         if (state.editorPage == ReminderEditorPage.FORM) {
+            fun timing(label: String, next: ReminderEditorDraft) {
+                if (next == draft) return
+                button(label) {
+                    if (uiState.value !== state || frame.today != editorToday()) return@button false
+                    updateEditorDraft { if (it === draft) next else it }
+                    val expected = uiState.value
+                    if (expected.editorDraft !== next) return@button false
+                    confirm { it.state === expected && it.today == frame.today && label in it.visibleControls }
+                }
+            }
+            timing(REMINDERS_DATE_LABEL, draft.withDate(draft.dueDate == null, frame.today))
+            timing(REMINDERS_TIME_LABEL, draft.withTime(draft.dueMinute == null, frame.today))
+            if (draft.dueDate != null) {
+                for ((label, date) in reminderDatePresets(frame.today)) timing(label, draft.copy(dueDate = date))
+            }
+            if (draft.dueMinute != null) {
+                for ((label, minute) in reminderTimePresets) timing(label, draft.copy(dueMinute = minute))
+            }
             field(REMINDERS_TITLE_LABEL) { value ->
                 updateEditorDraft { it.copy(title = value) }
                 confirm {

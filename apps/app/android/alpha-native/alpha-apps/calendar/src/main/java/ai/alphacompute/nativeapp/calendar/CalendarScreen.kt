@@ -210,8 +210,7 @@ fun CalendarScreen(
     onDraftFieldChange: (Long, CalendarDraftField, String) -> Unit,
     onDraftAllDayChange: (Long, Boolean) -> Unit,
     onDraftShiftDate: (Long, Long) -> Unit,
-    onDraftAdjustStartTime: (Long, Int) -> Unit,
-    onDraftAdjustDuration: (Long, Int) -> Unit,
+    onDraftTimeStep: (Long, CalendarTimeStep) -> Unit,
     onDraftSelectCalendar: (Long, CalendarAccount) -> Unit,
     onCloseDraft: (Long) -> Unit,
     onSaveDraft: (Long) -> Unit,
@@ -220,7 +219,7 @@ fun CalendarScreen(
     onConfirmDelete: (String) -> Unit,
     onRequestPermissions: () -> Unit,
     onDismissStatusBanner: () -> Unit,
-    onDraftFieldPlaced: (CalendarDraftField, LayoutCoordinates) -> Unit,
+    onDraftControlPlaced: (CalendarDraftControl, LayoutCoordinates) -> Unit,
     onDraftViewportPlaced: (LayoutCoordinates) -> Unit,
     onScreenRendered: (Boolean) -> Unit,
     onJoinMeeting: (String) -> Unit = {},
@@ -245,12 +244,11 @@ fun CalendarScreen(
                 val delta = ChronoUnit.DAYS.between(draft.startDate, target)
                 if (delta != 0L) onDraftShiftDate(draft.visit, delta)
             },
-            onAdjustStartTime = { onDraftAdjustStartTime(draft.visit, it) },
-            onAdjustDuration = { onDraftAdjustDuration(draft.visit, it) },
+            onTimeStep = { onDraftTimeStep(draft.visit, it) },
             onSelectCalendar = { onDraftSelectCalendar(draft.visit, it) },
             onClose = { onCloseDraft(draft.visit) },
             onSave = { onSaveDraft(draft.visit) },
-            onFieldPlaced = onDraftFieldPlaced,
+            onControlPlaced = onDraftControlPlaced,
             onViewportPlaced = onDraftViewportPlaced,
         )
         SideEffect { onScreenRendered(true) }
@@ -1743,12 +1741,11 @@ private fun CalendarFormPage(
     onFieldChange: (CalendarDraftField, String) -> Unit,
     onAllDayChange: (Boolean) -> Unit,
     onSelectDate: (LocalDate) -> Unit,
-    onAdjustStartTime: (Int) -> Unit,
-    onAdjustDuration: (Int) -> Unit,
+    onTimeStep: (CalendarTimeStep) -> Unit,
     onSelectCalendar: (CalendarAccount) -> Unit,
     onClose: () -> Unit,
     onSave: () -> Unit,
-    onFieldPlaced: (CalendarDraftField, LayoutCoordinates) -> Unit,
+    onControlPlaced: (CalendarDraftControl, LayoutCoordinates) -> Unit,
     onViewportPlaced: (LayoutCoordinates) -> Unit,
 ) {
     val canSave = draft.canSave
@@ -1856,7 +1853,7 @@ private fun CalendarFormPage(
                         ),
                         modifier = Modifier.fillMaxWidth()
                             .semantics { contentDescription = CalendarDraftField.TITLE.label }
-                            .onGloballyPositioned { onFieldPlaced(CalendarDraftField.TITLE, it) },
+                            .onGloballyPositioned { onControlPlaced(CalendarDraftField.TITLE, it) },
                     )
                 }
 
@@ -1976,14 +1973,18 @@ private fun CalendarFormPage(
                                 OgCircleStepperButton(
                                     palette = palette,
                                     icon = Icons.Outlined.Remove,
-                                    contentDescription = "Earlier start",
-                                    onClick = { onAdjustStartTime(-15) },
+                                    step = CalendarTimeStep.EARLIER,
+                                    draft = draft,
+                                    onPlaced = onControlPlaced,
+                                    onClick = onTimeStep,
                                 )
                                 OgCircleStepperButton(
                                     palette = palette,
                                     icon = Icons.Outlined.Add,
-                                    contentDescription = "Later start",
-                                    onClick = { onAdjustStartTime(15) },
+                                    step = CalendarTimeStep.LATER,
+                                    draft = draft,
+                                    onPlaced = onControlPlaced,
+                                    onClick = onTimeStep,
                                 )
                             }
                         }
@@ -2011,14 +2012,18 @@ private fun CalendarFormPage(
                                 OgCircleStepperButton(
                                     palette = palette,
                                     icon = Icons.Outlined.Remove,
-                                    contentDescription = "Shorter duration",
-                                    onClick = { onAdjustDuration(-15) },
+                                    step = CalendarTimeStep.SHORTER,
+                                    draft = draft,
+                                    onPlaced = onControlPlaced,
+                                    onClick = onTimeStep,
                                 )
                                 OgCircleStepperButton(
                                     palette = palette,
                                     icon = Icons.Outlined.Add,
-                                    contentDescription = "Longer duration",
-                                    onClick = { onAdjustDuration(15) },
+                                    step = CalendarTimeStep.LONGER,
+                                    draft = draft,
+                                    onPlaced = onControlPlaced,
+                                    onClick = onTimeStep,
                                 )
                             }
                         }
@@ -2057,7 +2062,7 @@ private fun CalendarFormPage(
                     field = CalendarDraftField.LOCATION,
                     singleLine = true,
                     onValueChange = { onFieldChange(CalendarDraftField.LOCATION, it) },
-                    onPlaced = onFieldPlaced,
+                    onPlaced = onControlPlaced,
                 )
 
                 Row(
@@ -2101,7 +2106,7 @@ private fun CalendarFormPage(
                     field = CalendarDraftField.NOTES,
                     singleLine = false,
                     onValueChange = { onFieldChange(CalendarDraftField.NOTES, it) },
-                    onPlaced = onFieldPlaced,
+                    onPlaced = onControlPlaced,
                 )
 
                 if (writableCalendars.size > 1) {
@@ -2141,20 +2146,23 @@ private fun CalendarFormPage(
 private fun OgCircleStepperButton(
     palette: OgCalendarPalette,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
-    contentDescription: String,
-    onClick: () -> Unit,
+    step: CalendarTimeStep,
+    draft: CalendarDraft,
+    onPlaced: (CalendarDraftControl, LayoutCoordinates) -> Unit,
+    onClick: (CalendarTimeStep) -> Unit,
 ) {
     Box(
         modifier = Modifier
+            .onGloballyPositioned { onPlaced(step, it) }
             .size(44.dp)
             .clip(CircleShape)
             .background(palette.surfaceElevated)
-            .clickable(onClick = onClick),
+            .clickable(enabled = step.available(draft)) { onClick(step) },
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = contentDescription,
+            contentDescription = step.label,
             tint = palette.foreground,
             modifier = Modifier.size(20.dp),
         )

@@ -260,6 +260,7 @@ private fun smartViewBadge(view: ReminderSmartView, palette: OgRemindersPalette)
 
 @Composable
 internal fun RemindersScreen(
+    editorToday: String,
     uiState: RemindersUiState,
     onOpenSmartView: (ReminderSmartView) -> Unit,
     onOpenCustomList: (String) -> Unit,
@@ -328,7 +329,7 @@ internal fun RemindersScreen(
             subPage = uiState.editorPage,
             lists = uiState.lists,
             palette = palette,
-            nowMs = nowMs,
+            today = editorToday,
             zone = zone,
             onUpdateDraft = onUpdateDraft,
             onSetEditorPage = onSetEditorPage,
@@ -1433,12 +1434,13 @@ private fun OgToggleChip(
     selected: Boolean,
     palette: OgRemindersPalette,
     containerColor: Color = palette.secondary,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     Surface(
         shape = CircleShape,
         color = if (selected) palette.alphaBlue else containerColor,
-        modifier = Modifier
+        modifier = modifier
             .clip(CircleShape)
             .clickable(role = Role.Button, onClick = onClick),
     ) {
@@ -1867,7 +1869,7 @@ private fun ReminderEditorFullPage(
     subPage: ReminderEditorPage,
     lists: List<ReminderList>,
     palette: OgRemindersPalette,
-    nowMs: Long,
+    today: String,
     zone: ZoneId,
     onUpdateDraft: ((ReminderEditorDraft) -> ReminderEditorDraft) -> Unit,
     onSetEditorPage: (ReminderEditorPage) -> Unit,
@@ -1879,11 +1881,6 @@ private fun ReminderEditorFullPage(
     onCoverChanged: (Any, RemindersCover?) -> Unit,
 ) {
     val context = LocalContext.current
-    val today = remember(nowMs) { ReminderTimeMath.todayCivilDate(nowMs, zone) }
-    val tomorrow = remember(today) { ReminderTimeMath.addDays(today, 1) }
-    val nextWeek = remember(today) { ReminderTimeMath.addDays(today, 7) }
-    val defaultMorningMinute = 9 * 60
-
     if (subPage != ReminderEditorPage.FORM) {
         Column(
             modifier = Modifier
@@ -2072,24 +2069,12 @@ private fun ReminderEditorFullPage(
 
             OgListGroup(palette = palette) {
                 OgSwitchRow(
-                    title = "Date",
+                    title = REMINDERS_DATE_LABEL,
+                    onControlPlaced = onControlPlaced,
                     detail = null,
                     checked = dated,
                     palette = palette,
-                    onCheckedChange = { on ->
-                        onUpdateDraft {
-                            if (on) {
-                                it.copy(dueDate = today, alertMinutes = it.alertMinutes ?: 0)
-                            } else {
-                                it.copy(
-                                    dueDate = null,
-                                    dueMinute = null,
-                                    recurrence = ReminderRecurrence.NONE,
-                                    alertMinutes = null,
-                                )
-                            }
-                        }
-                    },
+                    onCheckedChange = { on -> onUpdateDraft { it.withDate(on, today) } },
                 )
 
                 if (dated) {
@@ -2146,53 +2131,31 @@ private fun ReminderEditorFullPage(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            OgToggleChip(
-                                label = "Today",
-                                selected = activeDate == today,
-                                palette = palette,
-                                containerColor = palette.accentSurface,
-                                onClick = { onUpdateDraft { it.copy(dueDate = today) } },
-                            )
-                            OgToggleChip(
-                                label = "Tomorrow",
-                                selected = activeDate == tomorrow,
-                                palette = palette,
-                                containerColor = palette.accentSurface,
-                                onClick = { onUpdateDraft { it.copy(dueDate = tomorrow) } },
-                            )
-                            OgToggleChip(
-                                label = "Next week",
-                                selected = activeDate == nextWeek,
-                                palette = palette,
-                                containerColor = palette.accentSurface,
-                                onClick = { onUpdateDraft { it.copy(dueDate = nextWeek) } },
-                            )
+                            for ((label, date) in reminderDatePresets(today)) {
+                                OgToggleChip(
+                                    label = label,
+                                    selected = activeDate == date,
+                                    palette = palette,
+                                    containerColor = palette.accentSurface,
+                                    modifier = Modifier.onRemindersControlPlaced(label, onControlPlaced),
+                                    onClick = { onUpdateDraft { it.copy(dueDate = date) } },
+                                )
+                            }
                         }
                     }
                 }
 
                 OgSwitchRow(
-                    title = "Time",
-                    detail = if (dated && !timed) ReminderTimeMath.formatMinute(defaultMorningMinute) else null,
+                    title = REMINDERS_TIME_LABEL,
+                    onControlPlaced = onControlPlaced,
+                    detail = if (dated && !timed) ReminderTimeMath.formatMinute(DEFAULT_MORNING_MINUTE) else null,
                     checked = timed,
                     palette = palette,
-                    onCheckedChange = { on ->
-                        onUpdateDraft {
-                            if (on) {
-                                it.copy(
-                                    dueDate = it.dueDate ?: today,
-                                    dueMinute = defaultMorningMinute,
-                                    alertMinutes = it.alertMinutes ?: 0,
-                                )
-                            } else {
-                                it.copy(dueMinute = null)
-                            }
-                        }
-                    },
+                    onCheckedChange = { on -> onUpdateDraft { it.withTime(on, today) } },
                 )
 
                 if (timed) {
-                    val activeMinute = draft.dueMinute ?: defaultMorningMinute
+                    val activeMinute = draft.dueMinute ?: DEFAULT_MORNING_MINUTE
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2243,9 +2206,10 @@ private fun ReminderEditorFullPage(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            listOf(9 * 60, 12 * 60, 15 * 60, 18 * 60).forEach { presetMin ->
+                            for ((label, presetMin) in reminderTimePresets) {
                                 OgToggleChip(
-                                    label = ReminderTimeMath.formatMinute(presetMin),
+                                    label = label,
+                                    modifier = Modifier.onRemindersControlPlaced(label, onControlPlaced),
                                     selected = activeMinute == presetMin,
                                     palette = palette,
                                     containerColor = palette.accentSurface,
@@ -2445,6 +2409,7 @@ private fun OgInsetTextField(
 @Composable
 private fun OgSwitchRow(
     title: String,
+    onControlPlaced: (String, LayoutCoordinates) -> Unit,
     detail: String?,
     checked: Boolean,
     palette: OgRemindersPalette,
@@ -2454,6 +2419,7 @@ private fun OgSwitchRow(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 58.dp)
+            .onRemindersControlPlaced(title, onControlPlaced)
             .clickable(role = Role.Switch) { onCheckedChange(!checked) }
             .padding(start = 18.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
