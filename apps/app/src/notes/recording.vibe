@@ -424,6 +424,7 @@ export effect function ownerRecords(owner: number): void!!Scope {
   const mic = try Mic.Machine
   const takes = try TakeRegistry
   try ignore(mic.send({ type: "ownerChanged", owner }, phone))
+  // spec/app/notes/recording.md, "Story: Another owner never hears my recording"
   try ignore(recorder.send({ type: "ownerChanged", owner }, phone))
   if (owner === 0) { try (try NoteDevice).retire(); return }
   try ignore(mic.send({ type: "reported", grant: try (try NoteDevice).permission() }, phone))

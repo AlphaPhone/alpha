@@ -14,7 +14,12 @@
   <link rel="stylesheet" href="./domains/system.css" />
 </head>
 <body>
-  <div id="app"></div>
+  <div id="app">
+    <button type="button" data-proto-id="inbox-search-btn"
+      data-story='spec/app/inbox/index.md, "Story: See my mail"' data-quint="openSearch"></button>
+    <button type="button" data-proto-id="inbox-compose-btn"
+      data-story='spec/app/inbox/drafts.md, "Story: Write a message"' data-quint="compose"></button>
+  </div>
   <script src="./icons.js"></script>
   <script src="./core/runtime.js"></script>
   <script src="./domains/home.js"></script>

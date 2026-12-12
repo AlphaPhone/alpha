@@ -23,6 +23,7 @@ import { actOnAddHome } from "../src/home/addHome.vibe";
 import { actInApps, chooseApp, closeApps, openApps, told } from "../src/home/home.vibe";
 import { savedKey, written } from "../src/home/saved.vibe";
 import { waiting } from "../src/home/waiting.vibe";
+import * as From from "../src/runtime/senders.auth.vibe";
 import { fromAreas } from "../src/home/cards.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
 import { digestScope } from "../src/workflows/brief.vibe";
@@ -253,6 +254,15 @@ describe("Home on a phone", () => {
     expect(button("Apps")).toBeUndefined();
     // spec/app/home/index.md, "A favorite on bare Home or beside the landscape Ask sheet opens the installed app and leaves Ask where it is"
     expect(tileButton(`app:${clock}`)?.closest("[inert]")).toBeNull();
+    // spec/app/home/index.md, "Story: What Alpha's agent may do on Home"
+    // spec/kit/actor.md, "Story: Check who sent an event"
+    const shell = await alpha.runtime.runPromise(Shell.use((machine) => machine.get()));
+    const rejected = await homes.runPromise(Home.Machine.use((machine) =>
+      Effect.flip(machine.receive({ type: "openFavorite", app: clock, shell, beside: true, now: world.now }, From.agent))));
+    expect(rejected).toBeInstanceOf(Home.Rejected);
+    expect(world.launcher.opened).toEqual([]);
+
+    // spec/app/home/android.md, "Story: Ask Android one thing at a time"
     await drawn(() => tileButton(`app:${clock}`)?.click());
     await vi.waitFor(() => expect(world.launcher.opened).toEqual(["org.fixture.clock"]));
     await until(alpha, homes, Home.Machine, (state) => state.handoff.attempt.outcome === "Confirmed");
@@ -303,8 +313,10 @@ describe("Home on a phone", () => {
     await press("Open conversation");
     await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
     // spec/app/home/index.md, "A long press on bare Home or beside the quiet landscape Ask sheet starts editing, only on the phone and once the tiles are read"
+    // spec/app/shell/haptics.md, "Story: Feel the changes I make"
     await drawn(() => held("Notes"));
     await vi.waitFor(() => expect(button("Done")).toBeDefined());
+    await vi.waitFor(() => expect(world.settings.haptics.filter((kind) => kind === "long-press")).toEqual(["long-press"]));
     await rotate(false);
     await vi.waitFor(() => {
       const addToHome = button("Add to Home"), done = button("Done");
@@ -553,7 +565,7 @@ describe("Home on a phone", () => {
     expect(Boolean(button(/^Slack, /))).toBe(false);
 
     // spec/app/home/cards.md, "A card opens its app: the agenda Calendar, Messages and Phone their own, mail Inbox, Telegram and Slack their own, the brief and Workflows Workflows; the agenda asks its calendar again if the last read did not succeed"
-    await drawn(() => agenda()?.click());
+    await press(agendaHeard(), "openCard");
     await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Calendar");
     await drawn(() => { fromAreas.reminders([]); fromAreas.hidden([]); });
   });
@@ -986,7 +998,7 @@ describe("Home in a browser", () => {
     expect((await homes.runPromise(Home.Machine.use((m) => m.get()))).editing).toBe(false);
 
     // spec/app/home/index.md, "A tap on one of Alpha's own tiles on Home, bare or under Ask Alpha's sheet, asks the shell to open that app, never while Home is being edited"
-    await press("Notes");
+    await press("Notes", "tilesShown");
     await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Notes");
   });
 });

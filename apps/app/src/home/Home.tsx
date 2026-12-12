@@ -310,6 +310,7 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
           catalog={h.installed.read.status === "Failed" ? "unavailable" : h.installed.read.status === "Loaded" ? "ready" : "reading"}
           opening={opening} notice={notice} hold={hold} menu={menu} modal={!paired} inactive={!drawerActive}
           onSearch={(query) => {
+            // spec/app/home/drawer.md, "Story: Find an installed app by name"
             const event = { type: "search", query, open: showingApps } as const;
             if (drawer.can(event)) act(event);
           }}

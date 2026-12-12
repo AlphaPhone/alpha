@@ -15,7 +15,7 @@ schema PreviousChoices {
   autoLoadMailImages?: boolean
 }
 
-// spec/app/settings/preferences.md, "A new phone lets Alpha act without asking first, load images in Inbox, use its location, the Browser page open, and Telegram or Slack screen context, and change Gmail and Calendar"
+// spec/app/settings/preferences.md, "A new phone lets Alpha act without asking first, load images in Inbox, use its location, the Browser page open, and Telegram or Slack screen context, and change Gmail, Calendar and Drive"
 export const fresh: Chosen = newPhone
 
 const json = <A>(schema: Schema.Codec<A, A>) => Schema.fromJsonString(schema)

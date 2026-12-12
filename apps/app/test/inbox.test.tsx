@@ -190,7 +190,8 @@ it(`Choose a phone contact for the email I’m writing (spec/app/inbox/adding.md
   await until(alpha, alpha.runtime, Shell, (state) => state.contacts);
   await openInboxFromHome(alpha);
   await until(alpha, runtime, List, (state) => state.list.status === "Loaded");
-  await press("Compose");
+  // spec/app/inbox/drafts.md, "Story: Write a message"
+  await press("Compose", "compose");
   await until(alpha, runtime, Writing, (state) => state.open && state.letter.kind === "Fresh");
   const show = async () => {
     await press("Choose contacts");
@@ -326,7 +327,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     expect([rows().length, Boolean(button("Load more")), nextPage().length]).toEqual([28, false, 1]);
 
     // spec/app/inbox/index.md, "Choosing a folder or a search reads its first page"
-    await press("Search email");
+    await press("Search email", "openSearch");
     await search("tacos");
     await until(alpha, runtime, List, (s) => s.selected.query === "tacos" && s.list.status === "Loaded");
     expect(rows()).toEqual(["Dinner Friday?"]);

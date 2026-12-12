@@ -266,6 +266,7 @@ effect function load(ticket: number): Scan.Event!!(ScanAssets | Scan.Machine) {
   })
 }
 
+// spec/app/files/scanDraft.md, "Story: Keep the scan as I work"
 effect function store(ticket: number, base: number, pages: ReadonlyArray<Page>): Scan.Event!!ScanAssets {
   const assets = try ScanAssets
   const found: StoredPage[] = []
@@ -363,6 +364,7 @@ effect function localWords(blob: Blob): (ScanWords | undefined)!! {
   return words === undefined ? undefined : { text: words.text, lines: words.lines ?? [], links: client.scannedLinks(words.text) }
 }
 
+// spec/app/files/scan.md, "Story: Read and correct the text on a page"
 effect function recognize(ticket: number, image: number): Scan.Event!!(ScanAssets | Scan.Machine) {
   const held = try ScanAssets
   const model = try Scan.Machine
@@ -655,6 +657,7 @@ function carry(fx: Scan.Effect): Job<Scan.Event, Needs, SentBy<Scan.Actor>> {
     case "CopyText": return run("copy scan text", effect {
       const words = try (try ScanAssets).words(fx.image, fx.edits)
       if (words === undefined) return
+      // spec/app/files/scanText.md, "Story: Use the text on my pages"
       const copied = (try (try Device).copyText(words.text))
         || (tryPromise(() => copyText(words.text).then(() => true)) catch () => false)
       if (!copied) try say("Could not copy scanned text.", true)

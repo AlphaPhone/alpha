@@ -296,6 +296,7 @@ effect function calendarReadable() {
 effect function rowsAround(day: number) {
   const view = try View.Machine
   const before = try view.get()
+  // spec/app/calendar/index.md, "Story: Open Calendar on the day I tapped"
   if (!View.canRefresh(before) || !View.canOpenOn(before, day) || !(try contained(view.send({ type: "openOn", day }), "reading the day of the event to change"))) return undefined
   const settled = (state: View.Calendar) => (!allows(state.access) || state.phone.status !== "Loading") && (!state.connected || state.google.status !== "Loading")
   const read = timeout(Stream.runHead(Stream.filter(view.changes, settled)), readsSettleWithin) catch () => Option.none<View.Calendar>()

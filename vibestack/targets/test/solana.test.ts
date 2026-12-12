@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -28,6 +29,8 @@ import {
 
 const temps = createTempTracker();
 const makeTempDir = temps.makeTempDir;
+const hasCargo = (...args: string[]) => spawnSync("cargo", [...args, "--version"], { stdio: "ignore" }).status === 0;
+const rust = hasCargo() && spawnSync("rustc", ["--version"], { stdio: "ignore" }).status === 0;
 
 afterAll(() => temps.cleanup());
 
@@ -365,7 +368,9 @@ describe("Solana Codama IDL parity and TargetBackend", () => {
       "src/lib.rs",
       "src/num.rs",
       "src/vault.rs",
+      "src/vault_conformance.rs",
       "src/vault_spec.rs",
+      "src/vault_strategies.rs",
       "tests/solana_properties.rs",
       "tests/solana_replay.rs",
       "vault_spec_meta.json",
@@ -462,7 +467,7 @@ describe("Solana Codama IDL parity and TargetBackend", () => {
     expect(solanaTarget.inputFingerprint?.(ownerDir, "types", "normal")).toBeTruthy();
   });
 
-  it("enforces single-pass strict clippy, cargo fmt --check, and nightly Trident verification on Solana owners", async () => {
+  it.skipIf(!rust || !hasCargo("clippy") || !hasCargo("fmt"))("enforces single-pass strict clippy, cargo fmt --check, and nightly Trident verification on Solana owners", async () => {
     const root = makeTempDir("vs-solana-strict-");
     const ownerDir = path.join(root, "programs", "vault");
     fs.mkdirSync(path.join(ownerDir, "src"), { recursive: true });
@@ -558,7 +563,7 @@ describe("Solana Codama IDL parity and TargetBackend", () => {
     }
   }, 60_000);
 
-  it("compiles generated Solana spec crate, runs native replay + proptest, checks Anchor IDL drift, and runs cargo-audit", async () => {
+  it.skipIf(!rust)("compiles generated Solana spec crate, runs native replay + proptest, checks Anchor IDL drift, and runs cargo-audit", async () => {
     const { specs, models, model } = await compileSpecMd("vault", SOLANA_VAULT_SPEC);
     const root = makeTempDir("vs-solana-full-");
     const ownerDir = path.join(root, "programs", "vault");
@@ -797,7 +802,7 @@ describe("Solana Codama IDL parity and TargetBackend", () => {
     expect(verifyBadJson?.detail).toContain("[invalid-idl]");
   });
 
-  it("runs Trident and cargo-audit alongside verify: kani without early-return skip", async () => {
+  it.skipIf(!rust)("runs Trident and cargo-audit alongside verify: kani without early-return skip", async () => {
     const root = makeTempDir("vs-solana-kani-combo-");
     const ownerDir = path.join(root, "programs", "vault");
     fs.mkdirSync(ownerDir, { recursive: true });
@@ -810,7 +815,7 @@ describe("Solana Codama IDL parity and TargetBackend", () => {
     const tridentLog = path.join(root, "trident-ran.txt");
     fs.writeFileSync(
       path.join(fakeBin, "cargo-kani"),
-      '#!/bin/sh\nif [ "$1" = "--version" ] || [ "$2" = "--version" ]; then echo "kani 0.56.0"; exit 0; fi\nexit 0\n',
+      '#!/bin/sh\nif [ "$1" = "--version" ] || [ "$2" = "--version" ]; then echo "kani 0.56.0"; exit 0; fi\necho "Complete - 1 successfully verified harnesses, 0 failures, 1 total."\n',
       { mode: 0o755 },
     );
     fs.writeFileSync(

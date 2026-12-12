@@ -440,6 +440,7 @@ effect function inSent(ticket: number, draft: number, account: number, attempt: 
   const receipt = try operationReceipt(account, attempt, "send")
   if ((receipt?.state !== "succeeded" && receipt?.state !== "rejected") || !(try current)) return unknown
   const found = receipt.state === "succeeded"
+  // spec/app/inbox/letter.md, "Story: Know what was sent"
   try ignore((try Changes).send({ type: "reconciledDraft", kind: "Send", draft, attempt, done: found }, From.world))
   return { ...unknown, ok: true, found }
 }
@@ -554,6 +555,7 @@ export effect function begin(beginning: Beginning): boolean!!(Drafts.Machine | L
     type: "compose", kind, account, others: kind === "ReplyAll" ? others.length : 0, replyTo: directsReply,
     addressable: acceptable(sender), files: files.length, mib, forwardable, policy,
   }
+  // spec/app/inbox/letter.md, "Story: Begin a draft"
   const nextId = (try composer.get()).made + 1
   const prefix = replying ? "Re: " : kind === "Forward" ? "Fwd: " : ""
   const subject = message === undefined || message.subject.toLowerCase().startsWith(prefix.toLowerCase()) ? message?.subject ?? "" : `${prefix}${message.subject}`

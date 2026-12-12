@@ -159,6 +159,7 @@ const told = Layer.effectDiscard(effect {
     const ticket = try device.textAsk()
     const state = try shell.get()
     if (Shell.canOpenTextAsk(state, ticket) && (try device.showing()) && !Layers.assistantInert(try layers.get())) {
+      // spec/app/shell/index.md, "Story: Open text Ask Alpha from Android"
       try contained(shell.send({ type: "openTextAsk", ticket }), "open text Ask Alpha")
     }
   }))

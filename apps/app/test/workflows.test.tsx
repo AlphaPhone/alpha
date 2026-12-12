@@ -183,7 +183,10 @@ describe("Workflows", () => {
   });
 
   it('Reviews a Clock request within its Alarms page and restores focus to the list (spec/app/workflows/clock.md, "Story: Review, then hand over to Clock")', async () => {
-    const { alpha, area } = await launchWorkflows((world) => { world.phone = true; });
+    const { alpha, area, world } = await launchWorkflows((scene) => {
+      scene.phone = true;
+      scene.settings.clockAnswer = "opened";
+    });
 
     await press("Add to Workflows");
     const opener = button("Clock alarms");
@@ -205,6 +208,13 @@ describe("Workflows", () => {
 
     await pressOnTop("Cancel Clock review");
     expect(alarm?.querySelector('[aria-label="Clock review"]')).toBeNull();
+    // spec/app/workflows/clock.md, "Story: Know what happened"
+    expect(world.settings.opened).not.toContain("clock snooze");
+    await pressOnTop("Review Clock request");
+    await pressOnTop("Confirm Clock request");
+    await until(alpha, area, Clock, (state) => state.receipt === "ClockOpened");
+    expect(world.settings.opened.filter((entry) => entry === "clock snooze")).toEqual(["clock snooze"]);
+    expect(alarm?.textContent).toContain("Opened in Clock");
     await pressOnTop("Close Clock");
     await vi.waitFor(() => {
       expect(document.body.contains(alarm)).toBe(false);
@@ -217,6 +227,7 @@ describe("Workflows", () => {
     const { alpha, area } = await onList(world, { complete: true });
     await choose("Desk check");
     await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded");
+    // spec/app/workflows/automations.md, "Story: See my automations"
     const toggle = "Turn Desk check on or off";
 
     await press(toggle);
@@ -365,6 +376,7 @@ describe("Workflows", () => {
     expect(world.workflows.admissions).toHaveLength(1);
     expect(world.workflows.admissions[0]?.version).toBe("monthly-statement-v3");
     await openRun();
+    // spec/app/workflows/runs.md, "Story: See how a workflow ran"
     await until(alpha, area, Sheet, (state) => state.output.status === "Loaded" && state.status === "Running");
     await seen(false);
     const reads = world.workflows.receiptReads;
@@ -546,6 +558,7 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await until(alpha, area, Builder, (state) => state.offer.status === "Loaded");
 
     await write("Name", "Water the plants");
+    // spec/app/workflows/steps.md, "Story: Describe a step"
     await write("Text", "Water the plants by the window.");
     await press("Add step");
     await until(alpha, area, Builder, (state) => state.steps.length === 1 && state.name > 0 && state.draft.sync === "Kept");
@@ -867,6 +880,14 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
       m.send({ type: "changeUnanswered" }),
     ])));
     await unlockChange(DigestSchedules);
+
+    // spec/app/digests/schedules.md, "Story: Keep schedules to their owner and through a restart"
+    const owner = (await area.runPromise(DigestSchedules.use((machine) => machine.get()))).owner;
+    await switchWorkflowsOwner(world, alpha, area, "digest-owner-two");
+    await until(alpha, area, DigestSchedules, (s) => s.owner > owner && !s.open);
+    expect(await area.runPromise(DigestSchedules.use((machine) => machine.get()))).toMatchObject({
+      count: 0, editing: false, source: 0, standing: "NoSchedule", runNow: { live: false },
+    });
   });
 
   // spec/app/workflows/clock.md, "A review ends when Alpha is hidden or the page is closed, and a handoff not yet sent is withdrawn"; spec/app/shell/layers.md, "A screen says when it has a step of its own to take Back, and when it has none left; its page stays usable"
@@ -1208,6 +1229,7 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await until(first.alpha, first.area, Builder, (state) => state.open && state.offer.status === "Loaded");
 
     await press("Custom");
+    // spec/app/workflows/schedule.md, "Story: Say when it runs"
     await press("Wednesday");
     const timeInput = document.querySelector<HTMLInputElement>('input[type="time"]');
     if (timeInput === null) throw new Error("Schedule time input missing");
@@ -1282,7 +1304,14 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await until(alpha, area, Approvals, (state) => state.approval === "Waiting" && state.sheet);
     expect(document.querySelector('[aria-label="Workflow approval"]')?.textContent).toContain("Review the statement preview");
 
+    // spec/app/workflows/runs.md, "Story: Keep runs to their owner and through a restart"
+    const prior = await area.runPromise(Runs.use((machine) => machine.get()));
+    expect(prior.workflow).toBeGreaterThan(0);
     await switchWorkflowsOwner(world, alpha, area, "workflows-owner-two");
+    await until(alpha, area, Runs, (s) => s.owner > prior.owner && s.workflow === 0);
+    expect(await area.runPromise(Runs.use((machine) => machine.get()))).toMatchObject({
+      latest: { id: 0, status: "NoRun" }, request: { live: false },
+    });
     expect(document.querySelector('[aria-label="Workflow approval"]')).toBeNull();
     expect(document.querySelector('[aria-label="Run history"]')).toBeNull();
     expect(visible("Monthly statement", "Desk check")).toEqual(["Monthly statement", "Desk check"]);

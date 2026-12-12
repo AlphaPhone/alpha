@@ -12,6 +12,7 @@ import type { Result } from "../../pipeline.ts";
 import { escapeRegex, onPath, parseCommandString, type ParsedCommand } from "../../run.ts";
 import { vibestackCommand } from "../../skill-links.ts";
 import { isStd, parseSpec, readSpecs, specFiles, specName } from "../../parse.ts";
+import { classifyCitations } from "../../qa/stories.ts";
 import { citationLookup, ledgerFile, pending, pendingContracts, pendingKey, pendingSpecs, type Lock, type Pending, type ReviewSpec } from "../../review.ts";
 import { appScript as scriptOfApp, citations, codeDirs, filesUnder, packageCode, packageScripts, projectRoot, servedAt, short, writeWhole, type Citation } from "../../util.ts";
 import type { Session, Verdict } from "../gen/index.ts";
@@ -478,6 +479,7 @@ export interface ProjectTree {
     citationsStamp: string;
     components?: ComponentIndex;
     citations: Citation[];
+    journeys: Citation[];
     citationsCheckedAt: number;
     citationsDirty: boolean;
     watchers?: fs.FSWatcher[];
@@ -623,7 +625,7 @@ export const treeComponents = trusted(function treeComponents(tree: ProjectTree)
       componentsStamp,
       citationsStamp: "",
       components,
-      citations: [],
+      citations: [], journeys: [],
       citationsCheckedAt: 0,
       citationsDirty: true,
     };
@@ -658,11 +660,14 @@ function ensureTreeMeta(tree: ProjectTree): NonNullable<ProjectTree["meta"]> {
     ? prev.citations
     : (() => { try { return citations(root); } catch { return []; } })();
 
+  const journeys = prev && prev.citationsStamp === citationsStamp
+    ? prev.journeys
+    : classifyCitations(allCitations, codeDirs(root), root).active;
   const meta: NonNullable<ProjectTree["meta"]> = prev ?? {
     componentsStamp,
     citationsStamp,
     components,
-    citations: allCitations,
+    citations: allCitations, journeys,
     citationsCheckedAt: now,
     citationsDirty: false,
   };
@@ -670,6 +675,7 @@ function ensureTreeMeta(tree: ProjectTree): NonNullable<ProjectTree["meta"]> {
   meta.components = components;
   meta.citationsStamp = citationsStamp;
   meta.citations = allCitations;
+  meta.journeys = journeys;
   meta.citationsCheckedAt = now;
   meta.citationsDirty = false;
   if (meta.watchers === undefined) {
@@ -722,7 +728,7 @@ export const readTree = trusted(function readTree(tree: ProjectTree): Pick<Snaps
   const specDir = specDirOf(root);
   const texts = specTexts(root);
   const entries = Object.entries(texts).sort(([a], [b]) => specOrder(a, b, specDir));
-  const { componentsStamp, citationsStamp, components, citations: allCitations } = ensureTreeMeta(tree);
+  const { componentsStamp, citationsStamp, components, citations: allCitations, journeys } = ensureTreeMeta(tree);
   const graphKey = short(`${specDir}\0${entries.map(([f, t]) => `${f}\0${t}`).join("\0")}\0${componentsStamp}\0${citationsStamp}`);
   let specs: SpecView[];
   let graphs: Record<string, SpecModelGraph>;
@@ -733,7 +739,7 @@ export const readTree = trusted(function readTree(tree: ProjectTree): Pick<Snaps
     specs = entries
       .map(([file, text]) => ({ file, module: specName(file, specDir), hash: short(text), text, outline: outlineOf(file, text) }));
     graphs = Object.fromEntries(
-      specs.map((s) => [s.file, graphOfSpec(s.file, specDir, s.text, components, allCitations)]),
+      specs.map((s) => [s.file, graphOfSpec(s.file, specDir, s.text, components, journeys)]),
     );
     tree.graphCache = { key: graphKey, specs, graphs };
   }
@@ -757,8 +763,8 @@ export const readTree = trusted(function readTree(tree: ProjectTree): Pick<Snaps
 
 /** Build a live SpecModelGraph for an unsaved spec draft with project component and test backlinks. A trusted call. */
 export const graphOfDraft = trusted(function graphOfDraft(tree: ProjectTree, file: string, text: string): SpecModelGraph {
-  const { components, citations: allCitations } = ensureTreeMeta(tree);
-  return graphOfSpec(file, specDirOf(tree.root), text, components, allCitations);
+  const { components, journeys } = ensureTreeMeta(tree);
+  return graphOfSpec(file, specDirOf(tree.root), text, components, journeys);
 }, [Error]);
 
 /** Start or reuse the embedded Vite preview server for `root`, or return `{ url: null, mode: "none" }`. */

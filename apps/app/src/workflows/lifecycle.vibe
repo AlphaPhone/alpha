@@ -242,6 +242,7 @@ const focus = applying(
     const machine = try Model.Machine
     const rows = try Rows
     const held = try machine.get()
+    // spec/app/workflows/index.md, "Story: Keep a workflow to its owner and through a restart"
     if (held.owner !== owner) try ignore(machine.send({ type: "ownerChanged", owner }))
     const selected = try rows.row(owner, row)
     if (selected?.kind !== "Routine") {
@@ -283,6 +284,7 @@ export effect function toggleListRow(owner: number, row: WorkflowRow): void!!(Ne
   if (definition.snapshot().toggling.has(row.number)) return
   if (row.kind === "Routine") {
     const lifecycleState = try (try Model.Machine).get()
+    // spec/app/workflows/request.md, "Story: Ask the agent once"
     if (!canFile(lifecycleState.change)) return
   } else {
     const autoState = try (try Automations.Machine).get()

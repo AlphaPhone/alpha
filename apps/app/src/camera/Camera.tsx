@@ -90,6 +90,7 @@ function Lights({ video, choices, busy, bind }: { video: boolean; choices: reado
 
 const read = ({ minutes, seconds }: Reading) => `${minutes}:${seconds.toString().padStart(2, "0")}`;
 
+// spec/app/camera/recording.md, "Story: Read the clock"
 const timed = (film: Film) => nearLimit(film) ? `${read(elapsedClock(film))} · ${read(remaining(film))} left` : read(elapsedClock(film));
 
 /** The web preview's scale at a zoom in tenths, mirrored for the front lens. */

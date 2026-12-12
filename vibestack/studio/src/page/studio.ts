@@ -852,7 +852,7 @@ export function reveal(file: string, key?: string) {
 }
 
 /** The stages of `pnpm check`, in the order it reports them (SPEC.md, "Stages of `pnpm check`"). */
-const STAGES = ["model", "always", "sometimes", "replay", "types", "proof", "tests", "traces", "explore", "review"] as const;
+const STAGES = ["model", "always", "sometimes", "replay", "types", "proof", "tests", "traces", "verify", "explore", "prototype", "review"] as const;
 export type StageMark = "passed" | "failed" | "skipped" | "running" | "";
 /**
  * Where each stage stands in a check, running or done: failed, passed, skipped (a skipped result names its stages
@@ -971,6 +971,7 @@ export function select(file: string, keepView = false) {
   redraw();
 }
 
+// spec/outline.md, "Story: Shape the outline"
 export function addStory(spec: Working) {
   const id = spec.outline.counter;
   change(() => apply(spec, { type: "addStory", at: spec.outline.stories.length, title: "Story:", body: "\n", origin: "" }) && editNode(ui(spec.file, id), false));

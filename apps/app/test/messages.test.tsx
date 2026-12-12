@@ -276,6 +276,7 @@ describe("Messages on an Alpha image", () => {
       await drawn(() => undefined);
       expect([...document.querySelectorAll("[data-alpha-composer]")].map((field) => field.getAttribute("aria-label"))).toEqual(["Ask Alpha"]);
     }, { timeout: 12_000 });
+    // spec/app/phone/comms.md, "Story: Keep what I was asking Alpha"
     await fill("Ask Alpha", "What did I miss?");
 
     // spec/app/messages/index.md, "Returning from Phone restores the conversation the Ask Alpha stage held"
@@ -295,6 +296,7 @@ describe("Messages on an Alpha image", () => {
     await ready(alpha.runtime, Composer, "The exact conversation's draft was restored", (state) => state.thread === beforePhone.thread && state.slot.author === "OwnerWrote" && state.slot.draft.sync === "Kept");
     expect(document.querySelector("[role='log'][aria-label='Messages']")?.textContent).toContain("See you at five");
 
+    await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask Alpha"]')?.value).toBe("What did I miss?"));
     await press("Back to texting Maya Chen");
     await ready(alpha.runtime, Shell, "Alpha image admitted", (s) => s.assistant === "Bar");
     expect([document.querySelectorAll("[data-alpha-composer]:not([hidden])").length, document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Text Maya"]')?.value, world.telephony.sent])

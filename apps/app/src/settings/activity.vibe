@@ -43,6 +43,7 @@ function recover(how: Activity.Recovery): Job<Activity.Event, Agent | Activity.M
 
 const unconfirmed: Activity.Event = { type: "giveUpOnActions", now: untimed }
 
+// spec/app/settings/activity.md, "Story: Answer for what the agent did on the phone"
 effect function readActions(reading: number, word: { proposal: string; value: "decline" | "happened" | "did-not-happen" } | undefined): Activity.Event!!MediaReview {
   const media = try MediaReview
   const result: Activity.WordResult = word === undefined ? "NoWord" : (try media.settle(word.proposal, word.value)) ? "WordTaken" : "WordUnconfirmed"
