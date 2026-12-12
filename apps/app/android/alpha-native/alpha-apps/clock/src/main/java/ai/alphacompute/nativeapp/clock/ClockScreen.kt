@@ -18,6 +18,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -110,6 +111,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -233,7 +235,7 @@ private fun Modifier.clockControl(
 }
 
 @Composable
-private fun ClockMenuCover(visible: Boolean) {
+internal fun ClockMenuCover(visible: Boolean) {
     val mounts = LocalClockScreenMounts.current ?: return
     val token = remember { Any() }
     DisposableEffect(mounts, token, visible) {
@@ -565,7 +567,6 @@ private fun ClockMainShell(
                 .padding(innerPadding)
                 .statusBarsPadding(),
         ) {
-            sourceSelector()
             notificationControl?.let { control ->
                 ClockAccessRow(palette, control.message, control.button) { onNotificationControl(control) }
             }
@@ -573,14 +574,23 @@ private fun ClockMainShell(
                 ClockAccessRow(palette, "Exact alarms off", "Open settings", onOpenExactAlarmSettings)
             }
 
-            OgClockTabsBar(
-                selectedTab = uiState.selectedTab,
-                palette = palette,
-                onSelectTab = onSelectTab,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BoxWithConstraints(Modifier.weight(1f)) {
+                    val scale = LocalDensity.current.fontScale
+                    OgClockTabsBar(
+                        selectedTab = uiState.selectedTab,
+                        palette = palette,
+                        onSelectTab = onSelectTab,
+                        showLabels = maxWidth >= 236.dp * scale,
+                        showIcons = maxWidth >= 350.dp * scale || maxWidth < 236.dp * scale,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                sourceSelector()
+            }
 
             Spacer(modifier = Modifier.height(12.dp))
 
@@ -629,6 +639,8 @@ private fun ClockMainShell(
 
 @Composable
 private fun OgClockTabsBar(
+    showLabels: Boolean,
+    showIcons: Boolean,
     selectedTab: ClockTab,
     palette: OgClockPalette,
     onSelectTab: (ClockTab) -> Unit,
@@ -671,15 +683,15 @@ private fun OgClockTabsBar(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 6.dp),
+                        modifier = Modifier.padding(horizontal = 2.dp),
                     ) {
-                        Icon(
+                        if (showIcons) Icon(
                             imageVector = icon,
                             contentDescription = null,
                             tint = fg,
                             modifier = Modifier.size(14.dp),
                         )
-                        Text(
+                        if (showLabels) Text(
                             text = tab.label,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,

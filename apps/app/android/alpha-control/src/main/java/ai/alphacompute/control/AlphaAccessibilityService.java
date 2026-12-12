@@ -63,7 +63,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         default void onOverlayEnvironmentChanged(
             boolean systemOverlayHidden,
             boolean externalImeVisible,
-            boolean bottomInteractiveControls
+            boolean bottomInteractiveControls,
+            VolumeRail volumeRail
         ) {}
     }
 
@@ -335,6 +336,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private volatile boolean activeWindowFlagSecure;
     private volatile boolean lastEnvInitialized;
     private volatile boolean lastEnvSystemOverlayHidden;
+    private volatile VolumeRail lastEnvVolumeRail;
     private volatile boolean lastEnvExternalImeVisible;
     private volatile boolean lastEnvBottomInteractiveControls;
 
@@ -1719,6 +1721,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             screenWidth,
             screenHeight
         );
+        VolumeRail rail = systemOverlayHidden ? null : findVolumeRail(windows, screenWidth, screenHeight);
         boolean externalImeVisible = isExternalImeWindowVisible(windows);
         boolean bottomInteractiveControls = !systemOverlayHidden
             && !externalImeVisible
@@ -1726,12 +1729,14 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         if (!force
             && lastEnvInitialized
             && lastEnvSystemOverlayHidden == systemOverlayHidden
+            && java.util.Objects.equals(lastEnvVolumeRail, rail)
             && lastEnvExternalImeVisible == externalImeVisible
             && lastEnvBottomInteractiveControls == bottomInteractiveControls) {
             return;
         }
         lastEnvInitialized = true;
         lastEnvSystemOverlayHidden = systemOverlayHidden;
+        lastEnvVolumeRail = rail;
         lastEnvExternalImeVisible = externalImeVisible;
         lastEnvBottomInteractiveControls = bottomInteractiveControls;
         final boolean finalSystemHidden = systemOverlayHidden;
@@ -1741,7 +1746,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             if (serviceDestroyed.get()) return;
             OverlayLifecycleListener liveListener = OVERLAY_LISTENER.get();
             if (liveListener != null) {
-                liveListener.onOverlayEnvironmentChanged(finalSystemHidden, finalImeVisible, finalBottomControls);
+                liveListener.onOverlayEnvironmentChanged(finalSystemHidden, finalImeVisible, finalBottomControls, rail);
             }
         });
     }
@@ -1782,6 +1787,58 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             return true;
         }
         return false;
+    }
+
+    /** Physical edge and screen bounds of the non-focusable SystemUI volume slider. */
+    public record VolumeRail(boolean left, int availableWidth, int x1, int y1, int x2, int y2) {}
+
+    static VolumeRail volumeRail(String pkg, CharSequence title, int left, int top, int right, int bottom,
+        int screenWidth, int screenHeight, SystemSheetNode root) {
+        if (!SYSTEM_UI_PACKAGE.equals(pkg) || screenWidth <= 0 || screenHeight <= 0
+            || left < 0 || right > screenWidth || top < 0 || bottom > screenHeight
+            || right <= left || right - left > screenWidth / 3 || bottom - top <= right - left
+            || bottom - top < screenHeight / 8 || bottom - top > screenHeight * 3 / 4) return null;
+        boolean atLeft = left <= screenWidth / 10;
+        if (!atLeft && right < screenWidth - screenWidth / 10) return null;
+        if ((title == null || !title.toString().toLowerCase(Locale.ROOT).contains("volume"))
+            && !hasVolumeControl(root)) return null;
+        return new VolumeRail(atLeft, atLeft ? screenWidth - right : left, left, top, right, bottom);
+    }
+
+    private static boolean hasVolumeControl(SystemSheetNode root) {
+        if (root == null) return false;
+        var queue = new java.util.ArrayDeque<SystemSheetNode>();
+        queue.add(root);
+        int remaining = MAX_SYSTEM_SHEET_SCAN_NODES;
+        while (!queue.isEmpty() && remaining-- > 0) {
+            var node = queue.removeFirst();
+            String id = node.getViewIdResourceName();
+            if (node.isVisibleToUser() && ("com.android.systemui:id/volume_dialog".equals(id)
+                || "com.android.systemui:id/volume_row_slider".equals(id))) return true;
+            int children = Math.min(node.getChildCount(), remaining - queue.size());
+            for (int i = 0; i < children; i++) {
+                var child = node.getChild(i);
+                if (child != null) queue.addLast(child);
+            }
+        }
+        return false;
+    }
+
+    private static VolumeRail findVolumeRail(List<AccessibilityWindowInfo> windows, int width, int height) {
+        if (windows == null) return null;
+        for (var window : windows) {
+            if (window == null || window.getType() != AccessibilityWindowInfo.TYPE_SYSTEM || window.isFocused()
+                || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && window.getDisplayId() != Display.DEFAULT_DISPLAY)) continue;
+            Rect bounds = new Rect();
+            window.getBoundsInScreen(bounds);
+            if (bounds.width() > width / 3 || bounds.height() <= bounds.width()) continue;
+            AccessibilityNodeInfo root = window.getRoot();
+            if (root == null) continue;
+            VolumeRail rail = volumeRail(nodeText(root.getPackageName()), window.getTitle(),
+                bounds.left, bounds.top, bounds.right, bounds.bottom, width, height, new AccessibilitySystemSheetNode(root));
+            if (rail != null) return rail;
+        }
+        return null;
     }
 
     public static boolean isSystemUiShadeBounds(Rect bounds, int screenWidth, int screenHeight) {

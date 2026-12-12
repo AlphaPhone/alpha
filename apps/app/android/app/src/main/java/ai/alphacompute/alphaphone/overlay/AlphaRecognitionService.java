@@ -1,6 +1,10 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.alphaphone.AlphaCoreSpeechHost;
 import ai.alphacompute.alphaphone.SpokenDomainNormalizer;
+import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
+import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.eliza.plugins.passwords.PasswordSurfaces;
 import ai.eliza.voice.InferenceSession;
 import ai.eliza.voice.LocalMicrophoneLease;
 import ai.eliza.voice.VoiceAssets;
@@ -14,6 +18,7 @@ import android.os.Bundle;
 import android.os.RemoteException;
 import android.os.SystemClock;
 import android.speech.RecognitionService;
+import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -21,6 +26,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.function.BooleanSupplier;
 
 /**
  * Offline {@link RecognitionService} qualifying {@link AlphaVoiceInteractionService} for Android 17
@@ -37,8 +43,24 @@ public final class AlphaRecognitionService extends RecognitionService {
         thread.setDaemon(true);
         return thread;
     });
+    private final ExecutorService partialWorker = Executors.newSingleThreadExecutor();
     private final Object sessionLock = new Object();
     private CaptureSession activeSession;
+
+    private BooleanSupplier assistantOwner(Intent request, Callback listener) {
+        try {
+            if (request == null || !request.getBooleanExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)) return null;
+            int uid = listener.getCallingUid();
+            if (!android.os.Process.myUserHandle().equals(android.os.UserHandle.getUserHandleForUid(uid))
+                || !AlphaCameraCaptureHandoff.signedOnlyPackage(this, uid, "ai.alphacompute.native.assistant")) return null;
+            var owner = AlphaCoreSpeechHost.brokerOwner(getApplicationContext());
+            if (!owner.getAsBoolean()) return null;
+            return () -> owner.getAsBoolean() && AlphaIpcContract.isInteractiveAndUnlocked(this)
+                && !PasswordSurfaces.visible() && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
 
     @Override protected void onStartListening(Intent recognizerIntent, Callback listener) {
         if (listener == null) return;
@@ -47,6 +69,12 @@ public final class AlphaRecognitionService extends RecognitionService {
             return;
         }
         CaptureSession session = new CaptureSession(listener);
+        var owner = assistantOwner(recognizerIntent, listener);
+        if (owner != null) {
+            session.owner = owner;
+            session.partials = new AssistantPartials(partialWorker,
+                () -> AssistantPartials.open(getApplicationContext(), SAMPLE_RATE_HZ), session::current, session::partial);
+        }
         synchronized (sessionLock) {
             if (activeSession != null) {
                 activeSession.cancel();
@@ -86,6 +114,7 @@ public final class AlphaRecognitionService extends RecognitionService {
             }
         }
         executor.shutdownNow();
+        partialWorker.shutdown();
         super.onDestroy();
     }
 
@@ -98,8 +127,13 @@ public final class AlphaRecognitionService extends RecognitionService {
                 session.error(SpeechRecognizer.ERROR_NO_MATCH);
                 return;
             }
+            if (!session.current()) {
+                session.error(SpeechRecognizer.ERROR_CLIENT);
+                return;
+            }
             audio = capture(session);
             if (session.cancelled || audio == null) return;
+            if (session.partials != null) session.requestStop();
             deliverEndOfSpeech(session.listener);
             if (!hasSignal(audio)) {
                 session.error(SpeechRecognizer.ERROR_NO_MATCH);
@@ -112,6 +146,7 @@ public final class AlphaRecognitionService extends RecognitionService {
             session.error(SpeechRecognizer.ERROR_AUDIO);
         } finally {
             if (audio != null) Arrays.fill(audio, 0f);
+            if (session.partials != null) session.partials.close();
             clearIfActive(session);
         }
     }
@@ -191,6 +226,7 @@ public final class AlphaRecognitionService extends RecognitionService {
                 deliverRmsChanged(session.listener, recognizerDb(decision.fullRms()));
                 if (decision.speechJustStarted()) deliverBeginningOfSpeech(session.listener);
                 if (decision.shouldEndSpeech()) break;
+                if (decision.speechActive() && session.partials != null) session.partials.offer(samples, count);
             }
             if (session.cancelled) return null;
             for (int i = 0; i < buffered; i++) samples[count++] = chunk[i] / PCM16_SCALE;
@@ -223,22 +259,39 @@ public final class AlphaRecognitionService extends RecognitionService {
 
     private void transcribe(CaptureSession session, float[] audio) {
         try {
-            InferenceSession.Client client = VoiceAssets.sharedInference(getApplicationContext()).client();
-            String transcript = session.recognize(() -> client.transcribe(audio), client::cancel, client::release);
+            String transcript = null;
+            if (session.partials != null) {
+                try (var stream = session.partials) {
+                    transcript = stream.finish(audio);
+                }
+            }
+            if (transcript == null && session.current()) {
+                InferenceSession.Client client = VoiceAssets.sharedInference(getApplicationContext()).client();
+                transcript = session.recognize(() -> client.transcribe(audio), client::cancel, client::release);
+            }
             String cleaned = transcript == null ? "" : SpokenDomainNormalizer.normalize(transcript.trim());
-            if (session.cancelled) return;
+            if (!session.current()) {
+                session.error(SpeechRecognizer.ERROR_CLIENT);
+                return;
+            }
             if (cleaned.isEmpty()) {
                 deliverError(session.listener, SpeechRecognizer.ERROR_NO_MATCH);
             } else {
-                Bundle bundle = new Bundle();
-                ArrayList<String> matches = new ArrayList<>(1);
-                matches.add(cleaned);
-                bundle.putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, matches);
-                deliverResults(session.listener, bundle);
+                synchronized (session) {
+                    if (!session.cancelled) deliverResults(session.listener, words(cleaned));
+                }
             }
         } catch (Exception | LinkageError failed) {
             session.error(SpeechRecognizer.ERROR_CLIENT);
         }
+    }
+
+    private static Bundle words(String text) {
+        Bundle result = new Bundle();
+        ArrayList<String> matches = new ArrayList<>(1);
+        matches.add(text);
+        result.putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, matches);
+        return result;
     }
 
     private void clearIfActive(CaptureSession session) {
@@ -296,6 +349,30 @@ public final class AlphaRecognitionService extends RecognitionService {
         private volatile boolean stopRequested;
         private volatile boolean cancelled;
         private Runnable cancelInference;
+        private BooleanSupplier owner;
+        private AssistantPartials partials;
+        private volatile boolean retired;
+
+        boolean current() {
+            if (cancelled || retired) return false;
+            if (owner == null) return true;
+            try {
+                if (owner.getAsBoolean()) return !cancelled && !retired;
+            } catch (RuntimeException unavailable) {
+            }
+            retired = true;
+            requestStop();
+            return false;
+        }
+
+        synchronized void partial(String text) {
+            if (stopRequested || !current()) return;
+            try {
+                listener.partialResults(words(text));
+            } catch (RemoteException disconnected) {
+                cancel();
+            }
+        }
 
         CaptureSession(Callback listener) {
             this.listener = listener;
@@ -319,6 +396,7 @@ public final class AlphaRecognitionService extends RecognitionService {
             if (cancelled) return;
             cancelled = true;
             stopRequested = true;
+            if (partials != null) partials.cancel();
             if (cancelInference != null) cancelInference.run();
         }
 
@@ -338,8 +416,13 @@ public final class AlphaRecognitionService extends RecognitionService {
             }
         }
 
-        void error(int code) {
-            if (!cancelled) deliverError(listener, code);
+        synchronized void error(int code) {
+            if (cancelled) return;
+            if (partials != null) {
+                stopRequested = true;
+                partials.cancel();
+            }
+            deliverError(listener, code);
         }
     }
 }

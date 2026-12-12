@@ -986,6 +986,15 @@ test('live journeys distinguish missing Files access and the opposite map style 
   expect(initialBlocker("Maps", map("Dark map", "Paris"))).toBeUndefined();
   expect(initialBlocker("Maps", map("Light map"))).toBeUndefined();
 
+  const searchReminders = liveJourneys.find((entry) => entry.id === "live-reminders-search");
+  const overview = (source: string) => liveUi("ai.alphacompute.native.reminders", liveField("Search reminders") + source
+    + ["New reminder", "Today", "Scheduled", "All", "Reminders", "17", "17"].map((label) => liveNode(label)).join(""));
+  const sourceButton = (source: string) => liveNode("", `content-desc="Alert source, ${source}" clickable="true" enabled="true"`, "Button");
+  expect(searchReminders?.initial(overview(sourceButton("This device")))).toBe(true);
+  expect(searchReminders?.initial(overview(sourceButton("Alpha") + liveNode("This device")))).toBe(false);
+  expect(searchReminders?.initial(overview(sourceButton("This device") + sourceButton("Alpha")))).toBe(false);
+  expect(searchReminders?.initial(overview(liveNode("Alert source, This device")))).toBe(false);
+
   const list = liveStep("reminders-list", 2);
   const reminders = (text: string, extra = "") => liveUi("ai.alphacompute.native.reminders",
     liveNode("Reminders") + liveNode("Back") + liveNode("Sort and filter") + liveNode("All clear") + liveField("New reminder...", text) + extra);

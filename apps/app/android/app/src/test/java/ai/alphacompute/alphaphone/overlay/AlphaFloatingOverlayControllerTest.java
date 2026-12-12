@@ -145,6 +145,79 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test public void onlyTheSliderRectangleYieldsTouchesOnEitherEdge() {
+        for (int x : List.of(21, 901)) {
+            var slider = new android.graphics.Rect(x, 802, x + 158, 1759);
+            var region = AlphaFloatingOverlayController.sheetTouches(1080, 2424, slider);
+            assertTrue(region.contains(x, 801));
+            assertTrue(region.contains(x, 1759));
+            assertTrue(region.contains(x - 1, 900));
+            assertTrue(region.contains(x + 158, 900));
+            assertFalse(region.contains(x, 802));
+            assertFalse(region.contains(x + 157, 1758));
+        }
+    }
+
+    @Test public void volumePanelYieldsTouchesAndReturnsTheSameListeningSheetAndDraft() {
+        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16));
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        shadowOf(app.getSystemService(android.os.UserManager.class)).setUserForeground(true);
+        var owner = new ai.alphacompute.alphaphone.AlphaAgentService.Session(5, "owner");
+        var overlay = new AlphaFloatingOverlayController(app, () -> owner);
+        var handler = shadowOf(Looper.getMainLooper());
+        org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true);
+        try {
+            overlay.onForegroundWindowChanged("ai.alphacompute.native.notes", "Notes", false, false);
+            overlay.attachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            overlay.expandFromAssist(null, AlphaFloatingOverlayController.PillAction.OPEN, null);
+            handler.idleFor(java.time.Duration.ofMillis(400));
+            EditText field = getField(overlay, "inputField");
+            field.setText("keep this draft");
+            field.setSelection(2, 8);
+            Object visit = getField(overlay, "sheetPresentation");
+            var route = overlay.chatClientForTest().draftRoute();
+            setField(overlay, "voiceListening", true);
+            setField(overlay, "activeWindowType", android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY);
+            int flags = overlay.currentWindowFlags();
+            android.view.WindowManager.LayoutParams layout = getField(overlay, "sheetLayoutParams");
+            int ime = layout.softInputMode;
+            overlay.onOverlayEnvironmentChanged(false, true, false, new AlphaAccessibilityService.VolumeRail(false, 901, 901, 802, 1059, 1759));
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertTrue(overlay.isSheetExpanded());
+            assertTrue(overlay.isRootVisible());
+            assertEquals(android.view.ViewGroup.LayoutParams.MATCH_PARENT, layout.width);
+            assertEquals(android.view.Gravity.FILL, layout.gravity);
+            assertTrue((layout.flags & android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL) != 0);
+            assertEquals(0, layout.flags & android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+            assertEquals(ime, layout.softInputMode);
+            overlay.onOverlayEnvironmentChanged(false, true, false, null);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertEquals(android.view.ViewGroup.LayoutParams.MATCH_PARENT, layout.width);
+            assertEquals(android.view.Gravity.FILL, layout.gravity);
+            assertEquals(flags, overlay.currentWindowFlags());
+            assertSame(visit, getField(overlay, "sheetPresentation"));
+            assertSame(field, getField(overlay, "inputField"));
+            assertEquals("keep this draft", field.getText().toString());
+            assertEquals(2, field.getSelectionStart());
+            assertEquals(8, field.getSelectionEnd());
+            assertEquals(route, overlay.chatClientForTest().draftRoute());
+            assertTrue(Boolean.TRUE.equals(getField(overlay, "voiceListening")));
+            overlay.onOverlayEnvironmentChanged(true, false, false, null);
+            handler.idleFor(java.time.Duration.ofMillis(500));
+            assertFalse(overlay.isSheetExpanded());
+        } finally {
+            overlay.detachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false);
+            overlay.chatClientForTest().close();
+            ShadowChoreographer.reset();
+        }
+    }
+
     @Test public void browserDraftTicketPreservesExactUnchangedWordsOnceAndNeverStartsATurn() {
         org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
@@ -2747,7 +2820,7 @@ public final class AlphaFloatingOverlayControllerTest {
                 switch (method) {
                     case "startRecording" -> {
                         if (permissionDenied.get()) reject.accept("permission-denied", "Microphone permission denied.");
-                        else resolve.accept(new JSONObject(Map.of("recordingId", id)));
+                        else resolve.accept(new JSONObject(Map.of("recordingId", id, "status", "recording")));
                     }
                     case "stopRecording" -> resolve.accept(new JSONObject());
                     case "transcribeLocalRecording" -> recognized.add(resolve);
@@ -2781,8 +2854,18 @@ public final class AlphaFloatingOverlayControllerTest {
                 shadowOf(Looper.getMainLooper()).idle();
                 assertEquals("", composer.getText().toString());
                 assertEquals(View.VISIBLE, sheetVoiceBar.getVisibility());
-                callInstanceMethod(overlay, "toggleCurrentVoice");
+                View finish = sheetVoiceBar.findViewById(R.id.alpha_overlay_voice_waveform);
+                assertTrue(finish.isShown() && finish.isEnabled() && finish.isClickable());
+                assertEquals("Finish speaking and send", finish.getContentDescription());
+                assertNotNull(finish.getForeground());
+                assertTrue(finish.performClick());
                 shadowOf(Looper.getMainLooper()).idle();
+                assertEquals(1, recognized.size());
+                assertFalse(finish.isEnabled());
+                assertNull(finish.getForeground());
+                int transcribing = voiceCalls.size();
+                finish.performClick();
+                assertEquals(transcribing, voiceCalls.size());
                 recognized.get(0).accept(new JSONObject(Map.of("text", "What controls are on the Ask Alpha sheet?")));
                 assertEquals("", composer.getText().toString());
                 assertEquals(4, messages.getChildCount());
@@ -2825,7 +2908,8 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertTrue(messageText(messages.getChildAt(7)).contains("Message Alpha"));
                 assertEquals("", composer.getText().toString());
                 callInstanceMethod(overlay, "toggleCurrentVoice");
-                callInstanceMethod(overlay, "toggleCurrentVoice");
+                View currentWave = getField(overlay, "sheetVoiceWaveform");
+                assertTrue(currentWave.performClick());
                 String exactDraft = "  Typed  draft\n\t";
                 composer.setText(exactDraft);
                 recognized.get(3).accept(new JSONObject(Map.of("text", "Hide Ask Alpha")));

@@ -6,7 +6,7 @@ import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlertAddress
 import ai.alphacompute.nativeapp.common.ipc.AlertSession
-import ai.alphacompute.nativeapp.common.ipc.AlertSourceSelector
+import ai.alphacompute.nativeapp.common.ipc.AlertSourceMenu
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.ipc.openScopedAlert
@@ -269,7 +269,13 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
             CompositionLocalProvider(LocalClockScreenMounts provides screenMounts) {
                 ClockScreen(
                     uiState = uiState,
-                    sourceSelector = { AlertSourceSelector(source, available, ::openStorage) },
+                    sourceSelector = {
+                        AlertSourceMenu(source, available, cover = { ClockMenuCover(true) }) { next ->
+                            if (store === this@ClockActivity.store && available == brokerProbe.alertSession.value) {
+                                openStorage(next)
+                            }
+                        }
+                    },
                     privateRing = source != null,
                     onSelectTab = store::selectTab,
                     onNewAlarm = { store.openNewAlarmDraft() },

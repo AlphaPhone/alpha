@@ -66,6 +66,8 @@ class AssistantOgParityTest {
         var finalCallback: ((String) -> Unit)? = null
         var endedCallback: (() -> Unit)? = null
         var rmsCallback: ((Float) -> Unit)? = null
+        var readyCallback: (() -> Unit)? = null
+        var audioEndedCallback: (() -> Unit)? = null
         var beginCalls = 0
         var endCalls = 0
 
@@ -83,8 +85,12 @@ class AssistantOgParityTest {
             onFinal: (String) -> Unit,
             onEnded: () -> Unit,
             onRmsLevel: (Float) -> Unit,
+            onReady: () -> Unit,
+            onAudioEnded: () -> Unit,
         ): VoiceCaptureMode {
             beginCalls += 1
+            readyCallback = onReady
+            audioEndedCallback = onAudioEnded
             partialCallback = onPartial
             finalCallback = onFinal
             endedCallback = onEnded
@@ -310,6 +316,42 @@ class AssistantOgParityTest {
         store.closeVoiceSheet()
         assertFalse(store.uiState.value.isVoiceSheetOpen)
         assertEquals(VoiceUiPhase.IDLE, store.uiState.value.voicePhase)
+    }
+
+    @Test
+    fun aQueuedRecognizerWaitsForReadinessAndOnlyItsFinalCanSubmit() {
+        val voice = LevelFakeVoiceBridge(VoiceCaptureMode.PREPARING)
+        val store = AssistantStore(RecordingTransport(), voiceBridge = voice)
+        val finals = mutableListOf<String>()
+        store.openVoiceSheet { _, words -> finals.add(words) }
+        assertEquals(VoiceUiPhase.STARTING, store.uiState.value.voicePhase)
+        val staleReady = checkNotNull(voice.readyCallback)
+        val staleEnd = checkNotNull(voice.audioEndedCallback)
+        store.toggleVoiceMicMuted()
+        store.toggleVoiceMicMuted()
+        staleReady()
+        staleEnd()
+        assertEquals(VoiceUiPhase.STARTING, store.uiState.value.voicePhase)
+        voice.readyCallback?.invoke()
+        assertEquals(VoiceUiPhase.LISTENING, store.uiState.value.voicePhase)
+        voice.partialCallback?.invoke("early words")
+        voice.rmsCallback?.invoke(0.6f)
+        voice.audioEndedCallback?.invoke()
+        voice.readyCallback?.invoke()
+        voice.partialCallback?.invoke("late words")
+        voice.rmsCallback?.invoke(0.7f)
+        assertEquals(VoiceUiPhase.TRANSCRIBING, store.uiState.value.voicePhase)
+        assertEquals(0f, store.uiState.value.voiceRmsLevel, 0.001f)
+        assertEquals("early words", store.uiState.value.voiceTranscript)
+        assertTrue(finals.isEmpty())
+        voice.finalCallback?.invoke("final words")
+        voice.finalCallback?.invoke("duplicate")
+        assertEquals(listOf("final words"), finals)
+        store.closeVoiceSheet()
+        store.openVoiceSheet()
+        voice.endedCallback?.invoke()
+        voice.readyCallback?.invoke()
+        assertEquals(VoiceUiPhase.MUTED, store.uiState.value.voicePhase)
     }
 
     @Test

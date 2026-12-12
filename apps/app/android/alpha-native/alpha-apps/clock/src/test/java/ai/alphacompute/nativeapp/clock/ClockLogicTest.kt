@@ -23,6 +23,22 @@ import org.junit.Test
 
 class ClockLogicTest {
     @Test
+    fun sourceMenuRetiresClockControlsUntilAllMenusAreGone() {
+        var changes = 0
+        val mounts = ClockScreenMounts { changes++ }
+        val source = Any()
+        val alarm = Any()
+        mounts.cover(source, true)
+        assertTrue(mounts.covered)
+        mounts.cover(alarm, true)
+        mounts.cover(source, false)
+        assertTrue(mounts.covered)
+        mounts.cover(alarm, false)
+        assertFalse(mounts.covered)
+        assertEquals(4, changes)
+    }
+
+    @Test
     fun rebootRearmsRecentInterruptionsWithoutReplayingStaleOneShots() {
         val now = 1_800_000_000_000L
         val alarm = AlarmRecord("wake", 8, 15, isRinging = true, nextTriggerEpochMs = now - 30_000L)
