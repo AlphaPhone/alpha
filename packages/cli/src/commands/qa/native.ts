@@ -25,6 +25,7 @@ export interface NativeOutcome {
   readonly verdict: "pass" | "fail" | "needs-setup";
   readonly evidence: string;
   readonly screenshot?: string;
+  readonly typingScreenshots?: readonly string[];
 }
 
 /** One criterion of native mode, as the owner stated it, and how the phone is driven to show it holds. */
@@ -825,7 +826,7 @@ export function initialBlocker(app: LiveApp, ui: LiveWindow) {
     return "Maps is using the light style. Start on the dark map with empty search so the final step restores the initial style.";
   }
   if (app === "Calendar" && ui.has("Open month picker") && ui.has("New event") && !ui.has("Save")
-    && ui.has("Some events may be missing.") && !ui.has("Checking calendars…") && !calendarDay(ui)) {
+    && ui.has("Some events may be missing.") && !ui.has("Checking calendars…") && !calendarDay(ui) && !practiceDay(ui)) {
     return "Calendar reports an incomplete read. The visible timeline could not be verified as empty.";
   }
   return undefined;
@@ -891,11 +892,11 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
   const recordTyping = !(app in unlinked);
   const readCore = () => liveWindow(adb, ALPHA_PACKAGE);
   const keyboardFrame = async () => visibleKeyboardFrame(await adb.shell("dumpsys window displays"));
+  const gestures = async () => (await adb.shell("cmd overlay lookup --user current android android:integer/config_navBarInteractionMode")).trim() === "2";
   let before = initial;
-  let screenshot: string | undefined;
-  for (const instruction of steps) {
-    const navigation = await adb.shell("cmd overlay lookup --user current android android:integer/config_navBarInteractionMode");
-    if (navigation.trim() !== "2") return fail("Select gesture navigation on the disposable emulator before recording the live journey.");
+  const typingScreenshots: string[] = [];
+  for (const [index, instruction] of steps.entries()) {
+    if (!await gestures()) return fail("Select gesture navigation on the disposable emulator before recording the live journey.");
     if (!await inFront(adb, app) || (await adb.shell("cmd role get-role-holders --user 0 android.app.role.ASSISTANT")).trim() !== ALPHA_PACKAGE) {
       return fail("Keep " + app + " in front with Alpha Core assigned as assistant.");
     }
@@ -931,18 +932,27 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
       await adb.shell("input text " + shellWord(typed));
       prefix += part;
     }
-    let draft = await waitFor(() => focusedDraft(prompt), phone.replyMs);
-    if (recordTyping && draft && screenshot === undefined && await inFront(adb, app)) {
-      screenshot = await shot(phone, id + "-typing");
-      draft = await focusedDraft(prompt);
-    }
-    const send = draft?.button("Send");
-    const keyboard = await keyboardFrame();
-    if ((recordTyping && !screenshot) || !send || !draft?.field || !await inFront(adb, app)) return fail("No exact Core draft for " + prompt);
+    const draft = await waitFor(() => focusedDraft(prompt), phone.replyMs);
+    const visibleSend = async (ui: LiveWindow | undefined) => {
+      const send = ui?.button("Send");
+      const keyboard = await keyboardFrame();
+      return ui?.field && send && keyboard && Math.max(ui.field.bottom, send.bottom) <= keyboard[1]
+        && await gestures() && await inFront(adb, app) ? send : undefined;
+    };
+    let send = await visibleSend(draft);
+    if (!send) return fail("The focused draft and Send must be above a visible keyboard with gesture navigation.");
     if ((privateDraft || step.review) && [open, draft].some((ui) => ui?.labels.some((text) => step.reply.test(text)))) {
       return fail("The previous chat already shows a draft receipt.");
     }
-    if (!keyboard || Math.max(draft.field.bottom, send.bottom) > keyboard[1]) return fail("The draft and Send must be above a visible keyboard.");
+    if (recordTyping && !privateDraft && !step.review) {
+      const file = await shot(phone, id + "-typing" + (index === 0 ? "" : "-" + (index + 1)));
+      send = await visibleSend(await focusedDraft(prompt));
+      if (!send) {
+        fs.rmSync(file);
+        return fail("The draft, keyboard or navigation changed during capture.");
+      }
+      typingScreenshots.push(file);
+    }
     await tap(adb, send);
     const answer = stableReply(step);
     const minimize = await waitFor(async () => {
@@ -965,7 +975,8 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     }
     before = step.after;
   }
-  return pass(criterion + ". Every turn showed the draft and Send above the keyboard with gesture navigation enabled.", screenshot);
+  return { ...pass(criterion + ". Every turn showed the draft and Send above the keyboard with gesture navigation enabled.", typingScreenshots[0]),
+    ...(typingScreenshots.length ? { typingScreenshots } : {}) };
 }
 
 const calendarDay: Matches = ({ has, labels, fields }) => {
@@ -977,6 +988,22 @@ const calendarDay: Matches = ({ has, labels, fields }) => {
 
 const returnToToday: LiveStep = {
   prompt: "Press Today", reply: /^Done\.$/, after: (ui) => calendarDay(ui) && ui.selectedDate?.today === true,
+};
+
+const practiceDay: Matches = ({ has, fields, selectedDate }) => selectedDate?.today === true && fields.length === 0
+  && has("Open month picker") && has("New event") && has("Willow practice") && has("All day")
+  && !has("Willow exhibition") && !has("Close event") && !has("Checking calendars…");
+const eventMenu: Matches = ({ has }) => has("Close month picker") && has("Schedule") && has("Search events") && !has("Save");
+const bothEvents: Matches = ({ has }) => has("Willow practice") && has("Willow exhibition") && has("All day") && !has("Close event");
+const schedule: Matches = (ui) => bothEvents(ui) && ui.has("Day") && ui.has("Open month picker") && !ui.has("Close search");
+const eventResults: Matches = (ui) => bothEvents(ui) && ui.field?.text === "Willow" && ui.has("Close search");
+const detailDate = new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+const practiceStep = ({ selectedDate }: LiveWindow): LiveStep => {
+  if (!selectedDate?.today) throw new LivePrerequisite("Start on Today with the local all-day practice event.");
+  const day = detailDate.format(Date.parse(selectedDate.iso));
+  return { prompt: "Press Open event in position 1", reply: /^Done\.$/,
+    after: ({ has }) => has("Close event") && has("Edit event") && has("Willow practice") && has("Paper lantern 1")
+      && has(day) && has("All day") && !has("Willow exhibition") && !has("Save") };
 };
 
 const emptyReminders: Matches = ({ has, labels }) => has("New reminder") && has("Today") && has("Scheduled") && !has("Save")
@@ -1183,6 +1210,30 @@ export const liveJourneys: readonly LiveJourney[] = [
     }],
   },
   draftJourney("New event", calendarDay, ["Cancel", "Save", "Date", "Later start"], 3, "Title", "Planning"),
+  {
+    id: "live-calendar-events", app: "Calendar", initial: practiceDay,
+    criterion: "Ask Alpha opens today's local practice on the correct date, switches Schedule back to Day, fills Search events and opens the second result by position",
+    steps: [
+      { prompt: "What controls are visible", after: practiceDay,
+        reply: /^Calendar day\s+Visible controls include (?=.*Open event in position 1\b)(?![\s\S]*(?:Willow|Paper lantern|Blue room|Open event in position 2\b))/u },
+      practiceStep,
+      { prompt: "Press Close event", reply: /^Done\.$/, after: practiceDay },
+      { prompt: "Press Open month picker", reply: /^Done\.$/, after: eventMenu },
+      { prompt: "Press Schedule", reply: /^Done\.$/, after: schedule },
+      { prompt: "What controls are available", after: schedule,
+        reply: /^Calendar schedule\s+Visible controls include (?=.*Open event in position 1\b)(?=.*Open event in position 2\b)(?=.*\bDay\b)(?![\s\S]*(?:Willow|Paper lantern|Blue room))/u },
+      { prompt: "Press Day", reply: /^Done\.$/, after: practiceDay },
+      { prompt: "Tap Open month picker", reply: /^Done\.$/, after: eventMenu },
+      { prompt: "Press Search events", reply: /^Done\.$/,
+        after: ({ has, field }) => has("Close search") && field?.text === "" && field.description === "Search events" },
+      { prompt: "Fill Search events with Willow", reply: /^Done\.$/, after: eventResults },
+      { prompt: "Describe the screen", after: eventResults,
+        reply: /^Search events\s+Visible controls include (?=.*Open event in position 2\b)(?![\s\S]*(?:Willow|Paper lantern|Blue room))/u },
+      { prompt: "Press Open event in position 2", reply: /^Done\.$/,
+        after: ({ has }) => has("Close event") && has("Willow exhibition") && has("Paper lantern 2") && !has("Willow practice") && !has("Save") },
+      { prompt: "Tap Close event", reply: /^Done\.$/, after: eventResults },
+    ],
+  },
   {
     id: "live-calendar-month", app: "Calendar", initial: calendarDay,
     criterion: "Ask Alpha selects another date in the current month, verifies the day on the timeline and returns to Today",
