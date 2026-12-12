@@ -172,6 +172,7 @@
   <activity-alias android:name=".views.Inbox" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Inbox" />
   <activity-alias android:name=".views.Telegram" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Telegram" />
   <activity-alias android:name=".views.Slack" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Slack" />
+  <activity-alias android:name=".views.Signal" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Signal" />
   <activity-alias android:name=".views.Calendar" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Calendar" />
   <activity-alias android:name=".views.Clock" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Clock" />
   <activity-alias android:name=".views.Reminders" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Reminders" />
@@ -180,6 +181,7 @@
   <activity-alias android:name=".views.Maps" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Maps" />
   <activity-alias android:name=".views.Notes" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Notes" />
   <activity-alias android:name=".views.Files" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Files" />
+  <activity-alias android:name=".views.Drive" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Drive" />
   <activity-alias android:name=".views.Workflows" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Workflows" />
   <activity-alias android:name=".views.Wallet" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Wallet" />
   <activity-alias android:name=".views.Settings" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Settings" />

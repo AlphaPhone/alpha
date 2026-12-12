@@ -964,6 +964,13 @@ filter panels, and navigate a preview. Private paths, filenames and
 drafts stay off the offer. Wallet exposes section changes and the visible
 Receive button only. It withholds account details, balances and transfers.
 
+In the launcher's Drive, only public navigation buttons in the foremost
+panel are available. A search page replaces the underlying folder, and an
+open sheet replaces that page. The screen description leaves out account
+information, file names, document text, fields and dialog contents.
+Searching, reading files and making changes still require the phone's
+[Drive approval](../drive/agent.md), even under Direct.
+
 In a connected Slack workspace, the agent can search, use filters,
 refresh and find a person. A loaded channel or thread can offer a
 reviewed unsent draft. Changing the account, chat or thread invalidates

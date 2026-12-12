@@ -45,6 +45,7 @@ export function DriveSubTabs<T extends string>({ tabs, active, onSelect, ariaLab
             key={tab.id}
             type="button"
             role="tab"
+            data-alpha-drive-navigation={isActive ? undefined : ""}
             aria-selected={isActive}
             onClick={() => onSelect(tab.id)}
             className={cn(
@@ -120,6 +121,7 @@ export function DriveSortViewBar({ sortBy, sortAsc, viewMode, onOpenSort, onChan
     <div className={cn("flex shrink-0 items-center justify-between py-1.5 pr-3 pl-4", className)}>
       <button
         type="button"
+        data-alpha-drive-navigation=""
         onClick={onOpenSort}
         className={cn(focusRing, "inline-flex min-h-9 items-center gap-1.5 rounded-md pr-2 pl-1 text-meta font-semibold text-drive-muted hover:bg-drive-fg/6")}
       >
@@ -129,6 +131,7 @@ export function DriveSortViewBar({ sortBy, sortAsc, viewMode, onOpenSort, onChan
       <div role="group" aria-label="Layout" className="inline-flex items-center overflow-hidden rounded-full border border-drive-border bg-drive-bg">
         <button
           type="button"
+          data-alpha-drive-navigation={viewMode === "list" ? undefined : ""}
           aria-label="List view"
           aria-pressed={viewMode === "list"}
           onClick={() => onChangeViewMode("list")}
@@ -142,6 +145,7 @@ export function DriveSortViewBar({ sortBy, sortAsc, viewMode, onOpenSort, onChan
         </button>
         <button
           type="button"
+          data-alpha-drive-navigation={viewMode === "grid" ? undefined : ""}
           aria-label="Grid view"
           aria-pressed={viewMode === "grid"}
           onClick={() => onChangeViewMode("grid")}

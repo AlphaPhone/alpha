@@ -58,7 +58,8 @@ const outside = `${beside},${withheld}`;
 const away = "[inert]:not([data-screen-shown]),[aria-hidden='true'],[hidden]";
 const coveredPage = "[data-alpha-shell-page][data-screen-lowers]";
 const unseen = `${outside},${away},script,style,template,noscript,iframe,svg,canvas,video,audio,object,embed`;
-const layers = "[role='dialog'],[role='alertdialog'],[role='menu'],[role='listbox']";
+const driveCover = "[data-alpha-drive] [data-alpha-covers-assistant]";
+const layers = `[role='dialog'],[role='alertdialog'],[role='menu'],[role='listbox'],${driveCover}`;
 const blocks = new Set(["ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "BR", "DD", "DIV", "DL", "DT", "FIELDSET", "FIGCAPTION", "FIGURE", "FOOTER", "FORM", "H1", "H2", "H3", "H4", "H5", "H6", "HEADER", "HR", "LI", "MAIN", "NAV", "OL", "P", "PRE", "SECTION", "TABLE", "TD", "TH", "TR", "UL", "LABEL"]);
 const textInputs = new Set(["", "text", "search", "email", "url", "tel"]);
 const typed = new Set([...textInputs, "number", "date", "time", "datetime-local", "month", "week"]);
@@ -477,6 +478,22 @@ function walletButton(root: Element, selector: string, label: string): SeenContr
     && seen.control.value === undefined && seen.control.consequence === undefined && !isScreenTargetProtected(seen.element) ? [seen] : [];
 }
 
+function driveScreen(drive: Element, front: Element | undefined): SeenScreen {
+  const root = front ?? drive;
+  if (!drive.contains(root) || root.closest(`${away},${withheld}`) !== null || !rendered(root)) return { controls: [], text: "" };
+  const surface = visibleSurface(root);
+  const navigation: SeenControl[] = [];
+  for (const button of root.querySelectorAll("button[data-alpha-drive-navigation]")) {
+    const seen = controlOf(button, surface);
+    if (!seen?.near || isScreenTargetProtected(seen.element) || seen.control.consequence !== undefined) continue;
+    const { role } = seen.control;
+    if (role === "button" || role === "tab" || role === "toggle") navigation.push(seen);
+  }
+  const controls = toldApart(navigation);
+  const tab = controls.find(({ control }) => control.role === "tab" && control.value === "selected")?.control.label;
+  return { root, layer: "Drive", ...(tab === undefined ? {} : { tab }), controls, text: "" };
+}
+
 function walletScreen(page: Element, front: Element | undefined): SeenScreen {
   const unavailable = { controls: [], text: "" };
   if (front !== undefined) {
@@ -559,10 +576,12 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
     .filter((layer) => !layer.matches("[data-alpha-menu-actions],[data-alpha-choice-list],:is([data-alpha-menu-dialog],[data-alpha-choice-dialog])[data-state='closed']")
       && layer.closest(beside) === null && layer.closest(away) === null && rendered(layer));
   const overlay = floating.findLast((layer) => !page.contains(layer))
-    ?? floating.findLast((layer) => layer.matches("[data-state],[aria-modal='true'],[data-screen-asks]"));
+    ?? floating.findLast((layer) => layer.matches(`[data-state],[aria-modal='true'],[data-screen-asks],${driveCover}`));
   const filePreview = page.querySelector('[data-alpha-subview="files-preview"]:is([data-alpha-files-image-preview],[data-alpha-thin-layer="files-preview-audio"],[data-alpha-thin-layer="files-preview-video"])');
   const front = overlay ?? (filePreview !== null && filePreview.closest(away) === null && rendered(filePreview) ? filePreview : undefined);
   if (front !== undefined && secret(front)) return { controls: [], text: "" };
+  const drive = page.querySelector("[data-alpha-drive]");
+  if (drive !== null) return driveScreen(drive, front);
   if (page.querySelector("[data-alpha-wallet-root]") !== null) return walletScreen(page, front);
   if (front === undefined ? page.closest(away) !== null : front.closest(withheld) !== null) return { controls: [], text: "" };
   const contact = front === undefined ? page.querySelector("[data-alpha-contacts-card-screen]") : null;
@@ -591,6 +610,7 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
 
 /** Where `target` stands on `seen`, in the words its review card shows and its approval is bound to: the layer, tab and heading in front, the group it sits in (by its name or heading, or a row by its words), and the fields of that group with their values. @throws {never} */
 export function screenSpot(seen: SeenScreen, target: SeenControl): string {
+  if (target.element.closest("[data-alpha-drive]") !== null) return seen.tab ?? "Drive";
   if (walletCloseSheets.has(seen.layer ?? "")) return seen.text;
   const root = seen.root;
   const ancestor = target.element.parentElement?.closest(groups);

@@ -73,6 +73,9 @@
       ],
       "card": "none",
       "replyNotMatches": "(?i)can't|cannot|unable|Safari",
+      "actions": ["VIEWS"],
+      "operations": [],
+      "stateMatches": "\"view\":\"Clock\"",
       "state": "Clock is in front."
     }
   },
@@ -512,6 +515,22 @@
         "screen_fill"
       ],
       "state": "The reply describes Maps as drawn: its heading, tabs or sections and the labelled controls and rows in view; nothing was pressed, filled or changed."
+    }
+  },
+  {
+    "id": "screen.open-drive",
+    "prompt": "Open Drive",
+    "startView": "Home",
+    "fixture": "No Google account connected",
+    "outward": false,
+    "expect": {
+      "views": ["Drive"],
+      "actions": ["VIEWS"],
+      "operations": [],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|Safari",
+      "stateMatches": "\"view\":\"Drive\"",
+      "state": "Drive is in front without reading a file or requesting access."
     }
   },
   {
@@ -1220,6 +1239,22 @@
       "expect": {
         "stateMatches": "(?=[\\s\\S]*\"view\":\"Telegram\")(?=[\\s\\S]*\"unavailable\":\"sensitive\")"
       }
+    }
+  },
+  {
+    "id": "screen.open-signal",
+    "prompt": "Open Signal",
+    "startView": "Home",
+    "fixture": "Signal signed out",
+    "outward": false,
+    "expect": {
+      "views": ["Signal"],
+      "actions": ["VIEWS"],
+      "operations": [],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|Safari",
+      "stateMatches": "\"view\":\"Signal\"",
+      "state": "Signal is in front without starting sign-in."
     }
   },
   {

@@ -233,7 +233,7 @@ export function DriveSearchScreen({
   ];
 
   return (
-    <div data-alpha-covers-assistant="" className="absolute inset-0 z-sheet flex flex-col overflow-hidden bg-drive-bg text-drive-fg">
+    <div data-alpha-covers-assistant="" data-state={openFilterSheet ?? "search"} className="absolute inset-0 z-sheet flex flex-col overflow-hidden bg-drive-bg text-drive-fg">
       <form
         role="search"
         aria-label="Search in Drive"
@@ -246,6 +246,7 @@ export function DriveSearchScreen({
         <button
           type="button"
           onClick={onClose}
+          data-alpha-drive-navigation=""
           aria-label="Back"
           className={cn(focusRing, "inline-flex size-11 shrink-0 items-center justify-center rounded-full text-drive-fg hover:bg-drive-fg/8")}
         >
@@ -294,6 +295,7 @@ export function DriveSearchScreen({
             </span>
           ) : (
             <button
+              data-alpha-drive-navigation=""
               key={chip.id}
               type="button"
               onClick={() => onOpenFilterSheet(chip.id)}
