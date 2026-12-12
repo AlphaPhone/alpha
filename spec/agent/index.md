@@ -1738,6 +1738,14 @@ corresponding fixed public headings. When the observation is partial, the
 answer says so. It leaves draft values and descriptive body text out of that
 answer and makes no device proposal.
 
+For a read-only question about the panel or fields in front, the local
+model can select relevant information from a short list of public labels
+and roles tied to the current device turn. Only a known public heading
+that matches the open panel can name it. The phone gives this request no
+tools, field contents or previous screen. It checks the selection before
+showing an answer. A selection outside the offered list cannot introduce
+a new label, claim an action or change anything on screen.
+
 ```quint
 pure val localTextProvider: str = "alpha-local-llm"
 pure def brainPin(localMode: bool, transport: bool): str = if (localMode) localTextProvider else ""
