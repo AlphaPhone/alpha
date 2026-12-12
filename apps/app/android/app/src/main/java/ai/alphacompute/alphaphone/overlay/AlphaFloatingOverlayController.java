@@ -6728,10 +6728,8 @@ public final class AlphaFloatingOverlayController implements
             inputField.setSelection(initialQuery.length());
         }
         if (action == PillAction.TALK) {
-            clearPendingKeyboardFocus();
             startSheetVoiceMode();
         } else if (action == PillAction.SEND && inputField != null && inputField.length() > 0) {
-            clearPendingKeyboardFocus();
             submitCurrentInput(Submission.SUGGESTED);
         } else if (wantsKeyboard && inputField != null) {
             showSoftKeyboard(inputField);
@@ -6753,9 +6751,9 @@ public final class AlphaFloatingOverlayController implements
         }
 
         @Override public void onWindowFocusChanged(boolean focused) {
-            if (pendingKeyboard != this || !focused) return;
+            if (pendingKeyboard != this) return;
             editor.removeCallbacks(this);
-            editor.post(this);
+            if (focused) editor.post(this);
         }
 
         @Override public void run() {
