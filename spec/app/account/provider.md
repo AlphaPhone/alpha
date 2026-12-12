@@ -28,6 +28,11 @@ beside the sign-in, which mail, Calendar and Slack need whatever the model.
 > sends, before I choose. If I select my own key and it becomes unavailable,
 > I want Alpha to stop the request and leave me in control of where to send it.
 
+On Android, a downloaded model that requires more RAM than this phone
+has says **Needs more RAM**. The owner can remove the file. Download
+and Activate stay unavailable until the phone meets the minimum. A
+failure to run locally never sends the request to a paid provider.
+
 ### The provider is undecided, Cloud or the owner's own key, with the keys saved and the phone's revision of that choice
 
 It holds the read of the phone's provider status, the request in flight

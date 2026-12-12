@@ -309,6 +309,18 @@ it('Moves to the next request after each decision (spec/app/approvals/proposal.m
   expect(new Set([first, next, await decline.getAttribute("data-req-id")]).size).toBe(3);
 });
 
+it('Keeps incompatible downloads removable and out of use (spec/app/account/provider.md, "Story: See where my requests go")', async () => {
+  const { phone, scenario } = await preview("index");
+  await scenario("model-memory");
+  const installed = phone.locator('[data-proto-id="ai-model-gemma-4-e2b-it-q4"]');
+  await installed.getByText("Needs more RAM").waitFor();
+  expect(await installed.getByText("Ready", { exact: true }).count()).toBe(0);
+  expect(await installed.getByRole("button", { name: "Activate" }).isDisabled()).toBe(true);
+  expect(await installed.getByRole("button", { name: /Delete/ }).isEnabled()).toBe(true);
+  const absent = phone.locator('[data-proto-id="ai-model-qwen3.5-4b-q4"]');
+  expect(await absent.getByRole("button", { name: "Download" }).isDisabled()).toBe(true);
+});
+
 it('Shows the installed model only while it is active on this phone (spec/app/account/provider.md, "Story: See where my requests go")', async () => {
   const { phone } = await preview("account");
   await phone.getByRole("tab", { name: "AI", exact: true }).click();
