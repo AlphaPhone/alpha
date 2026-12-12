@@ -1981,7 +1981,10 @@ sys.exit(2)
     );
     expect(cfScript).toContain("storage -T cvd-host_package.tar.gz");
     expect(cfScript).toContain("--require-release-signer");
-    expect(cfPlan.data.plan.commands.flashLocal.join(" ")).toContain("cvd start --start_webrtc=true");
+    expect(cfPlan.data.plan.commands.flashLocal).toContain("command -v cvd");
+    expect(cfPlan.data.plan.commands.flashLocal.at(-1)).toBe(
+      'ANDROID_HOST_OUT="$PWD" ANDROID_PRODUCT_OUT="$PWD" cvd start --start_webrtc=true --daemon',
+    );
 
     const badTarget = createRecorder();
     expect(await runCli({
