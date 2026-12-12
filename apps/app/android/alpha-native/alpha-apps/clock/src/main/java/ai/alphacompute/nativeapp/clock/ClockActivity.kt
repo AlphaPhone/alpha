@@ -313,7 +313,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                     onOpenAddCity = { store.openAddCitySheet() },
                     onCloseAddCity = store::closeAddCitySheet,
                     onCitySearchChange = store::updateCitySearch,
-                    onAddCity = { city -> store.addWorldCity(city.city, city.region, city.timeZoneId) },
+                    onAddCity = { store.selectCity(it) },
                     onRemoveCity = { store.removeWorldCity(it) },
                     onOpenExactAlarmSettings = ::openExactAlarmSettings,
                     onDismissStatusBanner = store::clearStatusBanner,

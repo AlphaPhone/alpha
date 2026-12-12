@@ -420,6 +420,11 @@ public final class ThinNotesObservation {
         return "files-scan-document".equals(layer) && label != null && READ_SCANNER_PAGE.matcher(label).matches();
     }
 
+    public static boolean addsClockCity(String layer, String role, String label) {
+        return "clock-add-city".equals(layer) && "button".equals(role)
+            && label != null && CLOCK_CITY_RESULT_LABEL.matcher(label).matches();
+    }
+
     public static boolean movesFilesScannerPage(String layer, String role, String label) {
         return "files-scan-document".equals(layer) && "button".equals(role)
             && label != null && SCAN_MOVE_LABEL.matcher(label).matches();
@@ -999,8 +1004,8 @@ public final class ThinNotesObservation {
                     videoSoundSeen = true;
                 }
                 boolean cityResult = label.regionMatches(true, 0, CLOCK_CITY_RESULT_PREFIX, 0, CLOCK_CITY_RESULT_PREFIX.length());
-                if (cityResult && (!cityPicker || !"button".equals(role) || control.length() != 3 || id == null
-                    || disabled || consequence != null || !CLOCK_CITY_RESULT_LABEL.matcher(label).matches())) return null;
+                if (cityResult && (!addsClockCity(layer, role, label) || control.length() != 3 || id == null
+                    || disabled || consequence != null)) return null;
                 boolean cityOptions = label.regionMatches(true, 0, CLOCK_CITY_OPTIONS_PREFIX, 0, CLOCK_CITY_OPTIONS_PREFIX.length());
                 if (cityOptions && (!signedClock || !"clock-world".equals(layer) || !CLOCK_CITY_OPTIONS_LABEL.matcher(label).matches()
                     || !"button".equals(role) || control.length() != 3 || id == null)) return null;

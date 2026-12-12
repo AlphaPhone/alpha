@@ -959,7 +959,7 @@ class CalendarStore(
 
     fun chooseMonthDay(date: LocalDate) {
         selectDate(date)
-        closeCalendarPanel()
+        selectViewMode(CalendarViewMode.DAY)
     }
 
     fun shiftMonthPicker(delta: Int) {

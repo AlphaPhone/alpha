@@ -1,5 +1,7 @@
 package ai.alphacompute.nativeapp.calendar
 
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -239,6 +241,7 @@ fun CalendarScreen(
     onOpenSearch: () -> Unit,
     onEditSearch: (String) -> Unit,
     onChooseMonthDay: (LocalDate) -> Unit,
+    monthDays: ScreenPlacements<CalendarPanel>,
     onShiftMonth: (Int) -> Unit,
     onSyncNow: () -> Unit,
     onOpenEvent: (String) -> Unit,
@@ -425,6 +428,7 @@ fun CalendarScreen(
                     onPrevMonth = { onShiftMonth(-1) },
                     onNextMonth = { onShiftMonth(1) },
                     onSelectDate = onChooseMonthDay,
+                    monthDays = monthDays,
                 )
             }
 
@@ -781,6 +785,7 @@ private fun OgCalendarMonthPanel(
     onPrevMonth: () -> Unit,
     onNextMonth: () -> Unit,
     onSelectDate: (LocalDate) -> Unit,
+    monthDays: ScreenPlacements<CalendarPanel>,
 ) {
     val grid = remember(visibleMonth) { CalendarDateMath.buildMonthGridMondayFirst(visibleMonth) }
     val weeks = remember(grid, visibleMonth) {
@@ -932,10 +937,14 @@ private fun OgCalendarMonthPanel(
                         val isSelected = date == selectedDate
                         val isToday = date == today
                         val hasEvents = date in eventDates
+                        val placement = if (inMonth && !isSelected && CalendarDateMath.supports(date)) {
+                            Modifier.screenPlacement(monthDays, CalendarPanel.Month, date.toString())
+                        } else Modifier
 
                         Column(
                             modifier = Modifier
                                 .weight(1f)
+                                .then(placement)
                                 .clip(RoundedCornerShape(10.dp))
                                 .calendarDay(date, today, isSelected, onSelectDate, hasEvents)
                                 .padding(vertical = 3.dp),

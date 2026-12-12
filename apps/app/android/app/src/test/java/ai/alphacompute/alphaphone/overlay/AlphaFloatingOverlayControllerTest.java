@@ -1354,6 +1354,17 @@ public final class AlphaFloatingOverlayControllerTest {
         var calendar = new ComponentName("ai.alphacompute.native.calendar", "ai.alphacompute.nativeapp.calendar.CalendarActivity");
         var searchButton = nativeAction("calendar", "calendar-month", "button", "Search events");
         assertNotNull(AlphaNativeScreen.Offer.parse(calendar, List.of(searchButton), 1));
+        var month = new ArrayList<DirectAction>();
+        month.add(searchButton);
+        for (int day = 1; day <= 31; day++) month.add(nativeAction("calendar", "calendar-month", "button", "Choose day " + day));
+        var grid = AlphaNativeScreen.Offer.parse(calendar, month, 1);
+        assertNotNull(grid);
+        assertTrue(grid.summary().contains("Choose day 31"));
+        for (String day : List.of("0", "01", "32", "1, has events")) {
+            assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(nativeAction("calendar", "calendar-month", "button", "Choose day " + day)), 1));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(nativeAction("calendar", "calendar-day", "button", "Choose day 1")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(nativeAction("calendar", "calendar-month", "field", "Choose day 1")), 1));
         var searchField = nativeAction("calendar", "calendar-search", "field", "Search events");
         assertNotNull(AlphaNativeScreen.Offer.parse(calendar, List.of(searchField), 2));
         assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(searchButton, searchField), 2));
@@ -1381,9 +1392,24 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
-    // spec/app/clock/index.md, "Story: Move between Clock tabs and sheets"
+    // spec/app/clock/index.md, "Story: Move between Clock tabs and sheets"; spec/app/clock/world.md, "Adding a city appends it once while under the limit"
     @Test public void keepsNativeClockTimerAndAlarmFieldsOnTheirOwnDrafts() throws Exception {
         var clock = new ComponentName("ai.alphacompute.native.clock", "ai.alphacompute.nativeapp.clock.ClockActivity");
+        var search = nativeAction("clock", "clock-add-city", "field", "Search cities");
+        String label = "Add city in result position 2";
+        var city = nativeAction("clock", "clock-add-city", "button", label);
+        var picker = AlphaNativeScreen.Offer.parse(clock, List.of(search, city), 1);
+        assertNotNull(picker);
+        assertTrue(picker.summary().contains(label));
+        assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(city), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(nativeAction("clock", "clock-world", "button", label)), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(search, nativeAction("clock", "clock-add-city", "field", label)), 1));
+        for (String position : List.of("0", "01", "1000", "2 London")) {
+            assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(search,
+                nativeAction("clock", "clock-add-city", "button", "Add city in result position " + position)), 1));
+        }
+        city.getExtras().putString("query", "London");
+        assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(search, city), 1));
         var alarms = AlphaNativeScreen.Offer.parse(clock, List.of(
             nativeAction("clock", "clock-alarms", "button", "New alarm")), 1);
         assertNotNull(alarms);

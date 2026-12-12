@@ -414,10 +414,12 @@ class CalendarLogicTest {
         store.refreshLocalCalendar()
         val caller = Any()
         var visibleControls = emptySet<CalendarDraftControl>()
-        var mounted = CalendarScreenFrame(store.uiState.value, fixedToday, visibleControls)
+        var days = emptySet<LocalDate>()
+        fun rendered() = CalendarScreenFrame(store.uiState.value, fixedToday, visibleControls, days)
+        var mounted = rendered()
         val actions = ScreenActions<Any, CalendarScreenFrame> {
             store.calendarScreenSurface(it) { matches ->
-                mounted = CalendarScreenFrame(store.uiState.value, fixedToday, visibleControls)
+                mounted = rendered()
                 if (matches(mounted)) true else null
             }
         }
@@ -430,11 +432,33 @@ class CalendarLogicTest {
         val dayOffer = offer()
         assertEquals("calendar-day", dayOffer.layer)
         assertFalse(dayOffer.targets.any { it.label == CalendarViewMode.AGENDA.label || it.label == NEXT_PERIOD_LABEL })
+        days = setOf(fixedToday, fixedToday.plusDays(1), fixedToday.withDayOfMonth(1).minusDays(1))
         assertEquals(true, press(OPEN_MONTH_PICKER_LABEL))
         assertEquals("calendar-month", offer().layer)
         assertFalse(offer().targets.any { it.label == NEW_EVENT_LABEL })
+        assertEquals(listOf("Choose day 9"), offer().targets.map { it.label }.filter { it.startsWith("Choose day ") })
+        val hiddenDay = offer().targets.single { it.label == "Choose day 9" }.id
+        days = emptySet()
+        mounted = rendered()
+        assertEquals(false, actions.perform(caller, mounted, hiddenDay, ScreenInput.Press))
+        assertFalse(offer().targets.any { it.label == "Choose day 9" })
+        days = setOf(fixedToday.plusDays(1))
+        mounted = rendered()
+        val oldMonth = offer().targets.single { it.label == "Choose day 9" }.id
+        days = setOf(fixedToday.plusMonths(1).plusDays(1))
         assertEquals(true, press(NEXT_PERIOD_LABEL))
+        assertEquals(false, actions.perform(caller, mounted, oldMonth, ScreenInput.Press))
         assertEquals(fixedToday.plusMonths(1), store.uiState.value.selectedDate)
+        val priorVisit = offer().targets.single { it.label == "Choose day 9" }.id
+        store.closeCalendarPanel()
+        store.openMonthPicker()
+        assertEquals(false, actions.perform(caller, mounted, priorVisit, ScreenInput.Press))
+        mounted = rendered()
+        assertEquals(true, press("Choose day 9"))
+        assertEquals(LocalDate.of(2027, 1, 9), store.uiState.value.selectedDate)
+        assertEquals("calendar-day", offer().layer)
+        assertFalse(offer().targets.any { it.label == "Choose day 9" })
+        assertEquals(true, press(OPEN_MONTH_PICKER_LABEL))
         assertEquals(true, press(SEARCH_EVENTS_LABEL))
         assertEquals("calendar-search", offer().layer)
         assertEquals(true, fill(SEARCH_EVENTS_LABEL, "Dental office"))
@@ -448,6 +472,14 @@ class CalendarLogicTest {
         assertEquals(true, press(CalendarViewMode.AGENDA.label))
         assertEquals(CalendarViewMode.AGENDA, store.uiState.value.viewMode)
 
+        days = setOf(LocalDate.of(2027, 1, 8))
+        assertEquals(true, press(OPEN_MONTH_PICKER_LABEL))
+        assertEquals(true, press("Choose day 8"))
+        assertEquals(fixedToday.plusMonths(1), store.uiState.value.selectedDate)
+        assertEquals(CalendarPanel.Closed, store.uiState.value.panel)
+        assertEquals("calendar-day", offer().layer)
+        assertEquals(true, press(OPEN_MONTH_PICKER_LABEL))
+        assertEquals(true, press(CalendarViewMode.AGENDA.label))
         visibleControls = setOf(CalendarDraftField.TITLE)
         assertEquals(true, press(NEW_EVENT_LABEL))
         val initialDraft = requireNotNull(store.uiState.value.draft)

@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.calendar
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import java.time.LocalDate
+import java.time.YearMonth
 
 internal const val NEW_EVENT_LABEL = "New event"
 internal const val TODAY_LABEL = "Today"
@@ -21,6 +22,7 @@ class CalendarScreenFrame(
     val state: CalendarUiState,
     val today: LocalDate,
     val visibleDraftControls: Set<CalendarDraftControl>,
+    val visibleMonthDays: Set<LocalDate> = emptySet(),
 )
 
 internal fun CalendarStore.calendarScreenSurface(
@@ -115,6 +117,17 @@ internal fun CalendarStore.calendarScreenSurface(
                 openCalendarSearch()
                 confirmState(onPanel(CalendarPanel.Search()))
             })
+            for (date in frame.visibleMonthDays.sorted()) {
+                if (YearMonth.from(date) != state.visibleMonth || date == state.selectedDate || !CalendarDateMath.supports(date)) continue
+                add(ScreenControl.Button("Choose day ${date.dayOfMonth}") {
+                    if (uiState.value !== state) return@Button false
+                    chooseMonthDay(date)
+                    confirmState {
+                        isLanding(it) && it.panel == CalendarPanel.Closed && it.viewMode == CalendarViewMode.DAY && it.selectedDate == date &&
+                            it.visibleMonth == state.visibleMonth && it.screenRevision > state.screenRevision
+                    }
+                })
+            }
         } else {
             add(ScreenControl.Button(OPEN_MONTH_PICKER_LABEL) {
                 openMonthPicker()
