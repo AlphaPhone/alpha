@@ -48,7 +48,7 @@
     "id": "settings-system.open-billing",
     "prompt": "Go to my billing settings",
     "startView": "Home",
-    "fixture": "signed in to Alpha Cloud; Settings admits its account section",
+    "fixture": "signed in to a metered Alpha Cloud account with a visible credit balance. Settings admits its account section.",
     "outward": false,
     "expect": {
       "forbidOperations": [

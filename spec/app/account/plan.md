@@ -316,10 +316,10 @@ pure def sometimesUnavailableWithNoRecord(p: Plan): bool = p.standing == Unavail
 pure def sometimesTheSignInIsRefused(p: Plan): bool = p.standing == Rejected
 ```
 
-## Story: Add funds when Cloud refuses for billing
+## Story: Manage my plan when Cloud refuses for billing
 
 > As the owner, I want to be told when Cloud refuses a request because of
-> billing, and to add funds or choose a plan from there.
+> billing, and to choose a plan or manage my existing billing details from there.
 
 ### A request Cloud refused for billing under the current sign-in turns Cloud AI off until a check made after it admits the account again
 

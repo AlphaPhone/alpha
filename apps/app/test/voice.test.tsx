@@ -3927,7 +3927,7 @@ describe('Voice follows in-app sign-out immediately (spec/app/voice/index.md, "S
     return runtime;
   }
 
-  // spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing"; spec/app/voice/index.md, "A turn Cloud refuses because the account is out of funds ends voice quietly, as Stop does"
+  // spec/app/account/plan.md, "Story: Manage my plan when Cloud refuses for billing"; spec/app/voice/index.md, "A turn Cloud refuses because the account is out of funds ends voice quietly, as Stop does"
   it("applies a live speech refusal only to the sign-in that opened the relay, even before the bridge reports a changed key", async () => {
     const world = { ...scene(), phone: true, signedIn: true };
     world.voice.onDevice = false;

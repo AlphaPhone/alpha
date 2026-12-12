@@ -224,7 +224,7 @@ function renderHomeView(S, ctx) {
         </div>
       </div>` : ""}
       ${showPlan ? `<div role="status" class="home-plan-notice">
-        <span>${notice === "NeedsPlan" ? "Cloud AI is off. Choose a plan or add funds in Account." : "You’re offline. Alpha is using your last verified plan."}</span>
+        <span>${notice === "NeedsPlan" ? "Cloud AI is off. Choose a plan in Account." : "You’re offline. Alpha is using your last verified plan."}</span>
         ${ui.button({ label: "Dismiss", variant: "ghost", act: "home-dismiss-plan", attrs: {
           "aria-label": "Dismiss plan notice", "data-quint": "dismissHomeNotice",
           "data-story": 'spec/app/account/plan.md, "Story: Be told on Home when AI is off"',

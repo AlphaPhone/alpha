@@ -241,47 +241,6 @@ function OffersAndInvoices({
   );
 }
 
-/** Opens a funding visit for an account that pays by usage. */
-function AddCredits({ billing, signIn, elsewhere }: {
-  readonly billing: ReturnType<typeof useBilling>;
-  readonly signIn: number;
-  readonly elsewhere: boolean;
-}) {
-  const [fundsAmount, setFundsAmount] = useState("20");
-  const addFunds = { type: "addFunds", amount: Math.round(Number(fundsAmount)), signIn, origin: "ByOwner", elsewhere, now: untimed } as const;
-  const canAddFunds = Number.isFinite(addFunds.amount) && billing.can(addFunds);
-  return (
-    <Card className="space-y-3 p-4">
-      <CardTitle>Add credits</CardTitle>
-      <form
-        noValidate
-        className="flex items-end gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (canAddFunds) void billing.send(addFunds);
-        }}
-      >
-        <div className="flex-1 space-y-1">
-          <Label htmlFor="account-funds-amount">Amount ($5 - $1000)</Label>
-          <Input
-            id="account-funds-amount"
-            inputMode="numeric"
-            value={fundsAmount}
-            onChange={(event) => setFundsAmount(event.target.value)}
-          />
-        </div>
-        <Button
-          type="submit"
-          size="sm"
-          disabled={!canAddFunds}
-        >
-          Add funds
-        </Button>
-      </form>
-    </Card>
-  );
-}
-
 /** Plan standing, checkout, invoices, plan changes, gift/promo code redemption, and referrals view. */
 export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
   const session = useTimed(runtime, useSession);
@@ -317,6 +276,9 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
   const checkPayment = { type: "checkPayment", now: untimed } as const;
   const changeBusy = chgState.step !== "Idle" || chgState.unsettled || chgState.leave.showing;
   const codesBusy = codeState.redeem.outcome === "Sent" || codeState.apply.outcome === "Sent" || codeState.unsettled;
+  const eligible = ownerCurrent && shelf.snapshot?.account.status === "active" &&
+    (managingSubscription !== undefined || (offersCurrent && shelf.invoices.length > 0));
+  const manage = { type: "manageBilling", signIn, origin: "ByOwner", elsewhere: changeBusy || codesBusy, eligible, now: untimed } as const;
   const review = billState.review.tag === "PurchaseReview" ? billState.review : undefined;
   const reviewedOffer = review
     ? shelf.offers.find((offer) => (offer.key === "pro_monthly" ? "Pro" : "Plus") === review.tier)
@@ -504,7 +466,12 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
         billing={billing}
       />
 
-      {ownerCurrent && meteredUsage && <AddCredits key={`funds-${signIn}`} billing={billing} signIn={signIn} elsewhere={changeBusy || codesBusy} />}
+      {eligible && (
+        <Button size="sm" variant="secondary" consequence="outward" disabled={!billing.can(manage)}
+          onClick={() => { void billing.send(manage); }}>
+          Manage billing
+        </Button>
+      )}
 
       {ownerCurrent && codeState.authority === shelf.identity?.credentialId && (
         <CodesCard key={signIn} showRedemption={meteredUsage} runtime={runtime} signIn={signIn} elsewhere={billingBusy || changeBusy} />

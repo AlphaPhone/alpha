@@ -4,6 +4,7 @@ import { Button, Input, Spinner } from "@repo/ui";
 import { Effect, type Layer } from "effect";
 import { useState } from "react";
 import { useMachine } from "../../gen/app__account__change.react.ts";
+import { useMachine as useBilling } from "../../gen/app__account__billing.react.ts";
 import * as Change from "../../gen/app__account__change.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import type { AccountWrites } from "./profile.vibe";
@@ -17,6 +18,7 @@ type Props = Pick<Shown<Services>, "runtime"> & {
   readonly subscription: SnapshotSubscription;
   readonly offers: readonly PlanOffer[];
   readonly refresh: () => void;
+  readonly manageBilling: Effect.Effect<boolean, never, Services>;
 };
 
 const currency = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
@@ -30,7 +32,8 @@ const notices: Record<Change.Notice, string> = {
 };
 
 /** Controls and reviews for the authenticated owner’s active subscription. */
-export function ManagePlan({ runtime, subscription, offers, refresh }: Props) {
+export function ManagePlan({ runtime, subscription, offers, refresh, manageBilling }: Props) {
+  const billing = useBilling(runtime);
   const { state, can, send } = useMachine(runtime);
   const [code, setCode] = useState("");
   const [checking, setChecking] = useState(false);
@@ -46,6 +49,9 @@ export function ManagePlan({ runtime, subscription, offers, refresh }: Props) {
   const invoice = view.payment?.command.subscriptionId === subscription.id && (state.unsettled || state.notice === "FinishPayment");
   const target = subscription.planKey === "plus_monthly" ? "pro_monthly" : "plus_monthly";
   const next = offers.find((offer) => offer.key === target);
+  const bill = billing.state;
+  const portal = bill?.goal === "Portal";
+  const visiting = bill?.visit.open === true;
   const working = checking || state.step === "Quoting" || state.step === "Settling";
   const eligibleChange = next !== undefined && subscription.status === "active" && subscription.pendingPlanKey === null;
   const showControls = Change.quiet(state) && !requiresOwner && state.notice !== "FinishPayment";
@@ -89,7 +95,12 @@ export function ManagePlan({ runtime, subscription, offers, refresh }: Props) {
       <p className="text-sm text-muted-foreground">
         {subscription.cancelAtPeriodEnd ? "Ends" : "Renews"} {date.format(subscription.periodEnd)}
       </p>
-      {showControls && <div className="flex flex-wrap gap-2">
+      {portal && visiting && <Button variant="ghost" onClick={() => void billing.send({ type: "stopWaiting", now: 0 })}>Stop waiting</Button>}
+      {portal && bill.notice === "BrowserUnopened" && <p role="status" className="text-sm">Could not open billing. Sign in again and retry.</p>}
+      {showControls && !visiting && <div className="flex flex-wrap gap-2">
+        <Button variant="secondary" disabled={working || !bill || bill.pending || bill.unsettled} onClick={() => runtime.runFork(manageBilling)}>
+          Manage billing
+        </Button>
         {eligibleChange && <Button variant="secondary" disabled={working} onClick={() => act(target === "pro_monthly" ? "Upgrade" : "Downgrade")}>
           Switch to {next.name}
         </Button>}

@@ -706,7 +706,7 @@ function spokenTurnFailure(result: TurnResult | undefined): {
   return { kind, fix, waitMs, cutOff, ...(messageId === undefined || messageId === "" ? {} : { messageId }) }
 }
 
-// spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing"
+// spec/app/account/plan.md, "Story: Manage my plan when Cloud refuses for billing"
 /** Retire only this voice turn. Its refusal and funding action belong to the sign-in charged for the request. */
 effect function stopForFunds(session: number, turn: number, chargedTo: number | undefined, messageId?: string): Extract<Voice.Event, { type: "refusedForFunds" }>!!(Voice.Machine | Shell.Machine) {
   const stopped = { type: "refusedForFunds", session, turn } as const
