@@ -45,7 +45,7 @@ export function DriveSubTabs<T extends string>({ tabs, active, onSelect, ariaLab
             key={tab.id}
             type="button"
             role="tab"
-            data-alpha-drive-navigation={isActive ? undefined : ""}
+            data-alpha-drive-navigation=""
             aria-selected={isActive}
             onClick={() => onSelect(tab.id)}
             className={cn(

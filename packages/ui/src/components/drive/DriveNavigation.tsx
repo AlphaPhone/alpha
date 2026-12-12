@@ -42,7 +42,7 @@ export function DriveBottomNav({ activeTab, onSelectTab, clearDock = false, clas
             key={id}
             type="button"
             aria-current={active ? "page" : undefined}
-            data-alpha-drive-navigation={active ? undefined : ""}
+            data-alpha-drive-navigation=""
             onClick={() => onSelectTab(id)}
             className={cn(focusRing, "flex h-full flex-col items-center justify-center gap-1 text-drive-muted")}
           >

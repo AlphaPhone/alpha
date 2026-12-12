@@ -1732,11 +1732,14 @@ owner's turn. The answer can name the view, an established public menu name,
 and shared control labels. A read-only Photos album can be identified as an
 open photo album using its fixed description. A native app can supply a
 fixed public heading for its current view and layer, including a nested
-picker such as **Priority** in Reminders or a notice such as **Contacts off**.
+picker such as **Priority** in Reminders, the **New list** editor or a
+notice such as **Contacts off**.
 The whole native heading must match the public title for that app and layer.
 A heading alone grants no actions. The same layer can have a different
 public title in the launcher. For example, Inbox calls its list **Inbox**
-in the native app and **Message list** in the launcher. The answer can
+in the native app and **Message list** in the launcher. On the Drive
+page a matching tab and heading can name the visible public section,
+without exposing a folder name or the owner's search. The answer can
 also name **Sound**, **Battery**, and **Notifications** in Settings and
 **Run details** and **Run history** in Workflows. When the observation is
 partial, the answer says so. It leaves draft values and descriptive body

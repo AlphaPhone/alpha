@@ -1124,6 +1124,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["reminders-editor-repeat", "Repeat"],
     ["reminders-filters", "Sort and filter"],
     ["reminders-list", "Reminders"],
+    ["reminders-new-list", "New list"],
     ["reminders-overview", "Reminders"],
     ["reminders-search", "Search reminders"],
   ])],
@@ -1159,8 +1160,15 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ])],
 ]);
 
+const driveSections = new Set([
+  "Home", "Home · Suggested", "Home · Activity", "Starred", "Shared", "Files", "Files · My Drive", "Files · Shared drives",
+]);
+
 function screenTitles(screen: ScreenDescription) {
   const view = screen.view.slice(0, 1).toUpperCase() + screen.view.slice(1);
+  if (screen.view === "drive" && screen.layer === "Drive" && screen.tab === screen.text && driveSections.has(screen.tab)) {
+    return { view, panel: screen.tab };
+  }
   const native = screen.layer === undefined ? undefined : nativePanelTitles.get(screen.view)?.get(screen.layer);
   if (native === screen.text) return { view, panel: native };
   const panels = screenPanelTitles.get(screen.view);
