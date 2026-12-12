@@ -1740,12 +1740,17 @@ class AccountBillingControllerTest {
         val hosted = """{"status":"open","commandId":"cmd","sessionId":"cs_123","checkoutUrl":"https://checkout.stripe.com/c/pay/cs_123","expiresAt":2000}"""
         val completed = """{"status":"completed","commandId":"cmd"}"""
         var start = hosted
+        var startFailure: SettingsBrokerReply? = null
+        val starts = mutableListOf<String>()
         var confirmed = completed
         var confirms = 0
         var planReads = 0
         bridge.cloudHandler = { method, path, query, headers, body ->
             when (path) {
-                "/api/v1/subscriptions/checkout" -> SettingsBrokerReply(status = 200, body = start)
+                "/api/v1/subscriptions/checkout" -> {
+                    starts.add(requireNotNull(SettingsJson.parseObject(body)?.str("planKey")))
+                    startFailure ?: SettingsBrokerReply(status = 200, body = start)
+                }
                 "/api/v1/subscriptions/checkout/confirm" -> {
                     assertEquals("""{"sessionId":"cs_123"}""", body)
                     confirms++
@@ -1776,8 +1781,44 @@ class AccountBillingControllerTest {
             assertEquals(before + 1, planReads)
             assertEquals("plus_monthly", controller.state.value.plan?.planKey)
             assertFalse(controller.state.value.statusMessage.orEmpty().contains("Subscription confirmed"))
+            if (answer != completed && answer != hosted.replace("2000", "1000")) {
+                val previous = starts.toList()
+                controller.startPlanCheckout("plus_monthly")
+                controller.onActivityResumed()
+                advanceUntilIdle()
+                assertEquals(previous, starts)
+                assertEquals(0, confirms)
+                now += 86_400_000L
+                controller.onActivityResumed()
+                advanceUntilIdle()
+                now = 1000L
+            }
         }
         start = hosted
+        for (failure in listOf(SettingsBrokerReply(status = 503), SettingsBrokerReply(status = 429), SettingsBrokerReply(errorCode = "timeout"))) {
+            val previous = starts.toList()
+            val before = planReads
+            startFailure = failure
+            controller.startPlanCheckout("pro_monthly")
+            advanceUntilIdle()
+            assertEquals(before + 1, planReads)
+            startFailure = null
+            controller.onActivityResumed()
+            advanceUntilIdle()
+            controller.startPlanCheckout("plus_monthly")
+            advanceUntilIdle()
+            assertEquals(previous + "pro_monthly", starts)
+            assertEquals(0, confirms)
+            assertTrue(bridge.openedUrls.isEmpty())
+            now += 86_400_000L
+            controller.onActivityResumed()
+            advanceUntilIdle()
+            now = 1000L
+        }
+        startFailure = SettingsBrokerReply(status = 403)
+        controller.startPlanCheckout("pro_monthly")
+        advanceUntilIdle()
+        startFailure = null
         controller.startPlanCheckout("pro_monthly")
         advanceUntilIdle()
         assertEquals(1, bridge.openedUrls.size)
