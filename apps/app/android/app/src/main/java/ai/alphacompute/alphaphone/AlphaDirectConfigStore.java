@@ -235,9 +235,8 @@ public final class AlphaDirectConfigStore {
             }
 
             // spec/app/account/provider.md, "The agent answers with the owner's key, with Cloud while the plan allows, or not at all"
-            // Reconfirming an unchanged selection must not invalidate a running conversation.
-            if (previous != null && previous.version() >= 1 && previous.enabled() == enabled
-                && previous.provider().equals(provider) && previous.model().equals(model)
+            if (previous != null && previous.version() >= 1 && previous.updatedAtMs() > 0
+                && previous.enabled() == enabled && previous.provider().equals(provider) && previous.model().equals(model)
                 && previous.baseUrl().equals(cleanBaseUrl == null ? "" : cleanBaseUrl)
                 && previous.apiKey().equals(resolvedKey)) {
                 return previous.toSafeJson();
