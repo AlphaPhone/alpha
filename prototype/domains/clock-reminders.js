@@ -19,7 +19,8 @@ const TIMER_PRESETS = [
   { label: "30m", sec: 1800 },
 ];
 const SNOOZE_OPTIONS = [1, 5, 9, 10, 15, 20, 30, 45, 60];
-const DAY_LETTERS = ["S", "M", "T", "W", "T", "F", "S"];
+const NATIVE_SNOOZE_MINUTES = [5, 10, 15, 20, 30];
+const ALARM_DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const WORLD_CATALOG = [
   { id: "nyc", city: "New York", region: "United States", offsetHrs: 3, abbr: "EST", dayDelta: "Today" },
   { id: "lon", city: "London", region: "United Kingdom", offsetHrs: 8, abbr: "GMT", dayDelta: "Today" },
@@ -145,8 +146,7 @@ function fmtAlarmDays(days) {
   const key = [...days].sort().join(",");
   if (key === "1,2,3,4,5") return "Weekdays";
   if (key === "0,6") return "Weekends";
-  const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-  return [...days].sort().map((d) => names[d]).join(", ");
+  return [...days].sort().map((d) => ALARM_DAYS[d].slice(0, 3)).join(", ");
 }
 
 function alarmCountdown(a, nowSec) {
@@ -370,9 +370,39 @@ function renderStopwatchTab(clk) {
   </div>`;
 }
 
+function renderSnoozePicker(ed) {
+  return ui.sheet({
+    id: "clk-ed-snooze-picker",
+    title: "Snooze duration",
+    closeAct: "clk-ed-snooze-close",
+    scrimAct: "clk-ed-snooze-close",
+    closeAttrs: { ...ui.native("Close snooze duration"), "data-native-title": "Snooze duration" },
+    body: `<div class="screen-scroll no-dock-pad" data-proto-id="clk-ed-snooze-options">
+      ${NATIVE_SNOOZE_MINUTES.map(minutes => {
+        const label = `${minutes}m`;
+        const selected = ed.snoozeMin === minutes;
+        return ui.listRow({
+          title: label, selected, act: "clk-ed-snooze-pick",
+          attrs: { ...ui.native(label), "data-minutes": minutes, "aria-pressed": String(selected) },
+          trailing: selected ? ui.icon("check", "ico-sm") : "",
+        });
+      }).join("")}
+    </div>`,
+  });
+}
+
+function finishSnooze(ed, minutes) {
+  if (!ed?.snoozeOpen) return;
+  if (minutes !== undefined) {
+    if (!NATIVE_SNOOZE_MINUTES.includes(minutes)) return;
+    ed.snoozeMin = minutes;
+  }
+  delete ed.snoozeOpen;
+}
+
 function renderAlarmEditorSheet(clk) {
   const ed = clk.alarmEditor;
-  return ui.sheet({
+  const editor = ui.sheet({
     id: "clk-alarm-editor",
     title: ed.id ? "Edit alarm" : "New alarm",
     description: `Rings ${alarmCountdown(ed, clk.nowSec)}`,
@@ -395,7 +425,12 @@ function renderAlarmEditorSheet(clk) {
       </div>
 
       <div class="clk-day-grid" data-proto-id="clk-ed-days">
-        ${DAY_LETTERS.map((ch, idx) => `<button type="button" class="clk-day-chip${ed.days.includes(idx) ? " active" : ""}" data-act="clk-ed-day" data-day="${idx}" data-proto-id="clk-ed-day-${idx}">${ch}</button>`).join("")}
+        ${ALARM_DAYS.map((day, idx) => {
+          const checked = ed.days.includes(idx);
+          const label = `Repeat on ${day}`;
+          const toggle = P.nativeSuite ? ` role="switch" aria-checked="${checked}" aria-label="${label}" data-native-control="${label}"` : "";
+          return `<button type="button" class="clk-day-chip${checked ? " active" : ""}" data-act="clk-ed-day" data-day="${idx}" data-proto-id="clk-ed-day-${idx}"${toggle}>${day[0]}</button>`;
+        }).join("")}
       </div>
       <div class="prod-wrap" data-proto-id="clk-ed-day-presets">
         ${[["Weekdays", "1,2,3,4,5"], ["Weekends", "0,6"], ["Every day", "0,1,2,3,4,5,6"], ["One-time", ""]].map(([label, val]) => ui.chip({
@@ -416,18 +451,24 @@ function renderAlarmEditorSheet(clk) {
         <div class="prod-field-group" style="flex:1">
           <label class="prod-field-label" for="clk-ed-sound">Sound</label>
           <select id="clk-ed-sound" class="field" data-change="clk-alarm-ed" data-field="sound" data-proto-id="clk-ed-sound">
+            ${P.nativeSuite && ed.sound === "silent" ? '<option value="silent" selected>Silent</option>' : ""}
             ${ALARM_SOUNDS.map((s) => `<option value="${s.id}"${ed.sound === s.id ? " selected" : ""}>${esc(s.label)}</option>`).join("")}
           </select>
         </div>
-        ${ui.button({ label: "Preview", size: "sm", variant: "secondary", icon: "volume", act: "toast-msg", attrs: { "data-text": `Playing ${ed.sound} sound` }, id: "clk-ed-preview" })}
+        ${P.nativeSuite
+          ? ed.sound === "silent" ? "" : ui.iconBtn({ icon: "volumeX", ariaLabel: "Mute alarm sound", act: "clk-ed-mute", attrs: ui.native("Mute alarm sound"), id: "clk-ed-mute" })
+          : ui.button({ label: "Preview", size: "sm", variant: "secondary", icon: "volume", act: "toast-msg", attrs: { "data-text": `Playing ${ed.sound} sound` }, id: "clk-ed-preview" })}
       </div>
 
-      <div class="prod-field-group">
+      ${P.nativeSuite ? ui.listRow({
+        title: "Snooze duration", trailing: `${ed.snoozeMin}m ${ui.icon("chevronDown", "ico-sm")}`,
+        act: "clk-ed-snooze-open", attrs: { ...ui.native("Snooze duration"), "aria-haspopup": "dialog" }, id: "clk-ed-snooze",
+      }) : `<div class="prod-field-group">
         <label class="prod-field-label" for="clk-ed-snooze">Snooze</label>
         <select id="clk-ed-snooze" class="field" data-change="clk-alarm-ed" data-field="snoozeMin" data-proto-id="clk-ed-snooze">
           ${SNOOZE_OPTIONS.map((m) => `<option value="${m}"${Number(ed.snoozeMin) === m ? " selected" : ""}>${m} minutes</option>`).join("")}
         </select>
-      </div>
+      </div>`}
 
       <div class="prod-row-between">
         <span style="font-weight:var(--weight-medium)">Vibrate</span>
@@ -440,6 +481,7 @@ function renderAlarmEditorSheet(clk) {
       ui.button({ label: "Save", act: "clk-alarm-ed-save", id: "clk-ed-save" }),
     ].join(""),
   });
+  return ed.snoozeOpen ? `<div inert>${editor}</div>${renderSnoozePicker(ed)}` : editor;
 }
 
 const timerUnits = [
@@ -1183,7 +1225,7 @@ P.registerDomain("clock-reminders", {
     },
     "clk-alarm-menu": (S, el) => { S.clk.alarmMenuId = S.clk.alarmMenuId === el.dataset.id ? null : el.dataset.id; },
     "clk-alarm-new": (S) => {
-      S.clk.alarmEditor = { id: null, hour: 7, minute: 30, ampm: "AM", days: [1, 2, 3, 4, 5], label: "", sound: "radar", snoozeMin: 10, vibrate: true };
+      S.clk.alarmEditor = { id: null, hour: 7, minute: P.nativeSuite ? 0 : 30, ampm: "AM", days: P.nativeSuite ? [] : [1, 2, 3, 4, 5], label: "", sound: "radar", snoozeMin: 10, vibrate: true };
     },
     "clk-alarm-edit": (S, el) => {
       const a = S.clk.alarms.find((x) => x.id === el.dataset.id);
@@ -1215,6 +1257,10 @@ P.registerDomain("clock-reminders", {
       if (!ed) return;
       ed.days = el.dataset.days ? el.dataset.days.split(",").map(Number) : [];
     },
+    "clk-ed-mute": (S) => { if (S.clk.alarmEditor) S.clk.alarmEditor.sound = "silent"; },
+    "clk-ed-snooze-open": (S) => { if (S.clk.alarmEditor) S.clk.alarmEditor.snoozeOpen = true; },
+    "clk-ed-snooze-close": (S) => finishSnooze(S.clk.alarmEditor),
+    "clk-ed-snooze-pick": (S, el) => finishSnooze(S.clk.alarmEditor, Number(el.dataset.minutes)),
     "clk-ed-vibrate": (S) => { if (S.clk.alarmEditor) S.clk.alarmEditor.vibrate = !S.clk.alarmEditor.vibrate; },
     "clk-alarm-ed-save": (S, _el, ctx) => {
       const ed = S.clk.alarmEditor;
@@ -1607,6 +1653,7 @@ P.registerDomain("clock-reminders", {
     if (S.clk.alarms.some((a) => a.status === "Ringing") || S.clk.timers.some((t) => t.status === "Ringing")) return true;
     if (S.rem.dueAlertId) { S.rem.dueAlertId = null; return true; }
     if (S.view === "Clock") {
+      if (S.clk.alarmEditor?.snoozeOpen) { finishSnooze(S.clk.alarmEditor); return true; }
       if (S.clk.alarmEditor) { S.clk.alarmEditor = null; return true; }
       if (S.clk.addCityOpen) { S.clk.addCityOpen = false; return true; }
       if (S.clk.newTimerPage) {

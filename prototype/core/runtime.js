@@ -786,7 +786,8 @@ function bootPrototype(config = {}) {
       if (!name || name.length > 120 || (field && /password|passcode|recovery|verification code|one.time code|secret|private key|card number|security code|\bpin\b|token|api key/i.test(name + " " + action))) continue;
       const disabled = el.matches(':disabled,[readonly],[aria-disabled="true"]');
       if (native && controls.length >= limit) break;
-      const choice = native && !field && (S.view === "Settings" || S.view === "Workflows" || action === "phone-filter");
+      const choice = native && !field && (S.view === "Settings" || S.view === "Workflows" || action === "phone-filter" ||
+        action === "clk-ed-day" || action === "clk-ed-vibrate" || action === "clk-ed-snooze-pick");
       const detail = choice ? el.getAttribute("aria-checked") === "true" ? "on" : el.getAttribute("aria-checked") === "false" ? "off"
         : el.getAttribute("aria-pressed") === "true" ? "selected" : "" : "";
       controls.push({ el, name, field, disabled, detail });
@@ -807,6 +808,7 @@ function bootPrototype(config = {}) {
     const title = native ? fixedTitle || (S.view === "Wallet" && !front ? "Wallet sections" : S.view)
       : S.view === "Wallet" ? "Wallet sections" : front?.getAttribute("aria-label") || page.querySelector("h1")?.innerText || S.view;
     if (native && !controls.length && !fixedTitle) return;
+    if (native && S.view === "Clock" && title === "Snooze duration" && !assigned.has("close snooze duration")) return;
     return { page, title, controls, native };
   }
 
@@ -823,7 +825,8 @@ function bootPrototype(config = {}) {
       return seen.title + (labels.length ? "\n\n" + labels.join(", ") : "\n\nNo controls are available.");
     }
     const requested = (press || fill)[1].trim().toLowerCase();
-    const find = view => view?.controls.find(c => !c.disabled && c.field === Boolean(fill) && c.label.toLowerCase() === requested);
+    const find = view => view?.controls.find(c => !c.disabled && c.field === Boolean(fill) && c.label.toLowerCase() === requested &&
+      !(c.detail === "selected" && c.el.dataset.act === "clk-ed-snooze-pick"));
     const target = find(seen);
     if (!target) return "I couldn’t find that available control on this screen.";
     const value = fill?.[2];

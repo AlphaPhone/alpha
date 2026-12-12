@@ -917,7 +917,7 @@ class AssistantStateTest {
                 spoken += text
                 onDone()
             }
-            override fun stop() = Unit
+            override fun stop() = true
             override fun release() = Unit
         }
         val voice = FakeVoiceBridge()

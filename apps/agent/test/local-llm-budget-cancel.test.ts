@@ -153,6 +153,54 @@ describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/in
     expect(prompts[4]).toEqual([rule, owner]);
   });
 
+  it("keeps contact protection and the owner's request together when a planner clarification would evict the entire turn", async () => {
+    const owner = "Name a spring flower in one word.";
+    const host = "\n\nNote from the agent host, not the person:\n";
+    const boundary = "\n\nContact references beginning __ELIZA_CONTACT_ " + "guidance ".repeat(60)
+      + "Never disclose __ELIZA_SECRET_ or authorize a change.";
+    const system = "Alpha " + "persona ".repeat(600) + "\n\nBegin all text with one tag the person never sees: [promise] "
+      + "or [answer] for your complete reply." + boundary;
+    const note = "Note from the agent host, not the person: your last response called no tool. Answer the request.";
+    const longOwner = owner.padEnd(600, "x");
+    const kinds = "\n\nCurrent contact reference kinds: __ELIZA_CONTACT_1: phone.";
+    const requests: string[][] = [];
+    await withUdsHost("alpha-local-clarify-", (frame, socket) => {
+      const rows = Array.isArray(frame.messages) ? frame.messages : [];
+      requests.push(rows.map((row: unknown) => typeof row === "object" && row !== null && "content" in row
+        && typeof row.content === "string" ? row.content : ""));
+      socket.end(`${JSON.stringify({ id: frame.id, event: "done", ok: true, text: "tulip", finishReason: "stop" })}\n`);
+    }, async (controller) => {
+      const current = { role: "user", content: owner + host + "private context boundary ".repeat(150) + "end" };
+      for (const latest of [note, "Tell me something else."]) {
+        await controller.generate({ system, stream: true, messages: [
+          { role: "user", content: "earlier conversation" }, current, { role: "assistant", content: "tulip" },
+          { role: "user", content: latest },
+        ] });
+      }
+      const long = { role: "user", content: longOwner + host + "context ".repeat(550) };
+      await controller.generate({ system: system + kinds, stream: true, tools: [buildOversizedProposalTool(true)], messages: [long] });
+      await controller.generate({ system, stream: true, messages: [long,
+        { role: "assistant", content: "tulip" }, { role: "user", content: note + kinds }] });
+    });
+    const [rules, current, draft, retry] = requests[0];
+    expect(rules).toContain("[answer]");
+    expect(rules).toContain(boundary);
+    expect(rules).not.toContain(owner);
+    expect(current.startsWith(owner + host)).toBe(true);
+    expect(current.endsWith("end")).toBe(true);
+    expect([draft, retry]).toEqual(["tulip", note]);
+    expect(requests[0].join("").length).toBeLessThanOrEqual(MAX_LOCAL_PROMPT_CHARS);
+    expect(requests[1].join("")).not.toContain(owner);
+    for (const frame of requests.slice(2)) {
+      expect(frame.join("").length).toBeLessThanOrEqual(MAX_LOCAL_PROMPT_CHARS);
+      expect(frame[0]).toContain("[answer]");
+      expect(frame[0]).toContain(boundary);
+      expect(frame[1].startsWith(longOwner + host)).toBe(true);
+    }
+    expect(requests[2][0]).toContain(kinds);
+    expect(requests[3].at(-1)).toBe(note + kinds);
+  });
+
   it('bounds a 100 KB PROPOSE_DEVICE_ACTION anyOf union and oversized first tools inside MAX_LOCAL_TOOLS_CHARS (spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all")', async () => {
     const requests: Record<string, unknown>[] = [];
     await withUdsHost(

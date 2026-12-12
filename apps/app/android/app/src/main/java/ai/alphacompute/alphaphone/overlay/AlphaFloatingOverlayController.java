@@ -685,11 +685,24 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
+    // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+    private record RetryScope(long generation, AlphaAgentService.Session owner, AlphaOverlayChatClient.DraftRoute route) {
+        boolean owns(DraftBinding binding) {
+            return binding == null ? owner == null : binding.owner().equals(owner) && binding.route().turn() == route.turn();
+        }
+
+        boolean follows(RetryScope sent) {
+            return sent != null && generation == sent.generation && (sent.owner == null || sent.owner.equals(owner))
+                && (sent.route.conversation().isEmpty() || (sent.route.conversation().equals(route.conversation())
+                    && sent.route.room().equals(route.room())));
+        }
+    }
+
     private record TurnDraft(
         String prompt,
-        boolean speakReply,
         String quote,
-        List<AlphaOverlayAttachments.AttachmentItem> attachments
+        List<AlphaOverlayAttachments.AttachmentItem> attachments,
+        RetryScope sent
     ) {}
 
     private FrameLayout sheetScrim;
@@ -2847,7 +2860,8 @@ public final class AlphaFloatingOverlayController implements
         entry.bubble.setText(safeMessage);
         if (entry.cardsContainer == null) return;
         entry.cardsContainer.removeAllViews();
-        boolean showRetry = error.retryable() && failedDraft != null
+        RetryScope failed = error.retryable() && failedDraft != null ? retryScope() : null;
+        boolean showRetry = failed != null && failed.follows(failedDraft.sent())
             && (!failedDraft.prompt().isEmpty() || !failedDraft.attachments().isEmpty());
         boolean showSettings = error.action() != AlphaOverlayChatClient.ErrorAction.NONE;
         if (!showRetry && !showSettings) {
@@ -2864,7 +2878,7 @@ public final class AlphaFloatingOverlayController implements
                 ctx,
                 "Try again",
                 false,
-                () -> retryFailedTurn(failedDraft, entry)
+                view -> retryFailedTurn(failedDraft, failed, view)
             );
             actionsRow.addView(retryPill);
             pillCount++;
@@ -2874,7 +2888,7 @@ public final class AlphaFloatingOverlayController implements
                 ctx,
                 "Open Settings",
                 true,
-                () -> openAlphaSettings(error.action())
+                view -> openAlphaSettings(error.action())
             );
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -2894,7 +2908,7 @@ public final class AlphaFloatingOverlayController implements
         Context ctx,
         String label,
         boolean primary,
-        Runnable onClick
+        View.OnClickListener onClick
     ) {
         TextView pill = new TextView(ctx);
         pill.setText(label);
@@ -2908,7 +2922,7 @@ public final class AlphaFloatingOverlayController implements
             ? roundedRect(activePalette.alphaBlue(), 0, 0, dp(18))
             : roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(18)));
         pill.setClickable(true);
-        pill.setOnClickListener(v -> onClick.run());
+        pill.setOnClickListener(onClick);
         return pill;
     }
 
@@ -2920,23 +2934,51 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
-    private void retryFailedTurn(TurnDraft failedDraft, MessageEntry failedEntry) {
-        if (failedDraft == null || turnInFlight) return;
+    private RetryScope retryScope() {
+        long generation = interactionGeneration.get();
+        var binding = currentDraftBinding();
+        if (binding != null) return new RetryScope(generation, binding.owner(), binding.route());
+        var route = chatClient.draftRoute();
+        return route.epoch() == 0L && route.conversation().isEmpty() && route.handed().isEmpty() && !route.forked()
+            ? new RetryScope(generation, null, route) : null;
+    }
+
+    // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+    private void retryFailedTurn(TurnDraft draft, RetryScope failed, View pill) {
+        var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
+        if (!currentComposerControl(visit, pill) || !isRootVisible() || protectedForeground || controlActive
+            || !failed.equals(retryScope()) || isVoiceSessionActive()) return;
+        EditText editor = visit.field();
+        int start = editor.length();
+        if (hasPendingComposerWork() || (start > 0 && (!failed.owns(draftBinding)
+            || !draft.quote().isEmpty() || !draft.attachments().isEmpty()))) {
+            Toast.makeText(appContext, "Finish or clear your current draft first.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        var batch = draft.attachments();
+        for (int i = 0; i < batch.size(); i++) {
+            if (!AlphaOverlayAttachments.canAddToBatch(batch.subList(0, i), batch.get(i))) {
+                Toast.makeText(appContext, "An attachment is unavailable. Attach it again.", Toast.LENGTH_SHORT).show();
+                return;
+            }
+        }
         closeAttachMediaSheet();
         closeExpandedMessageActions();
-        clearVoiceInterimBubble();
-        if (failedEntry != null && messagesList != null) {
-            messagesList.removeView(failedEntry.container);
-            messageEntries.remove(failedEntry);
+        if (!draft.prompt().isEmpty()) editor.append((start == 0 ? "" : "\n") + draft.prompt());
+        if (!failed.equals(retryScope()) || !currentComposerControl(visit, pill)
+            || (editor.length() != 0 && !failed.owns(draftBinding))) {
+            if (editor.length() > start) editor.getText().delete(start, editor.length());
+            return;
         }
-        boolean appendUserEntry = messageEntries.isEmpty() || !messageEntries.get(messageEntries.size() - 1).user;
-        dispatchTurnSubmission(
-            failedDraft.prompt(),
-            failedDraft.speakReply(),
-            failedDraft.quote(),
-            failedDraft.attachments(),
-            appendUserEntry
-        );
+        quotedMessageText = draft.quote();
+        pendingAttachments.addAll(batch);
+        renderQuoteEditBar();
+        renderPendingAttachmentsStrip();
+        updateComposerActionButton();
+        pill.setOnClickListener(null);
+        pill.setVisibility(View.GONE);
+        editor.setSelection(editor.length());
+        showSoftKeyboard(editor);
     }
 
     static Intent buildSettingsIntent(Context context, AlphaOverlayChatClient.ErrorAction action) {
@@ -7361,7 +7403,7 @@ public final class AlphaFloatingOverlayController implements
             ctx,
             "Open Settings",
             true,
-            this::openAccessibilitySettingsForScreenCapture
+            view -> openAccessibilitySettingsForScreenCapture()
         );
         notice.cardsContainer.addView(
             settingsPill,
@@ -7664,7 +7706,7 @@ public final class AlphaFloatingOverlayController implements
             rewindMessagesFromEditTarget(editTargetId);
         }
         inputField.setText("");
-        dispatchTurnSubmission(text, speakReply, sentQuote, sentAttachments, true);
+        dispatchTurnSubmission(text, speakReply, sentQuote, sentAttachments);
     }
 
     BooleanSupplier currentAssistConsent(AlphaVoiceInteractionSession.CoreAssistVisit visit) {
@@ -7677,23 +7719,15 @@ public final class AlphaFloatingOverlayController implements
         String text,
         boolean speakReply,
         String sentQuote,
-        List<AlphaOverlayAttachments.AttachmentItem> sentAttachments,
-        boolean appendUserEntry
+        List<AlphaOverlayAttachments.AttachmentItem> sentAttachments
     ) {
         clearErrorRecoveryPills();
         uiTurnEpoch.incrementAndGet();
         clearLeasePrompt();
         pruneAbandonedLocalReviewCards();
         turnInFlight = true;
-        activeTurnDraft = new TurnDraft(
-            text == null ? "" : text,
-            speakReply,
-            sentQuote == null ? "" : sentQuote,
-            sentAttachments == null ? List.of() : List.copyOf(sentAttachments)
-        );
-        if (appendUserEntry) {
-            appendMessageEntry(true, text, false, sentQuote, sentAttachments);
-        }
+        activeTurnDraft = new TurnDraft(text, sentQuote, sentAttachments, retryScope());
+        appendMessageEntry(true, text, false, sentQuote, sentAttachments);
         activeAssistantEntry = appendMessageEntry(false, "Thinking", true, "", List.of());
         activeAssistantBubble = activeAssistantEntry == null ? null : activeAssistantEntry.bubble;
         updateComposerActionButton();
