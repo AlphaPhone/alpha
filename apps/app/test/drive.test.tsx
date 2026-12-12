@@ -117,7 +117,7 @@ async function openDriveWithChanges(configure?: (w: Scene) => void) {
 }
 
 describe("Alpha Phone Google Drive app", () => {
-  it("Restores the exact pending search on reconnect and forgets it on read revocation (spec/app/drive/index.md)", () => {
+  it(`Restores the exact pending search on reconnect and forgets it on read revocation (spec/app/drive/index.md, "Story: Browse my Google Drive")`, async () => {
     const account = { type: "accountUpdated", account: 3, signedIn: true, grant: { read: true, write: true }, online: true } as const;
     const active = BrowserModel.step(BrowserModel.initial, account, "Owner").state;
     const search = BrowserModel.step(active, { type: "openSearch" }, "Owner").state;
@@ -131,6 +131,30 @@ describe("Alpha Phone Google Drive app", () => {
     const revoked = BrowserModel.step(resumed.state, { ...account, grant: { read: false, write: false } }, "Owner").state;
     expect(revoked).toMatchObject({ searching: false, query: "", failure: "GrantRevoked", filters: { person: 0 }, listing: { status: "Idle" } });
     expect(BrowserModel.canListingAnswered(revoked, resumed.state.listing.ticket)).toBe(false);
+
+    const { world, alpha, rt } = await openDriveWorld();
+    const store = rt.runSync(DriveStore);
+    const current = { ...account, account: store.snapshot().activeAccountNum };
+    const email = "owner@alpha.test";
+    const filters = { ...update.filters, person: store.personNumber(email) };
+    await rt.runPromise(store.update((snap) => ({ ...snap, personFilterEmail: email })));
+    const send = (event: BrowserModel.Event) => rt.runPromise(Drive.use((m) => m.send(event, From.owner)));
+    await send({ type: "openSearch" });
+    await send({ ...update, filters, now: untimed });
+    await send({ ...current, online: false });
+    await later(alpha, 350);
+    const queries = () => world.drive.recordedRequests.map(({ path }) => new URL(path, "https://drive.test").searchParams)
+      .filter((query) => query.get("fullTextContains") === "Travel");
+    expect(queries()).toEqual([]);
+    await send(current);
+    await until(alpha, rt, Drive, (d) => d.listing.status === "Loaded" && d.searchPause.ticket === 0);
+    expect(queries().map((query) => Object.fromEntries(query))).toMatchObject([{
+      mimeType: "application/vnd.google-apps.document", ownerEmail: email, modifiedAfter: expect.any(String),
+    }]);
+    await send({ ...current, grant: { read: false, write: false } });
+    expect(await rt.runPromise(Drive.use((m) => m.get()))).toMatchObject({
+      failure: "GrantRevoked", searching: false, query: "", filters: { person: 0 }, listing: { status: "Idle" },
+    });
   });
 
   it("Keeps the active permission and proposal namespaces separate and erases them when read access ends (spec/app/drive/sharing.md)", () => {
@@ -705,7 +729,7 @@ describe("Alpha Phone Google Drive app", () => {
     expect((await rt.runPromise(Sharing.use((m) => m.get()))).collaborators).toContain(store.personNumber(member.id));
   });
 
-  it("Allows only confirmed pin receipts for the current owner visit and retires pending pins on clear (spec/app/drive/index.md)", () => {
+  it(`Allows only confirmed pin receipts for the current owner visit and retires pending pins on clear (spec/app/drive/index.md, "Story: Browse my Google Drive")`, async () => {
     const account = { type: "accountUpdated", account: 3, signedIn: true, grant: { read: true, write: false }, online: true } as const;
     const active = BrowserModel.step(BrowserModel.initial, account, "Owner").state;
     const request = { type: "toggleOfflinePin", itemId: 17, targetKind: "GoogleDoc" } as const;
@@ -726,6 +750,23 @@ describe("Alpha Phone Google Drive app", () => {
       expect(BrowserModel.step(stale, receipt, "Owner").state.offlinePinned).toEqual([]);
       expect(BrowserModel.step(stale, { ...receipt, visit: stale.pinVisit }, "Owner").state.offlinePinned).toEqual([17]);
     }
+
+    const { rt, alpha } = await openDriveWorld();
+    const store = rt.runSync(DriveStore);
+    const doc = store.fileNumber("doc-q4");
+    const read = () => rt.runPromise(Drive.use((m) => m.get()));
+    const before = await read();
+    await rt.runPromise(Drive.use((m) => m.send({ ...request, itemId: doc }, From.owner)));
+    await until(alpha, rt, Drive, (d) => d.offlinePinned.includes(doc));
+    expect(store.snapshot().offlineFileIds).toEqual(["doc-q4"]);
+    await rt.runPromise(clearDriveCache(store.snapshot(), before.pinVisit));
+    expect(store.snapshot().offlineFileIds).toEqual([]);
+    expect((await read()).pinVisit).not.toBe(before.pinVisit);
+    const stalePin = { ...receipt, account: before.account, visit: before.pinVisit, pins: [doc] };
+    await expect(rt.runPromise(Drive.use((m) => m.send(stalePin, From.owner)))).rejects.toMatchObject({
+      name: "Rejected", event: stalePin,
+    });
+    expect((await read()).offlinePinned).toEqual([]);
   });
 
   it("Preserves concurrent pins and ignores a replayed Clear after a new download (spec/app/drive/index.md)", async () => {
