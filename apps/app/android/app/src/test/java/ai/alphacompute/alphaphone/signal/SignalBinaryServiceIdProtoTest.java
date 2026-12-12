@@ -147,7 +147,7 @@ public class SignalBinaryServiceIdProtoTest {
         writeString(dm, 1, "Replying now");
         writeVarint(dm, 7, 1_765_000_003_000L);
         writeBytes(dm, 8, quote.toByteArray());
-        writeBytes(dm, 14, reaction.toByteArray());
+        writeBytes(dm, 16, reaction.toByteArray());
 
         ByteArrayOutputStream sent = new ByteArrayOutputStream();
         writeVarint(sent, 2, 1_765_000_003_000L);
@@ -160,7 +160,7 @@ public class SignalBinaryServiceIdProtoTest {
 
         ByteArrayOutputStream sync = new ByteArrayOutputStream();
         writeBytes(sync, 1, sent.toByteArray());
-        writeBytes(sync, 4, read.toByteArray());
+        writeBytes(sync, 5, read.toByteArray());
 
         ByteArrayOutputStream content = new ByteArrayOutputStream();
         writeBytes(content, 2, sync.toByteArray());

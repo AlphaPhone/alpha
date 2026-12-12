@@ -29,6 +29,8 @@ import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -40,6 +42,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
     private lateinit var mediaLoader: TelegramMediaLoader<ImageBitmap>
     private val frameCache = TelegramScreenFrameCache()
     private var renderedState: TelegramUiState? = null
+    private val mountedState = MutableStateFlow<TelegramUiState?>(null)
     private var isActivityResumed by mutableStateOf(false)
     private var pendingIntent: Intent? = null
     private var pendingIntentVersion by mutableIntStateOf(0)
@@ -180,6 +183,8 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                     onPickPhoto = ::launchPhotoPicker,
                     onPickFile = ::launchFilePicker,
                     onClearPendingMedia = store::clearPendingMedia,
+                    onActionTarget = store::setActionTarget,
+                    onPhotoViewerChange = store::setPhotoViewerOpen,
                     onStartReply = store::startReply,
                     onCancelReply = store::cancelReply,
                     onStartEdit = store::startEdit,
@@ -213,6 +218,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                     onInChatSearchQueryChange = store::updateInChatSearchQuery,
                     onRunInChatSearch = { lifecycleScope.launch { store.runInChatSearch() } },
                     onNewChatDialogChange = store::setNewChatDialogOpen,
+                    onChatsMenuChange = store::setChatsMenuOpen,
                     onNewChatUsernameChange = store::updateNewChatUsername,
                     onResolveNewChat = {
                         lifecycleScope.launch { store.resolveAndOpenUsername(store.uiState.value.newChatUsername) }
@@ -227,6 +233,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                 SideEffect {
                     renderedState = uiState
                     currentScreen()
+                    mountedState.value = uiState.takeIf { it.canOfferScreen() }
                 }
             }
         }
@@ -259,6 +266,9 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
+        renderedState = null
+        mountedState.value = null
+        screenRendered(null)
         contextPublisher.clear()
         super.onPause()
     }
@@ -278,7 +288,10 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
         return frameCache.frame(store.uiState.value.takeIf { it === renderedState }).also(::screenRendered)
     }
 
-    override fun describeScreen(state: TelegramScreenFrame) = store.telegramScreenSurface(state)
+    override fun describeScreen(state: TelegramScreenFrame) = store.telegramScreenSurface(state) { matches ->
+        val drawn = mountedState.first { it == null || (it === store.uiState.value && matches(it)) }
+        drawn != null && drawn === store.uiState.value && drawn.canOfferScreen() && matches(drawn)
+    }
 
     private fun launchPhotoPicker() {
         try {

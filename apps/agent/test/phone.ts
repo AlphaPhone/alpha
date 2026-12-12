@@ -40,7 +40,7 @@ export interface Listed {
 export const policy = () => read("policy.json") as { actions: { allowed: string[]; refused: Record<string, string> }; plugins: { load: string[]; product?: string } };
 
 /** The host file the build wrote, as eliza's agent service reads it. */
-export const hostFile = () => read("host.json") as { google: { gmailChanges: boolean; calendarEdits: boolean }; views: { id: string; label: string; path: string; aliases?: string[] }[] };
+export const hostFile = () => read("host.json") as { google: { gmailChanges: boolean; calendarEdits: boolean; driveChanges: boolean }; views: { id: string; label: string; path: string; aliases?: string[] }[] };
 
 /** The routes the host file admits for the page. */
 export const listed = (channel: "routes" | "nativeRoutes" = "routes") => read("host.json")[channel] as Listed[];

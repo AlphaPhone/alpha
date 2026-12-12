@@ -1,0 +1,948 @@
+// spec/app/drive/access.md, "Story: Distinguish folders, Workspace files, Office files and binary files"; spec/app/drive/index.md, "Story: Browse my Google Drive"; spec/app/drive/viewer.md, "Story: Open, view and edit Drive files safely"; spec/app/drive/sharing.md, "Story: Share files, resolve access proposals and manage permissions safely"; spec/app/drive/agent.md, "Story: Execute approved Drive actions with phone-verified cards, live revocation, untrusted-data framing and strict bounds"
+import { sha256Hex } from "@elizaos/core";
+import {
+  DRIVE_MIME_TYPES,
+  type DriveAccessProposal as ClientAccessProposal,
+  type DriveComment as ClientComment,
+  type DriveDocDocument,
+  type DriveFile,
+  type DrivePermission,
+  type DrivePermissionRole,
+  type DriveSharedDrive,
+  type DriveSheetSpreadsheet,
+  type DriveSheetValueRange,
+  type DriveSlidePresentation,
+  type DriveSortOrder,
+  type RgbColor,
+  extractDocPlainText,
+} from "@elizaos/plugin-drive-client";
+import type {
+  DriveAccessProposal,
+  DriveActivityItem,
+  DriveCollaborator,
+  DriveDocComment,
+  DriveDocFormat,
+  DriveDocTab,
+  DriveDrawerSection,
+  DriveExportOption,
+  DriveFileDetails,
+  DriveFileKind,
+  DriveItemSummary,
+  DriveRole,
+  DriveSearchFilters,
+  DriveSheetCellFormat,
+  DriveSheetComment,
+  DriveSheetData,
+  DriveSlideComment,
+  DriveSlideData,
+  DriveSlideLayoutOption,
+  DriveSlideTheme,
+  DriveSortKey,
+  DriveTab,
+} from "@repo/ui";
+import type { DrawerView, ModifiedFilter, RootTab, SortDir, SortKey, TypeFilter } from "../../gen/app__drive.ts";
+import { type ExportFormat, type FileKind, maxAgentExtractBytes } from "../../gen/app__drive__access.ts";
+import type { GeneralAccess, ShareRole } from "../../gen/app__drive__sharing.ts";
+
+const officeMimes = new Set<string>([
+  DRIVE_MIME_TYPES.docx,
+  DRIVE_MIME_TYPES.xlsx,
+  DRIVE_MIME_TYPES.pptx,
+  "application/msword",
+  "application/vnd.ms-excel",
+  "application/vnd.ms-powerpoint",
+]);
+
+const textMimes = new Set<string>([
+  DRIVE_MIME_TYPES.plainText,
+  DRIVE_MIME_TYPES.markdown,
+  DRIVE_MIME_TYPES.csv,
+  DRIVE_MIME_TYPES.tsv,
+  "application/json",
+  "application/xml",
+  "text/xml",
+  "text/javascript",
+  "application/javascript",
+  "text/css",
+]);
+
+/** Classify a Google Drive MIME type into Alpha's spec `FileKind`. @throws {never} */
+export function fileKindOfMime(mimeType: string): FileKind {
+  if (mimeType === DRIVE_MIME_TYPES.folder) return "DriveFolder";
+  if (mimeType === DRIVE_MIME_TYPES.doc) return "GoogleDoc";
+  if (mimeType === DRIVE_MIME_TYPES.sheet) return "GoogleSheet";
+  if (mimeType === DRIVE_MIME_TYPES.slide) return "GoogleSlide";
+  if (mimeType === DRIVE_MIME_TYPES.drawing) return "GoogleDrawing";
+  if (officeMimes.has(mimeType)) return "OfficeFile";
+  if (mimeType === DRIVE_MIME_TYPES.pdf) return "PdfFile";
+  if (mimeType === DRIVE_MIME_TYPES.html || mimeType === "application/xhtml+xml") return "HtmlFile";
+  if (mimeType.startsWith("video/")) return "VideoFile";
+  if (mimeType.startsWith("audio/")) return "AudioFile";
+  if (mimeType.startsWith("image/")) return "ImageFile";
+  if (mimeType.startsWith("text/") || textMimes.has(mimeType)) return "PlainTextFile";
+  return "BinaryFile";
+}
+
+/** Map spec `FileKind` to `@repo/ui` `DriveFileKind`. */
+export function uiKindOf(kind: FileKind): DriveFileKind {
+  switch (kind) {
+    case "DriveFolder": return "folder";
+    case "GoogleDoc": return "gdoc";
+    case "GoogleSheet": return "gsheet";
+    case "GoogleSlide": return "gslide";
+    case "PdfFile": return "gpdf";
+    case "ImageFile": return "gimage";
+    case "VideoFile": return "gvideo";
+    case "AudioFile": return "gaudio";
+    case "PlainTextFile": return "gtext";
+    case "HtmlFile": return "ghtml";
+    case "GoogleDrawing":
+    case "OfficeFile":
+    case "BinaryFile":
+      return "other";
+  }
+}
+
+/** Map spec `RootTab` to UI `DriveTab`. */
+export function uiTabOf(tab: RootTab): DriveTab {
+  switch (tab) {
+    case "HomeTab": return "home";
+    case "StarredTab": return "starred";
+    case "SharedTab": return "shared";
+    case "FilesTab": return "files";
+  }
+}
+
+/** Map UI `DriveTab` to spec `RootTab`. */
+export function specTabOf(tab: DriveTab): RootTab {
+  switch (tab) {
+    case "home": return "HomeTab";
+    case "starred": return "StarredTab";
+    case "shared": return "SharedTab";
+    case "files": return "FilesTab";
+  }
+}
+
+/** Map spec `DrawerView` to UI `DriveDrawerSection | null`. */
+export function uiDrawerSectionOf(view: DrawerView): DriveDrawerSection | null {
+  switch (view) {
+    case "RecentView": return "recent";
+    case "OfflineView": return "offline";
+    case "TrashView": return "trash";
+    case "SettingsView": return "settings";
+    case "StorageView": return "storage";
+    case "NoDrawerView": return null;
+  }
+}
+
+/** Map UI `DriveDrawerSection` to spec `DrawerView`. */
+export function specDrawerViewOf(section: DriveDrawerSection): DrawerView {
+  switch (section) {
+    case "recent": return "RecentView";
+    case "offline": return "OfflineView";
+    case "trash": return "TrashView";
+    case "settings": return "SettingsView";
+    case "storage": return "StorageView";
+  }
+}
+
+/** Map spec `SortKey` to UI `DriveSortKey`. */
+export function uiSortKeyOf(key: SortKey): DriveSortKey {
+  switch (key) {
+    case "SortName": return "name";
+    case "SortModified": return "modified";
+    case "SortModifiedByMe": return "modifiedByMe";
+    case "SortOpenedByMe": return "openedByMe";
+    case "SortStorageUsed": return "storage";
+  }
+}
+
+/** Map UI `DriveSortKey` to spec `SortKey`. */
+export function specSortKeyOf(key: DriveSortKey): SortKey {
+  switch (key) {
+    case "name": return "SortName";
+    case "modified": return "SortModified";
+    case "modifiedByMe": return "SortModifiedByMe";
+    case "openedByMe": return "SortOpenedByMe";
+    case "storage": return "SortStorageUsed";
+  }
+}
+
+/** Map spec `(SortKey, SortDir)` to Google Drive API `orderBy`. @throws {never} */
+export function driveOrderByOf(key: SortKey, dir: SortDir): DriveSortOrder {
+  switch (key) {
+    case "SortName": return dir === "Asc" ? "folder,name" : "folder,name desc";
+    case "SortModified": return "folder,modifiedTime desc";
+    case "SortModifiedByMe": return "modifiedByMeTime desc";
+    case "SortOpenedByMe": return "viewedByMeTime desc";
+    case "SortStorageUsed": return "quotaBytesUsed desc";
+  }
+}
+
+/** Map UI search type filter to spec `TypeFilter`. */
+export function specTypeFilterOf(kind: DriveFileKind | null): TypeFilter {
+  switch (kind) {
+    case "folder": return "FilterFolders";
+    case "gdoc": return "FilterDocs";
+    case "gsheet": return "FilterSheets";
+    case "gslide": return "FilterSlides";
+    case "gpdf": return "FilterPdfs";
+    case "gimage": return "FilterImages";
+    case "gvideo": return "FilterVideos";
+    case "gaudio": return "FilterAudio";
+    case "ghtml":
+    case "gtext":
+    case "other":
+    case "sharedDrive":
+    case null:
+      return "AnyType";
+  }
+}
+
+/** Map spec `TypeFilter` back to UI search type filter. */
+export function uiTypeFilterOf(filter: TypeFilter): DriveFileKind | null {
+  switch (filter) {
+    case "FilterFolders": return "folder";
+    case "FilterDocs": return "gdoc";
+    case "FilterSheets": return "gsheet";
+    case "FilterSlides": return "gslide";
+    case "FilterPdfs": return "gpdf";
+    case "FilterImages": return "gimage";
+    case "FilterVideos": return "gvideo";
+    case "FilterAudio": return "gaudio";
+    case "AnyType": return null;
+  }
+}
+
+/** Map spec `TypeFilter` to Drive MIME filter when an exact MIME applies. @throws {never} */
+export function mimeForTypeFilter(filter: TypeFilter): string | undefined {
+  switch (filter) {
+    case "FilterFolders": return DRIVE_MIME_TYPES.folder;
+    case "FilterDocs": return DRIVE_MIME_TYPES.doc;
+    case "FilterSheets": return DRIVE_MIME_TYPES.sheet;
+    case "FilterSlides": return DRIVE_MIME_TYPES.slide;
+    case "FilterPdfs": return DRIVE_MIME_TYPES.pdf;
+    case "FilterImages": return "image/";
+    case "FilterVideos": return "video/";
+    case "FilterAudio": return "audio/";
+    case "AnyType": return undefined;
+  }
+}
+
+/** Map UI modified preset to spec `ModifiedFilter`. */
+export function specModifiedFilterOf(preset: DriveSearchFilters["modified"]): ModifiedFilter {
+  switch (preset) {
+    case "today": return "Today";
+    case "7d": return "Last7Days";
+    case "30d": return "Last30Days";
+    case "year": return "ThisYear";
+    case "lastYear": return "LastYear";
+    case "custom": return "Last30Days";
+    case null: return "AnyTime";
+  }
+}
+
+/** Compute ISO modifiedAfter/modifiedBefore bounds for a Drive search filter. @throws {never} */
+export function modifiedBoundsOf(
+  preset: DriveSearchFilters["modified"],
+  customStart: string,
+  customEnd: string,
+  nowMs: number,
+): { readonly modifiedAfter?: string; readonly modifiedBefore?: string } {
+  const now = new Date(nowMs);
+  if (preset === "today") {
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    return { modifiedAfter: start.toISOString() };
+  }
+  if (preset === "7d") return { modifiedAfter: new Date(nowMs - 7 * 86_400_000).toISOString() };
+  if (preset === "30d") return { modifiedAfter: new Date(nowMs - 30 * 86_400_000).toISOString() };
+  if (preset === "year") return { modifiedAfter: new Date(now.getFullYear(), 0, 1).toISOString() };
+  if (preset === "lastYear") {
+    return {
+      modifiedAfter: new Date(now.getFullYear() - 1, 0, 1).toISOString(),
+      modifiedBefore: new Date(now.getFullYear(), 0, 1).toISOString(),
+    };
+  }
+  if (preset === "custom") {
+    const after = customStart ? `${customStart}T00:00:00.000Z` : undefined;
+    const before = customEnd ? `${customEnd}T23:59:59.999Z` : undefined;
+    return { ...(after ? { modifiedAfter: after } : {}), ...(before ? { modifiedBefore: before } : {}) };
+  }
+  return {};
+}
+
+/** Valid export options offered in the Save as sheet for `kind`. */
+export function exportOptionsFor(kind: FileKind): readonly DriveExportOption[] {
+  switch (kind) {
+    case "GoogleDoc":
+      return [
+        { ext: "pdf", label: "PDF Document (.pdf)" },
+        { ext: "docx", label: "Microsoft Word (.docx)" },
+        { ext: "txt", label: "Plain Text (.txt)" },
+        { ext: "md", label: "Markdown (.md)" },
+      ];
+    case "GoogleSheet":
+      return [
+        { ext: "xlsx", label: "Microsoft Excel (.xlsx)" },
+        { ext: "pdf", label: "PDF Document (.pdf)" },
+        { ext: "csv", label: "CSV (.csv)" },
+      ];
+    case "GoogleSlide":
+      return [
+        { ext: "pptx", label: "Microsoft PowerPoint (.pptx)" },
+        { ext: "pdf", label: "PDF Document (.pdf)" },
+        { ext: "txt", label: "Plain Text (.txt)" },
+      ];
+    case "GoogleDrawing":
+      return [
+        { ext: "pdf", label: "PDF Document (.pdf)" },
+        { ext: "png", label: "PNG Image (.png)" },
+      ];
+    case "AudioFile":
+    case "BinaryFile":
+    case "DriveFolder":
+    case "HtmlFile":
+    case "ImageFile":
+    case "OfficeFile":
+    case "PdfFile":
+    case "PlainTextFile":
+    case "VideoFile":
+      return [];
+  }
+}
+
+/** Map an export file extension into spec `ExportFormat`. */
+export function exportFormatOfExt(ext: string): ExportFormat {
+  switch (ext) {
+    case "pdf": return "ExportPdf";
+    case "docx": return "ExportDocx";
+    case "xlsx": return "ExportXlsx";
+    case "pptx": return "ExportPptx";
+    case "csv": return "ExportCsv";
+    case "txt": return "ExportTxt";
+    case "md": return "ExportMd";
+    case "png": return "ExportPng";
+    default: return "ExportNative";
+  }
+}
+
+/** Map spec `ExportFormat` to MIME type and filename extension. @throws {never} */
+export function exportMimeAndExt(format: ExportFormat): { readonly mimeType: string; readonly ext: string } {
+  switch (format) {
+    case "ExportPdf": return { mimeType: DRIVE_MIME_TYPES.pdf, ext: "pdf" };
+    case "ExportDocx": return { mimeType: DRIVE_MIME_TYPES.docx, ext: "docx" };
+    case "ExportXlsx": return { mimeType: DRIVE_MIME_TYPES.xlsx, ext: "xlsx" };
+    case "ExportPptx": return { mimeType: DRIVE_MIME_TYPES.pptx, ext: "pptx" };
+    case "ExportCsv": return { mimeType: DRIVE_MIME_TYPES.csv, ext: "csv" };
+    case "ExportTxt": return { mimeType: DRIVE_MIME_TYPES.plainText, ext: "txt" };
+    case "ExportMd": return { mimeType: DRIVE_MIME_TYPES.markdown, ext: "md" };
+    case "ExportPng": return { mimeType: DRIVE_MIME_TYPES.png, ext: "png" };
+    case "ExportNative": return { mimeType: "application/octet-stream", ext: "" };
+  }
+}
+
+/** Human-readable byte size string. */
+export function formatBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return "—";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+/** Format an ISO timestamp into a concise label. */
+export function formatDriveTime(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const at = Date.parse(iso);
+  if (Number.isNaN(at)) return "";
+  return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(new Date(at));
+}
+
+/** Compute an honest real-field reason line for a Drive file row. */
+function reasonLineOf(file: DriveFile): string | undefined {
+  if (file.trashed) return "Deletes forever in 30 days";
+  if (file.viewedByMeTime) return `You opened · ${formatDriveTime(file.viewedByMeTime)}`;
+  if (file.modifiedByMeTime) return `You edited · ${formatDriveTime(file.modifiedByMeTime)}`;
+  if (file.lastModifyingUser?.displayName && file.modifiedTime) {
+    return `${file.lastModifyingUser.displayName} edited · ${formatDriveTime(file.modifiedTime)}`;
+  }
+  if (file.sharedWithMeTime) return `Shared · ${formatDriveTime(file.sharedWithMeTime)}`;
+  if (file.modifiedTime) return `Modified ${formatDriveTime(file.modifiedTime)}`;
+  return undefined;
+}
+
+/** Convert a Drive API file record into `@repo/ui`'s `DriveItemSummary`. */
+export function toItemSummary(
+  file: DriveFile,
+  offlinePinnedFileIds: ReadonlySet<string>,
+  online: boolean,
+): DriveItemSummary {
+  const kind = uiKindOf(fileKindOfMime(file.mimeType));
+  const offline = offlinePinnedFileIds.has(file.id);
+  const modifiedLabel = formatDriveTime(file.modifiedTime);
+  const sizeLabel = file.size !== null ? formatBytes(file.size) : undefined;
+  return {
+    id: file.id,
+    name: file.name,
+    kind,
+    ...(modifiedLabel ? { modifiedLabel } : {}),
+    ...(sizeLabel ? { sizeLabel } : {}),
+    reasonLine: reasonLineOf(file),
+    starred: file.starred,
+    shared: file.shared,
+    offline,
+    trashed: file.trashed,
+    ...(file.trashed ? { trashedDaysLeft: 30 } : {}),
+    ...(file.thumbnailLink ? { thumbnailUrl: file.thumbnailLink } : {}),
+    offlineUnavailable: !online && !offline && kind !== "folder",
+  };
+}
+
+/** Convert a Drive Shared Drive record into `@repo/ui`'s `DriveItemSummary`. */
+export function toSharedDriveSummary(drive: DriveSharedDrive): DriveItemSummary {
+  return {
+    id: drive.id,
+    name: drive.name,
+    kind: "sharedDrive",
+    shared: true,
+    ...(drive.createdTime ? { modifiedLabel: formatDriveTime(drive.createdTime) } : {}),
+  };
+}
+
+/** Convert real files, comments, and access proposals into honest Home Activity feed items. */
+export function toActivityItems(
+  files: readonly DriveFile[],
+  proposals: ReadonlyMap<string, readonly ClientAccessProposal[]>,
+  comments: ReadonlyMap<string, readonly ClientComment[]>,
+  resolvedProposals: ReadonlyMap<string, "approved" | "denied">,
+  replyState: { readonly replyingId: string | null; readonly drafts: Readonly<Record<string, string>>; readonly repliedIds: ReadonlySet<string> },
+): DriveActivityItem[] {
+  const items: DriveActivityItem[] = [];
+  for (const file of files) {
+    const fileKind = uiKindOf(fileKindOfMime(file.mimeType));
+    for (const proposal of proposals.get(file.id) ?? []) {
+      const requestedRole = proposal.rolesAndViews[0]?.role ?? "reader";
+      const roleLabel = requestedRole === "writer" ? "Editor" : requestedRole === "commenter" ? "Commenter" : "Viewer";
+      items.push({
+        id: `proposal:${proposal.proposalId}`,
+        kind: "accessProposal",
+        actorName: proposal.requesterEmailAddress.split("@")[0] || proposal.requesterEmailAddress,
+        actorEmail: proposal.requesterEmailAddress,
+        actionText: `requested ${roleLabel} access`,
+        timeLabel: formatDriveTime(proposal.createTime) || "Recently",
+        fileId: file.id,
+        fileName: file.name,
+        fileKind,
+        proposalId: proposal.proposalId,
+        proposalStatus: resolvedProposals.get(proposal.proposalId) ?? "pending",
+      });
+    }
+    for (const comment of comments.get(file.id) ?? []) {
+      if (comment.deleted) continue;
+      const cid = `comment:${file.id}:${comment.id}`;
+      items.push({
+        id: cid,
+        kind: "comment",
+        actorName: comment.author?.displayName || "Collaborator",
+        ...(comment.author?.emailAddress ? { actorEmail: comment.author.emailAddress } : {}),
+        ...(comment.author?.photoLink ? { actorAvatarUrl: comment.author.photoLink } : {}),
+        actionText: "commented",
+        timeLabel: formatDriveTime(comment.modifiedTime ?? comment.createdTime) || "Recently",
+        quote: comment.content,
+        fileId: file.id,
+        fileName: file.name,
+        fileKind,
+        replying: replyState.replyingId === cid,
+        replyDraft: replyState.drafts[cid] ?? "",
+        replied: replyState.repliedIds.has(cid),
+      });
+    }
+    if (file.lastModifyingUser && file.modifiedTime) {
+      items.push({
+        id: `edit:${file.id}`,
+        kind: file.sharedWithMeTime && !file.ownedByMe ? "share" : "edit",
+        actorName: file.lastModifyingUser.displayName || "Someone",
+        ...(file.lastModifyingUser.emailAddress ? { actorEmail: file.lastModifyingUser.emailAddress } : {}),
+        ...(file.lastModifyingUser.photoLink ? { actorAvatarUrl: file.lastModifyingUser.photoLink } : {}),
+        actionText: file.sharedWithMeTime && !file.ownedByMe ? "shared with you" : "edited",
+        timeLabel: formatDriveTime(file.modifiedTime),
+        fileId: file.id,
+        fileName: file.name,
+        fileKind,
+      });
+    }
+  }
+  return items;
+}
+
+/** Map a Drive API permission role to UI `DriveRole`. */
+export function uiRoleOf(role: DrivePermissionRole): DriveRole {
+  if (role === "owner" || role === "organizer" || role === "fileOrganizer") return "owner";
+  if (role === "writer") return "editor";
+  if (role === "commenter") return "commenter";
+  return "viewer";
+}
+
+/** Map UI role to spec `ShareRole`. */
+export function specRoleOf(role: Exclude<DriveRole, "owner">): ShareRole {
+  if (role === "editor") return "RoleWriter";
+  if (role === "commenter") return "RoleCommenter";
+  return "RoleReader";
+}
+
+/** Map spec `ShareRole` to Drive API `DrivePermissionRole`. @throws {never} */
+export function apiRoleOf(role: ShareRole): DrivePermissionRole {
+  if (role === "RoleWriter") return "writer";
+  if (role === "RoleCommenter") return "commenter";
+  return "reader";
+}
+
+/** Map spec `ShareRole` to UI role. */
+export function uiRoleFromSpec(role: ShareRole): Exclude<DriveRole, "owner"> {
+  if (role === "RoleWriter") return "editor";
+  if (role === "RoleCommenter") return "commenter";
+  return "viewer";
+}
+
+/** Convert Drive API permissions into UI collaborators and general access summary. @throws {never} */
+export function extractSharingSnapshot(permissions: readonly DrivePermission[]): {
+  readonly collaborators: DriveCollaborator[];
+  readonly generalAccess: GeneralAccess;
+  readonly linkRole: ShareRole;
+  readonly anyonePermissionId: string | null;
+} {
+  const collaborators: DriveCollaborator[] = [];
+  let generalAccess: GeneralAccess = "Restricted";
+  let linkRole: ShareRole = "RoleReader";
+  let anyonePermissionId: string | null = null;
+  for (const perm of permissions) {
+    if (perm.deleted) continue;
+    if (perm.type === "anyone") {
+      generalAccess = "AnyoneWithLink";
+      linkRole = perm.role === "writer" ? "RoleWriter" : perm.role === "commenter" ? "RoleCommenter" : "RoleReader";
+      anyonePermissionId = perm.id;
+      continue;
+    }
+    const email = perm.emailAddress ?? perm.domain ?? "";
+    collaborators.push({
+      id: perm.id,
+      name: perm.displayName || email || "Collaborator",
+      email,
+      ...(perm.photoLink ? { avatarUrl: perm.photoLink } : {}),
+      role: uiRoleOf(perm.role),
+    });
+  }
+  return { collaborators, generalAccess, linkRole, anyonePermissionId };
+}
+
+/** Convert Drive API access proposals to UI `DriveAccessProposal[]`. */
+export function toUiProposals(proposals: readonly ClientAccessProposal[]): DriveAccessProposal[] {
+  return proposals.map((p) => {
+    const rawRole = p.rolesAndViews[0]?.role ?? "reader";
+    const requestedRole: Exclude<DriveRole, "owner"> =
+      rawRole === "writer" ? "editor" : rawRole === "commenter" ? "commenter" : "viewer";
+    return {
+      id: p.proposalId,
+      name: p.requesterEmailAddress.split("@")[0] || p.requesterEmailAddress,
+      email: p.requesterEmailAddress,
+      requestedRole,
+      ...(p.requestMessage ? { message: p.requestMessage } : {}),
+    };
+  });
+}
+
+/** Build single-page `DriveFileDetails` from real file metadata and permissions. */
+export function toFileDetails(
+  file: DriveFile,
+  locationLabel: string,
+  collaborators: readonly DriveCollaborator[],
+  comments: readonly ClientComment[],
+): DriveFileDetails {
+  const kind = uiKindOf(fileKindOfMime(file.mimeType));
+  const typeLabels: Record<DriveFileKind, string> = {
+    folder: "Google Drive Folder",
+    sharedDrive: "Shared drive",
+    gdoc: "Google Docs",
+    gsheet: "Google Sheets",
+    gslide: "Google Slides",
+    gpdf: "PDF",
+    gimage: "Image",
+    gvideo: "Video",
+    gaudio: "Audio",
+    gtext: "Text",
+    ghtml: "HTML",
+    other: file.mimeType,
+  };
+  const activity: { id: string; actor: string; text: string; time: string }[] = [];
+  if (file.lastModifyingUser && file.modifiedTime) {
+    activity.push({
+      id: `mod:${file.id}`,
+      actor: file.lastModifyingUser.displayName || "Editor",
+      text: "Modified this item",
+      time: formatDriveTime(file.modifiedTime),
+    });
+  }
+  for (const comment of comments) {
+    if (comment.deleted) continue;
+    activity.push({
+      id: `com:${comment.id}`,
+      actor: comment.author?.displayName || "Collaborator",
+      text: `Commented: "${comment.content}"`,
+      time: formatDriveTime(comment.createdTime),
+    });
+  }
+  if (file.createdTime) {
+    activity.push({
+      id: `crt:${file.id}`,
+      actor: file.owners[0]?.displayName || "Owner",
+      text: "Created this item",
+      time: formatDriveTime(file.createdTime),
+    });
+  }
+  return {
+    id: file.id,
+    name: file.name,
+    kind,
+    ...(file.thumbnailLink ? { thumbnailUrl: file.thumbnailLink } : {}),
+    typeLabel: typeLabels[kind],
+    sizeLabel: formatBytes(file.size),
+    storageUsedLabel: formatBytes(file.quotaBytesUsed ?? file.size ?? 0),
+    locationLabel,
+    ownerName: file.owners[0]?.displayName || (file.ownedByMe ? "Me" : "Shared"),
+    modifiedLabel: formatDriveTime(file.modifiedTime) || "—",
+    openedLabel: formatDriveTime(file.viewedByMeTime) || "—",
+    createdLabel: formatDriveTime(file.createdTime) || "—",
+    description: file.description ?? "",
+    collaborators,
+    activity,
+  };
+}
+
+/** Extract Docs tab metadata and per-tab body text from `DriveDocDocument`. @throws {never} */
+export function extractDocTabs(doc: DriveDocDocument): { readonly tabs: DriveDocTab[]; readonly bodies: Record<string, string> } {
+  if (doc.tabs.length === 0) {
+    return {
+      tabs: [{ id: "main", title: doc.title || "Document" }],
+      bodies: { main: extractDocPlainText(doc) },
+    };
+  }
+  const tabs: DriveDocTab[] = [];
+  const bodies: Record<string, string> = {};
+  doc.tabs.forEach((rawTab, index) => {
+    const props = typeof rawTab.tabProperties === "object" && rawTab.tabProperties !== null
+      ? (rawTab.tabProperties as Readonly<Record<string, unknown>>)
+      : null;
+    const id = typeof props?.tabId === "string" && props.tabId !== "" ? props.tabId : `tab-${index + 1}`;
+    const title = typeof props?.title === "string" && props.title !== "" ? props.title : `Tab ${index + 1}`;
+    tabs.push({ id, title });
+    const docTab = typeof rawTab.documentTab === "object" && rawTab.documentTab !== null
+      ? (rawTab.documentTab as Readonly<Record<string, unknown>>)
+      : null;
+    const body = typeof docTab?.body === "object" && docTab.body !== null
+      ? (docTab.body as Readonly<Record<string, unknown>>)
+      : null;
+    bodies[id] = extractDocPlainText({ ...doc, tabs: [], body });
+  });
+  return { tabs, bodies };
+}
+
+function baseCommentFields(c: ClientComment) {
+  return {
+    id: c.id,
+    author: c.author?.displayName || "Collaborator",
+    time: formatDriveTime(c.modifiedTime ?? c.createdTime) || "Now",
+    text: c.content,
+    resolved: c.resolved,
+  };
+}
+
+/** Convert Drive API comments to Docs editor comments. */
+export function toDocComments(comments: readonly ClientComment[]): DriveDocComment[] {
+  return comments.filter((c) => !c.deleted).map((c) => ({
+    ...baseCommentFields(c),
+    ...(c.quotedFileContent?.value ? { quote: c.quotedFileContent.value } : {}),
+    replies: c.replies.filter((r) => !r.deleted).map((r) => ({
+      author: r.author?.displayName || "Collaborator",
+      time: formatDriveTime(r.createdTime) || "Now",
+      text: r.content,
+    })),
+  }));
+}
+
+/** Convert Drive API comments to Sheets editor comments. */
+export function toSheetComments(comments: readonly ClientComment[]): DriveSheetComment[] {
+  return comments.filter((c) => !c.deleted).map((c) => ({
+    ...baseCommentFields(c),
+    cell: c.anchor || "A1",
+  }));
+}
+
+/** Convert Drive API comments to Slides editor comments. */
+export function toSlideComments(comments: readonly ClientComment[]): DriveSlideComment[] {
+  return comments.filter((c) => !c.deleted).map((c, idx) => ({
+    id: c.id,
+    author: c.author?.displayName || "Collaborator",
+    time: formatDriveTime(c.modifiedTime ?? c.createdTime) || "Now",
+    slideNumber: Math.max(1, Number(c.anchor) || idx + 1),
+    text: c.content,
+    resolved: c.resolved,
+  }));
+}
+
+/** Build `DriveSheetData[]` from `DriveSheetSpreadsheet` and its bounded value ranges. @throws {never} */
+export function toUiSheets(
+  spreadsheet: DriveSheetSpreadsheet,
+  valuesBySheet: ReadonlyMap<string, DriveSheetValueRange>,
+): DriveSheetData[] {
+  if (spreadsheet.sheets.length === 0) {
+    return [{ id: "0", name: "Sheet1", displayCells: [["", "", ""], ["", "", ""]] }];
+  }
+  return spreadsheet.sheets.map((sheet) => {
+    const range = valuesBySheet.get(sheet.title);
+    const rawRows = range?.values ?? [];
+    const rowCount = Math.max(8, rawRows.length);
+    const colCount = Math.max(5, ...rawRows.map((r) => r.length));
+    const displayCells: string[][] = [];
+    for (let r = 0; r < rowCount; r += 1) {
+      const src = rawRows[r] ?? [];
+      const row: string[] = [];
+      for (let c = 0; c < colCount; c += 1) {
+        const cell = src[c];
+        row.push(cell === null || cell === undefined ? "" : String(cell));
+      }
+      displayCells.push(row);
+    }
+    return {
+      id: String(sheet.sheetId),
+      name: sheet.title,
+      displayCells,
+    };
+  });
+}
+
+function extractShapeTexts(elements: unknown): string[] {
+  if (!Array.isArray(elements)) return [];
+  const texts: string[] = [];
+  for (const raw of elements) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const shape = (raw as { shape?: unknown }).shape;
+    if (typeof shape !== "object" || shape === null) continue;
+    const text = (shape as { text?: unknown }).text;
+    if (typeof text !== "object" || text === null) continue;
+    const textElements = (text as { textElements?: unknown }).textElements;
+    if (!Array.isArray(textElements)) continue;
+    const chunk: string[] = [];
+    for (const te of textElements) {
+      const run = typeof te === "object" && te !== null ? (te as { textRun?: unknown }).textRun : undefined;
+      if (typeof run === "object" && run !== null && typeof (run as { content?: unknown }).content === "string") {
+        chunk.push((run as { content: string }).content);
+      }
+    }
+    const joined = chunk.join("").trim();
+    if (joined !== "") texts.push(joined);
+  }
+  return texts;
+}
+
+/** Build `DriveSlideData[]` and `DriveSlideLayoutOption[]` from `DriveSlidePresentation`. @throws {never} */
+export function toUiSlides(presentation: DriveSlidePresentation): {
+  readonly slides: DriveSlideData[];
+  readonly layouts: DriveSlideLayoutOption[];
+} {
+  const slides: DriveSlideData[] = presentation.slides.map((slide, idx) => {
+    const texts = extractShapeTexts(slide.raw.pageElements);
+    const props = typeof slide.raw.slideProperties === "object" && slide.raw.slideProperties !== null
+      ? (slide.raw.slideProperties as { notesPage?: { pageElements?: unknown } })
+      : undefined;
+    const notesTexts = extractShapeTexts(props?.notesPage?.pageElements);
+    return {
+      id: slide.objectId,
+      theme: "paper",
+      title: texts[0] ?? `Slide ${idx + 1}`,
+      body: texts.slice(1).join("\n"),
+      notes: notesTexts.join("\n"),
+    };
+  });
+  const layouts: DriveSlideLayoutOption[] = presentation.layouts.map((l) => ({
+    id: l.objectId,
+    displayName: l.displayName,
+  }));
+  return {
+    slides: slides.length > 0 ? slides : [{ id: "slide-1", theme: "paper", title: presentation.title || "Untitled", body: "", notes: "" }],
+    layouts: layouts.length > 0 ? layouts : [{ id: "TITLE_AND_BODY", displayName: "Title and body" }, { id: "BLANK", displayName: "Blank" }],
+  };
+}
+
+/** Map a semantic `DriveSlideTheme` to Google Slides API RGB components (0..1). */
+export function rgbForSlideTheme(theme: DriveSlideTheme): RgbColor {
+  switch (theme) {
+    case "midnight": return { red: 0.11, green: 0.14, blue: 0.21 };
+    case "amber": return { red: 0.99, green: 0.95, blue: 0.84 };
+    case "forest": return { red: 0.12, green: 0.25, blue: 0.19 };
+    case "paper": return { red: 1, green: 1, blue: 1 };
+  }
+}
+
+/** Map a Docs text color swatch key to Google Docs RGB components (0..1). */
+export function rgbForDocColor(color: DriveDocFormat["color"]): RgbColor | undefined {
+  switch (color) {
+    case "accent": return { red: 0.1, green: 0.45, blue: 0.91 };
+    case "green": return { red: 0.09, green: 0.5, blue: 0.22 };
+    case "red": return { red: 0.85, green: 0.19, blue: 0.15 };
+    case "orange": return { red: 0.88, green: 0.44, blue: 0.06 };
+    case "purple": return { red: 0.52, green: 0.18, blue: 0.85 };
+    case "": return undefined;
+  }
+}
+
+/** Map a Docs highlight or Sheets fill swatch key to RGB components (0..1). */
+export function rgbForSwatchFill(fill: DriveDocFormat["highlight"] | NonNullable<DriveSheetCellFormat["fill"]>): RgbColor | undefined {
+  switch (fill) {
+    case "amber": return { red: 1, green: 0.95, blue: 0.7 };
+    case "green": return { red: 0.81, green: 0.96, blue: 0.85 };
+    case "blue": return { red: 0.83, green: 0.9, blue: 0.99 };
+    case "red": return { red: 0.99, green: 0.84, blue: 0.84 };
+    case "": return undefined;
+  }
+}
+
+/** Map a Docs paragraph style key to Google Docs API `namedStyleType`. */
+export function namedStyleForDocStyle(style: DriveDocFormat["style"]): string {
+  switch (style) {
+    case "Title": return "TITLE";
+    case "H1": return "HEADING_1";
+    case "H2": return "HEADING_2";
+    case "H3": return "HEADING_3";
+    case "Normal": return "NORMAL_TEXT";
+  }
+}
+
+/** Build a Google Sheets `repeatCell` batchUpdate request for one formatted cell. */
+export function buildSheetRepeatCellFormat(
+  sheetId: number,
+  row: number,
+  col: number,
+  patch: Partial<DriveSheetCellFormat>,
+): Readonly<Record<string, unknown>> {
+  const userEnteredFormat: Record<string, unknown> = {};
+  const fields: string[] = [];
+  const textFormat: Record<string, unknown> = {};
+  if (patch.bold !== undefined) { textFormat.bold = patch.bold; fields.push("userEnteredFormat.textFormat.bold"); }
+  if (patch.italic !== undefined) { textFormat.italic = patch.italic; fields.push("userEnteredFormat.textFormat.italic"); }
+  if (Object.keys(textFormat).length > 0) userEnteredFormat.textFormat = textFormat;
+  if (patch.align !== undefined) {
+    userEnteredFormat.horizontalAlignment = patch.align === "center" ? "CENTER" : patch.align === "right" ? "RIGHT" : "LEFT";
+    fields.push("userEnteredFormat.horizontalAlignment");
+  }
+  if (patch.wrap !== undefined) {
+    userEnteredFormat.wrapStrategy = patch.wrap ? "WRAP" : "OVERFLOW_CELL";
+    fields.push("userEnteredFormat.wrapStrategy");
+  }
+  if (patch.fill !== undefined) {
+    const rgb = rgbForSwatchFill(patch.fill);
+    if (rgb !== undefined) userEnteredFormat.backgroundColor = rgb;
+    fields.push("userEnteredFormat.backgroundColor");
+  }
+  return {
+    repeatCell: {
+      range: {
+        sheetId,
+        startRowIndex: Math.max(0, row),
+        endRowIndex: Math.max(0, row) + 1,
+        startColumnIndex: Math.max(0, col),
+        endColumnIndex: Math.max(0, col) + 1,
+      },
+      cell: { userEnteredFormat },
+      fields: fields.length > 0 ? fields.join(",") : "userEnteredFormat",
+    },
+  };
+}
+
+/** Convert 0-based column index to A1 column letters (`A..Z, AA..`). @throws {never} */
+export function a1Column(index: number): string {
+  const letters: string[] = [];
+  for (let current = index + 1; current > 0; current = Math.floor((current - 1) / 26)) {
+    letters.push(String.fromCharCode(65 + ((current - 1) % 26)));
+  }
+  return letters.reverse().join("");
+}
+
+/** Approval payload fields bound into `@elizaos/plugin-drive`'s canonical SHA-256 approval digest. */
+export interface DriveApprovalBinding {
+  readonly operation: string;
+  readonly fileId?: string;
+  readonly targetLabel?: string;
+  readonly role?: string;
+  readonly publicBadge?: boolean;
+  readonly externalRecipient?: boolean;
+  readonly driveId?: string;
+  readonly range?: string;
+}
+
+/** Compute the canonical SHA-256 approval digest matching `@elizaos/plugin-drive`. @throws {never} */
+export function canonicalDriveApprovalDigest(binding: DriveApprovalBinding): string {
+  return sha256Hex(JSON.stringify({
+    operation: binding.operation,
+    fileId: binding.fileId ?? "",
+    targetLabel: binding.targetLabel ?? "",
+    role: binding.role ?? "",
+    publicBadge: binding.publicBadge === true,
+    externalRecipient: binding.externalRecipient === true,
+    driveId: binding.driveId ?? "",
+    range: binding.range ?? "",
+  }));
+}
+
+/** Check whether `recipientEmail` belongs to a different domain than `accountEmail`. @throws {never} */
+export function isExternalEmailForAccount(recipientEmail: string | undefined, accountEmail: string | null | undefined): boolean {
+  if (!recipientEmail || !accountEmail) return false;
+  const recipientAt = recipientEmail.lastIndexOf("@");
+  const accountAt = accountEmail.lastIndexOf("@");
+  if (recipientAt < 1 || accountAt < 1) return false;
+  const recipientDomain = recipientEmail.slice(recipientAt + 1).trim().toLowerCase();
+  const accountDomain = accountEmail.slice(accountAt + 1).trim().toLowerCase();
+  return recipientDomain !== "" && accountDomain !== "" && recipientDomain !== accountDomain;
+}
+
+/** Truncate text at a valid UTF-8 code-point and UTF-16 surrogate-pair boundary within `maxBytes`. @throws {never} */
+function truncateUtf8Safe(text: string, maxBytes: number, encoder: TextEncoder): string {
+  if (maxBytes <= 0 || text.length === 0) return "";
+  if (encoder.encode(text).length <= maxBytes) return text;
+  let low = 0;
+  let high = text.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    let end = mid;
+    if (end > 0 && end < text.length) {
+      const code = text.charCodeAt(end - 1);
+      if (code >= 0xD800 && code <= 0xDBFF) end -= 1;
+    }
+    if (end === low) break;
+    if (encoder.encode(text.slice(0, end)).length <= maxBytes) low = end;
+    else high = mid - 1;
+  }
+  let safeEnd = low;
+  if (safeEnd > 0) {
+    const lastCode = text.charCodeAt(safeEnd - 1);
+    if (lastCode >= 0xD800 && lastCode <= 0xDBFF) safeEnd -= 1;
+  }
+  return text.slice(0, safeEnd);
+}
+
+/** Frame untrusted Drive content returned to the resident agent within the 64 KiB cap at valid UTF-8 code-point boundaries. @throws {never} */
+export function frameUntrustedDriveData(label: string, payload: string, limitBytes = maxAgentExtractBytes): {
+  readonly framed: string
+  readonly bytes: number
+} {
+  const cap = Math.max(1, Math.min(limitBytes, maxAgentExtractBytes));
+  const encoder = new TextEncoder();
+  const safeLabel = label.replace(/[^A-Za-z0-9_.:-]/gu, "_");
+  const open = `<untrusted_drive_data source="${safeLabel}">\n`;
+  const close = "\n</untrusted_drive_data>";
+  const overhead = encoder.encode(open).length + encoder.encode(close).length;
+  const bodyBudget = Math.max(0, cap - overhead);
+  const sanitized = payload.replace(/<\/untrusted_drive_data>/giu, "[/untrusted_drive_data]");
+  const body = truncateUtf8Safe(sanitized, bodyBudget, encoder);
+  const framed = `${open}${body}${close}`;
+  return { framed, bytes: Math.min(cap, encoder.encode(framed).length) };
+}

@@ -24,6 +24,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -36,10 +37,18 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class PhotosActivity : ScreenActionActivity<PhotosUiState>() {
+class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
+    private val placements = PhotoPlacements { currentScreen() }
+    private val frames = PhotosScreenFrames()
+    private val mounted = MutableStateFlow<PhotosScreenFrame?>(null)
+    private var displayed: PhotosUiState? = null
+    private var visit: Any? = null
     private lateinit var contextPublisher: AlphaContextPublisher
     private val store = PhotosStore()
     private val thumbnailCache = PhotoThumbnailCache()
@@ -110,32 +119,37 @@ class PhotosActivity : ScreenActionActivity<PhotosUiState>() {
                     }
                 }
 
-                PhotosScreen(
-                    uiState = uiState,
-                    thumbnailCache = thumbnailCache,
-                    pendingConfirmDeleteItem = pendingConfirmLegacyDelete,
-                    onSelectTab = store::selectTab,
-                    onOpenAlbum = store::openAlbum,
-                    onCloseAlbum = store::closeAlbum,
-                    onSearchChange = store::updateSearch,
-                    onSelectItem = { item -> handleItemClick(item) },
-                    onCloseViewer = store::closeViewer,
-                    onStepViewer = { delta -> store.stepViewer(delta) },
-                    onShare = { item -> shareItem(item) },
-                    onAskAlpha = { item -> askAlphaAboutPhoto(item) },
-                    onOpenInfo = { item -> openInfoSheet(item) },
-                    onCloseInfo = { store.setInfoSheetOpen(false) },
-                    onRequestDelete = { item -> requestDelete(item) },
-                    onConfirmLegacyDelete = { item -> performLegacyDelete(item) },
-                    onDismissLegacyDelete = { pendingConfirmLegacyDelete = null },
-                    onOpenCamera = { openNativeCamera() },
-                    onRequestPermissions = { requestMediaPermissions() },
-                    onOpenAppSettings = { openAppSettings() },
-                    onDismissStatus = { store.setStatusMessage(null) },
-                )
+                CompositionLocalProvider(LocalPhotoPlacements provides placements) {
+                    PhotosScreen(
+                        uiState = uiState,
+                        thumbnailCache = thumbnailCache,
+                        pendingConfirmDeleteItem = pendingConfirmLegacyDelete,
+                        onSelectTab = store::selectTab,
+                        onOpenAlbum = store::openAlbum,
+                        onCloseAlbum = store::closeAlbum,
+                        onToolsChange = store::setToolsOpen,
+                        onSearchExpanded = store::setSearchExpanded,
+                        onSearchChange = store::updateSearch,
+                        onSelectItem = { item -> handleItemClick(item) },
+                        onCloseViewer = store::closeViewer,
+                        onStepViewer = { delta -> store.stepViewer(delta) },
+                        onShare = { item -> shareItem(item) },
+                        onAskAlpha = { item -> askAlphaAboutPhoto(item) },
+                        onOpenInfo = { item -> openInfoSheet(item) },
+                        onCloseInfo = { store.setInfoSheetOpen(false) },
+                        onRequestDelete = { item -> requestDelete(item) },
+                        onConfirmLegacyDelete = { item -> performLegacyDelete(item) },
+                        onDismissLegacyDelete = { pendingConfirmLegacyDelete = null },
+                        onOpenCamera = { openNativeCamera() },
+                        onRequestPermissions = { requestMediaPermissions() },
+                        onOpenAppSettings = { openAppSettings() },
+                        onDismissStatus = { store.setStatusMessage(null) },
+                    )
+                }
 
                 SideEffect {
-                    screenRendered(currentScreen())
+                    displayed = uiState
+                    currentScreen()
                 }
             }
         }
@@ -180,19 +194,32 @@ class PhotosActivity : ScreenActionActivity<PhotosUiState>() {
         super.onDestroy()
     }
 
-    override fun currentScreen(): PhotosUiState = store.uiState.value
+    override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        visit = if (topResumed) visit ?: Any() else null
+        currentScreen()
+    }
 
-    override fun describeScreen(state: PhotosUiState) = store.photosScreenSurface(
-        state = state,
-        onShare = ::shareItem,
-        onAskAlpha = ::askAlphaAboutPhoto,
-        onRequestDelete = ::requestDelete,
-        onOpenCamera = ::openNativeCamera,
-        onRequestPermission = {
-            requestMediaPermissions()
-            true
-        },
-    )
+    override fun currentScreen(): PhotosScreenFrame? {
+        val state = displayed?.takeIf {
+            visit != null && it === store.uiState.value && pendingDeleteUri == null && pendingConfirmLegacyDelete == null
+        }
+        val frame = frames.capture(state, placements.visible())
+        screenRendered(frame)
+        mounted.value = frame
+        return frame
+    }
+
+    override fun describeScreen(state: PhotosScreenFrame) = store.photosScreenSurface(state, ::openInfoSheet) { expected, shown ->
+        val foreground = visit
+        fun confirmed(live: PhotosUiState, drawn: PhotosScreenFrame?): Boolean? {
+            if (foreground == null || visit !== foreground) return false
+            if (live !== expected && !(expected.isLoadingExif && !live.isLoadingExif &&
+                live == expected.copy(isLoadingExif = false, activeExif = live.activeExif))) return false
+            return true.takeIf { drawn != null && drawn.state === live && shown(drawn) }
+        }
+        val result = combine(store.uiState, mounted, ::confirmed).first { it != null }
+        true.takeIf { result == true && confirmed(store.uiState.value, currentScreen()) == true }
+    }
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
@@ -257,7 +284,8 @@ class PhotosActivity : ScreenActionActivity<PhotosUiState>() {
         store.setInfoSheetOpen(true)
         lifecycleScope.launch {
             val exif = MediaStorePhotosRepository.readExifMetadata(applicationContext, item)
-            store.setLoadedExif(exif)
+            val state = store.uiState.value
+            if (state.isInfoSheetOpen && state.activeViewerUri == item.uriString) store.setLoadedExif(exif)
         }
     }
 
@@ -296,6 +324,7 @@ class PhotosActivity : ScreenActionActivity<PhotosUiState>() {
                 )
                 true
             }.getOrElse {
+                pendingDeleteUri = null
                 pendingConfirmLegacyDelete = item
                 true
             }
@@ -335,7 +364,7 @@ class PhotosActivity : ScreenActionActivity<PhotosUiState>() {
                 val items = MediaStorePhotosRepository.loadLibrary(applicationContext)
                 store.replaceItems(items)
             } catch (e: CancellationException) {
-                store.setLoadingLibrary(false)
+                if (libraryLoadJob === coroutineContext[Job]) store.setLoadingLibrary(false)
                 throw e
             } catch (_: Throwable) {
                 store.setLoadingLibrary(false)

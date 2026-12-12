@@ -94,7 +94,7 @@ export interface SettingsScene {
   channels: ReadonlyArray<{ id: string; name: string; importance: number; blocked: boolean; groupBlocked: boolean }>;
   carrier: { slots: Array<{ slotIndex: number; imei: CarrierField; simState: CarrierField }>; iccid: CarrierField; eid: CarrierField; refusesSettings?: boolean };
   /** Each Google consent Alpha's host kept to launch the agent with, oldest first: one told again unchanged is kept once, as `AlphaAgentService.keep` does. */
-  readonly consents: Array<{ gmailChanges: boolean; calendarEdits: boolean }>;
+  readonly consents: Array<{ gmailChanges: boolean; calendarEdits: boolean; driveChanges: boolean }>;
   /** How many times Alpha told the host a consent at all, kept or not. */
   told: number;
   /** Whether the host refuses each consent it is told, keeping what it had, as when Android cannot save it. */
@@ -302,12 +302,14 @@ export function elizaWiFi(scene: SettingsScene): Faked {
 /** `AlphaDevicePlugin.setAgentGoogleConsent`, which hands the consent to `AlphaAgentService` for the agent's next launch. */
 export function alphaAgentConsent(scene: SettingsScene) {
   return {
-    setAgentGoogleConsent: async (consent: { gmailChanges: boolean; calendarEdits: boolean }) => {
+    setAgentGoogleConsent: async (consent: { gmailChanges: boolean; calendarEdits: boolean; driveChanges: boolean }) => {
       scene.told += 1;
       await scene.consentGate;
       if (scene.refusesConsent) throw new Error("Agent consent could not be saved");
       const kept = scene.consents.at(-1);
-      if (kept?.gmailChanges !== consent.gmailChanges || kept?.calendarEdits !== consent.calendarEdits) scene.consents.push({ gmailChanges: consent.gmailChanges, calendarEdits: consent.calendarEdits });
+      if (kept?.gmailChanges !== consent.gmailChanges || kept?.calendarEdits !== consent.calendarEdits || kept?.driveChanges !== consent.driveChanges) {
+        scene.consents.push({ gmailChanges: consent.gmailChanges, calendarEdits: consent.calendarEdits, driveChanges: consent.driveChanges });
+      }
     },
   };
 }

@@ -65,17 +65,17 @@ its own tile beside Clock.
 ```quint
 pure val defaultOrder: List[S::View] = List(
   S::Phone, S::Messages, S::Inbox, S::Telegram, S::Slack, S::Signal, S::Calendar, S::Clock, S::Reminders,
-  S::Browser, S::Camera, S::Photos, S::Maps, S::Notes, S::Files, S::Workflows, S::Settings)
+  S::Browser, S::Camera, S::Photos, S::Maps, S::Notes, S::Files, S::Drive, S::Workflows, S::Settings)
 
 pure val homeOrder: List[S::View] = List(
   S::Phone, S::Messages, S::Inbox, S::Telegram, S::Slack, S::Signal, S::Calendar, S::Clock, S::Reminders,
-  S::Browser, S::Camera, S::Photos, S::Maps, S::Notes, S::Files, S::Workflows, S::Wallet, S::Settings)
+  S::Browser, S::Camera, S::Photos, S::Maps, S::Notes, S::Files, S::Drive, S::Workflows, S::Wallet, S::Settings)
 
 pure val defaults: List[Tile] = List(
   Own({ view: S::Phone }), Own({ view: S::Messages }), Own({ view: S::Inbox }), Own({ view: S::Telegram }),
   Own({ view: S::Slack }), Own({ view: S::Signal }), Own({ view: S::Calendar }), Own({ view: S::Clock }), Own({ view: S::Reminders }),
   Own({ view: S::Browser }), Own({ view: S::Camera }), Own({ view: S::Photos }), Own({ view: S::Maps }),
-  Own({ view: S::Notes }), Own({ view: S::Files }), Own({ view: S::Workflows }), Own({ view: S::Settings }))
+  Own({ view: S::Notes }), Own({ view: S::Files }), Own({ view: S::Drive }), Own({ view: S::Workflows }), Own({ view: S::Settings }))
 
 pure def homeTile(tile: Tile): bool = match tile { | Own(o) => homeOrder.includes(o.view) | Installed(i) => true }
 

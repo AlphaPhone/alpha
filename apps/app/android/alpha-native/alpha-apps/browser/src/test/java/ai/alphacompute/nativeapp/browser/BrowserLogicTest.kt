@@ -8,10 +8,14 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
 import android.view.View
 import java.nio.charset.StandardCharsets
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -133,31 +137,149 @@ class BrowserLogicTest {
         assertTrue(store.uiState.value.history.isEmpty())
     }
 
+    // spec/app/browser/index.md, "Story: Open, pick and close tabs"; spec/app/browser/address.md, "Story: Find in page"; spec/app/browser/address.md, "Story: Go where I typed"
     @Test
-    fun screenActionsWithholdPrivateTabAndAllowOmniboxNavigationOnNormalTab() = runTest {
-        val store = createStore()
+    fun screenActionsFollowRenderedBrowserLayersAndKeepAddressDraftsUnsubmitted() = runTest {
+        val persistence = InMemoryBrowserPersistence()
+        val store = createStore(persistence)
         val assistant = Any()
-        var askAlphaTriggered = false
         val frames = BrowserScreenFrames()
+        frames.foregroundChanged(true)
+        var drawing: SearchPillDrawing? = null
+        val field = MountedSearchPill { drawing }
         val actions = ScreenActions<Any, BrowserScreenFrame> { frame ->
-            store.browserScreenSurface(frame) {
-                askAlphaTriggered = true
-                true
+            store.browserScreenSurface(frame, frames, store::setActiveSheet) { store.openNewTab(editAddress = true) }
+        }
+        fun offer() = actions.offer(assistant, frames.current(store.uiState.value))
+        fun render() {
+            val query = store.uiState.value.activeTab?.homeQuery.orEmpty()
+            drawing = SearchPillDrawing(query, clearVisible = query.isNotEmpty(), emptyHintVisible = query.isEmpty())
+            frames.rendered(store.uiState.value)
+        }
+        suspend fun act(label: String, input: ScreenInput = ScreenInput.Press) {
+            val target = requireNotNull(offer()).targets.single { it.label == label }
+            val reply = async(start = CoroutineStart.UNDISPATCHED) {
+                actions.perform(assistant, frames.current(store.uiState.value), target.id, input)
             }
+            assertFalse(reply.isCompleted)
+            render()
+            assertEquals(true, reply.await())
         }
 
-        val initialOffer = requireNotNull(actions.offer(assistant, frames.capture(store.uiState.value)))
-        val addressId = initialOffer.targets.single { it.label == BROWSER_OMNIBOX_LABEL }.id
-        assertEquals(true, actions.perform(assistant, frames.capture(store.uiState.value), addressId, ScreenInput.Fill("alphacompute.ai")))
-        assertEquals("https://alphacompute.ai", store.uiState.value.activeTab?.url)
+        render()
+        val tabId = requireNotNull(store.uiState.value.activeTab).id
+        assertFalse(requireNotNull(offer()).targets.any { it.label == BROWSER_HOME_SEARCH })
+        frames.homePlaced(tabId, field, true)
+        val homeSearch = requireNotNull(offer()).targets.single { it.label == BROWSER_HOME_SEARCH }
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(assistant, frames.current(store.uiState.value), homeSearch.id, ScreenInput.Fill("local query"))
+        }
+        frames.rendered(store.uiState.value)
+        assertFalse(pending.isCompleted)
+        render()
+        assertEquals(true, pending.await())
+        assertEquals("local query", store.uiState.value.activeTab?.homeQuery)
+        assertEquals("", store.uiState.value.omniboxText)
+        assertNull(store.uiState.value.activeTab?.lastCommand)
+        assertTrue(store.uiState.value.history.isEmpty())
+        assertFalse(BrowserContextBuilder.fromState(store.uiState.value, true).toBoundedSnapshotJson().contains("local query"))
+        assertEquals("", createStore(persistence).uiState.value.activeTab?.homeQuery)
+        val staleClear = requireNotNull(offer()).targets.single { it.label == "Clear search" }
+        val privateTab = store.openNewTab(isPrivate = true)
+        store.updateHomeQuery(privateTab, "private query")
+        render()
+        assertNull(offer())
+        store.selectTab(tabId)
+        render()
+        assertEquals("local query", store.uiState.value.activeTab?.homeQuery)
+        assertEquals(false, actions.perform(assistant, frames.current(store.uiState.value), staleClear.id, ScreenInput.Press))
+        act("Clear search")
+        assertEquals("", store.uiState.value.activeTab?.homeQuery)
+        assertFalse(requireNotNull(offer()).targets.any { it.label == "Clear search" })
+        val again = requireNotNull(offer()).targets.single { it.label == BROWSER_HOME_SEARCH }
+        val interrupted = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(assistant, frames.current(store.uiState.value), again.id, ScreenInput.Fill("unsent"))
+        }
+        frames.foregroundChanged(false)
+        frames.foregroundChanged(true)
+        render()
+        assertNull(interrupted.await())
+        store.closeTab(privateTab)
+        render()
+        act("Edit address")
+        assertFalse(requireNotNull(offer()).targets.any { it.label == BROWSER_HOME_SEARCH })
+        act("Address", ScreenInput.Fill("example.net"))
+        assertEquals("example.net", store.uiState.value.omniboxText)
+        assertEquals("", store.uiState.value.activeTab?.url)
+        assertTrue(store.uiState.value.history.isEmpty())
+        act("Clear address")
+        assertEquals("", store.uiState.value.omniboxText)
+        act("Cancel editing")
 
-        val pageOffer = requireNotNull(actions.offer(assistant, frames.capture(store.uiState.value)))
-        val askId = pageOffer.targets.single { it.label == "Ask Alpha" }.id
-        assertEquals(true, actions.perform(assistant, frames.capture(store.uiState.value), askId, ScreenInput.Press))
-        assertTrue(askAlphaTriggered)
+        val url = "https://example.com/"
+        assertTrue(store.submitOmnibox(url))
+        store.onWebProgressChanged(tabId, 100)
+        render()
+        assertNull(offer())
+        store.onWebPageFinished(tabId, url, "Example Domain", false, false)
+        render()
+        assertNull(offer())
+        store.onWebPageTextExtracted(tabId, url, "Example Domain")
+        render()
+        act("Edit address")
+        act("Address", ScreenInput.Fill("a private draft"))
+        assertEquals(url, store.uiState.value.activeTab?.url)
+        act("Cancel editing")
+        assertEquals(url, store.uiState.value.omniboxText)
 
+        act("Menu")
+        act("Close menu")
+        assertTrue(store.toggleBookmarkForActiveTab())
+        assertNotNull(store.uiState.value.statusBanner)
+        render()
+        act("Menu")
+        act("Find in page")
+        assertNull(store.uiState.value.statusBanner)
+        act("Find in page", ScreenInput.Fill("domain"))
+        assertEquals("domain", store.uiState.value.findState.query)
+        assertEquals(tabId, store.uiState.value.activeTabId)
+        assertEquals(url, store.uiState.value.activeTab?.url)
+        act("Close find in page")
+        assertFalse(store.uiState.value.findState.active)
+
+        act("Menu")
+        act("Library")
+        act("History")
+        val priorHistory = requireNotNull(offer())
+        val cover = Any()
+        frames.coverChanged(cover, true)
+        assertNull(offer())
+        frames.coverChanged(cover, false)
+        val oldBack = priorHistory.targets.single { it.label == "Back to page" }
+        val revealed = requireNotNull(offer())
+        assertFalse(oldBack.id in revealed.targets.map { it.id })
+        act("Bookmarks")
+        act("Back to page")
+        assertEquals(url, store.uiState.value.activeTab?.url)
+
+        act("Tabs")
+        act("Back to page")
+        act("Menu")
+        act("New tab")
+        assertEquals("", store.uiState.value.omniboxText)
+        assertTrue(store.uiState.value.isEditingOmnibox)
+        assertEquals(listOf(url, ""), store.uiState.value.normalTabs.map { it.url })
+        store.selectTab(tabId)
+        store.onWebPageStarted(tabId, url)
+        store.onWebPageFinished(tabId, url, "Example Domain", false, false)
+        render()
+        assertNull(offer())
+        store.onWebPageTextExtracted(tabId, url, "", sensitiveWithheld = true)
+        render()
+        assertNull(offer())
         store.openNewTab(isPrivate = true)
-        assertNull(actions.offer(assistant, frames.capture(store.uiState.value)))
+        render()
+        assertNull(offer())
     }
 
     @Test
@@ -262,7 +384,9 @@ class BrowserLogicTest {
         assertTrue(store.uiState.value.findState.active)
         store.updateFindQuery("compose")
         assertEquals("compose", store.uiState.value.findState.query)
-        store.onFindMatchesUpdated(2, 7)
+        store.onFindMatchesUpdated("retired-tab", 5, 8)
+        assertEquals(0, store.uiState.value.findState.numberOfMatches)
+        store.onFindMatchesUpdated(store.uiState.value.activeTabId, 2, 7)
         assertEquals(2, store.uiState.value.findState.activeMatchOrdinal)
         assertEquals(7, store.uiState.value.findState.numberOfMatches)
         store.closeFindInPage()

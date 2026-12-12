@@ -1,0 +1,186 @@
+// spec/cloud/local.md, "Story: Check Alpha's contract on my computer"; spec/cloud/index.md, "Story: Reach my account's services from the app"; spec/cloud/rollout.md, "Story: Serve one reviewed profile from the API Worker"
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, describe, it } from "@effect/vitest"
+import { deviceRoutes } from "@elizaos/cloud"
+import { qaGmail, startGoogleProvider } from "@repo/eliza-harness"
+import { type TableRoute } from "../gen/cloud.effect.vibe"
+import { loopbackOnly, profileNamed, stagingSeed } from "../src/alpha.vibe"
+import { tableProblems } from "../src/routes.vibe"
+import { serveLocalCloud, stagingCloudContext } from "./fakes/local-cloud.vibe"
+
+module node {
+  import { createHash, randomBytes } from "node:crypto"
+
+  /** @throws {never} */
+  export function randomToken(): string {
+    return randomBytes(32).toString("base64url")
+  }
+
+  /** @throws {never} */
+  export function challengeOf(verifier: string): string {
+    return createHash("sha256").update(verifier, "ascii").digest("base64url")
+  }
+
+  export async function jsonCall(url: string, init?: RequestInit): Promise<{ readonly status: number; readonly body: Record<string, unknown> }> {
+    const response = await fetch(url, init)
+    const text = await response.text()
+    const body = text === "" ? {} : (JSON.parse(text) as Record<string, unknown>)
+    return { status: response.status, body }
+  }
+
+  export async function consentRedirect(authUrl: string, email: string): Promise<string> {
+    const response = await fetch(authUrl, { redirect: "manual", headers: { "x-qa-google-email": email } })
+    const location = response.headers.get("location")
+    if (response.status !== 302 || location === null) throw new Error(`unexpected consent status ${response.status}`)
+    return location
+  }
+
+  export async function callbackStatus(url: string): Promise<number> {
+    const response = await fetch(url, { redirect: "manual" })
+    return response.status
+  }
+}
+import { callbackStatus, challengeOf, consentRedirect, jsonCall, randomToken } from node
+
+const ownerEmail = "owner@alpha.test"
+const alphaClient = stagingSeed.clients[0]
+
+const sampleDriveTable: ReadonlyArray<TableRoute> = [
+  { verb: "Get", path: "/api/v1/eliza/google/drive/about", query: ["side", "grantId"] },
+  { verb: "Get", path: "/api/v1/eliza/google/drive/drives", query: ["side", "grantId", "pageSize", "pageToken"] },
+  { verb: "Get", path: "/api/v1/eliza/google/drive/files", query: ["side", "grantId", "pageSize", "pageToken"] },
+  { verb: "Post", path: "/api/v1/eliza/google/drive/files", query: [] },
+  { verb: "Get", path: "/api/v1/eliza/google/drive/files/{fileId}", query: ["side", "grantId"] },
+  { verb: "Get", path: "/api/v1/eliza/google/drive/docs/{fileId}", query: ["side", "grantId"] },
+  { verb: "Post", path: "/api/v1/eliza/google/drive/docs/{fileId}/batch-update", query: [] },
+  { verb: "Get", path: "/api/v1/eliza/google/drive/sheets/{fileId}", query: ["side", "grantId"] },
+  { verb: "Get", path: "/api/v1/eliza/google/drive/sheets/{fileId}/values", query: ["side", "grantId", "range"] },
+  { verb: "Get", path: "/api/v1/eliza/google/drive/slides/{fileId}", query: ["side", "grantId"] },
+  { verb: "Post", path: "/api/v1/eliza/google/drive/slides/{fileId}/batch-update", query: [] },
+]
+
+describe("Alpha Cloud managed Google Drive, Docs, Sheets, and Slides wiring", () => {
+  it.effect("admits managed Drive/Docs/Sheets/Slides device routes and validates loopback vs hosted Google profiles", () => effect {
+    const candidate = try profileNamed("candidate")
+    const staging = try profileNamed("staging")
+    const driveDeviceRoutes = deviceRoutes.filter((route) => {
+      const path = "/" + route.path.map((piece) => piece.tag === "Literal" ? piece.text : `{${piece.name}}`).join("/")
+      return path.startsWith("/api/v1/eliza/google/drive/")
+    })
+    const localWithGoogle = {
+      ...staging.environments.staging,
+      capabilities: ["billing" as const, "managedGoogle" as const],
+      google: {
+        clientId: "qa-google-client",
+        serverClientId: "qa-google-server-client",
+        clientSecretEnv: "GOOGLE_CLIENT_SECRET",
+        nativeSignIn: true,
+        accountsUrl: "http://127.0.0.1:43210/accounts",
+        tokenUrl: "http://127.0.0.1:43210/token",
+        revokeUrl: "http://127.0.0.1:43210/revoke",
+        jwksUrl: "http://127.0.0.1:43210/jwks",
+        apiUrl: "http://127.0.0.1:43210",
+        issuers: ["https://accounts.google.com"] as const,
+      },
+    }
+    const remoteGoogle = {
+      ...localWithGoogle,
+      google: { ...localWithGoogle.google, apiUrl: "https://www.googleapis.com" },
+    }
+    try Effect.try(() => {
+      assert.strictEqual(driveDeviceRoutes.length >= 35, true)
+      assert.deepStrictEqual(tableProblems(sampleDriveTable), [])
+      assert.strictEqual(candidate.environments.production.capabilities.includes("managedGoogle"), true)
+      assert.strictEqual(candidate.environments.staging.capabilities.includes("managedGoogle"), true)
+      assert.strictEqual(candidate.environments.production.google?.apiUrl, "https://www.googleapis.com")
+      assert.strictEqual(candidate.environments.staging.google?.apiUrl, "https://www.googleapis.com")
+      assert.strictEqual(loopbackOnly(localWithGoogle), true)
+      assert.strictEqual(loopbackOnly(remoteGoogle), false)
+    })
+  })
+
+  it.live("serves managed Drive, Docs, Sheets, and Slides routes through Alpha's local staging cloud against the loopback Google Drive emulator", () => effect {
+    const { files, cloud, profile, settings, prices } = try stagingCloudContext()
+    const google = try acquireRelease(
+      tryPromise(() => startGoogleProvider({ seed: qaGmail(Date.now(), ownerEmail), clientSecret: "qa-google-secret" })),
+      (provider) => promise(() => provider.stop()),
+    )
+    const run = try files.makeTempDirectoryScoped({ prefix: "alpha-cloud-drive-" })
+    const local = {
+      ...settings,
+      capabilities: ["billing" as const, "managedGoogle" as const],
+      billing: { ...settings.billing!, apiUrl: prices.origin },
+      google: {
+        clientId: "qa-google-client",
+        serverClientId: "qa-google-server-client",
+        clientSecretEnv: "GOOGLE_CLIENT_SECRET",
+        nativeSignIn: true,
+        accountsUrl: `${google.origin}/accounts`,
+        tokenUrl: `${google.origin}/token`,
+        revokeUrl: `${google.origin}/revoke`,
+        jwksUrl: `${google.origin}/jwks`,
+        apiUrl: google.origin,
+        issuers: ["https://accounts.google.com"] as const,
+      },
+    }
+    try Effect.try(() => assert.strictEqual(loopbackOnly(local), true))
+    try files.writeFileString(`${run}/profile.json`, JSON.stringify({ ...profile, environments: { ...profile.environments, staging: local } }))
+    try files.writeFileString(`${run}/seed.json`, JSON.stringify(stagingSeed))
+    const fixture = try files.readFileString(`${cloud}/test/fixtures/secrets.env`)
+    try files.writeFileString(`${run}/secrets.env`, `${fixture}\nSTRIPE_SECRET_KEY=sk_test_local\nSTRIPE_WEBHOOK_SECRET=whsec_local\nGOOGLE_CLIENT_SECRET=qa-google-secret\n`)
+
+    const origin = try serveLocalCloud(cloud, run)
+    const verifier = randomToken()
+    try tryPromise(() => jsonCall(`${origin}/api/v1/auth/email/code/send`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: ownerEmail, clientId: alphaClient.clientId, codeChallenge: challengeOf(verifier), codeChallengeMethod: "S256" }),
+    }))
+    const mail = try tryPromise(() => jsonCall(`${origin}/api/test/inbox/${encodeURIComponent(ownerEmail)}`))
+    const code = /\b(\d{6})\b/.exec(String(mail.body.text ?? ""))?.[1] ?? ""
+    const verified = try tryPromise(() => jsonCall(`${origin}/api/v1/auth/email/code/verify`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: ownerEmail, code, clientId: alphaClient.clientId, codeVerifier: verifier }),
+    }))
+    const token = String(verified.body.accessToken ?? "")
+    const authHeaders = { authorization: `Bearer ${token}`, "content-type": "application/json" }
+
+    const initiated = try tryPromise(() => jsonCall(`${origin}/api/v1/eliza/google/connect/initiate`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ side: "owner", capabilities: ["google.drive.read", "google.drive.write"] }),
+    }))
+    const redirect = try tryPromise(() => consentRedirect(String(initiated.body.authUrl ?? ""), ownerEmail))
+    const callbackUrl = new URL(redirect)
+    const callback = try tryPromise(() => callbackStatus(`${origin}${callbackUrl.pathname}${callbackUrl.search}`))
+
+    const about = try tryPromise(() => jsonCall(`${origin}/api/v1/eliza/google/drive/about`, { headers: { authorization: `Bearer ${token}` } }))
+    const listed = try tryPromise(() => jsonCall(`${origin}/api/v1/eliza/google/drive/files?pageSize=20`, { headers: { authorization: `Bearer ${token}` } }))
+    const doc = try tryPromise(() => jsonCall(`${origin}/api/v1/eliza/google/drive/docs/qa-doc-plan`, { headers: { authorization: `Bearer ${token}` } }))
+    const sheet = try tryPromise(() => jsonCall(`${origin}/api/v1/eliza/google/drive/sheets/qa-sheet-budget`, { headers: { authorization: `Bearer ${token}` } }))
+    const slide = try tryPromise(() => jsonCall(`${origin}/api/v1/eliza/google/drive/slides/qa-slide-deck`, { headers: { authorization: `Bearer ${token}` } }))
+    const created = try tryPromise(() => jsonCall(`${origin}/api/v1/eliza/google/drive/files`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ name: "Cloud Drive Test Folder", mimeType: "application/vnd.google-apps.folder" }),
+    }))
+
+    try Effect.try(() => {
+      assert.strictEqual(verified.status, 200)
+      assert.strictEqual(initiated.status, 200)
+      assert.strictEqual(callback >= 200 && callback < 400, true)
+      assert.strictEqual(about.status, 200)
+      assert.strictEqual(listed.status, 200)
+      assert.include(JSON.stringify(listed.body), "Launch Plan")
+      assert.strictEqual(doc.status, 200)
+      assert.include(JSON.stringify(doc.body), "Ship Google Drive on Alpha Phone")
+      assert.strictEqual(sheet.status, 200)
+      assert.include(JSON.stringify(sheet.body), "Q4 Budget")
+      assert.strictEqual(slide.status, 200)
+      assert.include(JSON.stringify(slide.body), "Product Keynote")
+      assert.strictEqual(created.status, 200)
+      assert.include(JSON.stringify(created.body), "Cloud Drive Test Folder")
+    })
+  } |> scoped(%) |> Effect.provide(%, NodeServices.layer), 600_000)
+})

@@ -96,13 +96,14 @@
       "kind": "http",
       "provider": "vibestack-custom",
       "baseUrlEnv": "GOOGLE_API_BASE_URL",
-      "docsUrl": "https://developers.google.com/gmail/api/reference/rest",
+      "docsUrl": "https://developers.google.com/drive/api/reference/rest/v3",
       "files": [
-        "packages/eliza-harness/src/providers/google-gmail.ts"
+        "packages/eliza-harness/src/providers/google-gmail.ts",
+        "packages/eliza-harness/src/providers/google-drive.ts"
       ],
       "status": "unverified",
-      "contractHash": "6be1cda8e8899a674f197d32cabd0e1ce53c8544f7f9f3fa9c342d8f8805a797",
-      "notes": "Stateful multi-account Google OAuth2 PKCE, Gmail (read, drafts, send), Calendar v3 (calendarList, events CRUD, freeBusy), and FaultArmory emulator. Unverified against live Google APIs because no live user OAuth refresh token is provisioned locally."
+      "contractHash": "d40cb2e4450a8cf3852e7b6c021af67d05996de0ac64010c135d54c2dbb08187",
+      "notes": "Stateful multi-account Google OAuth2 PKCE (with incremental scopes, drive.readonly/drive scope enforcement), Gmail (read, drafts, send), Calendar v3 (calendarList, events CRUD, freeBusy), Drive v3 (about, shared drives, files q-parser/orderBy/cursor pagination, Range 206 streaming, acknowledgeAbuse, Workspace export + 10 MiB exportSizeLimitExceeded + files.download LRO fallback, multipart & 256 KiB chunked resumable uploads, copy/move/trash/emptyTrash, permissions, accessproposals, comments/replies, revisions), Docs v1 (get/create/batchUpdate + requiredRevisionId), Sheets v4 (get/create/values CRUD + USER_ENTERED formula evaluator + batchUpdate), Slides v1 (get/create/PNG thumbnails/speaker notes/batchUpdate + requiredRevisionId), and FaultArmory emulator. Unverified against live Google APIs because no live user OAuth refresh token is provisioned locally."
     },
     {
       "service": "google-maps",

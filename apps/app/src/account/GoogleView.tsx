@@ -38,7 +38,7 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
   const signedOut = sesState.known && signIn === 0;
   const switches = shown(accState);
   const noteText = googleNotes[gooState.note];
-  const connectEvent = { type: "connect", read: true, modify: true, send: true, signIn, origin: "ByOwner", now: untimed } as const;
+  const connectEvent = { type: "connect", read: true, modify: true, send: true, driveRead: true, driveWrite: true, signIn, origin: "ByOwner", now: untimed } as const;
   const refreshEvent = { type: "refresh", signIn } as const;
   const leavingDisplay = shelf.googleAccounts.find((item) => item.id === gooState.leaving);
 
@@ -87,7 +87,7 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
         </div>
         {signedOut ? (
           <p className="text-sm text-muted-foreground">
-            Sign in to your Alpha account to connect Google for Gmail and Calendar. Your on-device AI model stays separate.
+            Sign in to your Alpha account to connect Google for Gmail, Calendar, and Drive. Your on-device AI model stays separate.
           </p>
         ) : null}
       </Card>
@@ -102,6 +102,7 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
               link.read ? "Read" : null,
               link.modify ? "Modify" : null,
               link.send ? "Send" : null,
+              link.driveWrite ? "Drive" : link.driveRead ? "Drive (read-only)" : null,
             ].filter(Boolean).join(" · ") || "Limited";
             return (
               <ListRow
@@ -153,6 +154,20 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
         >
           <label htmlFor="account-google-access-calendar" />
         </ListRow>
+        <ListRow
+          title="Drive changes"
+          asChild
+          trailing={
+            <Switch
+              id="account-google-access-drive"
+              checked={switches.drive}
+              disabled={!access.can({ type: "setAccess", which: "DriveChanges", on: !switches.drive }, "Owner")}
+              onCheckedChange={(checked) => { void access.send({ type: "setAccess", which: "DriveChanges", on: checked }, From.owner); }}
+            />
+          }
+        >
+          <label htmlFor="account-google-access-drive" />
+        </ListRow>
       </ListGroup>
 
       <ConfirmDialog screen="asks"
@@ -165,8 +180,8 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
         onCancel={() => { void google.send({ type: "keepAccount" }); }}
       >
         {leavingDisplay?.email
-          ? `${leavingDisplay.email} · Pauses Calendar sync & clears cached mail.`
-          : "Pauses Calendar sync & clears cached mail."}
+          ? `${leavingDisplay.email} · Pauses Calendar sync & clears cached mail and offline Drive files.`
+          : "Pauses Calendar sync & clears cached mail and offline Drive files."}
       </ConfirmDialog>
     </div>
   );

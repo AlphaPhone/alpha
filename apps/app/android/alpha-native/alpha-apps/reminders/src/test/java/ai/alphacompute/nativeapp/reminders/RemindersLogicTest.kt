@@ -266,32 +266,130 @@ class RemindersLogicTest {
         assertTrue(probe.requests.any { it.method == "POST" && it.path == "/api/alpha/reminders/items/rem-agent-1/snooze" })
     }
 
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
     @Test
     fun screenActionsContextAndAgentOpenWorkEndToEnd() = runTest {
-        val store = newStore()
+        val scheduler = RecordingAlarmScheduler()
+        val persistence = InMemoryRemindersPersistence()
+        val store = newStore(persistence, scheduler = scheduler)
         val assistant = Any()
-        val actions = ScreenActions<Any, RemindersScreenFrame>(store::remindersScreenSurface)
         val frames = RemindersScreenFrames()
-        fun frame() = frames.capture(store.uiState.value)
+        var visibleAfter = setOf(REMINDERS_SEARCH_LABEL, REMINDERS_NEW_LABEL, ReminderSmartView.TODAY.label)
+        var rendered = requireNotNull(frames.capture(store.uiState.value, visibleAfter, store.editorToday()))
+        val actions = ScreenActions<Any, RemindersScreenFrame> { frame ->
+            store.remindersScreenSurface(frame) { matches ->
+                rendered = requireNotNull(frames.capture(store.uiState.value, visibleAfter, store.editorToday()))
+                if (matches(rendered)) true else null
+            }
+        }
+        fun offer() = requireNotNull(actions.offer(assistant, rendered))
+        suspend fun press(label: String) =
+            actions.perform(assistant, rendered, offer().targets.single { it.role == "button" && it.label == label }.id, ScreenInput.Press)
+        suspend fun fill(label: String, value: String) =
+            actions.perform(assistant, rendered, offer().targets.single { it.role == "field" && it.label == label }.id, ScreenInput.Fill(value))
 
-        val listOffer = requireNotNull(actions.offer(assistant, frame()))
-        val quickField = listOffer.targets.single { it.label == REMINDERS_QUICK_ADD_LABEL }
-        assertTrue(actions.perform(assistant, frame(), quickField.id, ScreenInput.Fill("Buy espresso beans")) == true)
+        assertEquals("reminders-overview", offer().layer)
+        assertFalse(offer().targets.any { it.label == REMINDERS_QUICK_ADD_LABEL || it.label == "Add quick reminder" })
+        visibleAfter = visibleAfter + REMINDERS_CLEAR_SEARCH_LABEL
+        assertEquals(true, fill(REMINDERS_SEARCH_LABEL, "espresso"))
+        assertEquals("reminders-search", offer().layer)
+        assertEquals("espresso", store.uiState.value.searchQuery)
+        assertEquals(true, press(REMINDERS_CLEAR_SEARCH_LABEL))
+
+        val listControls = setOf(REMINDERS_BACK_LABEL, REMINDERS_NEW_LABEL, REMINDERS_FILTERS_LABEL, REMINDERS_QUICK_ADD_LABEL)
+        visibleAfter = listControls
+        assertEquals(true, press(ReminderSmartView.TODAY.label))
+        assertEquals("reminders-list", offer().layer)
+        visibleAfter = setOf(ReminderSortKey.TITLE.label, "High priority", "Clear completed", "Show completed")
+        assertEquals(true, press(REMINDERS_FILTERS_LABEL))
+        assertEquals("reminders-filters", offer().layer)
+        assertEquals(setOf(ReminderSortKey.TITLE.label, "High priority"), offer().targets.map { it.label }.toSet())
+        visibleAfter = listControls
+        assertEquals(true, press(ReminderSortKey.TITLE.label))
+        assertEquals(ReminderSortKey.TITLE, store.uiState.value.sortKey)
+
+        assertEquals(true, fill(REMINDERS_QUICK_ADD_LABEL, "Buy espresso beans"))
         assertEquals("Buy espresso beans", store.uiState.value.quickTitle)
-
-        val afterFill = requireNotNull(actions.offer(assistant, frame()))
-        val addBtn = afterFill.targets.single { it.label == "Add quick reminder" }
-        assertTrue(actions.perform(assistant, frame(), addBtn.id, ScreenInput.Press) == true)
+        assertTrue(store.uiState.value.items.isEmpty())
+        assertFalse(offer().targets.any { it.label == "Add" || it.label == "Add quick reminder" })
+        val seeded = requireNotNull(store.quickCreateFromInput(null))
         assertEquals(1, store.uiState.value.items.size)
+        rendered = requireNotNull(frames.capture(store.uiState.value, listControls, store.editorToday()))
 
-        val openOffer = requireNotNull(actions.offer(assistant, frame()))
-        val newBtn = openOffer.targets.single { it.label == "New reminder" }
-        assertTrue(actions.perform(assistant, frame(), newBtn.id, ScreenInput.Press) == true)
-        assertNotNull(store.uiState.value.editorDraft)
+        val originalAlarms = scheduler.scheduled.toMap()
+        val originalCancellations = scheduler.cancelled.toList()
+        val timingControls = setOf(
+            "Date", "Time", "Today", "Tomorrow", "Next week", "9:00 AM", "12:00 PM", "3:00 PM", "6:00 PM",
+            "Pick date", "Pick time", "Save",
+        )
+        val editorControls = timingControls + setOf(
+            REMINDERS_BACK_LABEL, REMINDERS_TITLE_LABEL, REMINDERS_NOTES_LABEL, ReminderEditorPage.PRIORITY.title,
+        )
+        visibleAfter = editorControls
+        assertEquals(true, press(REMINDERS_NEW_LABEL))
+        val draft = requireNotNull(store.uiState.value.editorDraft)
+        assertEquals("reminders-editor", offer().layer)
+        assertEquals(true, fill(REMINDERS_TITLE_LABEL, "A local draft"))
+        assertFalse(offer().targets.any { it.label in setOf("Pick date", "Pick time", "Save", "Today", "9:00 AM") })
+        val staleTime = offer().targets.single { it.label == "Time" }
+        assertEquals(true, press("Tomorrow"))
+        assertEquals("2026-12-09", store.uiState.value.editorDraft?.dueDate)
+        assertEquals(false, actions.perform(assistant, rendered, staleTime.id, ScreenInput.Press))
+        assertEquals(true, press("Next week"))
+        assertEquals("2026-12-15", store.uiState.value.editorDraft?.dueDate)
+        assertEquals(true, press("Time"))
+        assertEquals(540, store.uiState.value.editorDraft?.dueMinute)
+        assertFalse(offer().targets.any { it.label == "9:00 AM" })
+        assertEquals(true, press("3:00 PM"))
+        assertEquals(900, store.uiState.value.editorDraft?.dueMinute)
+        assertEquals(true, press("Date"))
+        assertNull(store.uiState.value.editorDraft?.dueDate)
+        assertNull(store.uiState.value.editorDraft?.dueMinute)
+        assertNull(store.uiState.value.editorDraft?.alertMinutes)
+        assertFalse(offer().targets.any { it.label == "Next week" || it.label == "6:00 PM" })
+        assertEquals(true, press("Time"))
+        assertEquals("2026-12-08", store.uiState.value.editorDraft?.dueDate)
+        assertEquals(0, store.uiState.value.editorDraft?.alertMinutes)
+        assertEquals(true, press("Time"))
+        assertNull(store.uiState.value.editorDraft?.dueMinute)
+        val oldTitle = offer().targets.single { it.label == REMINDERS_TITLE_LABEL }
+        visibleAfter = setOf(REMINDERS_BACK_LABEL)
+        assertNull(fill(REMINDERS_NOTES_LABEL, "Line one\nLine two"))
+        assertEquals("Line one\nLine two", store.uiState.value.editorDraft?.notes)
+        assertEquals(false, actions.perform(assistant, rendered, oldTitle.id, ScreenInput.Fill("Stale")))
 
-        val ctx = RemindersContextBuilder.fromState(store.uiState.value)
-        assertEquals("reminders", ctx.view)
-        assertEquals("reminders-editor", ctx.screen)
+        rendered = requireNotNull(frames.capture(store.uiState.value, editorControls, store.editorToday()))
+        assertEquals(true, press(ReminderEditorPage.PRIORITY.title))
+        assertEquals("reminders-editor-priority", offer().layer)
+        visibleAfter = editorControls
+        assertEquals(true, press(REMINDERS_BACK_LABEL))
+        assertEquals(draft.visit, store.uiState.value.editorDraft?.visit)
+        assertEquals("A local draft", store.uiState.value.editorDraft?.title)
+
+        visibleAfter = listControls
+        assertEquals(true, press(REMINDERS_BACK_LABEL))
+        assertNull(store.uiState.value.editorDraft)
+        assertEquals(listOf(seeded), store.uiState.value.items)
+
+        assertTrue(store.openEditEditor(seeded.id))
+        visibleAfter = editorControls
+        rendered = requireNotNull(frames.capture(store.uiState.value, editorControls, store.editorToday()))
+        assertEquals("reminders-edit-editor", offer().layer)
+        assertTrue(requireNotNull(store.uiState.value.editorDraft).visit != draft.visit)
+        assertEquals(true, fill(REMINDERS_TITLE_LABEL, "Edited locally"))
+        assertEquals("Edited locally", store.uiState.value.editorDraft?.title)
+        assertEquals("Buy espresso beans", store.uiState.value.items.single().title)
+
+        assertEquals(true, press("Time"))
+        visibleAfter = editorControls - "6:00 PM"
+        assertNull(press("6:00 PM"))
+        assertEquals(1080, store.uiState.value.editorDraft?.dueMinute)
+        assertEquals(true, press("Date"))
+        assertEquals(true, press("Date"))
+        assertEquals("2026-12-08", store.uiState.value.editorDraft?.dueDate)
+        assertEquals(listOf(seeded), persistence.loadItems())
+        assertEquals(originalAlarms, scheduler.scheduled)
+        assertEquals(originalCancellations, scheduler.cancelled)
 
         var replySwitched = false
         val verified = VerifiedAgentOpen(
@@ -420,5 +518,98 @@ class RemindersLogicTest {
         val store = newStore(probe = throwingProbe)
         assertFalse(store.syncWithAgent())
         assertFalse(store.uiState.value.isSyncing)
+    }
+
+    @Test
+    fun clearCompletedDeletesEachItemViaDeleteRouteAndStaysDeletedAcrossSync() = runTest {
+        val serverItems = LinkedHashMap<String, ReminderItem>()
+
+        fun encodeServerSnapshot(): String {
+            val itemsJson = serverItems.values.joinToString(",") { item ->
+                """{"id":"${item.id}","listId":"${item.listId}","title":"${item.title}","notes":"","dueDate":null,"dueMinute":null,"priority":"none","flagged":false,"recurrence":"none","completed":${item.completed},"completedAtMs":${item.completedAtMs ?: "null"},"subtasks":[],"createdAtMs":${item.createdAtMs},"updatedAtMs":${item.updatedAtMs},"revision":${item.revision}}"""
+            }
+            return """{"snapshot":{"version":2,"updatedAtMs":$fixedNowMs,"lists":[{"id":"default","name":"Reminders","color":"blue","icon":"list","isDefault":true,"order":0,"createdAtMs":$fixedNowMs,"updatedAtMs":$fixedNowMs}],"items":[$itemsJson],"deletedAgentTaskIds":[]}}"""
+        }
+
+        val probe = FakeRemindersProbe(connected = true) { req ->
+            when {
+                req.method == "POST" && req.path == RemindersApiRoutes.ITEMS -> {
+                    BrokerResponseFrame(req.callId, 200, encodeServerSnapshot())
+                }
+                req.method == "POST" && req.path.endsWith("/complete") -> {
+                    val id = req.path.removePrefix("${RemindersApiRoutes.ITEMS}/").removeSuffix("/complete")
+                    serverItems[id]?.let { existing ->
+                        serverItems[id] = existing.copy(completed = true, completedAtMs = fixedNowMs)
+                    }
+                    BrokerResponseFrame(req.callId, 200, encodeServerSnapshot())
+                }
+                req.method == "DELETE" && req.path.startsWith("${RemindersApiRoutes.ITEMS}/") -> {
+                    val id = req.path.removePrefix("${RemindersApiRoutes.ITEMS}/")
+                    serverItems.remove(id)
+                    BrokerResponseFrame(req.callId, 200, encodeServerSnapshot())
+                }
+                req.method == "GET" && req.path == RemindersApiRoutes.BASE -> {
+                    BrokerResponseFrame(req.callId, 200, encodeServerSnapshot())
+                }
+                req.method == "GET" && req.path == RemindersApiRoutes.SCHEDULED_TASKS -> {
+                    BrokerResponseFrame(req.callId, 200, """{"tasks":[]}""")
+                }
+                else -> BrokerResponseFrame(req.callId, 404, """{"error":"not_found"}""")
+            }
+        }
+
+        val persistence = InMemoryRemindersPersistence()
+        val store = newStore(persistence = persistence, probe = probe)
+        val openItem = ReminderItem(
+            id = "rem-open",
+            listId = DEFAULT_REMINDER_LIST_ID,
+            title = "Keep open",
+            createdAtMs = fixedNowMs,
+            updatedAtMs = fixedNowMs,
+        )
+        val doneOne = ReminderItem(
+            id = "rem-done-1",
+            listId = DEFAULT_REMINDER_LIST_ID,
+            title = "Done one",
+            completed = true,
+            completedAtMs = fixedNowMs,
+            createdAtMs = fixedNowMs,
+            updatedAtMs = fixedNowMs,
+        )
+        val doneTwo = ReminderItem(
+            id = "rem-done-2",
+            listId = DEFAULT_REMINDER_LIST_ID,
+            title = "Done two",
+            completed = true,
+            completedAtMs = fixedNowMs,
+            createdAtMs = fixedNowMs,
+            updatedAtMs = fixedNowMs,
+        )
+        serverItems[openItem.id] = openItem
+        serverItems[doneOne.id] = doneOne
+        serverItems[doneTwo.id] = doneTwo
+        persistence.replaceAllItems(listOf(openItem, doneOne, doneTwo))
+        assertTrue(store.syncWithAgent())
+        assertEquals(3, store.uiState.value.items.size)
+
+        probe.requests.clear()
+        assertEquals(2, store.clearCompleted())
+
+        val deletePaths = probe.requests
+            .filter { it.method == "DELETE" }
+            .map { it.path }
+            .toSet()
+        assertEquals(
+            setOf(
+                RemindersApiRoutes.item(doneOne.id),
+                RemindersApiRoutes.item(doneTwo.id),
+            ),
+            deletePaths,
+        )
+        assertFalse(probe.requests.any { it.path.contains("clear-completed") })
+        assertEquals(listOf(openItem.id), store.uiState.value.items.map { it.id })
+
+        assertTrue(store.syncWithAgent())
+        assertEquals(listOf(openItem.id), store.uiState.value.items.map { it.id })
     }
 }

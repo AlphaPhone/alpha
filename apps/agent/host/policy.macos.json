@@ -6,6 +6,11 @@
       "OWNER_REMINDERS", "OWNER_GOALS", "OWNER_TODOS", "OWNER_ROUTINES", "BRIEF",
       "CALENDAR",
       "INBOX_READ", "INBOX_COMPOSE_EMAIL",
+      "DRIVE_SHOW_DRIVE", "DRIVE_LIST_FILES", "DRIVE_SEARCH_FILES", "DRIVE_GET_FILE_METADATA", "DRIVE_READ_FILE",
+      "DRIVE_LIST_COMMENTS", "DRIVE_LIST_PERMISSIONS", "DRIVE_LIST_ACCESS_PROPOSALS", "DRIVE_STORAGE_QUOTA",
+      "DRIVE_CREATE_DOC", "DRIVE_CREATE_SHEET", "DRIVE_CREATE_SLIDE", "DRIVE_EDIT_DOC", "DRIVE_EDIT_SHEET", "DRIVE_EDIT_SLIDE", "DRIVE_ADD_COMMENT",
+      "DRIVE_CREATE_FOLDER", "DRIVE_UPLOAD_FILE", "DRIVE_COPY_FILE", "DRIVE_RENAME_FILE", "DRIVE_MOVE_FILE", "DRIVE_STAR_FILE", "DRIVE_TRASH_FILE", "DRIVE_RESTORE_FILE", "DRIVE_DELETE_PERMANENTLY", "DRIVE_EMPTY_TRASH",
+      "DRIVE_SHARE_FILE", "DRIVE_UPDATE_PERMISSION", "DRIVE_REVOKE_PERMISSION", "DRIVE_RESOLVE_ACCESS_PROPOSAL",
       "WORKFLOW",
       "MAPS_PLACE", "MAPS_WHERE_AM_I", "MAPS_ROUTE", "MAPS_NAVIGATION_START", "MAPS_NAVIGATION_REROUTE", "MAPS_NAVIGATION_STOP",
       "MAPS_SELECT", "MAPS_SAVE", "MAPS_SHARE", "MAPS_COVERAGE", "MAPS_SAVED", "MAPS_SAVED_REMOVE",
@@ -35,12 +40,16 @@
       "INBOX_SNOOZE": "Snoozing stays with the owner's Inbox controls.",
       "INBOX_SUMMARIZE": "The assistant starts an Inbox summary with Alpha's Inbox read action.",
       "INBOX_TRIAGE": "The owner's Inbox controls handle triage.",
+      "DRIVE_READ": "The assistant uses the promoted per-operation Google Drive read actions.",
+      "DRIVE_EDIT": "The assistant uses the promoted per-operation Google Docs, Sheets, and Slides edit actions.",
+      "DRIVE_ORGANIZE": "The assistant uses the promoted per-operation Google Drive organization actions.",
+      "DRIVE_SHARE": "The assistant uses the promoted per-operation Google Drive sharing and access actions.",
       "CALCULATE": "The old phone's agent had no calculator: develop's plugins registered no calculate action."
     }
   },
   "plugins": {
     "load": [
-      "@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes",
+      "@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-drive", "@elizaos/plugin-notes",
       "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser",
       "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/plugin-telegram", "@elizaos/plugin-signal", "@elizaos/plugin-web-search", "@elizaos/plugin-computeruse",
       "@elizaos/plugin-coding-tools", "@elizaos/plugin-pty",

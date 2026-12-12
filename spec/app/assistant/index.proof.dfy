@@ -23,9 +23,10 @@ lemma EveryViewHasAll(view: app__shell_View)
     case Notes => assert everyView[13] == view;
     case Contacts => assert everyView[14] == view;
     case Files => assert everyView[15] == view;
-    case Workflows => assert everyView[16] == view;
-    case Wallet => assert everyView[17] == view;
-    case Settings => assert everyView[18] == view;
+    case Drive => assert everyView[16] == view;
+    case Workflows => assert everyView[17] == view;
+    case Wallet => assert everyView[18] == view;
+    case Settings => assert everyView[19] == view;
   }
 }
 

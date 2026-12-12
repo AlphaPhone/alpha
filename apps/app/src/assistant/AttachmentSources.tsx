@@ -115,6 +115,7 @@ export function AttachmentSources({
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent
         aria-label="Attach files"
+        data-screen-withheld=""
         data-alpha-own-gesture=""
         aria-describedby={undefined}
         overlayClassName="bg-black/28"
