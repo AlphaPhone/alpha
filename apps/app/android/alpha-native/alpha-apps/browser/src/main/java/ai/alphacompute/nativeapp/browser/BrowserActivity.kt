@@ -101,7 +101,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             onPageTextExtracted = store::onWebPageTextExtracted,
         )
 
-        excerptReview = BrowserExcerptReview(webViewPool::readPage)
+        excerptReview = BrowserExcerptReview(webViewPool::readForReview)
         handleIncomingIntent(intent)
 
         setContent {
@@ -143,7 +143,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                     onForward = store::goForward,
                     onReloadOrStop = store::reloadOrStop,
                     onToggleBookmark = { store.toggleBookmarkForActiveTab() },
-                    onAskAlphaPage = { if (!triggerAskAlphaAboutPage(it)) pageChanged() },
+                    onAskAlphaPage = { if (!triggerAskAlphaAboutPage(it, ownerMenu = true)) pageChanged() },
                     onSharePage = ::sharePage,
                     onOpenPasswords = { openPasswordsManager() },
                     onOpenDownloads = { openDownloadsManager() },
@@ -321,29 +321,37 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         if (isActivityResumed && pendingAsk?.isActive != true) pageSharing.releaseDraft()
     }
 
-    private fun triggerAskAlphaAboutPage(expected: BrowserTab?): Boolean {
+    private fun triggerAskAlphaAboutPage(expected: BrowserTab?, ownerMenu: Boolean = false): Boolean {
         if (!isActivityResumed || !AlphaCrossAppIntents.isUnlocked(this) || expected == null ||
-            !expected.canAskAlpha || store.uiState.value.activeTab !== expected
+            (expected.isPrivate && !ownerMenu) || !expected.canReviewForChat || store.uiState.value.activeTab !== expected
         ) return false
         if (pendingAsk?.isActive == true) return true
-        if (!pageSharing.permits(expected)) {
-            Toast.makeText(this, "Check Browser page sharing or reload the page.", Toast.LENGTH_SHORT).show()
+        if (!pageSharing.permitsReview(expected)) {
+            val reason = if (expected.isPrivate) {
+                "Check Browser page sharing in Settings and open a private tab under your current account."
+            } else "Check Browser page sharing or reload the page."
+            Toast.makeText(this, reason, Toast.LENGTH_LONG).show()
             return true
         }
         val reviewed = store.uiState.value
+        fun current() = isActivityResumed && !isDestroyed && !isFinishing &&
+            (!expected.isPrivate || (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0) &&
+            AlphaCrossAppIntents.isUnlocked(this) && store.uiState.value === reviewed && pageSharing.permitsReview(expected)
         pendingAsk = lifecycleScope.launch outer@{
             coverChanged(excerptReview, true)
-            pageSharing.withholdForDraft()
+            if (!expected.isPrivate) pageSharing.withholdForDraft()
             val changed = launch {
                 store.uiState.first { it !== reviewed }
                 this@outer.cancel()
             }
             var opened = false
             try {
-                opened = store.askAlphaAboutActivePage(expected) { page ->
-                    val prompt = excerptReview.review(page)
-                    if (prompt == null) pageChanged()
-                    prompt?.takeIf { pageSharing.permits(page) && AlphaCrossAppIntents.isUnlocked(this@BrowserActivity) }
+                opened = store.reviewForChat(expected, excerptReview, ::current)
+                if (!opened && current()) {
+                    Toast.makeText(this@BrowserActivity,
+                        "Could not verify this page. It may have changed or contain sensitive information.",
+                        Toast.LENGTH_LONG,
+                    ).show()
                 }
             } finally {
                 changed.cancel()

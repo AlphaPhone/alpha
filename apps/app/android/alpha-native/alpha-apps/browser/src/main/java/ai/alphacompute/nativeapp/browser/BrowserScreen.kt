@@ -853,16 +853,14 @@ private fun BrowserOverflowMenuOverlay(
             ),
         )
         add(BrowserOverflowItem(label = "Passwords", icon = BrowserOgIcons.Lock, onClick = onOpenPasswords))
-        if (!isPrivate) {
-            add(
-                BrowserOverflowItem(
-                    label = "Ask",
-                    icon = BrowserOgIcons.AlphaStarburst,
-                    enabled = activeTab?.canAskAlpha == true,
-                    onClick = onAskPage,
-                ),
-            )
-        }
+        add(
+            BrowserOverflowItem(
+                label = if (isPrivate) "Review excerpt" else "Ask",
+                icon = BrowserOgIcons.AlphaStarburst,
+                enabled = activeTab?.canReviewForChat == true,
+                onClick = onAskPage,
+            ),
+        )
     }
 
     Box(

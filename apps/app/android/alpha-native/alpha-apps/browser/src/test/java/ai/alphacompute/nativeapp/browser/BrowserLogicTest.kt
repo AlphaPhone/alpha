@@ -962,6 +962,133 @@ class BrowserLogicTest {
         assertTrue(AlphaShareChoices.browserPageAllowed(null, """{"agentLocationEnabled":false}"""))
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun privateReviewNeedsTwoSeparateOwnerChoicesAndOnlyTheEditedWordsLeaveBrowser() = runTest {
+        val calls = mutableListOf<String>()
+        val sessions = MutableStateFlow<ResidentSession?>(session())
+        val db = InMemoryBrowserPersistence()
+        val store = createStore(db, sessions = sessions, askAlphaDispatcher = draftDispatcher { take ->
+            calls.add(requireNotNull(take()))
+            assertNull(take())
+            true
+        })
+        val url = "https://reader.example.org/docs"
+        val id = requireNotNull(store.openUrlInNewTab(url, isPrivate = true))
+        store.onWebPageFinished(id, url, "Private document title", false, false)
+        val page = requireNotNull(store.uiState.value.activeTab)
+        assertFalse(page.canAskAlpha)
+        assertTrue(page.canReviewForChat)
+        assertFalse(store.openFixtureDraft())
+        assertNull(store.browserScreenSurface(BrowserScreenFrame(store.uiState.value)) { error("No agent action") })
+        var reads = 0
+        val editor = BrowserExcerptReview {
+            reads++
+            ExtractedPagePayload("Review this " + url, false, false)
+        }
+        assertNull(editor.review(page))
+        val request = async(start = CoroutineStart.UNDISPATCHED) { store.reviewForChat(page, editor) { true } }
+        val warning = requireNotNull(editor.state.value)
+        assertTrue(warning.requestPermission)
+        assertNull(warning.words)
+        assertEquals(0, reads)
+        assertTrue(editor.confirm(warning))
+        assertFalse(editor.confirm(warning))
+        runCurrent()
+        assertEquals(1, reads)
+        val shown = requireNotNull(editor.state.value)
+        assertTrue(shown.words?.privateTab == true)
+        editor.edit(shown.visit, question = "What does this mean?")
+        assertFalse(editor.confirm(requireNotNull(editor.state.value)))
+        assertTrue(calls.isEmpty())
+        editor.edit(shown.visit, excerpt = "Only this excerpt")
+        assertTrue(editor.confirm(requireNotNull(editor.state.value)))
+        assertTrue(request.await())
+        assertEquals(2, reads)
+        assertEquals(listOf("What does this mean?\n\nOnly this excerpt"), calls)
+        assertNull(editor.state.value)
+        assertEquals("", store.uiState.value.activeTab?.pageText)
+        assertTrue(db.loadHistory().isEmpty())
+        assertTrue(db.loadTabs().none { it.url == url })
+        val hidden = BrowserContextBuilder.fromState(store.uiState.value, browserPageShared = true)
+        assertTrue(hidden.sensitive)
+        assertNull(hidden.browserPage)
+        assertFalse(hidden.toBoundedSnapshotJson().contains("reader.example.org"))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun privateReviewRejectsDenialCancellationAccountChangeOrRevocationWithoutHandingOff() = runTest {
+        for (scenario in listOf("core", "settings", "cancel", "account", "sensitive", "revoke", "navigation")) {
+            val sessions = MutableStateFlow<ResidentSession?>(session())
+            val store = createStore(sessions = sessions, askAlphaDispatcher = BrowserAskAlphaDispatcher {
+                if (scenario == "core") null else BrowserDraftTicket { error("No private handoff") }
+            })
+            val url = "https://reader.example.org/docs"
+            val id = requireNotNull(store.openUrlInNewTab(url, isPrivate = true))
+            store.onWebPageFinished(id, url, "Page", false, false)
+            val page = requireNotNull(store.uiState.value.activeTab)
+            var permission = scenario != "settings"
+            var reads = 0
+            val editor = BrowserExcerptReview {
+                reads++
+                ExtractedPagePayload("Review", false, scenario == "sensitive")
+            }
+            val request = async(start = CoroutineStart.UNDISPATCHED) { store.reviewForChat(page, editor) { permission } }
+            if (scenario == "core" || scenario == "settings") {
+                assertFalse(request.await())
+                assertEquals(0, reads)
+                if (scenario == "core") assertTrue(store.uiState.value.statusBanner.orEmpty().contains("Private excerpt"))
+                continue
+            }
+            val warning = requireNotNull(editor.state.value)
+            if (scenario == "cancel") {
+                request.cancel()
+                request.join()
+                assertNull(editor.state.value)
+                assertFalse(editor.confirm(warning))
+                assertEquals(0, reads)
+                continue
+            }
+            if (scenario == "account") sessions.value = session(2L, "b")
+            assertTrue(editor.confirm(warning))
+            runCurrent()
+            if (scenario == "revoke" || scenario == "navigation") {
+                val shown = requireNotNull(editor.state.value)
+                editor.edit(shown.visit, question = "Why?")
+                if (scenario == "revoke") permission = false else store.navigateActiveTab("https://example.org/next")
+                assertTrue(editor.confirm(requireNotNull(editor.state.value)))
+            }
+            assertFalse(scenario, request.await())
+            assertEquals(scenario, if (scenario == "account") 0 else 1, reads)
+            assertNull(editor.state.value)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun privateTabNeverAnswersAutomaticPageReadsEvenWithAnApprovedOwner() = runTest {
+        val sessions = MutableStateFlow<ResidentSession?>(session())
+        val store = createStore(sessions = sessions)
+        val url = "https://reader.example.org/docs"
+        val id = requireNotNull(store.openUrlInNewTab(url, isPrivate = true))
+        store.onWebPageFinished(id, url, "Page", false, false)
+        val page = requireNotNull(store.uiState.value.activeTab)
+        val sharing = BrowserPageSharing(
+            backgroundScope, sessions, store.uiState,
+            readChoice = { true }, publish = { assertTrue(it.sensitive) }, clear = {},
+        )
+        sharing.resume()
+        runCurrent()
+        assertTrue(sharing.permitsReview(page))
+        assertFalse(sharing.permits(page))
+        assertNull(sharing.freshPage(session().ownerScope, 1L, id, "0", url) { error("No automatic private read") })
+        sessions.value = session(2L, "b")
+        runCurrent()
+        assertFalse(sharing.permitsReview(page))
+        sharing.pause()
+    }
+
     @Test
     fun aFullPageIsCheckedBeforeKeepingBothEndsAndRedactingNumbers() {
         val root = "Heading 135790 " + "a".repeat(11_000)

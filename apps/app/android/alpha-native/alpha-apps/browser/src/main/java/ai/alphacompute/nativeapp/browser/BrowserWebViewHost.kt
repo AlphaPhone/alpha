@@ -496,13 +496,18 @@ class BrowserWebViewPool(
         }
     }
 
-    internal suspend fun readPage(page: BrowserTab): ExtractedPagePayload? {
+    internal suspend fun readPage(page: BrowserTab): ExtractedPagePayload? =
+        if (page.isPrivate) null else readForReview(page)
+
+    internal suspend fun readForReview(page: BrowserTab): ExtractedPagePayload? {
         val managed = entries[page.id] ?: return null
         val generation = managed.navigationGen
         val view = managed.webView
-        fun current() = entries[page.id] === managed && !managed.isPrivate &&
+        val profile = privateProfile
+        fun current() = entries[page.id] === managed && managed.isPrivate == page.isPrivate &&
+            (!managed.isPrivate || (profile != null && privateProfile == profile)) &&
             managed.navigationGen == generation && view.isShown && BrowserUrlEngine.sanitizeWebUrl(view.url) == page.url
-        if (!page.canAskAlpha || !current()) return null
+        if (!page.canReviewForChat || !current()) return null
         return suspendCancellableCoroutine { result ->
             runCatching {
                 view.evaluateJavascript(BrowserPageExtractionCodec.PAGE_TEXT_EXTRACTION_SCRIPT) { raw ->

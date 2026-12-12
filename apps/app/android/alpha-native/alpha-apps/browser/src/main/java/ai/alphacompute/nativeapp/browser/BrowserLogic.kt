@@ -66,6 +66,10 @@ data class BrowserTab(
             pageTextCapturedAtMs > 0 && pageTextRevision > 0 &&
             BrowserUrlEngine.isEligibleForPageTextExtraction(url) && publishedTitle != null
 
+    internal val canReviewForChat: Boolean
+        get() = if (!isPrivate) canAskAlpha else shareable && isSecure && !pageTextSensitive &&
+            BrowserUrlEngine.isEligibleForPageTextExtraction(url) && publishedTitle != null
+
     val publishedTitle: String?
         get() = BrowserUrlEngine.publishableTitle(title, url)
 
@@ -744,10 +748,24 @@ class BrowserStore(
     internal suspend fun askAlphaAboutActivePage(
         expected: BrowserTab?,
         review: suspend (BrowserTab) -> String?,
+    ): Boolean = prepareDraft(expected, false) { page, _ -> review(page) }
+
+    internal suspend fun reviewForChat(
+        expected: BrowserTab,
+        editor: BrowserExcerptReview,
+        mayRead: () -> Boolean,
+    ): Boolean = mayRead() && prepareDraft(expected, true) { page, current ->
+        editor.reviewForChat(page) { current() && mayRead() }
+    }
+
+    private suspend fun prepareDraft(
+        expected: BrowserTab?,
+        allowPrivateReview: Boolean,
+        review: suspend (BrowserTab, () -> Boolean) -> String?,
     ): Boolean {
         val page = _uiState.value
-        if (page.activeSheet != BrowserSheet.NONE || page.clearing || page.isEditingOmnibox) return false
-        val tab = reviewedPage(expected)?.takeIf { it.canAskAlpha } ?: return false
+        if (page.activeSheet != BrowserSheet.NONE || page.clearing || page.isEditingOmnibox || page.findState.active) return false
+        val tab = reviewedPage(expected)?.takeIf { it.canReviewForChat && (!it.isPrivate || allowPrivateReview) } ?: return false
         val owner = ownerSession.value
         val request = currentCoroutineContext()
         fun current() = request.isActive && _uiState.value === page && ownerSession.value === owner
@@ -755,7 +773,7 @@ class BrowserStore(
         val opened = try {
             val ticket = if (owner == null || !current()) null else askAlphaDispatcher?.begin(owner)
             if (ticket == null || !current()) false else {
-                val prompt = review(tab)?.takeIf { it.isNotBlank() } ?: return false
+                val prompt = review(tab, ::current)?.takeIf { it.isNotBlank() } ?: return false
                 current() && ticket.add {
                     if (unused.compareAndSet(true, false) && current()) prompt else null
                 }
@@ -769,7 +787,9 @@ class BrowserStore(
         }
         if (!opened && current()) {
             _uiState.update {
-                if (it === page) it.copy(statusBanner = "Ask Alpha overlay is not available right now.") else it
+                if (it === page) it.copy(statusBanner = if (tab.isPrivate) {
+                    "Private excerpt was not added. Ask Alpha needs an available chat and an unprotected screen."
+                } else "Ask Alpha overlay is not available right now.") else it
             }
         }
         return opened

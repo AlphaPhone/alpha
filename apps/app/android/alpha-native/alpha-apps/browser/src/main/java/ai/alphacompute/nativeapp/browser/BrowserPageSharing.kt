@@ -57,9 +57,11 @@ internal class BrowserPageSharing(
         refresh(null)
     }
 
-    fun permits(page: BrowserTab): Boolean {
+    fun permits(page: BrowserTab): Boolean = !page.isPrivate && permitsReview(page)
+
+    fun permitsReview(page: BrowserTab): Boolean {
         val owner = approved ?: return false
-        return owner === sessions.value && pages.value.activeTab === page && page.canAskAlpha &&
+        return owner === sessions.value && pages.value.activeTab === page && page.canReviewForChat &&
             previousTabs[page.id] != page.pageTextRevision
     }
 
