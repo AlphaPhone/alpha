@@ -1136,7 +1136,10 @@ in the search bar opens earlier chats and offers **New chat**.
 in the bubble after the owner confirms. Earlier chats remain in history.
 The confirmation is valid only for its original owner and chat. A pending
 turn, review, attachment or draft prevents the reset. A restart must not
-reopen the previous chat after a successful reset.
+reopen the previous chat after a successful reset. An explicit choice from
+History or a conversation handed over by another Alpha app takes precedence.
+The reset applies to the first conversation only. Later restarts again
+follow the most recently updated conversation.
 Appending **on the Ask
 Alpha sheet** to a named press distinguishes it from the same label in the
 app behind the sheet. **Fill Search messages on the Ask Alpha sheet with**
@@ -1178,7 +1181,8 @@ owner to answer a waiting review first. A turn joins the conversation a native
 Alpha app handed over while the agent still lists it; with none handed over it
 continues the agent's most recently updated conversation, the one every Alpha
 surface continues, and starts a new one only when the agent lists none, after
-a fork, or when the agent no longer has the conversation.
+a fork, when the owner requests a new chat or confirms Clear chat, or when
+the agent no longer has the conversation.
 When the
 owner types **Fill Message Alpha with** and a value into the eligible Core
 sheet and submits it, the phone replaces that exact command in the same

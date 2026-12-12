@@ -902,7 +902,7 @@ public final class AlphaFloatingOverlayController implements
     AlphaFloatingOverlayController(Context context, Supplier<AlphaAgentService.Session> servingSession) {
         this.appContext = context.getApplicationContext();
         this.servingSession = servingSession != null ? servingSession : () -> AlphaAgentService.servingSession(appContext);
-        this.chatClient = new AlphaOverlayChatClient(this.appContext, this);
+        this.chatClient = new AlphaOverlayChatClient(this.appContext, this, null, null, null, this.servingSession);
         this.secureDrafts = new AlphaOverlayDraftStore(appContext, chatClient);
         this.keyguardHidden = isDeviceLocked();
         this.customPosition = AlphaDockLayoutPolicy.load(this.appContext);
@@ -5488,7 +5488,7 @@ public final class AlphaFloatingOverlayController implements
         tilesRow.addView(createAttachTile(ctx, "Files", "Files", R.drawable.ic_alpha_lucide_file_text,
             () -> launchMediaPicker(AlphaOverlayMediaPickerActivity.MODE_FILES)));
         LinearLayout screenTile = createAttachTile(ctx, "Capture screenshot", "Screen", R.drawable.ic_alpha_lucide_scan,
-            this::captureScreenshotIntoPending);
+            () -> captureScreenshotIntoPending(currentDraftBinding()));
         tilesRow.addView(screenTile);
         attachScreenshotTile = screenTile;
         updateAttachScreenshotTileState();
@@ -5504,11 +5504,6 @@ public final class AlphaFloatingOverlayController implements
         if (BuildConfig.ALPHA_CORE_HEADLESS && Build.VERSION.SDK_INT >= 37) {
             screenshotChoice = decisionButton(ctx, "Take screenshot", false);
             screenshotChoice.setVisibility(View.GONE);
-            screenshotChoice.setOnClickListener(view -> {
-                if (view != screenshotChoice || !shownOnSheet(view) || !view.isEnabled() || isScreenshotTileBlockedOrFull()) return;
-                closeAttachMediaSheet();
-                captureScreenshotIntoPending();
-            });
             sheet.addView(screenshotChoice, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             screenContextButton = decisionButton(ctx, "", false);
@@ -7274,42 +7269,41 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private boolean showScreenOptions() {
-        if (screenContextButton == null || screenshotChoice == null || isScreenshotTileBlockedOrFull()) return false;
-        refreshScreenContextButton();
-        if (screenContextButton.getVisibility() != View.VISIBLE) return false;
-        screenshotChoice.setVisibility(View.VISIBLE);
-        return true;
+        return screenContextButton != null && bindScreenContextButton(AlphaScreenContextActivity.access(appContext));
     }
 
     private void hideScreenOptions() {
-        if (screenContextButton != null) bindScreenContextButton(AlphaScreenContextActivity.Access.HIDDEN);
-        if (screenshotChoice != null) screenshotChoice.setVisibility(View.GONE);
-    }
-
-    private void refreshScreenContextButton() {
         if (screenContextButton == null) return;
-        bindScreenContextButton(seeScreenEnabled ? AlphaScreenContextActivity.access(appContext)
-            : AlphaScreenContextActivity.Access.HIDDEN);
+        screenContextButton.setOnClickListener(null);
+        screenContextButton.setVisibility(View.GONE);
+        screenshotChoice.setOnClickListener(null);
+        screenshotChoice.setVisibility(View.GONE);
     }
 
-    private void bindScreenContextButton(AlphaScreenContextActivity.Access access) {
-        Button button = screenContextButton;
-        button.setOnClickListener(null);
-        button.setVisibility(View.GONE);
+    private boolean bindScreenContextButton(AlphaScreenContextActivity.Access access) {
+        hideScreenOptions();
         boolean requestable = access == AlphaScreenContextActivity.Access.REQUESTABLE;
-        if (!seeScreenEnabled || (!requestable && access != AlphaScreenContextActivity.Access.BLOCKED)) return;
+        if (!requestable && access != AlphaScreenContextActivity.Access.BLOCKED) return false;
         var binding = currentDraftBinding();
-        if (binding == null) return;
-        button.setText(requestable ? "Let Alpha read the screen" : "Screen access blocked in Android settings");
-        button.setEnabled(requestable);
-        button.setVisibility(View.VISIBLE);
-        if (!requestable) return;
+        if (binding == null || isScreenshotTileBlockedOrFull()) return true;
         long generation = interactionGeneration.get();
         var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
-        button.setOnClickListener(view -> {
-            if (view != screenContextButton || !currentComposerControl(visit, view) || !isRootVisible()
-                || protectedForeground || controlActive || screenConsentHidden || generation != interactionGeneration.get()
-                || !binding.equals(currentDraftBinding())) return;
+        var source = capturedScreen;
+        BooleanSupplier eligible = () -> isRootVisible() && !protectedForeground && !controlActive && !screenConsentHidden
+            && generation == interactionGeneration.get() && binding.equals(currentDraftBinding());
+        screenshotChoice.setVisibility(View.VISIBLE);
+        screenshotChoice.setOnClickListener(view -> {
+            if (view != screenshotChoice || !currentComposerControl(visit, view) || !eligible.getAsBoolean()
+                || source != capturedScreen || isScreenshotTileBlockedOrFull()) return;
+            closeAttachMediaSheet();
+            captureScreenshotIntoPending(binding);
+        });
+        screenContextButton.setText(requestable ? "Let Alpha read the screen" : "Screen access blocked in Android settings");
+        screenContextButton.setEnabled(requestable);
+        screenContextButton.setVisibility(View.VISIBLE);
+        if (!requestable) return true;
+        screenContextButton.setOnClickListener(view -> {
+            if (view != screenContextButton || !currentComposerControl(visit, view) || !eligible.getAsBoolean()) return;
             if (composerBusy()) {
                 Toast.makeText(appContext, "Finish your draft before requesting screen access.", Toast.LENGTH_SHORT).show();
                 return;
@@ -7325,7 +7319,7 @@ public final class AlphaFloatingOverlayController implements
                     Toast.makeText(appContext, "Screen access allowed. Open Ask Alpha again to use it.", Toast.LENGTH_LONG).show();
                 }
             })) {
-                refreshScreenContextButton();
+                showScreenOptions();
                 return;
             }
             screenConsentHidden = true;
@@ -7333,6 +7327,7 @@ public final class AlphaFloatingOverlayController implements
             collapseSheet();
             applyVisibilityState(false);
         });
+        return true;
     }
 
     private void launchMediaPicker(String pickerMode) {
@@ -7425,10 +7420,14 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
-    private void captureScreenshotIntoPending() {
+    private void captureScreenshotIntoPending(DraftBinding binding) {
         if (screenshotRequest != null || pickerHidden || turnInFlight || isScreenshotTileBlockedOrFull()) return;
         if (!canCaptureScreenshotNow()) {
             showScreenCaptureAccessibilityNotice();
+            return;
+        }
+        if (BuildConfig.ALPHA_CORE_HEADLESS && binding == null) {
+            Toast.makeText(appContext, "Connect to Alpha to attach a screenshot.", Toast.LENGTH_SHORT).show();
             return;
         }
         Object request = new Object();
@@ -7436,20 +7435,21 @@ public final class AlphaFloatingOverlayController implements
         updateComposerActionButton();
         updateAttachScreenshotTileState();
         var source = capturedScreen;
-        var presentation = sheetPresentation;
+        var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
         long generation = interactionGeneration.get();
         long turn = uiTurnEpoch.get();
         boolean wholeDisplay = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
         BooleanSupplier current = () -> request == screenshotRequest && mode == Mode.SHEET
             && generation == interactionGeneration.get() && turn == uiTurnEpoch.get()
-            && currentLeaseSource(presentation, source);
+            && currentLeaseSource(visit.presentation(), source) && java.util.Objects.equals(binding, currentDraftBinding());
         Runnable capture = () -> {
             if (!current.getAsBoolean() || !canCaptureScreenshotNow()) {
                 finishScreenshot(request, wholeDisplay);
                 return;
             }
             chatClient.captureScreenshotAttachment(source, current, item -> mainHandler.post(() -> {
-                boolean accept = current.getAsBoolean() && !isScreenshotTileBlockedOrFull();
+                boolean accept = current.getAsBoolean() && !isScreenshotTileBlockedOrFull()
+                    && (wholeDisplay || currentComposer(visit));
                 finishScreenshot(request, wholeDisplay);
                 if (accept) {
                     if (item != null) addPendingAttachment(item);

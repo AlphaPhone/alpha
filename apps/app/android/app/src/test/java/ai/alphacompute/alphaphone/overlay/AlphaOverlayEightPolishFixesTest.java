@@ -24,9 +24,12 @@ import org.robolectric.shadows.ShadowSettings;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
+import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
 
@@ -211,7 +214,10 @@ public class AlphaOverlayEightPolishFixesTest {
     public void windowScreenshotKeepsTheVisibleDraftAndDoesNotSend() {
         try (var activity = org.robolectric.Robolectric.buildActivity(android.app.Activity.class).setup()) {
             var host = activity.get();
-            var controller = new AlphaFloatingOverlayController(host, () -> null);
+            Shadows.shadowOf(app.getSystemService(android.os.UserManager.class)).setUserForeground(true);
+            var owner = new AlphaAgentService.Session(5, "owner");
+            var serving = new AtomicReference<AlphaAgentService.Session>();
+            var controller = new AlphaFloatingOverlayController(host, serving::get);
             setField(controller, "keyguardHidden", false);
             View root = org.robolectric.util.ReflectionHelpers.callInstanceMethod(controller, "buildSheetView",
                 org.robolectric.util.ReflectionHelpers.ClassParameter.from(android.content.Context.class, host));
@@ -226,14 +232,14 @@ public class AlphaOverlayEightPolishFixesTest {
                 1, "ai.alphacompute.native.notes", "", null,
                 ai.alphacompute.control.AlphaControlPolicy.ScreenProtection.ScreenClear, 1, 31, List.of());
             var screen = AlphaOverlayChatClient.snapshotFromUnpreparedObservation(source, "Notes", true, "");
-            var waiting = new java.util.concurrent.CountDownLatch(1);
-            var release = new java.util.concurrent.CountDownLatch(1);
+            var waiting = new Semaphore(0);
+            var release = new Semaphore(0);
             var original = controller.chatClientForTest();
             try (var capture = new AlphaOverlayChatClient(app, controller, null, () -> source, (pkg, id) -> {
                 if (!source.packageName.equals(pkg) || id != source.primaryWindowId) return null;
-                waiting.countDown();
+                waiting.release();
                 try {
-                    if (!release.await(5, java.util.concurrent.TimeUnit.SECONDS)) return null;
+                    if (!release.tryAcquire(5, TimeUnit.SECONDS)) return null;
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     return null;
@@ -243,25 +249,30 @@ public class AlphaOverlayEightPolishFixesTest {
                 setField(controller, "chatClient", capture);
                 controller.setSeeScreenEnabledForTest(true);
                 controller.setCapturedScreenForTest(screen);
-                editor.setText("Keep my question");
-                root.findViewById(R.id.alpha_overlay_attach).performClick();
-                settleMainLooper();
-                View tile = findDescendant(root, "Capture screenshot", null);
-                assertTrue(tile.isShown());
-                assertTrue(tile.performClick());
-                assertTrue("No capture requested", waiting.await(4, java.util.concurrent.TimeUnit.SECONDS));
-                assertTrue("Sheet disappeared during capture", editor.isShown());
                 View send = root.findViewById(R.id.alpha_overlay_send);
+                Runnable take = () -> {
+                    root.findViewById(R.id.alpha_overlay_attach).performClick();
+                    settleMainLooper();
+                    View tile = findDescendant(root, "Capture screenshot", null);
+                    assertTrue(tile.isShown());
+                    assertTrue(tile.performClick());
+                };
+                if (BuildConfig.ALPHA_CORE_HEADLESS) {
+                    take.run();
+                    assertTrue(send.isEnabled());
+                    assertEquals(0, controller.pendingAttachmentCount());
+                }
+                serving.set(owner);
+                editor.setText("Keep my question");
+                take.run();
+                assertTrue("No capture requested", waiting.tryAcquire(4, TimeUnit.SECONDS));
+                assertTrue("Sheet disappeared during capture", editor.isShown());
                 assertFalse(send.isEnabled());
                 editor.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
                 assertEquals("Keep my question", editor.getText().toString());
                 assertEquals(0, controller.pendingAttachmentCount());
                 assertFalse(controller.isTurnInFlight());
-                release.countDown();
-                for (int i = 0; i < 100 && controller.pendingAttachmentCount() == 0; i++) {
-                    Thread.sleep(10);
-                    ShadowLooper.shadowMainLooper().idle();
-                }
+                releaseScreenshot(release, send);
                 assertEquals(1, controller.pendingAttachmentCount());
                 assertTrue(send.isEnabled());
                 assertTrue(editor.isShown());
@@ -270,15 +281,40 @@ public class AlphaOverlayEightPolishFixesTest {
                 assertTrue(findDescendant(root, "Remove screenshot.jpg", null).performClick());
                 assertEquals(0, controller.pendingAttachmentCount());
                 assertEquals("Keep my question", editor.getText().toString());
+                for (Runnable retire : List.<Runnable>of(
+                    () -> serving.set(new AlphaAgentService.Session(5, "other")),
+                    () -> serving.set(new AlphaAgentService.Session(6, "owner")),
+                    () -> capture.adoptConversation("another-thread"),
+                    () -> controller.setSeeScreenEnabledForTest(false)
+                )) {
+                    serving.set(owner);
+                    take.run();
+                    assertTrue(waiting.tryAcquire(4, TimeUnit.SECONDS));
+                    retire.run();
+                    releaseScreenshot(release, send);
+                    assertEquals(0, controller.pendingAttachmentCount());
+                    assertEquals("Keep my question", editor.getText().toString());
+                    assertFalse(controller.isTurnInFlight());
+                }
             } catch (InterruptedException interrupted) {
                 throw new AssertionError(interrupted);
             } finally {
-                release.countDown();
+                release.release();
                 setField(controller, "chatClient", original);
                 editor.setText("");
                 original.close();
             }
         }
+    }
+
+    private static void releaseScreenshot(Semaphore release, View send) throws InterruptedException {
+        assertFalse(send.isEnabled());
+        release.release();
+        for (int i = 0; i < 100 && !send.isEnabled(); i++) {
+            Thread.sleep(10);
+            ShadowLooper.shadowMainLooper().idle();
+        }
+        assertTrue(send.isEnabled());
     }
 
     @Test

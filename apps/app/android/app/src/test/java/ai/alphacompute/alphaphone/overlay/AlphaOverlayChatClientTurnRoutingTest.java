@@ -4,7 +4,9 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaMapsNavigationRelay;
+import ai.alphacompute.alphaphone.BuildConfig;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentSocketClient;
 import ai.eliza.os.agent.ChannelPolicy;
@@ -382,6 +384,45 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
             assertEquals(List.of("/api/conversations/conv-2/messages/stream:Carry on"), resumed.replies);
             assertTrue(resumed.errors.isEmpty());
         }
+
+        if (!BuildConfig.ALPHA_CORE_HEADLESS) return;
+        var owner = new AlphaAgentService.Session(2L, "second");
+        assertTrue(AlphaOverlayReset.begin(app, owner, () -> true));
+        RecordingListener reset = new RecordingListener();
+        try (var client = new AlphaOverlayChatClient(app, reset, null, null, null, () -> owner)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            CountDownLatch fresh = reset.resetLatch();
+            client.sendPrompt("Start fresh after restart", null, false, false, null, null);
+            assertTrue(fresh.await(5, TimeUnit.SECONDS));
+
+            assertTrue(AlphaOverlayReset.begin(app, owner, () -> true));
+            client.startNewConversation();
+            client.activateConversation(new AlphaOverlayChatClient.ConversationSummary("conv-2", "room-2", "Earlier", 1L), 2L);
+            CountDownLatch history = reset.resetLatch();
+            client.sendPrompt("Reopened from history", null, false, false, null, null);
+            assertTrue(history.await(5, TimeUnit.SECONDS));
+
+            assertTrue(AlphaOverlayReset.begin(app, owner, () -> true));
+            client.startNewConversation();
+            client.adoptConversation("conv-2");
+            CountDownLatch handoff = reset.resetLatch();
+            client.sendPrompt("Continue the handoff", null, false, false, null, null);
+            assertTrue(handoff.await(5, TimeUnit.SECONDS));
+        }
+        try (var client = new AlphaOverlayChatClient(app, reset, null, null, null, () -> owner)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            CountDownLatch latest = reset.resetLatch();
+            client.sendPrompt("Resume latest", null, false, false, null, null);
+            assertTrue(latest.await(5, TimeUnit.SECONDS));
+        }
+        assertEquals(List.of(
+            "/api/conversations/conv-3/messages/stream:Start fresh after restart",
+            "/api/conversations/conv-2/messages/stream:Reopened from history",
+            "/api/conversations/conv-2/messages/stream:Continue the handoff",
+            "/api/conversations/conv-3/messages/stream:Resume latest"
+        ), reset.replies);
+        assertTrue(reset.errors.isEmpty());
+        assertEquals(3, createCount.get());
     }
 
     @Test

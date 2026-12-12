@@ -12,8 +12,11 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
 /** Owner-private routing for a fresh overlay chat. Stores no messages or draft contents. */
@@ -31,22 +34,33 @@ public final class AlphaOverlayReset {
     }
 
     public static Bundle request(Context context, String method, String token) {
-        if (!BuildConfig.ALPHA_CORE_HEADLESS || (!PREPARE.equals(method) && !CONFIRM.equals(method))) {
+        if (!BuildConfig.ALPHA_CORE_HEADLESS || Thread.currentThread().isInterrupted()
+            || (!PREPARE.equals(method) && !CONFIRM.equals(method))) {
             return result("unavailable");
         }
         long deadline = SystemClock.elapsedRealtime() + 3_000;
+        var queued = new AtomicBoolean(true);
         var task = new FutureTask<>(() -> {
-            if (SystemClock.elapsedRealtime() >= deadline) return result("unavailable");
+            if (!queued.getAndSet(false) || SystemClock.elapsedRealtime() >= deadline) return result("unavailable");
             return AlphaFloatingOverlayController.shared(context).resetFromSettings(CONFIRM.equals(method), token);
         });
         if (Looper.myLooper() == Looper.getMainLooper()) task.run();
         else if (!new Handler(Looper.getMainLooper()).post(task)) return result("unavailable");
+        boolean interrupted = false;
         try {
-            return task.get(3, TimeUnit.SECONDS);
-        } catch (Exception unavailable) {
-            task.cancel(false);
-            if (unavailable instanceof InterruptedException) Thread.currentThread().interrupt();
+            while (true) {
+                try {
+                    if (!queued.get()) return task.get();
+                    return task.get(deadline - SystemClock.elapsedRealtime(), TimeUnit.MILLISECONDS);
+                } catch (InterruptedException | TimeoutException stopped) {
+                    if (stopped instanceof InterruptedException) interrupted = true;
+                    if (queued.getAndSet(false)) return result("unavailable");
+                }
+            }
+        } catch (ExecutionException unavailable) {
             return result("unavailable");
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
         }
     }
 

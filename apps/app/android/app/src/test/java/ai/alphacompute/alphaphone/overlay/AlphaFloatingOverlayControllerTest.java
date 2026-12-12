@@ -2193,40 +2193,49 @@ public final class AlphaFloatingOverlayControllerTest {
     @Test public void screenContextButtonRequiresACurrentOwnerAndPreservesUnsubmittedWords() {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
             Activity host = activity.get();
+            shadowOf(host.getApplication().getSystemService(android.os.UserManager.class)).setUserForeground(true);
             var owner = new ai.alphacompute.alphaphone.AlphaAgentService.Session(5, "owner");
             var serving = new AtomicReference<>(owner);
             var overlay = new AlphaFloatingOverlayController(host, serving::get);
             var sheet = new LinearLayout(host);
+            var tray = new LinearLayout(host);
             var input = new EditText(host);
             android.widget.Button button = callInstanceMethod(overlay, "decisionButton",
                 from(Context.class, host), from(String.class, ""), from(boolean.class, false));
+            android.widget.Button option = callInstanceMethod(overlay, "decisionButton",
+                from(Context.class, host), from(String.class, "Take screenshot"), from(boolean.class, false));
             sheet.addView(input);
-            sheet.addView(button);
+            sheet.addView(tray);
+            tray.addView(option);
+            tray.addView(button);
             host.setContentView(sheet);
+            activity.visible();
             setField(overlay, "mode", AlphaFloatingOverlayController.Mode.SHEET);
+            setField(overlay, "keyguardHidden", false);
             setField(overlay, "sheetPresentation", new Object());
             setField(overlay, "rootView", sheet);
             setField(overlay, "sheetCard", sheet);
             setField(overlay, "inputField", input);
-            setField(overlay, "attachMediaSheet", sheet);
+            setField(overlay, "attachMediaSheet", tray);
             setField(overlay, "screenContextButton", button);
-            Consumer<AlphaScreenContextActivity.Access> bind = access -> callInstanceMethod(overlay,
+            setField(overlay, "screenshotChoice", option);
+            java.util.function.Predicate<AlphaScreenContextActivity.Access> bind = access -> callInstanceMethod(overlay,
                 "bindScreenContextButton", from(AlphaScreenContextActivity.Access.class, access));
             try {
                 overlay.setSeeScreenEnabledForTest(true);
-                bind.accept(AlphaScreenContextActivity.Access.REQUESTABLE);
+                assertTrue(bind.test(AlphaScreenContextActivity.Access.REQUESTABLE));
                 assertDecisionTarget(button);
+                assertDecisionTarget(option);
+                assertTrue(option.isShown());
                 assertTrue(button.isShown());
                 assertTrue(button.isEnabled());
                 assertEquals("Let Alpha read the screen", button.getText().toString());
-                var option = new android.widget.Button(host);
-                sheet.addView(option);
-                setField(overlay, "screenshotChoice", option);
                 callInstanceMethod(overlay, "hideScreenOptions");
                 assertFalse(button.isShown());
                 assertFalse(button.hasOnClickListeners());
                 assertFalse(option.isShown());
-                bind.accept(AlphaScreenContextActivity.Access.REQUESTABLE);
+                assertFalse(option.hasOnClickListeners());
+                assertTrue(bind.test(AlphaScreenContextActivity.Access.REQUESTABLE));
                 input.setText(" keep this question ");
                 button.performClick();
                 assertEquals(" keep this question ", input.getText().toString());
@@ -2234,20 +2243,39 @@ public final class AlphaFloatingOverlayControllerTest {
                 input.setText("");
                 serving.set(new ai.alphacompute.alphaphone.AlphaAgentService.Session(6, "owner"));
                 button.performClick();
+                assertTrue(option.performClick());
                 assertTrue(button.isShown());
                 serving.set(null);
-                bind.accept(AlphaScreenContextActivity.Access.REQUESTABLE);
+                assertTrue(bind.test(AlphaScreenContextActivity.Access.REQUESTABLE));
                 assertFalse(button.isShown());
+                assertFalse(option.isShown());
+                assertFalse(option.hasOnClickListeners());
+                assertTrue(bind.test(AlphaScreenContextActivity.Access.BLOCKED));
+                assertFalse(option.isShown());
                 serving.set(owner);
-                bind.accept(AlphaScreenContextActivity.Access.BLOCKED);
+                assertTrue(bind.test(AlphaScreenContextActivity.Access.BLOCKED));
                 assertFalse(button.isEnabled());
                 assertFalse(button.hasOnClickListeners());
-                bind.accept(AlphaScreenContextActivity.Access.GRANTED);
+                assertTrue(option.isShown());
+                overlay.chatClientForTest().adoptConversation("another-thread");
+                assertTrue(option.performClick());
+                assertTrue(option.isShown());
+                assertFalse(bind.test(AlphaScreenContextActivity.Access.GRANTED));
                 assertFalse(button.isShown());
-                bind.accept(AlphaScreenContextActivity.Access.REQUESTABLE);
+                assertFalse(option.isShown());
+                assertTrue(bind.test(AlphaScreenContextActivity.Access.REQUESTABLE));
                 overlay.setSeeScreenEnabledForTest(false);
                 assertFalse(button.isShown());
                 assertFalse(button.hasOnClickListeners());
+                assertFalse(option.isShown());
+                assertFalse(option.hasOnClickListeners());
+                assertNull(shadowOf(host).getNextStartedActivity());
+                overlay.setSeeScreenEnabledForTest(true);
+                input.setText("Keep this draft");
+                assertTrue(bind.test(AlphaScreenContextActivity.Access.REQUESTABLE));
+                assertTrue(option.performClick());
+                assertFalse(tray.isShown());
+                assertEquals("Keep this draft", input.getText().toString());
                 assertNull(shadowOf(host).getNextStartedActivity());
             } finally {
                 overlay.chatClientForTest().close();
