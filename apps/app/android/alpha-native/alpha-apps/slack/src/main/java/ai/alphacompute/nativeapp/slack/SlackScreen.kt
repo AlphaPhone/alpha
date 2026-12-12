@@ -11,6 +11,9 @@ import ai.alphacompute.nativeapp.chatkit.HairlineCard
 import ai.alphacompute.nativeapp.chatkit.PendingProposalCard
 import ai.alphacompute.nativeapp.chatkit.StatusInfoBanner
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
+import ai.alphacompute.nativeapp.common.ui.AlphaEntryField
+import ai.alphacompute.nativeapp.common.ui.AlphaEntryHeader
+import ai.alphacompute.nativeapp.common.ui.AlphaEntrySheet
 import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
@@ -33,6 +36,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -78,7 +82,6 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -253,52 +256,50 @@ internal fun SlackScreen(
     }
 
     if (uiState.newDmDialogOpen) {
-        AlertDialog(
-            onDismissRequest = { onNewDmDialogChange(false) },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            title = { Text("New direct message", color = MaterialTheme.colorScheme.onSurface) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
+        val close = { onNewDmDialogChange(false) }
+        AlphaEntrySheet(onDismiss = close) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                AlphaEntryHeader(
+                    title = "New direct message",
+                    onCancel = close,
+                    cancelLabel = "Close",
+                    cancelModifier = Modifier.screenPlacement(mounts.controls, SlackPanel.DM, "Close"),
+                )
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    AlphaEntryField(
                         value = uiState.newDmQuery,
                         onValueChange = onNewDmQueryChange,
-                        label = { Text(SLACK_PERSON_LABEL) },
-                        singleLine = true,
+                        label = SLACK_PERSON_LABEL,
                         modifier = Modifier.fillMaxWidth().screenPlacement(mounts.controls, SlackPanel.DM, SLACK_PERSON_LABEL),
                     )
-                    if (uiState.newDmUsers.isEmpty()) {
-                        Text(
-                            text = "Type a name or handle to find workspace members.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        Column {
-                            uiState.newDmUsers.take(6).forEach { user ->
-                                val userAvatar = rememberSlackAvatar(avatarLoader, SlackAvatarResolver.forUser(user))
-                                ListItem(
-                                    leadingContent = {
-                                        CircularAvatarImage(
-                                            name = user.displayName,
-                                            avatarBitmap = userAvatar,
-                                            size = 36.dp,
-                                        )
-                                    },
-                                    headlineContent = { Text(user.displayName) },
-                                    supportingContent = { Text("@${user.name}") },
-                                    modifier = Modifier.clickable { onSelectDmUser(user.id) },
-                                )
-                            }
+                }
+                if (uiState.newDmUsers.isNotEmpty()) {
+                    LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 324.dp)) {
+                        items(uiState.newDmUsers.take(6)) { user ->
+                            val userAvatar = rememberSlackAvatar(avatarLoader, SlackAvatarResolver.forUser(user))
+                            ListItem(
+                                leadingContent = {
+                                    CircularAvatarImage(
+                                        name = user.displayName,
+                                        avatarBitmap = userAvatar,
+                                        size = 36.dp,
+                                    )
+                                },
+                                headlineContent = { Text(user.displayName) },
+                                supportingContent = { Text("@${user.name}") },
+                                modifier = Modifier.clickable { onSelectDmUser(user.id) },
+                            )
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { onNewDmDialogChange(false) }, modifier = Modifier.screenPlacement(mounts.controls, SlackPanel.DM, "Close")) {
-                    Text("Close")
-                }
-            },
-        )
+            }
+        }
     }
 
     if (uiState.pendingDeleteMessage != null) {

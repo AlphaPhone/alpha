@@ -34,6 +34,7 @@ export async function exampleCheckKeys(root: string, turbo: string, selected?: r
     globalCacheInputs: Schema.Record(Schema.String, Schema.Unknown),
     tasks: Schema.Array(Schema.Struct({
       taskId: Schema.String,
+      hashOfExternalDependencies: Schema.String,
       inputs: Schema.Record(Schema.String, Schema.String),
       command: Schema.String,
       dependencies: Schema.Array(Schema.String),
@@ -47,6 +48,7 @@ export async function exampleCheckKeys(root: string, turbo: string, selected?: r
     const task = plan.tasks.find(({ taskId }) => taskId === `${TASK_PREFIX}${name}`);
     assert.ok(task, `${TASK_PREFIX}${name}`);
     if (task.dependencies.some((dep) => dep !== "vibestack#build") || !task.resolvedTaskDefinition.cache) continue;
+    if (fs.existsSync(path.join(root, EXAMPLES, name, "test/__traces__/bombadil"))) continue;
     const { inputs, ...settings } = task;
     const sorted = Object.entries(inputs).sort(([a], [b]) => a.localeCompare(b));
     result.set(name, sha(JSON.stringify(plan.globalCacheInputs), JSON.stringify(settings), JSON.stringify(sorted)));

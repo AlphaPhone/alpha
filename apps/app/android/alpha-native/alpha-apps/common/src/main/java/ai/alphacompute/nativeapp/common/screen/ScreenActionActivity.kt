@@ -12,9 +12,12 @@ import android.os.Bundle
 import android.os.CancellationSignal
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.function.Consumer
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -23,12 +26,30 @@ import kotlinx.coroutines.withTimeoutOrNull
 abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     private val screenActions = ScreenActions<VoiceInteractor, State>(::describeScreen)
     private var topResumed = false
+    private var ownerImeAtBlur: Int? = null
     private var rendered: State? = null
 
     protected abstract fun currentScreen(): State?
     protected abstract fun describeScreen(state: State): ScreenSurface?
     protected open fun screenDescription(state: State): Bundle? = null
     protected open fun onAppBarForegroundChanged(topResumed: Boolean) = Unit
+
+    private fun keyboardInset() = ViewCompat.getRootWindowInsets(window.decorView)
+        ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        ownerImeAtBlur = if (hasFocus || !topResumed) null else ownerImeAtBlur ?: keyboardInset()
+    }
+
+    protected fun keyboardViewportBottom() = window.decorView.height - (ownerImeAtBlur ?: keyboardInset())
+
+    protected fun rowViewportBottom(): Float {
+        val root = window.decorView
+        val bars = WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout()
+        val nav = ViewCompat.getRootWindowInsets(root)?.getInsetsIgnoringVisibility(bars)?.bottom ?: 0
+        return rowViewportBottomPx(root.height, nav, keyboardViewportBottom(), resources.displayMetrics.density)
+    }
 
     private fun retireScreenOffer() {
         val caller = screenActions.invalidate() ?: return
@@ -43,7 +64,10 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     final override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
         super.onTopResumedActivityChanged(isTopResumedActivity)
         topResumed = isTopResumedActivity
-        if (!isTopResumedActivity) retireScreenOffer()
+        if (!isTopResumedActivity) {
+            ownerImeAtBlur = null
+            retireScreenOffer()
+        }
         onAppBarForegroundChanged(topResumed)
     }
 
@@ -54,6 +78,7 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
 
     override fun onStop() {
         topResumed = false
+        ownerImeAtBlur = null
         retireScreenOffer()
         onAppBarForegroundChanged(false)
         super.onStop()
@@ -144,6 +169,13 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     private companion object {
         const val ALPHA_ASSISTANT_PACKAGE = "ai.alphacompute.alphaphone"
     }
+}
+
+internal fun rowViewportBottomPx(height: Int, nav: Int, keyboardBottom: Int, density: Float): Float {
+    fun dp(value: Int) = (value * density).roundToInt()
+    val dock = maxOf(nav, dp(AlphaIpcContract.DOCK_NAV_MIN_DP)) + dp(AlphaIpcContract.DOCK_BOTTOM_MARGIN_DP) +
+        dp(AlphaIpcContract.DOCK_SHADOW_BOTTOM_DP) + 2 * dp(AlphaIpcContract.DOCK_RING_DP) + dp(AlphaIpcContract.DOCK_BAR_HEIGHT_DP)
+    return minOf(height - dock, keyboardBottom).toFloat()
 }
 
 internal suspend fun resolveDirectActionStatus(

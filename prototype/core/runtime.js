@@ -101,10 +101,20 @@ const SCENARIOS = [
   ["loading", "Loading"],
   ["offline", "Offline / Error"],
   ["signed-out", "Signed Out"],
+  ["model-memory", "Local AI / Insufficient memory"],
+  ["photos-ask", "Photos / Before the first request"],
+  ["photos-error", "Photos / Read failed"],
+  ["photos-denied", "Photos / Access denied"],
+  ["photos-limited", "Photos / No selected items"],
+  ["photos-locked", "Photos / Locked"],
   ["approval", "Pending Approval"],
   ["emergency", "Emergency Refusal"],
   ["control-lease", "Control Lease"],
   ["incoming-call", "Incoming Call"],
+  ["phone-log", "Phone / Before the first request"],
+  ["phone-denied", "Phone / Call log denied"],
+  ["phone-error", "Phone / Read failed"],
+  ["phone-no-voicemail", "Phone / No visual voicemail"],
   ["phone-roles", "Other phone and SMS apps"],
   ["ringing", "Ringing Alarm"],
   ["reminder-alert", "Due Reminder"],
@@ -751,11 +761,12 @@ function bootPrototype(config = {}) {
         (S.view === "Wallet" && front && !native)) return;
     if (native && page.hasAttribute("data-screen-withheld")) return;
     const controls = [];
-    let contactRows = 0;
+    let placedRows = 0;
     const candidates = page.querySelectorAll('button[data-act],[role="button"][data-act],[role="tab"][data-act],[role="switch"][data-act],input[data-input],textarea[data-input],select[data-change]');
     const viewport = phone.getBoundingClientRect();
     const fixedTitle = page.dataset.nativeTitle || page.querySelector("[data-native-title]")?.dataset.nativeTitle;
-    const limit = { Notes: 60, Photos: 16, Messages: 16, Phone: fixedTitle === "Keypad" ? 18 : 17 }[S.view];
+    const limit = { Notes: 60, Photos: 16, Messages: 16, Phone: fixedTitle === "Keypad" ? 18 : 17, Contacts: 16, Maps: 16, Files: 16 }[S.view];
+    const rowLimit = { Contacts: 11, Maps: 12 }[S.view] ?? limit;
     for (const el of candidates) {
       const field = el.matches("input,textarea,select");
       const action = el.dataset.act || el.dataset.input || el.dataset.change || "";
@@ -767,15 +778,16 @@ function bootPrototype(config = {}) {
           !el.getClientRects().length || getComputedStyle(el).visibility !== "visible") continue;
       const bounds = el.getBoundingClientRect();
       if (!fullyPlaced(el, viewport, bounds)) continue;
-      if (native && S.view === "Contacts" && el.dataset.nativeControl.startsWith("Open contact in position ") &&
-          (!/^Open contact in position (?:[1-9]|[1-5][0-9]|60)$/.test(el.dataset.nativeControl) || ++contactRows > 11)) continue;
+      const row = native && / in position (.*)$/s.exec(el.dataset.nativeControl);
+      if (row && (field || !/^[1-9][0-9]{0,8}$/.test(row[1]) || ++placedRows > rowLimit)) continue;
       const labelled = (el.getAttribute("aria-labelledby") || "").split(/\s+/).map(id => document.getElementById(id)?.textContent).join(" ").trim();
       const name = native ? el.dataset.nativeControl : (el.getAttribute("aria-label") || labelled || el.labels?.[0]?.innerText ||
         el.querySelector(".home-tile-label,.list-row-title")?.innerText || el.placeholder || el.innerText || el.title || "").replace(/\s+/g, " ").trim();
       if (!name || name.length > 120 || (field && /password|passcode|recovery|verification code|one.time code|secret|private key|card number|security code|\bpin\b|token|api key/i.test(name + " " + action))) continue;
       const disabled = el.matches(':disabled,[readonly],[aria-disabled="true"]');
       if (native && controls.length >= limit) break;
-      const choice = native && !field && (S.view === "Settings" || S.view === "Workflows");
+      const choice = native && !field && (S.view === "Settings" || S.view === "Workflows" || action === "phone-filter" ||
+        action === "clk-ed-day" || action === "clk-ed-vibrate" || action === "clk-ed-snooze-pick");
       const detail = choice ? el.getAttribute("aria-checked") === "true" ? "on" : el.getAttribute("aria-checked") === "false" ? "off"
         : el.getAttribute("aria-pressed") === "true" ? "selected" : "" : "";
       controls.push({ el, name, field, disabled, detail });
@@ -796,6 +808,7 @@ function bootPrototype(config = {}) {
     const title = native ? fixedTitle || (S.view === "Wallet" && !front ? "Wallet sections" : S.view)
       : S.view === "Wallet" ? "Wallet sections" : front?.getAttribute("aria-label") || page.querySelector("h1")?.innerText || S.view;
     if (native && !controls.length && !fixedTitle) return;
+    if (native && S.view === "Clock" && title === "Snooze duration" && !assigned.has("close snooze duration")) return;
     return { page, title, controls, native };
   }
 
@@ -812,7 +825,8 @@ function bootPrototype(config = {}) {
       return seen.title + (labels.length ? "\n\n" + labels.join(", ") : "\n\nNo controls are available.");
     }
     const requested = (press || fill)[1].trim().toLowerCase();
-    const find = view => view?.controls.find(c => !c.disabled && c.field === Boolean(fill) && c.label.toLowerCase() === requested);
+    const find = view => view?.controls.find(c => !c.disabled && c.field === Boolean(fill) && c.label.toLowerCase() === requested &&
+      !(c.detail === "selected" && c.el.dataset.act === "clk-ed-snooze-pick"));
     const target = find(seen);
     if (!target) return "I couldn’t find that available control on this screen.";
     const value = fill?.[2];

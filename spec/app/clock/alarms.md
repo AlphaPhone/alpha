@@ -23,8 +23,18 @@ Any change to the selected days retires the earlier offer. Ask Alpha can also
 toggle Vibrate and confirm the new setting in the same unsaved draft. This
 choice changes the draft without vibrating the phone. Ask Alpha can cancel
 the draft.
-The owner previews the sound, saves the alarm and grants permissions.
-Ask Alpha can edit a loaded, idle saved alarm from its fully visible row.
+In native Android Clock, **Snooze duration** opens a chooser over the
+unsaved alarm. It shows the selected duration among 5m, 10m, 15m, 20m and
+30m. Back or **Close snooze duration** returns without changing the draft.
+A choice confirms once that duration appears in the same editor. Closing
+the chooser retires all its controls, even if reopened immediately.
+**Mute alarm sound** sets the draft to Silent. The owner chooses a sound
+in the system picker, previews the sound, saves the alarm and grants
+permissions. The owner also opens existing alarms and saves any changes
+in native Android Clock.
+
+In the packaged Clock renderer, Ask Alpha can open a loaded, idle saved
+alarm for editing from its fully visible row.
 When more than one alarm is idle, use **Edit alarm in row 2** or the row's
 position in the full displayed alarm order. A single idle alarm keeps
 **Edit alarm**. Scrolling keeps the row numbers. Clock rechecks that the
@@ -47,10 +57,11 @@ retires the approval. Clock confirms the return to Alarms with the same
 saved alarm unchanged. The signed offer and the approval card keep the
 alarm's title and field values private.
 
-On an existing alarm that is off, idle, and has no missed ring, Ask Alpha
-can save a changed hour or minute after the owner approves. The approval
-is for one exact draft and saved revision. Editing again or opening another
-alarm retires it. Clock confirms after reading the changed revision back
+In the launcher and the packaged Clock renderer, Ask Alpha can save a
+change to the time alone after the owner approves. The alarm must be off
+and idle with no missed ring. Approval covers one exact draft and saved
+revision. Editing again or opening another alarm retires it.
+Clock confirms after reading the changed revision back
 from its local storage and returning to Alarms. The saved alarm stays off
 and has no scheduled ring. The review shows what Save does and keeps the
 alarm's title and time private.

@@ -9,9 +9,9 @@ import * as Change from "../../gen/app__account__change.effect.vibe"
 import * as Codes from "../../gen/app__account__codes.effect.vibe"
 import * as Plan from "../../gen/app__account__plan.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
-import { Cloud, Device, Refused, ask, attemptedUsing, billReturned, outcomeOf, takeBillingReturn } from "../platform/index.vibe"
+import { Cloud, Device, Refused, ask, attemptedUsing, billReturned, native, outcomeOf, takeBillingReturn } from "../platform/index.vibe"
 import { Attempts, type Job, Time, answer, contained, due, reacting, run, started, together, untimed } from "../runtime/index.vibe"
-import { AccountShelf } from "./bridge.vibe"
+import { AccountShelf, authorityOf, readSignInStatus, type InvoiceEntry } from "./bridge.vibe"
 import { nowMillis, toMillis } from "./clock.vibe"
 import { paidOf } from "./billing.vibe"
 
@@ -158,19 +158,41 @@ export const planMachine = together(
 
 type BillingPorts = Cloud | AccountShelf | Attempts | Session.Machine | Plan.Machine | Billing.Machine
 
-effect function readOffersAndInvoices(check: number): Billing.Event!!(Cloud | AccountShelf) {
+// spec/app/account/billing.md, "Story: Keep billing to its sign-in"
+effect function billingOwner(signIn: number) {
+  if (signIn <= 0) return undefined
+  const status = try readSignInStatus()
+  if (Option.isNone(status) || status.value.account.kind !== "signedIn") return undefined
+  const session = try (try Session.Machine).get()
+  const identity = (try AccountShelf).snapshot().identity
+  const account = status.value.account
+  if (Session.currentSignIn(session) !== signIn || session.work !== "Resting" || session.store.status === "Loading"
+    || identity === undefined || identity.id !== session.account || authorityOf(identity) !== session.authority
+    || authorityOf(account) !== session.authority) return undefined
+  return account
+}
+
+effect function readOffersAndInvoices(check: number): Billing.Event!!(Cloud | AccountShelf | Session.Machine | Billing.Machine) {
   const cloud = try Cloud
   const shelf = try AccountShelf
+  const billing = try Billing.Machine
+  const signIn = Session.currentSignIn(try (try Session.Machine).get())
+  const refused = { type: "offersRead", ticket: check, ok: false } as const
+  const owner = try billingOwner(signIn)
+  if (owner === undefined || !Billing.canOffersRead(try billing.get(), check)) return refused
   return effect {
     const offers = try timeout(tryPromise(() => cloud.client.plans()), "10 seconds")
-    const invoicesPage = ask(Cloud, HttpClientRequest.get("/api/v1/billing/invoices"), InvoicePageSchema) catch () => undefined
-    try shelf.update((now) => ({
-      ...now,
-      offers,
-      invoices: invoicesPage?.invoices ?? now.invoices,
-    }))
+    if (!Billing.canOffersRead(try billing.get(), check)) return refused
+    const page = effect {
+      const request = HttpClientRequest.get("/api/v1/billing/invoices")
+      const body = try timeout(native() ? cloud.callFor(request, owner.credentialId) : cloud.call(request), "10 seconds")
+      return try Schema.decodeUnknownEffect(InvoicePageSchema)(body)
+    } catch () => undefined
+    if ((try billingOwner(signIn))?.credentialId !== owner.credentialId || !Billing.canOffersRead(try billing.get(), check)) return refused
+    try shelf.update((now) => now.identity !== undefined && authorityOf(now.identity) === authorityOf(owner)
+      ? { ...now, offers, invoices: page?.invoices ?? [] } : now)
     return { type: "offersRead", ticket: check, ok: true } satisfies Billing.Event
-  } catch () => ({ type: "offersRead", ticket: check, ok: false } satisfies Billing.Event)
+  } catch () => refused
 }
 
 effect function openBillingUrl(visit: number, signIn: number, session: string, targetUrl: string | undefined, label: string): void!!(AccountShelf | Billing.Machine | Session.Machine) {
@@ -223,17 +245,30 @@ effect function openPortalVisit(visit: number, preferredUrl?: string): void!!(Cl
   const owner = try Session.Machine
   const signIn = Session.currentSignIn(try owner.get())
   if (!Billing.canReturned(try billing.get(), visit, signIn, "", 0)) return
-  const targetUrl = preferredUrl !== undefined
-    ? preferredUrl
-    : (ask(Cloud, HttpClientRequest.post("/api/v1/subscriptions/portal"), PortalReply) catch () => undefined)?.url
+  let targetUrl = preferredUrl
+  if (preferredUrl === undefined) {
+    targetUrl = (ask(Cloud, HttpClientRequest.post("/api/v1/subscriptions/portal"), PortalReply) catch () => undefined)?.url
+  } else if ((try billingOwner(signIn)) === undefined || (try (try AccountShelf).invoiceUrl()) !== preferredUrl) {
+    targetUrl = undefined
+  }
   if (Session.currentSignIn(try owner.get()) !== signIn || !Billing.canReturned(try billing.get(), visit, signIn, "", 0)) return
   try openBillingUrl(visit, signIn, "", targetUrl, "leaving unopened billing portal")
 }
 
-/** Opens a past invoice's page in the browser; one the phone could not open is told by Billing. */
-export effect function openInvoiceLink(url: string): void!!(AccountShelf | Billing.Machine) {
-  if (try (try AccountShelf).openExternal(url)) return
-  try contained((try Billing.Machine).send({ type: "linkUnopened" }), "invoice page unopened")
+/** A past invoice opens only for the sign-in, list and exact row the owner pressed. */
+export effect function openInvoiceLink(invoice: InvoiceEntry, ticket: number, signIn: number): void!!(Cloud | AccountShelf | Billing.Machine | Session.Machine) {
+  const url = invoice.hostedInvoiceUrl
+  if (!url || !url.startsWith("https://")) return
+  const shelf = try AccountShelf
+  const billing = try Billing.Machine
+  const current = effect {
+    if ((try billingOwner(signIn)) === undefined) return false
+    const { offers } = try billing.get()
+    return offers.status === "Loaded" && offers.ticket === ticket && shelf.snapshot().invoices.includes(invoice)
+      && invoice.hostedInvoiceUrl === url
+  }
+  if (!(try current) || (try shelf.openExternal(url)) || !(try current)) return
+  try contained(billing.send({ type: "linkUnopened" }), "invoice page unopened")
 }
 
 effect function confirmCheckoutAttempt(attempt: number): Billing.Event!!(Cloud | Billing.Machine) {

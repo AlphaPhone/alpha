@@ -46,7 +46,6 @@ export function appVitestConfig(
     test: {
       maxWorkers,
       env: { ELIZA_DEV_ALLOW_TEST_MOCKS: "1" },
-      setupFiles: ["./test/fakes/system-startup.ts"],
       server: { deps: { inline: [eliza] } },
       ...options.test,
     },

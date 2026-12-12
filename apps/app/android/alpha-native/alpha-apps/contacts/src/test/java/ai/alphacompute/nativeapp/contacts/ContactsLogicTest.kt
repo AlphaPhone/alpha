@@ -363,16 +363,15 @@ class ContactsLogicTest {
 
     @Test
     fun screenActionsContextPublisherAndAgentOpenStaySynchronized() = runTest {
-        val provider = FakeContactsProvider(
-            records = mutableListOf(
-                ContactRecord(
-                    id = "sys-7",
-                    displayName = "Sam Patel",
-                    phones = listOf(ContactPhone("(415) 555-0188")),
-                    isFavorite = true,
-                ),
+        val records = mutableListOf(
+            ContactRecord(
+                id = "sys-7",
+                displayName = "Sam Patel",
+                phones = listOf(ContactPhone("(415) 555-0188")),
+                isFavorite = true,
             ),
         )
+        val provider = FakeContactsProvider(records = records)
         val store = ContactsStore(provider)
         store.refreshFromSystemProvider()
 
@@ -385,19 +384,26 @@ class ContactsLogicTest {
         searchPills.foregroundChanged(true)
         searchPills.placed(pill, true)
         var showName = true
+        var directoryRows = setOf(ContactsPlacement.Row("sys-7", 1))
+        val phoneWork = ContactsPlacement.PhoneType(PhoneKind.WORK)
+        val emailWork = ContactsPlacement.EmailType(EmailKind.WORK)
+        var visibleKinds: Set<ContactsPlacement.Target> = setOf(
+            ContactsPlacement.PhoneType(PhoneKind.MOBILE), phoneWork,
+            ContactsPlacement.EmailType(EmailKind.PERSONAL), emailWork,
+        )
         fun draw(): ContactsScreenFrame {
             val state = store.uiState.value
             val targets = when {
                 state.draft != null -> buildSet {
                     add(ContactsPlacement.Button.CANCEL)
                     if (showName) add(ContactsPlacement.Field(ContactDraftField.NAME))
+                    addAll(visibleKinds)
                 }
                 state.selectedContactId != null -> setOf(ContactsPlacement.Button.BACK, ContactsPlacement.Button.EDIT)
                 else -> setOf(
                     ContactsPlacement.Button.NEW,
                     ContactsPlacement.Button.FILTERS,
-                    ContactsPlacement.Row("sys-7", 1),
-                )
+                ) + directoryRows
             }
             return ContactsScreenFrame(
                 state,
@@ -445,6 +451,24 @@ class ContactsLogicTest {
         val nameId = draftOffer.targets.single { it.label == ContactDraftField.NAME.label }.id
         assertEquals(true, actions.perform(caller, frame, nameId, ScreenInput.Fill("Kai")))
         assertEquals("Kai", store.uiState.value.draft?.displayName)
+        fun selectedKinds() = offer().targets.filter { it.role == "selected" }.map { it.label }.toSet()
+        assertEquals(setOf("Phone Mobile", "Email Personal"), selectedKinds())
+        assertFalse(offer().targets.any { it.label == "Phone Home" || it.label == "Email Other" })
+        val currentKind = offer().targets.single { it.label == "Phone Mobile" }
+        assertEquals(false, actions.perform(caller, frame, currentKind.id, ScreenInput.Press))
+        val scrolledAway = offer().targets.single { it.label == "Phone Work" }
+        visibleKinds = visibleKinds - phoneWork
+        frame = draw()
+        assertEquals(false, actions.perform(caller, frame, scrolledAway.id, ScreenInput.Press))
+        assertEquals(PhoneKind.MOBILE, store.uiState.value.draft?.phoneKind)
+        visibleKinds = visibleKinds + phoneWork
+        frame = draw()
+        val beforeKinds = requireNotNull(store.uiState.value.draft)
+        assertEquals(true, press("Phone Work"))
+        assertEquals(setOf("Phone Work", "Email Personal"), selectedKinds())
+        assertEquals(true, press("Email Work"))
+        assertEquals(setOf("Phone Work", "Email Work"), selectedKinds())
+        assertEquals(beforeKinds.copy(phoneKind = PhoneKind.WORK, emailKind = EmailKind.WORK), store.uiState.value.draft)
 
         assertEquals(true, press(CANCEL_DRAFT_LABEL))
         assertNull(store.uiState.value.draft)
@@ -452,6 +476,7 @@ class ContactsLogicTest {
         assertEquals("contacts-detail", offer().layer)
         assertEquals(true, press(EDIT_CONTACT_LABEL))
         assertEquals("contacts-edit", offer().layer)
+        assertTrue(offer().targets.none { it.label == "Phone Work" || it.label == "Email Work" })
         val editNameId = offer().targets.single { it.label == ContactDraftField.NAME.label }.id
         showName = false
         assertNull(actions.perform(caller, frame, editNameId, ScreenInput.Fill("Kai Patel")))
@@ -462,6 +487,20 @@ class ContactsLogicTest {
         assertEquals(true, press(CLOSE_CONTACT_LABEL))
         assertEquals("contacts-favorites", offer().layer)
         assertEquals("Sam Patel", provider.readContacts()?.single()?.displayName)
+
+        records += (1..72).map { ContactRecord(id = "sys-${it + 100}", displayName = "Taylor $it") }
+        store.refreshFromSystemProvider()
+        frame = draw()
+        assertEquals(true, press(ContactsFilter.ALL.label))
+        val previous = offer().targets.single { it.label == "Open contact in position 1" }
+        directoryRows = (61..73).mapTo(mutableSetOf()) { ContactsPlacement.Row(store.uiState.value.contacts[it - 1].id, it) }
+        frame = draw()
+        assertEquals(false, actions.perform(caller, frame, previous.id, ScreenInput.Press))
+        assertEquals(11, offer().targets.count { it.label.startsWith("Open contact") })
+        val expectedId = store.uiState.value.contacts[60].id
+        assertEquals(true, press("Open contact in position 61"))
+        assertEquals(expectedId, store.uiState.value.selectedContactId)
+        assertEquals(true, press(CLOSE_CONTACT_LABEL))
 
         val replies = mutableListOf<Pair<Boolean, String?>>()
         val openView = VerifiedAgentOpen(

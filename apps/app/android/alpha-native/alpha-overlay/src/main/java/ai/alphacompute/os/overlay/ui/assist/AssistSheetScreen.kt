@@ -145,7 +145,7 @@ fun AssistSheetScreen(
     onCopyMessage: (String) -> Unit = {},
     onEditMessage: (Int) -> Unit = {},
     onCancelEditing: () -> Unit = {},
-    onReadAloudTurn: (Int) -> Unit = {},
+    onReadAloudTurn: ((Int) -> Unit)? = null,
     onForkFromTurn: (turnId: Int, includeAssistantReply: Boolean) -> Unit = { _, _ -> },
     onReturnToOriginal: () -> Unit = {},
     onOpenCard: (OverlayCardSpec) -> Unit = {},
@@ -525,7 +525,7 @@ fun AssistSheetScreen(
                                         onQuote = onQuoteMessage,
                                         onCopy = onCopyMessage,
                                         onEdit = onEditMessage,
-                                        onReadAloud = onReadAloudTurn,
+                                        onReadAloud = onReadAloudTurn.takeIf { state.canReadAloud },
                                         onFork = onForkFromTurn.takeIf { state.canSwitchChat && !turn.isError && !turn.isLocal && !turn.isPending },
                                         onOpenCard = onOpenCard,
                                         onSelectChoice = onSelectChoice,
@@ -1016,7 +1016,7 @@ private fun AssistTurnSection(
     onQuote: (String) -> Unit,
     onCopy: (String) -> Unit,
     onEdit: (Int) -> Unit,
-    onReadAloud: (Int) -> Unit,
+    onReadAloud: ((Int) -> Unit)?,
     onFork: ((turnId: Int, includeAssistantReply: Boolean) -> Unit)?,
     onOpenCard: (OverlayCardSpec) -> Unit,
     onSelectChoice: (String) -> Unit,
@@ -1316,7 +1316,7 @@ private fun AssistTurnSection(
                         onCopy = { onCopy(cleanAssistantText) },
                         onEdit = null,
                         onFork = onFork?.let { fork -> { fork(turn.id, true) } },
-                        onReadAloud = if (!turn.isError) ({ onReadAloud(turn.id) }) else null,
+                        onReadAloud = if (turn.isError) null else onReadAloud?.let { read -> { read(turn.id) } },
                     )
                 }
             }
@@ -1896,6 +1896,7 @@ private fun OgVoiceDockRow(
                     .weight(1f)
                     .clickable(
                         enabled = phase == OverlayVoiceUiPhase.SPEAKING,
+                        onClickLabel = "Interrupt and listen",
                         role = Role.Button,
                         onClick = onInterrupt,
                     ),

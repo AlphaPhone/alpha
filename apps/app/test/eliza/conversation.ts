@@ -137,8 +137,9 @@ export async function createResidentConversation(
   const created = await agent(new Request("http://agent.phone/api/conversations", {
     method: "POST", headers: { "content-type": "application/json" }, body: "{}",
   }));
-  const { conversation } = Schema.decodeUnknownSync(Schema.Struct({ conversation: ConversationRecord }))(await created.json());
-  return { world, enrollment, exchanges, agent, conversation };
+  const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ conversation: ConversationRecord })))(await created.text());
+  if (created.status !== 201 || decoded._tag === "None") throw new Error(`POST /api/conversations failed (HTTP ${created.status})`);
+  return { world, enrollment, exchanges, agent, conversation: decoded.value.conversation };
 }
 
 export interface CoreScreenReply {

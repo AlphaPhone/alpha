@@ -251,9 +251,14 @@ describe("the documents name what exists", () => {
       await examplesChangedBy(append(path.join(order, "pnpm-lock.yaml"), "\n")),
       await examplesChangedBy(append("vibestack/run.ts", "\n")),
       await examplesChangedBy(append(examplesSource, "\n")),
+      await examplesChangedBy(append("pnpm-lock.yaml", "\n")),
     ];
     const exampleNames = fs.readdirSync(path.join(root, EXAMPLES)).sort();
-    assert.deepEqual(exampleChanges, [[], [], ["order"], ["order"], exampleNames, exampleNames]);
+    assert.deepEqual(exampleChanges, [[], [], ["order"], ["order"], exampleNames, exampleNames, exampleNames]);
+    const traceDir = path.join(root, order, "test", "__traces__", "bombadil");
+    fs.mkdirSync(traceDir, { recursive: true });
+    fs.writeFileSync(path.join(traceDir, "prior.json"), "{}");
+    assert.equal((await exampleCheckKeys(root, turbo, ["order"])).has("order"), false);
     previousPlan = await plan();
     const readme = await changedBy(append("README.md"));
     assert.deepEqual({

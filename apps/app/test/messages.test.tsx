@@ -427,6 +427,7 @@ describe("Messages on an Alpha image", () => {
 
   it("Start a new message to a contact I pick or a number I type (spec/app/messages/index.md, \"Story: Start a new message\")", async () => {
     const world = image();
+    world.telephony.textReview = textReview(world.notes.owner, "back-to-list", { type: "screen_press", label: "Back" });
     world.telephony.contacts = false;
     const { alpha, close } = await openImage(world);
     await openMessages(alpha);
@@ -489,6 +490,32 @@ describe("Messages on an Alpha image", () => {
     await ready(alpha.runtime, Messages, "Messages state", (s) => s.pane === "Threads" && s.list.status === "Loaded");
     await press("New message");
     await ready(alpha.runtime, Messages, "New draft restored", (s) => s.pane === "New" && s.picker.status === "Loaded" && s.newDraft.recipient > 0);
+    expect(message()?.value).toBe(dictated);
+
+    // spec/app/assistant/index.md, "A screen command from Messages, Phone or Contacts can finish on this phone"
+    const chat = assistant.runtime(alpha);
+    await ready(chat, Conversation, "Ask Alpha sees Messages", (s) => s.ready && s.observing && s.context.showing.tag === "App" && s.context.showing.view === "Messages");
+    await press("Open Alpha");
+    await ready(alpha.runtime, Shell, "Ask Alpha over the restored draft", (s) => s.assistant === "Sheet");
+    await fill("Ask Alpha", "What do you see on screen?");
+    await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+    await ready(chat, Conversation, "Local read complete", (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
+    await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask Alpha"]')?.value).toBe(""));
+    await fill("Ask Alpha", "Go back to my conversations");
+    await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+    await vi.waitFor(async () => {
+      await later(alpha, 150);
+      expect(document.querySelector("section[aria-label='Ask Alpha'] [role=log]")?.textContent).toContain("Your conversations are open.");
+    }, { timeout: 6_000 });
+    await ready(chat, Conversation, "Local return complete", (s) => s.turn.send.id === 2 && s.turn.reply === "Complete");
+    await ready(alpha.runtime, Messages, "Conversations open again", (s) => s.pane === "Threads" && s.list.status === "Loaded");
+    expect([world.ask.said, world.telephony.sent]).toEqual([[], []]);
+    await hardware("back");
+    await ready(alpha.runtime, Shell, "Back to the Messages bar", (s) => s.assistant === "Bar");
+    await press("New message");
+    await ready(alpha.runtime, Messages, "The same unsent draft", (s) => s.pane === "New" && s.picker.status === "Loaded" && s.newDraft.recipient > 0);
     expect(message()?.value).toBe(dictated);
     await fill("To", "+14155550100, +14155550122");
     await vi.waitFor(() => expect([to(), message()?.getAttribute("aria-label")]).toEqual(["+14155550122, +14155550100", "Text Ben & Maya"]), { timeout: 12_000 });

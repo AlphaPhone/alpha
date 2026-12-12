@@ -412,6 +412,16 @@ function renderCamera(S, ctx) {
 /* ============================================================================
    Photos Renderer (Library, Albums, Memory Graph, Viewer, Still & Clip Editors)
    ============================================================================ */
+const photosAccessStory = 'spec/app/photos/index.md, "Story: Give Photos access"';
+const photosBrowseStory = 'spec/app/photos/index.md, "Story: Browse the library"';
+
+function showPhotosAccess(S, permission) {
+  S.photos = { ...makeInitialPhotosState(), permission, items: [], albums: [] };
+  S.view = "Photos";
+  S.trail = ["Photos"];
+  S.dockPill = true;
+}
+
 function nativePhotosReady(Ph) {
   return P.nativeSuite && ["full", "limited"].includes(Ph.permission) && Ph.loadState === "ready" &&
     !Ph.selecting && !Ph.agentReview && !Ph.albumDialog && !Ph.stillEdit && !Ph.clipEdit &&
@@ -436,10 +446,14 @@ function visiblePhotosFor(Ph) {
 
 function renderPhotosGrid(Ph, items, isTrash) {
   if (items.length === 0) {
+    const filtered = !isTrash && P.nativeSuite && Ph.searchOpen && Ph.search.trim();
+    const limited = !isTrash && Ph.permission === "limited";
     return ui.emptyState({
       icon: isTrash ? "trash" : "photos",
-      title: isTrash ? "Trash empty" : "No photos",
-      detail: isTrash ? "Deleted items stay here for 30 days." : "Photos and videos you capture appear here.",
+      title: filtered ? "No matches" : limited ? "Only selected items are visible" : isTrash ? "Trash empty" :
+        Ph.tab === "Videos" ? "No videos" : Ph.tab === "Albums" && !Ph.activeAlbumId ? "No albums" : "No photos",
+      detail: filtered ? "Try a different search." : limited ? "" :
+        isTrash ? "Deleted items stay here for 30 days." : "Photos and videos you capture appear here.",
       id: isTrash ? "photos-trash-empty" : "photos-grid-empty",
     });
   }
@@ -463,7 +477,7 @@ function renderPhotosGrid(Ph, items, isTrash) {
         ${g.items.map((item) => {
           const sel = Ph.selectedIds.includes(item.id);
           position++;
-          return `<button type="button" class="mw-photo-tile${sel ? " selected" : ""}" data-act="${Ph.selecting ? "ph-toggle-select" : "ph-open-viewer"}" data-id="${esc(item.id)}" aria-label="${esc(item.title)}" data-proto-id="ph-tile-${esc(item.id)}"${offerItems && position <= 60 ? ` data-native-control="Open item in position ${position}" data-native-review="true"` : ""}>
+          return `<button type="button" class="mw-photo-tile${sel ? " selected" : ""}" data-act="${Ph.selecting ? "ph-toggle-select" : "ph-open-viewer"}" data-id="${esc(item.id)}" aria-label="${esc(item.title)}" data-proto-id="ph-tile-${esc(item.id)}"${offerItems ? ` data-native-control="Open item in position ${position}" data-native-review="true"` : ""}>
             ${renderPhotoScene(item.scene, "mw-scene")}
             ${item.favorite && !isTrash ? `<span class="mw-photo-badge-fav" aria-hidden="true">${heartIcon(true, "ico-xs")}</span>` : ""}
             ${item.kind === "video" ? `<span class="mw-photo-badge-vid">${icon("play", "ico-xs")} ${esc(item.length || "0:15")}</span>` : ""}
@@ -671,15 +685,18 @@ function renderPhotos(S, ctx) {
 
   // Body content
   let bodyHtml = "";
-  if (Ph.permission === "denied") {
+  if (Ph.permission === "denied" || Ph.permission === "unasked") {
     bodyHtml = ui.emptyState({
       icon: "photos",
-      title: "Allow photos access",
+      title: "Photos access needed",
       detail: "Alpha Photos needs permission to view your library.",
       id: "photos-perm-denied",
       action: `<div class="mw-inline-wrap" style="justify-content:center;margin-top:0.5rem">
-        ${ui.button({ label: "Allow access", variant: "primary", size: "sm", act: "ph-grant-all", id: "ph-perm-allow-btn" })}
-        ${ui.button({ label: "Open Settings", variant: "secondary", size: "sm", act: "nav", attrs: { "data-view": "Settings" }, id: "ph-perm-settings-btn" })}
+        ${Ph.permission === "unasked"
+          ? ui.button({ label: "Allow access", variant: "primary", size: "sm", act: "ph-grant-all", id: "ph-perm-allow-btn",
+              attrs: { "data-story": photosAccessStory, "data-quint": "askAccess" } })
+          : ui.button({ label: "Open settings", variant: "secondary", size: "sm", act: "nav", id: "ph-perm-settings-btn",
+              attrs: { "data-view": "Settings", "data-story": photosAccessStory, "data-quint": "openSettings" } })}
       </div>`,
     });
   } else if (Ph.permission === "locked") {
@@ -688,7 +705,6 @@ function renderPhotos(S, ctx) {
       title: "Unlock to continue",
       detail: "Unlock the phone, then reopen Photos.",
       id: "photos-locked-state",
-      action: ui.button({ label: "Unlock", variant: "primary", size: "sm", act: "ph-grant-all", id: "ph-unlock-btn" }),
     });
   } else if (Ph.loadState === "loading") {
     bodyHtml = ui.loadingSkeleton({ rows: 4, id: "photos-loading-skel" });
@@ -698,18 +714,22 @@ function renderPhotos(S, ctx) {
       title: "Couldn't load",
       detail: "Unable to read the photo library right now.",
       id: "photos-load-error",
-      action: ui.button({ label: "Try again", variant: "primary", size: "sm", act: "ph-retry-load", id: "ph-retry-btn" }),
+      action: ui.button({ label: "Try again", variant: "primary", size: "sm", act: "ph-retry-load", id: "ph-retry-btn", attrs: { "data-story": photosBrowseStory, "data-quint": "retry" } }),
     });
   } else if (Ph.activeAlbumId) {
     bodyHtml = renderPhotosGrid(Ph, currentItems, isTrash);
-  } else if (Ph.tab === "Library" || (P.nativeSuite && Ph.tab === "Videos")) {
+  } else if (Ph.tab === "Library" || (P.nativeSuite && Ph.tab === "Videos") ||
+      (Ph.tab === "Albums" && !Ph.items.length && !Ph.albums.length)) {
     bodyHtml = `${Ph.permission === "limited" ? `<div class="screen-pad" style="padding-bottom:0.5rem">
       ${ui.banner({
         variant: "info",
-        text: "Showing chosen photos only.",
+        text: "You can choose more photos and videos.",
         id: "photos-limited-banner",
-        action: `<div class="mw-inline-row">
-          ${ui.button({ label: "Choose more photos", variant: "secondary", size: "sm", act: "ph-grant-all", id: "ph-choose-more" })}
+        action: `<div class="mw-inline-wrap">
+          ${ui.button({ label: "Choose items or allow all", variant: "secondary", size: "sm", act: "ph-choose-more", id: "ph-choose-more",
+            attrs: { "data-story": photosAccessStory, "data-quint": "pickItems" } })}
+          ${ui.button({ label: "Allow all photos", variant: "secondary", size: "sm", act: "nav", id: "ph-allow-all",
+            attrs: { "data-view": "Settings", "data-story": photosAccessStory, "data-quint": "openSettings" } })}
         </div>`,
       })}
     </div>` : ""}
@@ -730,8 +750,10 @@ function renderPhotos(S, ctx) {
         return { id: a.id, name: a.name, count: a.photoIds.length, scene: cover ? cover.scene : "mountain" };
       }),
     ];
-    bodyHtml = `<div class="mw-albums-grid" data-proto-id="photos-albums-grid">
-      ${allCards.filter(a => !P.nativeSuite || !Ph.searchOpen || a.name.toLowerCase().includes(Ph.search.trim().toLowerCase())).map((a, i) => `<button type="button" class="mw-album-card" data-act="ph-open-album" data-id="${esc(a.id)}" data-proto-id="ph-album-${esc(a.id)}"${browsing && i < 60 ? ` data-native-control="Open album in position ${i + 1}"` : ""}>
+    const query = P.nativeSuite && Ph.searchOpen ? Ph.search.trim().toLowerCase() : "";
+    const matches = query ? allCards.filter(a => a.name.toLowerCase().includes(query)) : allCards;
+    bodyHtml = matches.length === 0 ? renderPhotosGrid(Ph, [], false) : `<div class="mw-albums-grid" data-proto-id="photos-albums-grid">
+      ${matches.map((a, i) => `<button type="button" class="mw-album-card" data-act="ph-open-album" data-id="${esc(a.id)}" data-proto-id="ph-album-${esc(a.id)}"${browsing ? ` data-native-control="Open album in position ${i + 1}"` : ""}>
         <span class="mw-album-cover">${renderPhotoScene(a.scene, "mw-scene")}</span>
         <span class="mw-album-title truncate">${esc(a.name)}</span>
         <span class="mw-album-meta">${a.count} ${a.count === 1 ? "item" : "items"}</span>
@@ -828,6 +850,13 @@ function renderPhotos(S, ctx) {
               id: `ph-mem-row-${item.id}`,
             })),
           })}
+    </div>`;
+  }
+
+  if (!["full", "limited"].includes(Ph.permission) || Ph.loadState !== "ready") {
+    return `<div class="view-layer" data-alpha-view="Photos" data-proto-id="view-photos">
+      ${ui.header({ title: "Photos", view: "Photos", id: "photos-header" })}
+      <div class="screen-scroll" data-proto-id="photos-scroll">${bodyHtml}</div>
     </div>`;
   }
 
@@ -1334,6 +1363,9 @@ function renderFiles(S, ctx) {
   const main = native && !F.toolsOpen;
   const tools = native && F.toolsOpen;
   const filter = main && F.filterOpen;
+  const folderLabel = (item, index) => main && loc.kind === "Folder" && item.kind === "Folder" &&
+    [...item.path, item.name].every(part => part && part !== "." && part !== ".." && !part.includes("/"))
+    ? `Open folder in position ${index + 1}` : "";
 
   const headerTitle = F.selecting
     ? `${F.selectedIds.length} selected`
@@ -1524,9 +1556,10 @@ function renderFiles(S, ctx) {
           })
         : F.viewMode === "grid"
           ? `<div class="mw-files-grid" data-proto-id="files-grid-view">
-              ${listed.map((item) => {
+              ${listed.map((item, index) => {
                 const sel = F.selectedIds.includes(item.id);
-                return `<button type="button" class="mw-file-grid-card${sel ? " selected" : ""}" data-act="${F.selecting ? "fl-toggle-select" : (item.kind === "Folder" ? "fl-open-folder" : "fl-open-preview")}" data-id="${esc(item.id)}" data-proto-id="fl-grid-${esc(item.id)}">
+                const label = folderLabel(item, index);
+                return `<button type="button" class="mw-file-grid-card${sel ? " selected" : ""}" data-act="${F.selecting ? "fl-toggle-select" : (item.kind === "Folder" ? "fl-open-folder" : "fl-open-preview")}" data-id="${esc(item.id)}" data-proto-id="fl-grid-${esc(item.id)}"${label ? ` data-native-control="${label}"` : ""}>
                   ${icon(fileIconName(item), "ico-lg")}
                   <span class="mw-file-grid-name">${esc(item.name)}</span>
                   <span style="font-size:var(--text-2xs);color:var(--muted-foreground)">${item.kind === "Folder" ? "Folder" : fmtBytes(item.bytes)}</span>
@@ -1536,7 +1569,7 @@ function renderFiles(S, ctx) {
           : `<div class="screen-pad">
               ${ui.listGroup({
                 id: "files-list-view",
-                rows: listed.map((item) => {
+                rows: listed.map((item, index) => {
                   const sel = F.selectedIds.includes(item.id);
                   return ui.listRow({
                     title: esc(item.name),
@@ -1546,7 +1579,7 @@ function renderFiles(S, ctx) {
                       : `<span class="list-row-icon">${icon(fileIconName(item), "ico-sm")}</span>`,
                     trailing: F.selecting ? "" : icon("chevronRight", "ico-sm"),
                     act: F.selecting ? "fl-toggle-select" : (item.kind === "Folder" ? "fl-open-folder" : "fl-open-preview"),
-                    attrs: { "data-id": item.id },
+                    attrs: { "data-id": item.id, ...ui.native(folderLabel(item, index)) },
                     selected: sel,
                     id: `fl-row-${item.id}`,
                   });
@@ -1814,6 +1847,14 @@ P.registerDomain("camera-photos-files", {
       S.files = makeInitialFilesState();
       S.files.storageState = "unreadable";
     },
+    "photos-ask": (S) => showPhotosAccess(S, "unasked"),
+    "photos-error": (S) => {
+      showPhotosAccess(S, "full");
+      S.photos.loadState = "error";
+    },
+    "photos-denied": (S) => showPhotosAccess(S, "denied"),
+    "photos-limited": (S) => showPhotosAccess(S, "limited"),
+    "photos-locked": (S) => showPhotosAccess(S, "locked"),
     "signed-out": (S) => {
       S.camera = makeInitialCameraState();
       S.camera.status = "denied";
@@ -2056,11 +2097,14 @@ P.registerDomain("camera-photos-files", {
     },
     "ph-toggle-tools": (S) => { S.photos.toolsOpen = !S.photos.toolsOpen; },
     "ph-set-density": (S, el) => { S.photos.density = Number(el.dataset.density) || 3; S.photos.toolsOpen = false; },
-    "ph-toggle-limited": (S) => {
-      S.photos.permission = S.photos.permission === "limited" ? "full" : "limited";
-      S.photos.toolsOpen = false;
+    "ph-choose-more": (S) => {
+      if (S.photos.permission !== "limited") return;
+      const next = makeInitialPhotosState().items.find(i => !i.trashed && !S.photos.items.some(p => p.id === i.id));
+      if (next) S.photos.items.push(next);
     },
-    "ph-grant-all": (S) => { S.photos.permission = "full"; },
+    "ph-grant-all": (S) => {
+      if (S.photos.permission === "unasked") S.photos = makeInitialPhotosState();
+    },
     "ph-retry-load": (S) => { S.photos.loadState = "ready"; },
     "ph-show-more": (S) => { S.photos.pageLimit += 9; },
     "ph-open-album": (S, el) => {
@@ -2362,6 +2406,7 @@ P.registerDomain("camera-photos-files", {
     "fl-open-folder": (S, el) => {
       const folder = S.files.items.find((i) => i.id === el.dataset.id);
       if (folder && folder.kind === "Folder") {
+        if (P.nativeSuite) clearFilesFilter(S.files);
         S.files.location = { kind: "Folder", path: [...folder.path, folder.name] };
       }
     },

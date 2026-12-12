@@ -586,6 +586,9 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const inferredExactRequests: { readonly text: string; readonly op: string }[] = [];
     const exactModelTraffic: { readonly op: string; readonly roles: readonly string[]; readonly tools: readonly string[]; readonly localReceipt: boolean }[] = [];
     const contactWitnesses: string[] = [];
+    const replyRequest = "Name one autumn fruit in a single word.";
+    const replyPrompts: string[][] = [];
+    let shortAnswer = false;
     const menuQuestion = "What menu is in front of this Files preview";
     const browserMenuQuestion = "What menu is in front of this Browser screen";
     const controlsQuestion = "What controls are visible?";
@@ -689,7 +692,12 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
             const receipt = Schema.decodeUnknownOption(firefoxToolResult)(tool?.content);
             const completedClick = expectedFirefox !== undefined && receipt._tag === "Some"
               && receipt.value.data.opId === expectedFirefox.opId && receipt.value.data.postSnapshotId === expectedFirefox.postSnapshotId;
-            const replyText = completedClick
+            if (shortAnswer && op === "generate_stream") {
+              replyPrompts.push((req.messages ?? []).map((message) => message.content ?? ""));
+            }
+            const replyText = shortAnswer && op === "generate_stream"
+              ? (replyPrompts.length === 1 ? "apple" : "[answer] apple")
+              : completedClick
               ? "[answer] I clicked More information in Firefox completely offline."
               : "[answer] Hello from on-device Gemma 4 without any cloud sign-in.";
             if (op === "generate_stream") {
@@ -800,6 +808,29 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       expect(controlsAnswer.status).toBe(200);
       expect(controlsAnswer.sseText).toContain("In Notes, I can see New note and Search your notes.");
       expect(controlsAnswer.sseText).not.toContain("Private fixture value");
+
+      const singleWord = await agentCall(agent, "POST", "/api/conversations", { title: "Brief reply" }, deviceHeaders);
+      const briefId = Schema.decodeUnknownSync(Schema.Struct({ conversation: Schema.Struct({ id: Schema.NonEmptyString }) }))(singleWord.body).conversation.id;
+      shortAnswer = true;
+      const brief = await agentStream(agent, `/api/conversations/${briefId}/messages/stream`, {
+        text: replyRequest,
+        metadata: encodeTurnContext({
+          observation: { view: "settings", revision: 1, sensitive: false },
+          screen: { view: "settings", layer: "settings-os-hub", revision: 1, controls: [
+            { role: "button", label: "Local AI" }, { role: "button", label: "Voice" },
+          ], text: "Settings ".repeat(100), truncated: false },
+        }, { optionalFields: true }),
+      }, deviceHeaders);
+      shortAnswer = false;
+      expect(brief.status).toBe(200);
+      expect(await readReplyStream(Readable.from([Buffer.from(brief.sseText)]))).toMatchObject({ kind: "Done", text: "apple" });
+      expect(replyPrompts).toHaveLength(2);
+      for (const [rules, request] of replyPrompts) {
+        expect(rules).toContain("[answer]");
+        expect(rules).toContain("do not disclose or echo");
+        expect(rules).not.toContain(replyRequest);
+        expect(request.startsWith(replyRequest)).toBe(true);
+      }
 
       const openPanelConversation = async (batch: number) => {
         const createdPanel = await agentCall(agent, "POST", "/api/conversations", { title: `Foreground panels ${batch}` }, deviceHeaders);

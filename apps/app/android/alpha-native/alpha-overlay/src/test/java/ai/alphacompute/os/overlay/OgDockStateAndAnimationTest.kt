@@ -172,12 +172,83 @@ class OgDockStateAndAnimationTest {
         assertEquals(200f, AlphaLucideIcons.Starburst.viewportHeight, 0.01f)
     }
 
+    // spec/app/voice/output.md, "Story: Listen to a message, a note or a page"
+    @Test
+    fun failedPlaybackStopKeepsTheMicrophoneClosedEvenAfterLateCompletion() {
+        val playback = ReadAloudPlayback()
+        assertTrue(playback.interruptAudio { error("nothing to stop") })
+        playback.begin(1, "first")
+        assertTrue(playback.interruptAudio { true })
+        val replay = playback.begin(1, "second")
+        assertFalse(playback.interruptAudio { false })
+        assertTrue(playback.latched)
+        assertNull(playback.finish(replay.id) { error("Retired callback stopped a different request") })
+        assertFalse(playback.interruptAudio { true })
+        val unavailable = ReadAloudPlayback()
+        unavailable.begin(2, "interrupted")
+        assertFalse(unavailable.interruptAudio { error("engine disconnected") })
+    }
+
+    // spec/app/voice/output.md, "Story: Listen to a message, a note or a page"
+    @Test
+    fun aTerminalCallbackConfirmsSilenceExactlyOnceAndBlocksReentrantCapture() {
+        val playback = ReadAloudPlayback()
+        val request = playback.begin(1, "first")
+        var stops = 0
+        val confirmed = playback.finish(request.id) {
+            stops++
+            assertNull(playback.current)
+            assertNull(playback.finish(request.id) { error("Duplicate callback stopped audio twice") })
+            assertFalse(playback.interruptAudio { error("Still stopping") })
+            true
+        }
+        assertEquals(true, confirmed)
+        assertEquals(1, stops)
+        assertFalse(playback.latched)
+        val replay = playback.begin(1, "replay")
+        assertNull(playback.finish(request.id) { error("Stale callback stopped the replay") })
+        assertEquals(replay, playback.current)
+    }
+
+    @Test
+    fun aTerminalCallbackCannotReleaseTheMicrophoneIfTheEngineRefusesOrThrows() {
+        for (throws in listOf(false, true)) {
+            val playback = ReadAloudPlayback()
+            val request = playback.begin(1, "first")
+            val confirmed = playback.finish(request.id) {
+                if (throws) error("Engine disconnected")
+                false
+            }
+            assertEquals(false, confirmed)
+            assertTrue(playback.latched)
+            assertNull(playback.current)
+            assertNull(playback.finish(request.id) { true })
+            assertFalse(playback.interruptAudio { true })
+        }
+    }
+
+    // spec/app/voice/index.md, "Story: Mute, interrupt and stop"
     @Test
     fun bargeInFromSpeakingStartsListeningOrRequestsPermissionWithoutStopping() {
-        val speaking = AssistSheetReducer.setVoicePhase(
-            AssistSheetState.defaultState(),
-            OverlayVoiceUiPhase.SPEAKING,
-        )
+        val initial = AssistSheetState(composerText = "unsent")
+        for (phase in listOf(OverlayVoiceUiPhase.LISTENING, OverlayVoiceUiPhase.PAUSED, OverlayVoiceUiPhase.TRANSCRIBING)) {
+            val busy = AssistSheetReducer.setVoicePhase(initial, phase)
+            assertFalse(busy.canReadAloud)
+            assertEquals(busy, AssistSheetReducer.setReadingAloudTurn(busy, 4))
+        }
+        val playback = ReadAloudPlayback()
+        val first = playback.begin(4, "a reply")
+        val speaking = AssistSheetReducer.setReadingAloudTurn(initial, first.turn)
+        assertEquals(OverlayVoiceUiPhase.SPEAKING, speaking.voicePhase)
+        assertEquals(initial, AssistSheetReducer.setReadingAloudTurn(speaking, null))
+        assertEquals(initial.copy(isSpeakerMuted = true), AssistSheetReducer.toggleSpeakerMuted(speaking))
+        playback.retire()
+        val replay = playback.begin(4, "a reply")
+        assertNull(playback.finish(first.id) { error("Old callback stopped replay") })
+        assertNull(playback.finish(null) { error("Anonymous callback stopped replay") })
+        assertEquals(replay, playback.current)
+        assertEquals(true, playback.finish(replay.id) { true })
+        assertNull(playback.finish(replay.id) { error("Retired callback stopped a different request") })
 
         val granted = AlphaAssistSheetActivity.resolveBargeInOutcome(
             state = speaking,
@@ -186,6 +257,8 @@ class OgDockStateAndAnimationTest {
         )
         assertEquals(AlphaAssistSheetActivity.BargeInVoiceAction.START_LISTENING, granted.action)
         assertTrue(granted.nextState.isVoiceListening)
+        assertNull(granted.nextState.readingAloudTurnId)
+        assertEquals("unsent", granted.nextState.composerText)
         assertEquals(OverlayVoiceUiPhase.LISTENING, granted.nextState.voicePhase)
 
         val voiceStarted = VoiceCaptureReducer.onMicToggle(

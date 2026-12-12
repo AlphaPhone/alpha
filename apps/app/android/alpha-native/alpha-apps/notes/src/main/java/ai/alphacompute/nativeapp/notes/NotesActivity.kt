@@ -9,6 +9,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
+import ai.alphacompute.nativeapp.common.screen.containsScreenRow
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import android.Manifest
@@ -401,17 +402,19 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 !placed.coordinates.isAttached
         }
         val viewport = listViewport?.visibleWindowBounds()
+        val rowBottom = rowViewportBottom()
         val listObstructions = listOfNotNull(
             placedControls[NotesScreenControl.NEW_NOTE]?.coordinates?.visibleWindowBounds(),
             listSnackbar?.visibleWindowBounds(),
         )
         val visible = if (state == null) emptySet() else placedControls.filter { (control, placed) ->
             placed.visit === state.editor?.visit && placed.coordinates.isAttached && when (control) {
-                is NotesScreenControl.SavedCard -> viewport != null && placed.coordinates.drawnInside(viewport, listObstructions)
+                is NotesScreenControl.SavedCard ->
+                    viewport != null && placed.coordinates.drawnInside(viewport, rowBottom, listObstructions)
+                is NotesScreenControl.ChecklistField, is NotesScreenControl.ChecklistToggle ->
+                    placed.coordinates.fullyDrawnBounds()?.let { it.bottom <= rowBottom } == true
                 else -> if (placed.visit == null) {
-                    val bounds = placed.coordinates.visibleWindowBounds()
-                    bounds != null && bounds.width + 1 >= placed.coordinates.size.width &&
-                        bounds.height + 1 >= placed.coordinates.size.height
+                    placed.coordinates.fullyDrawnBounds() != null
                 } else !placed.coordinates.boundsInRoot().isEmpty
             }
         }.keys
@@ -542,12 +545,12 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     private fun LayoutCoordinates.visibleWindowBounds(): Rect? =
         if (isAttached) boundsInWindow().takeUnless { it.isEmpty } else null
 
-    private fun LayoutCoordinates.drawnInside(viewport: Rect, obstructions: List<Rect>): Boolean {
-        val bounds = visibleWindowBounds() ?: return false
-        return bounds.width + 1 >= size.width && bounds.height + 1 >= size.height &&
-            bounds.left >= viewport.left && bounds.top >= viewport.top &&
-            bounds.right <= viewport.right && bounds.bottom <= viewport.bottom &&
-            obstructions.none(bounds::overlaps)
+    private fun LayoutCoordinates.fullyDrawnBounds(): Rect? =
+        visibleWindowBounds()?.takeIf { it.width + 1 >= size.width && it.height + 1 >= size.height }
+
+    private fun LayoutCoordinates.drawnInside(viewport: Rect, rowBottom: Float, obstructions: List<Rect>): Boolean {
+        val bounds = fullyDrawnBounds() ?: return false
+        return viewport.containsScreenRow(bounds, rowBottom) && obstructions.none(bounds::overlaps)
     }
 
     private fun controlPlaced(control: NotesScreenControl, visit: NotesEditorVisit?, coordinates: LayoutCoordinates) {

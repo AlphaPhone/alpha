@@ -10,6 +10,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -25,13 +26,79 @@ class PhotosLogicTest {
         store.openViewer(original.uriString)
         store.setInfoSheetOpen(true)
         val request = store.uiState.value.infoRequest
+        store.beginLibraryRead()
         store.replaceItems(listOf(original.copy()))
         assertEquals(original, store.uiState.value.activeViewerItem)
+        assertSame(original, store.uiState.value.items.single())
+        store.beginLibraryRead()
+        store.replaceItems(listOf(original.copy(), sampleItems.last()))
+        assertSame(original, store.uiState.value.activeViewerItem)
         store.replaceItems(listOf(changed))
         store.setLoadedExif(request, original.uriString, PhotoExifMetadata(cameraMake = "old"))
         assertNull(store.uiState.value.activeViewerItem)
         assertFalse(store.uiState.value.isInfoSheetOpen)
         assertNull(store.uiState.value.activeExif)
+    }
+
+    // spec/app/photos/index.md, "Story: Give Photos access"
+    @Test
+    fun denialSurvivesResumeAndLimitedAccessOffersOnlySupportedReselection() {
+        val store = PhotosStore()
+        assertEquals(PhotosAccess.ASK, store.uiState.value.access)
+        repeat(2) {
+            store.setPermissionState(PhotosPermissionState.DENIED, askedLibrary = true)
+            assertEquals(PhotosAccess.SETTINGS, store.uiState.value.access)
+        }
+        store.setPermissionState(PhotosPermissionState.PARTIAL, askedLibrary = true)
+        assertEquals(PhotosAccess.SETTINGS, store.uiState.value.access)
+        store.setPermissionState(PhotosPermissionState.PARTIAL, askedLibrary = true, supportsReselection = true)
+        assertEquals(PhotosAccess.RESELECT, store.uiState.value.access)
+        store.setPermissionState(PhotosPermissionState.FULL, askedLibrary = true, supportsReselection = true)
+        assertNull(store.uiState.value.access)
+    }
+
+    // spec/app/photos/index.md, "Story: Browse the library"
+    @Test
+    fun onlyCompletedReadsCanReportAnEmptyLibraryAndFailuresClearPrivateMedia() {
+        val store = PhotosStore()
+        assertNull(store.uiState.value.emptyReason)
+        for (grant in listOf(PhotosScope(true, false), PhotosScope(false, true), PhotosScope(false, false, true))) {
+            store.setPermissionState(grant.permission)
+            assertNull(store.uiState.value.emptyReason)
+            store.replaceItems(emptyList())
+            for (tab in PhotosTab.entries) {
+                store.selectTab(tab)
+                assertEquals(PhotosEmptyReason.LIMITED, store.uiState.value.emptyReason)
+            }
+        }
+        store.selectTab(PhotosTab.ALL)
+        store.updateSearch("missing")
+        assertEquals(PhotosEmptyReason.SEARCH, store.uiState.value.emptyReason)
+        store.updateSearch("")
+        store.setPermissionState(PhotosPermissionState.FULL)
+        store.replaceItems(sampleItems)
+        store.openViewer(sampleItems.first().uriString)
+        store.setInfoSheetOpen(true)
+        store.setPermissionState(PhotosPermissionState.FULL, readFailed = true)
+        store.replaceItems(sampleItems)
+        assertTrue(store.uiState.value.items.isEmpty())
+        assertNull(store.uiState.value.activeViewerItem)
+        assertFalse(store.uiState.value.isLoadingExif)
+        assertNull(store.uiState.value.emptyReason)
+        assertNull(PhotosScreenFrames().capture(store.uiState.value, emptyMap()))
+        store.beginLibraryRead()
+        assertNull(store.uiState.value.emptyReason)
+        store.replaceItems(emptyList())
+        assertEquals(PhotosEmptyReason.LIBRARY, store.uiState.value.emptyReason)
+        store.openExternalViewItem(sampleItems.first())
+        store.setPermissionState(PhotosPermissionState.LOCKED, externalReadGranted = true)
+        store.openExternalViewItem(sampleItems.first())
+        store.replaceItems(sampleItems)
+        assertNull(store.uiState.value.activeViewerItem)
+        assertTrue(store.uiState.value.items.isEmpty())
+        assertNull(store.uiState.value.access)
+        assertNull(store.uiState.value.emptyReason)
+        assertTrue(PhotosContextBuilder.fromState(store.uiState.value).sensitive)
     }
 
     @Test
@@ -297,9 +364,23 @@ class PhotosLogicTest {
         val caller = Any()
         val mounts = mutableMapOf<PhotoTarget, PhotoMount>()
         var drawField = true
+        var position = 1
         var drawViewer = true
+        var drawPosition = true
         var playing = true
         var completed = false
+        val video = sampleItems.single { it.kind == MediaKind.VIDEO }
+        var measuredMs = 300
+        var shownMs = measuredMs
+        val seeks = mutableListOf<Int>()
+        val player = VideoSeeks(
+            uri = video.uriString,
+            durationMs = video.durationMs.toInt(),
+            pausedPosition = { measuredMs.takeUnless { playing } },
+            write = { seeks.add(it) },
+            show = { shownMs = it },
+        )
+        var onReadback: () -> Unit = {}
         fun draw(): PhotosScreenFrame? {
             val state = store.uiState.value
             val targets = mutableListOf<PhotoTarget>()
@@ -314,6 +395,7 @@ class PhotosLogicTest {
                     button(PHOTOS_SHARE_LABEL)
                     button(PHOTOS_DELETE_LABEL)
                     if (state.activeViewerItem?.kind == MediaKind.VIDEO) {
+                        if (!playing && drawPosition) player.target(shownMs)?.let { targets.add(it) }
                         val label = if (playing) "Pause" else "Play"
                         button(label)
                         mounts.getOrPut(PhotoTarget.Button(label)) {
@@ -334,9 +416,9 @@ class PhotosLogicTest {
                         button(CLEAR_SEARCH_LABEL)
                     }
                     if (state.selectedTab == PhotosTab.ALBUMS && state.selectedAlbumId == null) {
-                        targets.add(PhotoTarget.Album(1, "camera"))
+                        state.albums.getOrNull(position - 1)?.let { targets.add(PhotoTarget.Album(position, it.bucketId)) }
                     } else {
-                        state.visibleItems.firstOrNull()?.let { targets.add(PhotoTarget.Item(1, it.uriString)) }
+                        state.visibleItems.getOrNull(position - 1)?.let { targets.add(PhotoTarget.Item(position, it.uriString)) }
                     }
                 }
             }
@@ -344,6 +426,7 @@ class PhotosLogicTest {
         }
         val actions = ScreenActions<Any, PhotosScreenFrame> { frame ->
             store.photosScreenSurface(frame, { store.setInfoSheetOpen(true) }) { expected, shown ->
+                onReadback()
                 val after = draw()
                 true.takeIf { after != null && after.state === expected && shown(after) }
             }
@@ -391,8 +474,61 @@ class PhotosLogicTest {
         assertEquals(false, press("Pause"))
         completed = false
         assertEquals(true, press("Play"))
+        assertFalse(offer().targets.any { it.label == PHOTOS_POSITION_LABEL })
         assertEquals(true, press("Pause"))
+        val slider = offer().targets.single { it.role == "field" }
+        assertEquals(PHOTOS_POSITION_LABEL, slider.label)
+        suspend fun seek(value: String) = actions.perform(caller, draw(), target(PHOTOS_POSITION_LABEL), ScreenInput.Fill(value))
+        for (invalid in listOf("-1", "0.01", "1e2", "2s", "74.1", "99999999999")) {
+            assertEquals(false, seek(invalid))
+        }
+        assertTrue(seeks.isEmpty())
+        val stalePosition = target(PHOTOS_POSITION_LABEL)
+        player.seek(800)
+        assertEquals(false, actions.perform(caller, draw(), stalePosition, ScreenInput.Fill("2")))
+        assertFalse(offer().targets.any { it.label == PHOTOS_POSITION_LABEL })
+        measuredMs = 800
+        player.completed()
+        assertNull(seek("1.2"))
+        assertEquals(1200, shownMs)
+        assertEquals(800, measuredMs)
+        measuredMs = 1200
+        player.completed()
+        onReadback = {
+            measuredMs = 2100
+            player.completed()
+        }
+        assertNull(seek("2"))
+        assertEquals(2100, shownMs)
+        onReadback = {
+            measuredMs = 3020
+            player.completed()
+        }
+        assertEquals(true, seek("3"))
+        assertEquals(3020, shownMs)
+        onReadback = {
+            player.seek(4500)
+            player.seek(4000)
+            assertEquals(listOf(800, 1200, 2000, 3000, 4000), seeks)
+            measuredMs = 4000
+            player.completed()
+            player.completed()
+        }
+        assertNull(seek("4"))
+        assertEquals(listOf(800, 1200, 2000, 3000, 4000, 4000), seeks)
+        onReadback = {
+            measuredMs = 5000
+            player.completed()
+            drawPosition = false
+        }
+        assertNull(seek("5"))
+        assertFalse(offer().targets.any { it.label == PHOTOS_POSITION_LABEL })
+        drawPosition = true
+        onReadback = {}
+        val priorClip = target(PHOTOS_POSITION_LABEL)
         assertEquals(true, press(PHOTOS_PREVIOUS_LABEL))
+        assertEquals(false, actions.perform(caller, draw(), priorClip, ScreenInput.Fill("0")))
+        assertFalse(offer().targets.any { it.label == PHOTOS_POSITION_LABEL })
         assertEquals(1L, store.uiState.value.activeViewerItem?.id)
         val close = target(PHOTOS_CLOSE_VIEWER_LABEL)
         drawViewer = false
@@ -401,6 +537,18 @@ class PhotosLogicTest {
         drawViewer = true
         assertEquals(true, press(PHOTOS_CLOSE_VIEWER_LABEL))
         assertNull(store.uiState.value.activeViewerUri)
+        store.replaceItems((1L..61L).map { id ->
+            sampleItems.first().copy(id = id, uriString = "content://media/external/images/media/$id", bucketId = "day-$id", dateTakenMs = 100L - id)
+        })
+        position = 61
+        assertEquals(true, press("Open item in position 61"))
+        assertEquals(61L, store.uiState.value.activeViewerItem?.id)
+        assertEquals(true, press(PHOTOS_CLOSE_VIEWER_LABEL))
+        assertEquals(true, press("Albums"))
+        assertEquals(true, press("Open album in position 61"))
+        assertEquals("day-61", store.uiState.value.selectedAlbumId)
+        assertEquals(true, press(PHOTOS_BACK_ALBUM_LABEL))
+        assertEquals(true, press("Library"))
         store.setPickMode(true)
         assertNull(actions.offer(caller, draw()))
         store.setPickMode(false)
@@ -408,6 +556,50 @@ class PhotosLogicTest {
         assertNull(actions.offer(caller, draw()))
     }
 
+    // spec/app/photos/index.md, "Story: Browse the library"; spec/app/photos/index.md, "Story: Give Photos access"
+    @Test
+    fun agentNavigationNeverClaimsAnUnverifiedLibraryCountOrSearchResult() {
+        val store = PhotosStore()
+        fun open(path: String, result: String? = null) {
+            var replied = false
+            var response: String? = null
+            var error: String? = null
+            val target = VerifiedAgentOpen("alpha://photos/$path", "claim", 1, "nonce", null) { _, _, json, failure ->
+                replied = true
+                response = json
+                error = failure
+            }
+            assertEquals(result != null, PhotosAgentOpenHandler.apply(store, target))
+            assertTrue(replied)
+            assertEquals(result, response)
+            assertEquals(if (result == null) AlphaAgentOpenContract.FAIL_NOT_READY else null, error)
+        }
+
+        val library = """{"view":"photos","tab":"all"}"""
+        open("library", library)
+        open("newest")
+        store.setPermissionState(PhotosPermissionState.PARTIAL)
+        store.replaceItems(sampleItems)
+        open("all", library)
+        open("item/1", library)
+        assertEquals(1L, store.uiState.value.activeViewerItem?.id)
+        store.beginLibraryRead()
+        open("album/Camera")
+        open("library", library)
+        store.setPermissionState(PhotosPermissionState.FULL, readFailed = true)
+        open("videos?q=trip")
+        assertEquals(PhotosTab.ALL, store.uiState.value.selectedTab)
+        assertEquals("", store.uiState.value.searchQuery)
+        open("all", library)
+        store.beginLibraryRead()
+        store.replaceItems(emptyList())
+        open("library", """{"view":"photos","tab":"all","count":0}""")
+        store.setPermissionState(PhotosPermissionState.LOCKED)
+        open("videos")
+        assertEquals(PhotosTab.ALL, store.uiState.value.selectedTab)
+    }
+
+    // spec/app/photos/index.md, "Story: Browse the library"
     @Test
     fun agentOpenNewestOpensLatestMatchingMediaKind() {
         val store = PhotosStore()
@@ -435,6 +627,8 @@ class PhotosLogicTest {
         assertEquals(MediaKind.IMAGE, store.uiState.value.activeViewerItem?.kind)
 
         val emptyStore = PhotosStore()
+        emptyStore.setPermissionState(PhotosPermissionState.FULL)
+        emptyStore.replaceItems(emptyList())
         var notFoundErr: String? = null
         val missingNewest = VerifiedAgentOpen(
             uri = "alpha://photos/newest",

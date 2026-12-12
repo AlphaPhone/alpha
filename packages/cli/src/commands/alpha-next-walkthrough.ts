@@ -14,6 +14,7 @@ import {
   stopBootedEmulator,
   type EmulatorToolchainPlan,
 } from "./alpha-next-emulator.ts";
+import { installedAgentIpcProblem } from "./alpha-next-ipc.ts";
 import {
   WALKTHROUGH_VIEWS,
   buildWalkthroughStoryboard,
@@ -493,6 +494,8 @@ async function captureAndroidSuite(
     for (const relApk of emulatorPlan.discoveredApks) {
       adbWithSerial(emulatorPlan.adbPath, activeSerial, ["install", "-r", "-g", path.join(rootDir, relApk)], allowExplicitNonEmulator);
     }
+    const ipcProblem = await installedAgentIpcProblem(rootDir, shell);
+    if (ipcProblem) throw new Error(ipcProblem);
 
     shell(["wm", "dismiss-keyguard"]);
     shell(["input", "keyevent", "KEYCODE_HOME"]);

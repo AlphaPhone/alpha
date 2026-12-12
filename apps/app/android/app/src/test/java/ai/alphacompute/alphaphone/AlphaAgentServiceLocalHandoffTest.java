@@ -288,10 +288,12 @@ public final class AlphaAgentServiceLocalHandoffTest {
                     var prior = AlphaAgentService.servingSession(app);
                     assertTrue(prior != null);
                     assertTrue(AlphaAgentService.admitsInference(epoch, "POST", path));
+                    assertTrue(AlphaAgentService.admitsInference(epoch, "POST", "/api/turns/warm"));
                     assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "own-key"));
                     assertTrue(AlphaAgentService.hasCloudCredentials(app));
                     assertNull(AlphaAgentService.servingSession(app));
                     assertFalse(AlphaAgentService.admitsInference(epoch, "POST", path));
+                    assertFalse(AlphaAgentService.admitsInference(epoch, "POST", "/api/turns/warm"));
                     assertTrue(AlphaAgentService.admitsInference(epoch, "GET", path));
                     AlphaAgentService.dispatchMode(app, prior, () -> org.junit.Assert.fail("stale Cloud session"));
                     AlphaAgentService.onCloudCredentialNotice(app, true);
@@ -945,16 +947,16 @@ public final class AlphaAgentServiceLocalHandoffTest {
     public void disclosureRequiresACurrentProviderAndNamesOnlyVerifiedDestinations() {
         var served = new AlphaDirectConfigStore.LlmConfig(true, "user-entered", "https://api.cerebras.ai/v1/",
             "sensitive-model", "test-only-private-key", 9, 1);
-        assertEquals("Prompts and the context you share go to Cerebras using your key.",
-            AlphaAgentService.directProvider(served, 9).disclosure());
+        assertEquals("Cerebras",
+            AlphaAgentService.directProvider(served, 9).label);
         assertNull(AlphaAgentService.directProvider(served, 8));
         assertNull(AlphaAgentService.directProvider(null, 9));
         var custom = new AlphaDirectConfigStore.LlmConfig(true, "openai", "https://api.openai.com.example/v1/private",
             "sensitive-model", "test-only-private-key", 10, 1);
         assertEquals(HostedInference.CUSTOM, AlphaAgentService.directProvider(custom, 10));
-        assertEquals("Prompts and the context you share go to your configured provider using your key.",
-            AlphaAgentService.directProvider(custom, 10).disclosure());
-        assertEquals("Prompts and the context you share go to Alpha Cloud.", HostedInference.CLOUD.disclosure());
+        assertEquals("Custom provider",
+            AlphaAgentService.directProvider(custom, 10).label);
+        assertEquals("Alpha Cloud", HostedInference.CLOUD.label);
         assertNull(AlphaAgentService.inferenceDisclosure(null));
     }
 
@@ -985,6 +987,41 @@ public final class AlphaAgentServiceLocalHandoffTest {
         } finally {
             setUserForeground(true);
             channel.retire(channel.policy().servingEpoch());
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
+    }
+
+    // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+    @Test
+    public void localAdviceNeedsTheSameResidentOwnerAndTextRoute() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        assertTrue(runner.stopAndAwait(5_000L));
+        var channel = AgentService.channel();
+        ReflectionHelpers.setField(runner, "activeOwner", AlphaAgentCredentials.owner(app));
+        long epoch = ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
+            ReflectionHelpers.ClassParameter.from(boolean.class, true));
+        try {
+            boolean ready = ReflectionHelpers.callInstanceMethod(runner, "publishReadyChannel",
+                ReflectionHelpers.ClassParameter.from(long.class, epoch),
+                ReflectionHelpers.ClassParameter.from(Path.class, app.getCacheDir().toPath().resolve("local.sock")),
+                ReflectionHelpers.ClassParameter.from(String.class, "local"));
+            assertTrue(ready);
+            var prefs = app.getSharedPreferences("alpha-shared-preferences", Context.MODE_PRIVATE);
+            assertNull(AlphaAgentService.localInferenceForTurn(app, channel, epoch));
+            assertTrue(prefs.edit().putString(AlphaIpcContract.KEY_LLM_MODE, "local").commit());
+            assertNull(AlphaAgentService.localInferenceForTurn(app, channel, epoch + 1));
+            var local = AlphaAgentService.localInferenceForTurn(app, channel, epoch);
+            assertTrue(local != null && local.getAsBoolean());
+            assertTrue(prefs.edit().putString(AlphaIpcContract.KEY_LLM_MODE, "cloud").commit());
+            assertFalse(local.getAsBoolean());
+            assertTrue(prefs.edit().putString(AlphaIpcContract.KEY_LLM_MODE, "local").commit());
+            var owner = AlphaAgentService.localInferenceForTurn(app, channel, epoch);
+            assertTrue(owner != null && owner.getAsBoolean());
+            assertTrue(app.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE).edit().remove("device-owner").commit());
+            assertFalse(owner.getAsBoolean());
+            assertNull(AlphaAgentService.localInferenceForTurn(app, channel, epoch));
+        } finally {
+            channel.retire(epoch);
             assertTrue(runner.stopAndAwait(5_000L));
         }
     }

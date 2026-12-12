@@ -94,8 +94,7 @@ public final class AlphaSignalBridge {
     private final Object lifecycleLock = new Object();
     private volatile boolean active;
     private volatile Object lastConfirmedWipe;
-    private volatile int listeningPort;
-    private volatile String activeToken;
+    private volatile Session listenerSession;
     private ServerSocket listenerSocket;
     private ThreadPoolExecutor pool;
 
@@ -188,7 +187,7 @@ public final class AlphaSignalBridge {
     public Session startSession() throws IOException {
         synchronized (lifecycleLock) {
             if (active && listenerSocket != null && !listenerSocket.isClosed()) {
-                return new Session(listeningPort, "http://127.0.0.1:" + listeningPort, activeToken);
+                return listenerSession;
             }
             InetAddress loopback = InetAddress.getByAddress(new byte[] { 127, 0, 0, 1 });
             ServerSocket server = new ServerSocket(0, 16, loopback);
@@ -210,13 +209,13 @@ public final class AlphaSignalBridge {
             int bound = server.getLocalPort();
             listenerSocket = server;
             pool = workers;
-            listeningPort = bound;
-            activeToken = token;
+            Session session = new Session(bound, "http://127.0.0.1:" + bound, token);
+            listenerSession = session;
             active = true;
-            Thread acceptor = new Thread(() -> runAcceptLoop(server, workers, bound), "AlphaSignalBridgeAccept");
+            Thread acceptor = new Thread(() -> runAcceptLoop(server, workers, session), "AlphaSignalBridgeAccept");
             acceptor.setDaemon(true);
             acceptor.start();
-            return new Session(bound, "http://127.0.0.1:" + bound, token);
+            return session;
         }
     }
 
@@ -227,8 +226,7 @@ public final class AlphaSignalBridge {
         synchronized (lifecycleLock) {
             active = false;
             lastConfirmedWipe = null;
-            listeningPort = 0;
-            activeToken = null;
+            listenerSession = null;
             toClose = listenerSocket;
             listenerSocket = null;
             workersToStop = pool;
@@ -270,18 +268,20 @@ public final class AlphaSignalBridge {
 
     /** Bound loopback port, or 0 while stopped. */
     public int port() {
-        return listeningPort;
+        Session session = listenerSession;
+        return session == null ? 0 : session.port();
     }
 
     /** Bound loopback URL ({@code http://127.0.0.1:<port>}), or null while stopped. */
     public String baseUrl() {
-        int p = listeningPort;
-        return active && p > 0 ? "http://127.0.0.1:" + p : null;
+        Session session = listenerSession;
+        return session == null ? null : session.baseUrl();
     }
 
     /** Active 256-bit hex Bearer token, or null while stopped. */
     public String bearerToken() {
-        return activeToken;
+        Session session = listenerSession;
+        return session == null ? null : session.bearerToken();
     }
 
     private String mintHexToken() {
@@ -297,7 +297,7 @@ public final class AlphaSignalBridge {
         return new String(out);
     }
 
-    private void runAcceptLoop(ServerSocket server, ThreadPoolExecutor workers, int boundPort) {
+    private void runAcceptLoop(ServerSocket server, ThreadPoolExecutor workers, Session session) {
         while (active && !server.isClosed()) {
             try {
                 Socket peer = server.accept();
@@ -306,7 +306,7 @@ public final class AlphaSignalBridge {
                     continue;
                 }
                 try {
-                    workers.execute(() -> handleConnection(peer, boundPort));
+                    workers.execute(() -> handleConnection(peer, session));
                 } catch (RejectedExecutionException saturated) {
                     closeSocketQuietly(peer);
                 }
@@ -316,13 +316,12 @@ public final class AlphaSignalBridge {
         }
     }
 
-    private void handleConnection(Socket peer, int boundPort) {
+    private void handleConnection(Socket peer, Session session) {
         try (Socket socket = peer) {
             socket.setSoTimeout(SOCKET_TIMEOUT_MS);
             InputStream in = socket.getInputStream();
             OutputStream out = socket.getOutputStream();
-            Reply reply = processHttpRequest(in, boundPort);
-            sendHttpReply(out, reply);
+            serveRequest(in, out, session);
             try {
                 socket.shutdownOutput();
             } catch (IOException ignored) {
@@ -338,7 +337,11 @@ public final class AlphaSignalBridge {
         }
     }
 
-    private Reply processHttpRequest(InputStream in, int boundPort) throws IOException {
+    void serveRequest(InputStream in, OutputStream out, Session accepted) throws IOException {
+        sendHttpReply(out, processHttpRequest(in, accepted));
+    }
+
+    private Reply processHttpRequest(InputStream in, Session accepted) throws IOException {
         int[] headerBudget = new int[] { MAX_HEADER_BYTES };
         String startLine;
         try {
@@ -408,10 +411,11 @@ public final class AlphaSignalBridge {
         if (originPresent) {
             return Reply.fail(403, "Forbidden", "ORIGIN_FORBIDDEN", "Origin header is not allowed");
         }
-        if (!isLoopbackHost(headers.get("host"), boundPort)) {
+        if (accepted == null || !active || accepted != listenerSession) return retired();
+        if (!isLoopbackHost(headers.get("host"), accepted.port())) {
             return Reply.fail(403, "Forbidden", "INVALID_HOST", "Host must match 127.0.0.1 or localhost on the bound port");
         }
-        if (!verifyBearerAuth(headers.get("authorization"))) {
+        if (!verifyBearerAuth(headers.get("authorization"), accepted.bearerToken())) {
             return Reply.fail(401, "Unauthorized", "UNAUTHORIZED", "Valid Bearer token required");
         }
         if (!"GET".equals(method) && !"POST".equals(method) && !"PATCH".equals(method) && !"DELETE".equals(method) && !"PUT".equals(method)) {
@@ -455,13 +459,14 @@ public final class AlphaSignalBridge {
         }
 
         Map<String, String> query = parseQueryParams(rawQuery);
-        if (!active || !current.getAsBoolean()) return retired();
+        if (!active || accepted != listenerSession || !current.getAsBoolean()) return retired();
         Reply result = dispatch(method, rawPath, query, payload);
-        return active && current.getAsBoolean() ? result : retired();
+        return active && accepted == listenerSession && current.getAsBoolean() ? result : retired();
     }
 
+    /** Reject a stale local launch without reporting the Signal account as revoked to the event poller. */
     private static Reply retired() {
-        return Reply.fail(401, "Unauthorized", "SESSION_RETIRED", "Signal session retired");
+        return Reply.fail(409, "Conflict", "SESSION_RETIRED", "Signal session retired");
     }
 
     private Reply dispatch(String method, String path, Map<String, String> query, byte[] body) {
@@ -909,8 +914,7 @@ public final class AlphaSignalBridge {
         return out;
     }
 
-    private boolean verifyBearerAuth(String headerValue) {
-        String expected = activeToken;
+    private static boolean verifyBearerAuth(String headerValue, String expected) {
         if (expected == null || expected.isEmpty() || headerValue == null) return false;
         if (!headerValue.startsWith("Bearer ")) return false;
         String candidate = headerValue.substring(7);

@@ -7,7 +7,6 @@ import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaActionCallback;
 import ai.alphacompute.ipc.IAlphaCameraCaptureSource;
-import ai.alphacompute.localllm.AlphaLocalLlmCatalog;
 import ai.alphacompute.localllm.AlphaLocalLlmPlugin;
 import ai.alphacompute.localllm.AlphaLocalModelManager;
 import ai.alphacompute.ipc.SystemAudioControls;
@@ -65,9 +64,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
@@ -86,32 +83,18 @@ public final class AlphaCorePluginDispatch {
     private static final double MAX_REVISION = 9_007_199_254_740_991d;
     private static final long SYNC_DISPATCH_TIMEOUT_MS = 25_000L;
     private static final Pattern DELETION_ID = Pattern.compile("[A-Za-z0-9_-]{1,128}");
-    private static final Set<Consumer<JSONObject>> localLlmProgressListeners = new CopyOnWriteArraySet<>();
     private static final AtomicInteger observedSignInSequence = new AtomicInteger();
 
     private AlphaCorePluginDispatch() {}
 
-    /** Subscribes to live {@code AlphaLocalLlm} download progress updates triggered through AlphaCore dispatch. */
-    public static AutoCloseable subscribeLocalLlmProgress(Consumer<JSONObject> listener) {
-        if (listener == null) return () -> {};
-        localLlmProgressListeners.add(listener);
-        return () -> localLlmProgressListeners.remove(listener);
-    }
-
-    private static void broadcastLocalLlmProgress(AlphaLocalModelManager.DownloadProgress progress) {
-        if (progress == null) return;
-        JSONObject payload;
-        try {
-            payload = progress.toJson();
-        } catch (JSONException ignored) {
-            return;
-        }
-        for (Consumer<JSONObject> listener : localLlmProgressListeners) {
+    /** Observes automatic and owner-requested transfers until the bridge or broker closes. */
+    public static AutoCloseable subscribeLocalLlmProgress(Context context, Consumer<JSONObject> listener) {
+        return AlphaLocalModelManager.shared(context).subscribeProgress(progress -> {
             try {
-                listener.accept(payload);
-            } catch (RuntimeException ignored) {
+                listener.accept(progress.toJson());
+            } catch (JSONException ignored) {
             }
-        }
+        });
     }
 
     /** Builds the {@code ElizaSignIn.status()} payload matching {@code @elizaos/os-bridges}'s schema. */
@@ -592,6 +575,16 @@ public final class AlphaCorePluginDispatch {
         }
     }
 
+    // The plugin reports its in-memory selection before Core reconciles shared preferences.
+    static boolean confirmedLlmSelection(Context context, JSONObject request, JSONObject result) {
+        String mode = request.optString("mode", "").trim();
+        if (!result.optBoolean("ok") || !mode.equals(result.optString("mode"))
+            || !mode.equals(AlphaAgentService.resolvedLlmMode(context))) return false;
+        String model = request.optString("modelId", "");
+        return model.isBlank() || (model.equals(result.optString("activeModelId"))
+            && model.equals(AlphaAgentService.resolvedLocalModel(context)));
+    }
+
     private static void handleLocalLlm(
         Context context,
         String method,
@@ -600,24 +593,13 @@ public final class AlphaCorePluginDispatch {
         BiConsumer<String, String> reject
     ) {
         try {
-            if ("download".equals(method)) {
-                String modelId = options.optString("modelId", AlphaLocalLlmCatalog.DEFAULT_MODEL_ID);
-                boolean allowMetered = options.optBoolean("allowMetered", false);
-                AlphaLocalModelManager manager = AlphaLocalModelManager.shared(context);
-                AlphaLocalModelManager.DownloadProgress started = manager.startDownload(
-                    modelId,
-                    allowMetered,
-                    AlphaCorePluginDispatch::broadcastLocalLlmProgress
-                );
-                resolve.accept(new JSONObject()
-                    .put("ok", true)
-                    .put("modelId", started.modelId())
-                    .put("status", started.toJson()));
-                return;
-            }
             JSONObject result = AlphaLocalLlmPlugin.invoke(context, method, options);
             if ("setMode".equals(method)) {
                 AlphaAgentService.onAiPreferenceChanged(context);
+                if (!confirmedLlmSelection(context, options, result)) {
+                    reject.accept("SELECTION_CHANGED", "The current AI selection could not be confirmed.");
+                    return;
+                }
             }
             resolve.accept(result);
         } catch (AlphaLocalModelManager.ModelRefusedException refused) {
@@ -640,14 +622,14 @@ public final class AlphaCorePluginDispatch {
         try {
             switch (method) {
                 case "getConfig" -> resolve.accept(AlphaDirectConfigStore.readLlmSummaryJson(context));
-                case "saveConfig" -> {
-                    JSONObject config = AlphaDirectConfigStore.saveLlm(context, options);
-                    AlphaAgentService.onDirectConfigChanged(context);
-                    resolve.accept(new JSONObject().put("ok", true).put("config", config));
-                }
-                case "clearConfig" -> {
-                    JSONObject config = AlphaDirectConfigStore.clearLlm(context);
-                    AlphaAgentService.onDirectConfigChanged(context);
+                case "saveConfig", "clearConfig" -> {
+                    // spec/app/account/provider.md, "Story: Choose Cloud or my key"
+                    JSONObject config = AlphaAgentService.editDirectLlm(context, () -> "clearConfig".equals(method)
+                        ? AlphaDirectConfigStore.clearLlm(context) : AlphaDirectConfigStore.saveLlm(context, options));
+                    if (config == null) {
+                        reject.accept("BUSY", "Wait for the current request to finish before changing the key.");
+                        return;
+                    }
                     resolve.accept(new JSONObject().put("ok", true).put("config", config));
                 }
                 default -> reject.accept("UNIMPLEMENTED", "Unsupported ElizaDirectLlm method: " + method);

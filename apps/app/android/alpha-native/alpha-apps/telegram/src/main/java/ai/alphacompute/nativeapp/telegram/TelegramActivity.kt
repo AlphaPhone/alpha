@@ -12,6 +12,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
+import ai.alphacompute.nativeapp.common.ui.AlphaCoreWaitingScreen
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -118,9 +119,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
             val observed = agentClient.ownerSession.collectAsState().value
             if (session == null || session !== observed) {
                 AlphaCommsTheme {
-                    androidx.compose.material3.TextButton(onClick = agentClient::connect) {
-                        androidx.compose.material3.Text("Waiting for Alpha. Retry")
-                    }
+                    AlphaCoreWaitingScreen(onRetry = agentClient::connect)
                 }
                 return@setContent
             }
@@ -147,7 +146,10 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
             LaunchedEffect(connectionState.mode, isActivityResumed) {
                 if (connectionState.mode == TransportMode.BINDER_LIVE && isActivityResumed && store === residentStore) {
                     store.setResumed(true)
-                    store.refreshStatusAndData(refreshOpenChat = pendingIntent?.action != AlphaAgentOpenContract.ACTION_AGENT_OPEN)
+                    val incoming = pendingIntent
+                    val opening = incoming?.action == AlphaAgentOpenContract.ACTION_AGENT_OPEN ||
+                        incoming?.data?.scheme.equals("tg", ignoreCase = true)
+                    store.refreshStatusAndData(refreshOpenChat = !opening)
                     binderReadyForQueuedIntents = true
                 } else {
                     binderReadyForQueuedIntents = false
@@ -304,7 +306,10 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                 onChatsMenuChange = store::setChatsMenuOpen,
                 onNewChatUsernameChange = store::updateNewChatUsername,
                 onResolveNewChat = {
-                    accountScope.launch { store.resolveAndOpenUsername(store.uiState.value.newChatUsername) }
+                    val ownerVisit = foregroundVisit
+                    accountScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        store.resolveNewChat(uiState) { currentVisit() && screenForeground && ownerVisit === foregroundVisit }
+                    }
                 },
                 onApproveProposal = { accountScope.launch { store.approvePendingProposal(displayedProposal) } },
                 onDeclineProposal = { accountScope.launch { store.declinePendingProposal(displayedProposal) } },
@@ -558,6 +563,6 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
         }
         val parsed = TelegramIntentParser.parse(intent.action, intent.dataString) ?: return
         intent.data = null
-        store.handleDeepLink(parsed)
+        store.handleDeepLink(parsed, ::current)
     }
 }

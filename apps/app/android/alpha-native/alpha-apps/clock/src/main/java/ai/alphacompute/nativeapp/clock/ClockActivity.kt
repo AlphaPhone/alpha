@@ -65,7 +65,9 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
     private var hasRequestedNotificationPermission = false
     private var ownsNotificationPrompt = false
     private val screenMounts = ClockScreenMounts(::captureScreen)
-    private val screenFrames = ClockScreenFrames(screenMounts::visibleControls)
+    private val screenFrames = ClockScreenFrames { page ->
+        screenMounts.visibleControls(page, rowViewportBottom())
+    }
     private var renderedClock: ClockUiState? = null
     private var screenForeground = false
 
@@ -89,7 +91,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
             result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
         }
         if (pickedUri == null) {
-            store.updateAlarmDraftRingtone(visit, "silent", "Silent")
+            store.silenceAlarmDraft(visit)
         } else {
             val title = runCatching {
                 RingtoneManager.getRingtone(this, pickedUri)?.getTitle(this)
@@ -251,7 +253,9 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
             }
 
             BackHandler(enabled = uiState.alarmDraft != null || uiState.showAddCitySheet) {
+                val picker = uiState.alarmDraft?.snoozeVisit
                 when {
+                    picker != null -> store.finishSnooze(picker, null)
                     uiState.alarmDraft != null -> store.closeAlarmDraft()
                     uiState.showAddCitySheet -> store.closeAddCitySheet()
                 }
@@ -273,10 +277,9 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                     onDraftLabelChange = store::updateAlarmDraftLabel,
                     onDraftVibrateChange = store::updateAlarmDraftVibrate,
                     onDraftPickRingtone = ::launchRingtonePicker,
-                    onDraftSilentRingtone = { visit ->
-                        store.updateAlarmDraftRingtone(visit, "silent", "Silent")
-                    },
-                    onDraftSnoozeChange = store::updateAlarmDraftSnooze,
+                    onDraftSilentRingtone = store::silenceAlarmDraft,
+                    onOpenSnooze = store::openSnooze,
+                    onFinishSnooze = store::finishSnooze,
                     onCloseAlarmDraft = { store.closeAlarmDraft(it) },
                     onSaveAlarmDraft = { store.saveAlarmDraft(it) },
                     onDismissRinging = {
@@ -313,7 +316,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                     onOpenAddCity = { store.openAddCitySheet() },
                     onCloseAddCity = store::closeAddCitySheet,
                     onCitySearchChange = store::updateCitySearch,
-                    onAddCity = { city -> store.addWorldCity(city.city, city.region, city.timeZoneId) },
+                    onAddCity = { store.selectCity(it) },
                     onRemoveCity = { store.removeWorldCity(it) },
                     onOpenExactAlarmSettings = ::openExactAlarmSettings,
                     onDismissStatusBanner = store::clearStatusBanner,

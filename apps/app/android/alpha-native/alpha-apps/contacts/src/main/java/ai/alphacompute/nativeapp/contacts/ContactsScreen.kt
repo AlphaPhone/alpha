@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.contacts
 
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.ui.rememberOwnerIme
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
@@ -29,7 +30,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,6 +39,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -92,6 +94,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -498,10 +503,6 @@ private fun ContactsDirectoryScreen(
         ContactsOrganizer.filterContacts(uiState.contacts, uiState.filter, uiState.searchQuery)
     }
     val grouped = remember(filtered) { ContactsOrganizer.groupAlphabetically(filtered) }
-    val positions = remember(grouped) {
-        grouped.values.asSequence().flatten().take(LAST_CONTACT_POSITION)
-            .mapIndexed { index, contact -> contact.id to index + 1 }.toMap()
-    }
     val letters = remember(grouped) { ContactsOrganizer.availableIndexLetters(grouped) }
     val showFavoritesStrip = uiState.filter == ContactsFilter.ALL &&
         uiState.searchQuery.isBlank() &&
@@ -529,7 +530,7 @@ private fun ContactsDirectoryScreen(
                 .padding(innerPadding)
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .imePadding()
+                .windowInsetsPadding(rememberOwnerIme(placements))
                 .trackContactPlacement(placements, ContactsPlacement.Viewport(ContactsRegion.DIRECTORY)),
         ) {
             val showSearchRow = uiState.dataSource != ContactsDataSource.PERMISSION_REQUIRED || uiState.contacts.isNotEmpty()
@@ -649,7 +650,10 @@ private fun ContactsDirectoryScreen(
                                     )
                                 }
                             }
+                            var rowCount = 0
                             for ((letter, sectionContacts) in grouped) {
+                                val firstPosition = rowCount + 1
+                                rowCount += sectionContacts.size
                                 item(key = "header-$letter") {
                                     Text(
                                         text = letter.toString(),
@@ -665,12 +669,11 @@ private fun ContactsDirectoryScreen(
                                         ),
                                     )
                                 }
-                                items(sectionContacts, key = { it.id }) { contact ->
-                                    val position = positions[contact.id]
+                                itemsIndexed(sectionContacts, key = { _, contact -> contact.id }) { index, contact ->
                                     ContactDirectoryRow(
                                         contact = contact,
-                                        rowModifier = if (position == null) Modifier else Modifier.trackContactPlacement(
-                                            placements, ContactsPlacement.Row(contact.id, position),
+                                        rowModifier = Modifier.trackContactPlacement(
+                                            placements, ContactsPlacement.Row(contact.id, firstPosition + index),
                                         ),
                                         isPickerMode = uiState.isPickerMode,
                                         onClick = { onSelectContact(contact) },
@@ -1438,7 +1441,7 @@ private fun ContactEditorScreen(
                 .padding(innerPadding)
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .imePadding(),
+                .windowInsetsPadding(rememberOwnerIme(draft.visit)),
         ) {
             Row(
                 modifier = Modifier
@@ -1537,8 +1540,15 @@ private fun ContactEditorScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (kind in PhoneKind.entries) {
                         val active = draft.phoneKind == kind
+                        val target = ContactsPlacement.PhoneType(kind)
                         Surface(
                             onClick = { onPhoneKindChange(kind) },
+                            modifier = if (draft.isEditing) Modifier else Modifier
+                                .trackContactPlacement(placements, target)
+                                .semantics {
+                                    contentDescription = target.label
+                                    selected = active
+                                },
                             shape = CircleShape,
                             color = if (active) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.surfaceContainerHigh,
                         ) {
@@ -1579,8 +1589,15 @@ private fun ContactEditorScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (kind in EmailKind.entries) {
                         val active = draft.emailKind == kind
+                        val target = ContactsPlacement.EmailType(kind)
                         Surface(
                             onClick = { onEmailKindChange(kind) },
+                            modifier = if (draft.isEditing) Modifier else Modifier
+                                .trackContactPlacement(placements, target)
+                                .semantics {
+                                    contentDescription = target.label
+                                    selected = active
+                                },
                             shape = CircleShape,
                             color = if (active) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.surfaceContainerHigh,
                         ) {

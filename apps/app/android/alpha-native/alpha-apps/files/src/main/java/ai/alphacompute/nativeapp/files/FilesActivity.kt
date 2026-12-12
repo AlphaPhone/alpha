@@ -331,7 +331,11 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
             isActivityResumed && active != null && it === store.uiState.value && it.hasAllFilesAccess &&
                 !it.isOpenDocumentMode && displayedBitmap === previewBitmap
         }?.let { state ->
-            val visible = placements.visible(state.controlGroup)
+            val group = state.controlGroup
+            val rowBottom = rowViewportBottom()
+            val visible = placements.visible(group) { label, bounds ->
+                group !== FilesControlGroup.MAIN || !label.startsWith(FOLDER_PREFIX) || bounds.bottom <= rowBottom
+            }
             val ready = when (state.previewState) {
                 is QuickPreviewState.Pdf, is QuickPreviewState.Image -> displayedBitmap != null
                 is QuickPreviewState.Text -> true
@@ -350,7 +354,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     internal fun filesOwner() = transport.ownerSession.value
 
     internal fun filesFrame(): FilesScreenFrame? = currentScreen()?.takeIf {
-        AlphaCrossAppIntents.isUnlocked(this) && storageGranted()
+        it.state.listing == FilesListing.READY && AlphaCrossAppIntents.isUnlocked(this) && storageGranted()
     }
 
     internal suspend fun runFilesAction(request: FilesActionReview, owner: ResidentSession, deadline: Long): String? {
@@ -802,23 +806,21 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         store.setLoading(true)
         val state = store.uiState.value
         listingJob = lifecycleScope.async {
-            try {
+            val result: Result<List<FileEntry>> = try {
                 val entries = AndroidFilesRepository.loadSection(
                     context = applicationContext,
                     section = state.section,
                     directoryPath = state.currentDirectoryPath,
                 )
-                ensureActive()
-                val unchanged = store.uiState.value === state
-                store.replaceEntries(entries)
-                store.uiState.value.takeIf { unchanged }
+                Result.success(entries)
             } catch (e: CancellationException) {
                 if (listingJob === coroutineContext[Job]) store.setLoading(false)
                 throw e
-            } catch (_: Throwable) {
-                store.setLoading(false)
-                null
+            } catch (e: Exception) {
+                Result.failure(e)
             }
+            ensureActive()
+            store.finishListing(state, result)
         }
     }
 }

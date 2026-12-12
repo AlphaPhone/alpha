@@ -1597,6 +1597,39 @@ public final class AlphaSuitePolicyTest {
         }
         String soundShape = shape.replace("\"button\"", "\"toggle\"");
         String id = "c54c40df-7eb4-4cfe-ad11-6095294b63c2";
+        String seek = "Video position";
+        String field = shape.formatted(seek).replace("\"button\"", "\"field\"");
+        var position = ThinNotesObservation.offer(photos, field);
+        assertNotNull(position);
+        assertEquals("Video", position.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(id, "field", seek, null, false, null)), position.controls());
+        var borrowed = new ThinNotesObservation.Profile(photos.app(), ThinNotesObservation.APP_ACTION, true);
+        for (var refused : List.of(borrowed, files, wrongCarrier)) {
+            assertNull(ThinNotesObservation.offer(refused, field.replace("\"photos\"", "\"" + refused.app().id() + "\"")));
+            assertFalse(ThinNotesObservation.acceptsInput(refused, position.layer(), "field", seek, "1.2"));
+        }
+        for (String layer : List.of("photos-clip-editor", "photos-still-viewer", "photos-camera-video")) {
+            assertNull(ThinNotesObservation.offer(photos, field.replace(position.layer(), layer)));
+            assertFalse(ThinNotesObservation.acceptsInput(photos, layer, "field", seek, "1.2"));
+        }
+        assertNull(ThinNotesObservation.offer(photos, shape.formatted(seek)));
+        assertNull(ThinNotesObservation.offer(photos, field.replace(seek, "video position")));
+        assertNull(ThinNotesObservation.offer(photos, field.replace(seek, "Video position: private.mp4")));
+        assertNull(ThinNotesObservation.offer(photos, field.replace(",\"id\":\"" + id + "\"", "")));
+        for (String extra : List.of("\"value\":\"1.2\"", "\"consequence\":\"outward\"", "\"disabled\":true")) {
+            assertNull(ThinNotesObservation.offer(photos, field.replace("\"id\":", extra + ",\"id\":")));
+        }
+        String playAndSeek = field.replace("}]}", "},{\"role\":\"button\",\"label\":\"Play video\",\"id\":\"dc477777-58ab-4100-964a-8c8678f5dacd\"}]}");
+        assertNotNull(ThinNotesObservation.offer(photos, playAndSeek));
+        assertNull(ThinNotesObservation.offer(photos, playAndSeek.replace("Play video", "Pause video")));
+        assertNull(ThinNotesObservation.offer(photos, playAndSeek.replace("Play video", seek).replace("button", "field")));
+        assertFalse(ThinNotesObservation.acceptsInput(photos, position.layer(), "button", seek, "1.2"));
+        for (String valid : List.of("0", "1.2", "5")) {
+            assertTrue(ThinNotesObservation.acceptsInput(photos, position.layer(), "field", seek, valid));
+        }
+        for (String invalid : List.of("", "1.25", "NaN", "-1", "1e2", "2s", "2\n", "1".repeat(4_001))) {
+            assertFalse(ThinNotesObservation.acceptsInput(photos, position.layer(), "field", seek, invalid));
+        }
         for (String label : List.of("Mute video", "Unmute video")) {
             String offer = soundShape.formatted(label);
             var sound = ThinNotesObservation.offer(photos, offer);
@@ -4470,6 +4503,18 @@ public final class AlphaSuitePolicyTest {
         assertEquals("ai.alphacompute.messages", policy.ruleForView("Messages").applicationId());
         assertEquals("ai.alphacompute.notes", policy.ruleForView("Notes").applicationId());
         assertEquals("ai.alphacompute.settings", policy.ruleForView("Settings").applicationId());
+    }
+
+    // spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises"
+    @Test public void onlyCommunicationsAppsMayClaimTheRestingBar() {
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        for (String prefix : new String[]{"ai.alphacompute.", "ai.alphacompute.native."}) {
+            for (String app : new String[]{"phone", "messages", "contacts"}) {
+                assertTrue(policy.ownsCommunicationsBar(prefix + app));
+            }
+            assertFalse(policy.ownsCommunicationsBar(prefix + "notes"));
+            assertFalse(policy.ownsCommunicationsBar(prefix + "contacts.other"));
+        }
     }
 
     @Test public void enforcesLeastPrivilegeForNativeCompanionPackages() {

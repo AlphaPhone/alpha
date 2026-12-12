@@ -18,7 +18,7 @@ import { Machine as Sending } from "../gen/app__wallet__transfer.effect.vibe";
 import type { Mount } from "../src/areas.ts";
 import { AttachmentSources } from "../src/assistant/AttachmentSources.tsx";
 import assistant from "../src/assistant/index.tsx";
-import { describeScreen, isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
+import { bindScreenControlVisit, describeScreen, isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
 import { screenAction, screenRunNow, screenShown, screenSpotNow, screenVisit } from "../src/assistant/screen-control.vibe";
 import { DeleteMessageDialog } from "../src/messages/DeleteMessageDialog.tsx";
 import { PhoneTabs } from "../src/phone/PhoneTabs.tsx";
@@ -442,7 +442,9 @@ describe("screen-dom and screen-control security hardening", () => {
   it('presses the visible control under Ask Alpha and refuses a withheld view (spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review or as the answer the owner\'s words chose to the question in front")', async () => {
     let clicks = 0;
     const page = mountPage('<main><button type="button">Next</button></main>');
-    page.querySelector("button")?.addEventListener("click", () => { clicks += 1; });
+    const next = page.querySelector("button");
+    if (!next) throw new Error("expected the next button");
+    next.addEventListener("click", () => { clicks += 1; });
 
     const runtime = ManagedRuntime.make(Layer.merge(Conversation.machine({
       ...Conversation.initial,
@@ -452,6 +454,18 @@ describe("screen-dom and screen-control security hardening", () => {
     try {
       const owner = () => Promise.resolve(true);
       const press = { type: "screen_press", label: "Next" } as const;
+      const refusal = { kind: "refused", code: NOT_DISPATCHED };
+      for (const attribute of ["disabled", "data-screen-observe-only", undefined]) {
+        const release = attribute === undefined ? bindScreenControlVisit(next, false) : undefined;
+        if (attribute !== undefined) next.setAttribute(attribute, "");
+        const unavailable = screenShown("clock", 1, false, true, false);
+        expect(unavailable?.description.controls).toEqual([{ role: "button", label: "Next", disabled: true }]);
+        const stale = screenVisit(unavailable, "Press Next");
+        release?.();
+        if (attribute !== undefined) next.removeAttribute(attribute);
+        expect(await runtime.runPromise(screenAction(press, owner, false, stale))).toEqual(refusal);
+      }
+      expect(clicks).toBe(0);
       const clock = screenVisit(screenShown("clock", 1, false, true, false), "Press Next");
       const pressed = await runtime.runPromise(screenAction(press, owner, false, clock));
       expect(pressed).toEqual({ kind: "applied" });
@@ -462,8 +476,19 @@ describe("screen-dom and screen-control security hardening", () => {
       timer.maxLength = 4;
       timer.value = "Tea";
       page.querySelector("main")?.appendChild(timer);
-      const timerVisit = screenVisit(screenShown("clock", 1, false, true, false), "Fill Timer label");
       const timerFill = { type: "screen_fill", label: "Timer label", value: "🚀🚀" } as const;
+      for (const attribute of ["readonly", "aria-readonly"]) {
+        const writable = screenVisit(screenShown("clock", 1, false, true, false), "Fill Timer label");
+        timer.setAttribute(attribute, "true");
+        const locked = screenShown("clock", 1, false, true, false);
+        expect(locked?.description.controls).toContainEqual({ role: "field", label: "Timer label", value: "Tea", disabled: true });
+        expect(screenRunNow(timerFill, false, writable)).toBe("ControlNotRun");
+        const stale = screenVisit(locked, "Fill Timer label");
+        timer.removeAttribute(attribute);
+        expect(await runtime.runPromise(screenAction(timerFill, owner, false, stale))).toEqual(refusal);
+        expect(timer.value).toBe("Tea");
+      }
+      const timerVisit = screenVisit(screenShown("clock", 1, false, true, false), "Fill Timer label");
       expect(await runtime.runPromise(screenAction({ ...timerFill, value: "🚀🚀x" }, owner, false, timerVisit))).toEqual({ kind: "refused", code: NOT_DISPATCHED });
       expect(timer.value).toBe("Tea");
       expect(await runtime.runPromise(screenAction(timerFill, owner, false, timerVisit))).toEqual({ kind: "applied" });
@@ -566,7 +591,6 @@ describe("screen-dom and screen-control security hardening", () => {
       const fill = { type: "screen_fill", label: "Search", value: "draft" } as const;
       const seen = screenShown("home", 2, false, true, false);
       expect(seen?.description.controls.map((control) => control.label)).toEqual(["Next", "Search"]);
-      const refusal = { kind: "refused", code: NOT_DISPATCHED };
       const named = screenVisit(seen, "Please tap Next.");
       expect(screenRunNow(press, false, named)).toBe("ControlRunsNow");
       expect(await runtime.runPromise(screenAction(press, owner, true, named))).toEqual(refusal);
@@ -709,6 +733,14 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
       });
     };
     world.ask.metadata = [];
+    await askInHost("Name the current view and list two things I can interact with here.");
+    await vi.waitFor(() => {
+      const answer = [...document.querySelectorAll("[role='log'] article")].at(-1)?.textContent;
+      expect(answer).toContain("Crypto (selected)");
+      expect(answer).toContain("Passes & Cards");
+      expect(answer).not.toMatch(/balance|address|Receive|Add|0x5290|7EcDhSYG/iu);
+    });
+    expect(world.ask.metadata).toHaveLength(0);
     world.ask.nextReplyChunks = ["I can see the Wallet tabs and Receive."];
     await askInHost("Use the Wallet screen to explain how I navigate it");
     await vi.waitFor(() => expect(world.ask.metadata).toHaveLength(1));

@@ -98,7 +98,12 @@ internal fun ProviderKeysScreen(
         }
 
         item(key = "engine_header") {
-            SettingsSectionHeader(title = "Active AI engine")
+            SettingsSectionHeader(title = "AI engine")
+            Text(
+                "Alpha Cloud or your chosen provider receives your messages, conversation and context you allow. Only the chosen provider receives your API key.",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+            )
         }
 
         item(key = "engine_selector") {
@@ -119,7 +124,7 @@ internal fun ProviderKeysScreen(
                     SettingsRadioRow(
                         title = "Alpha Cloud",
                         summary = cloudSummary,
-                        selected = state.activeMode != LocalAiMode.OWN_KEY,
+                        selected = state.activeMode == LocalAiMode.CLOUD,
                         enabled = !busy,
                         onClick = { onSelectEngine(LocalAiMode.CLOUD) },
                     )
@@ -128,7 +133,7 @@ internal fun ProviderKeysScreen(
                     SettingsRadioRow(
                         title = "Own API key",
                         summary = byokSummary,
-                        selected = state.activeMode == LocalAiMode.OWN_KEY,
+                        selected = state.activeMode == LocalAiMode.OWN_KEY && state.coreBridgeSynced,
                         enabled = !busy,
                         onClick = { onSelectEngine(LocalAiMode.OWN_KEY) },
                     )
@@ -243,6 +248,11 @@ internal fun ByokLlmKeyEditorContent(
                 StatusPill(label = "Not set", tone = StatusTone.Neutral)
             }
         }
+
+        Text(
+            "Verify & save selects this endpoint. It receives your key for verification, then your messages, conversation and context you allow.",
+            style = MaterialTheme.typography.bodySmall,
+        )
 
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),

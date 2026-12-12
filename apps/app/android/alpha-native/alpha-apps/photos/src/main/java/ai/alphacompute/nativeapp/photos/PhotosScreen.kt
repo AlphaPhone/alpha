@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.photos
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.graphics.Bitmap
+import android.media.MediaPlayer
 import android.net.Uri
 import android.widget.VideoView
 import androidx.compose.animation.AnimatedVisibility
@@ -137,7 +138,7 @@ private fun Modifier.photoTarget(target: PhotoTarget, playback: (() -> Boolean)?
     val mount = remember(placements, target) {
         if (playback == null) PhotoMount() else PhotoMount { latest?.invoke() == true }
     }
-    val inset = if (target is PhotoTarget.Album || target is PhotoTarget.Item) {
+    val inset = if (target is PhotoTarget.Album || target is PhotoTarget.Item || target is PhotoTarget.Position) {
         with(LocalDensity.current) { PHOTOS_ASK_ALPHA_DOCK_CLEARANCE.toPx() }
     } else 0f
     DisposableEffect(mount) {
@@ -235,6 +236,7 @@ fun PhotosScreen(
     onOpenCamera: () -> Unit,
     onRequestPermissions: () -> Unit,
     onOpenAppSettings: () -> Unit,
+    onRetryLibrary: () -> Unit,
     onDismissStatus: () -> Unit,
 ) {
     val palette = rememberPhotosPalette()
@@ -280,6 +282,7 @@ fun PhotosScreen(
             onOpenCamera = onOpenCamera,
             onRequestPermissions = onRequestPermissions,
             onOpenAppSettings = onOpenAppSettings,
+            onRetryLibrary = onRetryLibrary,
         )
     }
 
@@ -330,6 +333,7 @@ private fun PhotosGallerySurface(
     onOpenCamera: () -> Unit,
     onRequestPermissions: () -> Unit,
     onOpenAppSettings: () -> Unit,
+    onRetryLibrary: () -> Unit,
 ) {
     val showSearchField = uiState.showSearchField
     val isDenied = uiState.permissionState == PhotosPermissionState.DENIED
@@ -349,6 +353,10 @@ private fun PhotosGallerySurface(
             .background(palette.bg)
             .statusBarsPadding(),
     ) {
+        if (uiState.permissionState == PhotosPermissionState.LOCKED) {
+            PhotosOgEmptyState(Icons.Rounded.Image, "Unlock the phone, then reopen Photos", palette)
+            return
+        }
         val showInlineTabsInTopRow = !isDenied && !uiState.isPickMode && !isDetail
         Row(
             modifier = Modifier
@@ -466,7 +474,7 @@ private fun PhotosGallerySurface(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = "Open settings",
+                                        text = if (uiState.permissionState == PhotosPermissionState.PARTIAL) "Allow all photos" else "Open settings",
                                         color = palette.fg,
                                         fontSize = 15.sp,
                                     )
@@ -505,42 +513,45 @@ private fun PhotosGallerySurface(
         }
 
         if (isDenied) {
+            val settings = uiState.access == PhotosAccess.SETTINGS
             PhotosAccessPromptRow(
-                label = if (uiState.permissionPermanentlyDenied) "Open settings" else "Allow access",
-                contentDesc = if (uiState.permissionPermanentlyDenied) "Open settings" else PHOTOS_GRANT_ACCESS_LABEL,
+                label = if (settings) "Open settings" else "Allow access",
+                contentDesc = if (settings) "Open settings" else PHOTOS_GRANT_ACCESS_LABEL,
                 palette = palette,
-                onClick = if (uiState.permissionPermanentlyDenied) onOpenAppSettings else onRequestPermissions,
+                onClick = if (settings) onOpenAppSettings else onRequestPermissions,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
                     .padding(top = 4.dp, bottom = 8.dp),
             )
-            if (uiState.permissionPermanentlyDenied) {
-                PhotosAccessPromptRow(
-                    label = "Allow access",
-                    contentDesc = PHOTOS_GRANT_ACCESS_LABEL,
-                    palette = palette,
-                    onClick = onRequestPermissions,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .padding(bottom = 8.dp),
-                )
-            }
             PhotosOgEmptyState(
                 icon = Icons.Rounded.Image,
-                title = "No photos",
+                title = "Photos access needed",
                 palette = palette,
             )
             return
         }
 
-        if (uiState.permissionState == PhotosPermissionState.PARTIAL && !isDetail) {
+        if (uiState.libraryLoad == PhotosLibraryLoad.FAILED) {
             PhotosAccessPromptRow(
-                label = "Choose items or allow all",
-                contentDesc = PHOTOS_GRANT_ACCESS_LABEL,
+                label = "Try again",
+                contentDesc = "Try again",
                 palette = palette,
-                onClick = onRequestPermissions,
+                onClick = onRetryLibrary,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            )
+            PhotosOgEmptyState(Icons.Rounded.Image, "Couldn’t load", palette)
+            return
+        }
+
+        if (uiState.permissionState == PhotosPermissionState.PARTIAL && !isDetail) {
+            val reselect = uiState.access == PhotosAccess.RESELECT
+            val label = if (reselect) "Choose items or allow all" else "Allow all photos"
+            PhotosAccessPromptRow(
+                label = label,
+                contentDesc = label,
+                palette = palette,
+                onClick = if (reselect) onRequestPermissions else onOpenAppSettings,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
@@ -566,8 +577,16 @@ private fun PhotosGallerySurface(
             }
         }
 
+        val emptyTitle = when (uiState.emptyReason) {
+            PhotosEmptyReason.SEARCH -> "No matches"
+            PhotosEmptyReason.LIMITED -> "Only selected items are visible"
+            PhotosEmptyReason.ALBUMS -> "No albums"
+            PhotosEmptyReason.VIDEOS -> "No videos"
+            PhotosEmptyReason.LIBRARY -> "No photos"
+            null -> "Loading…"
+        }
         when {
-            uiState.isLoadingLibrary && uiState.items.isEmpty() -> {
+            uiState.libraryLoad == PhotosLibraryLoad.PENDING && uiState.items.isEmpty() -> {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -585,6 +604,7 @@ private fun PhotosGallerySurface(
             uiState.selectedTab == PhotosTab.ALBUMS && !isDetail -> {
                 AlbumsGrid(
                     albums = uiState.albums,
+                    emptyTitle = emptyTitle,
                     palette = palette,
                     thumbnailCache = thumbnailCache,
                     onOpenAlbum = onOpenAlbum,
@@ -597,11 +617,7 @@ private fun PhotosGallerySurface(
                     palette = palette,
                     thumbnailCache = thumbnailCache,
                     onSelectItem = onSelectItem,
-                    emptyTitle = when {
-                        uiState.searchQuery.isNotBlank() -> "No matches"
-                        uiState.selectedTab == PhotosTab.VIDEOS -> "No videos"
-                        else -> "No photos"
-                    },
+                    emptyTitle = emptyTitle,
                     emptyIcon = if (uiState.searchQuery.isNotBlank()) Icons.Rounded.Search else Icons.Rounded.Image,
                 )
             }
@@ -926,7 +942,7 @@ private fun PhotoGridTile(
         modifier = Modifier
             .aspectRatio(1f)
             .background(palette.secondary)
-            .then(if (bitmap != null && position <= 60) Modifier.photoTarget(PhotoTarget.Item(position, item.uriString)) else Modifier)
+            .then(if (bitmap != null) Modifier.photoTarget(PhotoTarget.Item(position, item.uriString)) else Modifier)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = item.displayName },
     ) {
@@ -977,6 +993,7 @@ private fun PhotoGridTile(
 @Composable
 private fun AlbumsGrid(
     albums: List<PhotoAlbum>,
+    emptyTitle: String,
     palette: PhotosOgPalette,
     thumbnailCache: PhotoThumbnailCache,
     onOpenAlbum: (String) -> Unit,
@@ -984,7 +1001,7 @@ private fun AlbumsGrid(
     if (albums.isEmpty()) {
         PhotosOgEmptyState(
             icon = Icons.Rounded.FolderOpen,
-            title = "No albums",
+            title = emptyTitle,
             palette = palette,
         )
         return
@@ -1039,7 +1056,7 @@ private fun AlbumTile(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .then(if (position <= 60) Modifier.photoTarget(PhotoTarget.Album(position, album.bucketId)) else Modifier)
+            .photoTarget(PhotoTarget.Album(position, album.bucketId))
             .clickable(onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -1435,7 +1452,8 @@ private fun NativeVideoPlayer(
     var playOnReady by remember(uriString) { mutableStateOf(true) }
     var playbackFailed by remember(uriString) { mutableStateOf(false) }
     var videoViewRef by remember(uriString) { mutableStateOf<VideoView?>(null) }
-    var mediaPlayerRef by remember(uriString) { mutableStateOf<android.media.MediaPlayer?>(null) }
+    var mediaPlayerRef by remember(uriString) { mutableStateOf<MediaPlayer?>(null) }
+    var seeks by remember(uriString) { mutableStateOf<VideoSeeks?>(null) }
     var isPlaying by remember(uriString) { mutableStateOf(false) }
     var isMuted by remember(uriString) { mutableStateOf(false) }
     var positionMs by remember(uriString) { mutableIntStateOf(0) }
@@ -1455,14 +1473,20 @@ private fun NativeVideoPlayer(
     DisposableEffect(uriString, lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
+                seeks?.retire()
                 playOnReady = false
                 runCatching { videoViewRef?.pause() }
                 isPlaying = false
+            }
+            if (event == Lifecycle.Event.ON_RESUME && !isPlaying) {
+                runCatching { mediaPlayerRef?.currentPosition }.getOrNull()?.let { positionMs = it }
             }
         }
         lifecycle.addObserver(observer)
         onDispose {
             lifecycle.removeObserver(observer)
+            seeks = null
+            runCatching { mediaPlayerRef?.setOnSeekCompleteListener(null) }
             videoViewRef?.apply {
                 setOnPreparedListener(null)
                 setOnCompletionListener(null)
@@ -1488,7 +1512,26 @@ private fun NativeVideoPlayer(
                     setVideoURI(Uri.parse(uriString))
                     setOnPreparedListener { mp ->
                         mediaPlayerRef = mp
-                        durationMs = mp.duration.coerceAtLeast(1)
+                        val duration = mp.duration.coerceAtLeast(0)
+                        durationMs = duration
+                        positionMs = mp.currentPosition
+                        val session = VideoSeeks(
+                            uri = uriString,
+                            durationMs = duration,
+                            pausedPosition = {
+                                if (mediaPlayerRef !== mp || videoViewRef !== this || isPlaying || playbackFailed ||
+                                    !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || !isAttachedToWindow
+                                ) null else runCatching {
+                                    if (mp.isPlaying || mp.duration != duration) null else mp.currentPosition
+                                }.getOrNull()
+                            },
+                            write = { ms -> mp.seekTo(ms.toLong(), MediaPlayer.SEEK_CLOSEST) },
+                            show = { positionMs = it },
+                        )
+                        seeks = session
+                        mp.setOnSeekCompleteListener { player ->
+                            if (player === mp && seeks === session) session.completed()
+                        }
                         mp.isLooping = false
                         val volume = if (isMuted) 0f else 1f
                         mp.setVolume(volume, volume)
@@ -1498,11 +1541,14 @@ private fun NativeVideoPlayer(
                         }
                     }
                     setOnErrorListener { _, _, _ ->
+                        seeks = null
+                        mediaPlayerRef = null
                         playbackFailed = true
                         isPlaying = false
                         true
                     }
                     setOnCompletionListener {
+                        seeks?.retire()
                         playOnReady = false
                         isPlaying = false
                         positionMs = durationMs
@@ -1537,13 +1583,14 @@ private fun NativeVideoPlayer(
                     val view = videoViewRef ?: return@toggle false
                     if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@toggle false
                     if (playing != isPlaying || mediaPlayerRef == null || playing != view.isPlaying) return@toggle false
+                    seeks?.retire()
                     playOnReady = !playing
                     if (playing) {
                         view.pause()
+                        positionMs = view.currentPosition
                     } else {
                         if (positionMs >= durationMs && durationMs > 0) {
-                            view.seekTo(0)
-                            positionMs = 0
+                            seeks?.seek(0)
                         }
                         view.start()
                     }
@@ -1569,13 +1616,11 @@ private fun NativeVideoPlayer(
                     style = TextStyle(fontSize = 12.sp, fontFeatureSettings = "tnum"),
                 )
 
+                val thumb = if (playing) null else seeks?.target(positionMs)
                 Slider(
                     value = if (durationMs > 0) positionMs.toFloat() / durationMs.toFloat() else 0f,
-                    onValueChange = { fraction ->
-                        val target = (fraction * durationMs).toInt()
-                        positionMs = target
-                        videoViewRef?.seekTo(target)
-                    },
+                    enabled = seeks != null && durationMs > 0,
+                    onValueChange = { fraction -> seeks?.seek((fraction * durationMs).toInt()) },
                     colors = SliderDefaults.colors(
                         thumbColor = ViewerForeground,
                         activeTrackColor = ViewerForeground,
@@ -1583,7 +1628,8 @@ private fun NativeVideoPlayer(
                     ),
                     modifier = Modifier
                         .weight(1f)
-                        .semantics { contentDescription = "Video position" }
+                        .semantics { contentDescription = PHOTOS_POSITION_LABEL }
+                        .then(if (thumb == null) Modifier else Modifier.photoTarget(thumb))
                         .padding(horizontal = 8.dp),
                 )
 

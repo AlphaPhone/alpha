@@ -3,6 +3,8 @@
 // spec/app/voice/index.md, "Story: Go where the conversation takes me"
 import { expect, test, vi } from "vitest";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "../src/commands/pixel-native-suite.ts";
+import { isSerial } from "../src/commands/qa/device-adb.ts";
+import { hostResult, initialBlocker, liveJourneys, liveWindow, lockedOverlayResult, nativeHostAtRest, NATIVE_CRITERIA, NATIVE_DOCK_HOSTS, overlayState, parseLiveWindow, replyAfterPrompt, stableReply, transcriptFrame, voiceControl } from "../src/commands/qa/native.ts";
 import { runOverlayLab } from "../src/commands/alpha-next-overlay-lab.ts";
 
 const flags = { serial: "emulator-5630", avd: "alpha_disposable_36", dryRun: false };
@@ -10,8 +12,24 @@ const core = "ai.alphacompute.alphaphone";
 const settings = "ai.alphacompute.os.settings";
 const assistant = "ai.alphacompute.native.assistant";
 const clock = "com.android.deskclock";
+const stock = { clock, gallery: "com.android.gallery3d", calendar: "com.android.calendar" };
 const notes = "ai.alphacompute.native.notes";
 const sheet = "AskAlphaOverlaySheet";
+
+function packageDump(pkg: string, granted = true) {
+  return [
+    "Packages:",
+    `  Package [${pkg}] (abc):`,
+    "    requested permissions:",
+    "      android.permission.RECORD_AUDIO",
+    "      ai.alphacompute.permission.AGENT_IPC",
+    "    install permissions:",
+    ...(granted ? ["      ai.alphacompute.permission.AGENT_IPC: granted=true, flags=[ SYSTEM_FIXED ]"] : []),
+    "    User 0: installed=true",
+    "      runtime permissions:",
+    "        android.permission.RECORD_AUDIO: granted=true",
+  ].join("\n");
+}
 
 test("a preview or non-emulator target never sends an ADB command", async () => {
   const adb = vi.fn(() => "");
@@ -68,7 +86,9 @@ function lab(original: boolean, resident: boolean, brokenConsent = false, backPr
   let host = clock;
   let expanded = false;
   let tray = false;
+  let choice = false;
   let attachment = false;
+  let revision = 0;
   let listening = false;
   let recordingChecks = 0;
   const actions: string[] = [];
@@ -80,28 +100,35 @@ function lab(original: boolean, resident: boolean, brokenConsent = false, backPr
     if (command === "shell am get-current-user") return "0";
     if (command.startsWith("shell cmd role")) return core;
     if (command.startsWith("shell cmd package query-activities")) {
-      return [...PIXEL_NATIVE_SUITE_ENTRIES.map(app => app.applicationId), clock, "com.android.gallery3d", "com.android.calendar"]
-        .map(pkg => "  " + pkg + "/.Activity").join("\n");
+      return [...PIXEL_NATIVE_SUITE_ENTRIES.map(app => app.applicationId), clock, stock.gallery, stock.calendar]
+        .map(pkg => "  " + pkg + "/" + (PIXEL_NATIVE_SUITE_ENTRIES.find(app => app.applicationId === pkg)?.launcherActivity ?? ".Activity"))
+        .concat("  ai.alphacompute.native.files/ai.alphacompute.nativeapp.files.drive.DriveActivity").join("\n");
     }
     if (command.startsWith("shell am start")) {
       if (!args.includes("-n") || args.includes("-p")) throw new Error("Requires an explicit component");
-      host = args[args.indexOf("-n") + 1].split("/")[0];
+      const component = args[args.indexOf("-n") + 1];
+      if (component.endsWith("DriveActivity")) throw new Error("Wrong Files launcher");
+      host = component.split("/")[0];
       return "Status: ok";
     }
     if (command === "shell dumpsys window displays") return "mCurrentFocus=Window{42 u0 " + (expanded ? sheet : host + "/.Activity") + "}";
-    if (command.startsWith("shell dumpsys package")) return "android.permission.RECORD_AUDIO: granted=true";
+    if (command === "shell dumpsys activity activities") return "topResumedActivity=ActivityRecord{42 u0 " + host + "/.Activity t1}";
+    if (command.startsWith("shell dumpsys package")) return packageDump(args[3]);
     if (command.startsWith("shell dumpsys activity service")) {
       if (recorder === "ended" && host === notes && listening && recordingChecks++ > 0) listening = false;
       return [
+        "SERVICE " + core + "/.overlay.AlphaFloatingOverlayService a1 pid=314\n  interactionGeneration=0 servingEpoch=7 composerRevision=" + String(revision),
+        "voicePaused=false controlActive=false voiceGeneration=" + (actions.includes("50") ? "1" : "0"),
         "mode=" + (expanded ? "SHEET" : "PILL"), "sheet=" + (expanded ? bounds(12) : "none"),
         "composerBusy=" + String(attachment || listening), "voiceListening=" + String(listening), "voiceSpeaking=false",
         "recorderStarted=" + String(listening && recorder !== "missing"),
-        "recorderReleased=" + String(!listening && recorder !== "stuck"),
+        "recorderReleased=" + String(!listening && (recorder !== "stuck" || !actions.includes("50"))),
         "handoffConfirmed=" + String(listening && recorder !== "unverified"),
         "seeScreen=" + String(consent), "screenReady=" + String(consent || brokenConsent), "screenCurrent=" + String(consent),
         "screenOwned=" + String(host === notes), "accessibility=true", "residentServing=" + String(resident),
         "turnInFlight=false", "attach=" + bounds(20), "capture=" + (tray ? bounds(30) : "none"),
         "captureEnabled=" + String(consent), "attachments=" + (attachment ? "1" : "0"), "remove=" + bounds(40),
+        "screenshotChoice=" + (choice ? bounds(35) : "none"),
         "stop=" + bounds(60),
       ].join(" ");
     }
@@ -120,8 +147,13 @@ function lab(original: boolean, resident: boolean, brokenConsent = false, backPr
         break;
       case "10": consent = !consent; break;
       case "20": tray = !tray; break;
-      case "30": attachment = true; tray = false; break;
-      case "40": attachment = false; break;
+      case "30":
+        if (recorder === "choice") { choice = true; break; }
+        attachment = true; tray = false; revision++; break;
+      case "35":
+        if (!choice) throw new Error("No screenshot choice");
+        choice = false; attachment = true; tray = false; revision++; break;
+      case "40": attachment = false; revision++; break;
       case "50": listening = true; break;
       case "60": listening = false; break;
       default: throw new Error("Unexpected input");
@@ -138,6 +170,14 @@ async function rejectedRun(fixture: ReturnType<typeof lab>) {
   return stages;
 }
 
+async function rejectedScreen(fixture: ReturnType<typeof lab>) {
+  const stages = await rejectedRun(fixture);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "restore-consent", status: "passed" }));
+  expect(fixture.actions).not.toContain("50");
+  expect(fixture.restored()).toBe(true);
+  return stages;
+}
+
 test("the lab restores both initial consent states after explicit capture, activity switches and voice Stop", async () => {
   for (const initial of [true, false]) {
     const fixture = lab(initial, true);
@@ -148,6 +188,22 @@ test("the lab restores both initial consent states after explicit capture, activ
     expect(fixture.actions.slice(-2)).toEqual(["50", "60"]);
     expect(fixture.restored()).toBe(true);
   }
+});
+
+test("an intervening keyboard prevents an attachment tap from typing in the composer", async () => {
+  const fixture = lab(true, true);
+  const read = fixture.adb;
+  fixture.adb = (...args) => {
+    const dump = read(...args);
+    if (!dump.includes("mCurrentFocus=") || !dump.includes(sheet)) return dump;
+    return dump + "\nDisplay: mDisplayId=0\nWindowInsetsStateController\n"
+      + "InsetsSource id=1 type=ime frame=[0,1][100,100] visible=true\nControl map:";
+  };
+  const result = await exercise(fixture);
+  expect(result.ok).toBe(false);
+  expect(JSON.stringify(result)).toContain("keyboard covers");
+  expect(fixture.actions).not.toContain("20");
+  expect(fixture.restored()).toBe(true);
 });
 
 test("Back dismisses the keyboard, full-height sheet and detent without sending Back into the underlying app", async () => {
@@ -170,27 +226,131 @@ test("a failed screen assertion survives a separate failure to clean up the shee
   expect(fixture.actions).not.toContain("50");
 });
 
-test("all hosts cover every native launcher plus three Android activities with repeat opens", async () => {
+test.each([
+  { title: "all hosts cover every native launcher plus three Android activities with repeat opens", ...stock },
+  {
+    title: "Google API emulators exercise the installed external apps and keep both Clock repetitions",
+    clock: "com.google.android.deskclock",
+    gallery: "com.google.android.apps.photos",
+    calendar: "com.google.android.calendar",
+  },
+])("$title", async installed => {
   const fixture = lab(true, true);
+  const read = fixture.adb;
+  fixture.adb = (...args) => {
+    const reply = read(...args);
+    return args.join(" ").startsWith("shell cmd package query-activities")
+      ? reply.replace(clock, installed.clock).replace(stock.calendar, installed.calendar).replace(stock.gallery, installed.gallery)
+      : reply;
+  };
   const result = await exercise(fixture, "all");
   expect(result.ok, JSON.stringify(result)).toBe(true);
   const { hosts, entries } = result.data as { hosts: string[]; entries: Array<{ restored: number }> };
   expect(hosts).toHaveLength(23);
-  expect(hosts).toContain("com.android.gallery3d");
-  expect(hosts).toContain("com.android.calendar");
+  expect(hosts).toContain(installed.calendar);
+  expect(hosts).toContain(installed.gallery);
   expect(hosts).toContain("ai.alphacompute.native.signal");
   expect(hosts).not.toContain("ai.alphacompute.os.overlay");
+  expect(hosts[0]).toBe(installed.clock);
+  expect(entries[0].restored).toBe(2);
   expect(entries.map(entry => entry.restored)).toEqual([2, 2, ...Array<number>(21).fill(1)]);
   expect(fixture.restored()).toBe(true);
 });
 
 test("consent violations restore the original preference and cannot continue to voice", async () => {
   const fixture = lab(true, true, true, 3);
-  const stages = await rejectedRun(fixture);
+  const stages = await rejectedScreen(fixture);
   expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-denied", status: "failed" }));
-  expect(stages).toContainEqual(expect.objectContaining({ stage: "restore-consent", status: "passed" }));
-  expect(fixture.actions).not.toContain("50");
+});
+
+test("the explicit screenshot choice is used only when the Screen tile needs a second step", async () => {
+  const fixture = lab(false, true, false, 1, "choice");
+  const result = await exercise(fixture);
+  expect(result.ok, JSON.stringify(result)).toBe(true);
+  const start = fixture.actions.indexOf("30");
+  expect(fixture.actions.slice(start, start + 3)).toEqual(["30", "35", "40"]);
   expect(fixture.restored()).toBe(true);
+});
+
+test.each([
+  ["lost choice", "screenshotChoice=[30,10][40,20]", "screenshotChoice=none"],
+  ["another window", "Window{42", "Window{43"],
+  ["changed draft", "composerRevision=0", "composerRevision=1"],
+  ["lost source", "screenCurrent=true", "screenCurrent=false"],
+  ["control lease", "controlActive=false", "controlActive=true"],
+  ["other foreground", clock + "/.Activity", notes + "/.Activity"],
+])("a screenshot choice stops before input on %s", async (_scenario, before, after) => {
+  const fixture = lab(false, true, false, 1, "choice");
+  const read = fixture.adb;
+  let shown = false;
+  fixture.adb = (...args) => {
+    const result = read(...args);
+    if (shown) return result.replace(before, after);
+    if (result.includes("screenshotChoice=[")) shown = true;
+    return result;
+  };
+  const stages = await rejectedRun(fixture);
+  expect(shown).toBe(true);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-handoff", status: "failed" }));
+  expect(fixture.actions).not.toContain("35");
+  expect(fixture.actions).not.toContain("40");
+});
+
+test.each([
+  ["same screenshot", "", ""],
+  ["new owner", "servingEpoch=7", "servingEpoch=8"],
+  ["new interaction", "interactionGeneration=0", "interactionGeneration=1"],
+  ["new process", "pid=314", "pid=315"],
+  ["replaced attachment", "composerRevision=1", "composerRevision=3"],
+  ["added attachment", "attachments=1", "attachments=2"],
+  ["another window", "Window{42", "Window{43"],
+  ["different host", clock + "/.Activity", notes + "/.Activity"],
+])("a lost Remove tap retries only the lab's own screenshot with %s (spec/app/assistant/context.md, \"Story: Let my agent see the screen in front and work its controls\")", async (scenario, before, after) => {
+  const fixture = lab(false, true);
+  const read = fixture.adb;
+  let interrupted = false;
+  fixture.adb = (...args) => {
+    if (!interrupted && args.join(" ") === "shell input tap 40 15") {
+      interrupted = true;
+      throw new Error("Lost the first tap");
+    }
+    const result = read(...args);
+    return interrupted && before ? result.replace(before, after) : result;
+  };
+  const stages = await rejectedRun(fixture);
+  const safe = scenario === "same screenshot";
+  expect(interrupted).toBe(true);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-handoff", status: "failed" }));
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "restore-consent", status: safe ? "passed" : "failed" }));
+  expect(fixture.restored()).toBe(safe);
+  expect(fixture.actions.slice(fixture.actions.indexOf("30") + 1)).toEqual(safe ? ["40", "KEYCODE_BACK", "10"] : []);
+});
+
+test('observing another resident once ends the lab (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const fixture = lab(false, true);
+  const read = fixture.adb;
+  let switched = false;
+  fixture.adb = (...args) => {
+    const result = read(...args);
+    if (!switched && result.includes("attachments=1")) {
+      switched = true;
+      return result.replace("servingEpoch=7", "servingEpoch=8");
+    }
+    return result;
+  };
+  const stages = await rejectedRun(fixture);
+  expect(switched).toBe(true);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "restore-consent", status: "failed" }));
+  expect(fixture.actions.at(-1)).toBe("30");
+});
+
+test('old debug builds block before changing consent (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const fixture = lab(false, true);
+  const read = fixture.adb;
+  fixture.adb = (...args) => read(...args).replace("composerRevision=0", "");
+  const stages = await rejectedRun(fixture);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "preflight", status: "blocked" }));
+  expect(fixture.actions).toEqual([]);
 });
 
 test.each([
@@ -207,10 +367,714 @@ test.each([
   if (recorder === "unverified") expect(fixture.restored()).toBe(true);
 });
 
+test.each([
+  ["an unreadable package dump", "", "Cannot verify ai.alphacompute.permission.AGENT_IPC request for "],
+  ["an undeclared permission", packageDump(assistant).replace("      ai.alphacompute.permission.AGENT_IPC\n", ""), "Cannot verify ai.alphacompute.permission.AGENT_IPC request for "],
+  ["a grant only in a hidden copy", [
+    packageDump(assistant, false),
+    "        ai.alphacompute.permission.AGENT_IPC: granted=true",
+    packageDump(assistant).replace("Packages:", "Hidden system packages:"),
+  ].join("\n"), "Missing ai.alphacompute.permission.AGENT_IPC install grant for "],
+])("voice is blocked before Talk when Assistant has %s", async (_, dump, reason) => {
+  const fixture = lab(true, true);
+  const read = fixture.adb;
+  fixture.adb = (...args) => args.join(" ") === `shell dumpsys package ${assistant}` ? dump : read(...args);
+  expect(await rejectedRun(fixture)).toContainEqual(expect.objectContaining({
+    stage: "voice-cross-app", status: "blocked", detail: reason + assistant,
+  }));
+  expect(fixture.actions).not.toContain("50");
+  expect(fixture.restored()).toBe(true);
+});
+
+test("a blocked screen stage precludes Talk even when cleanup succeeds", async () => {
+  const fixture = lab(false, true);
+  const read = fixture.adb;
+  fixture.adb = (...args) => read(...args).replace("accessibility=true", "accessibility=false");
+  const stages = await rejectedScreen(fixture);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-handoff", status: "blocked" }));
+});
+
+test.each([
+  ["busy composer", "composerBusy=false", "composerBusy=true"],
+  ["paused voice", "voicePaused=false", "voicePaused=true"],
+  ["missing capture generation", "voiceGeneration=0", ""],
+])("a %s after Assistant opens blocks Talk", async (_, before, after) => {
+  const fixture = lab(true, true);
+  const read = fixture.adb;
+  let opened = false;
+  fixture.adb = (...args) => {
+    const dump = read(...args);
+    if (dump.includes('content-desc="Talk"')) opened = true;
+    return opened ? dump.replace(before, after) : dump;
+  };
+  const stages = await rejectedRun(fixture);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "voice-cross-app", status: "blocked" }));
+  expect(fixture.actions).not.toContain("50");
+});
+
+test("a lost Talk acknowledgement still releases the lab recorder", async () => {
+  const fixture = lab(true, true);
+  const read = fixture.adb;
+  fixture.adb = (...args) => {
+    const reply = read(...args);
+    if (args.join(" ") === "shell input tap 50 15") throw new Error("Lost reply");
+    return reply;
+  };
+  const stages = await rejectedRun(fixture);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "voice-cross-app", status: "failed" }));
+  expect(fixture.actions.slice(-2)).toEqual(["50", "60"]);
+  expect(fixture.restored()).toBe(true);
+});
+
+test.each([
+  ["a replacement recorder", "voiceGeneration=1", "voiceGeneration=2"],
+  ["an unavailable process", "pid=314", ""],
+  ["an unidentified session", "voiceGeneration=1", ""],
+])("no Stop is sent after seeing %s even if the old reading returns", async (_, before, after) => {
+  const fixture = lab(true, true);
+  const read = fixture.adb;
+  let changed = false;
+  fixture.adb = (...args) => {
+    const reply = read(...args);
+    if (changed || !reply.includes("voiceGeneration=1")) return reply;
+    changed = true;
+    return reply.replace(before, after);
+  };
+  const stages = await rejectedRun(fixture);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "voice-cross-app", status: "failed" }));
+  expect(fixture.actions.at(-1)).toBe("50");
+});
+
 test("an unconfigured resident blocks microphone input and prevents a false acceptance report", async () => {
   const fixture = lab(false, false);
   const stages = await rejectedRun(fixture);
   expect(stages).toContainEqual(expect.objectContaining({ stage: "voice-cross-app", status: "blocked" }));
   expect(fixture.actions).not.toContain("50");
   expect(fixture.restored()).toBe(true);
+});
+
+function liveNode(text: string, attrs = "", kind = "TextView") {
+  return `<node class="android.widget.${kind}" bounds="[2,4][12,16]" text="${text.replaceAll('"', "&quot;")}" ${attrs}/>`;
+}
+
+function liveUi(pkg: string, nodes: string, review?: { title: string; detail: string }) {
+  const xml = "<hierarchy>" + nodes.replaceAll("<node ", `<node package="${pkg}" `) + "</hierarchy>";
+  const parsed = parseLiveWindow(xml, pkg, review);
+  if (!parsed) throw new Error("Expected a usable window");
+  return parsed;
+}
+
+function liveStep(id: string, index = -1, ui?: ReturnType<typeof liveUi>) {
+  const step = liveJourneys.find((entry) => entry.id === "live-" + id)?.steps.at(index);
+  if (!step) throw new Error("Missing live step");
+  if (typeof step !== "function") return step;
+  if (!ui) throw new Error("Missing current app window");
+  return step(ui);
+}
+
+const liveField = (label: string, text = "") => liveNode(text, `content-desc="${label}" enabled="true"`, "EditText");
+const liveAnswer = (messages: string) => liveUi(core, liveNode("Ask Alpha sheet") + liveNode("Talk")
+  + liveNode("Ask Alpha messages") + messages + liveNode("Add attachment") + liveField("Message Alpha")
+  + liveNode("", `content-desc="Minimize chat" enabled="true" clickable="true" resource-id="${core}:id/alpha_overlay_minimize"`, "ImageButton"));
+const idleSheet = overlayState("mode=SHEET turnInFlight=false");
+
+test('dock coverage reports every launchable host and never passes a partial install (spec/app/assistant/dock.md, "Story: Keep the app\'s screen while Ask Alpha rests")', () => {
+  const surface = "ai.alphacompute.native.assistant";
+  const entries = PIXEL_NATIVE_SUITE_ENTRIES.filter(app => app.launcherActivity).map(app => app.applicationId);
+  expect([...NATIVE_DOCK_HOSTS, surface, "ai.alphacompute.native.camera"].sort()).toEqual(entries.sort());
+  expect(new Set(NATIVE_DOCK_HOSTS).size).toEqual(NATIVE_DOCK_HOSTS.length);
+  expect(NATIVE_DOCK_HOSTS).toContain("ai.alphacompute.native.contacts");
+  expect(NATIVE_DOCK_HOSTS).toContain(settings);
+  const camera = "ai.alphacompute.native.camera";
+  const preview = windowBlock(camera + "/.CameraActivity");
+  const hidden = windowBlock("AskAlphaOverlay", "isOnScreen=false isVisible=false");
+  const noFrame = "isOnScreen=true isVisible=true mViewVisibility=0x0";
+  expect(nativeHostAtRest(preview + hidden, camera)).toBe(true);
+  expect(nativeHostAtRest(preview + hidden + windowBlock("AskAlphaOverlay", noFrame), camera)).toBe(false);
+  expect(nativeHostAtRest(preview, surface)).toBe(false);
+  const resting = windowBlock(settings + "/.AlphaSettingsHubActivity") + hidden + windowBlock("AskAlphaOverlay");
+  expect(nativeHostAtRest(resting, settings)).toBe(true);
+  expect(nativeHostAtRest(resting + windowBlock(sheet, noFrame), settings)).toBe(false);
+  expect(hostResult("ok", [], []).verdict).toBe("pass");
+  expect(hostResult("ok", ["missing"], []).verdict).toBe("needs-setup");
+  const failed = hostResult("ok", ["missing"], ["lost focus"]);
+  expect(failed.verdict).toBe("fail");
+  expect(failed.evidence).toMatch(/lost focus.*missing/);
+});
+
+test('voice requires a current recorder and a visible stop control (spec/app/voice/index.md, "Story: Go where the conversation takes me")', () => {
+  const host = { left: 10, top: 20, right: 200, bottom: 100 };
+  const active = overlayState("mode=VOICE_ACTIVE voiceListening=true recorderStarted=true recorderReleased=false stop=[22,33][42,53]");
+  if (!active) throw new Error("missing voice state");
+  expect(active.recording).toBe(true);
+  expect(active.released).toBe(false);
+  expect(voiceControl(active, host, "stop")).toEqual({ x: 32, y: 43 });
+  expect(voiceControl(active, { ...host, top: 45 }, "stop")).toBeUndefined();
+  expect(voiceControl(active, host, "talk")).toBeUndefined();
+  expect(overlayState("mode=PILL voiceListening=true recorderReleased=false")?.recording).toBe(false);
+  expect(overlayState("mode=PILL voiceListening=false")?.released).toBe(false);
+  expect(overlayState("mode=PILL voiceListening=false voiceSpeaking=false recorderStarted=false recorderReleased=true")?.released).toBe(true);
+});
+
+test('screen replies exclude old messages and unreadable prompts (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+  const state = overlayState("mode=SHEET sheet=[0,729][1080,2993] composer=[163,1369][896,1454]");
+  if (!state) throw new Error("missing sheet");
+  expect(transcriptFrame(state)).toEqual({ left: 0, top: 729, right: 1080, bottom: 1369 });
+  for (const dump of ["", "composer=[163,729][896,800]", "composer=[0,2600][1090,2700]", "composer=[0,3000][990,3085]"]) {
+    const unstable = overlayState("mode=SHEET sheet=[0,729][1080,2993] " + dump);
+    if (!unstable) throw new Error("missing sheet");
+    expect(transcriptFrame(unstable)).toBeUndefined();
+  }
+  const prompt = "What is on my screen?";
+  expect(replyAfterPrompt("Files\nMessage Alpha", prompt)).toBe("");
+  expect(replyAfterPrompt([prompt, "Files", prompt, "Clock", "Message Alpha"].join("\n"), prompt)).toBe("Clock");
+});
+
+const visible = "isOnScreen=true isVisible=true mViewVisibility=0x0 frame=[70,1100][820,1260]";
+const windowBlock = (title: string, state = visible) => "\n  Window #1 Window{a1 u0 " + title + "}:\n    " + state + "\n";
+
+async function nativeRun(id: string, answer: (command: string) => string) {
+  const journey = NATIVE_CRITERIA.find(entry => entry.id === id);
+  const { serial } = flags;
+  if (!journey || !isSerial(serial)) throw new Error("Missing criterion or serial");
+  const shell = (command: string) => Promise.resolve().then(() => answer(command));
+  const unsupported = () => Promise.reject(new Error("Unexpected device input"));
+  const adb = { serial, shell, capture: async () => {}, host: unsupported, root: unsupported };
+  vi.useFakeTimers();
+  try {
+    const [result] = await Promise.all([
+      journey.run({ adb, outDir: ".", replyMs: 300, density: 1, height: 1400 }),
+      vi.runAllTimersAsync(),
+    ]);
+    return result;
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+test("a Files provider without a launcher opens its own picker and a wrong foreground still fails", async () => {
+  const google = "com.google.android.documentsui";
+  for (const replacement of [false, true]) {
+    const launched: string[] = [];
+    let foreground = "";
+    const result = await nativeRun("floats-other-apps", command => {
+      if (command.startsWith("pm list packages ")) return "package:" + command.split(" ").at(-1);
+      if (command.startsWith("cmd package resolve-activity ")) {
+        const pkg = command.split(" ").at(-1);
+        if (pkg === google) return command.includes("OPEN_DOCUMENT") ? google + "/.picker.PickActivity" : "No activity found";
+        if (pkg === "org.mozilla.firefox") return pkg + "/.Browser";
+        throw new Error("No provider");
+      }
+      if (command.startsWith("am start -W ")) {
+        launched.push(command);
+        foreground = command.includes(google) && !replacement ? google : "org.mozilla.firefox";
+        return "Status: ok";
+      }
+      if (command === "input tap 40 4" || command === "input keyevent KEYCODE_HOME") return "";
+      if (command.includes("mCurrentFocus")) return "mCurrentFocus=Window{42 u0 " + foreground + "/.Activity}";
+      if (command === "dumpsys window windows") return windowBlock("AskAlphaOverlay");
+      throw new Error("Unexpected command " + command);
+    });
+    expect(launched).toHaveLength(2);
+    expect(launched[1]).toContain("android.intent.action.OPEN_DOCUMENT");
+    expect(launched[1]).toContain(google + "/.picker.PickActivity");
+    expect(result.evidence).toContain("org.mozilla.firefox");
+    expect(result.evidence).toContain(google + " (file picker)");
+    expect(result.verdict).toBe(replacement ? "fail" : "pass");
+  }
+});
+
+test("the second Back requires both a live Core pill and a visible dock", async () => {
+  for (const variant of ["restored", "no service", "no dock", "sheet still visible", "unmeasured sheet"]) {
+    let detent = "";
+    let closed = false;
+    const result = await nativeRun("sheet-full-and-back", command => {
+      if (command === "dumpsys window windows") {
+        if (closed && variant === "no dock") return "";
+        if (closed && variant === "unmeasured sheet") return windowBlock("AskAlphaOverlay") + windowBlock(sheet, "isOnScreen=true isVisible=true");
+        if (detent || (closed && variant === "sheet still visible")) return windowBlock(sheet);
+        return windowBlock("AskAlphaOverlay");
+      }
+      if (command.startsWith("dumpsys activity service")) {
+        if (!detent) return closed && variant === "no service" ? "" : "mode=PILL sheet=none";
+        return "mode=SHEET sheetDetent=" + detent + " composer=[40,800][600,900] expand=[10,20][40,50]";
+      }
+      if (command === "input keyevent KEYCODE_HOME") return "";
+      if (command.startsWith("input swipe ")) detent = "HALF";
+      else if (command === "input tap 25 35") detent = "FULL";
+      else if (command === "input keyevent KEYCODE_BACK") {
+        closed = detent === "HALF";
+        detent = closed ? "" : "HALF";
+      } else throw new Error("Unexpected command " + command);
+      return "";
+    });
+    expect(result.verdict, result.evidence).toBe(variant === "restored" ? "pass" : "fail");
+  }
+});
+
+test.each([
+  ["offline Core", "", ""],
+  ["new resident", "servingEpoch=0", "servingEpoch=1"],
+  ["replacement process", "pid=17", "pid=18"],
+  ["changed interaction", "interactionGeneration=5", "interactionGeneration=6"],
+  ["another recording", "voiceGeneration=9", "voiceGeneration=10"],
+  ["missing evidence", "voiceGeneration=9", ""],
+])("cross-app recording checks its session before Stop with %s", async (_, before, after) => {
+  const input: string[] = [];
+  let active = false;
+  let started = false;
+  let host = "launcher";
+  let replacement = false;
+  const result = await nativeRun("voice-survives-app-switch", command => {
+    if (command.startsWith("pm list packages ")) return command.includes("firefox") ? "" : "package:" + command.split(" ").at(-1);
+    if (command.includes("mCurrentFocus")) return "mCurrentFocus=Window{42 u0 " + host + "/.Activity}";
+    if (command === "dumpsys window windows") return windowBlock("AskAlphaOverlay");
+    if (command.startsWith("dumpsys activity service")) {
+      const dump = "pid=17 interactionGeneration=5 servingEpoch=0 voiceGeneration=" + (started ? "9" : "8")
+        + " controlActive=false voicePaused=false turnInFlight=false attachments=0 voiceSpeaking=false "
+        + (active ? "mode=VOICE_ACTIVE composerBusy=true voiceListening=true recorderStarted=true recorderReleased=false stop=[190,1120][210,1140]"
+          : "mode=PILL composerBusy=false voiceListening=false recorderStarted=false recorderReleased=true talk=[90,1120][110,1140]");
+      if (active && host === notes && before && !replacement) {
+        replacement = true;
+        return dump.replace(before, after);
+      }
+      return dump;
+    }
+    if (replacement) input.push(command);
+    if (command === "input keyevent KEYCODE_HOME") host = "launcher";
+    else if (command === "input tap 100 1130") active = started = true;
+    else if (command === "input tap 200 1130") active = false;
+    else if (command.startsWith("am start -W ")) host = command.split(" -n ")[1].split("/")[0];
+    else if (command !== "input tap 40 4") throw new Error("Unexpected command " + command);
+    return "";
+  }).catch((error: unknown) => {
+    if (!replacement || !(error instanceof Error) || !error.message.startsWith("Voice session changed or unavailable.")) throw error;
+    return { verdict: "fail", evidence: error.message };
+  });
+  expect(started).toBe(true);
+  expect(replacement).toBe(Boolean(before));
+  expect(input).toEqual([]);
+  expect(result.verdict, result.evidence).toBe(before ? "fail" : "pass");
+  expect(active).toBe(Boolean(before));
+});
+
+test('the dock opens over Calendar and Back must restore its activity (spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone")', async () => {
+  const activity = "ai.alphacompute.native.calendar/ai.alphacompute.nativeapp.calendar.CalendarActivity";
+  for (const variant of ["restored", "wrong host", "other sheet", "did not close", "sheet without frame"]) {
+    let opened = false;
+    let backed = false;
+    const result = await nativeRun("calendar-dock-and-back", command => {
+      if (command === "input tap 40 4" || command.startsWith("am start -W ")) return "";
+      if (command.startsWith("input swipe ")) opened = true;
+      else if (command === "input keyevent KEYCODE_BACK" && opened) {
+        backed = true;
+        opened = variant === "did not close";
+      } else if (command === "dumpsys window windows") {
+        const remaining = backed && variant === "sheet without frame" ? windowBlock(sheet, "isOnScreen=true isVisible=true mViewVisibility=0x0") : "";
+        return windowBlock(activity) + windowBlock(opened ? sheet : "AskAlphaOverlay") + remaining;
+      } else if (command.includes("mCurrentFocus")) {
+        const focus = variant === "other sheet" ? "ai.alphacompute.os.overlay/.SheetActivity" : sheet;
+        return "mCurrentFocus=Window{42 u0 " + (opened ? focus : activity) + "}";
+      } else if (command.includes("topResumedActivity=")) {
+        return "topResumedActivity=ActivityRecord{42 u0 " + (opened && variant === "wrong host" ? notes : activity) + " t1}";
+      } else if (command.startsWith("dumpsys activity service")) {
+        return "windowType=2032 " + (opened ? "mode=SHEET sheet=[0,300][800,1200] composer=[30,600][620,670]" : "mode=PILL");
+      } else throw new Error("Unexpected command " + command);
+      return "";
+    });
+    expect(result.verdict, variant + ": " + result.evidence).toBe(variant === "restored" ? "pass" : "fail");
+  }
+});
+
+test('the lock screen must conceal both Core windows (spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone")', () => {
+  const locked = "isKeyguardShowing=true" + windowBlock("NotificationShade");
+  expect(lockedOverlayResult("isKeyguardShowing=true").verdict).toBe("fail");
+  expect(lockedOverlayResult(windowBlock("NotificationShade")).verdict).toBe("needs-setup");
+  expect(lockedOverlayResult(locked).verdict).toBe("pass");
+  for (const title of [sheet, "AskAlphaOverlay"]) {
+    const hidden = locked + windowBlock(title, "isOnScreen=false isVisible=false mViewVisibility=0x8");
+    expect(lockedOverlayResult(hidden).verdict).toBe("pass");
+    expect(lockedOverlayResult(hidden + windowBlock(title)).verdict).toBe("fail");
+    expect(lockedOverlayResult(hidden + " isVisible=true").verdict).toBe("fail");
+    expect(lockedOverlayResult(locked + windowBlock(title, "")).verdict).toBe("fail");
+  }
+});
+
+test('live inspection stops before it can disconnect an accessibility service (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const pkg = "ai.alphacompute.native.clock";
+  const dump = vi.fn(() => Promise.resolve(`<hierarchy><node package="${pkg}" text="World" bounds="[0,0][40,40]"/></hierarchy>`));
+  let services = "null\r\n0\r\n";
+  const adb = { shell: () => Promise.resolve(services), host: dump };
+  expect((await liveWindow(adb, pkg))?.has("World")).toBe(true);
+  for (const state of [`${core}/ai.alphacompute.control.AlphaAccessibilityService\n1\n`, "other/.Reader\n0\n", "null\n1\n", ""]) {
+    services = state;
+    await expect(liveWindow(adb, core)).rejects.toThrow(/accessibility services/);
+    await expect(liveWindow(adb, pkg)).rejects.toThrow(/accessibility services/);
+  }
+  expect(dump).toHaveBeenCalledTimes(1);
+  services = "\n0\n";
+  expect((await liveWindow(adb, pkg))?.has("World")).toBe(true);
+});
+
+test('live drafts require the exact host controls and an inert Continue (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+  const messages = liveStep("messages-draft");
+  const dialog = (choice: string, { recipient = "Alex", number = "", body = "" } = {}) => liveUi("ai.alphacompute.native.messages",
+    liveNode("New conversation") + liveNode("Cancel") + choice + liveField("Recipient", recipient)
+    + liveField("Phone number", number) + liveField("Message (optional)", body));
+  const disabled = liveNode("Continue", 'enabled="false"', "Button");
+  expect(messages.review).toBeUndefined();
+  expect(messages.after(dialog(disabled))).toBe(true);
+  const caption = liveNode("Continue", 'enabled="true" clickable="false"', "TextView");
+  const container = (enabled: boolean, content: string) =>
+    `<node class="android.view.View" bounds="[1,2][19,20]" clickable="true" enabled="${enabled}">${content}</node>`;
+  const compose = container(false, caption + liveNode("", 'enabled="true" clickable="false"', "Button"));
+  for (const index of [0, 1]) {
+    const beforeFill = liveStep("messages-draft", index);
+    expect(beforeFill.after(dialog(compose, { recipient: "" }))).toBe(true);
+    for (const saved of [dialog(compose), dialog(compose, { recipient: "", number: "12345" }), dialog(compose, { recipient: "", body: "Private draft" })]) {
+      expect(() => beforeFill.after(saved)).toThrow(/^(?!.*(?:Alex|12345|Private draft)).+$/s);
+    }
+  }
+  expect(messages.after(dialog(compose))).toBe(true);
+  const compact = (number: string, recipient: string, firstLabel = "Phone number") => liveUi("ai.alphacompute.native.messages",
+    liveNode("New conversation") + liveNode("", 'content-desc="Cancel"') + compose
+    + liveField(firstLabel, number) + liveField("Recipient", recipient) + liveField("Message (optional)"));
+  const before = liveStep("messages-draft", 0);
+  expect(before.after(compact("", ""))).toBe(true);
+  expect(() => before.after(compact("", "Saved"))).toThrow(/already contains text/);
+  expect(messages.after(compact("", "Alex"))).toBe(true);
+  expect(messages.after(compact("Alex", ""))).toBe(false);
+  expect(messages.after(compact("", "Alex", "Recipient"))).toBe(false);
+  expect(messages.after(compact("", "Alex", ""))).toBe(false);
+  expect(messages.after(liveUi("ai.alphacompute.native.messages",
+    liveNode("New conversation") + liveNode("Cancel") + compose + liveField("", "Alex") + liveField("") + liveField("")))).toBe(false);
+  expect(messages.after(dialog(container(true, caption)))).toBe(false);
+  expect(messages.after(dialog(container(false, "") + caption))).toBe(false);
+  expect(messages.after(dialog(container(false, container(true, caption))))).toBe(false);
+  expect(messages.after(dialog(compose + caption))).toBe(false);
+  for (const choice of [liveNode("Start"), liveNode("Continue"), liveNode("Continue", 'enabled="true"', "Button"), disabled + disabled]) {
+    expect(messages.after(dialog(choice))).toBe(false);
+  }
+  expect(messages.after(dialog(disabled, { number: "12345" }))).toBe(false);
+  const calendar = "ai.alphacompute.native.calendar";
+  const header = liveNode("December", 'content-desc="Open month picker"') + liveNode("New event");
+  const partial = liveUi(calendar, header + liveNode("Some events may be missing."));
+  expect(partial.has("Open month picker")).toBe(true);
+  expect(initialBlocker("Calendar", partial)).toContain("incomplete");
+  const day = liveJourneys.find((journey) => journey.id === "live-calendar-draft");
+  const today = header + liveNode("12", 'content-desc="Saturday, December 12, 2026, today"');
+  const warning = liveNode("Some events may be missing.");
+  const emptyTimeline = liveUi(calendar, today + warning + liveNode("Retry") + warning);
+  expect(day?.initial(emptyTimeline)).toBe(true);
+  const selected = (date: string) => '<node bounds="[1,2][20,34]" clickable="true" checked="true">'
+    + liveNode("", 'content-desc="' + date + '"') + "</node>";
+  const picker = liveUi(calendar, liveNode("Close month picker") + liveNode("Schedule") + selected("Tuesday, December 1, 2026, today"));
+  expect(liveUi("ai.alphacompute.native.clock", selected("Tuesday, December 1, 2026, today")).selectedDate).toBeUndefined();
+  expect(liveStep("calendar-month", 0).after(picker)).toBe(true);
+  const pick = liveStep("calendar-month", 1, picker);
+  expect(pick.prompt).toBe("Press Choose day 2");
+  const timeline = (date: string) => liveUi(calendar, header + liveNode("Today") + selected(date));
+  expect(pick.after(timeline("Wednesday, December 2, 2026"))).toBe(true);
+  expect(pick.after(timeline("Wednesday, December 2, 2026, has events"))).toBe(true);
+  expect(pick.after(timeline("Wednesday, December 2, 2026, today, has events"))).toBe(false);
+  expect(pick.after(timeline("Wednesday, December 2, 2026, Meeting"))).toBe(false);
+  expect(pick.after(timeline("Tuesday, December 2, 2025, has events"))).toBe(false);
+  expect(pick.after(timeline("Tuesday, December 1, 2026, today"))).toBe(false);
+  expect(pick.after(timeline("Monday, November 2, 2026"))).toBe(false);
+  expect(pick.after(picker)).toBe(false);
+  const strip = liveUi(calendar, header + selected("Tuesday, December 1, 2026, today")
+    + liveNode("", 'clickable="true" content-desc="Wednesday, December 2, 2026"'));
+  const choose = liveStep("calendar-week", 0, strip);
+  expect(choose.prompt).toBe("Press Choose date 2026-12-02");
+  expect(choose.after(timeline("Wednesday, December 2, 2026"))).toBe(true);
+  expect(choose.after(timeline("Thursday, December 3, 2026"))).toBe(false);
+  expect(choose.after(timeline("Wednesday, December 2, 2026, has events"))).toBe(true);
+  expect(choose.after(timeline("Wednesday, December 2, 2026, Meeting"))).toBe(false);
+  const practice = liveUi(calendar, header + selected("Saturday, December 12, 2026, today, has events") + warning
+    + liveNode("Willow practice") + liveNode("All day"));
+  expect(initialBlocker("Calendar", practice)).toBeUndefined();
+  expect(day?.initial(practice)).toBe(false);
+  const openPractice = liveStep("calendar-events", 1, practice);
+  const event = (date: string) => liveUi(calendar, liveNode("Close event") + liveNode("Edit event") + liveNode("Willow practice")
+    + liveNode(date) + liveNode("All day") + liveNode("Paper lantern 1"));
+  expect(openPractice.after(event("Sat, Dec 12"))).toBe(true);
+  expect(openPractice.after(event("Fri, Dec 11"))).toBe(false);
+  const searchResults = liveStep("calendar-events", -3);
+  const rows = "Search events\nVisible controls include Search events, Open event in position 1, Open event in position 2.";
+  expect(searchResults.reply.test(rows)).toBe(true);
+  expect(searchResults.reply.test(rows + " Willow exhibition")).toBe(false);
+  expect(searchResults.reply.test(rows.replace("position 2", "position 20"))).toBe(false);
+  const openResult = liveStep("calendar-events", -2);
+  expect(openResult.after(event("Sat, Dec 12"))).toBe(false);
+  expect(openResult.after(liveUi(calendar, liveNode("Close event") + liveNode("Willow exhibition") + liveNode("Paper lantern 2")))).toBe(true);
+  expect(initialBlocker("Calendar", emptyTimeline)).toBeUndefined();
+  expect(day?.initial(liveUi(calendar, today + warning + liveNode("Retry")))).toBe(false);
+  expect(day?.initial(liveUi(calendar, today + liveNode("Nothing scheduled today")))).toBe(true);
+  expect(initialBlocker("Calendar", liveUi(calendar, header + liveNode("Checking calendars…")))).toBeUndefined();
+  expect(liveUi(calendar, liveField("Open month picker")).has("Open month picker")).toBe(false);
+  const access = liveNode("Allow access to view and edit your phone contacts.");
+  const contacts = "ai.alphacompute.native.contacts";
+  expect(initialBlocker("Contacts", liveUi(contacts, access))).toBeUndefined();
+  expect(initialBlocker("Contacts", liveUi(contacts, access + liveNode("Allow")))).toContain("access");
+});
+
+test('Phone requires a successful read of empty Recents before testing the keypad (spec/app/phone/index.md, "Story: See my recent calls")', () => {
+  const phone = (...labels: string[]) => liveUi("ai.alphacompute.native.phone", labels.map((label) => liveNode(label)).join(""));
+  const access = "Allow Call Log access to show recent calls";
+  const keypad = liveJourneys.find(({ id }) => id === "live-phone-keypad");
+  for (const action of ["Allow", "Open Settings"]) {
+    const blocked = phone("Keypad", access, action);
+    expect(initialBlocker("Phone", blocked)).toContain("Call Log access");
+    expect(keypad?.initial(blocked)).toBe(false);
+  }
+  const failed = phone("Keypad", "Couldn’t load calls", "Retry call history");
+  expect(initialBlocker("Phone", failed)).toContain("could not read");
+  expect(keypad?.initial(failed)).toBe(false);
+  expect(initialBlocker("Phone", phone("Keypad", access))).toBeUndefined();
+  expect(initialBlocker("Phone", phone("Keypad", "Place call", access, "Allow"))).toBeUndefined();
+  const empty = phone("Keypad", "No recent calls");
+  expect(initialBlocker("Phone", empty)).toBeUndefined();
+  expect(keypad?.initial(empty)).toBe(true);
+});
+
+test('live journeys distinguish missing Files access and the opposite map style from failed actions (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+  const files = (nodes: string) => liveUi("ai.alphacompute.native.files", nodes);
+  const access = liveNode("Choose what Files can open");
+  expect(initialBlocker("Files", files(access))).toBeUndefined();
+  expect(initialBlocker("Files", files(access + liveNode("Allow all files access")))).toContain("access screen");
+  expect(initialBlocker("Files", files(liveNode("Files tools") + liveNode("Internal storage")))).toBeUndefined();
+  const map = (next: string, search = "") => liveUi("ai.alphacompute.native.maps",
+    liveField("Search", search) + liveNode("Zoom in") + liveNode("Zoom out") + liveNode(next));
+  expect(initialBlocker("Maps", map("Dark map"))).toContain("light style");
+  expect(initialBlocker("Maps", map("Dark map", "Paris"))).toBeUndefined();
+  expect(initialBlocker("Maps", map("Light map"))).toBeUndefined();
+
+  const list = liveStep("reminders-list", 2);
+  const reminders = (text: string, extra = "") => liveUi("ai.alphacompute.native.reminders",
+    liveNode("Reminders") + liveNode("Back") + liveNode("Sort and filter") + liveNode("All clear") + liveField("New reminder...", text) + extra);
+  expect(list.after(reminders(""))).toBe(true);
+  expect(list.after(reminders("unsent"))).toBe(false);
+  expect(list.after(reminders("", liveNode("New list")))).toBe(false);
+  expect(list.reply.test("Reminders\n\nVisible controls include Today, Scheduled, Reminders.")).toBe(false);
+  const menu = (...items: string[]) => liveUi("ai.alphacompute.native.reminders",
+    ["Due date", "All priorities", ...items].map((name) => liveNode(name)).join(""));
+  const report = liveStep("reminders-list", 4);
+  expect(report.after(menu("Show completed"))).toBe(true);
+  expect(report.reply.test("Sort and filter\n\nVisible controls include Due date, Show completed, All priorities.")).toBe(false);
+  const reopened = liveStep("reminders-list", 6);
+  expect(reopened.after(menu("Show completed"))).toBe(false);
+  expect(reopened.after(menu("Hide completed", "Show completed"))).toBe(false);
+  expect(reopened.after(menu("Hide completed"))).toBe(true);
+  expect(liveStep("reminders-list").after(reminders("", liveNode("Hide completed")))).toBe(false);
+  const matches = liveStep("reminders-search", 1);
+  const found = "Search reminders\n\nVisible controls include Search reminders, Clear, Open reminder in position 2.";
+  expect(matches.reply.test(found)).toBe(true);
+  expect(matches.reply.test(found + " Scratch note 02")).toBe(false);
+  expect(matches.reply.test(found + " Open reminder in position 17.")).toBe(false);
+  const scrolled = liveStep("reminders-scroll", 0);
+  const aboveKeyboard = "Search reminders\n\nVisible controls include Search reminders, Open reminder in position 13, Open reminder in position 14, Open reminder in position 15.";
+  expect(scrolled.reply.test(aboveKeyboard)).toBe(true);
+  for (const hidden of [1, 12, 16, 17]) expect(scrolled.reply.test(aboveKeyboard + " Open reminder in position " + hidden)).toBe(false);
+  const saved = (notes: string) => liveUi("ai.alphacompute.native.reminders", liveNode("Edit reminder") + liveNode("Back")
+    + liveNode("Save") + liveField("Title", "Orchid bench 02") + liveField("Notes", notes));
+  expect(liveStep("reminders-search", 2).after(saved("Scratch note 01"))).toBe(false);
+  expect(liveStep("reminders-return").after(saved("Scratch note 02"))).toBe(true);
+  const refresh = liveStep("workflows-filters");
+  const filters = (enabled: boolean, query = "") => liveUi("ai.alphacompute.native.workflows",
+    ["Close filters", "Filter workflows", "Type", "Status", "Done"].map((name) => liveNode(name)).join("")
+      + liveField("Search routines", query) + liveNode("Refresh workflows", `clickable="true" enabled="${enabled}"`, "Button"));
+  expect(refresh.after(filters(true))).toBe(true);
+  expect(refresh.after(filters(false))).toBe(false);
+  expect(refresh.after(filters(true, "Morning"))).toBe(false);
+});
+
+test('live drafts wait for the owner and the exact new receipt (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+  const decision = (label: string) => liveNode(label, 'enabled="true" clickable="true"', "Button");
+  const active = overlayState("mode=SHEET turnInFlight=true");
+  for (const [app, field, value, noun] of [
+    ["Calendar", "Title", "Planning", "event"],
+    ["Reminders", "Title", "Check calendar", "reminder"],
+    ["Reminders", "List name", "Weekend", "list"],
+    ["Contacts", "Name", "Kelly", "contact"],
+  ] as const) {
+    const step = liveStep(noun === "list" ? "reminders-list-draft" : app.toLowerCase() + "-draft");
+    const detail = value + "&#10;&#10;" + app + "&#10;&#10;This edits “" + field + "” in the open draft. It won’t save it.";
+    const card = liveNode("Ask Alpha sheet") + liveNode("Stop") + liveNode("Fill “" + field + "”") + liveNode(detail)
+      + decision("Decline") + decision("Approve");
+    const review = liveUi(core, card, step.review);
+    for (const wrong of [card.replace(value, "Other"), card.replace("Approve", "Decline"), card.replace('enabled="true"', 'enabled="false"'),
+      card.replace(decision("Decline"), liveNode("Other") + decision("Decline")), card + decision("Approve")]) {
+      expect(() => liveUi(core, wrong, step.review)).toThrow("Unexpected review");
+    }
+    expect(() => liveUi(core, card + liveNode("Private screen"), step.review)).toThrow("pending action");
+    expect(() => liveUi(core, card)).toThrow("Unexpected review");
+    const receipt = liveAnswer(liveNode("Filled the " + noun + " draft."));
+    expect(() => stableReply(step).observe(receipt, idleSheet)).toThrow("without the required owner review");
+    const answer = stableReply(step);
+    expect(answer.observe(review, active)).toBeUndefined();
+    expect(answer.observe(undefined, undefined)).toBeUndefined();
+    expect(answer.waiting).toBe(true);
+    expect(answer.observe(review, active)).toBeUndefined();
+    expect(answer.observe(liveAnswer(liveNode("Done.")), idleSheet)).toBeUndefined();
+    expect(answer.waiting).toBe(false);
+    expect(answer.observe(liveAnswer(liveNode("Done.")), idleSheet)).toBeUndefined();
+    expect(answer.observe(receipt, active)).toBeUndefined();
+    expect(answer.observe(receipt, idleSheet)).toBeUndefined();
+    expect(answer.observe(receipt, idleSheet)).toMatchObject({ description: "Minimize chat" });
+    expect(() => answer.observe(review, active)).toThrow("Unexpected review");
+  }
+});
+
+test('live replies settle only on repeated idle answers and keep private drafts withheld (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+  const step = liveStep("clock-city", 3);
+  const result = liveStep("clock-city");
+  const city = liveStep("clock-pin");
+  const choice = (name: string, checked: boolean) =>
+    `<node bounds="[1,2][20,34]" clickable="true" checkable="true" checked="${checked}" enabled="true">`
+    + liveNode("", `content-desc="${name}" selected="false" enabled="true" clickable="false"`) + "</node>";
+  const repeat = (days: readonly string[]) => liveUi("ai.alphacompute.native.clock",
+    ["New alarm", "Cancel", "Weekdays", "Every day"].map((name) => liveNode(name)).join("")
+    + ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+      .map((day) => choice("Repeat on " + day, days.includes(day))).join(""));
+  const monday = liveStep("clock-weekday", 2);
+  expect(monday.after(repeat(["Monday"]))).toBe(true);
+  expect(monday.after(repeat(["Monday", "Tuesday"]))).toBe(false);
+  expect(liveUi("ai.alphacompute.native.clock", liveNode("", 'content-desc="Repeat on Monday" selected="false" enabled="true"'))
+    .selected("Repeat on Monday")).toBeUndefined();
+  expect(liveStep("clock-weekday").after(repeat([]))).toBe(true);
+  const weekly = (mondayOn: boolean) => "New alarm\nVisible controls include "
+    + ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+      .map((day) => "Repeat on " + day + (day === "Monday" && mondayOn ? " (on)" : " (off)")).join(", ") + ".";
+  expect(liveStep("clock-weekday", 3).reply.test(weekly(true))).toBe(true);
+  expect(liveStep("clock-weekday", 3).reply.test(weekly(false))).toBe(false);
+  expect(liveStep("clock-weekday").reply.test(weekly(false))).toBe(true);
+  const durations = (current: string, extra = "") => liveUi("ai.alphacompute.native.clock", liveNode("Close snooze duration")
+    + ["5m", "10m", "15m", "20m", "30m"].map((label) => choice(label, current === label)).join("") + extra);
+  const lengthPicker = liveStep("clock-snooze", 1);
+  expect(lengthPicker.after(durations("10m"))).toBe(true);
+  expect(lengthPicker.after(durations("15m"))).toBe(false);
+  expect(lengthPicker.after(durations("10m", liveNode("Vibrate")))).toBe(false);
+  const pkg = "ai.alphacompute.native.files";
+  const rows = [1, 2, 3].map((index) => '<node clickable="true" bounds="[0,' + (index - 1) * 60 + '][200,' + index * 60 + ']">'
+    + liveNode("Row 0" + index) + "</node>").join("");
+  const tree = "<hierarchy>" + (liveNode("AlphaRows5594") + liveNode("Parent folder") + rows)
+    .replaceAll("<node ", `<node package="${pkg}" `) + "</hierarchy>";
+  const bar = { top: 120, bottom: 198, left: 10, right: 190 };
+  const list = parseLiveWindow(tree, pkg, undefined, bar);
+  const atBar = liveStep("files-clearance", 0, list);
+  const clear = "Files\nVisible controls include Parent folder, Files options, Open folder in position 1, Open folder in position 2";
+  expect(atBar.reply.test(clear + ".")).toBe(true);
+  expect(atBar.reply.test(clear + ", Open folder in position 3.")).toBe(false);
+  expect(parseLiveWindow(tree, pkg)?.lastVisibleFolder).toBeUndefined();
+  const folders = liveStep("files-scroll", 0);
+  const shown = "Files\nVisible controls include Parent folder, Open folder in position 61.";
+  expect(folders.reply.test(shown)).toBe(true);
+  expect(folders.reply.test(shown + " Row 61")).toBe(false);
+  expect(folders.reply.test(shown + " Open folder in position 1.")).toBe(false);
+  const child = (label: string) => liveUi("ai.alphacompute.native.files", liveNode(label) + liveNode("Parent folder") + liveNode("Empty folder"));
+  expect(liveStep("files-scroll", 1).after(child("Row 61"))).toBe(true);
+  expect(liveStep("files-scroll", 1).after(child("Row 62"))).toBe(false);
+  const callIcon = '<node class="android.view.View" bounds="[2,4][12,16]" content-desc="Place call" enabled="true" clickable="false"/>';
+  const call = (enabled: string, caption = callIcon) =>
+    `<node class="android.view.View" bounds="[1,2][19,20]" clickable="true" ${enabled}>`
+    + caption + liveNode("", 'enabled="true" clickable="false"', "Button") + "</node>";
+  const off = call('enabled="false"');
+  const on = call('enabled="true"');
+  const dial = (readout: string, control: string, extra = "") => liveUi("ai.alphacompute.native.phone",
+    ["*", "#", "2"].map((label) => liveNode(label)).join("") + control
+    + liveNode(readout, 'enabled="true" clickable="false"', "HorizontalScrollView") + extra);
+  const erase = liveNode("", 'content-desc="Backspace" enabled="true" clickable="true"', "Button");
+  const dialed = liveStep("phone-keypad", 2);
+  const cleared = liveStep("phone-keypad", 3);
+  expect(dialed.after(dial("2", on, erase))).toBe(true);
+  expect(cleared.after(dial("", off))).toBe(true);
+  expect(dialed.after(dial("", on, erase + liveNode("2")))).toBe(false);
+  expect(dialed.after(dial("2", off, erase))).toBe(false);
+  expect(dialed.after(dial("2", on))).toBe(false);
+  expect(cleared.after(dial("9", off))).toBe(false);
+  for (const unknown of [call(""), callIcon, on + off, call('enabled="false"', callIcon + liveNode("Other"))]) {
+    expect(cleared.after(dial("", unknown))).toBe(false);
+    expect(dialed.after(dial("2", unknown, erase))).toBe(false);
+  }
+  expect(cleared.after(dial("", on))).toBe(false);
+  const pass = (title: string) => liveUi("ai.alphacompute.native.wallet", liveNode("Add to Passes") + liveNode("Close add pass")
+    + liveNode("Pass title") + liveField("", title));
+  expect(liveStep("wallet-sections", 3).after(pass("Existing title"))).toBe(false);
+  expect(liveStep("wallet-sections", 3).after(pass(""))).toBe(true);
+  const passes = liveStep("wallet-sections", 1);
+  expect(liveUi(core, liveField("Message Alpha", "Press Passes &amp; Cards")).field?.text).toBe(passes.prompt);
+  expect(liveUi(core, liveField("Message Alpha", "&amp;#10;")).field?.text).toBe("&#10;");
+  expect(passes.after(liveUi("ai.alphacompute.native.wallet", liveNode("Crypto")
+    + liveNode("", 'content-desc="Passes &amp; Cards"') + liveNode("Add pass") + liveNode("No passes yet")))).toBe(true);
+  const contact = (phone: boolean, email: boolean) => liveUi("ai.alphacompute.native.contacts",
+    liveNode("New contact") + liveNode("Cancel") + liveNode("Save") + liveField("").repeat(8)
+    + choice("Phone Mobile", !phone) + choice("Phone Work", phone)
+    + choice("Email Personal", !email) + choice("Email Work", email));
+  expect(liveStep("contacts-types", 2).after(contact(true, false))).toBe(true);
+  expect(liveStep("contacts-types", 2).after(contact(false, true))).toBe(false);
+  expect(liveStep("contacts-types").after(contact(true, true))).toBe(true);
+  const clip = (time: string, playing = false) => liveUi("ai.alphacompute.native.photos",
+    ["AlphaSeekLab5594.mp4", "Close photo", "Video position", playing ? "Pause" : "Play", time, "0:12"]
+      .map((name) => liveNode(name)).join(""));
+  const position = liveStep("photos-seek", 1);
+  expect(position.after(clip("0:08"))).toBe(true);
+  expect(position.after(clip("0:08", true))).toBe(false);
+  expect(position.after(clip("0:01"))).toBe(false);
+  expect(liveStep("photos-seek", 2).after(clip("0:01"))).toBe(true);
+  expect(liveStep("photos-seek", 0).reply.test("Photo viewer\nVisible controls include Play, Video position, AlphaSeekLab5594.mp4.")).toBe(false);
+  const current = (nodes: string) => liveUi("ai.alphacompute.native.clock", liveNode("Add city") + liveNode("London") + nodes);
+  const picker = current(liveField("Search cities", "London") + liveNode("Close add city") + liveNode("Clear search"));
+  expect(result.after(picker)).toBe(true);
+  expect(result.reply.test("Add city\n\nVisible controls include Search cities, Add city in result position 10.")).toBe(false);
+  expect(result.reply.test("Add city\n\nVisible controls include Search cities, Add city in result position 1.")).toBe(true);
+  expect(city.after(picker)).toBe(false);
+  expect(city.after(current(liveNode("Paris options")))).toBe(false);
+  expect(city.after(current(liveNode("London options")))).toBe(true);
+  const clockReply = stableReply(step);
+  const day = liveStep("calendar-events", 0);
+  const reading = stableReply(day);
+  const half = overlayState("mode=SHEET sheetDetent=HALF turnInFlight=false");
+  const controls = liveNode("Calendar day\n\nVisible controls include Open month picker, New event, Open event in position 1.");
+  expect(reading.observe(liveAnswer(controls), half)).toBeUndefined();
+  expect(reading.needsSpace).toBe(true);
+  expect(reading.observe(liveAnswer(liveNode("Another question") + controls), half)).toBeUndefined();
+  expect(reading.needsSpace).toBe(false);
+  const whole = liveAnswer(liveNode(day.prompt) + controls);
+  expect(reading.observe(whole, idleSheet)).toBeUndefined();
+  expect(reading.observe(whole, idleSheet)).toBeDefined();
+  const answer = (suffix: string) => liveAnswer(liveNode(step.prompt) + liveNode("Add city is open in Clock. " + suffix));
+  const exact = answer("Field “Search cities”.");
+  for (const dump of ["mode=SHEET turnInFlight=true", "mode=SHEET", "mode=SHEET turnInFlight=unknown", "mode=PILL turnInFlight=false"]) {
+    expect(clockReply.observe(exact, idleSheet)).toBeUndefined();
+    expect(clockReply.observe(exact, overlayState(dump))).toBeUndefined();
+  }
+  const superseded = liveAnswer(liveNode(step.prompt) + liveNode("Add city is open in Clock. Field “Search cities”.") + liveNode("Stopped."));
+  expect(clockReply.observe(superseded, idleSheet)).toBeUndefined();
+  expect(clockReply.observe(superseded, idleSheet)).toBeUndefined();
+  expect(clockReply.observe(answer("Field"), idleSheet)).toBeUndefined();
+  expect(clockReply.observe(answer('Field "Search cities".'), idleSheet)).toBeUndefined();
+  expect(clockReply.observe(exact, idleSheet)).toBeUndefined();
+  expect(clockReply.observe(exact, idleSheet)).toMatchObject({ description: "Minimize chat" });
+  const privateReply = stableReply(liveStep("assistant-draft"));
+  expect(() => privateReply.observe(liveAnswer(liveNode("Other", 'content-desc="Morning"')), overlayState("mode=SHEET turnInFlight=true"))).toThrow("echoed");
+  const disclosure = liveNode("Alpha Cloud", `resource-id="${core}:id/alpha_overlay_inference_notice"`);
+  const receipt = liveAnswer(liveNode("Filled Message Alpha in the Assistant app.") + disclosure);
+  expect(privateReply.observe(receipt, idleSheet)).toBeUndefined();
+  expect(privateReply.observe(receipt, idleSheet)).toBeDefined();
+  const address = liveStep("browser-address", 2);
+  const filled = stableReply(address);
+  const done = (prompt: string) => liveAnswer(liveNode(prompt) + liveNode("Done."));
+  expect(() => filled.observe(done(address.prompt), idleSheet)).toThrow("echoed");
+  expect(filled.observe(done("Press Edit address"), idleSheet)).toBeUndefined();
+  expect(filled.observe(done("Press Edit address"), idleSheet)).toBeUndefined();
+  expect(filled.observe(done("Fill Address"), idleSheet)).toBeUndefined();
+  expect(filled.observe(done("Fill Address"), idleSheet)).toBeDefined();
+  const browser = (value: string) => liveUi("ai.alphacompute.native.browser", liveNode("Address")
+    + liveField("", value) + liveNode("Cancel editing") + liveNode("Clear address"));
+  expect(address.after(browser("orchid.invalid"))).toBe(true);
+  expect(address.after(browser("other.invalid"))).toBe(false);
+  const readAddress = liveStep("browser-address", 3).reply;
+  expect(readAddress.test("Edit address\nVisible controls include Clear address, Cancel editing, Address.")).toBe(true);
+  expect(readAddress.test("Edit address\nVisible controls include Clear address, Cancel editing.")).toBe(false);
+  expect(readAddress.test("Edit address\nVisible controls include Address, Clear address, Cancel editing. orchid.invalid")).toBe(false);
 });

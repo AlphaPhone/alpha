@@ -83,7 +83,7 @@ export service TelegramDesk {
   chatCan(event: ConversationMachine.Event): boolean
   chat(event: ConversationMachine.Event): void!!
   step(step: TelegramStep): void!!
-  signOut(): void!!
+  signOut(session: string): void!!
   /** Search the chats and messages for what the owner typed, once typing pauses. */
   search(text: string, read?: TelegramListRead): void!!
   /** Search messages inside one open chat via the existing `/api/telegram/account/search?chat=...` route. */
@@ -92,7 +92,7 @@ export service TelegramDesk {
   clearChatSearch(): void!!
   /** Drops a search still waiting for typing to pause, so it never goes out once Telegram has left the front. */
   retireSearch(): void!!
-  findPerson(name: string): void!!
+  findPerson(name: string, session: string): void!!
   /** Load peer profile bio, counts, and paginated group members for `chat`. */
   loadProfile(chat: string, options?: { readonly append?: boolean; readonly offset?: number; readonly limit?: number }): void!!
   /** Clear the currently loaded peer profile sheet state. */
@@ -124,7 +124,7 @@ function clientOver(agent: Reached): TelegramAccountClient {
   })
 }
 
-function photoAccount(status: Status | undefined): string {
+export function telegramSession(status: Status | undefined): string {
   if (status?.user === undefined || !telegramShowsChats(status.auth.stage)) return ""
   return `${status.user.id}:${status.auth.account}:${status.auth.credentialRev}`
 }
@@ -437,7 +437,7 @@ function makeMediaReaders(deps: {
     effect readMedia(chat, message, id) {
       if (chat === telegramServiceAccount) return
       const photoSession = getPhotoSession()
-      if (photoSession === "" || photoAccount(shown.get().status) !== photoSession) return
+      if (photoSession === "" || telegramSession(shown.get().status) !== photoSession) return
       const generation = getPhotoGeneration()
       const key = mediaKey(chat, message)
       const existing = media.get().get(key)
@@ -473,7 +473,7 @@ function makeMediaReaders(deps: {
     // spec/app/telegram/index.md, "A Telegram photo belongs to the current sign-in and photo version"
     effect readPhotos(wanted) {
       const photoSession = getPhotoSession()
-      if (photoSession === "" || photoAccount(shown.get().status) !== photoSession) return
+      if (photoSession === "" || telegramSession(shown.get().status) !== photoSession) return
       const generation = getPhotoGeneration()
       const versions = new Map(wanted)
       const cached = photos.get()
@@ -558,7 +558,7 @@ const made = effect {
   // spec/app/telegram/index.md, "The chats show only while the agent says the account is signed in, and sign-in shows otherwise"
   effect function took(status: Status): void!! {
     const signedIn = telegramShowsChats(status.auth.stage)
-    const changedAccount = setPhotoAccount(photoAccount(status))
+    const changedAccount = setPhotoAccount(telegramSession(status))
     const generation = photoGeneration
     if (changedAccount) typed += 1
     if (changedAccount && (try lists.view()).state.credentialRev > 0) try lists.send({ type: "sessionChanged", credentialRev: 0, signedIn: false })
@@ -578,7 +578,7 @@ const made = effect {
       status,
       absent: false,
       unreachable: false,
-      ...(changedAccount ? { found: undefined, chatFound: undefined, chatSearching: false, person: undefined, profile: undefined, profileLoading: false, profileError: undefined, meAbout: undefined, pinnedByChat: {}, openedFrom: undefined, botCommands: [] } : {}),
+      ...(changedAccount ? { found: undefined, chatFound: undefined, chatSearching: false, person: undefined, missing: false, profile: undefined, profileLoading: false, profileError: undefined, meAbout: undefined, pinnedByChat: {}, openedFrom: undefined, botCommands: [] } : {}),
       proposal: proposals === undefined ? (signedIn && !changedAccount ? shown.get().proposal : undefined) : proposals.pending,
     })
   }
@@ -684,9 +684,11 @@ const made = effect {
       try show({ asking: false })
       if (status !== undefined) try took(status)
     },
-    effect signOut() {
+    effect signOut(session) {
+      if (session === "" || session !== photoSession) return
+      const generation = photoGeneration
       const status = client.signOut() catch () => undefined
-      if (status !== undefined) try took(status)
+      if (generation === photoGeneration && status !== undefined) try took(status)
     },
     effect retireSearch() {
       typed += 1
@@ -735,7 +737,8 @@ const made = effect {
       }
       try Effect.all([listed, matched], { concurrency: "unbounded" })
     },
-    effect findPerson(name) {
+    effect findPerson(name, session) {
+      if (session === "" || session !== photoSession) return
       const generation = photoGeneration
       const person = name.trim() === "" ? undefined : client.resolve(name.trim()) catch () => undefined
       if (generation !== photoGeneration) return
@@ -810,7 +813,7 @@ function visibleTelegram<A>(select: (shown: TelegramShown) => A, run: (desk: Tel
     const visible = Stream.concat(Stream.fromEffect(device.showing()), device.visible)
     const wanted = Stream.changesWith(Stream.map(Stream.zipLatest(Stream.zipLatest(shell.changes, visible), shelfChanges(desk.shown)), ([[where, front], shown]) =>
       front && where.textAsk.tag === "NoTextAsk" && showing(where, "Telegram")
-        ? { account: photoAccount(shown.status), value: select(shown) } : undefined),
+        ? { account: telegramSession(shown.status), value: select(shown) } : undefined),
       (before, after) => JSON.stringify(before) === JSON.stringify(after))
     try Stream.runDrain(Stream.switchMap(wanted, (plan) => plan === undefined || plan.account === "" ? Stream.empty : Stream.fromEffect(run(desk, plan.value))))
   }, name)
@@ -823,11 +826,11 @@ const pictures = visibleTelegram(wantedPhotos, (desk, peers) => desk.readPhotos(
 const inlineMedia = visibleTelegram(
   (shown) => shown.conversation.state.chat,
   (desk, chat) => chat === "" ? Effect.void : Effect.scoped(effect {
-    const account = photoAccount(desk.shown.get().status)
+    const account = telegramSession(desk.shown.get().status)
     const launched = new Set<string>()
     const wanted = Stream.changesWith(
       Stream.map(shelfChanges(desk.shown), (shown) =>
-        photoAccount(shown.status) === account && shown.conversation.state.chat === chat
+        telegramSession(shown.status) === account && shown.conversation.state.chat === chat
           ? wantedInlineMedia(shown)
           : []),
       (before, after) => JSON.stringify(before) === JSON.stringify(after),

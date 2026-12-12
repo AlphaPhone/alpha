@@ -11,6 +11,7 @@ import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
+import ai.alphacompute.nativeapp.common.ui.AlphaCoreWaitingScreen
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
 import android.app.Application
@@ -20,10 +21,6 @@ import android.provider.AlarmClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -34,8 +31,8 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
@@ -97,6 +94,8 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
     private var displayedState: WorkflowsUiState? = null
     private val screenFrames = WorkflowsScreenFrames()
     private val placements = ScreenPlacements(WorkflowLayer.LIST) { currentScreen() }
+    private data class PlacedRoutine(val owner: WorkflowsUiState, val routine: RoutineItem, val coordinates: LayoutCoordinates)
+    private val placedRoutines = mutableMapOf<Int, PlacedRoutine>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -120,9 +119,7 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
             val observed = transport.ownerSession.collectAsState().value
             if (current == null || current.session !== observed) {
                 AlphaAppTheme {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        TextButton(onClick = transport::connect) { Text("Waiting for Alpha. Retry") }
-                    }
+                    AlphaCoreWaitingScreen(onRetry = transport::connect)
                 }
                 return@setContent
             }
@@ -171,7 +168,11 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
                     onSelectTab = store::selectTab,
                     onSearchChange = store::updateSearch,
                     onRefresh = { sessionScope.launch { store.refreshAll() } },
-                    onOpenRoutine = { id -> sessionScope.launch { store.openRoutineDetail(id) } },
+                    onOpenRoutine = { id -> store.launchRoutineDetail(sessionScope, id) },
+                    onRoutinePlaced = { position, routine, coordinates ->
+                        placedRoutines[position] = PlacedRoutine(uiState, routine, coordinates)
+                        currentScreen()
+                    },
                     onCloseRoutine = store::closeRoutineDetail,
                     onReviewRoutine = { action ->
                         if (isActivityResumed && account?.store === store) store.reviewRoutine(uiState, action)
@@ -248,7 +249,7 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
         }
         if (verified != null) {
             WorkflowsAgentOpenHandler.apply(current.store, verified) { id ->
-                current.scope.launch { current.store.openRoutineDetail(id) }
+                current.store.launchRoutineDetail(current.scope, id)
             }
         }
     }
@@ -281,17 +282,34 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
         currentScreen()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        currentScreen()
+    }
+
     override fun currentScreen(): WorkflowsScreenFrame? {
+        placedRoutines.values.removeAll { !it.coordinates.isAttached }
         val state = displayedState?.takeIf {
             topResumed && isActivityResumed && it === account?.store?.uiState?.value
         }
-        val visible = state?.layer()?.let(placements::visible).orEmpty()
-        return screenFrames.capture(state, visible).also(::screenRendered)
+        val visible = state?.layer()?.let { placements.visible(it) }.orEmpty()
+        val rows = if (state?.offersRoutineRows() != true) emptyList() else {
+            val bottom = rowViewportBottom()
+            placedRoutines.mapNotNull { (position, placed) ->
+                if (placed.owner !== state) return@mapNotNull null
+                val bounds = placed.coordinates.boundsInWindow()
+                if (bounds.isEmpty || bounds.width + 1 < placed.coordinates.size.width ||
+                    bounds.height + 1 < placed.coordinates.size.height || bounds.bottom > bottom
+                ) return@mapNotNull null
+                MountedRoutineRow(position, placed.routine, placed.coordinates)
+            }.sortedBy { it.position }
+        }
+        return screenFrames.capture(state, visible, rows).also(::screenRendered)
     }
 
     override fun describeScreen(state: WorkflowsScreenFrame) =
-        account?.store?.takeIf { topResumed && isActivityResumed && it.uiState.value === state.state }
-            ?.workflowsScreenSurface(state, screenFrames)
+        account?.takeIf { topResumed && isActivityResumed && it.store.uiState.value === state.state }
+            ?.let { it.store.workflowsScreenSurface(state, screenFrames, it.scope) }
 
     private fun launchClockAlarms() {
         val alarmIntent = Intent(AlarmClock.ACTION_SHOW_ALARMS).apply {

@@ -623,11 +623,17 @@ const browserUpdates = started(effect {
 }, "refreshing an open browser photo")
 
 // spec/app/photos/viewer.md, "A restart forgets the viewer but keeps the save; a save still on its way is no longer trusted, and is looked up"
-/** Origin-aware records already fit the widened viewer shape. The earlier encoding predates origin and resumes only the save. */
+/** Earlier players could keep playing at the clip boundary. Records from before origin resume only the save. */
 effect function viewerRecord(raw: string | undefined): (string | undefined)!! {
   if (raw === undefined) return undefined
   const previous = Effect.try({ try: () => JSON.parse(raw) as unknown, catch: () => undefined }) catch () => undefined
-  if (typeof previous !== "object" || previous === null || "origin" in previous) return raw
+  if (typeof previous !== "object" || previous === null) return raw
+  if ("origin" in previous) {
+    if (!("playing" in previous) || previous.playing !== true) return raw
+    const paused = Viewer.parseState({ ...previous, playing: false })
+    if (paused === undefined || paused.kind !== "Clip" || !Viewer.shown(paused) || paused.position !== Viewer.upTo(paused)) return raw
+    return JSON.stringify(paused)
+  }
   if (!("save" in previous && "attempts" in previous && "lookup" in previous && "found" in previous)) return raw
   const state = Viewer.parseState({
     ...Viewer.initial, save: previous.save, attempts: previous.attempts, lookup: previous.lookup, found: previous.found,

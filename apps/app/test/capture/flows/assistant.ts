@@ -620,14 +620,14 @@ export const assistant: AreaFlows = {
       stories: ['spec/app/assistant/context.md, "Story: Know when my words leave the phone"'],
       async run(capture) {
         const { page } = capture;
-        const disclosure = "Prompts and the context you share go to Alpha Cloud.";
+        const provider = page.locator("[data-alpha-inference]").filter({ visible: true, hasText: /^Alpha Cloud$/u });
         await openChat(page);
-        await shows(page, disclosure);
+        await provider.waitFor({ timeout: 20_000 });
         await capture.shot("Alpha Cloud named in an empty chat");
         await send(page, "Plan my week");
         await shows(page, "You said: Plan my week");
         await field(page).fill("What about Friday?");
-        await shows(page, disclosure);
+        await provider.waitFor({ timeout: 20_000 });
         await capture.shot("The next draft beside the same hosted destination");
       },
     },

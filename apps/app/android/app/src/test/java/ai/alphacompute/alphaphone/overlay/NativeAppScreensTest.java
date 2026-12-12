@@ -94,6 +94,13 @@ public final class NativeAppScreensTest {
             assertNull(AlphaNativeScreen.Offer.parse(component(view), actions, 1));
             String fieldName = "telegram-conversation".equals(layer) ? "Search messages in chat" : "Search Telegram";
             actions.add(action(view, layer, field(fieldName)));
+        } else if ("photos-viewer".equals(layer) && field("Video position").equals(control)) {
+            var photos = component(view);
+            assertNull(AlphaNativeScreen.Offer.parse(photos, actions, 1));
+            var pause = action(view, layer, button("Pause"));
+            assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(actions.get(0), pause), 1));
+            actions.add(action(view, layer, button("Play")));
+            assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(actions.get(0), actions.get(1), pause), 1));
         } else if ("browser-find".equals(layer)) {
             if (!"Find in page".equals(control.label())) actions.add(action(view, layer, field("Find in page")));
             if (!"Close find in page".equals(control.label())) actions.add(action(view, layer, button("Close find in page")));
@@ -166,6 +173,10 @@ public final class NativeAppScreensTest {
         assertNotNull(parse("calendar", "calendar-month", button("Schedule")));
         assertNull(parse("calendar", "calendar-agenda", button("Schedule")));
         assertNotNull(parse("reminders", "reminders-overview", button("Scheduled")));
+        assertNotNull(parse("reminders", "reminders-overview", button("Reminders")));
+        assertNull(parse("reminders", "reminders-list", button("Reminders")));
+        assertNull(parse("reminders", "reminders-overview", field("Reminders")));
+        assertNull(parse("reminders", "reminders-overview", button("Private errands")));
         assertNotNull(parse("maps", "maps-main", button("Zoom in")));
         assertNotNull(parse("photos", "photos-album", button("Back to albums")));
         assertNull(parse("photos", "photos-albums", button("Back to albums")));
@@ -178,11 +189,11 @@ public final class NativeAppScreensTest {
             String layer = pattern.substring(0, pattern.indexOf(':'));
             String view = layer.substring(0, layer.indexOf('-'));
             String prefix = pattern.substring(pattern.indexOf(':') + 1) + " in position ";
-            for (String number : List.of("1", "60")) {
+            for (String number : List.of("1", "60", "61", "999999999")) {
                 assertNotNull(layer, parse(view, layer, button(prefix + number)));
                 assertNull(layer, parse(view, layer, field(prefix + number)));
             }
-            for (String number : List.of("0", "01", "61", "1 extra", "999999999999999")) {
+            for (String number : List.of("0", "01", "1000000000", "1 extra", "999999999999999")) {
                 assertNull(layer, parse(view, layer, button(prefix + number)));
             }
         }

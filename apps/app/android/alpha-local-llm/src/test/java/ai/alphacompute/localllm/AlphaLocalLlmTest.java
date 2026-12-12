@@ -36,6 +36,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -161,6 +162,7 @@ public final class AlphaLocalLlmTest {
         byte[] payload = "GGUF-LOCAL-GEMMA-4-TEST-WEIGHTS-0123456789ABCDEF".repeat(64).getBytes(StandardCharsets.UTF_8);
         String expectedSha = sha256(payload);
         AtomicBoolean metered = new AtomicBoolean(true);
+        AtomicBoolean unknown = new AtomicBoolean(false);
         AtomicBoolean releaseCalled = new AtomicBoolean(false);
         AtomicInteger rangeRequests = new AtomicInteger(0);
 
@@ -179,7 +181,10 @@ public final class AlphaLocalLlmTest {
 
         AlphaLocalModelManager manager = new AlphaLocalModelManager(
             tempDir.toFile(),
-            metered::get,
+            () -> {
+                if (unknown.get()) throw new SecurityException("No network state");
+                return metered.get();
+            },
             new AlphaLocalModelManager.DeviceMetricsProvider() {
                 @Override public long totalRamMb() { return 7326L; }
                 @Override public long freeDiskMb() { return 50_000L; }
@@ -200,6 +205,12 @@ public final class AlphaLocalLlmTest {
         }
 
         metered.set(false);
+        unknown.set(true);
+        assertEquals(AlphaLocalModelManager.ERROR_METERED_NETWORK,
+            assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () ->
+                manager.downloadBlockingForTest(entry, "https://example.invalid/model.gguf", payload.length,
+                    expectedSha, false, null)).code);
+        unknown.set(false);
         File partial = manager.partialFile(entry);
         assertTrue(partial.getParentFile().mkdirs());
         Files.write(partial.toPath(), Arrays.copyOfRange(payload, 0, 128));
@@ -256,6 +267,273 @@ public final class AlphaLocalLlmTest {
         assertEquals(entry.id(), manager.delete(entry.id()).getString("deletedModelId"));
         assertFalse(manager.modelBundleDir(entry.id()).exists());
         assertEquals("present", new String(Files.readAllBytes(keep.resolve("weights")), StandardCharsets.UTF_8));
+    }
+
+    // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+    @Test public void localFetchRespectsRamAndOwnerStopsAcrossRestartsAndPartialResumes() throws Exception {
+        var entry = AlphaLocalLlmCatalog.defaultChatModel();
+        var root = Files.createTempDirectory("alpha-local-recovery-").toFile();
+        var metered = new AtomicBoolean(false);
+        var ram = new AtomicInteger(entry.minRamMb() - 1);
+        var disk = new AtomicInteger(9000);
+        var metrics = new AlphaLocalModelManager.DeviceMetricsProvider() {
+            @Override public long totalRamMb() { return ram.get(); }
+            @Override public long freeDiskMb() { return disk.get(); }
+        };
+        var transfers = new AtomicInteger();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var resumed = new CountDownLatch(1);
+        long partialBytes = 1024L * 1024L * 1024L;
+        AlphaLocalModelManager.HttpRangeTransport transport = (url, offset) -> {
+            assertEquals(partialBytes, offset);
+            switch (transfers.incrementAndGet()) {
+                case 1 -> {
+                    entered.countDown();
+                    try {
+                        release.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException cancelled) {
+                        try {
+                            release.await(5, TimeUnit.SECONDS);
+                        } catch (InterruptedException again) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                }
+                case 3 -> resumed.countDown();
+            }
+            throw new IOException("Offline transfer");
+        };
+        var manager = new AlphaLocalModelManager(root, metered::get, metrics, transport);
+        manager.setMode("local", entry.id());
+        var partial = manager.partialFile(entry).toPath();
+        Files.createDirectories(partial.getParent());
+        createSparseFile(partial, partialBytes);
+        manager.fetchSelectedWhenLocal();
+        var refused = assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () ->
+            manager.startDownload(entry.id(), true, null));
+        assertEquals(AlphaLocalInferenceHost.ERROR_INSUFFICIENT_MEMORY, refused.code);
+        assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () ->
+            manager.downloadBlocking(entry.id(), true, null));
+        assertEquals(0, transfers.get());
+        ram.set(entry.minRamMb());
+        disk.set((int) entry.requiredDiskMb() - 1024);
+        assertTrue(findCatalogModel(manager.statusJson(true, null).getJSONArray("models"), entry.id())
+            .getJSONObject("fit").getBoolean("fits"));
+        var stopped = new CountDownLatch(1);
+        manager.startDownload(entry.id(), false, progress -> {
+            if ("cancelled".equals(progress.phase())) stopped.countDown();
+        });
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            assertTrue(manager.cancelDownload(entry.id()));
+            var busy = assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () ->
+                manager.startDownload(entry.id(), true, null));
+            assertEquals("DOWNLOAD_STOPPING", busy.code);
+        } finally {
+            release.countDown();
+        }
+        assertTrue(stopped.await(5, TimeUnit.SECONDS));
+        assertEquals(partialBytes, Files.size(partial));
+        var restart = new AlphaLocalModelManager(root, metered::get, metrics, transport);
+        restart.fetchSelectedWhenLocal();
+        metered.set(true);
+        var held = assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () ->
+            restart.startDownload(entry.id(), false, null));
+        assertEquals(AlphaLocalModelManager.ERROR_METERED_NETWORK, held.code);
+        metered.set(false);
+        var recovered = new AlphaLocalModelManager(root, metered::get, metrics, transport);
+        recovered.fetchSelectedWhenLocal();
+        assertEquals(1, transfers.get());
+        assertEquals("failed", recovered.downloadBlocking(entry.id(), false, null).phase());
+        assertEquals(2, transfers.get());
+        var retry = new AlphaLocalModelManager(root, metered::get, metrics, transport);
+        retry.fetchSelectedWhenLocal();
+        assertTrue(resumed.await(5, TimeUnit.SECONDS));
+        assertEquals(3, transfers.get());
+    }
+
+    // spec/agent/index.md, "In local mode the phone fetches the chosen on-device model over an unmetered network"
+    @Test public void automaticFetchRechecksSelectionAfterPreflightAndImmediatelyBeforeOpening() throws Exception {
+        var entry = AlphaLocalLlmCatalog.defaultChatModel();
+        for (int switchAt : List.of(1, 2)) {
+            var root = Files.createTempDirectory("alpha-local-mode-race-");
+            var checking = new CountDownLatch(1);
+            var resume = new CountDownLatch(1);
+            var stopped = new CountDownLatch(1);
+            var checks = new AtomicInteger();
+            var starts = new AtomicInteger();
+            var requests = new AtomicInteger();
+            AlphaLocalModelManager.HttpRangeTransport transport = (url, offset) -> {
+                requests.incrementAndGet();
+                throw new IOException("Offline");
+            };
+            var manager = new AlphaLocalModelManager(root.toFile(), () -> {
+                if (checks.incrementAndGet() == switchAt) {
+                    checking.countDown();
+                    try {
+                        if (!resume.await(5, TimeUnit.SECONDS)) throw new AssertionError("Switch timed out");
+                    } catch (InterruptedException interrupted) {
+                        throw new AssertionError(interrupted);
+                    }
+                }
+                return false;
+            }, downloadMetrics(), transport);
+            manager.setMode("local", entry.id());
+            var executor = Executors.newSingleThreadExecutor();
+            try (var subscription = manager.subscribeProgress(progress -> {
+                assertFalse(Thread.holdsLock(manager));
+                if ("downloading".equals(progress.phase())) starts.incrementAndGet();
+                if ("cancelled".equals(progress.phase())) stopped.countDown();
+            })) {
+                var fetch = executor.submit(manager::fetchSelectedWhenLocal);
+                assertTrue(checking.await(5, TimeUnit.SECONDS));
+                if (switchAt == 1) manager.setMode("cloud", null);
+                else manager.setMode("local", "qwen3.5-4b-q4");
+                resume.countDown();
+                fetch.get(5, TimeUnit.SECONDS);
+                if (switchAt == 2) assertTrue(stopped.await(5, TimeUnit.SECONDS));
+                assertEquals(switchAt - 1, starts.get());
+                assertEquals(0, requests.get());
+            } finally {
+                resume.countDown();
+                executor.shutdownNow();
+            }
+
+            var opened = new CountDownLatch(1);
+            var restored = new AlphaLocalModelManager(root.toFile(), () -> false, downloadMetrics(), (url, offset) -> {
+                opened.countDown();
+                throw new IOException("Offline");
+            });
+            restored.setMode("local", entry.id());
+            restored.fetchSelectedWhenLocal();
+            assertTrue(opened.await(5, TimeUnit.SECONDS));
+
+            var explicit = new AlphaLocalModelManager(root.toFile(), () -> false, downloadMetrics(), transport);
+            explicit.setMode("cloud", null);
+            assertEquals("failed", explicit.downloadBlocking(entry.id(), false, null).phase());
+            assertEquals(1, requests.get());
+        }
+    }
+
+    // spec/agent/index.md, "In local mode the phone fetches the chosen on-device model over an unmetered network"
+    @Test public void ownerStopReachesDiskBeforeInterruptAndStillStopsOnPersistenceFailure() throws Exception {
+        String id = AlphaLocalLlmCatalog.DEFAULT_MODEL_ID;
+        for (boolean storageFailure : List.of(false, true)) {
+            var root = Files.createTempDirectory("alpha-local-pause-");
+            var opened = new CountDownLatch(1);
+            var block = new CountDownLatch(1);
+            var manager = new AlphaLocalModelManager(root.toFile(), () -> false, downloadMetrics(), (url, offset) -> {
+                opened.countDown();
+                try {
+                    block.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException stopped) {
+                    throw new IOException(stopped);
+                }
+                throw new IOException("Timed out");
+            });
+            manager.setMode("local", id);
+            if (storageFailure) Files.createDirectory(root.resolve("state.json.tmp"));
+            var result = new FutureTask<>(() -> manager.downloadBlocking(id, false, null));
+            var durableAtInterrupt = new AtomicBoolean();
+            var worker = new Thread(result) {
+                @Override public void interrupt() {
+                    try {
+                        String json = new String(Files.readAllBytes(root.resolve("state.json")), StandardCharsets.UTF_8);
+                        durableAtInterrupt.set(id.equals(new JSONObject(json).getJSONArray("stoppedByOwner").optString(0)));
+                    } catch (Exception unreadable) {
+                        throw new AssertionError(unreadable);
+                    } finally {
+                        super.interrupt();
+                    }
+                }
+            };
+            worker.start();
+            try {
+                assertTrue(opened.await(5, TimeUnit.SECONDS));
+                if (storageFailure) {
+                    var failure = assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () -> manager.cancelDownload(id));
+                    assertEquals("STORAGE", failure.code);
+                } else {
+                    assertTrue(manager.cancelDownload(id));
+                }
+                assertEquals("cancelled", result.get(5, TimeUnit.SECONDS).phase());
+                assertEquals(!storageFailure, durableAtInterrupt.get());
+            } finally {
+                block.countDown();
+                worker.join(5000);
+            }
+        }
+    }
+
+    // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+    @Test public void cancellationDuringVerificationKeepsThePartialAndDeletePreventsRecovery() throws Exception {
+        var root = Files.createTempDirectory("alpha-local-delete-");
+        var manager = offlineManager(root);
+        var entry = AlphaLocalLlmCatalog.defaultChatModel();
+        manager.setMode("local", entry.id());
+        var partial = manager.partialFile(entry).toPath();
+        Files.createDirectories(partial.getParent());
+        createSparseFile(partial, entry.sizeBytes());
+        var result = manager.downloadBlocking(entry.id(), false, progress -> {
+            if (!"verifying".equals(progress.phase())) return;
+            try {
+                assertTrue(manager.cancelDownload(entry.id()));
+            } catch (AlphaLocalModelManager.ModelRefusedException failure) {
+                throw new AssertionError(failure);
+            }
+        });
+        assertEquals("cancelled", result.phase());
+        assertFalse(manager.isInstalled(entry));
+        assertEquals(entry.sizeBytes(), Files.size(partial));
+        manager.delete(entry.id());
+        var restart = offlineManager(root);
+        restart.fetchSelectedWhenLocal();
+        assertFalse(Files.exists(partial));
+        assertEquals("absent", findCatalogModel(restart.statusJson(true, null).getJSONArray("models"), entry.id())
+            .getString("installPhase"));
+    }
+
+    // spec/agent/index.md, "In local mode the phone fetches the chosen on-device model over an unmetered network"
+    @Test public void meteringChangeAndShortReadsPreserveTheVerifiedDownloadBoundary() throws Exception {
+        var entry = AlphaLocalLlmCatalog.defaultChatModel();
+        byte[] bytes = new byte[2 * 1_048_576];
+        String digest = sha256(bytes);
+        var metered = new AtomicBoolean();
+        var limit = new AtomicInteger(bytes.length);
+        var offsets = new ArrayList<Long>();
+        var manager = new AlphaLocalModelManager(Files.createTempDirectory("llm-resume").toFile(), metered::get,
+            new AlphaLocalModelManager.DeviceMetricsProvider() {
+                @Override public long totalRamMb() { return 8192L; }
+                @Override public long freeDiskMb() { return 50_000L; }
+            }, (url, offset) -> {
+                offsets.add(offset);
+                return new AlphaLocalModelManager.HttpRangeTransport.Response() {
+                    @Override public int statusCode() { return offset == 0 ? 200 : 206; }
+                    @Override public long contentLength() { return -1; }
+                    @Override public InputStream stream() {
+                        return new ByteArrayInputStream(bytes, (int) offset, limit.get() - (int) offset);
+                    }
+                    @Override public void close() {}
+                };
+            });
+        String url = "https://example.invalid/weights.gguf";
+        var interrupted = manager.downloadBlockingForTest(entry, url, bytes.length, digest, false,
+            progress -> metered.set(true));
+        assertEquals(AlphaLocalModelManager.ERROR_METERED_NETWORK, interrupted.error());
+        assertEquals(1_048_576L, manager.partialFile(entry).length());
+        limit.set(bytes.length - 1);
+        var shortRead = manager.downloadBlockingForTest(entry, url, bytes.length, digest, true, null);
+        assertEquals("SIZE_MISMATCH", shortRead.error());
+        assertEquals(bytes.length - 1L, manager.partialFile(entry).length());
+        assertFalse(manager.modelFile(entry).exists());
+        limit.set(bytes.length);
+        assertEquals("installed", manager.downloadBlockingForTest(entry, url, bytes.length, digest, true, null).phase());
+        assertEquals(List.of(0L, 1_048_576L, bytes.length - 1L), offsets);
+        var overrun = manager.downloadBlockingForTest(entry, url, 1, digest, true, null);
+        assertEquals("SIZE_MISMATCH", overrun.error());
+        assertEquals(0L, manager.partialFile(entry).length());
+        assertEquals(bytes.length, manager.modelFile(entry).length());
     }
 
     @Test public void inferenceHostStreamsOverPrivateUnixDomainSocketAndEvictsOnTrim() throws Exception {
@@ -365,6 +643,27 @@ public final class AlphaLocalLlmTest {
         }
     }
 
+    private static AlphaLocalLlmCatalog.Artifact pinFixture(AlphaLocalLlmCatalog.Artifact artifact, byte[] bytes) throws Exception {
+        return new AlphaLocalLlmCatalog.Artifact(artifact.role(), artifact.relativePath(), artifact.fileName(),
+            artifact.url(), bytes.length, sha256(bytes));
+    }
+
+    private static AlphaLocalInferenceHost hostWithPinnedCompanions(
+        Path socket, AlphaLocalModelManager manager, AlphaLocalInferenceHost.NativeLlmEngine engine, long idleUnloadMs
+    ) throws Exception {
+        var model = AlphaLocalLlmCatalog.defaultChatModel();
+        var companions = List.of(
+            pinFixture(model.optionalArtifacts().get(0), new byte[] { 1, 2, 3, 4 }),
+            pinFixture(model.optionalArtifacts().get(1), new byte[] { 5, 6, 7, 8 })
+        );
+        var fixture = new AlphaLocalLlmCatalog.ModelEntry(model.id(), model.displayName(), model.family(),
+            model.role(), model.license(), model.repo(), model.fileName(), model.url(), model.sizeBytes(), model.sha256(),
+            model.minRamMb(), model.contextLength(), model.recommended(), companions, model.description());
+        return new AlphaLocalInferenceHost(socket, manager, engine, hostUnixSocketServerFactory(),
+            idleUnloadMs, id -> fixture.id().equals(id) ? fixture : AlphaLocalLlmCatalog.byId(id));
+    }
+
+    // spec/agent/index.md, "In local mode the phone fetches the chosen on-device model over an unmetered network"
     @Test public void inferenceHostSupportsMtpVisionAndIsolatedEmbeddingsWithoutEvictingTextContext() throws Exception {
         Path tempDir = Files.createTempDirectory("llm-");
         Path modelsDir = tempDir.resolve("models");
@@ -425,7 +724,7 @@ public final class AlphaLocalLlmTest {
             }
         };
 
-        AlphaLocalInferenceHost host = new AlphaLocalInferenceHost(socketPath, manager, fakeEngine, hostUnixSocketServerFactory());
+        AlphaLocalInferenceHost host = hostWithPinnedCompanions(socketPath, manager, fakeEngine, AlphaLocalInferenceHost.DEFAULT_IDLE_UNLOAD_MS);
         host.start();
         try {
             try (SocketChannel client = openHostUnixClient(socketPath)) {
@@ -477,6 +776,26 @@ public final class AlphaLocalLlmTest {
                 assertEquals(0, closedContexts.get());
                 assertEquals(2, openedBundles.size());
             }
+
+            for (var companion : gemma.optionalArtifacts()) {
+                Path target = gemmaDir.resolve(companion.relativePath());
+                Path replacement = Files.write(tempDir.resolve("replacement"), new byte[] { 9, 9, 9, 9 });
+                Files.setLastModifiedTime(replacement, Files.getLastModifiedTime(target));
+                Files.move(replacement, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            assertThrows(IOException.class, () -> host.describeImage(gemma.id(), new byte[] { 1 }, "Describe"));
+            assertEquals(1, seenMmprojs.size());
+            var reply = host.generate(gemma.id(), List.of(AlphaLocalChatTemplate.ChatMessage.of("user", "Hello")),
+                List.of(), 32, 0.2f, null);
+            assertEquals("Ready", reply.text());
+            assertFalse(host.lastGenerationMetrics().mtpActive());
+            assertEquals(List.of(gemmaDir.resolve(mtp.relativePath()).toString(), ""), seenDrafters);
+
+            Path projector = gemmaDir.resolve(vision.relativePath());
+            Files.delete(projector);
+            Files.createSymbolicLink(projector, Files.write(tempDir.resolve("linked"), new byte[] { 5, 6, 7, 8 }));
+            assertThrows(IOException.class, () -> host.describeImage(gemma.id(), new byte[] { 1 }, "Describe"));
+            assertEquals(1, seenMmprojs.size());
             assertTrue(host.onTrimMemory(80));
             assertEquals(2, closedContexts.get());
         } finally {
@@ -531,11 +850,16 @@ public final class AlphaLocalLlmTest {
         assertEquals("idle", restarted.activeStatus());
     }
 
-    private static AlphaLocalModelManager offlineManager(Path root) {
-        return new AlphaLocalModelManager(root.toFile(), () -> false, new AlphaLocalModelManager.DeviceMetricsProvider() {
+    private static AlphaLocalModelManager.DeviceMetricsProvider downloadMetrics() {
+        return new AlphaLocalModelManager.DeviceMetricsProvider() {
             @Override public long totalRamMb() { return 8192; }
             @Override public long freeDiskMb() { return 10000; }
-        }, (url, resumeFrom) -> { throw new AssertionError("Unexpected download"); });
+        };
+    }
+
+    private static AlphaLocalModelManager offlineManager(Path root) {
+        return new AlphaLocalModelManager(root.toFile(), () -> false, downloadMetrics(),
+            (url, resumeFrom) -> { throw new AssertionError("Unexpected download"); });
     }
 
     private static AlphaLocalLlmCatalog.ModelEntry stageModel(AlphaLocalModelManager manager, String id) throws Exception {
@@ -810,7 +1134,7 @@ public final class AlphaLocalLlmTest {
             @Override public void closeStream(long streamHandle) { closeStreams.incrementAndGet(); }
         };
 
-        AlphaLocalInferenceHost host = new AlphaLocalInferenceHost(socketPath, manager, fakeEngine, hostUnixSocketServerFactory());
+        AlphaLocalInferenceHost host = hostWithPinnedCompanions(socketPath, manager, fakeEngine, AlphaLocalInferenceHost.DEFAULT_IDLE_UNLOAD_MS);
         host.start();
         try (SocketChannel client = openHostUnixClient(socketPath)) {
             BufferedWriter out = new BufferedWriter(new OutputStreamWriter(Channels.newOutputStream(client), StandardCharsets.UTF_8));
@@ -1350,6 +1674,18 @@ public final class AlphaLocalLlmTest {
             assertTrue(bgeLowFit.getBoolean("fitsDisk"));
             assertTrue(bgeLowFit.getBoolean("fits"));
 
+            availRam.set(3_072L);
+            assertFalse(gemmaLowFit.getBoolean("fitsRam"));
+            var lowTotal = host.loadModel(gemma.id());
+            assertEquals(AlphaLocalInferenceHost.ERROR_INSUFFICIENT_MEMORY, lowTotal.getString("code"));
+            assertThrows(AlphaLocalInferenceHost.InsufficientMemoryException.class, () ->
+                host.generate(gemma.id(), List.of(AlphaLocalChatTemplate.ChatMessage.of("user", "Hi")), List.of(), 8, 0f, null));
+            var activation = assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () ->
+                manager.activate(gemma, id -> { throw new AssertionError("Unsupported model reached the loader"); }));
+            assertEquals(AlphaLocalInferenceHost.ERROR_INSUFFICIENT_MEMORY, activation.code);
+            assertEquals(0, openContexts.get());
+            assertTrue(manager.isInstalled(gemma));
+            availRam.set(1_024L);
             totalRam.set(8_192L);
             freeDisk.set(50_000L);
             out.write(new JSONObject().put("id", "cat-2").put("op", "catalog").toString());
@@ -1723,6 +2059,7 @@ public final class AlphaLocalLlmTest {
 
         java.util.concurrent.atomic.AtomicLong liveAvailableRamMb = new java.util.concurrent.atomic.AtomicLong(2400L);
         AtomicBoolean failVision = new AtomicBoolean(false);
+        AtomicBoolean removeProjectorOnOpen = new AtomicBoolean(false);
         AlphaLocalModelManager manager = new AlphaLocalModelManager(
             modelsDir.toFile(),
             () -> false,
@@ -1745,6 +2082,7 @@ public final class AlphaLocalLlmTest {
             @Override public boolean isVisionAvailable() { return true; }
             @Override public long openContext(String bundleDir) {
                 events.add("openContext");
+                if (removeProjectorOnOpen.get()) assertTrue(gemmaDir.resolve(vision.relativePath()).toFile().delete());
                 return ++nextCtx;
             }
             @Override public void closeContext(long contextHandle) {
@@ -1776,7 +2114,7 @@ public final class AlphaLocalLlmTest {
             }
         };
 
-        AlphaLocalInferenceHost host = new AlphaLocalInferenceHost(socketPath, manager, fakeEngine, hostUnixSocketServerFactory());
+        AlphaLocalInferenceHost host = hostWithPinnedCompanions(socketPath, manager, fakeEngine, AlphaLocalInferenceHost.DEFAULT_IDLE_UNLOAD_MS);
         try {
             List<AlphaLocalChatTemplate.ChatMessage> messages = List.of(
                 new AlphaLocalChatTemplate.ChatMessage("user", "Warm text", null, null, List.of())
@@ -1809,6 +2147,12 @@ public final class AlphaLocalLlmTest {
             assertEquals("screen summary", warmSummary);
             assertEquals(List.of(2048, 2048, 4096), visionContextSizes);
             assertEquals(2, closedContexts.get());
+
+            assertTrue(host.onTrimMemory(80));
+            removeProjectorOnOpen.set(true);
+            assertThrows(IOException.class, () -> host.describeImage(gemma.id(), new byte[] { 1 }, "Describe"));
+            assertEquals(3, events.stream().filter("describeImage"::equals).count());
+            assertEquals(4, closedContexts.get());
         } finally {
             host.stop();
         }
@@ -2135,7 +2479,7 @@ public final class AlphaLocalLlmTest {
             @Override public void closeStream(long streamHandle) {}
         };
 
-        AlphaLocalInferenceHost host = new AlphaLocalInferenceHost(socketPath, manager, engine, hostUnixSocketServerFactory(), 0L);
+        AlphaLocalInferenceHost host = hostWithPinnedCompanions(socketPath, manager, engine, 0L);
         try {
             List<AlphaLocalChatTemplate.ChatMessage> msgs = List.of(AlphaLocalChatTemplate.ChatMessage.of("user", "Fast"));
             host.generate(gemma.id(), msgs, List.of(), 16, 0.0f, null);

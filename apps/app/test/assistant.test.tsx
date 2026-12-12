@@ -224,7 +224,7 @@ it('Names the hosted destination in an empty chat and beside the next draft only
   const world = { ...scene(), phone: true };
   const opened = await openAssistant(world);
   const { alpha } = opened;
-  const cloud = "Prompts and the context you share go to Alpha Cloud.";
+  const cloud = "Alpha Cloud";
   const label = () => {
     const id = document.querySelector("textarea[aria-label='Message Alpha']")?.getAttribute("aria-describedby");
     return id ? document.getElementById(id)?.querySelector("[data-alpha-inference]")?.textContent : undefined;
@@ -2800,6 +2800,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
   // spec/app/assistant/cards.md, "A phone step's review is live only on the screen its reply was asked from, and once that screen changes an undecided one says it was withdrawn"; spec/app/assistant/cards.md, "A pending phone-step review card stays anchored to the turn that offered it"
   it("keeps a folder review offered on Home under its reply, withdrawn and saying why, once a newer message is sent and once Notes opens", async () => {
     const world = { ...scene(), phone: true, image: true };
+    world.ask.metadata = [];
     const review = textReview(world.notes.owner, "page-0", { type: "browser_navigate", url: "https://example.com/" });
     alsoPending(review, "folder-1", { type: "notes_folder_create", name: "main notes folder" });
     world.telephony.textReview = review;
@@ -2816,6 +2817,17 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     await until(alpha, opened.runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
     await drawn(() => vi.waitFor(() => expect(button("Approve")?.disabled).toBe(false)));
 
+    const offered = rowOrder().indexOf("media folder-1");
+    for (const [index, prompt] of ["Press Approve", "Approve it"].entries()) {
+      await until(alpha, opened.runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
+      write(prompt);
+      await until(alpha, opened.runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text && !s.long);
+      await press("Send");
+      await until(alpha, opened.runtime, Conversation, (s) => s.turn.send.id === index + 2 && s.turn.reply === "Complete");
+      await drawn(() => vi.waitFor(() => expect(button("Approve")?.disabled).toBe(false)));
+      expect([rowOrder().indexOf("media folder-1"), review.decisions, world.ask.metadata?.length]).toEqual([offered, [], 1]);
+    }
+
     await sendTurn(opened, "Is that the only folder?");
     await drawn(() => vi.waitFor(() => expect(logText()).toContain("main notes folder. Withdrawn because a newer message was sent. Ask again to review it.")));
     const order = rowOrder();
@@ -2828,6 +2840,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Notes"));
     if (detent(alpha) !== "Sheet") await sheet(alpha);
     await drawn(() => vi.waitFor(() => expect(logText()).toContain("main notes folder. Withdrawn because the screen changed. Ask again from this screen.")));
+    expect(world.ask.metadata?.at(-1)).not.toHaveProperty("pendingReviews");
     expect([button("Approve"), review.decisions, rowOrder().filter((id) => id === "media folder-1")]).toEqual([undefined, [], ["media folder-1"]]);
   });
 
@@ -2904,7 +2917,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
   });
 
   // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"; spec/app/account/provider.md, "Story: See where my requests go"
-  it("classifies local model readiness only when local mode is blocked by an active model download or install", () => {
+  it("classifies active model memory fit and installation readiness only in local mode", () => {
     const baseCatalog = (overrides: {
       mode?: "local" | "cloud" | "own-key";
       activeModelId?: string;
@@ -2917,6 +2930,8 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
       modelDownloaded?: boolean;
       modelProgress?: number;
       embeddingDownloading?: boolean;
+      totalRamMb?: number;
+      fit?: LocalLlmCatalogSnapshot["models"][number]["fit"];
     }): LocalLlmCatalogSnapshot => {
       const activeId = overrides.activeModelId ?? "gemma-4-e2b-it-q4";
       return {
@@ -2925,7 +2940,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
           activeModelId: activeId,
           loaded: overrides.loaded ?? false,
           nativeAvailable: overrides.nativeAvailable ?? true,
-          totalRamMb: 8192,
+          totalRamMb: overrides.totalRamMb ?? 8192,
           freeDiskMb: 12000,
           metered: overrides.metered ?? false,
           ...(overrides.downloadingModelId !== undefined ? { downloadingModelId: overrides.downloadingModelId } : {}),
@@ -2935,6 +2950,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
           if (model.id === activeId) {
             return {
               ...model,
+              fit: overrides.fit ?? model.fit,
               downloaded: overrides.modelDownloaded ?? false,
               installPhase: overrides.modelPhase ?? "absent",
               ...(overrides.modelProgress !== undefined ? { downloadProgress: overrides.modelProgress } : {}),
@@ -2963,13 +2979,26 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
       detail: "Almost ready for on-device replies",
     });
 
+    const installed = { modelPhase: "installed", modelDownloaded: true, loaded: true } as const;
+    for (const totalRamMb of [0, 6144, 8192]) {
+      expect(localModelReadinessOf(baseCatalog({ ...installed, totalRamMb })).kind).toBe("ready");
+    }
+    expect(localModelReadinessOf(baseCatalog({ ...installed, mode: "cloud", totalRamMb: 4096 })).kind).toBe("ready");
+    expect(localModelReadinessOf(baseCatalog({ ...installed, fit: "insufficient" })).kind).toBe("insufficientMemory");
+    expect(localModelReadinessOf(baseCatalog({ modelPhase: "failed", totalRamMb: 4096 })).kind).toBe("insufficientMemory");
+    const blocked = localModelReadinessOf(baseCatalog({ ...installed, totalRamMb: 6143, fit: "fits" }), "gemma-4-e2b-it-q4");
+    expect(localModelReadinessCopy(blocked)).toEqual({
+      title: "Gemma 4 E2B needs more RAM",
+      detail: "Choose a compatible model or another provider in Settings before sending again",
+    });
+
     const watchedInstalled = localModelReadinessOf(
       baseCatalog({ modelPhase: "installed", modelDownloaded: true, loaded: true }),
       "gemma-4-e2b-it-q4",
     );
     expect(localModelReadinessCopy(watchedInstalled)).toEqual({
       title: "Gemma 4 E2B is ready",
-      detail: "Tap Try again to resend your message",
+      detail: "Tap Try again to edit your message before sending",
     });
 
     expect(localModelReadinessOf(baseCatalog({ modelPhase: "installed", modelDownloaded: true, embeddingDownloading: true }))).toEqual({
@@ -3001,6 +3030,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     let phase: "downloading" | "verifying" | "installed" | "absent" = "downloading";
     let percent = 24;
     let metered = false;
+    let deviceRamMb = 8192;
 
     const fakeLocalLlm: Faked = (emit) => {
       emitProgress = emit;
@@ -3009,7 +3039,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
         activeModelId: "gemma-4-e2b-it-q4",
         loaded: phase === "installed",
         engineAvailable: true,
-        deviceRamMb: 8192,
+        deviceRamMb,
         freeDiskMb: 12000,
         metered,
         models: [
@@ -3075,7 +3105,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     await drawn(() => vi.waitFor(() => {
       const text = logText();
       expect(text).toContain("Gemma 4 E2B is ready");
-      expect(text).toContain("Tap Try again to resend your message");
+      expect(text).toContain("Tap Try again to edit your message before sending");
     }));
 
     const sentBeforeRetry = world.ask.said.length;
@@ -3101,5 +3131,15 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
       expect(text).toContain("Connect to Wi-Fi or download it in Settings");
       expect(text).not.toContain("Provider error");
     }));
+
+    deviceRamMb = 4096;
+    await pushProgress("installed", 100);
+    await drawn(() => vi.waitFor(() => expect(logText()).toContain("Gemma 4 E2B needs more RAM")));
+    await pushProgress("downloading", 42);
+    expect(logText()).toContain("Gemma 4 E2B needs more RAM");
+    const sentBeforeEdit = world.ask.said.length;
+    await press("Try again");
+    await drawn(() => vi.waitFor(() => expect(composerText()).toBe("Check offline summary")));
+    expect(world.ask.said.length).toBe(sentBeforeEdit);
   });
 });

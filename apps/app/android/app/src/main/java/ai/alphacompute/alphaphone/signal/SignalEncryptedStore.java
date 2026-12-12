@@ -1997,8 +1997,12 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     }
 
     @Override public SessionRecord loadSession(SignalProtocolAddress address) {
+        return loadSessionAt(addressKey(address));
+    }
+
+    private SessionRecord loadSessionAt(String key) {
         synchronized (lock) {
-            String encoded = sessions.get(addressKey(address));
+            String encoded = sessions.get(key);
             if (encoded == null) return new SessionRecord();
             try {
                 return new SessionRecord(Base64.getDecoder().decode(encoded));
@@ -2009,10 +2013,14 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     }
 
     @Override public List<SessionRecord> loadExistingSessions(List<SignalProtocolAddress> addresses) throws NoSessionException {
+        return loadExistingSessions("", addresses);
+    }
+
+    private List<SessionRecord> loadExistingSessions(String prefix, List<SignalProtocolAddress> addresses) throws NoSessionException {
         synchronized (lock) {
             List<SessionRecord> out = new ArrayList<>(addresses.size());
             for (SignalProtocolAddress address : addresses) {
-                String encoded = sessions.get(addressKey(address));
+                String encoded = sessions.get(prefix + addressKey(address));
                 if (encoded == null) {
                     throw new NoSessionException("No session for " + address);
                 }
@@ -2027,22 +2035,9 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     }
 
     @Override public List<Integer> getSubDeviceSessions(String name) {
-        synchronized (lock) {
-            String prefix = name + ".";
-            List<Integer> devices = new ArrayList<>();
-            for (String key : sessions.keySet()) {
-                if (key.startsWith(prefix)) {
-                    try {
-                        int dev = Integer.parseInt(key.substring(prefix.length()));
-                        if (dev != 1) {
-                            devices.add(dev);
-                        }
-                    } catch (NumberFormatException ignored) {
-                    }
-                }
-            }
-            return devices;
-        }
+        List<Integer> devices = getAllDeviceSessionIds(name);
+        devices.remove(Integer.valueOf(1));
+        return devices;
     }
 
     /** Returns all known device ids (including device 1) that have an active Signal session for {@code name}. */
@@ -2063,8 +2058,12 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     }
 
     @Override public void storeSession(SignalProtocolAddress address, SessionRecord record) {
+        storeSessionAt(addressKey(address), record);
+    }
+
+    private void storeSessionAt(String key, SessionRecord record) {
         synchronized (lock) {
-            sessions.put(addressKey(address), Base64.getEncoder().encodeToString(record.serialize()));
+            sessions.put(key, Base64.getEncoder().encodeToString(record.serialize()));
             persistLocked();
         }
     }
@@ -2076,8 +2075,12 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     }
 
     @Override public void deleteSession(SignalProtocolAddress address) {
+        deleteSessionAt(addressKey(address));
+    }
+
+    private void deleteSessionAt(String key) {
         synchronized (lock) {
-            if (sessions.remove(addressKey(address)) != null) {
+            if (sessions.remove(key) != null) {
                 persistLocked();
             }
         }
@@ -2249,6 +2252,63 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         return address.getName() + "." + address.getDeviceId();
     }
 
+    private static final String PNI_SESSION_PREFIX = "pni|";
+
+    private void separateLegacySessionsLocked() {
+        if (sessions.isEmpty() || account == null || account.pniIdentityKeyPairBase64() == null || account.aciIdentityKeyPairBase64() == null) return;
+        IdentityKey pni;
+        try {
+            pni = new IdentityKeyPair(Base64.getDecoder().decode(account.pniIdentityKeyPairBase64())).getPublicKey();
+            IdentityKey aci = new IdentityKeyPair(Base64.getDecoder().decode(account.aciIdentityKeyPairBase64())).getPublicKey();
+            if (pni.equals(aci)) return;
+        } catch (InvalidKeyException | IllegalArgumentException invalid) {
+            return;
+        }
+        for (String key : new ArrayList<>(sessions.keySet())) {
+            if (key.startsWith(PNI_SESSION_PREFIX)) continue;
+            String encoded = sessions.get(key);
+            try {
+                SessionRecord record = new SessionRecord(Base64.getDecoder().decode(encoded));
+                if (!pni.equals(record.getLocalIdentityKey())) continue;
+                sessions.putIfAbsent(PNI_SESSION_PREFIX + key, encoded);
+                sessions.remove(key);
+            } catch (NoSessionException | InvalidMessageException | IllegalArgumentException invalid) {
+                continue;
+            }
+        }
+    }
+
+    /** Repairs a reversed SessionBuilder self slot using only the authenticated local account key. */
+    private void repairMisaddressedSelfSessionLocked() {
+        if (account == null || !account.isLinked() || account.aciRegistrationId() <= 0) return;
+        String self = normalizeBareAci(account.aci());
+        if (self == null) return;
+        try {
+            String aci = UUID.fromString(self).toString();
+            if (!aci.equalsIgnoreCase(self) || identityTrustStates.containsKey(aci)
+                || !"unverified".equals(getSafetyState(aci))) return;
+            String slot = aci + "." + account.deviceId();
+            String encoded = sessions.get(slot);
+            String stored = remoteIdentities.get(aci);
+            if (encoded == null || stored == null) return;
+            String prefix = aci + ".";
+            for (String key : sessions.keySet()) {
+                if ((key.startsWith(prefix) && !key.equals(slot)) || key.startsWith(PNI_SESSION_PREFIX + prefix)) return;
+            }
+            IdentityKey own = new IdentityKeyPair(Base64.getDecoder().decode(account.aciIdentityKeyPairBase64())).getPublicKey();
+            SessionRecord session = new SessionRecord(Base64.getDecoder().decode(encoded));
+            IdentityKey peer = session.getRemoteIdentityKey();
+            if (peer == null || own.equals(peer) || !own.equals(session.getLocalIdentityKey())
+                || session.getLocalRegistrationId() != account.aciRegistrationId()
+                || !stored.equals(Base64.getEncoder().encodeToString(peer.serialize()))) return;
+
+            remoteIdentities.put(aci, Base64.getEncoder().encodeToString(own.serialize()));
+            sessions.remove(slot);
+        } catch (InvalidKeyException | NoSessionException | InvalidMessageException | IllegalArgumentException invalid) {
+            return;
+        }
+    }
+
     private void loadFromDisk() {
         synchronized (lock) {
             if (Files.notExists(storeFile)) return;
@@ -2263,6 +2323,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 readRemoteIdentities(root.optJSONObject("remoteIdentities"));
                 readStringMap(root.optJSONObject("identityTrustStates"), identityTrustStates);
                 readStringMap(root.optJSONObject("sessions"), sessions);
+                separateLegacySessionsLocked();
                 readIntMap(root.optJSONObject("preKeys"), preKeys);
                 readIntMap(root.optJSONObject("signedPreKeys"), signedPreKeys);
                 readIntMap(root.optJSONObject("kyberPreKeys"), kyberPreKeys);
@@ -2270,6 +2331,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 readStringMap(root.optJSONObject("kyberUsedBaseKeys"), kyberUsedBaseKeys);
                 readStringMap(root.optJSONObject("senderKeys"), senderKeys);
                 readChats(root.optJSONArray("chats"));
+                repairMisaddressedSelfSessionLocked();
                 readMessages(root.optJSONObject("messagesByChat"));
                 int maxExisting = 0;
                 for (Integer id : preKeys.keySet()) maxExisting = Math.max(maxExisting, id);
@@ -2612,31 +2674,33 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
 
         @Override public SessionRecord loadSession(SignalProtocolAddress address) {
-            return delegate.loadSession(address);
+            return delegate.loadSessionAt(PNI_SESSION_PREFIX + addressKey(address));
         }
 
         @Override public List<SessionRecord> loadExistingSessions(List<SignalProtocolAddress> addresses) throws NoSessionException {
-            return delegate.loadExistingSessions(addresses);
+            return delegate.loadExistingSessions(PNI_SESSION_PREFIX, addresses);
         }
 
         @Override public List<Integer> getSubDeviceSessions(String name) {
-            return delegate.getSubDeviceSessions(name);
+            return delegate.getSubDeviceSessions(PNI_SESSION_PREFIX + name);
         }
 
         @Override public void storeSession(SignalProtocolAddress address, SessionRecord record) {
-            delegate.storeSession(address, record);
+            delegate.storeSessionAt(PNI_SESSION_PREFIX + addressKey(address), record);
         }
 
         @Override public boolean containsSession(SignalProtocolAddress address) {
-            return delegate.containsSession(address);
+            synchronized (delegate.lock) {
+                return delegate.sessions.containsKey(PNI_SESSION_PREFIX + addressKey(address));
+            }
         }
 
         @Override public void deleteSession(SignalProtocolAddress address) {
-            delegate.deleteSession(address);
+            delegate.deleteSessionAt(PNI_SESSION_PREFIX + addressKey(address));
         }
 
         @Override public void deleteAllSessions(String name) {
-            delegate.deleteAllSessions(name);
+            delegate.deleteAllSessions(PNI_SESSION_PREFIX + name);
         }
 
         @Override public PreKeyRecord loadPreKey(int preKeyId) throws InvalidKeyIdException {

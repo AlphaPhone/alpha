@@ -9,6 +9,8 @@ import static org.junit.Assert.assertTrue;
 import ai.eliza.os.agent.AgentChannel;
 import java.util.ArrayDeque;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONException;
@@ -40,6 +42,28 @@ public final class AlphaInferenceSyncTest {
     return reply(request, null, null);
   }
 
+  // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+  @Test public void aLocalTurnRequiresTheSameLaunchOrConfirmedModeRevision() {
+    assertEquals(-1L, sync.localRevision(1));
+    sync.confirmMode(1, "own-key");
+    assertEquals(-1L, sync.localRevision(1));
+    sync.confirmMode(2, "local");
+    long first = sync.localRevision(2);
+    assertTrue(first >= 0);
+    assertEquals(-1L, sync.localRevision(3));
+    sync.select(2, "cloud", "tiny", () -> true, this::confirm);
+    assertEquals(-1L, sync.localRevision(2));
+    work.remove().run();
+    assertEquals(-1L, sync.localRevision(2));
+    sync.select(2, "local", "tiny", () -> true, this::confirm);
+    assertEquals(-1L, sync.localRevision(2));
+    work.remove().run();
+    assertTrue(sync.localRevision(2) > first);
+    sync.select(2, "local", "tiny", () -> true, request -> reply(request, "mode", "cloud"));
+    work.remove().run();
+    assertEquals(-1L, sync.localRevision(2));
+  }
+
   @Test public void failuresRemainClosedUntilRetryConfirmsWithoutReplayingAPrompt() {
     AtomicInteger attempts = new AtomicInteger();
     sync.select(5, "local", "tiny", () -> true, request -> {
@@ -65,6 +89,24 @@ public final class AlphaInferenceSyncTest {
     assertTrue(sync.admit(5));
     assertEquals(3, attempts.get());
     assertEquals(2, updates.get());
+  }
+
+  @Test public void aSilentModeSyncReleasesItsCallBeforeRetrying() {
+    var silent = new CompletableFuture<AgentChannel.Response>() {
+      @Override public AgentChannel.Response get(long timeout, TimeUnit unit) throws TimeoutException {
+        throw new TimeoutException();
+      }
+    };
+    AtomicInteger attempts = new AtomicInteger();
+    sync.select(5, "local", "tiny", () -> true, request -> {
+      if (attempts.incrementAndGet() == 1) return silent;
+      assertTrue(silent.isCancelled());
+      assertTrue(sync.pending(5));
+      return confirm(request);
+    });
+    work.remove().run();
+    assertEquals(2, attempts.get());
+    assertTrue(sync.admit(5));
   }
 
   @Test public void malformedCrossedAndIncompleteReceiptsNeverReleaseTheHold() {
@@ -118,13 +160,16 @@ public final class AlphaInferenceSyncTest {
     assertTrue(AlphaAgentService.isInferenceTurn("POST", messages + "/stream?client=assistant"));
     assertTrue(AlphaAgentService.isInferenceTurn("POST", "/api/chat"));
     assertTrue(AlphaAgentService.isInferenceTurn("POST", "/api/chat?stream=true"));
-    for (String path : new String[] {"/api/messages/reply-draft", "/api/workflow/phone/generate",
+    for (String path : new String[] {"/api/turns/warm", "/api/triggers/weekly/execute",
+        "/api/messages/reply-draft", "/api/workflow/phone/generate",
         "/api/client-devices/proposals/test-123/read-completion"}) {
       assertTrue(AlphaAgentService.isInferenceTurn("POST", path));
       assertTrue(AlphaAgentService.isInferenceTurn("POST", path + "?from=app"));
       assertFalse(AlphaAgentService.isInferenceTurn("POST", path + "/decision"));
       assertFalse(AlphaAgentService.isInferenceTurn("GET", path));
     }
+    assertFalse(AlphaAgentService.isInferenceTurn("POST", "/api/triggers/a/b/execute"));
+    assertFalse(AlphaAgentService.isInferenceTurn("POST", "/api/triggers//execute"));
     assertFalse(AlphaAgentService.isInferenceTurn("POST", "/api/client-devices/proposals/x/receipt"));
     assertFalse(AlphaAgentService.isInferenceTurn("POST", "/api/client-devices/proposals/x/y/read-completion"));
     assertFalse(AlphaAgentService.isInferenceTurn("GET", messages));

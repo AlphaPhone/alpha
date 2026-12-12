@@ -369,7 +369,7 @@ describe("Universal Voice Approvals across all inline embeds (Q5)", () => {
 
     const board = await area.runPromise(Effect.map(Talk, (t) => t.board));
     const snapshot = await area.runPromise(capturePendingReviews({
-      seen: board.snapshot(), conversation: 1, conversationId: "room-1", revision: 0, sensitive: false,
+      seen: board.snapshot(), lastSentId: board.lastSentId, conversation: 1, conversationId: "room-1", revision: 0, sensitive: false,
     }));
     expect(snapshot.summaries.some((s) => s.id.startsWith("wallet:"))).toBe(false);
     const walletDecisions = parsePendingReviewDecisions([decide("wallet:transfer-1", "approve")]);

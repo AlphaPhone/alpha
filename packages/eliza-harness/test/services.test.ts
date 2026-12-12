@@ -44,7 +44,7 @@ describe("eliza harness services", () => {
   });
 
   // spec/cloud/local.md, "Story: Check Alpha's contract on my computer"
-  it("fails awaitChildService promptly when the child process is killed by a signal, and resolves when healthy", async () => {
+  it("detects a stopped child and accepts only the launched agent's public health response", async () => {
     const killed = spawn(process.execPath, ["-e", 'require("node:net").createServer().listen(0, "127.0.0.1");'], {
       stdio: ["ignore", "ignore", "pipe"],
     });
@@ -63,14 +63,31 @@ describe("eliza harness services", () => {
       if (killed.exitCode === null && killed.signalCode === null) killed.kill("SIGKILL");
     }
 
-    const server = http.createServer((_req, res) => { res.writeHead(200).end("ok"); });
+    const health = { ready: true, runtime: "ok", agentState: "running", epoch: 73 };
+    const replies = [
+      { status: 200, body: { ...health, epoch: 72 } },
+      { status: 200, body: { ...health, ready: false } },
+      { status: 200, body: { ready: true, epoch: 73 } },
+      { status: 503, body: { ready: false, phase: "bindTransport" } },
+      { status: 200, body: health },
+    ];
+    const auth: Array<string | undefined> = [];
+    const server = http.createServer((req, res) => {
+      auth.push(req.headers.authorization);
+      const reply = replies.shift();
+      res.writeHead(reply?.status ?? 200).end(JSON.stringify(reply?.body ?? health));
+    });
     await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
     const port = (server.address() as AddressInfo).port;
     const healthy = spawn(process.execPath, ["-e", 'require("node:net").createServer().listen(0, "127.0.0.1");'], {
       stdio: ["ignore", "ignore", "ignore"],
     });
     try {
-      await expect(awaitChildService(healthy, `http://127.0.0.1:${port}/api/health`, "the agent", () => "")).resolves.toBeUndefined();
+      const wait = () => awaitChildService(healthy, `http://127.0.0.1:${port}/api/health`, "the agent", () => "", health.epoch);
+      for (let i = 0; i < 3; i++) await expect(wait()).rejects.toThrow("without the expected agent launch");
+      await expect(wait()).resolves.toBeUndefined();
+      expect(replies).toHaveLength(0);
+      expect(auth.every((header) => header === undefined)).toBe(true);
     } finally {
       healthy.kill("SIGKILL");
       await new Promise<void>((done) => server.close(() => done()));

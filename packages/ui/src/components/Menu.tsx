@@ -38,7 +38,7 @@ export function MenuTrigger(props: MenuTriggerProps) {
 }
 
 /** The floating list of `MenuItem`s. Escape, a press outside and choosing an item close it. */
-export function MenuContent({ align = "end", sideOffset = 0, collisionPadding = 8, container, className, ref, onPointerDownOutside, onInteractOutside, onEscapeKeyDown, onKeyDown, children, ...props }: MenuContentProps) {
+export function MenuContent({ align = "end", sideOffset = 0, collisionPadding = 8, container, className, ref, onPointerDownOutside, onInteractOutside, onEscapeKeyDown, onKeyDownCapture, children, ...props }: MenuContentProps) {
   const surface = useLayerSurface("MenuLayer", { container, ref, onPointerDownOutside, onInteractOutside });
   const presentation = use(MenuPresentationContext);
   const companion = presentation?.kind === "companion" ? presentation : undefined;
@@ -58,10 +58,12 @@ export function MenuContent({ align = "end", sideOffset = 0, collisionPadding = 
           onEscapeKeyDown?.(event);
           if (!event.defaultPrevented) companion?.dock.escape(event);
         }}
-        onKeyDown={(event) => {
-          onKeyDown?.(event);
-          if (companion === undefined || event.defaultPrevented || event.key !== "Tab" || event.target !== event.currentTarget) return;
-          const controls = event.currentTarget.querySelectorAll<HTMLElement>("[data-alpha-menu-dock] :is(button,textarea,input,a):not(:disabled):not([tabindex='-1'])");
+        onKeyDownCapture={(event) => {
+          onKeyDownCapture?.(event);
+          if (!companion || event.defaultPrevented || event.key !== "Tab" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+          const { target, currentTarget } = event;
+          if (target !== currentTarget && !(target instanceof Element && target.closest('[role="menu"]')?.parentElement === currentTarget)) return;
+          const controls = currentTarget.querySelectorAll<HTMLElement>(":scope > [data-alpha-menu-dock] :is(button,textarea,input,a):not(:disabled):not([tabindex='-1'])");
           const first = Array.from(controls).find((control) => control.getClientRects().length > 0 && getComputedStyle(control).visibility === "visible");
           if (first === undefined) return;
           event.preventDefault();
@@ -82,7 +84,7 @@ export function MenuContent({ align = "end", sideOffset = 0, collisionPadding = 
  * One action of a menu; an icon before its words is decorative. A pointer release can choose the action only if
  * the press began on that item. The menu may open before the pointer that pressed its trigger is released.
  */
-export function MenuItem({ destructive = false, className, onPointerDown, onPointerUp, onPointerCancel, onClick, ...props }: MenuItemProps) {
+export function MenuItem({ destructive = false, className, onPointerDown, onPointerUp, onPointerCancel, onPointerLeave, onClick, ...props }: MenuItemProps) {
   const pressedRef = useRef(false);
   return (
     <MenuPrimitive.Item
@@ -98,6 +100,11 @@ export function MenuItem({ destructive = false, className, onPointerDown, onPoin
       onPointerCancel={(event) => {
         pressedRef.current = false;
         onPointerCancel?.(event);
+      }}
+      onPointerLeave={(event) => {
+        onPointerLeave?.(event);
+        const dialog = event.currentTarget.closest("[data-alpha-menu-dialog]");
+        if (dialog?.querySelector(":scope > [data-alpha-menu-dock]:focus-within")) event.preventDefault();
       }}
       onClick={(event) => {
         const touched = "pointerType" in event.nativeEvent && (event.nativeEvent.pointerType === "touch" || event.nativeEvent.pointerType === "pen");

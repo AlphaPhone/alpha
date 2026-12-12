@@ -192,6 +192,16 @@ class BrowserWebViewPool(
         }
     }
 
+    internal fun retainedPage(tab: BrowserTab): RetainedPage? {
+        val managed = entries[tab.id] ?: return null
+        if (!tab.canAskAlpha || tab.pendingSearch != null || managed.isPrivate || managed.pendingSearch ||
+            managed.load?.matches(tab) != true || managed.lastExecutedCommandSeq != (tab.lastCommand?.seq ?: 0L) ||
+            managed.isDesktopMode != tab.isDesktopMode || managed.webView.settings.userAgentString != managed.userAgent ||
+            BrowserUrlEngine.sanitizeWebUrl(managed.webView.url) != tab.url
+        ) return null
+        return RetainedPage(managed.webView, managed.navigationGen)
+    }
+
     fun attachTabToContainer(container: FrameLayout, tab: BrowserTab, find: FindInPageState) {
         entries.forEach { (id, previous) -> if (id != tab.id) previous.pendingSearch = false }
         val managed = entries.getOrPut(tab.id) {
@@ -471,17 +481,13 @@ class BrowserWebViewPool(
         }
     }
 
+    private val ManagedWebView.userAgent: String
+        get() = if (isDesktopMode) BrowserUrlEngine.DESKTOP_USER_AGENT else mobileUserAgent
+
     private fun applyDesktopMode(managed: ManagedWebView, desktop: Boolean) {
-        val targetUa = if (desktop) {
-            BrowserUrlEngine.DESKTOP_USER_AGENT
-        } else {
-            managed.mobileUserAgent
-        }
-        if (managed.isDesktopMode == desktop && managed.webView.settings.userAgentString == targetUa) {
-            return
-        }
+        if (managed.isDesktopMode == desktop && managed.webView.settings.userAgentString == managed.userAgent) return
         managed.isDesktopMode = desktop
-        managed.webView.settings.userAgentString = targetUa
+        managed.webView.settings.userAgentString = managed.userAgent
     }
 
     private fun clearFind(managed: ManagedWebView) {

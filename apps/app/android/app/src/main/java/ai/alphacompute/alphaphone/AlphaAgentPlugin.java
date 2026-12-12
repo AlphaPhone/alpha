@@ -59,13 +59,10 @@ public final class AlphaAgentPlugin extends AgentPlugin {
     var policy = AgentService.channel().policy();
     long epoch = policy.servingEpoch();
     boolean verified = AlphaAgentService.verifyInference(epoch, method, path);
-    synchronized (policy) {
-      if (verified && epoch == policy.servingEpoch() && AlphaAgentService.admitsInference(epoch, method, path)) {
-        send.run();
-        return;
-      }
-    }
-    call.reject("NotReady", "NotReady");
+    if (!verified || !AlphaAgentService.dispatchChecked(policy, epoch, method, path, false, () -> {
+      send.run();
+      return true;
+    })) call.reject("NotReady", "NotReady");
   }
 
   @Override protected void handleOnDestroy() {

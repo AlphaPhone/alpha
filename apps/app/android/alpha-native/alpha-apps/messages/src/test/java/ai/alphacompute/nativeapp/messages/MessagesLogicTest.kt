@@ -160,9 +160,12 @@ class MessagesLogicTest {
             lastUpdatedEpochSec = readFixture.lastUpdatedEpochSec + 1, unreadCount = 1,
         )
         val otpFixture = otpThread.copy(id = "sys-thread-603", senderName = "Harbor Verification Fixture", unreadCount = 0)
+        val newer = List(59) { n ->
+            unreadFixture.copy(id = "sys-thread-${700 + n}", senderName = "Harbor $n", lastUpdatedEpochSec = unreadFixture.lastUpdatedEpochSec + n + 1)
+        }
         val provider = FakeSmsSystemProvider(
             perms = SmsPermissionsSnapshot(readSms = true, sendSms = true),
-            systemThreads = fixtureThreads() + listOf(otpThread, unreadFixture, readFixture, otpFixture),
+            systemThreads = fixtureThreads() + listOf(otpThread, unreadFixture, readFixture, otpFixture) + newer,
         )
         var clearedNotifications = 0
         val notifications = object : MessagesNotificationController by NoOpMessagesNotificationController {
@@ -172,7 +175,8 @@ class MessagesLogicTest {
         store.refreshFromSystemTelephony()
         val originalThreads = store.uiState.value.threads
         val assistant = Any()
-        val mounts = MessagesScreenMounts()
+        var rowBottom = 800f
+        val mounts = MessagesScreenMounts { rowBottom }
         val actions = ScreenActions<Any, MessagesScreenFrame> { store.messagesScreenSurface(it, mounts) }
         fun frame() = mounts.frame(store.uiState.value)
         fun offer() = actions.offer(assistant, frame())
@@ -248,8 +252,9 @@ class MessagesLogicTest {
         var titleDrawn = false
         var cancelDrawn = true
         var visibleFields = setOf(NewChatField.RECIPIENT)
-        val fields = NewChatField.entries.associateWith { field -> MountedMessageControl { field in visibleFields } }
-        val cancel = MountedMessageControl { cancelDrawn }
+        var ready = true
+        val fields = NewChatField.entries.associateWith { field -> MountedMessageControl { ready && field in visibleFields } }
+        val cancel = MountedMessageControl { ready && cancelDrawn }
         val dialog = MountedNewChat(opened.visit, MountedMessageControl { titleDrawn })
         fun drawChat(mount: MountedNewChat = dialog) {
             mounts.newChat(DrawnNewChat(mount, currentDraft(), fields, cancel))
@@ -259,6 +264,14 @@ class MessagesLogicTest {
         titleDrawn = true
         drawChat()
         assertTrue(entering.await())
+        val beforeDiscard = requireNotNull(offer())
+        ready = false
+        assertFalse(perform(beforeDiscard.id("Cancel"), ScreenInput.Press))
+        assertFalse(perform(beforeDiscard.id("Recipient"), ScreenInput.Fill("Stale")))
+        assertTrue(currentDraft() === opened)
+        drawChat()
+        ready = true
+        drawChat()
         val draft = requireNotNull(offer())
         assertEquals("messages-new-conversation", draft.layer)
         assertEquals(
@@ -350,18 +363,23 @@ class MessagesLogicTest {
         searchDrawing = SearchPillDrawing("Harbor", clearVisible = true)
         drawList()
         var rowDrawn = true
-        mounts.row(MountedMessageRow(listMount, unreadFixture, 1) { true }, true)
-        val readRow = MountedMessageRow(listMount, readFixture, 2) { rowDrawn }
+        mounts.row(MountedMessageRow(listMount, unreadFixture, 60) { true }, true)
+        val readRow = MountedMessageRow(listMount, readFixture, 61) { rowDrawn && 800f <= it }
         mounts.row(readRow, true)
-        mounts.row(MountedMessageRow(listMount, otpFixture, 3) { true }, true)
+        mounts.row(MountedMessageRow(listMount, otpFixture, 62) { true }, true)
         fun ScreenActions.Offer.conversationRows() = targets.filter { it.label.startsWith("Open conversation in position ") }
         val listRows = requireNotNull(offer())
-        assertEquals(listOf("Open conversation in position 2"), listRows.conversationRows().map { it.label })
+        assertEquals(listOf("Open conversation in position 61"), listRows.conversationRows().map { it.label })
         val clippedConversation = listRows.conversationRows().single()
         rowDrawn = false
         assertFalse(perform(clippedConversation.id, ScreenInput.Press))
         assertTrue(requireNotNull(offer()).conversationRows().isEmpty())
         rowDrawn = true
+        val covered = requireNotNull(offer()).conversationRows().single()
+        rowBottom = 799f
+        assertFalse(perform(covered.id, ScreenInput.Press))
+        assertTrue(requireNotNull(offer()).conversationRows().isEmpty())
+        rowBottom = 800f
         val removedGrant = requireNotNull(offer()).conversationRows().single()
         val grants = provider.perms
         provider.perms = grants.copy(readSms = false)
@@ -381,7 +399,7 @@ class MessagesLogicTest {
         drawList()
         val includingRead = requireNotNull(offer())
         val openingThread = async(start = CoroutineStart.UNDISPATCHED) {
-            perform(includingRead.id("Open conversation in position 2"), ScreenInput.Press)
+            perform(includingRead.id("Open conversation in position 61"), ScreenInput.Press)
         }
         val visit = requireNotNull(store.uiState.value.readConversationVisit)
         assertEquals(readFixture.id, store.uiState.value.activeThreadId)
@@ -408,7 +426,7 @@ class MessagesLogicTest {
         val openRead = requireNotNull(offer())
         assertEquals("messages-thread", openRead.layer)
         assertEquals(listOf("Back"), openRead.targets.map { it.label })
-        assertFalse(perform(includingRead.id("Open conversation in position 2"), ScreenInput.Press))
+        assertFalse(perform(includingRead.id("Open conversation in position 61"), ScreenInput.Press))
         val field = MountedMessageReply(readFixture.id, readFixture.transport, visit) { "" }
         mounts.reply(DrawnMessageReply(field))
         val replyId = requireNotNull(offer()).targets.single { it.role == "field" }.id

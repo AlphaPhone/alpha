@@ -11,29 +11,49 @@ const resident = elizaOwner("core-screen");
 
 it('Sends Core screen proposals to current Android controls (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const mine = resident();
+  for (const status of [503, 201]) {
+    await expect(createResidentConversation(mine, () => () => Promise.resolve(Response.json({ error: "private reply" }, { status }))))
+      .rejects.toThrow(new Error(`POST /api/conversations failed (HTTP ${status})`));
+  }
   const { world, enrollment, exchanges, agent: connected, conversation } = await createResidentConversation(mine);
   let statusAvailable = true;
-  const agent = (request: Request) => !statusAvailable && new URL(request.url).pathname === "/api/status"
-    ? Promise.resolve(new Response("{}", { status: 503 }))
-    : connected(request);
+  let scriptedFrames: readonly unknown[] | undefined;
+  const scriptedPosts: string[] = [];
+  const agent = (request: Request) => {
+    const path = new URL(request.url).pathname;
+    if (!statusAvailable && path === "/api/status") return Promise.resolve(new Response("{}", { status: 503 }));
+    if (scriptedFrames !== undefined && request.method === "POST" && (path.endsWith("/messages/stream") || path.endsWith("/messages"))) {
+      scriptedPosts.push(path);
+      const body = scriptedFrames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join("");
+      return Promise.resolve(new Response(body, { headers: { "content-type": "text/event-stream" } }));
+    }
+    return connected(request);
+  };
   let sendEvent: ((name: string, value: unknown) => void) | undefined;
   let approve: ((value: { approved: boolean }) => void) | undefined;
   let lease = "";
   let layout = "Grid view";
   let search = "";
-  let view: "notes" | "workflows" | "files" | "slack" | "telegram" | "maps" | "messages" = "notes";
-  let notesPanel: "list" | "editor" | "folder" = "list";
+  let notesPanel: "list" | "editor" = "list";
   let askFirst = true;
   let noteTitle = "Existing draft kept on the phone";
-  const draftThrough = {
-    notes: { label: "Folder name", layer: "notes-folder-draft", noun: "folder name" },
-    slack: { label: "Message", layer: "slack-composer", noun: "message" },
-    telegram: { label: "Message", layer: "telegram-composer", noun: "message" },
-    maps: { label: "Place name", layer: "maps-place-name", noun: "place name" },
-    messages: { label: "Message (optional)", layer: "messages-new-conversation", noun: "message" },
-  } as const;
-  const currentDraft = () => view === "files" || view === "workflows" || (view === "notes" && notesPanel !== "folder")
-    ? undefined : draftThrough[view];
+  const draftThrough = [
+    { view: "notes", label: "Folder name", layer: "notes-folder-draft", noun: "folder name" },
+    { view: "slack", label: "Message", layer: "slack-composer", noun: "message" },
+    { view: "telegram", label: "Message", layer: "telegram-composer", noun: "message" },
+    { view: "maps", label: "Place name", layer: "maps-place-name", noun: "place name" },
+    { view: "messages", label: "Message (optional)", layer: "messages-new-conversation", noun: "message" },
+    { view: "files", label: "Folder name", layer: "files-folder-draft", noun: "folder name" },
+    { view: "calendar", label: "Title", layer: "calendar-new-event", noun: "event" },
+    { view: "contacts", label: "Name", layer: "contacts-new", noun: "contact" },
+    { view: "reminders", label: "Title", layer: "reminders-editor", noun: "reminder" },
+    { view: "reminders", label: "List name", layer: "reminders-new-list", noun: "list" },
+    { view: "clock", label: "Alarm label", layer: "clock-new-alarm", noun: "alarm" },
+    { view: "clock", label: "Timer label", layer: "clock-new-timer", noun: "timer" },
+    { view: "wallet", label: "Pass title", layer: "wallet-add-pass", noun: "pass" },
+  ] as const;
+  let view: (typeof draftThrough)[number]["view"] | "workflows" = "notes";
+  let activeDraft: (typeof draftThrough)[number] | undefined;
   let draft: string;
   let prompts = false;
   const draftName = "Reviewed Core folder";
@@ -73,8 +93,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     },
     AlphaOverlayHost: () => ({
       getNativeScreen: () => {
-        const activeDraft = currentDraft();
-        return Promise.resolve({ screen: view === "files" ? {
+        return Promise.resolve({ screen: view === "files" && !activeDraft ? {
           view: "files", layer: "files-new-folder", revision: actions.length + 1, lease, actionable: [], reviewable: [0],
           controls: [{ role: "button", label: "Create", consequence: "outward" }],
         } : view === "workflows" ? {
@@ -83,6 +102,13 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
           controls: [
             { role: "option", label: "Prompts" },
             { role: "option", label: "All types", value: "selected" },
+          ],
+        } : view === "reminders" && !activeDraft ? {
+          view, layer: "reminders-filters", revision: actions.length + 1, lease, actionable: [2],
+          controls: [
+            { role: "option", label: "Due date", value: "selected" },
+            { role: "option", label: "High priority", value: "selected" },
+            { role: "option", label: "All priorities", value: "Kept on this phone" },
           ],
         } : activeDraft ? {
           view, layer: activeDraft.layer, revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
@@ -103,7 +129,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         actions.push(asked);
         lease = "";
         if (view === "workflows" && asked.role === "button" && asked.label === "Prompts") prompts = true;
-        else if (asked.role === "field" && asked.label === currentDraft()?.label && asked.value !== undefined) draft = asked.value;
+        else if (asked.role === "field" && asked.label === activeDraft?.label && asked.value !== undefined) draft = asked.value;
         else if (notesPanel === "editor" && asked.role === "field" && asked.label === "Title" && asked.value !== undefined) noteTitle = asked.value;
         else if (asked.role === "button" && asked.label === layout) layout = "List view";
         else if (asked.role === "field" && asked.label === "Search your notes" && asked.value !== undefined) search = asked.value;
@@ -118,10 +144,42 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     lease = crypto.randomUUID();
     sendEvent?.("turn", { id: "resident-unavailable", text: "Press Grid view", conversation });
     await onScreen(() => expect(replies.find(({ id }) => id === "resident-unavailable"))
-      .toMatchObject({ kind: "failed" }), 60_000);
+      .toMatchObject({ kind: "failed", failureKind: "peer_unavailable" }), 60_000);
     expect(actions).toEqual([]);
     expect(exchanges.some(({ path }) => path.endsWith("/messages/stream"))).toBe(false);
     statusAvailable = true;
+
+    const done = { type: "done", fullText: "", messageId: "a", userMessageId: "u", agentName: "Alpha", actionResults: [] };
+    const askWithFrames = async (frames: readonly unknown[]) => {
+      scriptedFrames = frames;
+      lease = crypto.randomUUID();
+      const id = lease;
+      sendEvent?.("turn", { id, text: "Reply with the word peach only", conversation });
+      await onScreen(() => expect(replies.some((reply) => reply.id === id && reply.kind !== "preview")).toBe(true), 60_000);
+      scriptedFrames = undefined;
+      expect(scriptedPosts.splice(0)).toEqual([`/api/conversations/${conversation.id}/messages/stream`]);
+      return replies.filter((reply) => reply.id === id).map(({ id: _id, ...reply }) => reply);
+    };
+
+    // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken"
+    expect(await askWithFrames([
+      { type: "token", fullText: "apricot", provisional: true },
+      { type: "token", text: "?" },
+      { type: "token", fullText: "peach", provisional: false },
+      { ...done, fullText: "peach" },
+    ])).toEqual([{ kind: "preview", text: "peach" }, { kind: "finished", text: "peach" }]);
+
+    // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"; spec/app/assistant/reply.md, "Story: Know what my agent changed"
+    for (const [frame, expected] of [
+      [{ ...done, failureKind: "no_provider" }, { failureKind: "no_provider" }],
+      [{ ...done, failureKind: "limit_reached", retryAfterMs: 5500 }, { failureKind: "rate_limited", retryAfterMs: 5500 }],
+      [{ ...done, failureKind: "provider_issue", cutOffEffect: "applied" }, { failureKind: "applied" }],
+      [{ type: "error", code: "private diagnostic", message: "private detail" }, { failureKind: "unknown" }],
+    ] as const) {
+      expect(await askWithFrames([frame])).toEqual([{ kind: "failed", ...expected }]);
+    }
+    expect(actions).toEqual([]);
+
     const prompt = async (id: string, text: string, operation: { type: "screen_press" | "screen_fill"; label: string; value?: string }, reply = "I can do that.") => {
       lease = crypto.randomUUID();
       await mine.script({ kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: { operation } }, text);
@@ -144,7 +202,9 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     await mine.script({ kind: "stall", first: "[answer] Reading the toolbar" }, interrupted);
     lease = crypto.randomUUID();
     sendEvent?.("turn", { id: "interrupted", text: interrupted, conversation });
-    await onScreen(() => expect(replies.some(({ id, kind }) => id === "interrupted" && kind === "preview")).toBe(true), 60_000);
+    await onScreen(() => expect(exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(interrupted))?.answered)
+      .toMatch(/"type"\s*:\s*"token"/u), 60_000);
+    expect(replies.filter(({ id }) => id === "interrupted")).toEqual([]);
     lease = "";
     sendEvent?.("stop", { id: "interrupted" });
     const after = "What is still on the toolbar?";
@@ -175,6 +235,23 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     const receipts = () => exchanges.filter(({ path, status }) => path.endsWith("/receipt") && status === 200);
     expect(receipts()).toHaveLength(3);
     expect(observedReply()).toMatchObject({ kind: "finished", text: "That control isn’t available to Ask Alpha on this screen." });
+
+    view = "reminders";
+    const selected = "Which options are selected?";
+    await mine.script({ kind: "text", parts: ["[answer] Due date and High priority."] }, selected);
+    lease = crypto.randomUUID();
+    sendEvent?.("turn", { id: "selected", text: selected, conversation });
+    await onScreen(() => expect(replies.find(({ id, kind }) => id === "selected" && kind === "finished")).toBeDefined(), 60_000);
+    const menu = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(selected))?.asked;
+    const menuRequest: unknown = JSON.parse(menu ?? "{}");
+    expect(menuRequest).toMatchObject({ metadata: { screen: { view: "reminders", layer: "reminders-filters", controls: [
+      { role: "option", label: "Due date", value: "selected" },
+      { role: "option", label: "High priority", value: "selected" },
+      { role: "option", label: "All priorities" },
+    ] } } });
+    expect(menu).not.toContain("Kept on this phone");
+    expect(actions).toHaveLength(3);
+    expect(receipts()).toHaveLength(3);
 
     view = "files";
     card = undefined;
@@ -222,24 +299,25 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     expect(noteTurn?.asked).toContain("notes-editor");
     expect(noteTurn?.asked).not.toContain(existingTitle);
 
-    notesPanel = "folder";
-    for (const app of ["notes", "slack", "telegram", "maps", "messages"] as const) {
+    notesPanel = "list";
+    for (const target of draftThrough) {
+      activeDraft = target;
+      const { view: app, label, layer, noun } = target;
       view = app;
       card = undefined;
-      const previous = `Private ${app} draft`;
+      const previous = `Private ${noun} draft`;
       draft = previous;
-      const { label, layer, noun } = draftThrough[app];
-      const value = app === "messages" ? "Bring a jacket, then meet at the station" : `Reviewed ${app} draft`;
+      const value = app === "messages" ? "Bring a jacket, then meet at the station" : `Reviewed ${app} ${noun}`;
       const request = `Fill the ${label} with ${value}`;
       const count = actions.length;
-      await prompt(app, request, { type: "screen_fill", label, value });
+      await prompt(layer, request, { type: "screen_fill", label, value });
       const exact = { lease, role: "field", label, value };
-      await expectCoreReview(reviewing, app);
-      expect(card).toMatchObject({ id: app, title: `Fill “${label}”`, action: exact });
+      await expectCoreReview(reviewing, layer);
+      expect(card).toMatchObject({ id: layer, title: `Fill “${label}”`, action: exact });
       expect(draft).toBe(previous);
       expect(actions).toHaveLength(count);
       approve?.({ approved: true });
-      await onScreen(() => expect(replies.find(({ id, kind }) => id === app && kind === "finished")?.text)
+      await onScreen(() => expect(replies.find(({ id, kind }) => id === layer && kind === "finished")?.text)
         .toBe(`Filled the ${noun} draft.`), 60_000);
       expect(actions.at(-1)).toEqual(exact);
       expect(draft).toBe(value);

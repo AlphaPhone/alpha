@@ -13,6 +13,7 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { Drafts as MessageDrafts } from "../src/messages/composer.vibe";
+import { PhotosPort } from "../src/platform/index.vibe";
 import { Catalog } from "../src/photos/catalog.vibe";
 import photosArea from "../src/photos/index.tsx";
 import { photoAction as agentAsks } from "../src/photos/agent.vibe";
@@ -96,6 +97,39 @@ it.each(["denied", "full"] as const)('Reject duplicate media identities with %s 
   await press("Try again");
   await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.rows.length === 2);
   expect(Boolean(button("Camera.jpg")) && Boolean(button("Another photo.jpg"))).toBe(true);
+});
+
+it('Discard a failed album refresh and retry the same album (spec/app/photos/index.md, "Story: Browse the library"; spec/app/photos/index.md, "Story: Select photos")', async () => {
+  const { world, alpha, runtime } = await photosOpen(() => {});
+  await press("Albums");
+  await until(alpha, runtime, Library, (state) => state.tab === "Albums" && state.library.status === "Loaded");
+  await press("Camera");
+  await until(alpha, runtime, Library, (state) => state.album !== 0 && state.library.status === "Loaded");
+  const album = runtime.runSync(Library.use((library) => library.get())).album;
+  expect(button("Camera.jpg")).toBeDefined();
+  await photoAction("Select", "Photos tools");
+  await press("Select all");
+  await until(alpha, runtime, Library, (state) => state.selected.length > 0);
+  world.photos.listGate = () => Promise.reject(new Error("Album unavailable"));
+  await drawn(() => world.photos.changed());
+  await until(alpha, runtime, Library, (state) => state.library.status === "Failed");
+  expect(runtime.runSync(Library.use((library) => library.get()))).toMatchObject({ album, rows: [], selecting: false, selected: [] });
+  expect(button("Camera.jpg")).toBeUndefined();
+  delete world.photos.listGate;
+  await press("Try again");
+  await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.album === album);
+  expect(button("Camera.jpg")).toBeDefined();
+
+  // spec/app/photos/index.md, "The phone can say its library is locked until the phone is unlocked"
+  world.photos.albumList = () => Promise.reject(new Error("Album list unavailable"));
+  await hardware("back");
+  await until(alpha, runtime, Library, (state) => state.album === 0 && state.library.status === "Failed");
+  world.photos.locked = true;
+  await press("Try again");
+  await until(alpha, runtime, Library, (state) => state.locked);
+  expect(button("Try again")).toBeUndefined();
+  const cleared = await runtime.runPromise(Effect.flatMap(Catalog, (cache) => cache.displayed()));
+  expect([cleared.rows.size, cleared.albums.size]).toEqual([0, 0]);
 });
 
 it('Reject duplicate trashed identities before offering recovery (spec/app/photos/trash.md, "Story: See what I deleted")', async () => {
@@ -380,7 +414,7 @@ it('Offer the original photo for Inbox to review (spec/app/photos/viewer.md, "St
   expect([world.inbox.changes, world.inbox.attached, world.inbox.drafts.size]).toEqual([[], [], 0]);
 });
 
-it.each(["legacy", "CameraCapture"] as const)('Resume an already-sent photo edit from the %s viewer record (spec/app/photos/viewer.md, "A restart forgets the viewer but keeps the save; a save still on its way is no longer trusted, and is looked up")', async (prior) => {
+it.each(["legacy", "CameraCapture", "clip end", "trim end"] as const)('Resume an already-sent photo edit from the %s viewer record (spec/app/photos/viewer.md, "A restart forgets the viewer but keeps the save; a save still on its way is no longer trusted, and is looked up")', async (prior) => {
   const kept = "alpha/app/photos/viewer@1";
   const operationId = "alpha-test-photo-edit";
   const earlier = {
@@ -391,8 +425,10 @@ it.each(["legacy", "CameraCapture"] as const)('Resume an already-sent photo edit
     preview: { showing: false, revision: 2, shown: 2 }, unavailable: false, refusal: "NoRefusal", replace: false,
     save: { id: 4, outcome: "Sent" }, attempts: 4, lookup: { status: "Idle", ticket: 0 }, found: false, restored: false,
   };
-  const state = prior === "legacy" ? earlier : {
-    ...initialViewer, ...earlier, origin: prior, edit: { ...initialViewer.edit, ...earlier.edit },
+  const current = { ...initialViewer, ...earlier, origin: "CameraCapture", edit: { ...initialViewer.edit, ...earlier.edit } };
+  const state = prior === "legacy" ? earlier : prior === "CameraCapture" ? current : {
+    ...current, kind: "Clip", playing: true, duration: 12000, position: prior === "trim end" ? 9000 : 12000,
+    edit: { ...current.edit, turns: 0, start: 1000, end: prior === "trim end" ? 9000 : 12000 },
   };
   localStorage.setItem(kept, JSON.stringify(state));
   localStorage.setItem(kept + ".epoch", "earlier-viewer");
@@ -410,6 +446,20 @@ it.each(["legacy", "CameraCapture"] as const)('Resume an already-sent photo edit
   expect(localStorage.getItem(kept + ".unreadable")).toBeNull();
 });
 
+it.each([
+  ["denied", "Denied", "Photos access needed"],
+  ["selected", "Limited", "Only selected items are visible"],
+  ["full", "Granted", "No photos"],
+] as const)('Show the scope of an empty Photos shelf with %s access (spec/app/photos/index.md, "Story: Give Photos access")', async (scope, grant, message) => {
+  const world = { ...scene(), phone: true };
+  world.photos.rows.splice(0);
+  world.photos.access = { scope, images: scope, videos: scope };
+  const { alpha, runtime } = await mountPhotos(world);
+  await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.access.grant === grant);
+  await drawn(() => expect(document.body.textContent).toContain(message));
+  if (scope !== "full") expect(document.body.textContent).not.toContain("No photos");
+});
+
 it('Keep Viewer open on Limited-to-Limited library updates and offer both Limited permission actions (spec/app/photos/index.md, "Story: Give Photos access"; spec/app/photos/viewer.md, "Story: Look at a photo or video")', async () => {
   const world = { ...scene(), phone: true };
   const { alpha, runtime } = await mountPhotos(world);
@@ -422,6 +472,30 @@ it('Keep Viewer open on Limited-to-Limited library updates and offer both Limite
   });
   await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.access.grant === "Limited");
   expect([Boolean(button("Choose items or allow all")), Boolean(button("Allow all photos"))]).toEqual([true, true]);
+
+  // spec/app/photos/index.md, "Selection starts over a grid of items, toggles only items it lists, and has no limit"
+  await photoAction("Select", "Photos tools");
+  await press("Select all");
+  await until(alpha, runtime, Library, (state) => state.selected.length === 2);
+  const revoked = world.photos.rows.findIndex((item) => item.name === "Camera.jpg");
+  if (revoked < 0) throw new Error("Missing the selected Camera photo");
+  world.photos.rows.splice(revoked, 1);
+  const read = Promise.withResolvers<void>();
+  world.photos.listPermittedGate = () => read.promise;
+  try {
+    await drawn(() => world.photos.changed());
+    await until(alpha, runtime, Library, (state) => state.library.status === "Loading" && !state.paging);
+    expect(["Park.jpg", "Share", "Favorite", "Delete", "Add to album", "Select all"].filter((label) => button(label))).toEqual([]);
+    expect(document.querySelector("button[data-alpha-media-key][aria-pressed=true]")).toBeNull();
+  } finally {
+    delete world.photos.listPermittedGate;
+    read.resolve();
+  }
+  await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.selected.length === 1);
+  expect(button("Camera.jpg")).toBeUndefined();
+  expect(button("Park.jpg")?.getAttribute("aria-pressed")).toBe("true");
+  expect(button("Share")?.disabled).toBe(false);
+  await press("Cancel selection");
 
   await press("Park.jpg");
   await until(alpha, runtime, Viewer, (state) => state.read.status === "Loaded" && state.open > 0);
@@ -442,6 +516,34 @@ it('Keep Viewer open on Limited-to-Limited library updates and offer both Limite
     });
   }
   expect(runtime.runSync(Viewer.use((viewer) => viewer.get())).open).toBe(opened);
+
+  // spec/app/photos/index.md, "The phone can say its library is locked until the phone is unlocked"
+  world.photos.locked = true;
+  world.photos.listPermittedGate = () => Promise.reject(new Error("Library locked"));
+  await drawn(() => world.photos.changed());
+  await until(alpha, runtime, Library, (state) => state.locked);
+  await until(alpha, runtime, Viewer, (state) => state.open === 0);
+  expect(["Choose items or allow all", "Allow all photos", "Photos tools", "Try again", "Park.jpg"].filter((label) => button(label))).toEqual([]);
+  expect((await runtime.runPromise(Effect.flatMap(Catalog, (cache) => cache.displayed()))).rows.size).toBe(0);
+  delete world.photos.listPermittedGate;
+  world.photos.locked = false;
+  world.photos.access = { scope: "full", images: "full", videos: "full" };
+  await drawn(() => world.photos.changed());
+  await until(alpha, runtime, Library, (state) => state.access.grant === "Granted");
+  expect(runtime.runSync(Library.use((library) => library.get()))).toMatchObject({ locked: true, rows: [], library: { status: "Failed" } });
+  await hardware("back");
+  await until(alpha, runtime, Library, (state) => !state.visible);
+  await press("Photos");
+  await until(alpha, runtime, Library, (state) => state.visible && !state.locked && state.library.status === "Loaded");
+  expect(button("Park.jpg")).toBeDefined();
+
+  world.photos.listGate = () => {
+    world.photos.locked = true;
+    return Promise.reject(new Error("Cover unavailable"));
+  };
+  await press("Albums");
+  await until(alpha, runtime, Library, (state) => state.locked);
+  expect([button("Camera"), button("Try again")]).toEqual([undefined, undefined]);
 });
 
 it('Stops playing when a video ends even if currentTime rounds slightly short of duration (spec/app/photos/viewer.md, "Story: Look at a photo or video")', async () => {
@@ -467,6 +569,10 @@ it('Stops playing when a video ends even if currentTime rounds slightly short of
     clip.currentTime = 4.92;
     clip.dispatchEvent(new Event("ended"));
   });
+  await until(alpha, runtime, Viewer, (state) => !state.playing && state.position === 50);
+  await press("Replay video");
+  await until(alpha, runtime, Viewer, (state) => state.playing && state.position === 0);
+  await drawn(() => runtime.runPromise(Viewer.use((viewer) => viewer.send({ type: "seek", position: 50 }, From.owner))));
   await until(alpha, runtime, Viewer, (state) => !state.playing && state.position === 50);
 });
 
@@ -676,13 +782,53 @@ it('Cancels a new album dialog on Back and adds a selected photo to an existing 
   await until(alpha, runtime, Library, (state) => state.tab === "Library" && state.library.status === "Loaded" && state.rows.length > 0);
   await photoAction("Select", "Photos tools");
   await press("Park.jpg");
+  world.photos.albumList = () => Promise.reject(new Error("Album list unavailable"));
   await press("Add to album");
-  await until(alpha, runtime, Library, (state) => state.shelf.dialog === "ChooseAlbum");
+  await until(alpha, runtime, Library, (state) => state.shelf.dialog === "ChooseAlbum" && state.cameraAlbumStatus === "Failed");
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Couldn’t load albums");
+  expect(button("Trips")).toBeUndefined();
+  expect(button("New album")).toBeUndefined();
+  await hardware("back");
+  await until(alpha, runtime, Library, (state) => state.shelf.dialog === "NoDialog" && state.selected.length === 1);
+  const pending = Promise.withResolvers<never>();
+  const checked = Promise.withResolvers<void>();
+  world.photos.albumList = () => pending.promise;
+  await press("Add to album");
+  await until(alpha, runtime, Library, (state) => state.shelf.dialog === "ChooseAlbum" && state.cameraAlbumStatus === "Loading");
+  await hardware("back");
+  await until(alpha, runtime, Library, (state) => state.shelf.dialog === "NoDialog");
+  world.photos.onLibraryScope = () => checked.resolve();
+  world.photos.locked = true;
+  await drawn(async () => {
+    pending.reject(new Error("Retired chooser"));
+    await checked.promise;
+  });
+  expect(runtime.runSync(Library.use((library) => library.get()))).toMatchObject({ locked: false, selecting: true });
+  world.photos.locked = false;
+  delete world.photos.onLibraryScope;
+  delete world.photos.albumList;
+  await press("Add to album");
+  await until(alpha, runtime, Library, (state) => state.shelf.dialog === "ChooseAlbum" && state.cameraAlbumStatus === "Loaded");
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Trips");
 
   await press("Trips");
   await until(alpha, runtime, Library, (state) => state.shelf.dialog === "NoDialog" && state.shelf.write.outcome === "Confirmed");
   expect(world.photos.albums[0]?.memberIds).toHaveLength(1);
+
+  // spec/app/photos/index.md, "The owner can add the Camera capture in the Viewer to an album"
+  await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && !state.selecting);
+  const capture = world.photos.rows.at(-1);
+  if (!capture) throw new Error("No capture beyond the first page");
+  await runtime.runPromise(Effect.flatMap(PhotosPort, (port) => port.handoff({ libraryId: capture.id, ownedId: undefined })));
+  await drawn(() => world.photos.changed());
+  await until(alpha, runtime, Viewer, (state) => state.origin === "CameraCapture" && state.read.status === "Loaded");
+  world.photos.locked = true;
+  world.photos.albumList = () => Promise.reject(new Error("Library locked"));
+  await photoAction("Add to album");
+  await until(alpha, runtime, Library, (state) => state.locked && state.shelf.dialog === "NoDialog");
+  await until(alpha, runtime, Viewer, (state) => state.open === 0);
+  expect(runtime.runSync(Library.use((library) => library.get()))).toMatchObject({ rows: [], albums: [], selected: [], cameraItem: 0 });
+  expect([button("New album"), button("Try again")]).toEqual([undefined, undefined]);
 });
 
 it('Restricts lock-screen secure viewing strictly to photos captured in that session (spec/app/photos/index.md, "Story: Look at what I just took on the lock screen"; spec/app/photos/index.md, "Story: See what Alpha took without library access")', async () => {

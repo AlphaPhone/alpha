@@ -7,6 +7,8 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
@@ -25,19 +27,23 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.lifecycle.AndroidViewModel
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -91,8 +97,12 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
     private var displayedCalendar: Pair<CalendarUiState, LocalDate>? = null
     private val renderedCalendar = MutableStateFlow<CalendarScreenFrame?>(null)
     private val foregroundVisit = MutableStateFlow<Any?>(null)
+    private val navigation = ScreenPlacements<CalendarPanel>(CalendarPanel.Closed) { currentScreen() }
     private val placedDraftControls = mutableMapOf<CalendarDraftControl, Pair<Long, LayoutCoordinates>>()
     private var draftViewport: Pair<Long, LayoutCoordinates>? = null
+    private data class PlacedEventRow(val owner: CalendarUiState, val event: CalendarEvent, val coordinates: LayoutCoordinates)
+    private val placedEventRows = mutableMapOf<Int, PlacedEventRow>()
+    private var placedEventDetail: Pair<CalendarUiState, LayoutCoordinates>? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -129,7 +139,16 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
             val activeTheme = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
             AlphaAppTheme(themeMode = activeTheme) {
                 val uiState = store.uiState.collectAsState().value
-                val today = store.today()
+                val today = uiState.today
+                var nowMinutes by remember { mutableIntStateOf(LocalTime.now().toSecondOfDay() / 60) }
+                LaunchedEffect(isActivityResumed) {
+                    while (isActivityResumed) {
+                        val month = store.uiState.value.visibleMonth
+                        if (store.refreshDate() && store.uiState.value.visibleMonth == month) refreshRemote()
+                        nowMinutes = LocalTime.now().toSecondOfDay() / 60
+                        delay(30_000L - System.currentTimeMillis() % 30_000L)
+                    }
+                }
                 val contextSnapshot = remember(uiState) {
                     uiState.takeUnless { it.pendingDeletion != null || it.draft?.approvalPending == true }
                         ?.let { CalendarContextBuilder.fromState(it) }
@@ -154,7 +173,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
 
                 CalendarScreen(
                     uiState = uiState,
-                    today = today,
+                    nowMinutes = nowMinutes,
                     onSelectViewMode = store::selectViewMode,
                     onSelectDate = store::selectDate,
                     onJumpToToday = store::jumpToToday,
@@ -163,10 +182,16 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                     onOpenSearch = store::openCalendarSearch,
                     onEditSearch = store::updateCalendarSearch,
                     onChooseMonthDay = store::chooseMonthDay,
+                    navigation = navigation,
                     onShiftMonth = store::shiftMonthPicker,
                     onSyncNow = {
-                        store.refreshLocalCalendar()
-                        refreshRemote()
+                        if (cloudProbe?.isConnected == false) {
+                            store.refreshLocalCalendar()
+                            refreshRemote()
+                        } else {
+                            feedRead?.cancel()
+                            feedRead = lifecycleScope.launch { store.refreshCalendar() }
+                        }
                     },
                     onOpenEvent = { store.openEvent(it) },
                     onCloseEventDetail = store::closeEventDetail,
@@ -222,6 +247,14 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                         draftViewport = uiState.draft?.let { it.visit to coordinates }
                         currentScreen()
                     },
+                    onEventRowPlaced = { position, event, coordinates ->
+                        placedEventRows[position] = PlacedEventRow(uiState, event, coordinates)
+                        currentScreen()
+                    },
+                    onEventDetailPlaced = { coordinates ->
+                        placedEventDetail = uiState to coordinates
+                        currentScreen()
+                    },
                     onScreenRendered = { settled ->
                         displayedCalendar = if (settled) uiState to today else null
                         currentScreen()
@@ -258,7 +291,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
-        store.refreshLocalCalendar()
+        store.refreshDate(forceRead = true)
     }
 
     private fun refreshRemote() {
@@ -301,7 +334,13 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
         currentScreen()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        currentScreen()
+    }
+
     override fun currentScreen(): CalendarScreenFrame? {
+        placedEventRows.values.removeAll { !it.coordinates.isAttached }
         val frame = displayedCalendar?.takeIf {
             isActivityResumed && foregroundVisit.value != null && task.isCurrent() && !savingDraft &&
                 it.first === store.uiState.value && it.first.pendingDeletion == null && it.first.draft?.approvalPending != true
@@ -316,23 +355,58 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                     bounds.left >= viewport.left && bounds.top >= viewport.top &&
                     bounds.right <= viewport.right && bounds.bottom <= viewport.bottom
             }.keys
+            val controls = if (state.draft == null && state.selectedEvent == null) {
+                navigation.visible(state.panel)
+            } else emptySet()
+            val availableBottom = keyboardViewportBottom()
+            val rowBottom = rowViewportBottom()
+            fun fullyVisible(coordinates: LayoutCoordinates, bounds: Rect, bottom: Float): Boolean =
+                !bounds.isEmpty && bounds.width + 1 >= coordinates.size.width &&
+                    bounds.height + 1 >= coordinates.size.height && bounds.bottom <= bottom
+            val rows = if (!state.canOpenVisibleEventRows()) emptyList() else {
+                val placed = placedEventRows.filterValues { it.owner === state }
+                val bounds = placed.mapValues { (_, row) -> row.coordinates.boundsInWindow() }
+                val timeline = state.panel == CalendarPanel.Closed && state.viewMode == CalendarViewMode.DAY
+                placed.mapNotNull { (position, row) ->
+                    val area = bounds.getValue(position)
+                    if (!fullyVisible(row.coordinates, area, rowBottom) ||
+                        (timeline && bounds.any { (later, other) -> later > position && !other.isEmpty && area.overlaps(other) })
+                    ) return@mapNotNull null
+                    CalendarEventRow(position, row.event, row.coordinates)
+                }.sortedBy { it.position }
+            }
+            val detail = state.selectedEvent?.takeIf {
+                placedEventDetail?.let { (owner, coordinates) ->
+                    owner === state && coordinates.isAttached &&
+                        fullyVisible(coordinates, coordinates.boundsInWindow(), availableBottom.toFloat())
+                } == true
+            }
             val last = renderedCalendar.value
-            if (last != null && last.state === state && last.today == today && last.visibleDraftControls == visible) last
-            else CalendarScreenFrame(state, today, visible)
+            if (last != null && last.state === state && last.today == today && last.visibleDraftControls == visible &&
+                last.visibleNavigation == controls && last.visibleEventRows == rows && last.drawnEvent === detail
+            ) last else CalendarScreenFrame(state, today, visible, controls, rows, detail)
         }
         screenRendered(frame)
         renderedCalendar.value = frame
         return frame
     }
 
-    override fun describeScreen(state: CalendarScreenFrame) = store.calendarScreenSurface(state) { matches ->
-        val visit = foregroundVisit.value
-        val expected = store.uiState.value
-        fun confirmed(frame: CalendarScreenFrame?) = frame != null && frame.state === expected && matches(frame)
-        val observed = combine(foregroundVisit, store.uiState, renderedCalendar) { active, live, frame ->
-            if (active == null || active !== visit || live !== expected) false else true.takeIf { confirmed(frame) }
-        }.first { it != null }
-        true.takeIf { observed == true && foregroundVisit.value === visit && confirmed(currentScreen()) }
+    override fun describeScreen(state: CalendarScreenFrame): ScreenSurface? {
+        val visit = foregroundVisit.value ?: return null
+        return store.calendarScreenSurface(state) { matches ->
+            val expected = store.uiState.value
+            val pickingDay = state.state.selectedDate != expected.selectedDate && expected.panel == CalendarPanel.Closed &&
+                expected.viewMode == CalendarViewMode.DAY && expected.draft == null && expected.selectedEventId == null
+            val openingEvent = state.state.canOpenVisibleEventRows() && expected.selectedEvent != null && expected.draft == null
+            fun current(live: CalendarUiState) = live === expected ||
+                ((pickingDay || openingEvent) && live.navigationRevision == expected.navigationRevision)
+            fun confirmed(frame: CalendarScreenFrame?) = frame != null && frame.state === store.uiState.value &&
+                current(frame.state) && matches(frame)
+            val observed = combine(foregroundVisit, store.uiState, renderedCalendar) { active, live, frame ->
+                if (active !== visit || !current(live)) false else true.takeIf { confirmed(frame) }
+            }.first { it != null }
+            true.takeIf { observed == true && foregroundVisit.value === visit && confirmed(currentScreen()) }
+        }
     }
 
     private fun saveDraft(visit: Long) {

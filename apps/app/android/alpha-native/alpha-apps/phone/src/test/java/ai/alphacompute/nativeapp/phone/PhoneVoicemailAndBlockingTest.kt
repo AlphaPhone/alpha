@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -18,6 +19,9 @@ class PhoneVoicemailAndBlockingTest {
     private class FakeVoicemailProvider(
         private val voicemails: MutableList<VoicemailEntry>? = mutableListOf(),
     ) : PhoneSystemProvider {
+        var carrierReady = voicemails != null
+        var readFailed = false
+        override fun voicemailReady() = carrierReady
         val markedReadIds = mutableListOf<String>()
         val deletedIds = mutableListOf<String>()
 
@@ -29,7 +33,7 @@ class PhoneVoicemailAndBlockingTest {
         override fun readSystemCallLogs(contacts: List<ContactEntry>): List<CallLogEntry>? = emptyList()
 
         override fun readSystemVoicemails(contacts: List<ContactEntry>): List<VoicemailEntry>? {
-            return voicemails?.toList()
+            return if (readFailed) null else voicemails?.toList()
         }
 
         override fun markVoicemailRead(voicemailId: String): Boolean {
@@ -221,15 +225,17 @@ class PhoneVoicemailAndBlockingTest {
         assertTrue(store.uiState.value.blockedNumbers.isEmpty())
     }
 
+    // spec/app/phone/index.md, "Story: See my recent calls"; spec/app/phone/voicemail.md, "Story: See my voicemail"
     @Test
     fun voicemailAndBlockedAgentOpenRoutesAndScreenSurfaceBehaveCleanly() = runTest {
-        val store = createStore()
+        val provider = FakeVoicemailProvider()
+        val store = createStore(provider)
         val assistant = Any()
-        val mounts = PhoneScreenMounts(store::canOpenContactDraft)
+        val mounts = PhoneScreenMounts({ Float.POSITIVE_INFINITY }, store::canOpenContactDraft)
         val actions = ScreenActions<Any, PhoneScreenFrame> { store.phoneScreenSurface(it, mounts) }
 
         val replies = mutableListOf<Pair<Boolean, String?>>()
-        val openVoicemail = VerifiedAgentOpen(
+        fun openVoicemail() = VerifiedAgentOpen(
             uri = "alpha://phone/voicemail",
             claimId = "vm-open-1",
             ticket = 1,
@@ -237,13 +243,64 @@ class PhoneVoicemailAndBlockingTest {
             payload = null,
             replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
         )
-        assertTrue(PhoneAgentOpenHandler.apply(store, openVoicemail))
+        assertFalse(PhoneAgentOpenHandler.apply(store, openVoicemail()))
+        assertEquals(PhoneTab.RECENTS, store.uiState.value.selectedTab)
+        assertNull(PhoneContextBuilder.fromState(store.uiState.value).metadata["voicemailCount"])
+        val pending = PendingPhoneOpen(store)
+        val previous = store.beginProviderRead()
+        assertTrue(pending.waitForRead { openVoicemail() })
+        assertTrue(pending.waitForRead { openVoicemail() })
+        assertEquals(2, replies.size)
+        assertFalse(replies.last().first)
+        val current = store.beginProviderRead()
+        pending.finish(previous)
+        assertEquals(2, replies.size)
+        store.refreshFromSystemProviders(current)
+        pending.finish(current)
         assertEquals(PhoneTab.VOICEMAIL, store.uiState.value.selectedTab)
         assertEquals(true to null, replies.last())
 
         val vmOffer = requireNotNull(actions.offer(assistant, mounts.frame(store.uiState.value)))
         assertEquals("phone-voicemail", vmOffer.layer)
         assertTrue(vmOffer.targets.any { it.label == "Voicemail" && it.role == "button" })
+
+        provider.readFailed = true
+        store.refreshFromSystemProviders(requireNotNull(store.uiState.value.providerRead))
+        assertEquals(PhoneDataSource.FAILED, store.uiState.value.voicemailSource)
+        assertEquals(PhoneTab.VOICEMAIL, store.uiState.value.selectedTab)
+        assertNull(PhoneContextBuilder.fromState(store.uiState.value).metadata["voicemailCount"])
+        provider.readFailed = false
+        store.refreshFromSystemProviders()
+        val old = requireNotNull(actions.offer(assistant, mounts.frame(store.uiState.value))).targets.single { it.label == "Voicemail" }
+        provider.carrierReady = false
+        store.refreshFromSystemProviders()
+        assertEquals(PhoneTab.RECENTS, store.uiState.value.selectedTab)
+        assertEquals(PhoneDataSource.LOADING, store.uiState.value.recentsSource)
+        store.refreshFromSystemProviders(requireNotNull(store.uiState.value.providerRead))
+        assertEquals(PhoneDataSource.SYSTEM_PROVIDER, store.uiState.value.recentsSource)
+        val frame = mounts.frame(store.uiState.value)
+        assertEquals(false, actions.perform(assistant, frame, old.id, ScreenInput.Press))
+        assertTrue(requireNotNull(actions.offer(assistant, frame)).targets.none { it.label == "Voicemail" })
+        store.openVoicemailTab()
+        assertNotNull(store.uiState.value.phoneStatusMessage)
+        assertEquals(PhoneTab.RECENTS, store.uiState.value.selectedTab)
+
+        provider.carrierReady = true
+        assertTrue(pending.waitForRead { openVoicemail() })
+        val renewed = store.beginProviderRead()
+        store.selectTab(PhoneTab.KEYPAD)
+        store.refreshFromSystemProviders(renewed)
+        pending.finish(renewed)
+        assertFalse(replies.last().first)
+        assertEquals(PhoneTab.KEYPAD, store.uiState.value.selectedTab)
+        assertTrue(pending.waitForRead { null })
+        pending.finish(renewed)
+        assertEquals(PhoneTab.KEYPAD, store.uiState.value.selectedTab)
+        assertTrue(pending.waitForRead())
+        val fresh = store.beginProviderRead()
+        store.refreshFromSystemProviders(fresh)
+        pending.finish(fresh)
+        assertEquals(PhoneTab.VOICEMAIL, store.uiState.value.selectedTab)
 
         val openBlocked = VerifiedAgentOpen(
             uri = "alpha://phone/blocked",

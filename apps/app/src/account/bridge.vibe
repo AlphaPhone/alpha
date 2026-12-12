@@ -324,7 +324,13 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
     const changed = before === undefined || next.identity === undefined
       ? before !== next.identity
       : authorityOf(before) !== authorityOf(next.identity)
-    current = changed ? { ...next, googleAccounts: [], pausedSyncAccounts: [], forgottenMailAccounts: [] } : next
+    // spec/app/account/billing.md, "Story: Keep billing to its sign-in"
+    if (changed) paymentUrl = undefined
+    current = changed ? {
+      ...next, snapshot: undefined, subscription: undefined, offers: [], invoices: [], quote: undefined,
+      lastExternalUrl: undefined, referral: undefined, billingAuthorized: true, verifyOwnerRequested: false,
+      googleAccounts: [], pausedSyncAccounts: [], forgottenMailAccounts: [],
+    } : next
     notify()
   }
 

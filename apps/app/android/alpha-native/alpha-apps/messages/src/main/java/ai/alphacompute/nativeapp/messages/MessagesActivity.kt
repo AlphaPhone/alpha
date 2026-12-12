@@ -156,7 +156,7 @@ internal class MessagesScreenAccess(private val mounts: MessagesScreenMounts) {
 
 class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     private val foregroundAppBar by lazy(LazyThreadSafetyMode.NONE) { ForegroundAppBar(this) }
-    private val mounts = MessagesScreenMounts()
+    private val mounts = MessagesScreenMounts(::rowViewportBottom)
     private val access = MessagesScreenAccess(mounts)
     private val task by viewModels<MessagesTask>()
     private val transport get() = task.transport
@@ -196,8 +196,11 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                 CompositionLocalProvider(LocalContactPhotoLoader provides contactPhotoLoader) {
                     val uiState by store.uiState.collectAsState()
                     val owner = uiState.draftOwner
+                    val shownDraft = uiState.newChatDraft
                     if (owner == null) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                        Surface(modifier = Modifier.fillMaxSize()) {
+                            Box(contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                        }
                         return@CompositionLocalProvider
                     }
                     val visit = access.verified
@@ -256,16 +259,29 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                             onDismissReplyDraftStatus = store::dismissReplyDraftStatus,
                             onDismissSendError = store::dismissSendError,
                             onDismissDigest = store::dismissDigest,
-                            onNewChatDialogChange = store::setNewChatDialogOpen,
-                            onNewChatDraftChange = { field, value -> store.updateNewChatDraft(field, value) },
+                            onNewChatDialogChange = { open ->
+                                if (current()) {
+                                    if (open) store.setNewChatDialogOpen(true)
+                                    else if (shownDraft != null) store.dismissNewChat(owner, shownDraft)
+                                }
+                            },
+                            onNewChatDraftChange = { field, value ->
+                                store.editNewChatDraft(field, value) { state ->
+                                    state.draftOwner == owner && state.newChatDraft?.visit === shownDraft?.visit
+                                }
+                            },
                             onAttachSheetChange = store::setAttachSheetOpen,
                             onStartChat = { name, phone, firstMsg ->
-                                store.startOrOpenChat(
-                                    recipientName = name,
-                                    phoneNumber = phone,
-                                    initialMessage = firstMsg,
-                                    userInitiatedSend = false,
-                                )
+                                if (!current() || store.uiState.value.newChatDraft !== shownDraft) false
+                                else {
+                                    store.startOrOpenChat(
+                                        recipientName = name,
+                                        phoneNumber = phone,
+                                        initialMessage = firstMsg,
+                                        userInitiatedSend = false,
+                                    )
+                                    store.uiState.value.newChatDraft == null
+                                }
                             },
                             onRequestPermissions = {
                                 val permissionsToRequest = buildList {

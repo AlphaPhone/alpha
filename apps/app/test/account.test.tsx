@@ -25,6 +25,7 @@ import * as Layers from "../gen/app__shell__layers.effect.vibe";
 import * as UpdatePage from "../gen/app__update__page.effect.vibe";
 import { AccountShelf } from "../src/account/bridge.vibe";
 import { accountIdNumber } from "../src/account/clock.vibe";
+import { openInvoiceLink } from "../src/account/machines.vibe";
 import { AccountStatus, accountPanelOverlay, accountRuntime } from "../src/account/index.tsx";
 import { normalizePhoneNumber } from "../src/account/phone.ts";
 import { accountLayer, accountProfile, openAccount, profileLive, profileShelf } from "../src/account/profile.vibe";
@@ -596,19 +597,89 @@ describe("Account", () => {
     await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "choosePlan", tier: "Pro", reviewed, signIn, standing: "Unfunded", origin: "ByOwner", elsewhere: false, now: untimed })));
   };
 
+  const loadOffersAndChoosePro = async (runtime: ReturnType<typeof accountRuntime>, signIn: number) => {
+    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "askOffers", signIn })));
+    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
+    await reviewAndChoosePro(runtime, signIn);
+  };
+
+  it.each(["completed", "expired"] as const)('ends a %s checkout confirmed on resume before the browser returns (spec/app/account/billing.md, "Story: Pay in the browser")', async (confirmCheckoutStatus) => {
+    const { scene, runtime } = await bootFreeAccount({ confirmCheckoutStatus });
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    await loadOffersAndChoosePro(runtime, signIn);
+    await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://checkout.stripe.test/session/cs_1"]));
+    const open = await runtime.runPromise(Billing.Machine.use((m) => m.get()));
+    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "resumed", now: untimed })));
+    await waitFor(runtime, Billing.Machine, (b) => b.notice === (confirmCheckoutStatus === "completed" ? "PlanActive" : "CheckoutExpired"));
+    const settled = await runtime.runPromise(Billing.Machine.use((m) => m.get()));
+    expect(settled.visit.open).toBe(false);
+    expect(settled.pending).toBe(false);
+    expect(Billing.canReturned(settled, open.visit.number, signIn, open.checkout.session, untimed)).toBe(false);
+    expect(scene.openedExternalUrls).toHaveLength(1);
+  });
+
+  it.each(["account switch", "credential renewal"] as const)('retires invoice rows and delayed reads on %s (spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async (change) => {
+    const { runtime, scene } = await bootFreeAccount();
+    const shelf = await runtime.runPromise(AccountShelf);
+    const owner = () => runtime.runPromise(Session.Machine.use((m) => m.get())).then(Session.currentSignIn);
+    const offers = () => runtime.runPromise(Billing.Machine.use((m) => m.get())).then((b) => b.offers);
+    const ask = (signIn: number) => runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "askOffers", signIn })));
+    const former = await owner();
+    await ask(former);
+    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
+    const previous = shelf.snapshot().invoices[0];
+    const ticket = (await offers()).ticket;
+    expect(previous.number).toBe("INV-001");
+    await runtime.runPromise(shelf.setInvoiceUrl("https://invoice.stripe.com/i/previous"));
+    const delayed = Promise.withResolvers<void>();
+    scene.holdInvoices = delayed.promise;
+    try {
+      await ask(former);
+      await vi.waitFor(() => expect(scene.holdInvoices).toBeUndefined());
+      if (change === "account switch") scene.userId = "new-owner";
+      scene.credentialId = "renewed";
+      await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "restart" })));
+      await waitFor(runtime, Session.Machine, (s) => Session.currentSignIn(s) > former);
+      await waitFor(runtime, Billing.Machine, (b) => b.offers.status !== "Loading");
+      expect(shelf.snapshot().invoices).toEqual([]);
+      expect(shelf.snapshot().offers).toEqual([]);
+      expect(await runtime.runPromise(shelf.invoiceUrl())).toBeUndefined();
+    } finally {
+      delayed.resolve();
+    }
+    await drawn(() => runtime.runPromise(Effect.repeat(Effect.yieldNow, { times: 10 })));
+    expect(shelf.snapshot().invoices).toEqual([]);
+    const current = await owner();
+    const url = "https://invoice.stripe.com/i/current";
+    scene.invoices = [{ ...previous, number: "INV-002", hostedInvoiceUrl: url }];
+    await ask(current);
+    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
+    const row = shelf.snapshot().invoices[0];
+    const latest = (await offers()).ticket;
+    expect(row.number).toBe("INV-002");
+    await runtime.runPromise(openInvoiceLink(previous, ticket, former));
+    await runtime.runPromise(openInvoiceLink(previous, latest, current));
+    await runtime.runPromise(openInvoiceLink(row, ticket, current));
+    await runtime.runPromise(openInvoiceLink(row, latest, former));
+    expect(scene.openedExternalUrls).toEqual([]);
+    await runtime.runPromise(openInvoiceLink(row, latest, current));
+    expect(scene.openedExternalUrls).toEqual([url]);
+    scene.invoicesUnavailable = true;
+    await ask(current);
+    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
+    expect(shelf.snapshot().invoices).toEqual([]);
+    await runtime.runPromise(openInvoiceLink(row, latest, current));
+    expect(scene.openedExternalUrls).toEqual([url]);
+  });
+
   it('keeps the second sign-in’s checkout usable when the first confirmation arrives late (spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async () => {
     const held = Promise.withResolvers<void>();
     const { scene, runtime } = await bootFreeAccount({ checkoutStatus: "embedded", confirmCheckoutStatus: "completed", holdConfirmation: held.promise });
     const free = scene.snapshot;
     const owner = () => runtime.runPromise(Session.Machine.use((m) => m.get())).then(Session.currentSignIn);
-    const choose = async (signIn: number) => {
-      await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "askOffers", signIn })));
-      await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
-      await reviewAndChoosePro(runtime, signIn);
-    };
     const former = await owner();
     const priorRead = (await runtime.runPromise(Plan.Machine.use((m) => m.get()))).check.ticket;
-    await choose(former);
+    await loadOffersAndChoosePro(runtime, former);
     await vi.waitFor(() => expect(scene.holdConfirmation).toBeUndefined());
     scene.userId = "different-owner";
     scene.credentialId = "other-credential";
@@ -618,7 +689,7 @@ describe("Account", () => {
     await waitFor(runtime, Session.Machine, (s) => Session.currentSignIn(s) > former);
     const current = await owner();
     await waitFor(runtime, Plan.Machine, (p) => p.check.ticket > priorRead && p.standing === "Unfunded");
-    await choose(current);
+    await loadOffersAndChoosePro(runtime, current);
     await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://checkout.stripe.test/session/cs_2"]));
     held.resolve();
     await drawn(() => runtime.runPromise(Effect.repeat(Effect.yieldNow, { times: 10 })));
@@ -631,9 +702,7 @@ describe("Account", () => {
     const { alpha, scene, runtime } = await bootFreeAccount();
     const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
 
-    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "askOffers", signIn })));
-    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
-    await reviewAndChoosePro(runtime, signIn);
+    await loadOffersAndChoosePro(runtime, signIn);
     await waitFor(runtime, Billing.Machine, (b) => b.visit.open && b.goal === "Subscribe");
     await vi.waitFor(() => expect(scene.openedExternalUrls.some((u) => u.includes("checkout.stripe.test"))).toBe(true));
 
@@ -779,18 +848,18 @@ describe("Account", () => {
     await waitFor(runtime, Google.Machine, (g) => g.work === "Resting" && !g.review.showing);
     const unconfirmed = await runtime.runPromise(Google.Machine.use((m) => m.get()));
     expect([unconfirmed.note, unconfirmed.list.status, unconfirmed.paused]).toEqual(["Unconfirmed", "Failed", firstId]);
-    const shelf = () => runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot())));
-    expect(shelf()).toMatchObject({ pausedSyncAccounts: [firstId], forgottenMailAccounts: [], googleAccounts: [{ id: firstId }] });
+    const readShelf = AccountShelf.use((s) => Effect.sync(() => s.snapshot()));
+    expect(runtime.runSync(readShelf)).toMatchObject({ pausedSyncAccounts: [firstId], forgottenMailAccounts: [], googleAccounts: [{ id: firstId }] });
     scene.googleManagementUnavailable = false;
     await seen(false);
     await seen(true);
     await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1);
-    await vi.waitFor(() => expect(shelf().pausedSyncAccounts).toEqual([]));
+    await vi.waitFor(() => expect(runtime.runSync(readShelf).pausedSyncAccounts).toEqual([]));
     await press("Disconnect");
     await press("Confirm disconnect");
     await waitFor(runtime, Google.Machine, (g) => g.note === "Disconnected" && g.links.length === 0);
     expect(scene.disconnectedGrantIds).toEqual(["conn-1"]);
-    const shelfAfter = shelf();
+    const shelfAfter = runtime.runSync(readShelf);
     expect(shelfAfter.pausedSyncAccounts).toContain(firstId);
     expect(shelfAfter.forgottenMailAccounts).toContain(firstId);
   });
@@ -1159,12 +1228,69 @@ describe("Account", () => {
     });
   });
 
+  // spec/app/account/provider.md, "Story: See where my requests go"
+  it("blocks incompatible model activation and resume while keeping cancel, unload and delete available", async () => {
+    let loaded = true;
+    let installed = true;
+    let downloading = true;
+    let firstCancel = true;
+    const { alpha } = await bootFreeAccount({
+      localLlm: () => ({
+        status: () => Promise.resolve({
+          deviceRamMb: 4096,
+          freeDiskMb: 12288,
+          activeModelId: DEFAULT_LOCAL_MODEL_ID,
+          loaded,
+          models: [
+            { id: DEFAULT_LOCAL_MODEL_ID, installed, active: loaded, fit: "fits" },
+            { id: "qwen3.5-4b-q4", installPhase: "cancelled" },
+            { id: "gemma-4-e4b-it-q2xl", installPhase: downloading ? "downloading" : "failed" },
+          ],
+        }),
+        cancelDownload: () => {
+          const modelId = "gemma-4-e4b-it-q2xl";
+          if (firstCancel) {
+            firstCancel = false;
+            return Promise.resolve({ ok: false, modelId });
+          }
+          downloading = false;
+          return Promise.resolve({ ok: true, modelId });
+        },
+        unload: () => {
+          loaded = false;
+          return Promise.resolve({ ok: true });
+        },
+        delete: ({ modelId }: { readonly modelId: string }) => {
+          installed = false;
+          return Promise.resolve({ ok: true, deletedModelId: modelId });
+        },
+      }),
+    });
+    await openAccountTab(alpha, "AI");
+    await vi.waitFor(() => expect(button("Unload")?.disabled).toBe(false));
+    expect(document.body.textContent).toContain("Needs more RAM");
+    expect(button("On-Device (Gemma 4)")?.disabled).toBe(true);
+    expect(button("Resume download")?.disabled).toBe(true);
+    await press("Cancel download");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn’t confirm cancellation"));
+    await press("Cancel download");
+    await vi.waitFor(() => expect(button("Cancel download")).toBeUndefined());
+    expect(document.body.textContent).not.toContain("Couldn’t confirm cancellation");
+    expect(button("Download")?.disabled).toBe(true);
+    await press("Unload");
+    await vi.waitFor(() => expect(button("Activate")?.disabled).toBe(true));
+    await press("Delete");
+    await pressOnTop("Delete model");
+    await vi.waitFor(() => expect(button("Delete")).toBeUndefined());
+    expect([downloading, loaded, installed]).toEqual([false, false, false]);
+  });
+
   it("changes routing only after the native engine loads the requested model (spec/app/account/provider.md, \"Story: See where my requests go\")", async () => {
     const modelId = "qwen3.5-4b-q4";
     const ready = { ok: true, loaded: true, activeModelId: modelId, activeStatus: "ready" };
     let response: unknown;
     const { runtime } = await bootFreeAccount({
-      localLlm: () => ({ activate: async () => response }),
+      localLlm: () => ({ activate: () => Promise.resolve(response) }),
     });
     const selection = async () => [await runtime.runPromise(readStoredLlmMode()), await runtime.runPromise(readStoredLocalModel())];
     const original = await selection();
@@ -1596,7 +1722,7 @@ describe("Account", () => {
         expect(document.querySelector('[data-testid="ios-active-engine-banner"]')?.textContent).toContain("Cerebras · qwen-3.8-27b");
         expect(statusHost.textContent).toContain("Cerebras · qwen-3.8-27b");
         expect(directLlmCard.textContent).toContain("Saved in Keychain: csk-...9999");
-        expect(destination()).toBe("Prompts and the context you share go to Cerebras using your key.");
+        expect(destination()).toBe("Cerebras");
       });
       expect(savedLlmPayloads[0]).toMatchObject({
         enabled: true,
@@ -2295,9 +2421,31 @@ describe("Account", () => {
       // spec/app/account/billing.md, "A page that did not open is never told as anything but paid by Cloud's answer to its checkout"
       await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.pending && b.checkout.session === "cs_1" && b.confirm.outcome === "Refused" && b.notice === "BrowserUnopened");
       await vi.waitFor(() => expect(document.body.textContent).toContain("Could not open Stripe billing. Try again."));
+      // spec/app/account/billing.md, "Coming back to Alpha with a visit open confirms and checks once for that visit"
+      await press("Dismiss");
+      const code = document.querySelector<HTMLInputElement>("#account-redeem-code");
+      if (!code) throw new Error("Missing code field");
+      await drawn(() => typeInto(code, "GIFT-TEST"));
+      expect(button("Redeem")?.disabled).toBe(true);
+      const held = Promise.withResolvers<void>();
+      scene.holdConfirmation = held.promise;
       scene.confirmCheckoutStatus = "completed";
-      await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "checkPayment", now: untimed })));
+      scene.checkoutStatus = "open";
+      try {
+        await press("Check payment status");
+        await vi.waitFor(() => expect(scene.holdConfirmation).toBeUndefined());
+        await vi.waitFor(() => expect(document.body.textContent).toContain("Checking payment status…"));
+        expect(button("Check payment status")).toBeUndefined();
+        const checking = await runtime.runPromise(Billing.Machine.use((m) => m.get()));
+        expect(checking.visit.number).toBe(1);
+        expect(checking.checkout).toMatchObject({ session: "cs_1", command: "cmd-chk-1", signIn });
+        expect(checking.confirm).toMatchObject({ id: 2, outcome: "Sent" });
+      } finally {
+        held.resolve();
+      }
       await waitFor(runtime, Billing.Machine, (b) => !b.pending && b.confirm.outcome === "Confirmed" && b.notice === "PlanActive");
+      expect(button("Check payment status")).toBeUndefined();
+      await vi.waitFor(() => expect(document.body.textContent).toContain("Plan active"));
     } else {
       try {
         await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.unsettled && !b.pending && b.checkout.session === "" && b.notice === "Quiet");

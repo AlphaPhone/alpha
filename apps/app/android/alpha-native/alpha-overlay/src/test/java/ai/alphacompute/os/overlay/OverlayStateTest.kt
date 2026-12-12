@@ -1392,6 +1392,10 @@ class OverlayStateTest {
         assertEquals(OwnerComposerVisit.Submission.Send, visit.submitVoice(empty, spoken) { true })
         assertEquals(OwnerComposerVisit.Submission.KeepDraft(empty.copy(composerText = spoken)),
             visit.submitVoice(empty, spoken) { false })
+        val recording = AssistSheetReducer.setVoicePhase(empty, OverlayVoiceUiPhase.LISTENING)
+        assertEquals("alpha-overlay", AlphaAssistSheetActivity.voiceHandoffSource(recording, false))
+        assertEquals("alpha-overlay-draft", AlphaAssistSheetActivity.voiceHandoffSource(recording, true))
+        assertEquals("alpha-overlay-draft", AlphaAssistSheetActivity.voiceHandoffSource(active, false))
         for (busy in listOf(
             empty.copy(sharedAttachments = listOf("private")),
             empty.copy(replyQuoteText = "private"),
@@ -1401,6 +1405,10 @@ class OverlayStateTest {
         )) {
             assertEquals(OwnerComposerVisit.Submission.KeepDraft(busy.copy(composerText = spoken)),
                 visit.submitVoice(busy, spoken) { true })
+            val leaving = AssistSheetReducer.setVoicePhase(busy, OverlayVoiceUiPhase.TRANSCRIBING, "Let me")
+            assertEquals("alpha-overlay-draft", AlphaAssistSheetActivity.voiceHandoffSource(leaving, false))
+            assertEquals(OwnerComposerVisit.Submission.KeepDraft(busy.copy(composerText = spoken)),
+                visit.submitVoice(AssistSheetReducer.stopVoice(leaving), spoken) { false })
         }
     }
 
