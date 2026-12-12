@@ -482,9 +482,12 @@ object CalendarDateMath {
         return start to end
     }
 
+    fun startDate(event: CalendarEvent, zone: ZoneId): LocalDate =
+        Instant.ofEpochMilli(event.startEpochMs).atZone(if (event.isAllDay) ZoneOffset.UTC else zone).toLocalDate()
+
     fun eventOccursOnDate(event: CalendarEvent, date: LocalDate, zone: ZoneId): Boolean {
         return if (event.isAllDay) {
-            val startDate = Instant.ofEpochMilli(event.startEpochMs).atZone(ZoneOffset.UTC).toLocalDate()
+            val startDate = startDate(event, zone)
             val rawEndDate = Instant.ofEpochMilli(event.endEpochMs).atZone(ZoneOffset.UTC).toLocalDate()
             val exclusiveEnd = if (rawEndDate.isAfter(startDate)) rawEndDate else startDate.plusDays(1)
             !date.isBefore(startDate) && date.isBefore(exclusiveEnd)
@@ -1006,11 +1009,7 @@ class CalendarStore(
         val target = events.singleOrNull { it.id == eventId } ?: events.singleOrNull { it.eventId == eventId }
             ?: return false
         if (!CalendarDateMath.supportsEpoch(target.startEpochMs) || !CalendarDateMath.supportsEpoch(target.endEpochMs)) return false
-        val eventDate = if (target.isAllDay) {
-            Instant.ofEpochMilli(target.startEpochMs).atZone(ZoneOffset.UTC).toLocalDate()
-        } else {
-            Instant.ofEpochMilli(target.startEpochMs).atZone(zoneProvider()).toLocalDate()
-        }
+        val eventDate = CalendarDateMath.startDate(target, zoneProvider())
         updateScreen {
             it.copy(
                 selectedDate = eventDate,
@@ -1086,8 +1085,7 @@ class CalendarStore(
 
     private fun adoptAndOpenEvent(event: CalendarEvent): Boolean {
         if (!CalendarDateMath.supportsEpoch(event.startEpochMs) || !CalendarDateMath.supportsEpoch(event.endEpochMs)) return false
-        val zone = if (event.isAllDay) ZoneOffset.UTC else zoneProvider()
-        val eventDate = Instant.ofEpochMilli(event.startEpochMs).atZone(zone).toLocalDate()
+        val eventDate = CalendarDateMath.startDate(event, zoneProvider())
         if (!CalendarDateMath.supports(eventDate)) return false
         val existing = _uiState.value.events.singleOrNull { it.id == event.id }
         if (existing != null && !existing.sameProviderEvent(event)) return false
@@ -1187,7 +1185,7 @@ class CalendarStore(
         val endHour: Int
         val endMinute: Int
         if (event.isAllDay) {
-            startDate = Instant.ofEpochMilli(event.startEpochMs).atZone(ZoneOffset.UTC).toLocalDate()
+            startDate = CalendarDateMath.startDate(event, zone)
             val exclusiveEnd = Instant.ofEpochMilli(event.endEpochMs).atZone(ZoneOffset.UTC).toLocalDate()
             endDate = if (exclusiveEnd.isAfter(startDate)) exclusiveEnd.minusDays(1) else startDate
             startHour = 9

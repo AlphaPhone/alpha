@@ -1640,9 +1640,7 @@ private fun CalendarEventPage(
     onRequestDelete: () -> Unit,
     onJoinMeeting: (String) -> Unit,
 ) {
-    val eventDate = remember(event, zone) {
-        Instant.ofEpochMilli(event.startEpochMs).atZone(zone).toLocalDate()
-    }
+    val eventDate = remember(event, zone) { CalendarDateMath.startDate(event, zone) }
     val meetingLink = remember(event.conferenceUrl, event.location, event.description) {
         CalendarMeetingLinkExtractor.extract(event)
     }

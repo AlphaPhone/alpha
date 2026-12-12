@@ -202,6 +202,11 @@ class CalendarLogicTest {
 
         val dec8Events = CalendarDateMath.eventsOnDate(events, LocalDate.of(2026, 12, 8), utc)
         assertEquals(listOf("Launch Day", "Design Review"), dec8Events.map { it.title })
+        val west = ZoneId.of("America/Los_Angeles")
+        val allDay = dec8Events.first()
+        val sameInstant = allDay.copy(isAllDay = false)
+        assertEquals(LocalDate.of(2026, 12, 8), CalendarDateMath.startDate(allDay, west))
+        assertEquals(LocalDate.of(2026, 12, 7), CalendarDateMath.startDate(sameInstant, west))
         assertTrue(CalendarDateMath.eventsOnDate(events, LocalDate.of(2026, 12, 9), utc).isEmpty())
         assertEquals(setOf(LocalDate.of(2026, 12, 8)), CalendarDateMath.datesWithEventsInMonth(events, month, utc))
     }
