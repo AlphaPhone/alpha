@@ -17,7 +17,7 @@ internal const val SIGNAL_CAPTION_FIELD_LABEL = "Add a caption (optional)"
 internal const val SIGNAL_CHAT_SEARCH_BUTTON = "Search in chat"
 internal const val SIGNAL_CHAT_SEARCH_FIELD = "Search messages in chat"
 internal const val SIGNAL_AI_DRAFT_LABEL = "AI Draft Reply"
-internal const val SIGNAL_REFRESH_LABEL = "Refresh"
+internal const val SIGNAL_SYNC_LABEL = "Sync from phone"
 
 internal class SignalScreenMounts(private val changed: () -> Unit) {
     val buttons = ScreenPlacements(Unit, changed)
@@ -115,7 +115,7 @@ internal fun SignalStore.signalScreenSurface(frame: SignalScreenFrame, frames: S
             if (SIGNAL_BACK_LABEL in frame.visible) {
                 add(ScreenControl.Button(SIGNAL_BACK_LABEL) {
                     closeChat()
-                    drawn({ it.search != null || SIGNAL_REFRESH_LABEL in it.visible }) { it.activeChatId == null }
+                    drawn({ it.search != null || SignalChatFilter.ALL.label in it.visible }) { it.activeChatId == null }
                 })
             }
             if (SIGNAL_CHAT_SEARCH_BUTTON in frame.visible) {
@@ -137,13 +137,7 @@ internal fun SignalStore.signalScreenSurface(frame: SignalScreenFrame, frames: S
                 })
             }
         } else if (!state.loadingStatus && !state.loadingChats) {
-            if (SIGNAL_REFRESH_LABEL in frame.visible) {
-                add(ScreenControl.Button(SIGNAL_REFRESH_LABEL) {
-                    refreshStatusAndData()
-                    drawn { it.activeChatId == null && !it.loadingStatus && !it.loadingChats && it.errorBanner == null }
-                })
-            }
-            for (filter in SignalChatFilter.entries) {
+            for (filter in SignalChatFilter.railFilters(state.requestCount)) {
                 if (filter == state.filter || filter.label !in frame.visible) continue
                 add(ScreenControl.Button(filter.label) {
                     if (!setFilter(filter)) null else drawn({ filter.label in it.visible }) {

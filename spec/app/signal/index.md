@@ -193,7 +193,7 @@ pure def lawSignalAlphaContextNeverLeaksSensitiveSurface(authenticated: bool, se
 
 With See screen on, Ask Alpha describes the mounted chat list or the current
 ordinary conversation on the signed phone. It can fill **Search Signal**,
-press **Refresh** or **Search in chat**, and fill **Search messages in chat**
+press **Search in chat**, and fill **Search messages in chat**
 when the search is open. It can clear a visible search and switch to a
 visible inactive chat filter without sharing counts. Typing and filling
 use the same search request. After the owner reviews the exact request, it can
@@ -202,8 +202,8 @@ chats**, which can discard an unsent draft. Descriptions keep queries,
 conversation details, draft text and attachments on the phone. During setup,
 an unavailable view, a photo preview, a pending send review, or while the
 conversation's history loads or shows a verification thread, no controls are offered.
-Sending, approving a proposal, unlinking, choosing attachments and AI reply
-generation use Signal's own owner controls.
+Syncing from the phone, sending, approving a proposal, unlinking, choosing
+attachments and AI reply generation use Signal's own owner controls.
 
 ```quint
 pure def signalScreenAvailable(authenticated: bool, withheld: bool, signedCurrent: bool): bool =

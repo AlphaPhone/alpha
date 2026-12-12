@@ -166,6 +166,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     uiState = uiState,
                     contactPhotoLoader = contactPhotoLoader,
                     onRetryStatus = { lifecycleScope.launch { store.refreshStatusAndData() } },
+                    onSyncFromPhone = { lifecycleScope.launch { store.syncFromPhone() } },
                     onSelectOnboardingChoice = store::selectOnboardingChoice,
                     onDeviceNameChange = store::updateDeviceName,
                     onStartLink = { lifecycleScope.launch { store.startDeviceLinking() } },

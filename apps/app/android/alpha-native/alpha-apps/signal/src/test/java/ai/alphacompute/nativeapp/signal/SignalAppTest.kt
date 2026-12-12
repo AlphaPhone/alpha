@@ -325,7 +325,7 @@ class SignalAppTest {
         val frameCache = SignalScreenFrameCache(mounts)
         val actions = ScreenActions<Any, SignalScreenFrame> { store.signalScreenSurface(it, frameCache) }
         val assistant = Any()
-        var visible = setOf(SIGNAL_REFRESH_LABEL, "All", "Unread", "Groups")
+        var visible = setOf("All", "Unread", "Groups", "Requests", "Archived", "Note to Self", SIGNAL_SYNC_LABEL)
         var clearDrawn = true
         fun drawing(text: String) = SearchPillDrawing(text, clearVisible = clearDrawn && text.isNotEmpty(), emptyHintVisible = text.isEmpty())
         val listPill = MountedSearchPill { drawing(store.uiState.value.searchQuery) }
@@ -346,8 +346,12 @@ class SignalAppTest {
 
         val listOffer = offer()
         assertEquals("signal-chats", listOffer.layer)
-        assertEquals(setOf(SIGNAL_REFRESH_LABEL, SIGNAL_SEARCH_LABEL, "Unread", "Groups"), listOffer.targets.map { it.label }.toSet())
-        val clipped = listOffer.targets.single { it.label == "Groups" }
+        assertEquals(setOf(SIGNAL_SEARCH_LABEL, "Unread", "Groups"), listOffer.targets.map { it.label }.toSet())
+        assertFalse(listOffer.targets.any { it.label == SIGNAL_SYNC_LABEL })
+        store.setOverlay(SignalOverlay.LIST_OPTIONS)
+        assertNull(actions.offer(assistant, frame()))
+        store.setOverlay(null)
+        val clipped = offer().targets.single { it.label == "Groups" }
         visible = visible - "Groups"
         assertEquals(false, actions.perform(assistant, frame(), clipped.id, ScreenInput.Press))
         assertEquals(SignalChatFilter.ALL, store.uiState.value.filter)

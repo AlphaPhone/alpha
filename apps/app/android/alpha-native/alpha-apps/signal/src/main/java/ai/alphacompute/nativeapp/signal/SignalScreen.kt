@@ -63,7 +63,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudOff
@@ -79,9 +78,9 @@ import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -90,6 +89,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -147,6 +147,7 @@ internal fun SignalScreen(
     uiState: SignalUiState,
     contactPhotoLoader: AlphaContactPhotoLoader? = null,
     onRetryStatus: () -> Unit,
+    onSyncFromPhone: () -> Unit = onRetryStatus,
     onSelectOnboardingChoice: (SignalOnboardingChoice) -> Unit = {},
     onDeviceNameChange: (String) -> Unit,
     onStartLink: () -> Unit,
@@ -325,8 +326,9 @@ internal fun SignalScreen(
                 onOverlayChange = onOverlayChange,
                 onCreateChat = onCreateChat,
                 onCreateGroup = onCreateGroup,
-                onRefresh = onRetryStatus,
+                onSyncFromPhone = onSyncFromPhone,
                 onOpenSettings = { onOpenSettings(true) },
+                onRequestUnlink = { onUnlinkConfirmChange(true) },
                 onApproveProposal = onApproveProposal,
                 onDeclineProposal = onDeclineProposal,
                 onDismissBanner = onDismissBanner,
@@ -1122,7 +1124,6 @@ private fun SignalMigrateCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SignalChatsListScreen(
     mounts: SignalScreenMounts,
@@ -1135,15 +1136,17 @@ private fun SignalChatsListScreen(
     onOverlayChange: (SignalOverlay?) -> Unit,
     onCreateChat: (String, String?) -> Unit,
     onCreateGroup: (String, List<String>) -> Unit,
-    onRefresh: () -> Unit,
+    onSyncFromPhone: () -> Unit,
     onOpenSettings: () -> Unit,
+    onRequestUnlink: () -> Unit,
     onApproveProposal: () -> Unit,
     onDeclineProposal: () -> Unit,
     onDismissBanner: () -> Unit,
 ) {
     val status = uiState.status
     val chatsById = remember(uiState.chats) { uiState.chats.associateBy { it.id } }
-    val subtitle = status?.number ?: status?.deviceName.orEmpty()
+    val unreadChats = remember(uiState.chats) { uiState.chats.count { it.unreadCount > 0 } }
+    val railFilters = remember(uiState.requestCount) { SignalChatFilter.railFilters(uiState.requestCount) }
 
     LaunchedEffect(uiState.searchEdit) {
         val edit = uiState.searchEdit ?: return@LaunchedEffect
@@ -1158,49 +1161,81 @@ private fun SignalChatsListScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
                     .statusBarsPadding(),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
+                        .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        AlphaEditorialTitle(text = "Signal")
-                        if (subtitle.isNotBlank()) {
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
+                    AlphaEditorialTitle(
+                        text = "Signal",
+                        modifier = Modifier.weight(1f),
+                    )
                     IconButton(onClick = { onOverlayChange(SignalOverlay.NEW_CHAT) }) {
                         Icon(
-                            imageVector = Icons.Outlined.Add,
+                            imageVector = Icons.Outlined.Edit,
                             contentDescription = "New chat",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = MaterialTheme.colorScheme.onBackground,
                         )
                     }
-                    IconButton(
-                        modifier = Modifier.screenPlacement(mounts.buttons, Unit, SIGNAL_REFRESH_LABEL),
-                        onClick = onRefresh,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Refresh,
-                            contentDescription = SIGNAL_REFRESH_LABEL,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = "Signal settings",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    Box {
+                        IconButton(onClick = { onOverlayChange(SignalOverlay.LIST_OPTIONS) }) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreHoriz,
+                                contentDescription = "More Signal options",
+                                tint = MaterialTheme.colorScheme.onBackground,
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = uiState.overlay == SignalOverlay.LIST_OPTIONS,
+                            onDismissRequest = { onOverlayChange(null) },
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(SIGNAL_SYNC_LABEL) },
+                                onClick = {
+                                    onOverlayChange(null)
+                                    onSyncFromPhone()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(if (uiState.filter == SignalChatFilter.ARCHIVED) "All chats" else "Archived")
+                                },
+                                onClick = {
+                                    onOverlayChange(null)
+                                    onFilterChange(
+                                        if (uiState.filter == SignalChatFilter.ARCHIVED) {
+                                            SignalChatFilter.ALL
+                                        } else {
+                                            SignalChatFilter.ARCHIVED
+                                        },
+                                    )
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Settings") },
+                                onClick = {
+                                    onOverlayChange(null)
+                                    onOpenSettings()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Unlink device",
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                },
+                                onClick = {
+                                    onOverlayChange(null)
+                                    onRequestUnlink()
+                                },
+                            )
+                        }
                     }
                 }
                 if (status != null && !status.websocketConnected) {
@@ -1219,25 +1254,21 @@ private fun SignalChatsListScreen(
                         onPlaced = mounts::listPlaced,
                     )
                 }
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(SignalChatFilter.entries) { filter ->
-                        val label = if (filter == SignalChatFilter.REQUESTS && uiState.requestCount > 0) {
-                            "${filter.label} (${uiState.requestCount})"
-                        } else {
-                            filter.label
+                AlphaSegmentedFilterRail(
+                    items = railFilters,
+                    selected = uiState.filter,
+                    labelOf = { it.label },
+                    badgeOf = { filter ->
+                        when (filter) {
+                            SignalChatFilter.UNREAD -> unreadChats
+                            SignalChatFilter.REQUESTS -> uiState.requestCount
+                            else -> 0
                         }
-                        FilterChip(
-                            modifier = Modifier.screenPlacement(mounts.buttons, Unit, filter.label),
-                            selected = uiState.filter == filter,
-                            onClick = { onFilterChange(filter) },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                    },
+                    onSelect = onFilterChange,
+                    itemModifier = { Modifier.screenPlacement(mounts.buttons, Unit, it.label) },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                )
             }
         },
     ) { innerPadding ->
@@ -1245,8 +1276,28 @@ private fun SignalChatsListScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(bottom = 112.dp),
+            contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp),
         ) {
+            if (uiState.filter == SignalChatFilter.ARCHIVED) {
+                item(key = "sig-archived-hdr") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Archived chats",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(onClick = { onFilterChange(SignalChatFilter.ALL) }) {
+                            Text("All chats")
+                        }
+                    }
+                }
+            }
             if (!uiState.errorBanner.isNullOrBlank()) {
                 item(key = "sig-err") {
                     StatusInfoBanner(
@@ -1307,11 +1358,41 @@ private fun SignalChatsListScreen(
 
             if (visible.isEmpty() && uiState.searchResults.isEmpty() && !uiState.loadingChats) {
                 item(key = "sig-empty") {
-                    EmptyCenterMessage(
-                        title = if (uiState.searchQuery.isBlank()) "No chats yet" else "No matching chats",
-                        subtitle = "Start a new chat.",
-                        icon = Icons.Rounded.ChatBubbleOutline,
-                    )
+                    if (uiState.searchQuery.isNotBlank()) {
+                        EmptyCenterMessage(
+                            title = "No matching chats",
+                            subtitle = "Try a different name or phone number.",
+                            icon = Icons.Rounded.ChatBubbleOutline,
+                        )
+                    } else if (uiState.filter == SignalChatFilter.ARCHIVED) {
+                        EmptyCenterMessage(
+                            title = "No archived chats",
+                            subtitle = "Archived conversations will appear here.",
+                            icon = Icons.Rounded.ChatBubbleOutline,
+                        )
+                    } else {
+                        EmptyCenterMessage(
+                            title = "No chats yet",
+                            subtitle = "Synced Signal contacts and new messages will appear here.",
+                            icon = Icons.Rounded.ChatBubbleOutline,
+                            action = {
+                                FilledTonalButton(
+                                    onClick = onSyncFromPhone,
+                                    enabled = !uiState.syncingFromPhone,
+                                    shape = CircleShape,
+                                ) {
+                                    if (uiState.syncingFromPhone) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                    }
+                                    Text(if (uiState.syncingFromPhone) "Syncing…" else SIGNAL_SYNC_LABEL)
+                                }
+                            },
+                        )
+                    }
                 }
             }
 
@@ -1697,61 +1778,33 @@ private fun SignalConversationScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable(enabled = !uiState.sendingMessage, onClick = onPickPhoto),
+                        IconButton(
+                            onClick = onPickPhoto,
+                            enabled = !uiState.sendingMessage,
+                            modifier = Modifier.size(36.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Image,
-                                    contentDescription = "Attach photo",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = "Photo",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Outlined.Image,
+                                contentDescription = "Attach photo",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable(enabled = !uiState.sendingMessage, onClick = onPickFile),
+                        IconButton(
+                            onClick = onPickFile,
+                            enabled = !uiState.sendingMessage,
+                            modifier = Modifier.size(36.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.AttachFile,
-                                    contentDescription = "Attach file",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = "File",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Outlined.AttachFile,
+                                contentDescription = "Attach file",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
                         Spacer(modifier = Modifier.weight(1f))
                         if (uiState.pendingAttachments.isNotEmpty()) {
@@ -1759,6 +1812,7 @@ private fun SignalConversationScreen(
                                 text = "${uiState.pendingAttachments.size}/${SignalStore.MAX_PENDING_ATTACHMENTS} attached",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(end = 8.dp),
                             )
                         }
                     }
@@ -2191,10 +2245,10 @@ private fun SignalSettingsDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                uiState.status?.number?.let { phone ->
+                uiState.status?.number?.takeIf { it.isNotBlank() }?.let { phone ->
                     Text(phone, style = MaterialTheme.typography.bodyMedium)
+                    HorizontalDivider()
                 }
-                HorizontalDivider()
                 Text("Ask Alpha", style = MaterialTheme.typography.titleSmall)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
