@@ -903,6 +903,24 @@ describe("Alpha Phone Google Drive app", () => {
     expect(store.snapshot().recentSearches).toEqual([]);
     expect(store.snapshot().personFilterEmail).toBeNull();
 
+    const { owner, activeAccountNum } = store.snapshot();
+    const work = store.accountByNumber(workAccNum);
+    const personalKey = driveCacheKey(owner?.cacheId, store.accountByNumber(activeAccountNum));
+    const workKey = driveCacheKey(owner?.cacheId, work);
+    const otherOwnerKey = driveCacheKey(JSON.stringify(["another-org", "another-user"]), work);
+    const file = store.fileById("doc-q4");
+    if (!personalKey || !workKey || !otherOwnerKey || !file) throw new Error("Missing Drive accounts or fixture file");
+    const entry = { file, contentBase64: "QUJD", mimeType: "application/pdf", cachedAt: 1 };
+    for (const key of [personalKey, workKey, otherOwnerKey]) {
+      expect(await rt.runPromise(saveOfflinePin(key, entry))).toBe(true);
+    }
+    world.drive.accounts = [readOnlyDriveAccount()];
+    await rt.runPromise(syncDriveAccounts());
+    expect(store.snapshot().activeAccountNum).toBe(activeAccountNum);
+    expect(await rt.runPromise(readOfflinePin(workKey, file.id))).toBeUndefined();
+    expect(await rt.runPromise(readOfflinePin(personalKey, file.id))).toEqual(entry);
+    expect(await rt.runPromise(readOfflinePin(otherOwnerKey, file.id))).toEqual(entry);
+
     await closeAll();
 
     const signedOut = await openDriveWorld((w) => {

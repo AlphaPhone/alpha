@@ -146,23 +146,25 @@ export effect function syncDriveAccounts(preferredAccountNum?: number): void!!(C
   const prevAccount = store.accountByNumber(store.snapshot().activeAccountNum)
   const writeLost = !grant.write && driveAccountIsWritable(prevAccount)
   if (switched || !grant.read) {
-    const prevKey = driveCacheKey(owner.cacheId, prevAccount)
     try store.clearAccountScoped()
-    if (prevKey !== null && fetched !== undefined && !connected.some((one) =>
-      one.connectionId === prevAccount?.connectionId && driveAccountIsReadable(one))) {
-      const cleared = try store.pinWrites.withPermits(1)(effect {
-        if (!(try stillCurrent)) return false
-        return try clearOfflinePins(prevKey)
-      })
-      if (!cleared && (try stillCurrent)) {
-        try store.update((now) => ({ ...now, lastNotice: "Could not clear the previous offline cache" }))
-      }
-    }
   } else if (writeLost) {
     try store.setStagedShare(undefined)
     try store.setStagedMutation(undefined)
     try store.setStagedUpload(undefined)
     try store.update((now) => ({ ...now, writeGeneration: now.writeGeneration + 1, activeUploadName: null }))
+  }
+  if (fetched !== undefined && previous.owner?.authority === owner.authority && previous.owner.signIn === owner.signIn) {
+    const readable = new Set(connected.map((account) => driveCacheKey(owner.cacheId, account)))
+    for (const account of previous.accounts) {
+      const key = driveCacheKey(owner.cacheId, account)
+      if (key === null || readable.has(key)) continue
+      const cleared = try store.pinWrites.withPermits(1)(effect {
+        if (!(try stillCurrent)) return false
+        return try clearOfflinePins(key)
+      })
+      if (!(try stillCurrent)) return
+      if (!cleared) try store.update((now) => ({ ...now, lastNotice: "Could not clear the previous offline cache" }))
+    }
   }
   if (!(try stillCurrent)) return
   try store.update((now) => ({ ...now, owner, accounts: connected, activeAccountNum: activeNum }))
