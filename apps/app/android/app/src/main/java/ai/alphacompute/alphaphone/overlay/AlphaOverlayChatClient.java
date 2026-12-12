@@ -138,6 +138,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     @FunctionalInterface
+    interface ScreenJpeg {
+        byte[] capture(String packageName, int windowId);
+    }
+
+    @FunctionalInterface
     interface NotesReader {
         void read(BooleanSupplier current, Consumer<AlphaNativeScreen.Description> reply);
     }
@@ -449,7 +454,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     private volatile SpeechDispatch speechDispatchOverride;
     private final Supplier<AlphaAccessibilityService.CapturedObservation> screenObservation;
-    private final Supplier<byte[]> screenJpeg;
+    private final ScreenJpeg screenJpeg;
     private volatile BooleanSupplier askBeforeActingSupplier;
     private volatile BooleanSupplier aiEngineConfiguredSupplier;
     private volatile Supplier<AgentChannel> channelSupplier = AgentService::channel;
@@ -489,7 +494,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         Listener listener,
         SpeechDispatch speechDispatchOverride,
         Supplier<AlphaAccessibilityService.CapturedObservation> screenObservation,
-        Supplier<byte[]> screenJpeg
+        ScreenJpeg screenJpeg
     ) {
         this.appContext = context.getApplicationContext();
         this.listener = listener;
@@ -3109,7 +3114,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     private byte[] captureScreenJpegForPrompt(ScreenSnapshot screen) {
         if (!observesClearCaptureTarget(screen)) return null;
-        byte[] jpeg = screenJpeg.get();
+        byte[] jpeg = screenJpeg.capture(screen.packageName, screen.primaryWindowId);
         return jpeg != null && observesClearCaptureTarget(screen) ? jpeg : null;
     }
 
@@ -3125,16 +3130,16 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
     }
 
-    private byte[] captureScreenJpeg() {
+    private byte[] captureScreenJpeg(String packageName, int windowId) {
         AlphaAccessibilityService service = AlphaAccessibilityService.live();
         if (service == null) return null;
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE
             && bridgeClient.connect(500L) && bridgeClient.supportsCaptureDisplay()) {
-            if (!service.isSingleAppDisplayForCapture() || !listener.isSeeScreenEnabled()) return null;
+            if (!service.canCaptureTarget(packageName, windowId, true) || !listener.isSeeScreenEnabled()) return null;
             byte[] bytes = bridgeClient.captureDisplayBytes(Display.DEFAULT_DISPLAY, 720, 70);
-            return service == AlphaAccessibilityService.live() && service.isSingleAppDisplayForCapture() ? bytes : null;
+            return service == AlphaAccessibilityService.live() && service.canCaptureTarget(packageName, windowId, true) ? bytes : null;
         }
-        AlphaAccessibilityService.ScreenshotCapture shot = service.captureTier1Screenshot(720, 70);
+        AlphaAccessibilityService.ScreenshotCapture shot = service.captureTier1Screenshot(720, 70, packageName, windowId);
         if (service != AlphaAccessibilityService.live() || shot == null || shot.base64Jpeg == null || shot.base64Jpeg.isEmpty()) return null;
         return android.util.Base64.decode(shot.base64Jpeg, android.util.Base64.DEFAULT);
     }

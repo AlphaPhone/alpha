@@ -171,7 +171,7 @@ three-dots menu in Notes, a block option in Phone), or did the thing instead
 (switched dark mode, made a wallet, read the day), so the Alpha product plugin
 holds the guide to Alpha's apps by their own on-screen labels, from Clock's Add
 alarm to Settings → General → Carrier & SIM setup (`ALPHA_APP_GUIDE_SECTIONS`,
-22 structured sections queried on demand through `tool_search(kind="app_guide")`),
+23 structured sections queried on demand through `tool_search(kind="app_guide")`),
 keeping the Layer-0 system prompt compact and prefix-cache-stable while folding
 the voice-vs-typed reply rule directly into Layer 0. The prompt tells the agent
 that a question how or where the owner does something asks for the way and not
@@ -192,9 +192,11 @@ volatile context providers behind owner-exclusive `get_live_context` scopes
 and on-demand `tool_search` discovery; safe, non-destructive Clock, Reminders,
 and non-blocked `NOTES_CREATE` mutations set `turnComplete: true` for 1-hop
 completion without bypassing `askFirst` confirmations (`NOTES_DELETE`) or
-outward review cards. The model still decides what
-a request means; nothing matches the owner's words, and nothing is taken out of
-a reply. The words are in `apps/agent/host/character.json`.
+outward review cards. The planner can recognize explicit requests for a
+view, a screen control, Home editing instructions or an Inbox draft.
+The model interprets other requests. The launch check requires the name
+Alpha and a nonempty system prompt. The prompt itself is in
+`apps/agent/host/character.json`.
 
 For a new email the agent calls `INBOX_COMPOSE_EMAIL` directly on the
 owner's phone. It copies supplied addresses or their masked references
@@ -783,10 +785,11 @@ chat history and past chats, Alpha updates the
 software update, an app update and check for updates, and each section of
 the account the words an owner calls it by, such as the plan for Billing.
 The launch names 46 views, within Eliza’s limit of 48.
-The model chooses which view a request means, by one of
-these names; nothing matches the owner's words. Whether a prepared view
-opens is the phone's: an app the phone does not admit, or any app over a
-sensitive screen, stays closed (`spec/app/assistant/index.md`, "Story: Let
+For an explicit request such as “Open Notes” or “Go Home”, the planner
+can match a declared view offered on this turn. Otherwise the model
+can choose a view by name. The phone decides whether to open it.
+An app the phone does not admit, or any app over a sensitive screen,
+stays closed (`spec/app/assistant/index.md`, "Story: Let
 Alpha open what it is talking about").
 
 ```quint

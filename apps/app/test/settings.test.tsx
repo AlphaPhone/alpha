@@ -16,6 +16,8 @@ import * as Walkthrough from "../gen/app__startup__access.effect.vibe";
 import * as Session from "../gen/app__account__session.effect.vibe";
 import * as Journal from "../gen/app__startup__journal.effect.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
+import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
+import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import * as Layers from "../gen/app__shell__layers.effect.vibe";
 import { NOT_DISPATCHED, type DeviceOperation } from "@elizaos/agent";
@@ -25,6 +27,7 @@ import { showSection } from "../src/account/agent.vibe";
 import { accountShelfSnapshot, googleAccessKey } from "../src/account/bridge.vibe";
 import { accountRuntime } from "../src/account/index.tsx";
 import { executeMedia } from "../src/assistant/media-executors.ts";
+import assistant from "../src/assistant/index.tsx";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import home from "../src/home/index.tsx";
 import { reportOf } from "../src/settings/about.vibe";
@@ -33,10 +36,11 @@ import type { Place } from "../src/areas.ts";
 import settings from "../src/settings/index.tsx";
 import { Found } from "../src/settings/phone.vibe";
 import { From } from "../src/runtime/index.vibe";
-import { button, closeAll, drawn, fill, hardware, later, only, open as openAlpha, openOver, press, seen, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, later, only, open as openAlpha, openOver, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
+import { sendTyped } from "./review-support.tsx";
 import { account, checkoutSession, checkoutUrl, type CheckoutScene, type RedemptionScene } from "./fakes/cloud.ts";
 import { type ListenerScene, notices } from "./fakes/settings.ts";
-import { type Scene, scene } from "./fakes/scene.ts";
+import { alphaImage, type Scene, scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 
@@ -1060,6 +1064,48 @@ describe("Settings", () => {
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && s.shares.includes("GmailChanges"));
     expect([JSON.parse(localStorage.getItem("alpha.preferences") ?? "{}"), world.settings.consents.at(-1)])
       .toEqual([{ askFirst: true, images: true, shares: ["CalendarEdits", "DriveChanges", "SlackContext", "SignalContext", "GmailChanges"] }, noGoogleChanges]);
+
+    // spec/app/settings/preferences.md, "The owner changes Ask before Alpha acts, Load images or what Alpha may share only once the phone has read them, one save at a time, with ten seconds to save"
+    await closeAll();
+    const phone = alphaImage();
+    phone.telephony.textReview = textReview(phone.notes.owner, "privacy", { type: "screen_press", label: "Ask before Alpha acts" });
+    const { alpha: launcher } = await settingsOpen(phone, "assistant");
+    const chat = assistant.runtime(launcher);
+    await press("Privacy");
+    await until(launcher, chat, Conversation, (state) => state.ready && state.observing && state.context.showing.tag === "App" && state.context.showing.view === "Settings");
+    const saved = () => launcher.runtime.runPromise(Prefs.Machine.use((prefs) => prefs.get()));
+    const review = async (direction: "on" | "off") => {
+      await until(launcher, launcher.runtime, Prefs.Machine, (state) => state.document.read.status === "Loaded" && state.saving.read.status !== "Loading");
+      const before = await saved();
+      await until(launcher, chat, Composer, (state) => state.slot === "Open" && state.away === "Free");
+      if (document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']")?.hidden !== false) await press("Type");
+      await sendTyped(launcher, chat, `Turn ${direction} the Ask before Alpha acts switch`);
+      await vi.waitFor(() => expect(button(`Turn ${direction}`)?.disabled).toBe(false));
+      const waiting = await saved();
+      expect([waiting.saving, waiting.askFirst, seeScreen(document)?.controls ?? [], phone.ask.said])
+        .toEqual([before.saving, before.askFirst, [], []]);
+    };
+    await review("on");
+    await pressOnTop("Cancel");
+    expect((await saved()).askFirst).toBe(false);
+    await review("on");
+    await pressOnTop("Turn on");
+    await until(launcher, launcher.runtime, Prefs.Machine, (state) => state.askFirst && state.saving.read.status === "Loaded");
+    await review("off");
+    await hardware("back");
+    await vi.waitFor(() => expect(button("Turn off")).toBeUndefined());
+    expect([await page(launcher), (await saved()).askFirst]).toEqual(["Privacy", true]);
+    await review("off");
+    const ticket = (await saved()).document.read.ticket;
+    await seen(false);
+    await seen(true);
+    await until(launcher, launcher.runtime, Prefs.Machine, (state) => state.document.read.ticket > ticket && state.document.read.status === "Loaded");
+    await vi.waitFor(() => expect(button("Turn off")).toBeUndefined());
+    expect((await saved()).askFirst).toBe(true);
+    await review("off");
+    await pressOnTop("Turn off");
+    await until(launcher, launcher.runtime, Prefs.Machine, (state) => !state.askFirst && state.saving.read.status === "Loaded");
+    expect(JSON.parse(localStorage.getItem("alpha.preferences") ?? "{}").askFirst).toBe(false);
   });
 
   it("A consent the host refused after a read is told again at the next read (spec/app/settings/preferences.md, \"Story: Decide whether Alpha asks before it acts\")", async () => {
