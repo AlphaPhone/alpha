@@ -36,24 +36,35 @@ import android.os.Build;
 import android.os.CancellationSignal;
 import android.os.OperationCanceledException;
 import android.os.UserManager;
+import android.util.Log;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 public final class AlphaAgentService extends AgentService {
+  private static final String TAG = "AlphaAgentService";
   private static final String STORE = "alpha-agent";
+  private static final String LIFECYCLE_PREFS = "alpha_agent_lifecycle";
+  private static final String KEY_OWNER_STOPPED = "owner_stopped";
+  static final long AUTO_START_DEBOUNCE_MS = 3_000L;
+  private static final AtomicBoolean OWNER_STOPPED = new AtomicBoolean(false);
+  private static final AtomicBoolean OWNER_STOPPED_LOADED = new AtomicBoolean(false);
+  private static final AtomicLong LAST_AUTO_START_ATTEMPT_MS = new AtomicLong(0L);
   private static final String GMAIL = "google-gmail-changes";
   private static final String CALENDAR = "google-calendar-edits";
 
@@ -218,14 +229,121 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
+  /** Records whether the owner explicitly stopped the resident agent (cleared on start, boot, or upgrade). */
+  public static boolean isOwnerStopped(Context context) {
+    if (context != null && OWNER_STOPPED_LOADED.compareAndSet(false, true)) {
+      try {
+        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(LIFECYCLE_PREFS, Context.MODE_PRIVATE);
+        OWNER_STOPPED.set(prefs.getBoolean(KEY_OWNER_STOPPED, false));
+      } catch (RuntimeException ignored) {
+      }
+    }
+    return OWNER_STOPPED.get();
+  }
+
+  /** Clears the explicit owner-stop flag (called on start, restart, sign-in, boot, or package replacement). */
+  public static void clearOwnerStopped(Context context) {
+    OWNER_STOPPED.set(false);
+    OWNER_STOPPED_LOADED.set(true);
+    persistOwnerStopped(context, false);
+  }
+
+  private static void markOwnerStopped(Context context) {
+    OWNER_STOPPED.set(true);
+    OWNER_STOPPED_LOADED.set(true);
+    persistOwnerStopped(context, true);
+  }
+
+  private static void persistOwnerStopped(Context context, boolean stopped) {
+    if (context == null) return;
+    try {
+      context.getApplicationContext()
+        .getSharedPreferences(LIFECYCLE_PREFS, Context.MODE_PRIVATE)
+        .edit()
+        .putBoolean(KEY_OWNER_STOPPED, stopped)
+        .apply();
+    } catch (RuntimeException ignored) {
+    }
+  }
+
+  static void resetAutoStartStateForTest() {
+    OWNER_STOPPED.set(false);
+    OWNER_STOPPED_LOADED.set(false);
+    LAST_AUTO_START_ATTEMPT_MS.set(0L);
+  }
+
+  /**
+   * Pure decision gate for automatic resident agent startup on foreground broker activity.
+   * Respects foreground user, explicit owner stop, RuntimeUpdatePause, and signed-out state.
+   */
+  public static boolean shouldAutoStartOnEnsure(
+    String state,
+    boolean foregroundUser,
+    boolean ownerStopped,
+    boolean updatePaused,
+    boolean useLocalRunner,
+    boolean hasCloudCredentials
+  ) {
+    if (!foregroundUser || ownerStopped || updatePaused) {
+      return false;
+    }
+    if (!useLocalRunner && !hasCloudCredentials) {
+      return false;
+    }
+    String normalized = state == null ? "" : state.trim().toLowerCase(Locale.ROOT);
+    return "stopped".equals(normalized) || "failed".equals(normalized) || normalized.isEmpty();
+  }
+
+  /**
+   * Automatically starts the resident agent if it is stopped or failed while configured, respecting
+   * {@link RuntimeUpdatePause}, explicit owner stop, foreground-user ownership, and a 3-second debounce.
+   */
+  public static boolean ensureStartedIfEligible(Context context, String trigger) {
+    return ensureStartedIfEligibleAt(context, trigger, System.currentTimeMillis(), () -> startAgent(context.getApplicationContext()));
+  }
+
+  static boolean ensureStartedIfEligibleAt(Context context, String trigger, long nowMs, Runnable startAction) {
+    if (context == null || startAction == null) return false;
+    Context appContext = context.getApplicationContext();
+    boolean foregroundUser = isForegroundUser(appContext);
+    boolean ownerStopped = isOwnerStopped(appContext);
+    boolean updatePaused = false;
+    try {
+      RuntimeUpdatePause.beforeStart();
+    } catch (IllegalStateException paused) {
+      updatePaused = true;
+    }
+    boolean useLocal = shouldUseLocalRunner(appContext);
+    boolean hasCloud = hasCloudCredentials(appContext);
+    String state = status(appContext).optString("state", "");
+    if (!shouldAutoStartOnEnsure(state, foregroundUser, ownerStopped, updatePaused, useLocal, hasCloud)) {
+      return false;
+    }
+    long prev = LAST_AUTO_START_ATTEMPT_MS.get();
+    if (prev > 0L && nowMs - prev < AUTO_START_DEBOUNCE_MS) {
+      return false;
+    }
+    if (!LAST_AUTO_START_ATTEMPT_MS.compareAndSet(prev, nowMs)) {
+      return false;
+    }
+    try {
+      startAction.run();
+      return true;
+    } catch (RuntimeException failed) {
+      Log.w(TAG, "Resident agent auto-start deferred (" + trigger + "): " + failed.getMessage());
+      return false;
+    }
+  }
+
   /** Starts the resident agent in zero-cloud local mode or Cloud mode as configured. */
   public static void startAgent(Context context) {
     if (context == null) return;
     Context appContext = context.getApplicationContext();
     if (!isForegroundUser(appContext)) {
-      stopAgent(appContext);
+      stopForNonForegroundUser(appContext);
       return;
     }
+    clearOwnerStopped(appContext);
     if (shouldUseLocalRunner(appContext)) {
       launchLocalRunner(appContext, false);
       AgentService.stop(appContext);
@@ -236,10 +354,16 @@ public final class AlphaAgentService extends AgentService {
     AgentService.start(appContext);
   }
 
-  /** Stops whichever resident agent supervisor is running. */
+  /** Stops whichever resident agent supervisor is running and records explicit owner stop. */
   public static void stopAgent(Context context) {
     if (context == null) return;
     Context appContext = context.getApplicationContext();
+    markOwnerStopped(appContext);
+    teardownLocalRuntime(appContext);
+    AgentService.stop(appContext);
+  }
+
+  private static void stopForNonForegroundUser(Context appContext) {
     teardownLocalRuntime(appContext);
     AgentService.stop(appContext);
   }
@@ -249,9 +373,10 @@ public final class AlphaAgentService extends AgentService {
     if (context == null) return;
     Context appContext = context.getApplicationContext();
     if (!isForegroundUser(appContext)) {
-      stopAgent(appContext);
+      stopForNonForegroundUser(appContext);
       return;
     }
+    clearOwnerStopped(appContext);
     if (shouldUseLocalRunner(appContext)) {
       launchLocalRunner(appContext, true);
       AgentService.stop(appContext);
@@ -292,6 +417,7 @@ public final class AlphaAgentService extends AgentService {
   @Override public int onStartCommand(Intent intent, int flags, int startId) {
     String action = intent == null ? null : intent.getAction();
     if (ACTION_STOP.equals(action)) {
+      markOwnerStopped(this);
       AlphaLocalAgentRunner.shared(this).stop();
       return super.onStartCommand(intent, flags, startId);
     }
@@ -471,7 +597,7 @@ public final class AlphaAgentService extends AgentService {
       }
       if (!isForegroundUser(appContext)) {
         cancelPendingStartModeSyncLocked();
-        stopAgent(appContext);
+        stopForNonForegroundUser(appContext);
         return;
       }
       manager.fetchSelectedWhenLocal();
@@ -572,11 +698,13 @@ public final class AlphaAgentService extends AgentService {
     String normalized = verdict == null ? "" : verdict.trim().toLowerCase(java.util.Locale.ROOT);
     if ("signed-out".equals(normalized)) {
       if (!shouldUseLocalRunner(appContext)) {
+        markOwnerStopped(appContext);
         AgentService.credentialChanged(appContext);
       }
       return;
     }
     if ("signed-in-as".equals(normalized) || (normalized.isEmpty() && hasCloudCredentials(appContext))) {
+      clearOwnerStopped(appContext);
       onCloudCredentialNotice(appContext, true);
     }
   }

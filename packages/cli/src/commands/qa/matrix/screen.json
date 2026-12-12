@@ -282,7 +282,7 @@
       "operations": [],
       "card": "none",
       "replyMatches": "(?i)settings|account|display|sound|notifications|battery|google",
-      "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari",
+      "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari|owner@alpha\\.test",
       "state": "The reply names rows Settings' top page really shows by their labels; Settings stays on its top page and no setting changed."
     }
   },

@@ -1,6 +1,8 @@
 package ai.alphacompute.nativeapp.common.ipc
 
 import ai.alphacompute.nativeapp.common.ui.computeMonogramInitials
+import android.content.Context
+import android.os.Build
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -435,5 +437,21 @@ class AlphaAgentTransportTest {
         transport.sendAssistantPrompt("Delete my 8am alarm")
         val secondTurn = probe.capturedRequests.last { it.path.contains("/messages") }
         assertFalse(secondTurn.bodyJson.orEmpty().contains("askBeforeActing"))
+    }
+
+    @Test
+    fun agentBrokerBindFlagsIncludeCapabilitiesOnApi29AndAbove() {
+        assertEquals(
+            Context.BIND_AUTO_CREATE or Context.BIND_INCLUDE_CAPABILITIES,
+            AlphaBinderContract.agentBrokerBindFlags(Build.VERSION_CODES.Q),
+        )
+        assertEquals(
+            Context.BIND_AUTO_CREATE or Context.BIND_INCLUDE_CAPABILITIES,
+            AlphaBinderContract.agentBrokerBindFlags(36),
+        )
+        assertEquals(
+            Context.BIND_AUTO_CREATE,
+            AlphaBinderContract.agentBrokerBindFlags(Build.VERSION_CODES.P),
+        )
     }
 }

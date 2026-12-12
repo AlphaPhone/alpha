@@ -681,11 +681,10 @@ class BinderCalendarRemoteSyncClient(
         }.getOrNull() ?: return null
         if (!feedResp.isSuccess) return null
         val feedEvents = CalendarSyncJsonParser.parseLifeOpsFeed(feedResp.bodyJson)
-        val matched = feedEvents.firstOrNull {
-            it.eventId == event.eventId &&
-                (event.grantId.isNullOrBlank() || it.grantId == event.grantId) &&
-                it.calendarId == event.calendarId
-        } ?: feedEvents.firstOrNull { it.eventId == event.eventId }
+        val matched = feedEvents.singleOrNull {
+            it.eventId == event.eventId && it.source == event.source &&
+                it.grantId == event.grantId && it.calendarId == event.calendarId
+        }
         return matched?.providerVersion?.takeIf { it.isNotBlank() }
     }
 
@@ -789,6 +788,18 @@ object CalendarSyncJsonParser {
         return parseLifeOpsEventObject(eventSlice)
     }
 
+    private val deniedWrite = Regex(""""readOnly"\s*:\s*true|"writable"\s*:\s*false""")
+    private val hasRole = Regex(""""accessRole"\s*:""")
+
+    private fun mayWrite(obj: String): Boolean {
+        if (deniedWrite.containsMatchIn(obj)) return false
+        if (!hasRole.containsMatchIn(obj)) return true
+        return when (BinderJsonCodec.extractStringField(obj, "accessRole")?.lowercase()) {
+            "owner", "writer" -> true
+            else -> false
+        }
+    }
+
     fun parseLifeOpsCalendars(json: String?): List<CalendarAccount> {
         if (json.isNullOrBlank()) return emptyList()
         val arraySlice = extractArraySlice(json, "calendars") ?: return emptyList()
@@ -798,7 +809,7 @@ object CalendarSyncJsonParser {
             val account = BinderJsonCodec.extractStringField(obj, "accountEmail", "email", "account", "provider") ?: "Alpha Agent"
             val provider = BinderJsonCodec.extractStringField(obj, "provider")
             val grantId = BinderJsonCodec.extractStringField(obj, "grantId", "connectionId")?.takeIf { it.isNotBlank() }
-            val writable = !obj.contains("\"readOnly\":true") && !obj.contains("\"writable\":false")
+            val writable = mayWrite(obj)
             val source = if (provider.equals("google", ignoreCase = true)) {
                 CalendarSource.GOOGLE_CLOUD
             } else {
@@ -834,7 +845,7 @@ object CalendarSyncJsonParser {
         val calId = BinderJsonCodec.extractStringField(obj, "calendarId") ?: "agent-primary"
         val calSummary = BinderJsonCodec.extractStringField(obj, "calendarSummary") ?: "Alpha Agent"
         val provider = BinderJsonCodec.extractStringField(obj, "provider")
-        val grantId = BinderJsonCodec.extractStringField(obj, "grantId")?.takeIf { it.isNotBlank() }
+        val grantId = BinderJsonCodec.extractStringField(obj, "grantId", "connectionId")?.takeIf { it.isNotBlank() }
         val source = if (provider.equals("google", ignoreCase = true)) {
             CalendarSource.GOOGLE_CLOUD
         } else {
@@ -842,7 +853,7 @@ object CalendarSyncJsonParser {
         }
         val providerVersion = extractProviderVersion(obj)
         val cancellationMode = resolveCancellationMode(obj, provider)
-        val editable = !obj.contains("\"readOnly\":true") && !obj.contains("\"writable\":false")
+        val editable = mayWrite(obj)
         return CalendarEvent(
             id = "agent-$id",
             eventId = id,
@@ -916,7 +927,7 @@ object CalendarSyncJsonParser {
         return CalendarEvent.DEFAULT_CANCELLATION_MODE
     }
 
-    private fun normalizeLifeOpsCalendarId(calendarId: String?): String? {
+    internal fun normalizeLifeOpsCalendarId(calendarId: String?): String? {
         val clean = calendarId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         return if (clean == "agent-primary" || clean == "local-primary" || clean == "google-primary") null else clean
     }

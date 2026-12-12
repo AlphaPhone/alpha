@@ -24,15 +24,15 @@ const reviewed = {
   releaseConfig: product.releaseConfig, codename: release.device.codename,
 };
 
-export function soongNativePatch() {
-  const manifestFile = asset("patches/soong-app-native/manifest.json");
-  return { name: "soong-app-native", manifestFile, manifestSha256: digest(readFileSync(manifestFile)),
-    patchFile: asset("patches/soong-app-native/soong-app-native.patch") };
+export function sdkSourcePatch(name: "soong-app-native" | "recovery-postinstall-snapshots") {
+  const manifestFile = asset(`patches/${name}/manifest.json`);
+  return { name, manifestFile, manifestSha256: digest(readFileSync(manifestFile)),
+    patchFile: asset(`patches/${name}/${name}.patch`) };
 }
 
 /** Source changes required in both Pixel image build and signing guests. */
 export function pixelImagePatches() {
-  return [soongNativePatch(), ...imagePatches.map((file) => {
+  return [sdkSourcePatch("soong-app-native"), sdkSourcePatch("recovery-postinstall-snapshots"), ...imagePatches.map((file) => {
     const patch = new URL(`../aosp/branding/${file}`, import.meta.url);
     const manifestFile = fileURLToPath(new URL("manifest.json", patch));
     return { name: basename(file, ".patch"), manifestFile, manifestSha256: digest(readFileSync(manifestFile)), patchFile: fileURLToPath(patch) };
