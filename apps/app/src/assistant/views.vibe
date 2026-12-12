@@ -26,6 +26,7 @@ import { contained, externalStore, started, together } from "../runtime/index.vi
 import { currentSurface } from "../surface.ts"
 import { MapsContext, openMapsDirections, type MapsShown } from "./maps-context.vibe"
 import { accountLayerId } from "./account-context.ts"
+import { screenAction, screenRunNow, screenShown, screenVisit } from "./screen-control.vibe"
 
 module web {
   /** A fresh id for this page as a renderer of the agent's views. @throws {never} */
@@ -70,6 +71,7 @@ const updatesReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.S
 export interface Held {
   readonly asked: number
   readonly handoff: Handoff
+  readonly press?: "New note"
 }
 
 /** A page the agent asked to open for the owner's request numbered `asked`. */
@@ -492,13 +494,45 @@ effect function openOverlayDirections(ticket: number, held: DirectionsHeld) {
   try ensuring(asVoid(navigated(ticket, "Maps", true)), asVoid(views.take(ticket)))
 }
 
+effect function openBlankNote(ticket: number, asked: number) {
+  if (!(try navigated(ticket, "Notes"))) return false
+  const views = try Views
+  const conversation = try Conversation.Machine
+  const shell = try Shell
+  const route = (try shell.get()).route
+  const current = effect {
+    const { context, turn } = try conversation.get()
+    return (try views.current()) === asked && turn.send.id === ticket && !turn.stopping && !context.sensitive
+      && context.showing.tag === "App" && context.showing.view === "Notes" && (try shell.get()).route === route
+  }
+  const press = { type: "screen_press", label: "New note" } as const
+  for (let attempt = 0; attempt < 30 && (try current); attempt++) {
+    const { context } = try conversation.get()
+    const seen = screenShown("notes", context.revision, context.sensitive, true, false, "Press New note")
+    if (seen?.place?.kind === "dom" && seen.place.layer === undefined) {
+      const page = seen.place.root
+      const list = Effect.try(() => page.querySelector('[data-alpha-subview="notes-list"]') !== null
+        && !page.querySelector('[data-alpha-subview="notes-editor"]')) catch () => false
+      const visit = screenVisit(seen, "Press New note")
+      if (list && screenRunNow(press, false, visit) === "ControlRunsNow") {
+        const result = try screenAction(press, () => Effect.runPromise(current), false, visit)
+        return result?.kind === "applied" && (try current)
+          && (Effect.try(() => page.querySelector<HTMLInputElement>('[data-alpha-subview="notes-editor"] input[aria-label="Title"]')?.value === "") catch () => false)
+      }
+    }
+    try sleep(Duration.millis(100))
+  }
+  return false
+}
+
 effect function openHandoff(ticket: number, held: Held) {
   const place = placeFor(held.handoff)
   if (place === undefined) return
   const inside = savedNote(held.handoff)
   const conversation = try Conversation.Machine
   const current = Effect.map(conversation.get(), (now) => place !== "Home" && Conversation.canNavigate(now, ticket, place, inside))
-  try carriedOut(held, inTab(held, navigated(ticket, place, inside)), current)
+  if (held.press === "New note" && place === "Notes" && !inside) try carriedOut(held, openBlankNote(ticket, held.asked), current)
+  else try carriedOut(held, inTab(held, navigated(ticket, place, inside)), current)
 }
 
 /** Carry out the view the complete reply of `ticket` prepared for this screen, if Alpha has that view or it is Home. */
