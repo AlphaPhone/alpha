@@ -50,7 +50,7 @@ export function ManagePlan({ runtime, subscription, offers, refresh, manageBilli
   const target = subscription.planKey === "plus_monthly" ? "pro_monthly" : "plus_monthly";
   const next = offers.find((offer) => offer.key === target);
   const bill = billing.state;
-  const portal = bill?.goal === "Portal";
+  const managing = bill?.goal === "Portal" || (bill?.goal === "Pay" && invoice);
   const visiting = bill?.visit.open === true;
   const working = checking || state.step === "Quoting" || state.step === "Settling";
   const eligibleChange = next !== undefined && subscription.status === "active" && subscription.pendingPlanKey === null;
@@ -95,8 +95,8 @@ export function ManagePlan({ runtime, subscription, offers, refresh, manageBilli
       <p className="text-sm text-muted-foreground">
         {subscription.cancelAtPeriodEnd ? "Ends" : "Renews"} {date.format(subscription.periodEnd)}
       </p>
-      {portal && visiting && <Button variant="ghost" onClick={() => void billing.send({ type: "stopWaiting", now: 0 })}>Stop waiting</Button>}
-      {portal && bill.notice === "BrowserUnopened" && <p role="status" className="text-sm">Could not open billing. {requiresOwner ? "Confirm your account, then tap Manage billing again." : "Try again."}</p>}
+      {managing && visiting && <Button variant="ghost" onClick={() => void billing.send({ type: "stopWaiting", now: 0 })}>Stop waiting</Button>}
+      {managing && !visiting && bill.notice === "BrowserUnopened" && <p role="status" className="text-sm">Could not open billing. {requiresOwner ? "Confirm your account, then tap Manage billing again." : "Try again."}</p>}
       {showControls && !visiting && <div className="flex flex-wrap gap-2">
         <Button variant="secondary" consequence="outward" disabled={working || !bill || bill.pending || bill.unsettled} onClick={() => {
           setCode("");
@@ -162,7 +162,8 @@ export function ManagePlan({ runtime, subscription, offers, refresh, manageBilli
         {can({ type: "dismissNotice" }) && <Button variant="secondary" disabled={checking} onClick={() => runtime.runFork(leaveBillingVerification())}>Not now</Button>}
       </section>}
       {(ownReview || state.unsettled || state.notice === "FinishPayment") && notices[state.notice] && <p role="status" className="text-sm">{notices[state.notice]}</p>}
-      {invoice && <Button onClick={() => runtime.runFork(payInvoice())}>Continue to Stripe</Button>}
+      {invoice && bill && billing.can({ type: "payInvoice", now: 0 }) &&
+        <Button consequence="outward" onClick={() => runtime.runFork(payInvoice(state.attempt.id, bill.offers.ticket))}>Continue to Stripe</Button>}
       {(state.unsettled || state.notice === "FinishPayment") && <Button variant="secondary" disabled={checking} onClick={() => {
         setChecking(true);
         void runtime.runPromise(checkPlanChange(refresh)).finally(() => setChecking(false));

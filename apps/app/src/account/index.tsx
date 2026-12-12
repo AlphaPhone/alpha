@@ -99,10 +99,11 @@ function Plans({ runtime, shelf, canSubscribe, subscription, lifetimePlan }: {
   const shown = catalog && selected?.tag === "PurchaseReview" && catalog.ticket === selected.ticket
     ? offers?.find((offer) => tierOf(offer) === selected.tier) : undefined;
   const closeReview = { type: "closePurchaseReview" } as const;
-  const portal = state?.goal === "Portal" && catalog !== undefined;
+  const managing = catalog !== undefined && (state?.goal === "Portal" ||
+    (state?.goal === "Pay" && (state.visit.open || state.notice === "BrowserUnopened")));
   return (
-    <details open={fromBilling || portal || undefined} aria-busy={state?.offers.status === "Loading" || undefined} className="group mt-4 border-t border-border pt-3" onToggle={(event) => {
-      if (event.currentTarget.open && (fromBilling || portal)) return;
+    <details open={fromBilling || managing || undefined} aria-busy={state?.offers.status === "Loading" || undefined} className="group mt-4 border-t border-border pt-3" onToggle={(event) => {
+      if (event.currentTarget.open && (fromBilling || managing)) return;
       if (!event.currentTarget.open && fromBilling) shownSection.set(undefined);
       runtime.runFork(event.currentTarget.open ? openCatalog() : closeCatalog(shelf.publishCatalog));
     }}>
@@ -159,7 +160,7 @@ const notices: Record<Billing.Notice, string> = {
 
 function PurchaseStatus({ runtime }: { runtime: Shown<Resident | CheckoutRuntime>["runtime"] }) {
   const { state, can, send } = useBilling(runtime);
-  if (!state) return null;
+  if (!state || state.goal !== "Subscribe") return null;
   const stop = { type: "stopWaiting", now: 0 } as const;
   const check = { type: "checkPayment", now: 0 } as const;
   if (!state.visit.open && !notices[state.notice] && !can(check)) return null;

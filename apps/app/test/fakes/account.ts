@@ -1,5 +1,5 @@
 // spec/app/account/session.md, "Story: Hold the account signed in"; spec/app/account/signIn.md, "Story: Choose how to sign in"; spec/app/account/plan.md, "Story: Know my plan"; spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/google.md, "Story: See my Google accounts"
-import type { BillingSnapshot, GoogleStatus, PlanOffer, Referral } from "@elizaos/cloud";
+import type { BillingSnapshot, GoogleStatus, PlanOffer, Referral, SubscriptionCommand } from "@elizaos/cloud";
 import type { AgentEvents, AgentStatus, ElizaAgentPlugin, ElizaCloudPlugin, ElizaSignInPlugin, NativeCloudRequest } from "@elizaos/os-bridges";
 import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
@@ -55,6 +55,7 @@ export interface AccountScene {
   holdAccountReply?: { readonly target: string | RegExp; readonly wait: Promise<void> };
   planChangeFault?: "wrong command" | "stale revision" | "wrong invoice origin" | "immediate downgrade" | "downgrade charge";
   changeRequests: number;
+  changeCommand?: SubscriptionCommand;
   planChangeOutcome: "succeeded" | "awaiting_payment" | "rejected";
   referral: Referral;
   redeemOutcome: "ok" | "invalid" | "unavailable";
@@ -239,7 +240,6 @@ const toBase64 = (bytes: Uint8Array) => btoa(Array.from(bytes, (one) => String.f
 
 function accountCloudRoutes(scene: AccountScene): Route[] {
   let visit = 0;
-  let paymentTarget: string | undefined;
   const stripePage = () => ({
     commandId: `cmd-chk-${visit}`, sessionId: `cs_${visit}`, expiresAt: scene.now + 3_600_000,
   });
@@ -336,6 +336,9 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
     },
     // spec/app/account/change.md, "Story: Change or cancel my plan"
     (req, url) => {
+      if (req.method === "GET" && url.pathname === "/api/v1/subscriptions/commands") {
+        return Response.json({ observedAt: scene.now, items: scene.changeCommand ? [scene.changeCommand] : [], nextCursor: null });
+      }
       const sub = scene.snapshot.subscription;
       if (!sub) return undefined;
       if (req.method === "GET" && url.pathname === "/api/v1/subscriptions/cancel/undo/review") {
@@ -345,7 +348,9 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
         });
       }
       if (req.method !== "POST") return undefined;
-      if (url.pathname === paymentTarget) {
+      const payment = scene.changeCommand;
+      if (payment?.kind === "upgrade" && payment.status === "awaiting_payment" &&
+          url.pathname === `/api/v1/subscriptions/upgrade/${payment.commandId}/payment`) {
         return Response.json({ url: scene.planChangeFault === "wrong invoice origin"
           ? "https://checkout.stripe.com/i/unrelated" : "https://invoice.stripe.com/i/upgrade" });
       }
@@ -376,11 +381,11 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
             planKey: kind === "upgrade" ? "pro_monthly" : kind === "downgrade" ? "plus_monthly" : sub.planKey,
           });
         }
-        if (status === "awaiting_payment" && kind === "upgrade") paymentTarget = `/api/v1/subscriptions/upgrade/${id}/payment`;
-        return Response.json({
-          commandId, kind, subscriptionId: sub.id, expectedRevision: expectedSubscriptionRevision,
+        scene.changeCommand = {
+          commandId, kind, subscriptionId: sub.id, expectedRevision: sub.revision,
           status, resultRevision: status === "succeeded" ? revision : null, createdAt: scene.now,
-        });
+        };
+        return Response.json(scene.changeCommand);
       })();
     },
     (req, url) => {
@@ -564,7 +569,8 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
   const elizaCloudFake = plugin<ElizaCloudPlugin>(() => ({
     async request(request: NativeCloudRequest) {
       const { method, target, headers, body, expectedCredentialId } = request;
-      if (target === "/api/v1/subscriptions/checkout" || target === "/api/v1/subscriptions/checkout/confirm" || target === "/api/v1/subscriptions/portal") {
+      if (target === "/api/v1/subscriptions/checkout" || target === "/api/v1/subscriptions/checkout/confirm" || target === "/api/v1/subscriptions/portal" ||
+          /^\/api\/v1\/subscriptions\/upgrade\/cmd_[a-f0-9]{32}\/payment$/.test(target)) {
         scene.billingRequests.push(request);
       }
       if (target === "/api/v1/subscription/redeem" || target === "/api/v1/referrals/apply") {
