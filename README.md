@@ -314,10 +314,16 @@ the fill. The draft stays open. The checks never press Save, Start or Allow.
 | `live-contacts-draft` | No contacts yet | New contact with Name set to Kelly |
 | `live-messages-draft` | Messages access off | New conversation with Recipient set to Alex |
 | `live-photos-albums` | Empty Library | Albums shows No albums |
+| `live-workflows-filters` | All workflows with no search | Filters opens, Search routines receives Morning and Clear search removes it |
+| `live-notes-folder` | Empty Notes list | Notes options opens New folder, and Ask Alpha identifies Folder name and Cancel without creating a folder |
+| `live-files-tools` | Files categories | Ask Alpha opens and describes Files tools without opening a document |
+| `live-camera-preview` | Synthetic emulator camera in Photo mode with both lenses available | Ask Alpha identifies Video and Switch camera without capturing an image |
+| `live-maps-style` | Dark map with empty search, no place selected | Ask Alpha identifies Light map, switches styles and returns to the dark map |
 
 The live journeys save the first typed prompt as `<journey>-typing.png`
 in the report directory. Each turn checks that the focused draft and Send
-sit above the visible Android keyboard. The driver leaves navigation and
+sit above the visible Android keyboard. The editor must focus and the keyboard
+must open before the first keystroke, without a second tap. The driver leaves navigation and
 keyboard preferences untouched.
 
 These checks stop if Ask Alpha presents a review or retry. A missing

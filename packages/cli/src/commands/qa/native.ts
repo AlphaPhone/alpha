@@ -573,7 +573,7 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
 ];
 
 type DraftApp = "Calendar" | "Contacts" | "Messages" | "Reminders";
-type LiveApp = DraftApp | "Assistant" | "Browser" | "Clock" | "Phone" | "Photos";
+type LiveApp = DraftApp | "Assistant" | "Browser" | "Camera" | "Clock" | "Files" | "Maps" | "Notes" | "Phone" | "Photos" | "Workflows";
 
 const nativePackage = (app: LiveApp) => "ai.alphacompute.native." + app.toLowerCase();
 
@@ -733,8 +733,60 @@ function draftJourney(app: DraftApp, initial: Matches, open: string, form: reado
 const assistantChat: Matches = ({ has, field }) => has("Threads") && has("Runtime status") && has("Talk")
   && !has("Close threads") && (field?.text === "" || field?.text === "Message Alpha");
 const threads: Matches = ({ has }) => has("Close threads") && has("New") && has("No conversations yet");
+const workflowFilters = (query: string): Matches => ({ has, field }) => has("Close filters") && has("Filter workflows")
+  && has("Type") && has("Status") && field?.text === query && has("Clear search") === (query !== "");
+const newFolder: Matches = ({ has, field }) => has("New folder") && has("Cancel") && has("Create")
+  && has("Folder name") && field?.text === "";
+const fileTools: Matches = ({ has }) => has("Filter files") && has("New folder") && has("Open a file") && has("Scan document");
+const photoMode: Matches = ({ has }) => has("Take photo") && has("Switch camera") && has("Video") && !has("Start recording");
+const mapWith = (next: "Light map" | "Dark map"): Matches => ({ has, field }) => field?.text === ""
+  && has("Zoom in") && has("Zoom out") && has(next) && !has(next === "Dark map" ? "Light map" : "Dark map");
 
 const liveJourneys: readonly LiveJourney[] = [
+  {
+    id: "live-camera-preview", app: "Camera", criterion: "Ask Alpha identifies camera controls and leaves the synthetic preview in photo mode",
+    initial: photoMode,
+    steps: [
+      { prompt: "What controls are visible", reply: /^Camera photo mode\s+Visible controls include (?=.*Video)(?=.*Switch camera)/u, after: photoMode },
+    ],
+  },
+  {
+    id: "live-maps-style", app: "Maps", criterion: "Ask Alpha identifies the map, switches to the light map and restores the dark map",
+    initial: mapWith("Light map"),
+    steps: [
+      { prompt: "What controls are visible", reply: /^Maps\s+Visible controls include (?=.*Zoom in)(?=.*Light map)/u, after: mapWith("Light map") },
+      { prompt: "Press Light map", reply: /^Done\.$/, after: mapWith("Dark map") },
+      { prompt: "Press Dark map", reply: /^Done\.$/, after: mapWith("Light map") },
+    ],
+  },
+  {
+    id: "live-workflows-filters", app: "Workflows",
+    criterion: "Ask Alpha opens Workflow filters, identifies Search routines, fills it and clears the search in place",
+    initial: ({ has, fields }) => has("Filter workflows") && has("All workflows") && !has("Close filters") && fields.length === 0,
+    steps: [
+      { prompt: "Press Filter workflows", reply: /^Done\.$/, after: workflowFilters("") },
+      { prompt: "What controls are visible", reply: /^Workflow filters\s+Visible controls include .*Search routines/u, after: workflowFilters("") },
+      { prompt: "Fill Search routines with Morning", reply: /^Done\.$/, after: workflowFilters("Morning") },
+      { prompt: "Press Clear search", reply: /^Done\.$/, after: workflowFilters("") },
+    ],
+  },
+  {
+    id: "live-notes-folder", app: "Notes", criterion: "Ask Alpha opens New folder from Notes options and identifies the untouched name field",
+    initial: ({ has }) => has("No notes") && has("Notes options") && !has("New folder"),
+    steps: [
+      { prompt: "Press Notes options", reply: /^Done\.$/, after: ({ has }) => has("New folder") && has("Recently deleted") && !has("Create") },
+      { prompt: "Press New folder", reply: /^Done\.$/, after: newFolder },
+      { prompt: "What controls are visible", reply: /^New folder\s+Visible controls include (?=.*Folder name)(?=.*Cancel)/u, after: newFolder },
+    ],
+  },
+  {
+    id: "live-files-tools", app: "Files", criterion: "Ask Alpha opens Files tools and identifies the menu without selecting a file",
+    initial: ({ has }) => has("Files tools") && has("All files") && has("Internal storage") && !has("Filter files"),
+    steps: [
+      { prompt: "Press Files tools", reply: /^Done\.$/, after: fileTools },
+      { prompt: "What controls are visible", reply: /^Files tools\s+Visible controls include (?=.*Filter files)(?=.*New folder)/u, after: fileTools },
+    ],
+  },
   {
     id: "live-assistant-threads", app: "Assistant", criterion: "Ask Alpha opens and identifies Threads, then returns to the empty composer",
     initial: assistantChat,
