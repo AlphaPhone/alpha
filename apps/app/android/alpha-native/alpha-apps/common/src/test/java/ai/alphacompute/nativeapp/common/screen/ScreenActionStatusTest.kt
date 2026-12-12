@@ -1,13 +1,33 @@
 package ai.alphacompute.nativeapp.common.screen
 
+import androidx.compose.ui.geometry.Rect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ScreenActionStatusTest {
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    fun rowsMustClearTheWholeDockTheKeyboardAndTheListViewport() {
+        val list = Rect(10f, 40f, 350f, 960f)
+        val card = Rect(10f, 800f, 350f, 873f)
+        val gesture = rowViewportBottomPx(height = 1000, nav = 0, keyboardBottom = 1000, density = 1f)
+        val buttons = rowViewportBottomPx(height = 1000, nav = 48, keyboardBottom = 1000, density = 1f)
+        assertEquals(896f, gesture, 0f)
+        assertEquals(872f, buttons, 0f)
+        assertTrue(list.containsScreenRow(card, gesture))
+        assertFalse(list.containsScreenRow(card, buttons))
+        assertTrue(list.containsScreenRow(card.copy(bottom = 872f), buttons))
+        assertFalse(list.containsScreenRow(card.copy(left = 9f), gesture))
+        assertFalse(list.copy(bottom = 872f).containsScreenRow(card, gesture))
+        assertFalse(list.containsScreenRow(card, rowViewportBottomPx(1000, 48, 800, 1f)))
+        assertEquals(868f, rowViewportBottomPx(1000, 0, 1000, 1.25f), 0f)
+    }
+
     @Test
     fun returnsAppliedRefusedAndUnconfirmedDeterministically() = runTest {
         assertEquals(

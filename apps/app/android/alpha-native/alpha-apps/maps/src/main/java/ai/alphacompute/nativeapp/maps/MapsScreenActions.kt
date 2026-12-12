@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.maps
 import ai.alphacompute.nativeapp.common.screen.DrawnSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import ai.alphacompute.nativeapp.common.screen.containsScreenRow
 import ai.alphacompute.nativeapp.common.screen.screenRowPositions
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -51,7 +52,7 @@ internal class MapsPlacements(private val changed: () -> Unit) {
         return bottom == null || bottom.top >= top.bottom
     }
 
-    fun visibleTargets(): Map<MapsPlacement.Target, Any> {
+    fun visibleTargets(rowBottom: Float): Map<MapsPlacement.Target, Any> {
         val viewport = visibleBounds(MapsPlacement.ResultsViewport)
         val top = visibleBounds(MapsPlacement.Top)
         return placed.keys.filterIsInstance<MapsPlacement.Target>().filter { target ->
@@ -59,7 +60,7 @@ internal class MapsPlacements(private val changed: () -> Unit) {
             val bounds = coordinates.boundsInWindow()
             !bounds.isEmpty && bounds.width + 1 >= coordinates.size.width && bounds.height + 1 >= coordinates.size.height &&
                 (top == null || bounds.top >= top.bottom) &&
-                (target !is MapsPlacement.Result || (viewport != null && bounds.top >= viewport.top && bounds.bottom <= viewport.bottom))
+                (target !is MapsPlacement.Result || viewport?.containsScreenRow(bounds, rowBottom) == true)
         }.associateWith { placed.getValue(it).visit }
     }
 

@@ -22,6 +22,10 @@ sealed class ScreenControl(val label: String, val role: String) {
 
 val screenRowPositions = 1..999_999_999
 
+fun Rect.containsScreenRow(row: Rect, rowBottom: Float): Boolean =
+    !row.isEmpty && row.left >= left && row.top >= top &&
+        row.right <= right && row.bottom <= minOf(bottom, rowBottom)
+
 data class ScreenSurface(val view: String, val layer: String, val controls: List<ScreenControl>)
 
 sealed interface ScreenInput {
