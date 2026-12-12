@@ -152,6 +152,10 @@ final class AlphaNativeScreen {
     private static final ComponentName NATIVE_REMINDERS = new ComponentName("ai.alphacompute.native.reminders",
         "ai.alphacompute.nativeapp.reminders.RemindersActivity");
     private static final String REMINDERS_LIST = "reminders-list";
+    private static final String REMINDERS_FILTERS = "reminders-filters";
+    private static final Set<String> REMINDER_SORTS = Set.of("Due date", "Priority", "Title", "Created");
+    private static final Set<String> REMINDER_PRIORITIES = Set.of("All priorities", "High priority", "Medium priority", "Low priority");
+    private static final Set<Control> REMINDER_COMPLETION = Set.of(new Control("button", "Show completed"), new Control("button", "Hide completed"));
     private static final String REMINDERS_NEW_LIST = "reminders-new-list";
     private static final Control REMINDERS_CLOSE_LIST = new Control("button", "Close list editor");
     private static final String REMINDERS_EDITOR = "reminders-editor";
@@ -446,9 +450,7 @@ final class AlphaNativeScreen {
             Map.entry(REMINDERS_NEW_LIST, Set.of(REMINDERS_CLOSE_LIST, new Control("field", "List name"))),
             Map.entry("reminders-search", Set.of(REMINDERS_NEW, new Control("field", "Search reminders"), new Control("button", "Clear"))),
             Map.entry(REMINDERS_LIST, Set.of(REMINDERS_NEW, REMINDERS_BACK, new Control("button", "Sort and filter"), new Control("field", "New reminder..."))),
-            Map.entry("reminders-filters", Set.of(new Control("button", "Due date"), new Control("button", "Priority"),
-                new Control("button", "Title"), new Control("button", "Created"), new Control("button", "All priorities"),
-                new Control("button", "High priority"), new Control("button", "Medium priority"), new Control("button", "Low priority"))),
+            Map.entry(REMINDERS_FILTERS, REMINDER_COMPLETION),
             Map.entry(REMINDERS_EDITOR, REMINDERS_EDITOR_CONTROLS),
             Map.entry(REMINDERS_EDIT_EDITOR, REMINDERS_EDITOR_CONTROLS),
             Map.entry("reminders-editor-list", REMINDERS_EDITOR_PAGE),
@@ -761,6 +763,7 @@ final class AlphaNativeScreen {
             String workflowType = null;
             boolean workflowStatusSelected = false;
             boolean workflowStatusVisible = false;
+            Set<Set<String>> selectedReminderGroups = new HashSet<>();
             Set<Control> seen = new HashSet<>();
             boolean expandedRecent = false;
             boolean cityResult = false;
@@ -789,12 +792,18 @@ final class AlphaNativeScreen {
                 if ((NATIVE_NOTES_OPTIONS.equals(place) || NATIVE_NOTES_SELECTION.equals(place) || NATIVE_NOTES_FOLDER.equals(place)
                     || FILES_FOLDER_DRAFT.equals(place) || BROWSER_FIND.equals(place))
                     && extras.size() != 6) return null;
-                if (NATIVE_WORKFLOWS.equals(activity) && WORKFLOWS_FILTERS.equals(place)
-                    && extras.get("label") instanceof String label
-                    && (WORKFLOW_TYPES.contains(label) || WORKFLOW_TABS.contains(label) || WORKFLOW_STATUS.contains(label))) {
+                if (!(extras.get("label") instanceof String label)) return null;
+                boolean reminderChoice = NATIVE_REMINDERS.equals(activity) && REMINDERS_FILTERS.equals(place)
+                    && (REMINDER_SORTS.contains(label) || REMINDER_PRIORITIES.contains(label));
+                boolean workflowChoice = NATIVE_WORKFLOWS.equals(activity) && WORKFLOWS_FILTERS.equals(place)
+                    && (WORKFLOW_TYPES.contains(label) || WORKFLOW_TABS.contains(label) || WORKFLOW_STATUS.contains(label));
+                if (reminderChoice || workflowChoice) {
                     boolean selected = "selected".equals(extras.get("role"));
                     if (extras.size() != 6 || (!selected && !"button".equals(extras.get("role")))) return null;
-                    if (WORKFLOW_STATUS.contains(label)) {
+                    if (reminderChoice) {
+                        var group = REMINDER_SORTS.contains(label) ? REMINDER_SORTS : REMINDER_PRIORITIES;
+                        if (selected && !selectedReminderGroups.add(group)) return null;
+                    } else if (WORKFLOW_STATUS.contains(label)) {
                         if (selected && workflowStatusSelected) return null;
                         workflowStatusSelected |= selected;
                         workflowStatusVisible = true;
@@ -807,7 +816,7 @@ final class AlphaNativeScreen {
                         selected ? "selected" : null)) != null) return null;
                     continue;
                 }
-                Control control = Control.parse(extras.get("role"), extras.get("label"));
+                Control control = Control.parse(extras.get("role"), label);
                 if (control == null || !seen.add(control)) return null;
                 if (app == BROWSER && "browser-page".equals(place) &&
                     OTHER_BROWSER_PAGE_CONTROLS.contains(control)) {
@@ -843,6 +852,7 @@ final class AlphaNativeScreen {
                 byControl.put(control, new OfferedAction(action, null, null, consequence(app, place, control), false, null));
             }
             if (cityResult && !byControl.containsKey(SEARCH_CITIES)) return null;
+            if (REMINDERS_FILTERS.equals(layer) && byControl.keySet().containsAll(REMINDER_COMPLETION)) return null;
             if (BROWSER_FIND.equals(layer) && !byControl.keySet().equals(FIND_CONTROLS) && !byControl.keySet().equals(FIND_WITH_STEPS)) return null;
             if (NATIVE_NOTES_OPTIONS.equals(layer) && byControl.containsKey(NOTES_GRID) && byControl.containsKey(NOTES_LIST)) return null;
             if (NATIVE_TELEGRAM.equals(app.activity()) && byControl.containsKey(CLEAR_SEARCH)
@@ -971,7 +981,7 @@ final class AlphaNativeScreen {
                 case "reminders-overview", REMINDERS_LIST -> "Reminders";
                 case REMINDERS_NEW_LIST -> "New list";
                 case "reminders-search" -> "Search reminders";
-                case "reminders-filters" -> "Sort and filter";
+                case REMINDERS_FILTERS -> "Sort and filter";
                 case REMINDERS_EDITOR -> "New reminder";
                 case REMINDERS_EDIT_EDITOR -> "Edit reminder";
                 case "reminders-editor-list" -> "List";

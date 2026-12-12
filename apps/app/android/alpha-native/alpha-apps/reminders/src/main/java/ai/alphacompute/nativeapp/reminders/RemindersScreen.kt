@@ -927,15 +927,17 @@ private fun RemindersTopHeader(
                         )
                     }
                     HorizontalDivider(color = palette.border)
+                    val completedLabel = completedFilterLabel(showCompleted)
                     DropdownMenuItem(
                         text = {
                             Text(
-                                text = if (showCompleted) "Hide completed" else "Show completed",
+                                text = completedLabel,
                                 color = palette.foreground,
                                 fontSize = 15.sp,
                             )
                         },
                         onClick = onToggleShowCompleted,
+                        modifier = Modifier.onRemindersControlPlaced(completedLabel, onControlPlaced),
                     )
                     HorizontalDivider(color = palette.border)
                     reminderPriorityOptions.forEach { (prio, label) ->

@@ -1501,6 +1501,28 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNotNull(AlphaNativeScreen.Offer.parse(reminders, List.of(quick), 2));
         assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(quick,
             nativeAction("reminders", "reminders-list", "button", "Add")), 2));
+        String filters = "reminders-filters";
+        var due = nativeAction("reminders", filters, "selected", "Due date");
+        var allPriorities = nativeAction("reminders", filters, "selected", "All priorities");
+        var show = nativeAction("reminders", filters, "button", "Show completed");
+        var hide = nativeAction("reminders", filters, "button", "Hide completed");
+        var menu = AlphaNativeScreen.Offer.parse(reminders, List.of(due, show, allPriorities,
+            nativeAction("reminders", filters, "button", "High priority")), 3);
+        assertTrue(menu.summary().contains("Due date (selected)"));
+        assertTrue(menu.summary().contains("All priorities (selected)"));
+        JSONObject menuInfo = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, menu));
+        var choices = menuInfo.getJSONObject("screen").getJSONArray("controls");
+        assertEquals("selected", choices.getJSONObject(0).getString("value"));
+        assertEquals("button", choices.getJSONObject(1).getString("role"));
+        assertEquals("option", choices.getJSONObject(3).getString("role"));
+        assertNotNull(AlphaNativeScreen.Offer.parse(reminders, List.of(hide), 4));
+        for (var invalid : List.of(hide, nativeAction("reminders", filters, "selected", "Title"),
+            nativeAction("reminders", filters, "selected", "Low priority"),
+            nativeAction("reminders", filters, "button", "Clear completed"),
+            nativeAction("reminders", filters, "selected", "Hide completed"))) {
+            assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(due, allPriorities, show, invalid), 4));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(nativeAction("reminders", "reminders-list", "button", "Show completed")), 4));
         for (String label : List.of("Date", "Time", "Today", "Tomorrow", "Next week", "9:00 AM", "12:00 PM", "3:00 PM", "6:00 PM")) {
             for (String layer : List.of("reminders-editor", "reminders-edit-editor")) {
                 assertNotNull(AlphaNativeScreen.Offer.parse(reminders, List.of(nativeAction("reminders", layer, "button", label)), 3));
