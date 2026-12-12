@@ -186,6 +186,7 @@ export effect function adoptReviewedDraft(held: GeneratedDraftReview, mounted: (
   const sameSource = (source: Generate.Generate) => source.describing && source.ending === "Drafted"
     && source.generation.ticket === held.generated.ticket && source.baseline === held.edits
   uninterruptible {
+    // spec/app/workflows/builder.md, "Story: Use a draft the agent wrote"
     const accepted = build.send({ type: "useGenerated", steps: held.source.drafted, baseline: held.edits }, (state) =>
       mounted() && state.owner === held.owner && state.offer.ticket === held.offer && state.draft.base === held.base
         && state.draft.edits === held.edits && state.saved === held.saved && state.when.preset === "Manual"
@@ -686,11 +687,13 @@ const visible = applying(List.Machine, (state) => ({ owner: state.owner, adding:
     const box = try DraftWords
     if ((try machine.get()).owner !== owner) {
       try box.set({ ...blank, owner })
+      // spec/app/workflows/builder.md, "Story: Keep the builder to its owner and through a restart"
       try ignore(machine.send({ type: "ownerChanged", owner }))
       try ignore((try Generate.Machine).send({ type: "ownerChanged", owner }))
     }
     if (!adding) {
       try ignore(machine.send({ type: "closeBuilder" }))
+      // spec/app/workflows/generate.md, "Story: Close the prompt"
       try ignore((try Generate.Machine).send({ type: "closeBuilder" }))
     }
   })

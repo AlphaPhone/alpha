@@ -386,7 +386,7 @@ describe("Settings", () => {
     await press("Continue to Stripe");
     await vi.waitFor(() => expect(button("Review Plus subscription")).toBeTruthy());
     expect(checkout.starts).toEqual([]);
-    // spec/app/account/session.md, "The store's answer is the account signed in: the same native credential keeps its sign-in number, any other takes a new one, and a store that cannot be read leaves no sign-in in use until it is read again"; spec/app/account/billing.md, "A new sign-in, or signing out, ends the visit and the checkout waiting, and leaves nothing under way or to tell"; spec/app/account/access.md, "A new sign-in, or signing out, shows both switches off until they are read again for it"; spec/app/account/billing.md, "The plans and their prices are read from Cloud, and only the newest reading is taken": back in Alpha, the new credential is a new sign-in told to every account machine, and Plans, retired on leaving, are read again for it before the next checkout opens
+    // spec/app/account/session.md, "The store's answer is the account signed in: the same native credential keeps its sign-in number, any other takes a new one, and a store that cannot be read leaves no sign-in in use until it is read again"; spec/app/account/billing.md, "A new sign-in, or signing out, ends the visit and the checkout waiting, and leaves nothing under way or to tell"; spec/app/account/access.md, "A new sign-in, or signing out, shows all switches off until they are read again for it"; spec/app/account/billing.md, "The plans and their prices are read from Cloud, and only the newest reading is taken": back in Alpha, the new credential is a new sign-in told to every account machine, and Plans, retired on leaving, are read again for it before the next checkout opens
     const asked = (await accountRuntime(alpha).runPromise(Access.Machine.use((access) => access.get()))).read.ticket;
     await seen(false);
     await seen(true);
@@ -902,20 +902,20 @@ describe("Settings", () => {
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Failed");
     const unread = await alpha.runtime.runPromise(Prefs.Machine.use((prefs) => prefs.get()));
     expect([Prefs.asksBeforeActing(unread, "WebAction"), Prefs.allows(unread, "BrowserPage")]).toEqual([true, false]);
-    // spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail and Calendar exactly as the phone last read or saved, allowed neither once it could not read them, and Alpha says nothing of it before the first answer"
+    // spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail, Calendar and Drive exactly as the phone last read or saved, allowed none once it could not read them, and Alpha says nothing of it before the first answer"
     await vi.waitFor(() => expect(world.settings.consents).toEqual([{ gmailChanges: false, calendarEdits: false, driveChanges: false }]));
     // spec/app/settings/preferences.md, "When the device preferences cannot be read, the owner can recover them: the phone resets them to its defaults, and they are read again"
     await press("Privacy");
     await tap("Recover device settings");
     await press("Recover");
-    // spec/app/settings/preferences.md, "A new phone lets Alpha act without asking first, load images in Inbox, use its location, the Browser page open, and Telegram or Slack screen context, and change Gmail and Calendar"
+    // spec/app/settings/preferences.md, "A new phone lets Alpha act without asking first, load images in Inbox, use its location, the Browser page open, and Telegram or Slack screen context, and change Gmail, Calendar and Drive"
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && Prefs.allows(s, "BrowserPage") && Prefs.allows(s, "TelegramContext") && Prefs.allows(s, "SlackContext") && !Prefs.asksBeforeActing(s, "WebAction") && s.images);
     // spec/app/settings/preferences.md, "The owner changes Ask before Alpha acts, Load images or what Alpha may share only once the phone has read them, one save at a time, with ten seconds to save"
     await tap("Ask before Alpha acts");
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Loaded" && Prefs.asksBeforeActing(s, "WebAction"));
     await tap("Browser page for Alpha");
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Loaded" && !Prefs.allows(s, "BrowserPage"));
-    // spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram or Slack screen context with a chat turn, and changes Gmail or Calendar, only when the phone read that the owner allowed it"
+    // spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram or Slack screen context with a chat turn, and changes Gmail, Calendar or Drive, only when the phone read that the owner allowed it"
     await tap("Telegram screen");
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Loaded" && !Prefs.allows(s, "TelegramContext"));
     expect(JSON.parse(localStorage.getItem("alpha.preferences") ?? "{}")).toEqual({ askFirst: true, images: true, shares: ["AgentLocation", "GmailChanges", "CalendarEdits", "DriveChanges", "SlackContext", "SignalContext"] });
@@ -924,7 +924,7 @@ describe("Settings", () => {
     await vi.waitFor(() => expect(world.settings.consents).toEqual([
       { gmailChanges: false, calendarEdits: false, driveChanges: false }, { gmailChanges: true, calendarEdits: true, driveChanges: true }, { gmailChanges: false, calendarEdits: true, driveChanges: true },
     ]));
-    // spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail and Calendar exactly as the phone last read or saved, allowed neither once it could not read them, and Alpha says nothing of it before the first answer": a change the host refuses is put back and not saved, and a save that changes neither still saves.
+    // spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail, Calendar and Drive exactly as the phone last read or saved, allowed none once it could not read them, and Alpha says nothing of it before the first answer": a change the host refuses is put back and not saved, and a save that changes neither still saves.
     world.settings.refusesConsent = true;
     await tap("Calendar changes");
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Failed" && s.notice === "NotSaved");
@@ -958,7 +958,7 @@ describe("Settings", () => {
   });
 
   it("A consent the host refused after a read is told again at the next read (spec/app/settings/preferences.md, \"Story: Decide whether Alpha asks before it acts\")", async () => {
-    // spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail and Calendar exactly as the phone last read or saved, allowed neither once it could not read them, and Alpha says nothing of it before the first answer"
+    // spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail, Calendar and Drive exactly as the phone last read or saved, allowed none once it could not read them, and Alpha says nothing of it before the first answer"
     localStorage.setItem("alpha.preferences", JSON.stringify({ askFirst: true, images: false, shares: ["CalendarEdits"] }));
     const world = { ...scene(), phone: true };
     world.settings.refusesConsent = true;
@@ -971,12 +971,12 @@ describe("Settings", () => {
   });
 
   it("The host ends on the Google consent Settings shows when a read and a save cross (spec/app/settings/preferences.md, \"Story: Decide whether Alpha asks before it acts\")", async () => {
-    // spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail and Calendar exactly as the phone last read or saved, allowed neither once it could not read them, and Alpha says nothing of it before the first answer"
+    // spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail, Calendar and Drive exactly as the phone last read or saved, allowed none once it could not read them, and Alpha says nothing of it before the first answer"
     const { alpha, world } = await settingsOpen();
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && Prefs.allows(s, "GmailChanges"));
     await vi.waitFor(() => expect(world.settings.consents).toEqual([{ gmailChanges: true, calendarEdits: true, driveChanges: true }]));
     await press("Privacy");
-    // spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail and Calendar exactly as the phone last read or saved, allowed neither once it could not read them, and Alpha says nothing of it before the first answer": a read answers while the host is slow, the owner's save waits for the host to take the read's consent, and once the save is kept the host is told the saved consent again from Settings.
+    // spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail, Calendar and Drive exactly as the phone last read or saved, allowed none once it could not read them, and Alpha says nothing of it before the first answer": a read answers while the host is slow, the owner's save waits for the host to take the read's consent, and once the save is kept the host is told the saved consent again from Settings.
     let answer = () => undefined as void;
     world.settings.consentGate = new Promise((resolve) => { answer = resolve; });
     let told = world.settings.told;
@@ -994,7 +994,7 @@ describe("Settings", () => {
     await vi.waitFor(() => expect(world.settings.consents.at(-1)).toEqual({ gmailChanges: false, calendarEdits: true, driveChanges: true }));
     await vi.waitFor(() => expect(world.settings.told).toBe(told + 3));
     expect(JSON.parse(localStorage.getItem("alpha.preferences") ?? "{}")).toEqual({ askFirst: false, images: true, shares: ["AgentLocation", "BrowserPage", "CalendarEdits", "DriveChanges", "TelegramContext", "SlackContext", "SignalContext"] });
-    // spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail and Calendar exactly as the phone last read or saved, allowed neither once it could not read them, and Alpha says nothing of it before the first answer": a save holds the host past both ten-second limits while the consent of the read that gave up waits its turn, so the host is told neither, and the next read tells it what the save kept.
+    // spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail, Calendar and Drive exactly as the phone last read or saved, allowed none once it could not read them, and Alpha says nothing of it before the first answer": a save holds the host past both ten-second limits while the consent of the read that gave up waits its turn, so the host is told neither, and the next read tells it what the save kept.
     world.settings.consentGate = new Promise((resolve) => { answer = resolve; });
     told = world.settings.told;
     await tap("Gmail changes");
@@ -1225,7 +1225,7 @@ describe("Settings", () => {
     await vi.waitFor(() => expect(ready.settings.opened).toEqual(["mobile"]));
   });
 
-  it('Keeps Settings Privacy Google toggles and Account Google Agent access synchronized in both directions (spec/app/account/access.md, "Story: Decide what the agent may change in Google"; spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail and Calendar exactly as the phone last read or saved, allowed neither once it could not read them, and Alpha says nothing of it before the first answer")', async () => {
+  it('Keeps Settings Privacy Google toggles and Account Google Agent access synchronized in both directions (spec/app/account/access.md, "Story: Decide what the agent may change in Google"; spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail, Calendar and Drive exactly as the phone last read or saved, allowed none once it could not read them, and Alpha says nothing of it before the first answer")', async () => {
     const world = { ...scene(), phone: true, signedIn: true };
     const { alpha } = await settingsOpen(world);
     const runtime = accountRuntime(alpha);

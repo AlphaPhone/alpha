@@ -8,6 +8,7 @@ import { accountLayer, openAccount } from "./profile.vibe"
 import { type AccountSection, shownSection } from "./sections.vibe"
 
 /** Open the account on `section`, reading the plans where it is Billing as the owner's own tap does; whether the account shows. */
+// spec/app/account/outside.md, "Story: Keep the agent out of my account"
 export effect function showSection(section: AccountSection) {
   if ((try (try SignIn.Machine).get()).step !== "Closed") return false
   const pages = try Pages.Machine

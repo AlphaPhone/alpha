@@ -1,4 +1,4 @@
-// spec/app/inbox/notices.md, "Story: Hear about new mail"
+// spec/app/inbox/notices.md, "Story: Open my message from a notice"
 package ai.alphacompute.alphaphone;
 
 import android.content.Context;

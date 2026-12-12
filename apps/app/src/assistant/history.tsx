@@ -170,6 +170,7 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
       const addToEmail = actions?.useInEmail;
       const quote = { type: "quote", message, recorded } as const;
       const editAgain = { type: "editAgain", message, mine: line.mine, recorded } as const;
+      // spec/app/assistant/chats.md, "Story: Hear a message"
       const readAloud = { type: "readAloud", message, mine: line.mine } as const;
       const reading = actions?.reading;
       const stopReading = reading !== undefined && reading.message === message && Chats.enabled(chats, readAloud) ? reading.stop : undefined;

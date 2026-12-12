@@ -195,11 +195,15 @@ export const button = (name: string | RegExp) => [...document.querySelectorAll("
   return typeof name === "string" ? label === name : label.trim().search(name) !== -1;
 });
 
-export const press = (name: string | RegExp) => drawn(() => {
-  const found = button(name);
+function activate(found: HTMLButtonElement | undefined, name: string | RegExp, quint?: string) {
   if (!found) throw new Error(`no button ${name}`);
+  if (quint && found.closest<HTMLElement>("[data-story][data-quint]")?.dataset.quint !== quint) {
+    throw new Error(`button ${name} must exercise ${quint} on its linked story`);
+  }
   found.click();
-});
+}
+
+export const press = (name: string | RegExp, quint?: string) => drawn(() => activate(button(name), name, quint));
 
 /** Choose an item from Chat actions as a keyboard user does. */
 export function chatAction(item: string) {
@@ -239,11 +243,10 @@ export async function pick(trigger: HTMLElement | null, label: string | RegExp) 
 }
 
 /** Press the button named `name` on the sheet or dialog on top, where the page behind it may hold one of the same name. */
-export const pressOnTop = (name: string) => drawn(() => {
+export const pressOnTop = (name: string, quint?: string) => drawn(() => {
   const top = [...document.querySelectorAll("[role=dialog], [role=alertdialog]")].at(-1);
   const found = top && [...top.querySelectorAll("button")].find((one) => (one.getAttribute("aria-label") ?? one.textContent) === name);
-  if (!found) throw new Error(`no button ${name} on top`);
-  found.click();
+  activate(found, `${name} on top`, quint);
 });
 
 /** Set `field` to `text` as typing does, so React hears the input event. */

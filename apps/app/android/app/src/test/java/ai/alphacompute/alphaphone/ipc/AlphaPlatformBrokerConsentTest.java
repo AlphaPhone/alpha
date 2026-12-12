@@ -1,4 +1,4 @@
-// spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail and Calendar exactly as the phone last read or saved, allowed neither once it could not read them, and Alpha says nothing of it before the first answer"; spec/agent/index.md, "The agent changes the owner's mail and calendar through Google only where the launch consents, and the pack's host file consents to neither"
+// spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail, Calendar and Drive exactly as the phone last read or saved, allowed none once it could not read them, and Alpha says nothing of it before the first answer"; spec/agent/index.md, "The agent changes the owner's mail, calendar and Drive through Google only where the launch consents, and the pack's host file consents to none"
 package ai.alphacompute.alphaphone.ipc;
 
 import static org.junit.Assert.assertArrayEquals;

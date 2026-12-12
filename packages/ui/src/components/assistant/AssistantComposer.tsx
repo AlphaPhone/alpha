@@ -293,6 +293,7 @@ export function AssistantComposer({
         <ComposerField
           fieldRef={fieldRef}
           data-alpha-composer=""
+          data-story='spec/app/assistant/composer.md, "Story: Keep what I am writing"' data-quint="edit"
           aria-label={targeting ? placeholder : "Message Alpha"}
           placeholder={placeholder ?? (bar ? "Ask Alpha" : "Message Alpha")}
           rows={1}

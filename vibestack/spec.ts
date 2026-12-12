@@ -13,7 +13,17 @@ if (!process.env.NODE_COMPILE_CACHE) {
 const [command, ...rest] = process.argv.slice(2);
 const needsNode26 = () => {
   if (Number(process.versions.node.split(".")[0]) >= 26) return false;
-  console.error(`spec needs Node 26 or later; this is Node ${process.versions.node}`);
+  const error = `spec needs Node 26 or later; this is Node ${process.versions.node}`;
+  const next = "switch to Node 26 or later and rerun the same command";
+  if (rest.includes("--json") && command === "check") {
+    const failure = { ok: false, stage: "check", summary: error, detail: "" };
+    console.log(JSON.stringify(failure));
+    console.log(JSON.stringify({ ok: false, results: [failure], next, wrote: {} }));
+  } else if (rest.includes("--json") && command === "doctor") {
+    console.log(JSON.stringify({ ok: false, checks: [{ name: "node", status: "fail", detail: error }], next }));
+  } else if (rest.includes("--json") && command === "qa") {
+    console.log(JSON.stringify({ ok: false, error, next }));
+  } else console.error(`${error}\n\nnext: ${next}`);
   process.exitCode = 1;
   return true;
 };
@@ -305,8 +315,14 @@ if (!command) {
   else await printUsageError();
 } else if (command === "doctor") {
   if (!needsNode26()) {
+    const args = stripDoubleDash(rest);
+    const json = args.includes("--json");
+    const diagnostic = (name: string, detail: string, next: string, code: number) => {
+      if (json) console.log(JSON.stringify({ ok: false, checks: [{ name, status: "fail", detail }], next }));
+      else console.error(`${detail}\n\nnext: ${next}`);
+      process.exitCode = code;
+    };
     try {
-      const args = stripDoubleDash(rest);
       const allowed = ["--install-dafny", "--install", "--json"] as const;
       const dir = extractSingleDir(args, allowed);
       if (args.every((arg) => (allowed as readonly string[]).includes(arg)) && !(args.includes("--install") && args.includes("--install-dafny"))) {
@@ -315,14 +331,13 @@ if (!command) {
         const report = await doctor(targetRoot, {
           install: args.includes("--install") ? "all" : args.includes("--install-dafny") ? "dafny" : "none",
         });
-        console.log(args.includes("--json") ? JSON.stringify(report) : formatDoctorReport(report));
+        const scoped = dir && report.next ? { ...report, next: report.next + ". Run commands from " + JSON.stringify(dir) } : report;
+        console.log(json ? JSON.stringify(scoped) : formatDoctorReport(scoped));
         process.exitCode = report.ok ? 0 : 1;
-      } else {
-        await printUsageError();
-      }
+      } else if (json) diagnostic("arguments", "doctor takes one project directory and at most one install mode", "check the arguments with `vibestack --help` and rerun doctor", 2);
+      else await printUsageError();
     } catch (e) {
-      console.error((e as Error).message);
-      process.exitCode = 1;
+      diagnostic("doctor", (e as Error).message, "fix the project path or setup error and rerun doctor in the target project", 1);
     }
   }
 } else if (command === "init") {
@@ -517,12 +532,12 @@ if (!command) {
     const hit = parsed && parsed.flags.length <= 1 && (await import("./gen-fast.ts")).tryFastGen(parsed.root);
     if (!hit) await (await import("./pipeline.ts")).main();
   }
-} else if (command === "check" && !rest.includes("--nightly") && !rest.includes("--skip-tests")) {
+} else if (command === "check") {
   if (!needsNode26()) {
     const started = performance.now();
     const parsed = fastDir(rest, ["--json", "--timings", "--frozen"]);
     const fast = parsed ? await import("./gen-fast.ts") : undefined;
-    const hit = parsed && fast?.tryFastCheck(parsed.root);
+    const hit = parsed && fast?.tryFastCheck(parsed.root, parsed.flags.includes("--frozen"));
     if (hit && fast) {
       const json = parsed.flags.includes("--json");
       const timings = parsed.flags.includes("--timings");

@@ -142,6 +142,7 @@ export function useDayCards(runtime: ManagedRuntime.ManagedRuntime<Machine | Hom
         return (
           <HomeAgendaCard
             key="agenda"
+            data-story='spec/app/home/cards.md, "Story: Open my day from a card"' data-quint="openCard"
             mark={first.overdue ? { kind: "Overdue", count: overdueCount } : dayMark(first.begin)}
             origin={first.overdue ? undefined : where[first.origin]}
             item={lead}

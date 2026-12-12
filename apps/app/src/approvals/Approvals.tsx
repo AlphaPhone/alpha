@@ -91,10 +91,14 @@ function ApprovalSheet({ runtime, isTop }: Pick<Shown<Resident>, "runtime"> & { 
         actions={(
           <div className="flex w-full gap-2">
             {can(declineEv, "Owner") ? (
-              <Button variant="secondary" className="flex-1" onClick={() => void send(declineEv, From.owner)}>Decline</Button>
+              <Button
+                data-story='spec/app/approvals/proposal.md, "Story: Decide"' data-quint="decline"
+                variant="secondary" className="flex-1" onClick={() => void send(declineEv, From.owner)}>Decline</Button>
             ) : null}
             {can(approveEv, "Owner") ? (
-              <Button variant={summary.danger ? "destructive" : "primary"} className="flex-1" onClick={() => void send(approveEv, From.owner)}>
+              <Button
+                data-story='spec/app/approvals/index.md, "Story: One action at a time"' data-quint="approve"
+                variant={summary.danger ? "destructive" : "primary"} className="flex-1" onClick={() => void send(approveEv, From.owner)}>
                 {summary.actionLabel}
               </Button>
             ) : null}
