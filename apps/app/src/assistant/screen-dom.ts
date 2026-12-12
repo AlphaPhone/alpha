@@ -359,8 +359,13 @@ export function screenCovered(element: Element): boolean {
   return element.closest("[inert]")?.matches(coveredPage) === true;
 }
 
-function disabledOf(element: Element): boolean {
-  return element.matches(":disabled") || element.getAttribute("aria-disabled") === "true" || element.closest("[aria-disabled='true']") !== null
+function readOnlyField(element: Element): boolean {
+  return element.closest("[readonly],[aria-readonly='true']") !== null;
+}
+
+function disabledOf(element: Element, role: Role): boolean {
+  return element.matches(":disabled") || element.closest("[aria-disabled='true']") !== null
+    || (role === "field" && readOnlyField(element))
     || (element.closest("[inert]") !== null && !screenCovered(element));
 }
 
@@ -390,7 +395,7 @@ function controlOf(element: Element, surface: VisibleSurface, asks = false): See
     control: {
       role, label,
       ...(value === undefined ? {} : { value }),
-      ...(disabledOf(element) ? { disabled: true as const } : {}),
+      ...(disabledOf(element, role) ? { disabled: true as const } : {}),
       ...(consequence === undefined ? {} : { consequence }),
       ...(asks && role === "button" && consequence !== undefined ? { answers: true as const } : {}),
     },
@@ -676,12 +681,9 @@ export function describeScreen(seen: SeenScreen, view: string, revision: number,
   let controls = inScreenOrder(controlsMost);
   let text = whole.length <= textUnits ? whole : `${whole.slice(0, textUnits - 6).trimEnd()} [...]`;
   let description = fitted(controls, text, seen.partial === true || controls.length < seen.controls.length || text !== whole);
-  while (bytes(description) > screenBytes && (text.length > 200 || controls.length > (requested === undefined ? 8 : 1))) {
+  while (bytes(description) > screenBytes && (text.length > 200 || controls.length > 1)) {
     if (text.length > 200) text = `${text.slice(0, Math.floor(text.length / 2)).trimEnd()} [...]`;
-    else {
-      const count = Math.floor(controls.length * 3 / 4);
-      controls = requested === undefined ? controls.slice(0, count) : inScreenOrder(count);
-    }
+    else controls = inScreenOrder(Math.floor(controls.length * 3 / 4));
     description = fitted(controls, text, true);
   }
   return bytes(description) <= screenBytes ? description : fitted([], "", true);
@@ -781,7 +783,7 @@ export function prepareOwnedScreenFill(element: HTMLElement, value: string): Own
 }
 
 function fieldValue(element: HTMLElement, value: string): string | undefined {
-  if (element.closest("[readonly],[aria-readonly='true']") !== null) return undefined;
+  if (readOnlyField(element)) return undefined;
   if (element instanceof HTMLSelectElement) {
     if (element.multiple) return undefined;
     const options = Array.from(element.options);

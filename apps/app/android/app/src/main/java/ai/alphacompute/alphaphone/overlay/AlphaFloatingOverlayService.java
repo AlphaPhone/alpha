@@ -173,7 +173,7 @@ public final class AlphaFloatingOverlayService extends Service {
             || !freshRequest(intent, now) || serving.epoch() != intent.getLongExtra("handoff_epoch", 0L)
             || !serving.ownerScope().equals(intent.getStringExtra("handoff_owner_scope"))) return false;
         String source = intent.getStringExtra(EXTRA_HANDOFF_SOURCE);
-        if (!"alpha-overlay".equals(source) && !"native-assistant".equals(source)) return false;
+        if (!AlphaVoiceContinuation.fromOverlay(source) && !"native-assistant".equals(source)) return false;
         String conversation = intent.getStringExtra(EXTRA_HANDOFF_CONVERSATION);
         if (conversation == null || intent.getStringExtra(EXTRA_HANDOFF_HEARD) == null) return false;
         boolean fresh = intent.getBooleanExtra(EXTRA_HANDOFF_NEW_CONVERSATION, false);

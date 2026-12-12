@@ -81,7 +81,8 @@ public final class ThinNotesObservation {
     private static final Pattern WORKFLOWS_RUN_POSITION_LABEL = Pattern.compile(WORKFLOWS_RUN_POSITION + " [1-9][0-9]{0,8}");
     private static final String CALENDAR_EVENT_POSITION = "Open event in position";
     private static final Pattern CALENDAR_EVENT_POSITION_LABEL = Pattern.compile(CALENDAR_EVENT_POSITION + " [1-9][0-9]{0,8}");
-    private static final Pattern CLIP_TRIM_SECONDS = Pattern.compile("[0-9]+(?:\\.[0-9])?");
+    private static final Pattern CLIP_SECONDS = Pattern.compile("[0-9]+(?:\\.[0-9])?");
+    private static final String VIDEO_POSITION = "Video position";
     private static final String MUTE_AUDIO = "Mute audio";
     private static final String UNMUTE_AUDIO = "Unmute audio";
     private static final String MUTE_VIDEO = "Mute video";
@@ -202,6 +203,12 @@ public final class ThinNotesObservation {
             case "Preview trim", "Pause preview" -> "photos-clip-editor";
             default -> null;
         };
+    }
+
+    private static boolean videoPositionField(Profile profile, String layer, String role, String label) {
+        return profile != null && !profile.cameraCapture() && "photos".equals(profile.app().id())
+            && AlphaCameraCaptureHandoff.PHOTOS_PACKAGE.equals(profile.app().applicationId()) && APP_ACTION.equals(profile.carrier())
+            && "photos-clip-viewer".equals(layer) && "field".equals(role) && VIDEO_POSITION.equals(label);
     }
 
     private static String clipEditRole(String label) {
@@ -489,6 +496,10 @@ public final class ThinNotesObservation {
     public static boolean opensReminderPosition(Profile profile, String layer, String role, String label) {
         return signedRemindersApp(profile) && ("reminders-items".equals(layer) || REMINDERS_SEARCH.equals(layer))
             && isReminderPosition(role, label);
+    }
+
+    public static boolean isCalendarEventPosition(String role, String label) {
+        return "button".equals(role) && label != null && CALENDAR_EVENT_POSITION_LABEL.matcher(label).matches();
     }
 
     public static boolean isReminderPosition(String role, String label) {
@@ -989,8 +1000,8 @@ public final class ThinNotesObservation {
                     || control.length() != 3 || id == null || ++browserTabPositions > MAX_BROWSER_OTHER_TABS)) return null;
                 if (label.stripLeading().regionMatches(true, 0, CALENDAR_EVENT_POSITION, 0, CALENDAR_EVENT_POSITION.length())
                     && (!"calendar".equals(profile.app().id()) || !"ai.alphacompute.calendar".equals(profile.app().applicationId())
-                        || !APP_ACTION.equals(profile.carrier()) || !"calendar-day".equals(layer) || !"button".equals(role)
-                        || !CALENDAR_EVENT_POSITION_LABEL.matcher(label).matches() || control.length() != 3 || id == null)) return null;
+                        || !APP_ACTION.equals(profile.carrier()) || !"calendar-day".equals(layer)
+                        || !isCalendarEventPosition(role, label) || control.length() != 3 || id == null)) return null;
                 boolean reminderPosition = opensReminderPosition(profile, layer, role, label);
                 if (label.stripLeading().regionMatches(true, 0, REMINDER_POSITION, 0, REMINDER_POSITION.length())
                     && (!reminderPosition || control.length() != 3 || id == null)) return null;
@@ -1002,6 +1013,8 @@ public final class ThinNotesObservation {
                     && (!openPhotoAlbum || control.length() != 3 || id == null || disabled || consequence != null)) return null;
                 boolean photoAlbumPosition = label.stripLeading().regionMatches(true, 0, PHOTO_ALBUM_MEDIA_POSITION, 0, PHOTO_ALBUM_MEDIA_POSITION.length());
                 if (photoAlbumPosition && (!opensPhotoAlbumMedia(profile, layer, role, label) || control.length() != 3 || id == null)) return null;
+                if ((VIDEO_POSITION.equalsIgnoreCase(label.strip()) || "photos-clip-viewer".equals(layer) && "field".equals(role))
+                    && (!videoPositionField(profile, layer, role, label) || control.length() != 3 || id == null)) return null;
                 if (MUTE_VIDEO.equalsIgnoreCase(label) || UNMUTE_VIDEO.equalsIgnoreCase(label)) {
                     if (videoSoundSeen || !photos || !"photos-clip-viewer".equals(layer) || !"toggle".equals(role)
                         || !(MUTE_VIDEO.equals(label) || UNMUTE_VIDEO.equals(label)) || control.length() != 3 || id == null) return null;
@@ -1323,6 +1336,7 @@ public final class ThinNotesObservation {
                 String visibleValue = remindersSortFilter && id == null ? "selected" : wireValue;
                 allowed.add(new Control(id, role, label, consequence, disabled, visibleValue));
             }
+            if (labels.contains("field " + VIDEO_POSITION) && labels.contains("press Pause video")) return null;
             if (photoSections) {
                 boolean opensAlbum = allowed.stream().anyMatch(control -> PHOTO_BUILT_IN_ALBUMS.contains(control.label()));
                 if (opensAlbum ? !activePhotoAlbums(allowed) : allowed.size() > 4) return null;
@@ -1475,11 +1489,17 @@ public final class ThinNotesObservation {
         };
     }
 
+    public static boolean isClipSeconds(String value) {
+        return value != null && value.length() <= 4_000 && CLIP_SECONDS.matcher(value).matches();
+    }
+
     public static boolean acceptsInput(Profile profile, String layer, String role, String label, String value) {
+        if ("photos-clip-viewer".equals(layer) || VIDEO_POSITION.equalsIgnoreCase(label)) {
+            return videoPositionField(profile, layer, role, label) && isClipSeconds(value);
+        }
         if ("field".equals(clipEditRole(label))) {
             return "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
-                && "photos-clip-editor".equals(layer) && "field".equals(role) && value.length() <= 4_000
-                && CLIP_TRIM_SECONDS.matcher(value).matches();
+                && "photos-clip-editor".equals(layer) && "field".equals(role) && isClipSeconds(value);
         }
         if (WORKFLOWS_CLOCK.equals(layer)) {
             return workflowClockField(profile, layer, role, label) && switch (label) {

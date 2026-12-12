@@ -347,6 +347,14 @@ reports it as the video plays, and playing stops at the end. The viewer
 shows the elapsed time and total length. The owner can mute or unmute the
 video without changing its playback position.
 
+In the launcher and standalone Photos, Ask Alpha can fill **Video position**
+in seconds to the nearest tenth on a paused, decoded original video in
+the owner's library. The same mounted player must finish seeking and the
+visible position control must show the requested time. Hiding the viewer's
+controls takes them out of Ask Alpha's view until the owner brings them
+back. The standalone offer includes the field without the position or
+duration. A borrowed Camera clip keeps seeking with the owner.
+
 In standalone Photos, Ask Alpha can press Play video or Pause video in
 the current decoded original clip's visible controls. The phone confirms
 playback only when the same mounted player actually starts or pauses and

@@ -146,7 +146,7 @@ function actionOf({ control, element }: SeenControl, ownerReview: boolean): Acti
   if (screenObserveOnly(element) || screenControlRun(control, ownerReview) !== "ControlRunsNow") return undefined;
   if (control.role === "field") {
     const visit = screenControlVisit(element);
-    return visit !== false && element.closest("[readonly],[aria-readonly='true']") === null ? { kind: "fill", value: control.value, visit } : undefined;
+    return visit !== false ? { kind: "fill", value: control.value, visit } : undefined;
   }
   const cameraCapture = cameraCaptures.get(element);
   if (cameraCapture !== undefined) return { kind: "cameraCapture", binding: cameraCapture };
@@ -378,9 +378,9 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
     return status(id);
   };
   observer.observe(node, { subtree: true, childList: true, attributes: true,
-    attributeFilter: ["aria-controls", "aria-disabled", "aria-expanded", "aria-hidden", "aria-selected", "data-alpha-draft", "data-alpha-draft-revision",
+    attributeFilter: ["aria-controls", "aria-disabled", "aria-expanded", "aria-hidden", "aria-readonly", "aria-selected", "data-alpha-draft", "data-alpha-draft-revision",
       "data-alpha-sensitive", layerMarker, controlMarker, descriptionMarker, readinessMarker, "data-screen-observe-only",
-      "data-screen-withheld", "data-screen-withheld-view", "data-state", "disabled", "hidden", "inert", "open", "placeholder"] });
+      "data-screen-withheld", "data-screen-withheld-view", "data-state", "disabled", "hidden", "inert", "open", "placeholder", "readonly"] });
   node.ownerDocument.addEventListener("visibilitychange", leave);
 
   const bridge: ThinWebScreenBridge = {

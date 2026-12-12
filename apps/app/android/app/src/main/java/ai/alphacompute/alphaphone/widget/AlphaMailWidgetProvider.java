@@ -1,8 +1,9 @@
 package ai.alphacompute.alphaphone.widget;
 
+import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
-import android.app.PendingIntent;
 import ai.alphacompute.alphaphone.headless.AlphaHeadlessWidgetSync;
+import android.app.PendingIntent;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProvider;
 import android.content.Context;
@@ -46,6 +47,11 @@ public final class AlphaMailWidgetProvider extends AppWidgetProvider {
     /** Persists a bounded latest email summary and refreshes all active Alpha Inbox widgets. */
     public static void updateSummary(Context context, String subject, String sender) {
         updateSummary(context, subject, sender, 0, null);
+    }
+
+    public static void showUnavailable(Context context) {
+        updateSummary(context, null, null, 0,
+            AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_mail_widget_unavailable, "Mail unavailable"));
     }
 
     /** Persists a bounded latest email summary with unread count and status meta, then refreshes widgets. */
@@ -99,7 +105,9 @@ public final class AlphaMailWidgetProvider extends AppWidgetProvider {
             AlphaWidgetTheme.readOrDefault(
                 cache,
                 KEY_SUBJECT,
-                AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_mail_widget_default_subject, "Inbox clear")
+                BuildConfig.ALPHA_CORE_HEADLESS
+                    ? AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_mail_widget_open, "Open Inbox")
+                    : AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_mail_widget_default_subject, "Inbox clear")
             )
         );
         views.setViewVisibility(R.id.alpha_mail_eyebrow, View.GONE);

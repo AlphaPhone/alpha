@@ -197,12 +197,29 @@ the displayed results and invalidates any lookup still in flight.
 Verification codes, including grouped digits, and private device-linking
 addresses stay out of message previews and suggestions.
 
+Settings edits the latest exclusions, including any saved in another
+window. Only the named app changes. A switch can change its app's
+exclusion only while summaries are on, the current list offers that
+switch and the write succeeds. Refresh keeps the previous rows in
+place without accepting edits until the phone returns the current list.
+
 ```quint
 pure def digestRowAllowed(policyFresh: bool, unlocked: bool, coreAllowed: bool, sourcesAllowed: bool, sensitive: bool): bool =
   policyFresh and unlocked and coreAllowed and sourcesAllowed and not(sensitive)
 pure def lawNativeDigestHonorsExclusions(policyFresh: bool, unlocked: bool, coreAllowed: bool, sourcesAllowed: bool, sensitive: bool): bool =
   (not(policyFresh) or not(unlocked) or not(coreAllowed) or not(sourcesAllowed) or sensitive) implies
     not(digestRowAllowed(policyFresh, unlocked, coreAllowed, sourcesAllowed, sensitive))
+
+pure def digestExclusionsAfter(saved: Set[str], app: str, summariesOn: bool, offered: bool, stored: bool, allow: bool): Set[str] =
+  if (not(summariesOn and offered and stored) or app == "") saved
+  else if (allow) saved.exclude(Set(app)) else saved.union(Set(app))
+pure def lawDigestEditsPreserveOtherApps(saved: Set[str], app: str, other: str, summariesOn: bool, offered: bool, stored: bool, allow: bool): bool =
+  val after = digestExclusionsAfter(saved, app, summariesOn, offered, stored, allow)
+  (app != other) implies (after.contains(other) == saved.contains(other))
+pure def lawDigestChangesNeedAnEditableSavedChoice(saved: Set[str], app: str, summariesOn: bool, offered: bool, stored: bool, allow: bool): bool =
+  val after = digestExclusionsAfter(saved, app, summariesOn, offered, stored, allow)
+  if (summariesOn and offered and stored and app != "") not(after.contains(app)) == allow
+  else after.subseteq(saved) and saved.subseteq(after)
 ```
 
 ### A secret notification's text is never shown

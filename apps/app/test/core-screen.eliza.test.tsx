@@ -94,6 +94,13 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
             { role: "option", label: "Prompts" },
             { role: "option", label: "All types", value: "selected" },
           ],
+        } : view === "reminders" && !activeDraft ? {
+          view, layer: "reminders-filters", revision: actions.length + 1, lease, actionable: [2],
+          controls: [
+            { role: "option", label: "Due date", value: "selected" },
+            { role: "option", label: "High priority", value: "selected" },
+            { role: "option", label: "All priorities", value: "Kept on this phone" },
+          ],
         } : activeDraft ? {
           view, layer: activeDraft.layer, revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
           controls: [{ role: "field", label: activeDraft.label, consequence: "destructive" }],
@@ -185,6 +192,23 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     const receipts = () => exchanges.filter(({ path, status }) => path.endsWith("/receipt") && status === 200);
     expect(receipts()).toHaveLength(3);
     expect(observedReply()).toMatchObject({ kind: "finished", text: "That control isn’t available to Ask Alpha on this screen." });
+
+    view = "reminders";
+    const selected = "Which options are selected?";
+    await mine.script({ kind: "text", parts: ["[answer] Due date and High priority."] }, selected);
+    lease = crypto.randomUUID();
+    sendEvent?.("turn", { id: "selected", text: selected, conversation });
+    await onScreen(() => expect(replies.find(({ id, kind }) => id === "selected" && kind === "finished")).toBeDefined(), 60_000);
+    const menu = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(selected))?.asked;
+    const menuRequest: unknown = JSON.parse(menu ?? "{}");
+    expect(menuRequest).toMatchObject({ metadata: { screen: { view: "reminders", layer: "reminders-filters", controls: [
+      { role: "option", label: "Due date", value: "selected" },
+      { role: "option", label: "High priority", value: "selected" },
+      { role: "option", label: "All priorities" },
+    ] } } });
+    expect(menu).not.toContain("Kept on this phone");
+    expect(actions).toHaveLength(3);
+    expect(receipts()).toHaveLength(3);
 
     view = "files";
     card = undefined;

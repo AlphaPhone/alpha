@@ -12,6 +12,7 @@ import { Machine as Passes } from "../gen/app__wallet__passes.effect.vibe";
 import { Machine as WorkflowClock } from "../gen/app__workflows__clock.effect.vibe";
 import { typingPause } from "../gen/kit__read.ts";
 import assistant from "../src/assistant/index.tsx";
+import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import { civilDay, dayStart } from "../src/calendar/time.ts";
@@ -249,6 +250,35 @@ async function expectReturnedToCrypto(
 }
 
 describe("Browser hit-test", () => {
+  it('keeps the visible field reachable in a scrolled dialog (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+    const form = document.createElement("form");
+    form.dataset.alphaShellPage = "";
+    form.dataset.screenScrollport = "";
+    form.setAttribute("role", "dialog");
+    form.setAttribute("aria-modal", "true");
+    form.setAttribute("aria-label", "設定".repeat(60));
+    form.style.cssText = "position: fixed; top: 0; left: 0; height: 48px; overflow-y: auto";
+    const label = (row: number) => `${"項目名".repeat(39)} ${row}`;
+    for (let row = 1; row <= 8; row++) {
+      const field = document.createElement("input");
+      field.setAttribute("aria-label", label(row));
+      field.value = "東京".repeat(100);
+      field.style.cssText = "display: block; height: 48px";
+      form.append(field);
+    }
+    document.body.append(form);
+    try {
+      form.scrollTop = form.scrollHeight;
+      const captured = screenShown("clock", 1, false, true, false);
+      const visit = screenVisit(captured, "What is on screen?");
+      expect(captured?.description.truncated).toBe(true);
+      expect(new TextEncoder().encode(JSON.stringify(captured?.description)).byteLength).toBeLessThanOrEqual(8192);
+      expect(screenRunNow({ type: "screen_fill", label: label(8), value: "京都" }, false, visit)).toBe("ControlRunsNow");
+    } finally {
+      form.remove();
+    }
+  });
+
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Reviews silent recording from the microphone prompt (spec/app/camera/index.md, "Story: Take photos and videos")', async () => {
     await page.viewport(390, 844);
@@ -5956,16 +5986,16 @@ describe("Browser hit-test", () => {
     expectUntouchedTelephony(world, originalPeople);
   }, 30_000);
 
-  it('Works thin search and contact drafts (spec/app/maps/index.md, "Story: Search for a place")', async () => {
-    const fillThin = async ({ label, value, layer, role }: { label: string; value: string; layer: string; role: "textbox" | "searchbox" }) => {
-      const field = page.getByRole(role, { name: label, exact: true });
-      await expect.element(field).toBeVisible();
-      expect(thinOffer()).toMatchObject({ layer });
-      await actThin(label, value);
-      await expect.element(field).toHaveValue(value);
-      expect(JSON.stringify(thinOffer())).not.toContain(value);
-    };
+  async function fillThin({ label, value, layer, role }: { label: string; value: string; layer: string; role: "textbox" | "searchbox" }) {
+    const field = page.getByRole(role, { name: label, exact: true });
+    await expect.element(field).toBeVisible();
+    expect(thinOffer()).toMatchObject({ layer });
+    await actThin(label, value);
+    await expect.element(field).toHaveValue(value);
+    expect(JSON.stringify(thinOffer())).not.toContain(value);
+  }
 
+  it('Fills and cancels a private contact draft (spec/app/contacts/index.md, "Story: Add or change a contact")', async () => {
     await page.viewport(390, 844);
     const contacts = { ...scene(), phone: true, image: true };
     const before = structuredClone(contacts.telephony.people);
@@ -6014,7 +6044,9 @@ describe("Browser hit-test", () => {
     await actThin("Cancel");
     expect(contacts.telephony.people).toEqual(before);
     await contactView.close();
+  }, 30_000);
 
+  it('Searches Calendar without changing events (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
     await page.viewport(1280, 800);
     const calendar = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
     calendar.calendar.granted = true;
@@ -6028,15 +6060,29 @@ describe("Browser hit-test", () => {
     await actThin("Close search");
     expect(calendar.calendar.phoneEvents).toHaveLength(1);
     await calendarView.close();
+  }, 30_000);
 
+  function seedSavedPlace() {
+    const savedKey = "alpha/maps/saved@1";
+    const savedName = "Private lookout";
+    const savedPlaces = JSON.stringify([{ name: savedName, spot: { name: savedName, at: { lat: 43740000, lng: 7426000 } } }]);
+    localStorage.setItem(savedKey, savedPlaces);
+    return { savedKey, savedName, savedPlaces };
+  }
+
+  function mapSearchControls() {
+    const mapsSearch = page.getByRole("searchbox", { name: "Search Maps", exact: true });
+    const searchSheet = page.getByRole("region", { name: "Search results", exact: true });
+    const kinds = searchSheet.getByRole("navigation", { name: "Kinds of place", exact: true });
+    return { mapsSearch, searchSheet, kinds };
+  }
+
+  it('Gets directions to a saved place and returns to search (spec/app/maps/index.md, "Story: Search for a place")', async () => {
     await page.viewport(390, 844);
     const maps = { ...scene(), phone: true };
     const savedLocation = maps.maps.here;
     maps.maps.here = undefined;
     maps.platform.network.failing = true;
-    const savedKey = "alpha/maps/saved@1";
-    const savedName = "Private lookout";
-    const savedPlaces = JSON.stringify([{ name: savedName, spot: { name: savedName, at: { lat: 43740000, lng: 7426000 } } }]);
     const originPoint = { latitude: 43.73, longitude: 7.42 };
     const destination = { latitude: 43.74, longitude: 7.426 };
     maps.maps.routes = [
@@ -6044,7 +6090,7 @@ describe("Browser hit-test", () => {
       cloudRoute("scenic", originPoint, destination, 950, 4),
       cloudRoute("longer", originPoint, destination, 1350, 5),
     ];
-    localStorage.setItem(savedKey, savedPlaces);
+    const { savedKey, savedName, savedPlaces } = seedSavedPlace();
     const mapsView = await openOver(fakeWorld(maps), only("view:Maps", "notice"), { world: maps, surface: { mode: "app", view: "Maps" } });
     await expect.element(page.getByRole("searchbox", { name: "Search Maps", exact: true })).toBeVisible();
     const disclosure = page.getByRole("button", { name: "Continue", exact: true });
@@ -6228,10 +6274,8 @@ describe("Browser hit-test", () => {
     await actThin("Close place");
     expect(thinOffer()?.layer).toBe("maps-browse");
     await actThin("Search");
-    const mapsSearch = page.getByRole("searchbox", { name: "Search Maps", exact: true });
-    const searchSheet = page.getByRole("region", { name: "Search results", exact: true });
+    const { mapsSearch, searchSheet, kinds } = mapSearchControls();
     const clearSearch = page.getByRole("button", { name: "Clear search", exact: true });
-    const kinds = searchSheet.getByRole("navigation", { name: "Kinds of place", exact: true });
     await expect.element(kinds).toBeVisible();
     const openedSearch = searchSheet.element();
     await fillThin({ label: "Search Maps", value: "harbour", layer: "maps-search", role: "searchbox" });
@@ -6270,7 +6314,11 @@ describe("Browser hit-test", () => {
     expect(thinOffer()?.layer).toBe("maps-browse");
     await expect.element(page.getByRole("button", { name: "Search", exact: true })).toBeEnabled();
     await mapsView.close();
+  }, 30_000);
 
+  it('Keeps a signed-out map search and place draft private (spec/app/maps/index.md, "Story: Search for a place")', async () => {
+    await page.viewport(390, 844);
+    const { savedKey, savedName, savedPlaces } = seedSavedPlace();
     const signedOut = { ...scene(), phone: true, signedIn: false };
     await openOver(fakeWorld(signedOut), only("view:Maps", "notice"), { world: signedOut, surface: { mode: "app", view: "Maps" } });
     await expect.element(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
@@ -6282,6 +6330,7 @@ describe("Browser hit-test", () => {
     }
     expect(thinOffer()?.controls.some(({ label }) => label === "Sign in" || label === "My location")).toBe(false);
     await actThin("Search");
+    const { mapsSearch, kinds } = mapSearchControls();
     await fillThin({ label: "Search Maps", value: "fixture result", layer: "maps-search", role: "searchbox" });
     await actThin("Clear search");
     await expect.element(mapsSearch).toHaveValue("");

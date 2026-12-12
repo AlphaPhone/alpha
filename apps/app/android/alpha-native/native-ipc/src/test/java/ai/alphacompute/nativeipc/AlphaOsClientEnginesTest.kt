@@ -234,6 +234,7 @@ class AlphaOsClientEnginesTest {
         assertEquals(PlayInstallPhase.FAILED, orderViolation.phase)
     }
 
+    // spec/app/notices/collection.md, "Story: Let Alpha see my notifications"
     @Test
     fun appDiscoveryKeepsLargeListsAndRetainsOptOutAcrossEmptyOrStaleRefresh() {
         val prefs = InMemorySettingsPreferenceStore()
@@ -246,6 +247,12 @@ class AlphaOsClientEnginesTest {
         assertEquals(83, loaded.installedUserAppsCount)
         assertEquals(apps.map { it.packageName }.sorted(), loaded.appPolicies.map { it.packageName })
         engine.setAppSummarizeEnabled(target, false)
+        val refreshing = engine.beginAppDiscovery()
+        assertFalse(refreshing.livePackagesDiscovered)
+        assertEquals(loaded.appPolicies.map { it.packageName }, refreshing.appPolicies.map { it.packageName })
+        engine.setSmartBundlesEnabled(false)
+        engine.setAppSummarizeEnabled(target, true)
+        assertFalse(engine.evaluateNotification(target, "Updates", "Hello").allowed)
         val empty = engine.updateInstalledApps(emptyList())
         assertTrue(empty.appPolicies.isEmpty())
         assertEquals(0, empty.installedUserAppsCount)
@@ -261,6 +268,90 @@ class AlphaOsClientEnginesTest {
         assertFalse(restored.evaluateNotification(target, "Updates", "Hello").allowed)
         restored.setAppSummarizeEnabled(target, true)
         assertTrue(restored.evaluateNotification(target, "Updates", "Hello").allowed)
+    }
+
+    // spec/app/notices/collection.md, "Story: Let Alpha see my notifications"
+    @Test
+    fun notificationChangesKeepExclusionsFromAnotherSettingsWindow() {
+        val prefs = InMemorySettingsPreferenceStore()
+        val chat = InstalledAppDescriptor("org.example.chat", "Chat")
+        val news = InstalledAppDescriptor("org.example.news", "News")
+        val first = NotificationPolicyEngine(prefs = prefs, initialApps = listOf(chat, news))
+        val second = NotificationPolicyEngine(prefs = prefs, initialApps = listOf(news))
+
+        first.setAppSummarizeEnabled(chat.packageName, false)
+        second.setAppSummarizeEnabled(news.packageName, false)
+        assertFalse(first.evaluateNotification(news.packageName, "Updates", "Hello").allowed)
+        assertFalse(second.evaluateNotification(chat.packageName, "Updates", "Hello").allowed)
+        assertFalse(second.evaluateNotification("org.example.\u200Bchat", "Updates", "Hello").allowed)
+        val restored = NotificationPolicyEngine(prefs = prefs, initialApps = listOf(chat, news))
+        assertTrue(restored.currentState().appPolicies.none { it.summarizeEnabled })
+        second.setAppSummarizeEnabled(news.packageName, true)
+        val refreshed = first.updateInstalledApps(listOf(chat, news))
+        assertEquals(listOf(news.packageName), refreshed.appPolicies.filter { it.summarizeEnabled }.map { it.packageName })
+    }
+
+    // spec/app/notices/collection.md, "Story: Let Alpha see my notifications"
+    @Test
+    fun staleNotificationPageCannotUndoAnExclusionWhenSummariesAreOff() {
+        val prefs = InMemorySettingsPreferenceStore()
+        val app = InstalledAppDescriptor("org.example.news", "News")
+        val first = NotificationPolicyEngine(prefs = prefs, initialApps = listOf(app))
+        first.setAppSummarizeEnabled(app.packageName, false)
+        val second = NotificationPolicyEngine(prefs = prefs, initialApps = listOf(app))
+        first.setSmartBundlesEnabled(false)
+        first.setShadeSummariesEnabled(false)
+
+        val staleAttempt = second.setAppSummarizeEnabled(app.packageName, true)
+        assertFalse(staleAttempt.shadeSummariesEnabled)
+        assertFalse(staleAttempt.appPolicies.single().summarizeEnabled)
+        assertFalse(second.evaluateNotification("org.example.chat", "Updates", "Hello").allowed)
+        assertFalse(second.updateInstalledApps(emptyList()).smartBundlesEnabled)
+        first.setShadeSummariesEnabled(true)
+        val resumed = second.updateInstalledApps(listOf(app))
+        assertTrue(resumed.shadeSummariesEnabled)
+        assertFalse(resumed.appPolicies.single().summarizeEnabled)
+    }
+
+    // spec/app/notices/collection.md, "Story: Let Alpha see my notifications"
+    @Test
+    fun failedNotificationSaveRestoresTheOptOutBeforeAnotherEditCanPublishIt() {
+        val store = InMemorySettingsPreferenceStore()
+        val chat = InstalledAppDescriptor("org.example.chat", "Chat")
+        val news = InstalledAppDescriptor("org.example.news", "News")
+        val key = SettingsPreferenceStore.KEY_OPTED_OUT_PACKAGES
+        store.putStringSet(key, setOf(chat.packageName))
+        val failing = object : SettingsPreferenceStore by store {
+            override fun putStringSet(key: String, values: Set<String>) {
+                commitPreference(store.getStringSet(key), values) {
+                    store.putStringSet(key, it)
+                    // SharedPreferences updates its memory even on a failed disk write.
+                    chat.packageName in it
+                }
+            }
+        }
+        val engine = NotificationPolicyEngine(prefs = failing, initialApps = listOf(chat, news))
+        val rejected = engine.setAppSummarizeEnabled(chat.packageName, true)
+        assertNotNull(rejected.preferenceError)
+        assertFalse(rejected.appPolicies.single { it.packageName == chat.packageName }.summarizeEnabled)
+        assertFalse(engine.evaluateNotification(chat.packageName, "Updates", "Hello").allowed)
+        assertNull(engine.setAppSummarizeEnabled(news.packageName, false).preferenceError)
+        assertEquals(setOf(chat.packageName, news.packageName), store.getStringSet(key))
+    }
+
+    // spec/app/notices/collection.md, "Story: Let Alpha see my notifications"
+    @Test
+    fun unreadableNotificationChoicesDoNotEnableOrOverwriteSummaries() {
+        val store = InMemorySettingsPreferenceStore()
+        val app = InstalledAppDescriptor("org.example.chat", "Chat")
+        val broken = object : SettingsPreferenceStore by store {
+            override fun getStringSet(key: String, defaultValue: Set<String>): Set<String> = error("unavailable")
+        }
+        val engine = NotificationPolicyEngine(prefs = broken, initialApps = listOf(app))
+        assertFalse(engine.currentState().shadeSummariesEnabled)
+        assertNotNull(engine.setSmartBundlesEnabled(false).preferenceError)
+        assertTrue(store.getBoolean(SettingsPreferenceStore.KEY_SMART_BUNDLES, true))
+        assertFalse(engine.evaluateNotification(app.packageName, "Updates", "Hello").allowed)
     }
 
     @Test

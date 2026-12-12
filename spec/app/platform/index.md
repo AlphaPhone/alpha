@@ -683,7 +683,8 @@ pure def lawSimulationNeedsTestMocks(testMocks: bool): bool = (actingOf(fixtures
 > As a developer of Alpha, I want a change I save to Alpha's code to reach
 > the page the development server shows without reloading it, still on the
 > screen I was on, with what I typed and where I was there, and with
-> machines built from the code I saved.
+> machines built from the code I saved. Building Android while I work
+> keeps the same page open.
 
 ### Only the newest save's Alpha is drawn, once it is ready, and the one it replaces is let go after it
 

@@ -1,8 +1,9 @@
 package ai.alphacompute.alphaphone.widget;
 
+import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
-import android.app.PendingIntent;
 import ai.alphacompute.alphaphone.headless.AlphaHeadlessWidgetSync;
+import android.app.PendingIntent;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProvider;
 import android.content.Context;
@@ -97,11 +98,9 @@ public final class AlphaDayWidgetProvider extends AppWidgetProvider {
             AlphaWidgetTheme.readOrDefault(
                 cache,
                 KEY_SUMMARY_TITLE,
-                AlphaWidgetTheme.stringOrFallback(
-                    context,
-                    R.string.alpha_day_widget_default_summary,
-                    "Nothing scheduled"
-                )
+                BuildConfig.ALPHA_CORE_HEADLESS
+                    ? AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_day_widget_open, "Open Calendar")
+                    : AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_day_widget_default_summary, "Nothing scheduled")
             )
         );
         String meta = cache.getString(KEY_SUMMARY_SUBTITLE, null);

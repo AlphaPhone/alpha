@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.photos
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.graphics.Bitmap
+import android.media.MediaPlayer
 import android.net.Uri
 import android.widget.VideoView
 import androidx.compose.animation.AnimatedVisibility
@@ -137,7 +138,7 @@ private fun Modifier.photoTarget(target: PhotoTarget, playback: (() -> Boolean)?
     val mount = remember(placements, target) {
         if (playback == null) PhotoMount() else PhotoMount { latest?.invoke() == true }
     }
-    val inset = if (target is PhotoTarget.Album || target is PhotoTarget.Item) {
+    val inset = if (target is PhotoTarget.Album || target is PhotoTarget.Item || target is PhotoTarget.Position) {
         with(LocalDensity.current) { PHOTOS_ASK_ALPHA_DOCK_CLEARANCE.toPx() }
     } else 0f
     DisposableEffect(mount) {
@@ -1435,7 +1436,8 @@ private fun NativeVideoPlayer(
     var playOnReady by remember(uriString) { mutableStateOf(true) }
     var playbackFailed by remember(uriString) { mutableStateOf(false) }
     var videoViewRef by remember(uriString) { mutableStateOf<VideoView?>(null) }
-    var mediaPlayerRef by remember(uriString) { mutableStateOf<android.media.MediaPlayer?>(null) }
+    var mediaPlayerRef by remember(uriString) { mutableStateOf<MediaPlayer?>(null) }
+    var seeks by remember(uriString) { mutableStateOf<VideoSeeks?>(null) }
     var isPlaying by remember(uriString) { mutableStateOf(false) }
     var isMuted by remember(uriString) { mutableStateOf(false) }
     var positionMs by remember(uriString) { mutableIntStateOf(0) }
@@ -1455,14 +1457,20 @@ private fun NativeVideoPlayer(
     DisposableEffect(uriString, lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
+                seeks?.retire()
                 playOnReady = false
                 runCatching { videoViewRef?.pause() }
                 isPlaying = false
+            }
+            if (event == Lifecycle.Event.ON_RESUME && !isPlaying) {
+                runCatching { mediaPlayerRef?.currentPosition }.getOrNull()?.let { positionMs = it }
             }
         }
         lifecycle.addObserver(observer)
         onDispose {
             lifecycle.removeObserver(observer)
+            seeks = null
+            runCatching { mediaPlayerRef?.setOnSeekCompleteListener(null) }
             videoViewRef?.apply {
                 setOnPreparedListener(null)
                 setOnCompletionListener(null)
@@ -1488,7 +1496,26 @@ private fun NativeVideoPlayer(
                     setVideoURI(Uri.parse(uriString))
                     setOnPreparedListener { mp ->
                         mediaPlayerRef = mp
-                        durationMs = mp.duration.coerceAtLeast(1)
+                        val duration = mp.duration.coerceAtLeast(0)
+                        durationMs = duration
+                        positionMs = mp.currentPosition
+                        val session = VideoSeeks(
+                            uri = uriString,
+                            durationMs = duration,
+                            pausedPosition = {
+                                if (mediaPlayerRef !== mp || videoViewRef !== this || isPlaying || playbackFailed ||
+                                    !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || !isAttachedToWindow
+                                ) null else runCatching {
+                                    if (mp.isPlaying || mp.duration != duration) null else mp.currentPosition
+                                }.getOrNull()
+                            },
+                            write = { ms -> mp.seekTo(ms.toLong(), MediaPlayer.SEEK_CLOSEST) },
+                            show = { positionMs = it },
+                        )
+                        seeks = session
+                        mp.setOnSeekCompleteListener { player ->
+                            if (player === mp && seeks === session) session.completed()
+                        }
                         mp.isLooping = false
                         val volume = if (isMuted) 0f else 1f
                         mp.setVolume(volume, volume)
@@ -1498,11 +1525,14 @@ private fun NativeVideoPlayer(
                         }
                     }
                     setOnErrorListener { _, _, _ ->
+                        seeks = null
+                        mediaPlayerRef = null
                         playbackFailed = true
                         isPlaying = false
                         true
                     }
                     setOnCompletionListener {
+                        seeks?.retire()
                         playOnReady = false
                         isPlaying = false
                         positionMs = durationMs
@@ -1537,13 +1567,14 @@ private fun NativeVideoPlayer(
                     val view = videoViewRef ?: return@toggle false
                     if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@toggle false
                     if (playing != isPlaying || mediaPlayerRef == null || playing != view.isPlaying) return@toggle false
+                    seeks?.retire()
                     playOnReady = !playing
                     if (playing) {
                         view.pause()
+                        positionMs = view.currentPosition
                     } else {
                         if (positionMs >= durationMs && durationMs > 0) {
-                            view.seekTo(0)
-                            positionMs = 0
+                            seeks?.seek(0)
                         }
                         view.start()
                     }
@@ -1569,13 +1600,11 @@ private fun NativeVideoPlayer(
                     style = TextStyle(fontSize = 12.sp, fontFeatureSettings = "tnum"),
                 )
 
+                val thumb = if (playing) null else seeks?.target(positionMs)
                 Slider(
                     value = if (durationMs > 0) positionMs.toFloat() / durationMs.toFloat() else 0f,
-                    onValueChange = { fraction ->
-                        val target = (fraction * durationMs).toInt()
-                        positionMs = target
-                        videoViewRef?.seekTo(target)
-                    },
+                    enabled = seeks != null && durationMs > 0,
+                    onValueChange = { fraction -> seeks?.seek((fraction * durationMs).toInt()) },
                     colors = SliderDefaults.colors(
                         thumbColor = ViewerForeground,
                         activeTrackColor = ViewerForeground,
@@ -1583,7 +1612,8 @@ private fun NativeVideoPlayer(
                     ),
                     modifier = Modifier
                         .weight(1f)
-                        .semantics { contentDescription = "Video position" }
+                        .semantics { contentDescription = PHOTOS_POSITION_LABEL }
+                        .then(if (thumb == null) Modifier else Modifier.photoTarget(thumb))
                         .padding(horizontal = 8.dp),
                 )
 
