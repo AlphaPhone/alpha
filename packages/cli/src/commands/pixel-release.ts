@@ -441,15 +441,13 @@ function qualificationManifestUrl(value: unknown) {
   return url.href;
 }
 
-type PrivateBridgeSelection = "field" | "original-v1508-v1532" | "field-and-original";
-
 type SignerIdentity = {
   readonly toolCommit: string;
   readonly productSdk: string;
   readonly signerImageId: string;
 };
 type SignerProvenance = SignerIdentity & {
-  readonly privateBridgeSelection?: "field" | "field-and-original";
+  readonly privateBridgeSelection?: undefined;
   readonly builderImageId: string;
 };
 type HistoricalSigner = SignerIdentity & { readonly privateBridgeSelection: "original-v1508-v1532" };
@@ -464,10 +462,10 @@ async function signerProvenance(file: string): Promise<SignerProvenance | Histor
     if (raw.builderImageId !== undefined) throw new Error("The retained pair has no compiler");
     return { ...identity, privateBridgeSelection: selection };
   }
-  if (selection !== undefined && selection !== "field" && selection !== "field-and-original") throw new Error("Unknown private Pixel bridge selection");
+  if (selection !== undefined) throw new Error("Unknown private Pixel bridge selection");
   const builderImageId = stringFrom(raw.builderImageId, positiveId, "observed compiler image ID");
   if (builderImageId === signerImageId) throw new Error("The enrolled signer and compiler require different boot images");
-  return { ...identity, builderImageId, ...(selection === undefined ? {} : { privateBridgeSelection: selection }) };
+  return { ...identity, builderImageId };
 }
 
 async function readGuestIdentity(root: string, run: Run, checkout: string, independentSigner: boolean): Promise<GuestIdentity> {
@@ -805,21 +803,9 @@ function qualificationManifest(approval: UpdaterEnrollment, release: JsonRecord,
   };
 }
 
-function pixelBridgeTargetTimestamp(unsigned: string, work: string) {
-  const props = capture("unzip", ["-p", "-UU", unsigned, "SYSTEM/build.prop"], work);
-  const dates = [...props.matchAll(/^ro\.build\.date\.utc=([1-9][0-9]*)$/gm)];
-  if (dates.length !== 1) throw new Error("Pixel bridge target lacks a unique build timestamp");
-  return byteCount(Number(dates[0]?.[1]), "target build timestamp");
-}
-
-async function previousPixelReleases(app: string, work: string, selection: PrivateBridgeSelection | undefined, current?: { buildNumber: string; unsigned: string }) {
-  if (selection === undefined) return { releases: [], historic: undefined };
-  const field = selection !== "original-v1508-v1532";
-  const historical = selection !== "field";
-  if (field && !current) throw new Error("Field bridges require a newly signed production target");
+async function historicalPair(app: string, work: string) {
   const policy = await readJson(path.join(app, "aosp/pixel10a-bridge-sources.json"), "previous Pixel releases");
-  if (policy.schema !== "alpha-pixel-bridge-sources/v1" || !Array.isArray(policy.sources)) throw new Error("Unrecognized Pixel bridge policy");
-  const targetTimestamp = field && current ? pixelBridgeTargetTimestamp(current.unsigned, work) : undefined;
+  if (policy.schema !== "alpha-pixel-bridge-sources/v1" || (!Array.isArray(policy.sources) || policy.sources.length !== 2)) throw new Error("Unrecognized Pixel bridge policy");
   const loaded = [];
   const known = new Set<string>();
   for (const item of policy.sources) {
@@ -840,9 +826,6 @@ async function previousPixelReleases(app: string, work: string, selection: Priva
     const ota = artifact(otaRow, releaseBucket, otaObject);
     if (otaObject.split("/")[2] !== ota.sha256) throw new Error("Source OTA storage path disagrees with its digest");
     const timestamp = byteCount(prior.timestamp, "source timestamp");
-    const selected = targetTimestamp !== undefined && number !== current?.buildNumber && timestamp < targetTimestamp;
-    if (number !== current?.buildNumber && timestamp === targetTimestamp) throw new Error("A distinct Pixel bridge target must advance the timestamp");
-    if (!selected && !historical) continue;
     const stem = path.join(work, `previous-${targets.sha256}`);
     const recordFile = `${stem}.json`;
     await download(record, recordFile);
@@ -857,10 +840,8 @@ async function previousPixelReleases(app: string, work: string, selection: Priva
     const otaFile = `${stem}-full.zip`;
     await download(targets, `${stem}.zip`);
     await download(ota, otaFile);
-    loaded.push({ selected, version, sourceCommit, publishedBundleSha256, fingerprint, timestamp, targets, record, ota, recordFile, otaFile });
+    loaded.push({ version, sourceCommit, publishedBundleSha256, fingerprint, timestamp, targets, record, ota, recordFile, otaFile });
   }
-  const releases = loaded.filter((entry) => entry.selected);
-  if (!historical) return { releases, historic: undefined };
   const pair = objectFrom(policy.retainedPair, "reviewed historical bridge pair");
   const from = loaded.find((entry) => entry.targets.sha256 === pair.source);
   const to = loaded.find((entry) => entry.targets.sha256 === pair.target);
@@ -874,7 +855,7 @@ async function previousPixelReleases(app: string, work: string, selection: Priva
     throw new Error("The original unsigned target differs from the signed production release record");
   }
   await download(unsignedTarget, path.join(work, `previous-${unsignedTarget.sha256}-unsigned.zip`));
-  return { releases, historic: { from, to } };
+  return { from, to };
 }
 
 async function preparedOtaTools(work: string) {
@@ -886,7 +867,7 @@ async function preparedOtaTools(work: string) {
   return tools;
 }
 
-type PreviousRelease = Awaited<ReturnType<typeof previousPixelReleases>>["releases"][number];
+type PreviousRelease = Awaited<ReturnType<typeof historicalPair>>["from"];
 type BridgeTarget = Pick<PreviousRelease, "otaFile" | "ota" | "targets" | "fingerprint" | "recordFile" | "record"> & { commit: string };
 
 async function retainBridge({ source, target, stem }: { source: PreviousRelease; target: BridgeTarget; stem: string },
@@ -924,8 +905,8 @@ function retainedPackage(from: PreviousRelease, to: PreviousRelease) {
 
 async function signHistorical(guest: GuestIdentity, run: Run, signer: HistoricalSigner, work: string) {
   if (guest.sdkCommit !== signer.productSdk) throw new Error("The protected historical signer must use the admitted SDK");
-  const { historic } = await previousPixelReleases(guest.app, work, signer.privateBridgeSelection);
-  if (!historic || historic.from.version !== 1508 || historic.to.version !== 1532) throw new Error("The protected historical signer requires the original published pair");
+  const historic = await historicalPair(guest.app, work);
+  if (historic.from.version !== 1508 || historic.to.version !== 1532) throw new Error("The protected historical signer requires the original published pair");
   const tools = path.join(work, "tools");
   const output = path.join(work, "signed");
   runPixelArchiveTool(process.execPath, [path.join(guest.app, "scripts/release.ts"), "pixel-sign-historical", "--work", work,
@@ -963,8 +944,6 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
   await verifyUpdaterEnrollment(targetFiles, work, guest, run);
 
   const tools = await preparedOtaTools(work);
-  if (signer?.privateBridgeSelection && guest.purpose !== "release") throw new Error("Private legacy OTAs require the production signing identity");
-  const { releases: bridges, historic } = await previousPixelReleases(guest.app, work, signer?.privateBridgeSelection, { buildNumber: built.buildNumber, unsigned: targetFiles });
   const request = path.join(work, "signing-request.json");
   const output = path.join(work, "signed");
   const source = capture("pnpm", ["-s", "aosp", "source-request", "--aosp-source", aospRoot, "--factory-image", guest.factory], guest.app);
@@ -972,8 +951,6 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
     source: objectFrom(JSON.parse(source), "reviewed Pixel source request"),
     releasetools: path.join(tools, "bin"), targetFiles, targetFilesSha256: built.targetFiles.sha256, out: output,
     keyMap: mapping.keyMap, apexKeys: mapping.apexKeys,
-    ...(bridges.length === 0 ? {} : { bridgeSourceDigests: bridges.map((source) => source.targets.sha256) }),
-    ...(historic === undefined ? {} : { packReviewedHistoricalPair: true }),
   }), { flag: "wx", mode: 0o600 });
   verifyPixelLauncher(targetFiles, built.launcherSha256, work);
   runPixelArchiveTool(process.execPath, [path.join(guest.app, "scripts/release.ts"), "pixel-sign", "--request", request,
@@ -1022,13 +999,6 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
   const recordArtifact = await upload(signedRecordFile, run.bucket, `${run.prefix}/sign/release-record.json`, recordSha256);
   const otaArtifact = await upload(ota, run.bucket,
     guest.purpose === "qualification" ? `${run.prefix}/sign/ota.zip` : `signed/os-ota/${otaSha256}/${attemptKey}/ota.zip`, otaSha256);
-  const privateBridges = [];
-  const currentTarget = { otaFile: ota, ota: otaArtifact, targets: targetArtifact, fingerprint, recordFile: signedRecordFile, record: recordArtifact, commit: run.commit };
-  const bridgePackages = bridges.map((source) => ({ source, target: currentTarget, stem: `incremental-${source.targets.sha256}` }));
-  if (historic !== undefined) bridgePackages.push(retainedPackage(historic.from, historic.to));
-  for (const { source, target, stem } of bridgePackages) {
-    privateBridges.push(await retainBridge({ source, target, stem }, run, work, tools, output));
-  }
   const body = {
     schema: "alpha-pixel-signing/v1", commit: run.commit, controllerCommit, sdkCommit: built.sdkCommit,
     ...(signer && { signerCommit: signer.toolCommit, signerSdkCommit: guest.sdkCommit,
@@ -1043,7 +1013,6 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
     avb: await upload(path.join(output, "avb_pkmd.bin"), run.bucket, `${run.prefix}/sign/avb_pkmd.bin`),
     record: recordArtifact,
     ota: otaArtifact,
-    ...(signer?.privateBridgeSelection === undefined ? {} : { privateBridgeSelection: signer.privateBridgeSelection, privateBridges }),
     ...(qualificationManifestFile === undefined ? {} : {
       manifest: await upload(qualificationManifestFile, run.bucket, `${run.prefix}/sign/qualification-manifest.json`),
     }),

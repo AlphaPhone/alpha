@@ -2265,7 +2265,7 @@ function requirePixelSigningHost(scratch: string) {
 export function pixelSigningRequest(file: string) {
   const request: unknown = JSON.parse(readFileSync(file, "utf8"));
   if (request === null || typeof request !== "object" || Array.isArray(request)
-    || ["keysDir", "managed", "apksigner", "incrementalFrom", "additionalIncrementalSources", "retainedIncremental", "descriptor", "product", "channel", "keyManifest", "apkSourceCertificateSha256"].some((field) => Object.hasOwn(request, field))
+    || ["keysDir", "managed", "apksigner", "incrementalFrom", "additionalIncrementalSources", "retainedIncremental", "bridgeSourceDigests", "packReviewedHistoricalPair", "descriptor", "product", "channel", "keyManifest", "apkSourceCertificateSha256"].some((field) => Object.hasOwn(request, field))
     || !("targetFiles" in request) || typeof request.targetFiles !== "string" || !("out" in request) || typeof request.out !== "string"
     || !("targetFilesSha256" in request) || typeof request.targetFilesSha256 !== "string" || !HEX.test(request.targetFilesSha256)) {
     throw new UsageError({ message: "supply a full Pixel signing request without signer, executable or policy overrides" });
@@ -2274,31 +2274,7 @@ export function pixelSigningRequest(file: string) {
   if (digestFile(targetFiles) !== request.targetFilesSha256) return refuse("the Pixel target-files differ from the admitted digest");
   const out = resolve(request.out);
   if (existsSync(out)) return refuse("the Pixel release output already exists");
-  const { bridgeSourceDigests, packReviewedHistoricalPair, ...base } = {
-    ...request,
-    bridgeSourceDigests: "bridgeSourceDigests" in request ? request.bridgeSourceDigests : undefined,
-    packReviewedHistoricalPair: "packReviewedHistoricalPair" in request ? request.packReviewedHistoricalPair : undefined,
-  };
-  const permitted = new Set(reviewedBridgeSources.sources.map((source) => source.targetFiles.sha256));
-  if (bridgeSourceDigests !== undefined && (!Array.isArray(bridgeSourceDigests) ||
-    bridgeSourceDigests.some((digest: unknown) => typeof digest !== "string" || !permitted.has(digest)) ||
-    new Set(bridgeSourceDigests).size !== bridgeSourceDigests.length)) {
-    return refuse("the bridge sources must be distinct reviewed production releases");
-  }
-  if (packReviewedHistoricalPair !== undefined && packReviewedHistoricalPair !== true) return refuse("only the reviewed historical bridge pair can be requested");
-  const sources: readonly string[] = bridgeSourceDigests ?? [];
-  const previous = (sha256: string, suffix: string) => ({ file: join(dirname(resolve(file)), `previous-${sha256}${suffix}`), sha256 });
-  const full = { ...base, targetFiles, out, apksigner: "/usr/local/bin/apksigner",
-    ...(sources.length === 0 ? {} : { additionalIncrementalSources: sources.map((sha256) => previous(sha256, ".zip")) }) };
-  if (packReviewedHistoricalPair !== true) return full;
-  const pair = reviewedBridgeSources.retainedPair;
-  const historicTarget = reviewedBridgeSources.sources.find((source) => source.targetFiles.sha256 === pair.target);
-  if (!historicTarget) return refuse("the historical target is missing from reviewed Pixel releases");
-  return { ...full, retainedIncremental: {
-    source: previous(pair.source, ".zip"), signedTarget: previous(pair.target, ".zip"),
-    unsignedTarget: previous(pair.unsignedTarget.sha256, "-unsigned.zip"),
-    releaseRecord: { file: previous(pair.target, ".json").file, sha256: historicTarget.record.sha256 },
-  } };
+  return { ...request, targetFiles, out, apksigner: "/usr/local/bin/apksigner" };
 }
 
 /** Opens the signing packet after the production target has passed SDK and Alpha admission. */

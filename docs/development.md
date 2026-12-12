@@ -661,16 +661,14 @@ GitHub requires in that case. [GitHub release API](https://docs.github.com/en/re
    checks the compiled keyboard and gesture defaults and matches the build and
    signing receipts to the protected fleet enrollment for that build.
 
-For a preserving hardware drill on an original v1508 or v1532 phone, use the
+For the preserving hardware drill from the original v1508 to the original v1532, use the
 protected `release-pixel.yml` dispatch with `purpose=release`. The default
 `legacy_ota=none` signs the full release without opening the legacy archives.
-`field` selects eligible reviewed source builds for the newly signed target.
 `original-v1508-v1532` signs only the incremental between the two versioned
 original archives. Dispatch it on green main and leave the launcher publication
 and alternate OS source empty. Its `alpha-pixel-historical-signing/v1` receipt
 identifies the incremental ZIP, compatibility record and partition verification
-by generation and digest. `field-and-original` also packages the field updates
-for a new target. These private selections skip automatic public promotion. Match the handset's full source fingerprint and the sideloaded
+by generation and digest. This private selection skips public promotion. Match the handset's full source fingerprint and the sideloaded
 ZIP digest to that receipt before recording the result of the physical drill.
 
 Use a backed-up spare for the four recovery drills and the unattended updater test.

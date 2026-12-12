@@ -23,7 +23,7 @@ policy=(apps/app/aosp/pixel10a.json apps/app/aosp/pixel10a-release.json apps/app
 selection=${PIXEL_LEGACY_OTA:-none}
 case "$selection" in
   none) ;;
-  field|original-v1508-v1532|field-and-original)
+  original-v1508-v1532)
     [[ "$PIXEL_PURPOSE" == release && "${PIXEL_NATIVE_UI:-false}" == false ]]
     policy+=(apps/app/aosp/pixel10a-bridge-sources.json) ;;
   *) exit 1 ;;

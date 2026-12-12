@@ -14,7 +14,7 @@ on:
         required: false
         type: choice
         default: none
-        options: [none, field, original-v1508-v1532, field-and-original]
+        options: [none, original-v1508-v1532]
       publish_run:
         description: Main launcher publication for a new image (unused for the original historical pair)
         required: false
@@ -58,7 +58,7 @@ env:
 
 jobs:
   admit:
-    if: github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && inputs.legacy_ota != 'original-v1508-v1532'
+    if: github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && (inputs.legacy_ota == '' || inputs.legacy_ota == 'none')
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -108,20 +108,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Require the enrolled private bridge policy for a legacy hardware drill
-        if: inputs.legacy_ota != '' && inputs.legacy_ota != 'none'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SELECTION: ${{ inputs.legacy_ota }}
-          NATIVE_UI: ${{ inputs.native_ui }}
-        run: |
-          set -euo pipefail
-          [[ "$PIXEL_PURPOSE" == release && "$NATIVE_UI" == false ]]
-          case "$SELECTION" in field|original-v1508-v1532|field-and-original) ;; *) exit 1 ;; esac
-          revision=$(sed -nE 's|^[[:space:]]*uses: AlphaPhone/alpha/\.github/workflows/pixel-sign\.yml@([a-f0-9]{40})$|\1|p' .github/workflows/pixel-compute.yml)
-          [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
-          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/apps/app/aosp/pixel10a-bridge-sources.json?ref=$revision" |
-            cmp - apps/app/aosp/pixel10a-bridge-sources.json
       - name: Bind the published manifest, public channel, delivered bytes and source candidate
         id: source
         env:
@@ -343,7 +329,7 @@ jobs:
     steps:
       - name: Admit the historical pair on its protected release lane
         env:
-          ORIGINAL_PAIR: ${{ inputs.purpose == 'release' && !inputs.native_ui && inputs.os_ci_run == '' && inputs.os_ci_attempt == '' && inputs.suite_run == '' }}
+          ORIGINAL_PAIR: ${{ inputs.purpose == 'release' && !inputs.native_ui && inputs.os_ci_run == '' && inputs.os_ci_attempt == '' && inputs.suite_run == '' && inputs.publish_run == '' && inputs.delivery_run == '' }}
         run: |
           if [[ "$ORIGINAL_PAIR" != true ]]; then
             echo "The original signed releases require purpose=release and the original OS inputs." >&2
