@@ -164,10 +164,13 @@ pure def showsItems(s: Photos): bool = s.tab == Library or s.album != 0
 
 pure def unlocked(s: Photos): bool = P::allows(s.access) and s.visible and not(s.secure) and not(s.locked)
 
+pure def checkingLimitedAccess(s: Photos): bool =
+  s.access.grant == P::Limited and not(s.paging) and s.library.status == R::Loading
+
 pure def fresh(s: Photos): bool =
   s.library.status == R::Loaded or (s.job.request.outcome != A::Unknown and s.shelf.write.outcome != A::Unknown)
 
-pure def still(s: Photos): bool = s.shelf.dialog == AL::NoDialog and not(C::running(s.job)) and fresh(s)
+pure def still(s: Photos): bool = s.shelf.dialog == AL::NoDialog and not(C::running(s.job)) and fresh(s) and not(checkingLimitedAccess(s))
 
 pure def cameraVisit(s: Photos): bool =
   s.visible and not(s.secure) and s.tab == Library and s.filter == Everything and s.album == 0
@@ -310,7 +313,11 @@ is then let go. Losing access to the library empties the albums, returns to
 the Library tab, ends the selection, closes any dialog and stops the
 requests not yet sent. The grid is read again for Alpha's own captures.
 When the phone narrows access, the old grid and selection disappear before
-the next read. A locked library waits for the owner to reopen Photos.
+the next read. Android can change which items are permitted while access
+remains limited. During the first-page read, Photos withholds the grid,
+selection and actions on those items. It restores only selected items
+that the phone still lists. A locked library waits for the owner to reopen
+Photos.
 
 ```quint
 pure def fetching(page: bool, out: List[Effect], s: Photos): Done =
@@ -817,17 +824,17 @@ through the screen interface. These presses do not change any photo.
 
 ```quint
 pure def canStartSelect(s: Photos, by: Actor): bool =
-  by == Owner and unlocked(s) and showsItems(s) and s.rows.size() > 0 and not(s.selecting) and s.shelf.dialog == AL::NoDialog
+  by == Owner and unlocked(s) and not(checkingLimitedAccess(s)) and showsItems(s) and s.rows.size() > 0 and not(s.selecting) and s.shelf.dialog == AL::NoDialog
 
 pure def startSelect(s: Photos, by: Actor): Photos = { ...s, selecting: true, selected: Set() }
 
 pure def canToggle(s: Photos, photo: int, by: Actor): bool =
-  by == Owner and s.selecting and s.rows.contains(photo) and s.shelf.dialog == AL::NoDialog
+  by == Owner and not(checkingLimitedAccess(s)) and s.selecting and s.rows.contains(photo) and s.shelf.dialog == AL::NoDialog
 
 pure def toggle(s: Photos, photo: int, by: Actor): Photos =
   { ...s, selected: if (s.selected.contains(photo)) s.selected.exclude(Set(photo)) else s.selected.union(Set(photo)) }
 
-pure def canSelectAll(s: Photos, by: Actor): bool = by == Owner and s.selecting and s.shelf.dialog == AL::NoDialog
+pure def canSelectAll(s: Photos, by: Actor): bool = by == Owner and not(checkingLimitedAccess(s)) and s.selecting and s.shelf.dialog == AL::NoDialog
 
 pure def selectAll(s: Photos, by: Actor): Photos =
   { ...s, selected: if (s.rows.subseteq(s.selected)) Set() else s.rows }
@@ -846,7 +853,7 @@ selects in a Library the owner cannot see; the model does not check that.
 
 ```quint
 pure def canAgentSelect(s: Photos, items: Set[int], by: Actor): bool =
-  by == Agent and unlocked(s) and showsItems(s) and items.size() > 0 and items.subseteq(s.rows)
+  by == Agent and unlocked(s) and not(checkingLimitedAccess(s)) and showsItems(s) and items.size() > 0 and items.subseteq(s.rows)
     and s.shelf.dialog == AL::NoDialog and not(C::running(s.job))
 
 pure def agentSelect(s: Photos, items: Set[int], by: Actor): Photos = { ...s, selecting: true, selected: items }
