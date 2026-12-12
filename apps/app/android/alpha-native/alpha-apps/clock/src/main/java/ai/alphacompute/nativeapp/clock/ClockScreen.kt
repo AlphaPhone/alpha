@@ -130,7 +130,7 @@ internal class ClockScreenMounts(private val changed: () -> Unit) {
 
     val covered: Boolean get() = covers.isNotEmpty()
 
-    fun visibleControls(page: ClockScreenPage): Map<String, Any> = buildMap {
+    fun visibleControls(page: ClockScreenPage, rowBottom: Float): Map<String, Any> = buildMap {
         for ((token, control) in controls) {
             val (label, placement) = control
             if (!placement.isAttached) continue
@@ -139,7 +139,7 @@ internal class ClockScreenMounts(private val changed: () -> Unit) {
                 bounds.width + 1 >= placement.size.width && bounds.height + 1 >= placement.size.height
             if (!inWindow) continue
             if (token is CityResultMount) {
-                if (token.result.picker != page || token.result.label != label) continue
+                if (bounds.bottom > rowBottom || token.result.picker != page || token.result.label != label) continue
                 if (put(label, token to bounds) != null) {
                     clear()
                     return@buildMap

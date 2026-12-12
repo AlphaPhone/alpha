@@ -2209,6 +2209,14 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         listener.onAssistantError(error != null ? error : classifyErrorMessage(TURN_FAILED));
     }
 
+    // spec/app/assistant/reply.md, "A failure refused before any output replaces the streamed text; any other failure is added after it"
+    private void notifyInterrupted(TurnError error, String settled) {
+        if (!settled.isBlank() && (error == UNCONFIRMED || error == APPLIED_BEFORE_CUT_OFF || TURN_ABORTED_ERROR.equals(error.message()))) {
+            error = new TurnError(settled.trim() + "\n\n" + error.message(), false, ErrorAction.NONE);
+        }
+        notifyAssistantError(error);
+    }
+
     // spec/app/assistant/index.md, "A restart or a reload ends the turn in flight as losing the agent does, and posts nothing again"
     private boolean continueScreenTurn(BooleanSupplier turnCurrent, AlphaHeadlessViewOpenHandler.ViewOrigin origin) {
         if (!turnCurrent.getAsBoolean()) return false;
@@ -3290,7 +3298,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 @Override public void settled(String id, Outcome outcome, byte[] replyBody) {
                     if (!current.getAsBoolean()) {
                         if (terminalReported.compareAndSet(false, true) && (turnGen < 0 || isTurnCurrent(turnGen))) {
-                            notifyAssistantError(AGENT_STARTING_UP);
+                            notifyAssistantError(UNCONFIRMED);
                         }
                         done.complete(StreamTurnResult.SETTLED);
                         return;
@@ -3313,10 +3321,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                                 )) {
                                     terminalReported.set(true);
                                 }
-                            }
-                            if (!reply.ready && reply.words.length() == 0 && replyBody != null && replyBody.length > 0) {
-                                String fallback = extractTextFromJson(new String(replyBody, StandardCharsets.UTF_8));
-                                if (!fallback.isEmpty()) reply.words.append(fallback);
                             }
                         }
                         finalText = reply.words.toString().trim();
@@ -3350,22 +3354,20 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                         return;
                     }
                     if (terminalReported.compareAndSet(false, true) && (turnGen < 0L || isTurnCurrent(turnGen))) {
-                        JSONObject parsedError = finalText.isEmpty() ? parseJsonObject(effectiveErrorBody) : null;
+                        JSONObject parsedError = reply.done ? null : parseJsonObject(effectiveErrorBody);
                         TurnError bufferedFailure = hasFailureFields(parsedError) ? classifyTurnFailure(parsedError) : null;
-                        if (failedStatus >= 400 && finalText.isEmpty()) {
+                        if (failedStatus >= 400) {
                             TurnError httpError = classifyHttpStatusError(failedStatus, effectiveErrorBody);
                             logTurnFailure("http", failedStatus, parsedError, httpError);
                             notifyAssistantError(httpError);
                         } else if (bufferedFailure != null) {
                             logTurnFailure("buffered", failedStatus, parsedError, bufferedFailure);
-                            notifyAssistantError(bufferedFailure);
-                        } else if (!ended && finalText.isEmpty()) {
-                            String closedMessage = outcome != null && outcome.code() == FailCode.RESTARTED
-                                ? AGENT_STARTING_UP
-                                : TURN_FAILED;
-                            logTurnFailure("stream-eof", failedStatus, null, classifyErrorMessage(closedMessage));
-                            notifyAssistantError(closedMessage);
+                            notifyInterrupted(bufferedFailure, finalText);
+                        } else if (!reply.done) {
+                            logTurnFailure("stream-eof", failedStatus, null, UNCONFIRMED);
+                            notifyInterrupted(UNCONFIRMED, finalText);
                         } else {
+                            endedCleanly.set(ended && failedStatus < 400);
                             if (speakReply && !finalText.isEmpty()) speakTurnReply(finalText);
                             listener.onAssistantDone(finalText, speakReply && !finalText.isEmpty());
                             AlphaHeadlessViewOpenHandler.PreparedBrowserOpen pendingBrowser = reply.pendingBrowserOpen;
@@ -3380,8 +3382,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                             }
                             AlphaHeadlessDeviceActionClient devClient = deviceActionClient;
                             if (devClient != null && !safeHeaders.isEmpty()) {
-                                var terminal = !ended || reply.viewOrigin == null ? AlphaFilesReply.EMPTY
-                                    : reply.done ? reply.filesReply : AlphaFilesReply.from(parseJsonObject(replyBody));
+                                var terminal = !ended || reply.viewOrigin == null ? AlphaFilesReply.EMPTY : reply.filesReply;
                                 var owner = reply.filesOwner;
                                 var filesTurn = new AlphaHeadlessDeviceActionClient.FilesTurn(terminal, reply.filesMode,
                                     () -> current.getAsBoolean() && devClient == deviceActionClient &&
@@ -3420,7 +3421,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                         }
                     }
                     if (ended && responseStatus.get() < 400) {
-                        endedCleanly.set(true);
                         refreshControlState(channel);
                     }
                     done.complete(StreamTurnResult.SETTLED);
@@ -3454,8 +3454,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         } catch (TimeoutException expired) {
             synchronized (lock) {
                 if (terminalReported.compareAndSet(false, true) && (turnGen < 0L || isTurnCurrent(turnGen))) {
-                    String partial = reply.words.toString().trim();
-                    notifyAssistantError(partial.isEmpty() ? TURN_FAILED : partial + "\n\n" + TURN_FAILED);
+                    notifyInterrupted(UNCONFIRMED, current.getAsBoolean() ? reply.words.toString() : "");
                 }
             }
             return StreamTurnResult.SETTLED;
@@ -3574,10 +3573,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             JSONObject obj = new JSONObject(payload);
             return consumeEventObject(obj, reply, screen, speakReply);
         } catch (JSONException notJson) {
-            if (!line.startsWith("id:") && !reply.ready) {
-                reply.words.append(payload);
-                listener.onAssistantDelta(reply.words.toString());
-            }
         }
         return false;
     }
@@ -3585,11 +3580,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     boolean consumeEventObject(JSONObject obj, StreamedReply reply, ScreenSnapshot screen, boolean speakReply) {
         if (reply.done) return false;
         String type = obj.optString("type", "");
-        if ("error".equals(type) || ("done".equals(type) && !obj.optString("failureKind", "").isEmpty() && obj.optString("fullText", "").isBlank())) {
+        boolean done = "done".equals(type) || "message".equals(type) || "final".equals(type);
+        if ("error".equals(type) || (done && hasFailureFields(obj))) {
             reply.done = true;
             TurnError classified = classifyTurnFailure(obj);
             logTurnFailure("sse-" + type, 200, obj, classified);
-            notifyAssistantError(classified);
+            notifyInterrupted(classified, reply.words.toString());
             return true;
         }
         if (obj.optBoolean("provisional", false)) return false;
@@ -3641,7 +3637,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             || obj.optJSONObject("proposal") != null) {
             reply.sawToolOrMutation = true;
         }
-        boolean done = "done".equals(type) || "message".equals(type) || "final".equals(type);
         if (done || "reply_ready".equals(type)) {
             reply.ready = true;
             reply.done = done;
@@ -4176,16 +4171,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return "";
     }
 
-    private static String extractTextFromJson(String raw) {
-        if (raw == null || raw.isBlank()) return "";
-        try {
-            JSONObject obj = new JSONObject(raw);
-            return firstNonBlank(obj.optString("text", ""), obj.optString("content", ""), extractNestedText(obj));
-        } catch (JSONException ignored) {
-            return "";
-        }
-    }
-
     private static JSONObject parseJsonObject(byte[] replyBody) {
         if (replyBody == null || replyBody.length == 0) return null;
         String raw = new String(replyBody, StandardCharsets.UTF_8).trim();
@@ -4200,6 +4185,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private static boolean hasFailureFields(JSONObject parsed) {
         if (parsed == null) return false;
         return !parsed.optString("failureKind", "").isBlank()
+            || "applied".equals(parsed.opt("cutOffEffect"))
             || !parsed.optString("planAction", "").isBlank()
             || !parsed.optString("cloudCode", "").isBlank()
             || !parsed.optString("code", "").isBlank()
@@ -4343,11 +4329,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             case "applied" -> APPLIED_BEFORE_CUT_OFF;
             case "aborted" -> new TurnError(TURN_ABORTED_ERROR, false, ErrorAction.NONE);
             case "timeout", "unconfirmed" -> UNCONFIRMED;
-            default -> {
-                TurnError error = classifyTurnFailure(new JSONObject().put("failureKind", kind)
-                    .put("retryAfterMs", answer.retryAfterMs()));
-                yield TURN_FAILED.equals(error.message()) ? new TurnError(TURN_FAILED, false, ErrorAction.NONE) : error;
-            }
+            default -> classifyTurnFailure(new JSONObject().put("failureKind", kind)
+                .put("retryAfterMs", answer.retryAfterMs()));
         };
     }
 
@@ -4355,11 +4338,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
     static TurnError classifyTurnFailure(JSONObject obj) {
         if (obj != null && "applied".equals(obj.opt("cutOffEffect"))) return APPLIED_BEFORE_CUT_OFF;
+        if (obj != null && ("insufficient_credits".equals(obj.opt("cloudCode")) || "allowance_exhausted".equals(obj.opt("cloudCode")))) {
+            return new TurnError("Alpha Cloud couldn’t authorize this reply.", true, ErrorAction.OPEN_SETTINGS_ACCOUNT);
+        }
         String message = formatTurnFailureMessage(obj);
         if (TURN_ABORTED_ERROR.equals(message)) return new TurnError(message, false, ErrorAction.NONE);
-        if (TURN_TIMEOUT_ERROR.equals(message)
-            || (obj != null && "error".equals(obj.opt("type"))
-                && (TURN_FAILED.equals(message) || PROVIDER_ISSUE_ERROR.equals(message)))) return UNCONFIRMED;
+        if (TURN_TIMEOUT_ERROR.equals(message) || TURN_FAILED.equals(message)
+            || (obj != null && "error".equals(obj.opt("type")) && PROVIDER_ISSUE_ERROR.equals(message))) return UNCONFIRMED;
         return classifyErrorMessage(message);
     }
 
@@ -4433,11 +4418,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             || isTransientTransportCode(code) || isTransientTransportText(rawMessage)) {
             return PROVIDER_ISSUE_ERROR;
         }
-        if (!rawMessage.isEmpty()
-            && !rawMessage.equalsIgnoreCase("The turn did not complete")
-            && !looksLikeRawTechnicalError(rawMessage)) {
-            return rawMessage;
-        }
         return TURN_FAILED;
     }
 
@@ -4481,14 +4461,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             || lower.contains("dns lookup failed")
             || lower.contains("device is offline")
             || lower.equals("offline");
-    }
-
-    private static boolean looksLikeRawTechnicalError(String rawMessage) {
-        String trimmed = rawMessage.trim();
-        if (trimmed.startsWith("{") || trimmed.startsWith("[")) return true;
-        if (trimmed.contains("\n\tat ") || trimmed.contains("Exception:") || trimmed.contains("TypeError:")) return true;
-        if (trimmed.startsWith("Error:") || trimmed.startsWith("FetchError:")) return true;
-        return false;
     }
 
     private static String classifyRawErrorText(String rawMessage) {

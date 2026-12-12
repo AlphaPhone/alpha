@@ -592,7 +592,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                 new Example("cloud", "rate_limited", "Too many requests right now. Try again in about 6s.", true, none),
                 new Example("cloud", "applied", "Done · reply cut off", false, none),
                 new Example("cloud", "unconfirmed", "Alpha couldn’t confirm the result. Check the conversation before sending again.", false, none),
-                new Example("cloud", "private diagnostic", "Alpha could not complete that turn.", false, none)
+                new Example("cloud", "private diagnostic", "Alpha couldn’t confirm the result. Check the conversation before sending again.", false, none)
             )) {
                 assertTrue(AlphaPreferencesProvider.writeForCore(app, mode, example.mode()));
                 var settled = new CountDownLatch(1);

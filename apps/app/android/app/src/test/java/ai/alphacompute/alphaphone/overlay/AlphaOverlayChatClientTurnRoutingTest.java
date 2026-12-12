@@ -664,6 +664,47 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
         }
     }
 
+    // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+    // spec/app/assistant/reply.md, "Story: Know what my agent changed"
+    @Test
+    public void interruptedStreamUsesOnlySettledWordsAndNeverReplaysOrCompletesAsSuccess() throws Exception {
+        String unknown = "Alpha couldn’t confirm the result. Check the conversation before sending again.";
+        String settled = "data: {\"type\":\"token\",\"fullText\":\"Already shown.\"}\n\n";
+        String draft = "data: {\"type\":\"token\",\"text\":\"Draft\",\"provisional\":true}\n\n";
+        String failed = "data: {\"type\":\"done\",\"failureKind\":\"timeout\",\"fullText\":\"Draft\"}\n\n";
+        String applied = "data: {\"type\":\"done\",\"failureKind\":\"provider_issue\","
+            + "\"cutOffEffect\":\"applied\",\"fullText\":\"Draft\"}\n\n";
+        String serverError = "data: {\"type\":\"error\",\"code\":\"SERVER_ERROR\",\"message\":\"The turn failed\"}\n\n";
+        String done = "data: {\"type\":\"done\",\"fullText\":\"Confirmed\"}\n\n";
+        record Interrupted(String stream, String expected) {}
+        for (var item : List.of(
+            new Interrupted("", unknown),
+            new Interrupted("data: {\"type\":\"done\",\"fullText\":\"Draft", unknown),
+            new Interrupted(draft + failed, unknown),
+            new Interrupted(draft + applied + done, "Done · reply cut off"),
+            new Interrupted(settled + failed, "Already shown.\n\n" + unknown),
+            new Interrupted(settled + serverError, "Already shown.\n\n" + unknown),
+            new Interrupted(settled, "Already shown.\n\n" + unknown)
+        )) {
+            var sent = new CopyOnWriteArrayList<String>();
+            var channel = newMultiConversationChannel(new AtomicInteger(), sent,
+                (path, prompt) -> new StreamResponse(200, item.stream(), null));
+            assertTrue(channel.open(1L, "interrupted", Path.of("/tmp/overlay-interrupted.sock")));
+            var listener = new RecordingListener();
+            try (var client = new AlphaOverlayChatClient(app, listener)) {
+                client.streamTurn(channel, "conv-1", "{}".getBytes(StandardCharsets.UTF_8), null, false,
+                    new AlphaOverlayChatClient.StreamedReply("Send"), 2_000L);
+                assertEquals(1, sent.size());
+                assertEquals(List.of(new AlphaOverlayChatClient.TurnError(item.expected(), false,
+                    AlphaOverlayChatClient.ErrorAction.NONE)), listener.structuredErrors);
+                assertTrue(listener.replies.isEmpty());
+                assertEquals(item.stream().startsWith(settled) ? List.of("Already shown.") : List.of(), listener.deltas);
+            } finally {
+                channel.retire(1L);
+            }
+        }
+    }
+
     // spec/app/assistant/index.md, "A restart or a reload ends the turn in flight as losing the agent does, and posts nothing again"
     @Test
     public void replacementBeforeRetryCannotInheritAPreparedTurnOrItsAttachment() throws Exception {
