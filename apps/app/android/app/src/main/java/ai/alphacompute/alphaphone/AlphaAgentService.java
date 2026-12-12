@@ -354,7 +354,7 @@ public final class AlphaAgentService extends AgentService {
         }
         var current = AlphaAgentCredentials.owner(context);
         if (current == null || current.equals(stoppedOwner)) return true;
-        boolean scoped = saved != null && saved.contains(STOPPED_SCOPE);
+        boolean scoped = saved != null && saved.contains(STOPPED_SCOPE) && saved.contains(STOPPED_GENERATION);
         if (stoppedOwner != null || (scoped && (!current.scope().equals(saved.getString(STOPPED_SCOPE, null))
             || current.generation() != saved.getInt(STOPPED_GENERATION, -1)))) {
           clearOwnerStopped(context);
@@ -875,7 +875,7 @@ public final class AlphaAgentService extends AgentService {
       onCloudCredentialNotice(appContext, false);
       return;
     }
-    if ("signed-in-as".equals(normalized) || (normalized.isEmpty() && hasCloudCredentials(appContext))) {
+    if (("signed-in-as".equals(normalized) || normalized.isEmpty()) && hasCloudCredentials(appContext)) {
       clearOwnerStopped(appContext);
       onCloudCredentialNotice(appContext, true);
     }

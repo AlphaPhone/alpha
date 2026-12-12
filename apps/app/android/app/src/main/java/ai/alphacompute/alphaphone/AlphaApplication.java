@@ -7,6 +7,7 @@ import ai.alphacompute.alphaphone.overlay.AlphaBootReceiver;
 import ai.alphacompute.alphaphone.overlay.AlphaControlRuntimeBridge;
 import ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayService;
 import ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayController;
+import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import ai.alphacompute.localllm.AlphaLocalInferenceHost;
 import ai.eliza.os.agent.AgentCredentials;
 import ai.eliza.os.agent.AgentService;
@@ -38,6 +39,7 @@ public final class AlphaApplication extends Application {
  private final AtomicBoolean unlockedInitialized = new AtomicBoolean(false);
  private final AtomicBoolean unlockReceiverRegistered = new AtomicBoolean(false);
  private final Runnable unlockedInitOverride;
+ private boolean updateGateDeferred;
  private volatile BroadcastReceiver unlockReceiver;
  private CredentialReader.Subscription listening;
  private volatile CredentialStartup credentialStartup;
@@ -60,7 +62,10 @@ public final class AlphaApplication extends Application {
  @Override protected void attachBaseContext(Context base) {
   super.attachBaseContext(base);
   AlphaResetPlugin.RESET.admitBeforeStartup(base, getProcessName());
-  if (!android.os.Process.isIsolated() && !AlphaResetPlugin.RESET.isRecoveryProcess(base, getProcessName())) LauncherUpdateCoordinator.configureOnBoot(base);
+  if (android.os.Process.isIsolated() || AlphaResetPlugin.RESET.isRecoveryProcess(base, getProcessName())) return;
+  updateGateDeferred = !isUserUnlocked(base);
+  if (updateGateDeferred) RuntimeUpdatePause.configureStartAdmission(() -> false);
+  else LauncherUpdateCoordinator.configureOnBoot(base);
  }
 
  @Override public void onCreate() {
@@ -69,7 +74,6 @@ public final class AlphaApplication extends Application {
   if (!isUserUnlocked(this)) {
    Log.i(TAG, "Deferring unlocked application startup during Direct Boot");
    registerUnlockReceiverOnce();
-   return;
   }
   ensureUnlockedInit();
  }
@@ -91,6 +95,10 @@ public final class AlphaApplication extends Application {
   if (!isUserUnlocked(this)) return false;
   if (!unlockedInitialized.compareAndSet(false, true)) return false;
   unregisterUnlockReceiverQuietly();
+  if (updateGateDeferred) {
+   LauncherUpdateCoordinator.configureOnBoot(this);
+   updateGateDeferred = false;
+  }
   if (unlockedInitOverride != null) {
    unlockedInitOverride.run();
   } else {
@@ -103,10 +111,14 @@ public final class AlphaApplication extends Application {
   return unlockedInitialized.get();
  }
 
- static boolean isUserUnlocked(Context context) {
+ public static boolean isUserUnlocked(Context context) {
   if (context == null) return false;
-  UserManager users = context.getSystemService(UserManager.class);
-  return users == null || users.isUserUnlocked();
+  try {
+   UserManager users = context.getSystemService(UserManager.class);
+   return users != null && users.isUserUnlocked();
+  } catch (RuntimeException unavailable) {
+   return false;
+  }
  }
 
  private void registerUnlockReceiverOnce() {

@@ -10,7 +10,6 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
-import android.os.UserManager;
 import android.provider.Settings;
 import android.util.Log;
 
@@ -38,8 +37,7 @@ public final class AlphaBootReceiver extends BroadcastReceiver {
             && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
             return;
         }
-        UserManager users = context.getSystemService(UserManager.class);
-        if (users == null || !users.isUserUnlocked()) {
+        if (!AlphaApplication.isUserUnlocked(context)) {
             Log.i(TAG, "Deferring Alpha boot startup until user unlock (" + action + ")");
             return;
         }

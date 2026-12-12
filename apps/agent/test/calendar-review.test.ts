@@ -1,5 +1,5 @@
 // spec/app/calendar/sharing.md, "Story: Delete only after I said yes"; spec/agent/index.md, "Deleting a Calendar event from chat requires the first private owner reply to the exact question"
-import { AgentRuntime, attestAuthenticatedApiDeliveryAudience, stringToUuid, type Memory, type Service } from "@elizaos/core";
+import { AgentRuntime, attestAuthenticatedApiDeliveryAudience, promoteSubactionsToActions, stringToUuid, type Memory, type Service } from "@elizaos/core";
 import {
   CalendarService, calendarAction, calendarHost, calendarServiceType, runCalendarAction,
   type CalendarApprovalRow, type CalendarCache, type CalendarEvent, type CalendarProviderPort,
@@ -82,10 +82,15 @@ async function calendar(connected = false) {
     rows.push(row);
     return row;
   }
-  async function request(text: string, id = eventId, privateRoom = true) {
+  async function dispatch(text: string, options: Parameters<typeof action.handler>[3], privateRoom = true, promoted = false) {
     const message = say(text);
     if (privateRoom) await attestAuthenticatedApiDeliveryAudience(runtime, message, { kind: "owner_session", principalId: "owner" });
-    return action.handler(runtime, message, undefined, { parameters: { operation: "delete-event", eventId: id, ownerAnswer: "yes" } });
+    const target = promoted ? promoteSubactionsToActions(action).find((entry) => entry.name.endsWith("_DELETE_EVENT")) : action;
+    if (!target) throw new Error("No promoted delete action");
+    return target.handler(runtime, message, undefined, options);
+  }
+  function request(text: string, id = eventId, privateRoom = true) {
+    return dispatch(text, { parameters: { operation: "delete-event", eventId: id, ownerAnswer: "yes" } }, privateRoom);
   }
   async function ask() {
     const result = await request("Delete Piano lesson");
@@ -94,10 +99,42 @@ async function calendar(connected = false) {
     expect(filed).toHaveLength(0);
     say(result.text!, agent);
   }
-  return { account, host, eventId, filed, ask, request, say, find: () => Effect.runPromise(host.find(eventId)) };
+  return { account, host, eventId, filed, ask, request, say, dispatch, action, find: () => Effect.runPromise(host.find(eventId)) };
 }
 
 describe('Delete only after I said yes (spec/app/calendar/sharing.md, "Story: Delete only after I said yes")', () => {
+  it("keeps every SDK discriminator and the promoted delete tool behind the same review", async () => {
+    for (const key of ["action", "subaction", "op", "operation", "verb", "subAction", "__subaction", "promoted"]) {
+      const turn = await calendar();
+      const target = { eventId: turn.eventId, ownerAnswer: "yes" };
+      const input = key === "promoted" ? target : { ...target, [key]: " DELETE-Event " };
+      const result = await turn.dispatch("Delete Piano lesson", key === "verb" ? input : {
+        action: "search_events", parameters: input,
+      }, true, key === "promoted");
+      expect(result.data?.requiresInput, key).toBe(true);
+      expect(await turn.find()).toBeDefined();
+      expect(turn.action.description).not.toContain("runs at once");
+    }
+  });
+
+  it("never hands an unrecognized or mutable action through to the SDK as a deletion", async () => {
+    const turn = await calendar();
+    const target = { eventId: turn.eventId, ownerAnswer: "yes" };
+    for (const action of ["delete", "remove", "calendar_delete_event", "drop"]) {
+      const result = await turn.dispatch("Delete Piano lesson", { action: "delete_event", parameters: {
+        ...target, action, subaction: "delete_event",
+      } });
+      expect(result.success).toBe(false);
+      expect(result.data?.requiresInput).not.toBe(true);
+    }
+    let reads = 0;
+    const parameters = { ...target, get action() { return ++reads === 1 ? "next_event" : "delete_event"; } };
+    await turn.dispatch("Delete Piano lesson", { parameters });
+    expect(reads).toBe(1);
+    expect(await turn.find()).toBeDefined();
+    expect(turn.filed).toHaveLength(0);
+  });
+
   it.each(["yes", title])("accepts the first verified private reply %s on a resident event", async (said) => {
     const turn = await calendar();
     await turn.ask();

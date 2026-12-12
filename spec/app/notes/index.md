@@ -514,7 +514,8 @@ pure def valid(s: Notes, c: Change): bool =
 ### Changes need the owner's notes read, storage working, no other change of the list being written, and nothing of Notes over the list
 
 While the notes from before, a note, a dialog or a question is open over
-the list, nothing is written from it.
+the list, nothing is written from it. The store receives the exact change.
+The receipt keeps its operation and numbers, omitting the folder name.
 
 ```quint
 pure def mayWrite(s: Notes, covered: bool): bool =
@@ -522,7 +523,7 @@ pure def mayWrite(s: Notes, covered: bool): bool =
 
 pure def written(c: Change, proposed: bool, s: Notes): Moved =
   val attempt = A::dispatch(A::record(A::plan(s.writing.id + 1)))
-  { state: { ...s, writing: attempt, change: c, wrote: s.owner, fromProposal: proposed },
+  { state: { ...s, writing: attempt, change: { ...c, name: "" }, wrote: s.owner, fromProposal: proposed },
     out: List(Writes({ ticket: attempt.id, owner: s.owner, change: c })) }
 ```
 
@@ -591,6 +592,7 @@ pure def stepOneSoundChangeAtATime(before: Notes, via: str, after: Notes, out: L
   out.every(e => match e {
     | Writes(w) => not(writing(before)) and valid(before, w.change) and w.ticket == before.writing.id + 1
         and before.storage and before.read.status == R::Loaded and w.owner == before.owner and isOwner(w.owner)
+        and after.change.name == "" and after.wrote == w.owner
     | _ => true
   })
 ```
@@ -852,7 +854,7 @@ pure def canOwnerChanged(s: Notes, owner: int, by: Actor): bool = by == Phone an
 
 pure def ownerChanged(s: Notes, owner: int, by: Actor): Notes =
   { ...s, owner: owner, read: R::drop(s.read), version: 0, rows: List(), folders: List(), shelf: 0, filter: 0,
-    retired: List(), again: false, writing: A::cutOff(s.writing), change: nothing, fromProposal: false,
+    retired: List(), again: false, writing: A::cutOff(s.writing), change: nothing, wrote: 0, fromProposal: false,
     proposal: nothing, proposed: false, declined: false, review: V::dismiss(s.review), agentTurn: 0,
     selection: NoSelection, selected: List(), selectionResult: NotReported, removed: 0 }
 ```
@@ -874,7 +876,7 @@ pure def stepNoAnswerForAFormerOwner(before: Notes, via: str, after: Notes): boo
   via == "ownerChanged" implies and {
     not(canListed(after, before.read.ticket, Phone)),
     not(canChangeWritten(after, before.writing.id, Phone)),
-    not(writing(after)),
+    not(writing(after)), after.wrote == 0,
   }
 ```
 
@@ -891,9 +893,11 @@ pure def sometimesAnotherOwnersNotes(s: Notes): bool = s.owner == 2 and s.asked 
 
 ### Only the phone restarts Notes: a restart shows nothing old, takes no late answer, and leaves a change cut off unknown
 
-What was on screen is gone and is read again; the agent proposes again. The
-change and its number are kept, so a late answer is refused and the number
-is never used again.
+The phone reads the list again and discards every selection and proposal.
+Only the owner who started a change sees “Change unconfirmed” once their
+list is available. The phone keeps the change receipt and its number, so
+it can refuse late answers and never reuse the number. The restart record
+excludes note rows, selections, folder names and proposals.
 
 ```quint
 pure def canRestart(s: Notes, by: Actor): bool = by == Phone
@@ -909,5 +913,7 @@ pure def stepNoLateAnswerAfterRestart(before: Notes, via: str, after: Notes): bo
     not(canChangeWritten(after, before.writing.id, Phone)),
     writing(before) implies after.writing.outcome == A::Unknown,
     after.writing.id == before.writing.id and after.change == before.change,
+    after.rows == List() and after.folders == List() and after.selected == List(),
+    not(after.proposed) and after.proposal == nothing,
   }
 ```

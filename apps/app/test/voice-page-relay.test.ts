@@ -3,7 +3,7 @@
 import { Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLOUD_TURN_GAP_MS } from "../src/platform/turnGap.ts";
-import { encodePcm16Base64, PcmFrameAssembler, VOICE_BINARY_AUDIO_TAG, VOICE_FRAME_BYTES, VOICE_FRAME_SAMPLES, VOICE_SAMPLE_RATE } from "../src/platform/unifiedVoice.ts";
+import { createBrowserUnifiedVoice, encodePcm16Base64, PcmFrameAssembler, VOICE_BINARY_AUDIO_TAG, VOICE_FRAME_BYTES, VOICE_FRAME_SAMPLES, VOICE_SAMPLE_RATE } from "../src/platform/unifiedVoice.ts";
 import { browserVoiceBridge, phoneVoiceBridge, type UnifiedTurnInput, type VoiceEvent, VoiceBridge } from "../src/platform/voice.vibe";
 import { scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -605,6 +605,50 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
   });
 
   // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"; spec/app/voice/index.md, "A turn Cloud refuses because the account is out of funds ends voice quietly, as Stop does"
+  it("a delayed cancel for a previous turn leaves the current HTTP fallback running", async () => {
+    const signals: AbortSignal[] = [];
+    fetchOverride = (_url, options) => {
+      if (options?.signal) signals.push(options.signal);
+      return Promise.resolve(new Response([
+        '{"t":"error","turnId":"retired","code":"insufficient_credits"}',
+        '{"t":"done","turnId":"fresh","text":"New answer"}',
+      ].join("\n"), { status: 200 }));
+    };
+    const client = createBrowserUnifiedVoice("https://voice.test");
+    try {
+      const reply = client.streamTurn({ turnId: "fresh", messages: [], tts: false, text: "Latest draft", onTextDelta: () => undefined });
+      client.cancelActiveTurn("retired");
+      expect(signals[0]?.aborted).toBe(false);
+      expect((await reply).text).toBe("New answer");
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("a cancelled HTTP stream cannot publish a transcript over the replacement draft", async () => {
+    let cancelled = false;
+    const pending = new ReadableStream<Uint8Array>({ cancel: () => { cancelled = true; } });
+    fetchOverride = (_url, options) => Promise.resolve(new Response(
+      String(options?.body).includes("retired") ? pending : '{"t":"transcript","text":"New draft"}\n',
+    ));
+    const client = createBrowserUnifiedVoice("https://voice.test");
+    const transcripts: string[] = [];
+    const send = (turnId: string) => client.streamTurn({
+      turnId, messages: [], tts: false, text: "Ready",
+      onTranscript: (text) => transcripts.push(text), onTextDelta: () => undefined,
+    });
+    try {
+      const old = send("retired").catch((error: unknown) => error);
+      await pause(0);
+      await send("fresh");
+      expect(await old).toBeInstanceOf(Error);
+      expect(cancelled).toBe(true);
+      expect(transcripts).toEqual(["New draft"]);
+    } finally {
+      await client.close();
+    }
+  });
+
   it("adopts 0-RTT auto-committed browser turns without duplicate commit, survives rapid barge-in cascades, and surfaces idle insufficient_credits", async () => {
     PageAudio.autoFinishPlayback = false;
     const pcmChunk = new Uint8Array(VOICE_FRAME_BYTES);
@@ -617,11 +661,14 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
     expect(await page.armUnifiedContext(1, "auto-turn-1")).toBe(true);
     expect(unifiedWs.sentFrames.some((frame) => frame.t === "context" && frame.turnId === "auto-turn-1")).toBe(true);
 
+    unifiedWs.frame({ t: "stt_final", text: "Retired draft", turnId: "retired", endOfTurn: true, autoCommitted: true });
+    unifiedWs.frame({ t: "error", code: "insufficient_credits", turnId: "retired" });
     unifiedWs.frame({ t: "stt_final", text: "Hello Alpha", turnId: "auto-turn-1", endOfTurn: true, autoCommitted: true });
     unifiedWs.frame({ t: "llm_delta", turnId: "auto-turn-1", delta: "Hey there." });
     unifiedWs.binary(binaryAudioFrame("auto-turn-1", pcmChunk));
     unifiedWs.frame({ t: "turn_done", turnId: "auto-turn-1", transcript: "Hello Alpha", text: "Hey there.", audioChunks: 1 });
     await pause(0);
+    expect(page.sent()).toEqual(["Hello Alpha"]);
     expect(page.events()).toContainEqual({ kind: "speechEnd", session: 1, text: "Hello Alpha", turnId: "auto-turn-1", autoCommitted: true });
 
     PageAudio.autoFinishPlayback = true;
@@ -668,12 +715,18 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
       onTextDelta: () => undefined,
     });
     await pause(0);
+    unifiedWs.frame({ t: "error", turnId: "cascade-1", code: "insufficient_credits" });
+    unifiedWs.frame({ t: "stt_final", text: "Cancelled draft", turnId: "cascade-2", endOfTurn: true });
     unifiedWs.frame({ t: "llm_delta", turnId: "cascade-3", delta: "All clear." });
     unifiedWs.binary(binaryAudioFrame("cascade-3", pcmChunk));
     unifiedWs.frame({ t: "turn_done", turnId: "cascade-3", transcript: "Final prompt", text: "All clear.", audioChunks: 1 });
     expect(await finalTurn).toEqual({ transcript: "Final prompt", text: "All clear.", playedAudio: true });
     expect(page.events().filter((event) => event.kind === "bargeIn" && event.heard === "VoiceDetected").length).toBe(2);
 
+    unifiedWs.frame({ t: "error", turnId: "cascade-3", code: "insufficient_credits" });
+    await pause(0);
+    expect(page.sent()).toEqual(["Hello Alpha"]);
+    expect(page.events().some((event) => event.kind === "ended")).toBe(false);
     unifiedWs.frame({ t: "error", code: "insufficient_credits", message: "Out of credits" });
     await pause(0);
     expect(page.events().some((event) => event.kind === "ended" && event.session === 1 && event.reason === "insufficient_credits")).toBe(true);
@@ -924,6 +977,8 @@ describe("Android unified voice bridge over ElizaCloudSpeech (spec/app/voice/ind
       expect(world.voice.unifiedContexts).toEqual([{ sessionId, turnId: "android-auto-1", tts: true, messages: [] }]);
 
       world.voice.emitUnified?.({ sessionId, type: "sttInterim", text: "Check weather" });
+      world.voice.emitUnified?.({ sessionId, type: "sttFinal", text: "Old draft", turnId: "retired", autoCommitted: true, endOfTurn: true });
+      world.voice.emitUnified?.({ sessionId, type: "error", code: "insufficient_credits", turnId: "retired" });
       world.voice.emitUnified?.({ sessionId, type: "sttResume" });
       world.voice.emitUnified?.({ sessionId, type: "endpoint" });
       await pause(0);
@@ -952,6 +1007,10 @@ describe("Android unified voice bridge over ElizaCloudSpeech (spec/app/voice/ind
       expect(adoptedDeltas).toEqual(["Sunny today."]);
       expect(world.voice.unifiedCommits).toEqual([]);
 
+      world.voice.emitUnified?.({ sessionId, type: "error", turnId: "android-auto-1", code: "insufficient_credits" });
+      await pause(0);
+      expect(events.filter((event) => event.kind === "speechEnd")).toHaveLength(1);
+      expect(events.some((event) => event.kind === "ended")).toBe(false);
       world.voice.emitUnified?.({ sessionId, type: "error", code: "insufficient_credits", message: "No credits" });
       await pause(0);
       expect(events.some((event) => event.kind === "ended" && event.session === 1 && event.reason === "insufficient_credits")).toBe(true);

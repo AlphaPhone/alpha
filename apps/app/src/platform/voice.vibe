@@ -2080,6 +2080,7 @@ function handleUnifiedAndroidEvent(
       owner.startedAt = undefined
       return
     }
+    if (eventTurnId !== undefined && eventTurnId !== owner.armedTurnId) return
     const priorStartedAt = owner.startedAt
     if (text !== "" && priorStartedAt === undefined) {
       beginCloudUtterance(owner, config)
@@ -2180,24 +2181,28 @@ function handleUnifiedAndroidEvent(
     return
   }
   if (kind === "cancelled") {
-    if (owner.autoBuffer !== undefined && (event.turnId === undefined || event.turnId === "" || event.turnId === owner.autoBuffer.turnId)) {
+    const all = event.turnId === undefined || event.turnId === ""
+    if (all || event.turnId === owner.armedTurnId) owner.armedTurnId = undefined
+    if (all || event.turnId === owner.autoBuffer?.turnId) {
       owner.autoBuffer = undefined
+      owner.pendingAutoMeta = undefined
     }
-    if (event.turnId === undefined || event.turnId === "" || event.turnId === owner.activeTurn?.turnId) {
-      failUnifiedAndroidTurn(owner, "cancelled")
-    }
+    if (all || event.turnId === owner.activeTurn?.turnId) failUnifiedAndroidTurn(owner, "cancelled")
     return
   }
   if (kind === "error") {
     const cause = unifiedErrorCause(event)
-    if (owner.activeTurn !== undefined && (event.turnId === undefined || event.turnId === owner.activeTurn.turnId)) {
+    const turnId = event.turnId === "" ? undefined : event.turnId
+    if (owner.activeTurn !== undefined && (turnId === undefined || turnId === owner.activeTurn.turnId)) {
       failUnifiedAndroidTurn(owner, cause)
       return
     }
-    if (owner.autoBuffer !== undefined && event.turnId !== undefined && event.turnId === owner.autoBuffer.turnId) {
+    if (owner.autoBuffer !== undefined && turnId === owner.autoBuffer.turnId) {
       owner.autoBuffer.error = cause
       return
     }
+    if (turnId !== undefined && turnId !== owner.armedTurnId) return
+    owner.armedTurnId = undefined
     owner.gap?.cancel()
     owner.failed = true
     config.clearPreview(owner.session)
@@ -2501,7 +2506,10 @@ function unifiedAndroidController(config: UnifiedAndroidConfig) {
         ...(input.maxTokens === undefined ? {} : { maxTokens: input.maxTokens }),
       }))
       return true
-    } catch () => false
+    } catch effect () => {
+      if (owner.armedTurnId === input.turnId) owner.armedTurnId = undefined
+      return false
+    }
   }
 
   effect function hush(turn: number): void!! {

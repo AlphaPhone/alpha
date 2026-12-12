@@ -292,8 +292,8 @@ function execution(world: WorkflowsScene) {
 function review(world: WorkflowsScene) {
   return {
     runId: receipt.id, workflowId: record.id, workflowVersionId: record.versionId,
-    finished: world.stage === "Done", cancellationRequested: false,
-    approvals: [{
+    finished: world.stage === "Done" || world.stage === "Stopped", cancellationRequested: world.stage === "Stopped",
+    approvals: world.stage === "Stopped" ? [] : [{
       runId: receipt.id, workflowId: record.id, workflowVersionId: record.versionId,
       nodeId: approvalNode, iteration: 0, requestDigest: approvalDigest,
       status: world.stage === "Done" || world.stage === "Device" ? "approved" : "pending", expiresAt: 60_000,
@@ -409,8 +409,8 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
     (request, url) => {
       if (request.method !== "POST") return;
       if (url.pathname === `${executionPath}/cancel`) {
-        if (!world.run || world.stage !== "Running") return Response.json({}, { status: 409 });
         world.stops.push(receipt.id);
+        if (!world.run || world.stage === "Done" || world.stage === "Stopped") return Response.json({}, { status: 409 });
         if (world.stopReply !== undefined) return world.stopReply;
         if (world.refuseStop) return Response.json({}, { status: 409 });
         world.stage = "Stopped";

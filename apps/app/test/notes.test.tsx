@@ -569,6 +569,92 @@ describe("Notes", () => {
     await until(reopened.alpha, reopened.runtime, List, (s) => s.read.status === "Loaded" && s.version === world.notes.revision + 1);
   });
 
+  it.each(["gifts", "sync"] as const)("Recovers the interrupted pin for %s only, with no replay", async (id) => {
+    // spec/app/notes/index.md, "Story: Come back after a restart"; spec/app/notes/voice.md, "Story: Come back to a voice note after a restart"
+    const world = { ...scene(), phone: true };
+    world.now = Date.now();
+    const first = await openLoadedNotes(world);
+    const voice = id === "sync";
+    const target = voice ? "Open Design sync" : "Open Gift ideas · Priya";
+    const key = voice ? "alpha/app/notes/voice@1" : "alpha/app/notes/index@1";
+    await control(target);
+    await press(target);
+    if (voice) await until(first.alpha, first.runtime, Voice, (s) => s.showing);
+    else await until(first.alpha, first.runtime, Editor, (s) => s.showing && s.draft.sync === "Kept");
+    const gate = Promise.withResolvers<void>();
+    world.notes.updateRequests = [];
+    world.notes.interactGate = gate.promise;
+    const revision = world.notes.revision;
+    let ticket: number;
+    try {
+      await chooseNotesOption("More", "Pin", true);
+      await rendered(() => expect(world.notes.updateRequests).toEqual([id]));
+      const sent = voice ? await first.runtime.runPromise(Voice.use((m) => m.get())) : await first.runtime.runPromise(List.use((m) => m.get()));
+      expect(sent.writing.outcome).toBe("Sent");
+      ticket = sent.writing.id;
+      await first.close();
+    } finally {
+      delete world.notes.interactGate;
+      gate.resolve();
+    }
+    await rendered(() => expect(world.notes.revision).toBe(revision + 1));
+    const kept = localStorage.getItem(key);
+    expect(kept).toBeTruthy();
+    expect(kept).not.toMatch(/Design sync|Gift ideas|Book a review|Priya/);
+    const read = Promise.withResolvers<void>();
+    world.notes.stateGate = read.promise;
+    const { alpha, close } = await open(world, only("home", "view:Notes", "notice"));
+    const runtime = notes.runtime(alpha);
+    try {
+      await until(alpha, runtime, List, (s) => s.read.status === "Loading");
+      expect(listed()).toEqual([]);
+      expect(document.body.textContent).not.toContain("unconfirmed");
+    } finally {
+      delete world.notes.stateGate;
+      read.resolve();
+    }
+    await control(target);
+    const listedState = await runtime.runPromise(List.use((m) => m.get()));
+    const card = await runtime.runPromise(Voice.use((m) => m.get()));
+    expect((voice ? card : listedState).writing).toEqual({ id: ticket, outcome: "Unknown" });
+    expect(card).toMatchObject({ showing: false, sharing: false, play: { status: "Idle" } });
+    expect(listedState.rows.find((row) => row.id === numberOf("note", id))?.pinned).toBe(true);
+    const notice = voice ? "Voice note change unconfirmed" : "Change unconfirmed";
+    await rendered(() => expect(document.body.textContent).toContain(notice));
+    if (voice) {
+      await press(target);
+      await rendered(() => expect(document.body.textContent).toContain("Pin unconfirmed"));
+    }
+    // spec/app/notes/index.md, "Story: Another owner never sees my notes"; spec/app/notes/voice.md, "Story: Another owner never hears my voice notes"
+    await switchNotesOwner(world, alpha, runtime, "other-owner");
+    await rendered(() => expect(document.body.textContent).not.toContain("unconfirmed"));
+    expect((await runtime.runPromise(Voice.use((m) => m.get()))).writtenNote).toBe(0);
+    expect((await runtime.runPromise(List.use((m) => m.get()))).wrote).toBe(0);
+    await close();
+    expect(world.notes.updateRequests).toEqual([id]);
+  });
+
+  it('Leaves folder names in the vault and does not recover an erased list (spec/app/notes/index.md, "Story: Come back after a restart")', async () => {
+    const world = { ...scene(), phone: true };
+    const first = await openLoadedNotes(world);
+    const name = "Private folder 817";
+    await chooseNotesOption("Notes options", "New folder", true);
+    await fill("Folder name", name);
+    await press("Save");
+    await until(first.alpha, first.runtime, List, (s) => s.folders.some((folder) => folder.name === name));
+    const key = "alpha/app/notes/index@1";
+    const raw = localStorage.getItem(key);
+    expect(raw).toBeTruthy();
+    expect(raw).not.toContain(name);
+    expect(JSON.parse(raw ?? "{}")).toMatchObject({ folders: [], rows: [], change: { op: "AddFolder", name: "" } });
+    await first.close();
+    localStorage.removeItem(key);
+    const { alpha } = await open(world, only("home", "view:Notes", "notice"));
+    const runtime = notes.runtime(alpha);
+    await until(alpha, runtime, List, (s) => s.read.status === "Loaded");
+    expect((await runtime.runPromise(List.use((m) => m.get()))).writing).toEqual({ id: 0, outcome: "Planned" });
+  });
+
   // spec/app/notes/voice.md, "Pinning writes the chosen flag over the revision shown"
   // spec/app/notes/index.md, "Opening Notes, or trying again, reads the owner's notes"
   it("Rereads a saved voice note after a restart without submitting the interrupted pin twice", async () => {
