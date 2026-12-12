@@ -163,6 +163,7 @@ interface SmsSystemProvider {
     fun readSystemThreads(): List<MessageThread>?
     fun resolveContactName(address: String): String? = null
     fun queryUnreadSmsCount(): Int = 0
+    fun queryUnreadSmsCountForAddress(address: String): Int = 0
     fun markThreadRead(threadId: String): Boolean = false
     fun sendUserInitiatedSms(
         destinationAddress: String,
@@ -426,6 +427,31 @@ class AndroidSmsSystemProvider(private val context: Context) : SmsSystemProvider
                 null,
             )?.use { cursor -> cursor.count } ?: 0
         }.getOrDefault(0)
+    }
+
+    override fun queryUnreadSmsCountForAddress(address: String): Int {
+        if (!isGranted(Manifest.permission.READ_SMS) || address.isBlank()) return 0
+        val addresses = mutableListOf<String>()
+        runCatching {
+            appContext.contentResolver.query(
+                Telephony.Sms.Inbox.CONTENT_URI,
+                arrayOf(Telephony.Sms.ADDRESS),
+                "${Telephony.Sms.READ} = 0",
+                null,
+                null,
+            )?.use { cursor ->
+                val addrIdx = cursor.getColumnIndex(Telephony.Sms.ADDRESS)
+                while (cursor.moveToNext()) {
+                    if (addrIdx >= 0) {
+                        val rowAddr = cursor.getString(addrIdx)
+                        if (!rowAddr.isNullOrBlank()) {
+                            addresses += rowAddr
+                        }
+                    }
+                }
+            }
+        }
+        return MessagesNotificationContract.countUnreadForAddress(addresses, address)
     }
 
     @Suppress("DEPRECATION")
