@@ -82,8 +82,15 @@ data class SignalUiState(
     val activeProvisioningUri: String?
         get() = activeLink?.provisioningUri ?: status?.provisioningUri
 
+    val hasLinkError: Boolean
+        get() = !isLinked && (
+            status?.state == SignalConnectionState.ERROR ||
+                !status?.error.isNullOrBlank()
+            )
+
     val isLinkingFlow: Boolean
-        get() = !isLinked && (status?.isLinking == true || activeProvisioningUri != null)
+        get() = !isLinked && !hasLinkError && !isQrExpired &&
+            (status?.isLinking == true || activeProvisioningUri != null)
 
     val pollIntervalMs: Long?
         get() = when {
@@ -280,6 +287,8 @@ class SignalStore(
                     val stillDismissed = current.linkDismissed && res.value.holdsLinkSession()
                     val status = if (stillDismissed) res.value.withoutLinkSession() else res.value
                     val shouldClearLink = status.isLinked ||
+                        status.state == SignalConnectionState.ERROR ||
+                        !status.error.isNullOrBlank() ||
                         status.authStage == "LinkSecondaryNaming" ||
                         (!status.isLinking && status.provisioningUri.isNullOrBlank())
                     val nextLink = if (shouldClearLink) null else current.activeLink
@@ -287,6 +296,7 @@ class SignalStore(
                     val nextChoice = inferOnboardingChoice(status, current.onboardingChoice)
                     val nextError = when {
                         status.error != null -> status.error
+                        status.state == SignalConnectionState.ERROR -> current.errorBanner ?: "Signal linking failed. Try again."
                         isBackgroundPoll && status.isLinked && !current.unreachable -> current.errorBanner
                         else -> null
                     }

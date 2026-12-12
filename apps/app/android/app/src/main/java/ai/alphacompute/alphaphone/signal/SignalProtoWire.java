@@ -15,8 +15,9 @@ import javax.crypto.Cipher;
 import javax.crypto.Mac;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
+import org.signal.libsignal.protocol.IdentityKeyPair;
 import org.signal.libsignal.protocol.InvalidKeyException;
-import org.signal.libsignal.protocol.ServiceId;
+import org.signal.libsignal.protocol.ecc.ECKeyPair;
 import org.signal.libsignal.protocol.ecc.ECPrivateKey;
 import org.signal.libsignal.protocol.ecc.ECPublicKey;
 import org.signal.libsignal.protocol.kdf.HKDF;
@@ -287,6 +288,49 @@ public final class SignalProtoWire {
         return aes.doFinal(body, cipherOffset, cipherLen);
     }
 
+    /**
+     * Encrypts a linked-device display name into a Signal {@code DeviceName} protobuf
+     * ({@code DeviceName.proto}: fields 1=ephemeralPublic, 2=syntheticIv, 3=ciphertext)
+     * suitable for Base64 transmission in {@code accountAttributes.name}.
+     */
+    public static byte[] encryptDeviceName(String deviceName, IdentityKeyPair aciIdentityKeyPair)
+        throws GeneralSecurityException, InvalidKeyException {
+        if (deviceName == null || deviceName.isBlank() || aciIdentityKeyPair == null) {
+            return null;
+        }
+        byte[] plaintext = deviceName.trim().getBytes(StandardCharsets.UTF_8);
+        if (plaintext.length > 150) {
+            plaintext = Arrays.copyOf(plaintext, 150);
+        }
+        ECKeyPair ephemeral = ECKeyPair.generate();
+        byte[] masterSecret = ephemeral.getPrivateKey().calculateAgreement(aciIdentityKeyPair.getPublicKey().getPublicKey());
+        return encryptDeviceNameWithMasterSecret(ephemeral.getPublicKey().serialize(), masterSecret, plaintext);
+    }
+
+    static byte[] encryptDeviceNameWithMasterSecret(byte[] ephemeralPublicKey, byte[] masterSecret, byte[] plaintext)
+        throws GeneralSecurityException {
+        byte[] syntheticIvKey = hmacSha256(masterSecret, "auth".getBytes(StandardCharsets.UTF_8));
+        byte[] syntheticIv = Arrays.copyOf(hmacSha256(syntheticIvKey, plaintext), PROVISION_IV_BYTES);
+        byte[] cipherKeyKey = hmacSha256(masterSecret, "cipher".getBytes(StandardCharsets.UTF_8));
+        byte[] cipherKey = hmacSha256(cipherKeyKey, syntheticIv);
+
+        Cipher aesCtr = Cipher.getInstance("AES/CTR/NoPadding");
+        aesCtr.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(cipherKey, "AES"), new IvParameterSpec(new byte[16]));
+        byte[] ciphertext = aesCtr.doFinal(plaintext);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        writeBytesField(out, 1, ephemeralPublicKey);
+        writeBytesField(out, 2, syntheticIv);
+        writeBytesField(out, 3, ciphertext);
+        return out.toByteArray();
+    }
+
+    private static byte[] hmacSha256(byte[] key, byte[] input) throws GeneralSecurityException {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(key, "HmacSHA256"));
+        return mac.doFinal(input);
+    }
+
     /** Encodes a {@code ProvisionEnvelope} protobuf (used in protocol tests and transport verification). */
     public static byte[] encodeProvisionEnvelope(byte[] publicKey, byte[] body) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -369,13 +413,16 @@ public final class SignalProtoWire {
                 case 10 -> pni = readStringOrSkip(reader, wire);
                 case 11 -> pniPub = readBytesOrSkip(reader, wire);
                 case 12 -> pniPriv = readBytesOrSkip(reader, wire);
-                case 13 -> aciBinary = readBytesOrSkip(reader, wire);
-                case 14 -> pniBinary = readBytesOrSkip(reader, wire);
+                case 17 -> aciBinary = readBytesOrSkip(reader, wire);
+                case 18 -> pniBinary = readBytesOrSkip(reader, wire);
                 default -> reader.skip(wire);
             }
         }
         if ((aci == null || aci.isBlank()) && aciBinary != null) {
-            aci = decodeServiceIdBinary(aciBinary, false);
+            String decodedAci = decodeServiceIdBinary(aciBinary, false);
+            if (decodedAci != null && !decodedAci.startsWith("PNI:")) {
+                aci = decodedAci;
+            }
         }
         if ((pni == null || pni.isBlank()) && pniBinary != null) {
             pni = decodeServiceIdBinary(pniBinary, true);
@@ -416,9 +463,9 @@ public final class SignalProtoWire {
                 case 10 -> serverTimestamp = readVarintOrSkip(reader, wire);
                 case 11 -> sourceServiceId = readStringOrSkip(reader, wire);
                 case 13 -> destinationServiceId = readStringOrSkip(reader, wire);
-                case 16 -> sourceServiceIdBinary = readBytesOrSkip(reader, wire);
-                case 17 -> destinationServiceIdBinary = readBytesOrSkip(reader, wire);
-                case 18 -> serverGuidBinary = readBytesOrSkip(reader, wire);
+                case 19 -> sourceServiceIdBinary = readBytesOrSkip(reader, wire);
+                case 20 -> destinationServiceIdBinary = readBytesOrSkip(reader, wire);
+                case 21 -> serverGuidBinary = readBytesOrSkip(reader, wire);
                 default -> reader.skip(wire);
             }
         }
@@ -882,7 +929,7 @@ public final class SignalProtoWire {
                 case 1 -> id = readVarintOrSkip(reader, wire);
                 case 3 -> text = readStringOrSkip(reader, wire);
                 case 5 -> authorAci = readStringOrSkip(reader, wire);
-                case 9 -> authorAciBinary = readBytesOrSkip(reader, wire);
+                case 8 -> authorAciBinary = readBytesOrSkip(reader, wire);
                 default -> reader.skip(wire);
             }
         }
@@ -1103,33 +1150,39 @@ public final class SignalProtoWire {
     /** Decodes Signal's 16-byte raw UUID or 17-byte ServiceId binary into canonical string form. */
     static String decodeServiceIdBinary(byte[] raw, boolean defaultPni) {
         if (raw == null || raw.length == 0) return null;
-        try {
-            if (raw.length == 17) {
-                return ServiceId.parseFromBinary(raw).toServiceIdString();
+        if (raw.length == 16) {
+            String uuid = decodeRawUuidBinary(raw, 0);
+            if (uuid == null) return null;
+            return defaultPni ? "PNI:" + uuid : uuid;
+        }
+        if (raw.length == 17) {
+            byte kind = raw[0];
+            String uuid = decodeRawUuidBinary(raw, 1);
+            if (uuid == null) return null;
+            if (kind == 0x00) {
+                return uuid;
             }
-            if (raw.length == 16) {
-                String uuid = decodeRawUuidBinary(raw);
-                if (uuid == null) return null;
-                return defaultPni ? "PNI:" + uuid : uuid;
-            }
-            return ServiceId.parseFromBinary(raw).toServiceIdString();
-        } catch (Exception fallback) {
-            if (raw.length == 16) {
-                String uuid = decodeRawUuidBinary(raw);
-                return uuid == null ? null : (defaultPni ? "PNI:" + uuid : uuid);
+            if (kind == 0x01) {
+                return "PNI:" + uuid;
             }
             return null;
         }
+        return null;
     }
 
     /** Decodes a 16-byte big-endian RFC 4122 UUID. */
     static String decodeRawUuidBinary(byte[] raw) {
         if (raw == null || raw.length != 16) return null;
+        return decodeRawUuidBinary(raw, 0);
+    }
+
+    private static String decodeRawUuidBinary(byte[] raw, int offset) {
+        if (raw == null || offset < 0 || raw.length - offset < 16) return null;
         long msb = 0L;
         long lsb = 0L;
         for (int i = 0; i < 8; i++) {
-            msb = (msb << 8) | (raw[i] & 0xffL);
-            lsb = (lsb << 8) | (raw[i + 8] & 0xffL);
+            msb = (msb << 8) | (raw[offset + i] & 0xffL);
+            lsb = (lsb << 8) | (raw[offset + i + 8] & 0xffL);
         }
         return new UUID(msb, lsb).toString();
     }

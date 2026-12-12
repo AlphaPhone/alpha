@@ -379,6 +379,7 @@ public final class SignalClientEngine {
             }
 
             CompletableFuture<String> addressFuture = new CompletableFuture<>();
+            java.util.concurrent.atomic.AtomicBoolean envelopeReceived = new java.util.concurrent.atomic.AtomicBoolean(false);
             ProvisioningConnectionListener listener = new ProvisioningConnectionListener() {
                 @Override public void onReceivedAddress(
                     ProvisioningConnection connection,
@@ -397,6 +398,7 @@ public final class SignalClientEngine {
                     byte[] envelopeBytes,
                     ChatConnectionListener.ServerMessageAck ack
                 ) {
+                    envelopeReceived.set(true);
                     try {
                         ack.send();
                     } catch (ChatServiceException ignored) {
@@ -413,13 +415,16 @@ public final class SignalClientEngine {
                             cause != null ? cause : new IOException("Provisioning socket closed before address received")
                         );
                     }
+                    if (envelopeReceived.get()) {
+                        return;
+                    }
                     synchronized (stateLock) {
                         if (scheduler.isShutdown() || connection != provisioningConnection) return;
                         if ("linking".equals(state)) {
                             lastError = cause != null && cause.getMessage() != null
                                 ? cause.getMessage()
                                 : "Provisioning connection closed";
-                            state = "disconnected";
+                            state = "error";
                             activeProvisioningUri = null;
                         }
                     }
@@ -482,7 +487,9 @@ public final class SignalClientEngine {
                     envelopeBytes,
                     ephemeralKeyPair.getPrivateKey()
                 );
-                if (prov.aci() == null || prov.aci().isBlank() || prov.aciIdentityKeyPrivate() == null
+                String normalizedAci = normalizeAciServiceId(prov.aci());
+                String normalizedPni = normalizePniServiceId(prov.pni());
+                if (normalizedAci == null || prov.aciIdentityKeyPrivate() == null
                     || prov.provisioningCode() == null || prov.provisioningCode().isBlank()) {
                     throw new IOException("ProvisionMessage missing required ACI identity or provisioning code");
                 }
@@ -512,13 +519,18 @@ public final class SignalClientEngine {
                     store.storeLastResortKyberPreKey(pniLastResort.getId(), pniLastResort);
                 }
 
+                byte[] encryptedName = SignalProtoWire.encryptDeviceName(deviceName, aciPair);
                 JSONObject accountAttributes = new JSONObject()
                     .put("fetchesMessages", true)
                     .put("registrationId", aciRegId)
                     .put("pniRegistrationId", pniRegId)
-                    .put("name", deviceName)
                     .put("capabilities", new JSONObject()
                         .put("storage", true)
+                        .put("usernameChangeSyncMessage", true)
+                        .put("optionalPhoneNumber", true)
+                        .put("replyPrivately", true)
+                        .put("contactDelete", true)
+                        .put("adminRemoveAndDelete", true)
                         .put("gv2", true)
                         .put("gv1-migration", true)
                         .put("senderKey", true)
@@ -528,6 +540,9 @@ public final class SignalClientEngine {
                         .put("giftBadges", false)
                         .put("pni", true)
                         .put("paymentActivation", false));
+                if (encryptedName != null && encryptedName.length <= 225) {
+                    accountAttributes.put("name", Base64.getEncoder().encodeToString(encryptedName));
+                }
 
                 JSONObject linkBody = new JSONObject()
                     .put("verificationCode", prov.provisioningCode())
@@ -540,7 +555,7 @@ public final class SignalClientEngine {
                 }
 
                 String basicAuth = "Basic " + Base64.getEncoder().encodeToString(
-                    (prov.aci() + ":" + password).getBytes(StandardCharsets.UTF_8)
+                    (normalizedAci + ":" + password).getBytes(StandardCharsets.UTF_8)
                 );
                 Map<String, String> headers = new LinkedHashMap<>();
                 headers.put("Authorization", basicAuth);
@@ -580,8 +595,8 @@ public final class SignalClientEngine {
                     : null;
 
                 SignalEncryptedStore.AccountState linkedAccount = new SignalEncryptedStore.AccountState(
-                    prov.aci(),
-                    prov.pni(),
+                    normalizedAci,
+                    normalizedPni,
                     prov.number(),
                     deviceId,
                     deviceName,
@@ -768,10 +783,9 @@ public final class SignalClientEngine {
 
                 String senderId = envelope.sourceServiceId();
                 String senderE164 = envelope.sourceE164();
-                boolean isPniTarget = acct.pni() != null && !acct.pni().isBlank()
-                    && acct.pni().equalsIgnoreCase(envelope.destinationServiceId());
+                boolean isPniTarget = matchesPniServiceId(acct.pni(), envelope.destinationServiceId());
                 SignalProtocolStore activeStore = isPniTarget ? store.pniProtocolStore() : store;
-                String localServiceId = isPniTarget ? acct.pni() : acct.aci();
+                String localServiceId = isPniTarget ? normalizePniServiceId(acct.pni()) : normalizeAciServiceId(acct.aci());
                 byte[] paddedPlaintext;
 
                 if (envelope.type() == SignalProtoWire.ENVELOPE_TYPE_UNIDENTIFIED_SENDER) {
@@ -836,11 +850,44 @@ public final class SignalClientEngine {
         }
 
         private static UUID parseAciUuid(String rawAci) throws ServiceId.InvalidServiceIdException {
-            String normalized = rawAci == null ? "" : rawAci.trim();
-            if (normalized.startsWith("aci:")) {
-                normalized = normalized.substring(4);
+            String normalized = normalizeAciServiceId(rawAci);
+            return ServiceId.Aci.parseFromString(normalized == null ? "" : normalized).getRawUUID();
+        }
+
+        static String normalizeAciServiceId(String rawAci) {
+            if (rawAci == null) return null;
+            String normalized = rawAci.trim();
+            if (normalized.regionMatches(true, 0, "aci:", 0, 4)) {
+                normalized = normalized.substring(4).trim();
             }
-            return ServiceId.Aci.parseFromString(normalized).getRawUUID();
+            if (normalized.isEmpty() || normalized.regionMatches(true, 0, "pni:", 0, 4)) {
+                return null;
+            }
+            return normalized;
+        }
+
+        static String normalizePniServiceId(String rawPni) {
+            if (rawPni == null) return null;
+            String normalized = rawPni.trim();
+            if (normalized.isEmpty()) return null;
+            if (normalized.regionMatches(true, 0, "pni:", 0, 4)) {
+                String uuid = normalized.substring(4).trim();
+                return uuid.isEmpty() ? null : "PNI:" + uuid;
+            }
+            return "PNI:" + normalized;
+        }
+
+        static boolean matchesPniServiceId(String accountPni, String destinationServiceId) {
+            String normAcct = normalizePniServiceId(accountPni);
+            if (normAcct == null || destinationServiceId == null || destinationServiceId.isBlank()) {
+                return false;
+            }
+            String dest = destinationServiceId.trim();
+            if (normAcct.equalsIgnoreCase(dest)) {
+                return true;
+            }
+            String bareAcct = normAcct.substring(4);
+            return bareAcct.equalsIgnoreCase(dest);
         }
 
         void ingestDecodedContent(

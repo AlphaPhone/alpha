@@ -869,7 +869,14 @@ class SignalApiClient(
                     (json.nonBlankStringOrNull("sasCode") ?: json.nonBlankStringOrNull("transferSasCode")
                         ?: json.nonBlankStringOrNull("sas"))?.takeIf(TRANSFER_CODE::matches)?.replace(" ", "")
                 } else null
-                val state = when (parsedStage) {
+                val explicitError = json.nonBlankStringOrNull("error")
+                val rawState = json.nonBlankStringOrNull("state")
+                val hasTerminalLinkError = parsedStage != SignalAuthStage.AUTHENTICATED && (
+                    explicitError != null ||
+                        rawState.equals("error", ignoreCase = true) ||
+                        (trouble != null && trouble != "Fine" && trouble != "QrExpired")
+                    )
+                val state = if (hasTerminalLinkError) SignalConnectionState.ERROR else when (parsedStage) {
                     SignalAuthStage.AUTHENTICATED -> SignalConnectionState.CONNECTED
                     SignalAuthStage.LINK_SECONDARY_QR,
                     SignalAuthStage.LINK_SECONDARY_NAMING,
@@ -891,9 +898,11 @@ class SignalApiClient(
                     }
                 }
                 val connected = state == SignalConnectionState.CONNECTED
-                val linking = parsedStage == SignalAuthStage.LINK_SECONDARY_QR ||
-                    parsedStage == SignalAuthStage.LINK_SECONDARY_NAMING ||
-                    (!connected && !qrUri.isNullOrBlank())
+                val linking = !connected && !hasTerminalLinkError && (
+                    parsedStage == SignalAuthStage.LINK_SECONDARY_QR ||
+                        parsedStage == SignalAuthStage.LINK_SECONDARY_NAMING ||
+                        !qrUri.isNullOrBlank()
+                    )
                 val deviceId = profile?.intOrNull("deviceId")?.takeIf { it > 0 }
                     ?: auth.intOrNull("deviceId")?.takeIf { it > 0 }
                     ?: json.intOrNull("deviceId")?.takeIf { it > 0 }
@@ -910,12 +919,12 @@ class SignalApiClient(
                     deviceName = profile?.nonBlankStringOrNull("deviceName")
                         ?: profile?.nonBlankStringOrNull("displayName")
                         ?: json.nonBlankStringOrNull("deviceName"),
-                    provisioningUri = qrUri.takeUnless { transfer },
+                    provisioningUri = qrUri.takeUnless { transfer || hasTerminalLinkError || connected },
                     chatCount = (json.intOrNull("chatCount") ?: 0).coerceAtLeast(0),
                     unreadCount = (json.intOrNull("unreadCount") ?: 0).coerceAtLeast(0),
                     websocketConnected = json.boolOrNull("websocketConnected") ?: connected,
                     lastSyncAt = json.longOrNull("lastSyncAt") ?: json.longOrNull("now"),
-                    error = json.nonBlankStringOrNull("error") ?: formatTroubleMessage(trouble),
+                    error = explicitError ?: formatTroubleMessage(trouble),
                     backend = json.nonBlankStringOrNull("backend") ?: auth.nonBlankStringOrNull("mode"),
                     authStage = stage,
                     accountMode = auth.nonBlankStringOrNull("mode") ?: profile?.nonBlankStringOrNull("mode"),
@@ -935,22 +944,27 @@ class SignalApiClient(
             }
             val state = SignalConnectionState.fromWire(json.stringOrNull("state"))
             val lastSyncAt = json.longOrNull("lastSyncAt")
+            val error = json.nonBlankStringOrNull("error")
+            val hasError = state == SignalConnectionState.ERROR || error != null
             return SignalStatus(
-                state = state,
+                state = if (hasError && state != SignalConnectionState.CONNECTED) SignalConnectionState.ERROR else state,
                 connected = json.boolOrNull("connected") ?: (state == SignalConnectionState.CONNECTED),
-                linking = json.boolOrNull("linking") ?: (state == SignalConnectionState.LINKING),
+                linking = if (hasError) false else (json.boolOrNull("linking") ?: (state == SignalConnectionState.LINKING)),
                 aci = json.nonBlankStringOrNull("aci"),
                 pni = json.nonBlankStringOrNull("pni"),
                 number = json.nonBlankStringOrNull("number"),
                 deviceId = json.intOrNull("deviceId"),
                 deviceName = json.nonBlankStringOrNull("deviceName"),
-                provisioningUri = json.nonBlankStringOrNull("qrUri")
-                    ?: json.nonBlankStringOrNull("provisioningUri"),
+                provisioningUri = if (hasError) {
+                    null
+                } else {
+                    json.nonBlankStringOrNull("qrUri") ?: json.nonBlankStringOrNull("provisioningUri")
+                },
                 chatCount = (json.intOrNull("chatCount") ?: 0).coerceAtLeast(0),
                 unreadCount = (json.intOrNull("unreadCount") ?: 0).coerceAtLeast(0),
                 websocketConnected = json.boolOrNull("websocketConnected") ?: false,
                 lastSyncAt = lastSyncAt,
-                error = json.nonBlankStringOrNull("error"),
+                error = error,
                 backend = json.nonBlankStringOrNull("backend"),
                 authStage = json.nonBlankStringOrNull("authStage"),
                 configured = json.boolOrNull("configured") ?: true,

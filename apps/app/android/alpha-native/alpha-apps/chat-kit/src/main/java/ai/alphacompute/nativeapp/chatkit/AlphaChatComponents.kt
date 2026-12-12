@@ -654,6 +654,7 @@ fun QrProvisioningCard(
     modifier: Modifier = Modifier,
     statusLabel: String? = null,
     isRefreshing: Boolean = false,
+    showSpinner: Boolean = true,
 ) {
     HairlineCard(
         modifier = modifier.fillMaxWidth(),
@@ -685,15 +686,17 @@ fun QrProvisioningCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
+                    if (showSpinner) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                     Text(
                         text = statusLabel,
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = if (showSpinner) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                     )
                 }
             }
