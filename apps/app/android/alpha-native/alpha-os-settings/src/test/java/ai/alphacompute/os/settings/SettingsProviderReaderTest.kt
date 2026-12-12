@@ -88,12 +88,28 @@ class SettingsProviderReaderTest {
         for (caller in SettingsProviderReader.entries.filter { it != overlay }) {
             assertNull(AlphaThemeProvider.digestDecisions(caller, candidates, prefs))
         }
-        assertArrayEquals(booleanArrayOf(false, true), AlphaThemeProvider.digestDecisions(overlay, candidates, prefs))
+        assertArrayEquals(booleanArrayOf(false, true), AlphaThemeProvider.digestDecisions(overlay, candidates, prefs)?.allowed)
         prefs.putBoolean(SettingsPreferenceStore.KEY_SHADE_SUMMARIES, false)
-        assertArrayEquals(booleanArrayOf(false, false), AlphaThemeProvider.digestDecisions(overlay, candidates, prefs))
+        assertArrayEquals(booleanArrayOf(false, false), AlphaThemeProvider.digestDecisions(overlay, candidates, prefs)?.allowed)
         prefs.putBoolean(SettingsPreferenceStore.KEY_SHADE_SUMMARIES, true)
         prefs.putStringSet(SettingsPreferenceStore.KEY_OPTED_OUT_PACKAGES, setOf(candidates.last()))
-        assertArrayEquals(booleanArrayOf(true, false), AlphaThemeProvider.digestDecisions(overlay, candidates, prefs))
+        assertArrayEquals(booleanArrayOf(true, false), AlphaThemeProvider.digestDecisions(overlay, candidates, prefs)?.allowed)
+    }
+
+    @Test
+    fun digestBundlingTracksTheLivePreferenceOnlyForAllowedPackages() {
+        val prefs = InMemorySettingsPreferenceStore()
+        fun decision() = requireNotNull(AlphaThemeProvider.digestDecisions(
+            SettingsProviderReader.OVERLAY, listOf("org.reader"), prefs,
+        ))
+        assertEquals(true, decision().smartBundles)
+        prefs.putBoolean(SettingsPreferenceStore.KEY_SMART_BUNDLES, false)
+        assertEquals(false, decision().smartBundles)
+        assertArrayEquals(booleanArrayOf(true), decision().allowed)
+        prefs.putBoolean(SettingsPreferenceStore.KEY_SMART_BUNDLES, true)
+        prefs.putStringSet(SettingsPreferenceStore.KEY_OPTED_OUT_PACKAGES, setOf("org.reader"))
+        assertEquals(false, decision().smartBundles)
+        assertArrayEquals(booleanArrayOf(false), decision().allowed)
     }
 
     @Test

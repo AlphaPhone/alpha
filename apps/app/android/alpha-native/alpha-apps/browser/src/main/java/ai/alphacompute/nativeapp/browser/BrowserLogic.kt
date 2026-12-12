@@ -63,7 +63,11 @@ data class BrowserTab(
 
     val canAskAlpha: Boolean
         get() = shareable && isSecure && !isPrivate && !pageTextSensitive &&
-            !BrowserUrlEngine.isSensitivePageUrl(url) && AlphaContextContract.publishableHttpUrl(url) != null
+            pageTextCapturedAtMs > 0 && pageTextRevision > 0 &&
+            BrowserUrlEngine.isEligibleForPageTextExtraction(url) && publishedTitle != null
+
+    val publishedTitle: String?
+        get() = BrowserUrlEngine.publishableTitle(title, url)
 
     val displayHost: String
         get() = BrowserUrlEngine.displayHost(url)
@@ -539,7 +543,7 @@ class BrowserStore(
         sensitiveWithheld: Boolean = false,
     ) {
         val current = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
-        if (current.isPrivate) return
+        if (current.isPrivate || !current.shareable || !current.isSecure || current.pageTextSensitive) return
         val expectedCanonical = AlphaContextContract.canonicalHttpUrl(url) ?: return
         val tabCanonical = AlphaContextContract.canonicalHttpUrl(current.url) ?: return
         if (expectedCanonical != tabCanonical) return
@@ -835,7 +839,7 @@ object BrowserPageTextSanitizer {
                 sensitiveWithheld = false,
             )
         }
-        if (SECRET_PATTERN.containsMatchIn(cleaned)) {
+        if (SECRET_PATTERN.containsMatchIn(cleaned) || (cutFirst && SECRET_PATTERN.containsMatchIn(rawText))) {
             return SanitizedPageText(
                 text = "",
                 truncated = false,
@@ -869,63 +873,39 @@ object BrowserContextBuilder {
                 browserPage = null,
             )
         }
-        val canonicalUrl = AlphaContextContract.canonicalHttpUrl(active.url)
         val publishedUrl = AlphaContextContract.publishableHttpUrl(active.url)
-        val isSensitivePage = active.pageTextSensitive ||
-            (canonicalUrl != null && BrowserUrlEngine.isSensitivePageUrl(canonicalUrl))
-        if (isSensitivePage) {
+        if (!browserPageShared || publishedUrl == null || !active.canAskAlpha || state.clearing ||
+            state.activeSheet != BrowserSheet.NONE || state.isEditingOmnibox || state.findState.active
+        ) {
             return ForegroundContextSnapshot(
                 view = "browser",
                 route = "/browser/sensitive",
                 screen = "sensitive-page",
                 summary = "Protected page",
                 sensitive = true,
-                metadata = mapOf(
-                    "tabCount" to state.tabs.size.toString(),
-                ),
-                browserPage = null,
             )
         }
         val host = active.displayHost
-        val summary = when {
-            active.isBlank -> "New tab"
-            active.title.isNotBlank() && host.isNotBlank() -> "${active.title} ($host)"
-            host.isNotBlank() -> host
-            else -> "Browser"
-        }
-        val browserPage = if (browserPageShared && !active.isBlank && publishedUrl != null && state.activeSheet == BrowserSheet.NONE) {
-            BrowserPageContext(
-                tabId = active.id,
-                revision = active.pageTextRevision.coerceAtLeast(1L).toString(),
-                url = publishedUrl,
-                title = active.title.ifBlank { host },
-                text = active.pageText,
-                truncated = active.pageTextTruncated,
-                capturedAtMs = active.pageTextCapturedAtMs.takeIf { it > 0L } ?: active.updatedEpochMs,
-            )
-        } else {
-            null
-        }
+        val title = active.publishedTitle.orEmpty().ifBlank { host }
+        val (text, clipped) = AlphaContextContract.sanitizeMultilineText(
+            if (active.pageText.isBlank()) "" else "Unverified text reported by the page:\n" + active.pageText,
+        )
         return ForegroundContextSnapshot(
             view = "browser",
-            route = if (active.isBlank) "/browser/new-tab" else "/browser/tab/${active.id}",
-            screen = when (state.activeSheet) {
-                BrowserSheet.TABS -> "tab-switcher"
-                BrowserSheet.BOOKMARKS -> "bookmarks"
-                BrowserSheet.HISTORY -> "history"
-                else -> if (active.isBlank) "new-tab" else "page"
-            },
+            route = "/browser/tab/${active.id}",
+            screen = "page",
             focusedEntityId = active.id,
-            summary = summary,
-            sensitive = false,
-            metadata = buildMap {
-                put("tabCount", state.tabs.size.toString())
-                put("secure", active.isSecure.toString())
-                put("desktopMode", active.isDesktopMode.toString())
-                if (host.isNotBlank()) put("host", host)
-                if (publishedUrl != null) put("url", publishedUrl.take(96))
-            },
-            browserPage = browserPage,
+            summary = title,
+            metadata = mapOf("host" to host, "url" to publishedUrl.take(96)),
+            browserPage = BrowserPageContext(
+                tabId = active.id,
+                revision = active.pageTextRevision.toString(),
+                url = publishedUrl,
+                title = title,
+                text = text,
+                truncated = active.pageTextTruncated || clipped,
+                capturedAtMs = active.pageTextCapturedAtMs,
+            ),
         )
     }
 }

@@ -226,6 +226,7 @@ class BrowserLogicTest {
 
         assertNull(store.buildAskAlphaPromptForActivePage())
         store.onWebPageFinished(store.uiState.value.activeTabId, "https://alphacompute.ai", "Alpha", false, false)
+        store.onWebPageTextExtracted(store.uiState.value.activeTabId, "https://alphacompute.ai", "")
         val pageOffer = requireNotNull(actions.offer(assistant, frames.capture(store.uiState.value)))
         val askId = pageOffer.targets.single { it.label == "Ask Alpha" }.id
         assertEquals(true, actions.perform(assistant, frames.capture(store.uiState.value), askId, ScreenInput.Press))
@@ -270,6 +271,7 @@ class BrowserLogicTest {
         assertEquals(false to "RouteRefused", replies.last())
 
         store.onWebPageFinished(store.uiState.value.activeTabId, "https://alphacompute.ai", "Alpha", false, false)
+        store.onWebPageTextExtracted(store.uiState.value.activeTabId, "https://alphacompute.ai", "")
         val prompt = requireNotNull(store.buildAskAlphaPromptForActivePage())
         assertTrue(prompt.contains("https://alphacompute.ai"))
 
@@ -310,6 +312,7 @@ class BrowserLogicTest {
         val store = BrowserStore(transport = transport, askAlphaDispatcher = dispatcher)
         assertTrue(store.navigateActiveTab("https://alphacompute.ai/docs"))
         store.onWebPageFinished(store.uiState.value.activeTabId, "https://alphacompute.ai/docs", "Alpha Docs", false, false)
+        store.onWebPageTextExtracted(store.uiState.value.activeTabId, "https://alphacompute.ai/docs", "")
 
         assertTrue(store.askAlphaAboutActivePage())
         assertEquals(1, overlayCalls.size)
@@ -350,6 +353,7 @@ class BrowserLogicTest {
             val id = store.uiState.value.activeTabId
             val url = "https://example.org/story"
             store.onWebPageFinished(id, url, "Story", false, false)
+            store.onWebPageTextExtracted(id, url, "Story")
             val pending = async(start = CoroutineStart.UNDISPATCHED) { store.askAlphaAboutActivePage() }
             when (change) {
                 "tab" -> {
@@ -388,6 +392,7 @@ class BrowserLogicTest {
         }
         val store = createStore(askAlphaDispatcher = dispatcher, sessions = sessions)
         store.onWebPageFinished(store.uiState.value.activeTabId, "https://example.org/", "Page", false, false)
+        store.onWebPageTextExtracted(store.uiState.value.activeTabId, "https://example.org/", "")
         assertFalse(store.askAlphaAboutActivePage())
         assertEquals(0, attempts)
         sessions.value = session()
@@ -413,6 +418,7 @@ class BrowserLogicTest {
         }
         val url = "https://example.org/docs?token=private#secret"
         store.onWebPageFinished(id, url, url, false, false)
+        store.onWebPageTextExtracted(id, url, "")
         val draft = requireNotNull(store.buildAskAlphaPromptForActivePage())
         assertTrue(draft.endsWith("URL: https://example.org/docs"))
         assertFalse(draft.contains("private"))
@@ -506,6 +512,9 @@ class BrowserLogicTest {
         assertNull(withheld.browserPage)
         assertFalse(withheld.toBoundedSnapshotJson().contains("browserPage"))
         assertFalse(withheld.toBoundedSnapshotJson().contains("illustrative examples"))
+        assertFalse(withheld.toBoundedSnapshotJson().contains("example.com"))
+        assertFalse(withheld.toBoundedSnapshotJson().contains("Example Domain"))
+        assertTrue(page.text.startsWith("Unverified text reported by the page:"))
 
         val privateId = requireNotNull(store.openNewTab(isPrivate = true))
         assertTrue(store.navigateActiveTab("https://secret-article.example.org/story"))
@@ -543,6 +552,50 @@ class BrowserLogicTest {
     }
 
     @Test
+    fun onlyAFinishedCheckedHttpsPageInFrontPublishesItsAddressAndContents() {
+        val store = createStore()
+        val tab = store.uiState.value.activeTabId
+        val url = "https://reader.example.org/article"
+        fun denied() {
+            val snapshot = BrowserContextBuilder.fromState(store.uiState.value, browserPageShared = true)
+            assertTrue(snapshot.sensitive)
+            assertNull(snapshot.browserPage)
+            val payload = snapshot.toBoundedSnapshotJson()
+            for (word in listOf("reader", "story", "private")) assertFalse(word, payload.contains(word))
+        }
+        store.navigateActiveTab(url)
+        store.onWebPageTextExtracted(tab, url, "private")
+        denied()
+        store.onWebPageFinished(tab, url, "story", false, false)
+        denied()
+        assertNull(store.buildAskAlphaPromptForActivePage())
+        store.onWebPageTextExtracted(tab, url, "public")
+        assertNotNull(BrowserContextBuilder.fromState(store.uiState.value, browserPageShared = true).browserPage)
+        store.setActiveSheet(BrowserSheet.HISTORY)
+        denied()
+        store.setActiveSheet(BrowserSheet.NONE)
+        store.setEditingOmnibox(true)
+        denied()
+        store.setEditingOmnibox(false)
+        store.onWebTitleChanged(tab, "password: private")
+        denied()
+        store.onWebTitleChanged(tab, "story")
+        store.onWebPageTextExtracted(tab, url, "x".repeat(4100) + " api_key: private")
+        denied()
+        store.onWebPageTextExtracted(tab, url, "ordinary")
+        denied()
+        store.onWebPageStarted(tab, url)
+        store.onWebNavigationError(tab, "private")
+        store.onWebPageTextExtracted(tab, url, "ordinary")
+        denied()
+        val http = "http://reader.example.org/"
+        store.onWebPageStarted(tab, http)
+        store.onWebPageFinished(tab, http, "story", false, false)
+        store.onWebPageTextExtracted(tab, http, "private")
+        denied()
+    }
+
+    @Test
     fun sensitivePagesUnsafeSchemesAndCredentialContentAreStrictlyWithheld() {
         assertFalse(BrowserUrlEngine.isEligibleForPageTextExtraction("file:///etc/passwd"))
         assertFalse(BrowserUrlEngine.isEligibleForPageTextExtraction("content://media/external/file/1"))
@@ -554,7 +607,7 @@ class BrowserLogicTest {
         assertFalse(BrowserUrlEngine.isEligibleForPageTextExtraction("https://auth.example.com/start"))
         assertTrue(BrowserUrlEngine.isEligibleForPageTextExtraction("https://example.com/taco-night"))
         assertTrue(BrowserUrlEngine.isEligibleForPageTextExtraction("https://id.wikipedia.org/wiki/Taco"))
-        assertTrue(BrowserUrlEngine.isEligibleForPageTextExtraction("http://example.com/recipe"))
+        assertFalse(BrowserUrlEngine.isEligibleForPageTextExtraction("http://example.com/recipe"))
 
         val store = createStore()
         assertTrue(store.navigateActiveTab("https://accounts.google.com/signin"))
@@ -646,6 +699,13 @@ class BrowserLogicTest {
 
         assertNull(BrowserPageExtractionCodec.parseEvaluateJavascriptResult("null"))
         assertNull(BrowserPageExtractionCodec.parseEvaluateJavascriptResult(""))
+        for (bad in listOf(
+            """{"text":"a","truncated":"false"}""",
+            """{"text":"a","truncated":false}{"withheld":"sensitive-page"}""",
+            """{"truncated":true,"nested":{"text":"hidden"}}""",
+            """{"text":"a","truncated":false,"withheld":"unknown"}""",
+            """{"text":"a"}""",
+        )) assertNull(BrowserPageExtractionCodec.parseEvaluateJavascriptResult(bad))
     }
 
     @Test

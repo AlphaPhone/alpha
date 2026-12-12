@@ -1,5 +1,6 @@
 package ai.alphacompute.os.overlay.ipc
 
+import ai.alphacompute.nativeapp.common.ipc.NotificationDigestPolicy.Decision
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,6 +20,8 @@ class NotificationWindowTest {
     private fun pageWith(next: Long, through: Long, edit: JSONObject.() -> Unit) =
         JSONObject(page(next, through)).apply { getJSONArray("notifications").getJSONObject(0).edit() }.toString()
 
+    private fun policy(vararg allowed: Boolean) = Decision(allowed, smartBundles = true)
+
     @Test
     fun groupsPagesWithinOneEpochAndRedactsSensitiveLaterNotices() {
         val scan = NotificationWindow()
@@ -28,7 +31,7 @@ class NotificationWindowTest {
         assertTrue(scan.append(page(2, 2, "Verification code 602489")))
         assertFalse(scan.needsPage)
         assertFalse(scan.partial)
-        val entries = requireNotNull(scan.digest(false, true) { booleanArrayOf(true) })
+        val entries = requireNotNull(scan.digest(false, true) { policy(true) })
         assertEquals(2, entries.size)
         assertTrue(entries.first().isPrivacyRedacted)
         assertFalse(entries.toString().contains("602489"))
@@ -42,7 +45,7 @@ class NotificationWindowTest {
         assertTrue(scan.append(page(701, 701)))
         assertFalse(scan.needsPage)
         assertTrue(scan.partial)
-        assertEquals("notice-701", requireNotNull(scan.digest(false, true) { booleanArrayOf(true) }).single().id)
+        assertEquals("notice-701", requireNotNull(scan.digest(false, true) { policy(true) }).single().id)
 
         val bounded = NotificationWindow()
         for (sequence in 1L..6L) assertTrue(bounded.append(page(sequence, 8)))
@@ -61,13 +64,13 @@ class NotificationWindowTest {
         assertTrue(scan.append(pageWith(4, 4) { put("packageName", "org.public") }))
         val result = scan.digest(false, true) { candidates ->
             assertEquals(listOf(AlphaOverlayBrokerProtocol.CORE_PACKAGE, "org.muted", "org.public"), candidates)
-            booleanArrayOf(true, false, true)
+            policy(true, false, true)
         }
         assertEquals("notice-4", requireNotNull(result).single().id)
-        assertTrue(requireNotNull(scan.digest(false, true) { BooleanArray(it.size) }).isEmpty())
+        assertTrue(requireNotNull(scan.digest(false, true) { Decision(BooleanArray(it.size), smartBundles = false) }).isEmpty())
         assertNull(scan.digest(false, true) { null })
-        assertNull(scan.digest(false, true) { booleanArrayOf(true) })
-        assertNull(scan.digest(false, true) { BooleanArray(4) { true } })
+        assertNull(scan.digest(false, true) { policy(true) })
+        assertNull(scan.digest(false, true) { policy(true, true, true, true) })
         assertNull(scan.digest(false, true) { error("provider unavailable") })
     }
 
@@ -87,9 +90,28 @@ class NotificationWindowTest {
                     "ai.alphacompute.native.workflows", "org.unrelated", "ai.alphacompute.native.calendar"),
                 candidates,
             )
-            BooleanArray(candidates.size) { !candidates[it].startsWith("ai.alphacompute.native.") }
+            val allowed = BooleanArray(candidates.size) { !candidates[it].startsWith("ai.alphacompute.native.") }
+            Decision(allowed, smartBundles = true)
         }
         assertTrue(requireNotNull(result).isEmpty())
+    }
+
+    @Test
+    fun turningOffSmartBundlesSplitsThreadsWithoutBringingBackExcludedNotices() {
+        val scan = NotificationWindow()
+        assertTrue(scan.append(pageWith(1, 3) { put("groupKey", "updates") }))
+        assertTrue(scan.append(pageWith(2, 3) { put("groupKey", "updates").put("packageName", "org.muted") }))
+        assertTrue(scan.append(pageWith(3, 3) { put("groupKey", "updates") }))
+        fun digest(group: Boolean) = requireNotNull(scan.digest(false, true) {
+            Decision(booleanArrayOf(true, false), smartBundles = group)
+        })
+        val bundled = digest(true).single()
+        assertEquals("notice-3", bundled.id)
+        assertEquals(2, bundled.messageCount)
+        val individual = digest(false)
+        assertEquals(listOf("notice-3", "notice-1"), individual.map { it.id })
+        assertTrue(individual.all { it.messageCount == 1 && !it.sentToCloud })
+        assertEquals(bundled, digest(true).single())
     }
 
     @Test

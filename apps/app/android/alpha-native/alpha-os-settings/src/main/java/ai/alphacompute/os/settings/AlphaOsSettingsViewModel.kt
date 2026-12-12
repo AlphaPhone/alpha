@@ -7,7 +7,6 @@ import ai.alphacompute.nativeipc.AndroidSettingsPreferenceStore
 import ai.alphacompute.nativeipc.LocalAiMeteredPrompt
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.NavPolicyMode
-import ai.alphacompute.nativeipc.NotificationSummaryMode
 import ai.alphacompute.nativeipc.PhoneUseExecutionMode
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.os.settings.account.AccountBillingController
@@ -246,9 +245,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         notifyDigestPolicyChanged()
     }
 
-    fun setSmartBundlesEnabled(enabled: Boolean) = client.setSmartBundlesEnabled(enabled)
-
-    fun setNotificationSummaryMode(mode: NotificationSummaryMode) = client.setNotificationSummaryMode(mode)
+    fun setSmartBundlesEnabled(enabled: Boolean) =
+        client.setSmartBundlesEnabled(enabled).also { if (it) notifyDigestPolicyChanged() }
 
     fun setAppNotificationSummarize(packageName: String, enabled: Boolean) {
         client.setAppNotificationSummarize(packageName, enabled)

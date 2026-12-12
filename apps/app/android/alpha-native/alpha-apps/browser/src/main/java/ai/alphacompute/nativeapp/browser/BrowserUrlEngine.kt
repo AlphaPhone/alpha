@@ -272,7 +272,8 @@ object BrowserUrlEngine {
 
     fun isEligibleForPageTextExtraction(rawUrl: String?): Boolean {
         val clean = sanitizeWebUrl(rawUrl) ?: return false
-        return !isSensitivePageUrl(clean)
+        return clean.startsWith("https://", ignoreCase = true) && !isSensitivePageUrl(clean) &&
+            AlphaContextContract.publishableHttpUrl(clean) != null
     }
 
     fun displayHost(rawUrl: String?): String {
@@ -281,12 +282,18 @@ object BrowserUrlEngine {
         return host.removePrefix("www.")
     }
 
+    fun publishableTitle(title: String, url: String): String? {
+        if (title.length > AlphaContextContract.MAX_BROWSER_PAGE_TEXT_CHARS) return null
+        val safe = BrowserPageTextSanitizer.sanitize(title)
+        if (safe.sensitiveWithheld) return null
+        if ('?' in url || '#' in url) return ""
+        return AlphaContextContract.sanitizeSummary(safe.text, AlphaContextContract.MAX_BROWSER_PAGE_TITLE_CHARS)
+    }
+
     fun buildAskAlphaPrompt(title: String, url: String): String? {
         val cleanUrl = AlphaContextContract.publishableHttpUrl(url) ?: return null
         if (!cleanUrl.startsWith("https://") || isSensitivePageUrl(url)) return null
-        val cleanTitle = if ('?' in url || '#' in url) "" else {
-            AlphaContextContract.sanitizeSummary(title, AlphaContextContract.MAX_BROWSER_PAGE_TITLE_CHARS)
-        }
+        val cleanTitle = publishableTitle(title, url) ?: return null
         return if (cleanTitle.isNotEmpty() && cleanTitle != cleanUrl) {
             "Summarize and answer questions about this web page:\nTitle: $cleanTitle\nURL: $cleanUrl"
         } else {

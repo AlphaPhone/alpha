@@ -1,6 +1,7 @@
 package ai.alphacompute.os.overlay.ipc
 
 import ai.alphacompute.ipc.AlphaSuitePolicy
+import ai.alphacompute.nativeapp.common.ipc.NotificationDigestPolicy
 import ai.alphacompute.nativeapp.common.ipc.ReviewedEmail
 import ai.alphacompute.notifications.NotificationPrivacyFilter
 import ai.alphacompute.os.overlay.model.ActiveAppContext
@@ -958,7 +959,10 @@ object AlphaOverlayBrokerProtocol {
             return null
         }
         val array = root.optJSONArray("notifications") ?: return null
-        parseNotificationRows(array, nowMs, deviceLocked, userUnlocked) { optedOutPackages }
+        parseNotificationRows(array, nowMs, deviceLocked, userUnlocked) { packages ->
+            val excluded = optedOutPackages.mapTo(mutableSetOf()) { it.trim() }
+            NotificationDigestPolicy.Decision(BooleanArray(packages.size) { packages[it] !in excluded }, smartBundles = true)
+        }
     }.getOrNull()
 
     internal fun parseNotificationRows(
@@ -966,7 +970,7 @@ object AlphaOverlayBrokerProtocol {
         nowMs: Long,
         deviceLocked: Boolean,
         userUnlocked: Boolean,
-        policy: (List<String>) -> Set<String>?,
+        policy: (List<String>) -> NotificationDigestPolicy.Decision?,
     ): List<NotificationDigestEntry>? = runCatching {
         val clearGroups = LinkedHashMap<DigestGroupKey, MutableClearGroup>()
         val redactedEntries = mutableListOf<Pair<Long, NotificationDigestEntry>>()
@@ -982,7 +986,11 @@ object AlphaOverlayBrokerProtocol {
             sources[index] = digestSources(item)
         }
         if (sources.isEmpty()) return emptyList()
-        val optedOutPackages = policy(sources.values.flatten().distinct()) ?: return null
+        val candidates = sources.values.flatten().distinct()
+        if (!NotificationDigestPolicy.valid(candidates)) return null
+        val decision = policy(candidates) ?: return null
+        if (decision.allowed.size != candidates.size) return null
+        val optedOutPackages = candidates.filterIndexed { index, _ -> !decision.allowed[index] }.toSet()
         for ((index, packages) in sources) {
             if (packages.any { it in optedOutPackages }) continue
             val item = array.getJSONObject(index)
@@ -1068,11 +1076,10 @@ object AlphaOverlayBrokerProtocol {
                             .ifEmpty { cleanDisplayText(summarySource) },
                         MAX_DIGEST_SUMMARY_CHARS,
                     )
-                    val groupKey = item.optString("groupKey", "").trim()
-                    val dedupKey = DigestGroupKey(
-                        bundle, packageName, appName.lowercase(Locale.ROOT),
-                        groupKey.ifEmpty { threadTitle.lowercase(Locale.ROOT) },
-                    )
+                    val groupKey = if (decision.smartBundles) {
+                        item.optString("groupKey", "").trim().ifEmpty { threadTitle.lowercase(Locale.ROOT) }
+                    } else index.toString()
+                    val dedupKey = DigestGroupKey(bundle, packageName, appName.lowercase(Locale.ROOT), groupKey)
                     val existing = clearGroups[dedupKey]
                     if (existing == null) {
                         clearGroups[dedupKey] = MutableClearGroup(

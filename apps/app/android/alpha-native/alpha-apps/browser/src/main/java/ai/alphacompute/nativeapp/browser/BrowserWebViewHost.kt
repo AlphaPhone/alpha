@@ -28,6 +28,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.json.JSONObject
+import org.json.JSONTokener
 
 data class ExtractedPagePayload(
     val text: String,
@@ -74,114 +76,41 @@ object BrowserPageExtractionCodec {
           const regions=[...document.querySelectorAll('main,[role="main"]')].filter(shown);
           const root=regions.length===1?regions[0]:document.body;
           if(!root)return {text:'',truncated:false};
-          const raw=String(root.innerText||'');
-          const cap=8000;
-          const truncated=raw.length>cap;
-          return {text:truncated?raw.slice(0,cap):raw,truncated};
+          const omit='input,select,textarea,button,form,iframe,frame,nav,script,style,noscript,template,'+
+                     '[hidden],[aria-hidden="true"],[contenteditable],[role="navigation"],[role="textbox"]';
+          const visible=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+          const lines=[],cap=8000;
+          let length=0,visited=0;
+          for(let node;node=visible.nextNode();){
+            if(++visited>10000||late())return {withheld:'sensitive-page'};
+            const parent=node.parentElement;
+            if(!parent||parent.closest(omit)||parent.isContentEditable||!shown(parent))continue;
+            const text=node.data.trim();
+            if(!text)continue;
+            lines.push(text.slice(0,cap-length));
+            length+=text.length+1;
+            if(length>=cap)return {text:lines.join('\n'),truncated:true};
+          }
+          return {text:lines.join('\n'),truncated:false};
         })()
     """.trimIndent()
 
     fun parseEvaluateJavascriptResult(rawResult: String?): ExtractedPagePayload? {
-        val trimmed = rawResult?.trim().orEmpty()
-        if (trimmed.isEmpty() || trimmed == "null" || trimmed == "undefined") return null
-        val json = if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
-            decodeJsonStringLiteral(trimmed) ?: return null
-        } else {
-            trimmed
-        }
-        val cleanJson = json.trim()
-        if (!cleanJson.startsWith('{') || !cleanJson.endsWith('}')) return null
-        val withheld = extractStringValue(cleanJson, "withheld")
-        if (withheld == "sensitive-page") {
+        if (rawResult.isNullOrBlank() || rawResult.length > 65_536) return null
+        fun decode(value: String): Any? = runCatching {
+            val tokens = JSONTokener(value)
+            tokens.nextValue().takeIf { tokens.nextClean() == '\u0000' }
+        }.getOrNull()
+        val raw = decode(rawResult)
+        val json = (if (raw is String) decode(raw) else raw) as? JSONObject ?: return null
+        if (json.has("withheld")) {
+            if (json.opt("withheld") != "sensitive-page") return null
             return ExtractedPagePayload(text = "", truncated = false, sensitiveWithheld = true)
         }
-        val text = extractStringValue(cleanJson, "text") ?: return null
-        val truncated = extractBooleanValue(cleanJson, "truncated") ?: false
-        return ExtractedPagePayload(text = text, truncated = truncated, sensitiveWithheld = false)
-    }
-
-    private fun extractStringValue(json: String, key: String): String? {
-        val needle = "\"$key\""
-        var i = 0
-        while (i < json.length) {
-            if (json[i] == '"') {
-                val end = findStringEnd(json, i)
-                if (end < 0) return null
-                val token = json.substring(i, end + 1)
-                var j = end + 1
-                while (j < json.length && json[j].isWhitespace()) j += 1
-                if (j < json.length && json[j] == ':') {
-                    j += 1
-                    while (j < json.length && json[j].isWhitespace()) j += 1
-                    if (token == needle && j < json.length && json[j] == '"') {
-                        val valEnd = findStringEnd(json, j)
-                        if (valEnd < 0) return null
-                        return decodeJsonStringLiteral(json.substring(j, valEnd + 1))
-                    }
-                    i = j
-                    continue
-                }
-                i = end + 1
-            } else {
-                i += 1
-            }
-        }
-        return null
-    }
-
-    private fun extractBooleanValue(json: String, key: String): Boolean? {
-        val pattern = Regex(""""${Regex.escape(key)}"\s*:\s*(true|false)""")
-        val match = pattern.find(json) ?: return null
-        return match.groupValues[1] == "true"
-    }
-
-    private fun findStringEnd(raw: String, openQuote: Int): Int {
-        var i = openQuote + 1
-        while (i < raw.length) {
-            val ch = raw[i]
-            if (ch == '\\') {
-                i += 2
-            } else if (ch == '"') {
-                return i
-            } else {
-                i += 1
-            }
-        }
-        return -1
-    }
-
-    private fun decodeJsonStringLiteral(literal: String): String? {
-        if (literal.length < 2 || literal.first() != '"' || literal.last() != '"') return null
-        val out = StringBuilder(literal.length - 2)
-        var i = 1
-        val end = literal.length - 1
-        while (i < end) {
-            val ch = literal[i]
-            if (ch != '\\') {
-                out.append(ch)
-                i += 1
-                continue
-            }
-            if (i + 1 >= end) return null
-            when (val esc = literal[i + 1]) {
-                '"' -> { out.append('"'); i += 2 }
-                '\\' -> { out.append('\\'); i += 2 }
-                '/' -> { out.append('/'); i += 2 }
-                'b' -> { out.append('\b'); i += 2 }
-                'f' -> { out.append('\u000C'); i += 2 }
-                'n' -> { out.append('\n'); i += 2 }
-                'r' -> { out.append('\r'); i += 2 }
-                't' -> { out.append('\t'); i += 2 }
-                'u' -> {
-                    if (i + 6 > end) return null
-                    val code = literal.substring(i + 2, i + 6).toIntOrNull(16) ?: return null
-                    out.append(code.toChar())
-                    i += 6
-                }
-                else -> { out.append(esc); i += 2 }
-            }
-        }
-        return out.toString()
+        val text = json.opt("text") as? String ?: return null
+        val truncated = json.opt("truncated") as? Boolean ?: return null
+        if (text.length > 8_000 || json.length() != 2) return null
+        return ExtractedPagePayload(text, truncated, false)
     }
 }
 
@@ -574,7 +503,7 @@ class BrowserWebViewPool(
             webView.evaluateJavascript(BrowserPageExtractionCodec.PAGE_TEXT_EXTRACTION_SCRIPT) { raw ->
                 if (entries[tabId] !== managed || managed.isPrivate || managed.navigationGen != expectedGen) return@evaluateJavascript
                 val currentUrl = webView.url
-                if (currentUrl != null && AlphaContextContract.canonicalHttpUrl(currentUrl) != expectedCanonical) {
+                if (AlphaContextContract.canonicalHttpUrl(currentUrl) != expectedCanonical) {
                     return@evaluateJavascript
                 }
                 val parsed = BrowserPageExtractionCodec.parseEvaluateJavascriptResult(raw) ?: return@evaluateJavascript

@@ -55,13 +55,8 @@ internal class NotificationWindow {
         true
     }.getOrDefault(false)
 
-    fun digest(locked: Boolean, unlocked: Boolean, policy: (List<String>) -> BooleanArray?) =
-        AlphaOverlayBrokerProtocol.parseNotificationRows(entries, System.currentTimeMillis(), locked, unlocked) { packages ->
-            if (!NotificationDigestPolicy.valid(packages)) return@parseNotificationRows null
-            val allowed = policy(packages) ?: return@parseNotificationRows null
-            if (allowed.size != packages.size) return@parseNotificationRows null
-            packages.filterIndexed { index, _ -> !allowed[index] }.toSet()
-        }
+    fun digest(locked: Boolean, unlocked: Boolean, policy: (List<String>) -> NotificationDigestPolicy.Decision?) =
+        AlphaOverlayBrokerProtocol.parseNotificationRows(entries, System.currentTimeMillis(), locked, unlocked, policy)
 
     private fun JSONObject.sequence(key: String): Long = when (val value = get(key)) {
         is Int -> value.toLong()

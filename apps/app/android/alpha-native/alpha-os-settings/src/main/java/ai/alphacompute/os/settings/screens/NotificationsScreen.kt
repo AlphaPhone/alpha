@@ -1,7 +1,6 @@
 package ai.alphacompute.os.settings.screens
 
 import ai.alphacompute.ipc.NativeSettingsScreen
-import ai.alphacompute.nativeipc.NotificationSummaryMode
 import ai.alphacompute.nativeipc.NotificationSummaryState
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
 import ai.alphacompute.nativeui.components.SettingsActionRow
@@ -49,7 +48,6 @@ internal fun NotificationsScreen(
     onBack: () -> Unit,
     onShadeSummariesToggle: (Boolean) -> Unit,
     onSmartBundlesToggle: (Boolean) -> Boolean,
-    @Suppress("UNUSED_PARAMETER") onModeChange: (NotificationSummaryMode) -> Unit,
     onAppToggle: (String, Boolean) -> Unit,
     choices: VisibleSettingsChoices,
     crossAppState: CrossAppNotificationsUiState,
@@ -264,7 +262,7 @@ internal fun NotificationsScreen(
                 item {
                     SettingsSwitchRow(
                         title = NativeSettingsScreen.NOTIFICATION_SUMMARIES,
-                        summary = "Summarize active conversation threads in the shade",
+                        summary = "Show unread notifications in the Phone Use digest",
                         leadingIcon = Icons.AutoMirrored.Rounded.ShortText,
                         checked = state.shadeSummariesEnabled,
                         onCheckedChange = onShadeSummariesToggle,
@@ -274,7 +272,7 @@ internal fun NotificationsScreen(
                 item {
                     SettingsSwitchRow(
                         title = NativeSettingsScreen.SMART_BUNDLES,
-                        summary = "Group promotions, news, social, and priority alerts locally",
+                        summary = "Group updates from the same thread into one digest card",
                         leadingIcon = Icons.Rounded.Layers,
                         checked = state.smartBundlesEnabled,
                         onCheckedChange = { onSmartBundlesToggle(it) },

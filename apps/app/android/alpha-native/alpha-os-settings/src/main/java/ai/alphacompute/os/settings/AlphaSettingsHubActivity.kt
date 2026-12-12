@@ -490,7 +490,6 @@ private fun AlphaSettingsNavApp(
                     onBack = back,
                     onShadeSummariesToggle = viewModel::setShadeSummariesEnabled,
                     onSmartBundlesToggle = viewModel::setSmartBundlesEnabled,
-                    onModeChange = viewModel::setNotificationSummaryMode,
                     onAppToggle = viewModel::setAppNotificationSummarize,
                     choices = choices,
                     crossAppState = policy,

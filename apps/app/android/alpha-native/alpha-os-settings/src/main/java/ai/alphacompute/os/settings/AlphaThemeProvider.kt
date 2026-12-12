@@ -31,8 +31,11 @@ class AlphaThemeProvider : ContentProvider() {
         return runCatching {
             if (ctx.getSystemService(UserManager::class.java)?.isUserUnlocked != true) return null
             val packages = extras?.getStringArray(NotificationDigestPolicy.PACKAGES)?.asList() ?: return null
-            val allowed = digestDecisions(reader, packages, AndroidSettingsPreferenceStore(ctx)) ?: return null
-            Bundle().apply { putBooleanArray(NotificationDigestPolicy.ALLOWED, allowed) }
+            val decision = digestDecisions(reader, packages, AndroidSettingsPreferenceStore(ctx)) ?: return null
+            Bundle().apply {
+                putBooleanArray(NotificationDigestPolicy.ALLOWED, decision.allowed)
+                putBoolean(NotificationDigestPolicy.SMART_BUNDLES, decision.smartBundles)
+            }
         }.getOrNull()
     }
 
@@ -145,12 +148,17 @@ class AlphaThemeProvider : ContentProvider() {
             reader: SettingsProviderReader,
             packages: List<String>,
             prefs: SettingsPreferenceStore,
-        ): BooleanArray? = runCatching {
+        ): NotificationDigestPolicy.Decision? = runCatching {
             if (reader != SettingsProviderReader.OVERLAY || !NotificationDigestPolicy.valid(packages)) return null
-            if (!prefs.getBoolean(SettingsPreferenceStore.KEY_SHADE_SUMMARIES, true)) return BooleanArray(packages.size)
+            if (!prefs.getBoolean(SettingsPreferenceStore.KEY_SHADE_SUMMARIES, true)) {
+                return NotificationDigestPolicy.Decision(BooleanArray(packages.size), smartBundles = false)
+            }
             val excluded = prefs.getStringSet(SettingsPreferenceStore.KEY_OPTED_OUT_PACKAGES)
                 .mapTo(mutableSetOf()) { it.trim() }
-            BooleanArray(packages.size) { packages[it] !in excluded }
+            val allowed = BooleanArray(packages.size) { packages[it] !in excluded }
+            NotificationDigestPolicy.Decision(
+                allowed, smartBundles = allowed.any { it } && prefs.getBoolean(SettingsPreferenceStore.KEY_SMART_BUNDLES, true),
+            )
         }.getOrNull()
 
         internal fun readableProjection(
