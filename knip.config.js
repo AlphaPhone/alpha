@@ -77,6 +77,8 @@ export default {
       "ignoreBinaries": [
         "alchemy",
         "boat",
+        "forge",
+        "rustc",
         "systemd-run",
         "xz"
       ],

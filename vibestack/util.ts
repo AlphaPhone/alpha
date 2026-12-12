@@ -10,9 +10,9 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import type * as TS from "typescript";
-import { cargoWorkspaceMemberDirs, CITED_SPEC_PATH, expandWorkspacePattern, isExcludedSpecPath, loadConfig, OWNER_MANIFEST_FILES, parsePnpmWorkspacePackages, workspaceGlobs, workspaceMemberDirs, type ResolvedVibestackConfig, type WorkspaceGlobs } from "./config.ts";
-import { escapeRegex, formatStamp, writeWhole } from "./run.ts";
-import { currentCheckMemo, evaluatorIdentity, invalidateCheckInputs, lasting } from "./installed.ts";
+import { cargoWorkspaceMemberDirs, CITED_SPEC_PATH, expandWorkspacePattern, isExcludedSpecPath, isRecord, loadConfig, OWNER_MANIFEST_FILES, parsePnpmWorkspacePackages, workspaceGlobs, workspaceMemberDirs, type ResolvedVibestackConfig, type WorkspaceGlobs } from "./config.ts";
+import { escapeRegex, formatStamp, localBin, writeWhole } from "./run.ts";
+import { currentCheckMemo, evaluatorIdentity, invalidateCheckInputs, lasting, packageLocation } from "./installed.ts";
 import { heading, type Spec } from "./parse.ts";
 import type { Result } from "./pipeline.ts";
 import { REGISTRY, shellQuote } from "./skill-links.ts";
@@ -968,12 +968,77 @@ export function workspacePackages(root: string, observe?: (directory: string) =>
   return [...found].map(([directory, name]) => ({ directory, name }));
 }
 
-export function nodeTestEnvironment(): string {
+function testNodePath(root?: string): string {
+  let value = process.env.NODE_PATH ?? "";
+  if (!value || !root) return value;
+  const { test, pretest, posttest } = packageScripts(root);
+  if (pretest || posttest || (test !== "vitest run" && test !== "pnpm exec vitest run")) return value;
+  const bin = localBin("vitest", root);
+  const vitest = packageLocation("vitest", root);
+  if (!bin || !vitest) return value;
+  const prefix = [path.join(vitest, "node_modules"), path.dirname(vitest), path.resolve(vitest, "../../../node_modules")].join(path.delimiter);
+  if (!value.startsWith(prefix)) return value;
+  const win = process.platform === "win32";
+  const assignment = (entry: string) => win ? `@SET "NODE_PATH=${entry}"` : `export NODE_PATH="${entry}"`;
+  const lines = fs.readFileSync(bin, "utf8").split(/\r?\n/).map((line) => line.trim()).filter((line) => /NODE_PATH=/i.test(line));
+  if (lines.length !== 2 || lines[0] !== assignment(prefix) || lines[1] !== assignment(prefix + (win ? ";%NODE_PATH%" : ":$NODE_PATH"))) return value;
+  while (value === prefix || value.startsWith(prefix + path.delimiter)) value = value.slice(prefix.length + 1);
+  return value;
+}
+
+export function nodeTestEnvironment(testRoot?: string): string {
   return JSON.stringify([
     process.versions.node, process.platform, process.arch, process.env.NODE_ENV ?? "test",
-    process.env.NODE_OPTIONS ?? "", process.env.NODE_PATH ?? "", process.env.NODE_PRESERVE_SYMLINKS,
+    process.env.NODE_OPTIONS ?? "", testNodePath(testRoot), process.env.NODE_PRESERVE_SYMLINKS,
     process.env.NODE_PRESERVE_SYMLINKS_MAIN, process.env.TZ, process.env.CI,
   ]);
+}
+
+/** A workspace test's declared environment and root-relative Turbo inputs. Unknown inputs require a fresh run. */
+function workspaceTestInputs(root: string, name: string): string | undefined {
+  const configs = ["turbo.json", "turbo.jsonc"].map((file) => path.join(root, file)).filter((file) => fs.existsSync(file));
+  if (!configs.length) return "";
+  if (configs.length !== 1) return undefined;
+  const { config, error } = tsApi().readConfigFile(configs[0], tsApi().sys.readFile);
+  if (error || !isRecord(config) || !isRecord(config.tasks)) return undefined;
+  const task = config.tasks[`${name}#test`] ?? config.tasks.test;
+  if (task === undefined) return "";
+  if (!isRecord(task)) return undefined;
+  const { inputs = [], env = [] } = task;
+  if (!Array.isArray(inputs) || !Array.isArray(env)) return undefined;
+  const hash = createHash("sha256");
+  for (const key of env) {
+    if (typeof key !== "string" || !/^\w+$/.test(key)) return undefined;
+    hash.update(JSON.stringify([key, process.env[key]]));
+  }
+  const prefix = "$TURBO_ROOT$/";
+  try {
+    const base = fs.realpathSync(root);
+    for (const pattern of inputs) {
+      if (typeof pattern !== "string") return undefined;
+      if (!pattern.startsWith(prefix)) continue;
+      const tree = pattern.endsWith("/**");
+      const file = pattern.slice(prefix.length, tree ? -3 : undefined);
+      if (file.split("/").some((part) => !/^[\w.@-]+$/.test(part) || part === "." || part === "..")) return undefined;
+      const target = path.join(base, file);
+      const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+      hash.update(JSON.stringify([pattern, !!stat]));
+      if (!stat) continue;
+      if (fs.realpathSync(target) !== target) return undefined;
+      if (!tree && stat.isFile()) hash.update(fileDigest(target));
+      else if (tree && stat.isDirectory()) {
+        const files: string[] = [];
+        for (const entry of fs.readdirSync(target, { recursive: true, withFileTypes: true })) {
+          if (entry.isFile()) files.push(path.join(entry.parentPath, entry.name));
+          else if (!entry.isDirectory()) return undefined;
+        }
+        for (const item of files.sort()) hash.update(JSON.stringify([path.relative(base, item), fileDigest(item)]));
+      } else return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  return hash.digest("hex");
 }
 
 /**
@@ -992,11 +1057,16 @@ export function testInputs(root: string, mode: TestProfile = "normal", read: Inp
   const evaluator = needsEvaluator ? evaluatorIdentity(root) : undefined;
   if (needsEvaluator && !evaluator) return undefined;
   const hash = createHash("sha256").update(JSON.stringify(["tests-v8", read, process.versions.node, process.platform, process.arch, profile(mode), ...evaluator ? [evaluator] : []]));
-  if (read !== "types") hash.update(nodeTestEnvironment());
+  if (read !== "types") hash.update(nodeTestEnvironment(read === "tests" ? root : undefined));
   const { lock } = packageManager(root);
   const parent = lock && path.dirname(lock);
   if (parent && path.resolve(root) !== path.resolve(parent)) {
     hash.update(JSON.stringify(["workspace", fileDigestIfExists(path.join(parent, "vibestack.json")), fileDigestIfExists(path.join(parent, "tsconfig.json"))]));
+    if (read === "tests") {
+      const external = workspaceTestInputs(parent, manifest(root).name);
+      if (external === undefined) return undefined;
+      hash.update(external);
+    }
     if (read === "tests" && packageScripts(parent).test === `pnpm --filter ${manifest(root).name} test`) {
       const shared = testInputs(parent, mode, read, options);
       if (!shared) return undefined;
