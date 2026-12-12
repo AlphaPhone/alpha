@@ -91,6 +91,7 @@ final class AlphaNativeScreen {
     private record App(ComponentName activity, String name, Map<String, Set<Control>> layers) {
         String view() { return PHONE_USE_HUD.equals(activity) ? HUD_VIEW : name.toLowerCase(Locale.ROOT); }
         boolean localAssistant() { return NATIVE_ASSISTANT.equals(activity); }
+        boolean localControlsOnly() { return localAssistant() || BROWSER_ACTIVITY.equals(activity); }
     }
 
     private static final String ASSISTANT_CHAT = "assistant-chat";
@@ -165,6 +166,44 @@ final class AlphaNativeScreen {
     private static final Control PHONE_KEYPAD = new Control("button", "Keypad");
     private static final Control PHONE_SEARCH = new Control("field", "Search contacts & places");
     private static final Control HUD_COLLAPSE = new Control("button", "Collapse HUD sheet");
+    static final ComponentName BROWSER_ACTIVITY = new ComponentName(AlphaIpcContract.NATIVE_BROWSER_PACKAGE,
+        "ai.alphacompute.nativeapp.browser.BrowserActivity");
+
+    // Page context always comes from the signed page source. These controls are local, named operations only.
+    private static final App BROWSER = new App(BROWSER_ACTIVITY, "Browser", Map.of(
+        "browser-page", Set.of(new Control("button", "Menu")),
+        "browser-menu", Set.of(new Control("button", "Library"), new Control("button", "Find in page"),
+            new Control("button", "Close menu")),
+        "browser-library", Set.of(new Control("button", "Bookmarks"), new Control("button", "History"),
+            new Control("button", "Back to page")),
+        "browser-find", Set.of(new Control("field", "Find in page"), new Control("button", "Close find in page"))));
+
+    private static final Set<Control> OTHER_BROWSER_PAGE_CONTROLS = Set.of(
+        new Control("field", "Search or enter URL"), new Control("button", "Back"), new Control("button", "Forward"),
+        new Control("button", "Reload"), new Control("button", "Remove bookmark"), new Control("button", "Bookmark page"),
+        new Control("button", "Ask Alpha"), new Control("button", "New tab"), new Control("button", "Tabs"));
+
+    record BrowserCommand(String layer, Control control, String value) {
+        static BrowserCommand parse(AlphaOverlayChatClient.NamedPhoneUse named) {
+            if (named == null) return null;
+            boolean fill = "fill".equals(named.kind());
+            if (fill ? named.text() == null || named.text().isBlank() || named.text().length() > MAX_FIELD_LENGTH
+                : !"press".equals(named.kind()) || named.text() != null) return null;
+            for (var entry : BROWSER.layers().entrySet()) {
+                for (var control : entry.getValue()) {
+                    if (fill == "field".equals(control.role()) && control.label().equalsIgnoreCase(named.label())) {
+                        return new BrowserCommand(entry.getKey(), control, named.text());
+                    }
+                }
+            }
+            return null;
+        }
+
+        String summary() {
+            return (value == null ? "Press " : "Fill ") + control.label();
+        }
+    }
+
     private static final List<App> APPS = List.of(
         new App(AOSP_LAUNCHER, "Launcher", Map.of(
             "launcher-home-menu", Set.of(new Control("button", "Apps list")),
@@ -329,7 +368,14 @@ final class AlphaNativeScreen {
                     || (layer != null && !layer.equals(place))
                     || !(extras.get("revision") instanceof Long version)
                     || version < 0 || version > MAX_JSON_INTEGER || (revision >= 0 && version != revision)) return null;
+                if (app == BROWSER && extras.size() != 6) return null;
                 Control control = Control.parse(extras.get("role"), extras.get("label"));
+                if (app == BROWSER && "browser-page".equals(place) && control != null &&
+                    OTHER_BROWSER_PAGE_CONTROLS.contains(control)) {
+                    revision = version;
+                    layer = place;
+                    continue;
+                }
                 var recent = RecentPosition.parse(app, place, control);
                 boolean position = recent != null || opensNativeContactPosition(app, place, control)
                     || opensNativeConversationPosition(app, place, control);
@@ -348,6 +394,7 @@ final class AlphaNativeScreen {
                 revision = version;
                 layer = place;
             }
+            if (app == BROWSER && byControl.isEmpty()) return null;
             var panel = NativeSettingsScreen.Panel.at(layer);
             if (panel != null) {
                 Map<Control, OfferedAction> visible = new LinkedHashMap<>();
@@ -603,6 +650,7 @@ final class AlphaNativeScreen {
     }
 
     private static App appAt(ComponentName component) {
+        if (BROWSER_ACTIVITY.equals(component)) return BROWSER;
         App nativeApp = APPS.stream().filter(app -> app.activity().equals(component)).findFirst().orElse(null);
         if (nativeApp != null) return nativeApp;
         ThinNotesObservation.Profile thin = ThinNotesObservation.profileFor(component);
@@ -722,7 +770,7 @@ final class AlphaNativeScreen {
 
     void read(Consumer<JSONObject> reply) {
         Target target = foreground;
-        if (!current(target) || target.app().localAssistant() || cancelRead != null || cancelAction != null) {
+        if (!current(target) || target.app().localControlsOnly() || cancelRead != null || cancelAction != null) {
             reply.accept(new JSONObject());
             return;
         }
@@ -744,7 +792,7 @@ final class AlphaNativeScreen {
     /** Captures the current app-owned screen fresh for one typed or dictated turn. */
     void describe(Consumer<Description> reply) {
         Target target = foreground;
-        if (!current(target) || target.app().localAssistant() || cancelRead != null || cancelAction != null) {
+        if (!current(target) || target.app().localControlsOnly() || cancelRead != null || cancelAction != null) {
             reply.accept(null);
             return;
         }
@@ -767,6 +815,33 @@ final class AlphaNativeScreen {
             } catch (JSONException impossible) {
                 throw new IllegalStateException(impossible);
             }
+        });
+    }
+
+    void browserControl(BrowserCommand command, BooleanSupplier live, Consumer<String> reply) {
+        Target target = foreground;
+        String unavailable = "That control isn’t available on the current Browser screen.";
+        if (!live.getAsBoolean() || !current(target) || target.app() != BROWSER
+            || cancelRead != null || cancelAction != null) {
+            reply.accept(unavailable);
+            return;
+        }
+        invalidateOffer();
+        requestOffer(target, offer -> {
+            if (!live.getAsBoolean()) return;
+            var offered = offer != null && command.layer().equals(offer.layer()) ? offer.actions().get(command.control()) : null;
+            if (offered == null || offered.action() == null || !current(target)) {
+                reply.accept(unavailable);
+                return;
+            }
+            Runnable unknown = () -> {
+                if (live.getAsBoolean()) reply.accept("Alpha couldn’t confirm that Browser action.");
+            };
+            dispatch(offered.action(), offered.arguments(command.value(), false), CALL_TIMEOUT_MS, result -> {
+                if (!live.getAsBoolean()) return;
+                if (!current(target)) unknown.run();
+                else completeAction(result, applied -> reply.accept(applied ? "Done." : unavailable), unknown);
+            }, unknown);
         });
     }
 

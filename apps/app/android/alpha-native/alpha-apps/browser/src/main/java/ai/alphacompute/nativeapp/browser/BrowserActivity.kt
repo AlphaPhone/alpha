@@ -88,7 +88,10 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             },
             publish = { if (topVisit.active) contextPublisher?.publish(it) },
             clear = { contextPublisher?.clear() },
-            revokeReview = { pendingAsk?.cancel() },
+            revokeReview = {
+                pendingAsk?.cancel()
+                screenRendered(screenFrames.capture(null))
+            },
         )
         webViewPool = BrowserWebViewPool(
             context = this,
@@ -316,7 +319,11 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     }
 
     override fun currentScreen(): BrowserScreenFrame? {
-        val state = displayedState?.takeIf { it === store.uiState.value }
+        val state = displayedState?.takeIf {
+            topVisit.active && it === store.uiState.value && it.activeTab?.let { tab ->
+                tab.isBlank || pageSharing.permits(tab)
+            } == true
+        }
         return screenFrames.capture(state).also(::screenRendered)
     }
 

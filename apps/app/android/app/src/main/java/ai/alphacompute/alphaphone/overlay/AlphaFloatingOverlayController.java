@@ -7285,7 +7285,7 @@ public final class AlphaFloatingOverlayController implements
                 if (handleLocalComposerFill(request)) return;
             }
             if (handleLocalSheetRequest(text, !speakReply)) return;
-            if (handleLocalAssistantRequest(request, speakReply)) return;
+            if (handleLocalBrowserRequest(text, speakReply) || handleLocalAssistantRequest(request, speakReply)) return;
         }
         closeAttachMediaSheet();
         closeExpandedMessageActions();
@@ -7365,6 +7365,31 @@ public final class AlphaFloatingOverlayController implements
             () -> currentLeaseSource(leasePresentation, leaseSource),
             () -> revealExternalScreen(leasePresentation, leaseSource)
         );
+    }
+
+    private boolean handleLocalBrowserRequest(String text, boolean speakReply) {
+        var assist = coreAssistVisit;
+        if (assist == null || !assist.localBrowser()) return false;
+        var command = AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse(text));
+        if (command == null) return false;
+        var visit = new ComposerVisit(sheetPresentation, assist, sheetCard, inputField);
+        if (!currentComposer(visit, speakReply)) return true;
+        if (!quotedMessageText.isEmpty() || !editingMessageId.isEmpty() || controlActive || protectedForeground) {
+            showLocalAssistantReply("Ask for the Browser control on its own from an available page.", speakReply);
+            return true;
+        }
+        visit.field().setText("");
+        appendMessageBubble(true, command.summary());
+        ChatOrigin origin = chatOrigin();
+        if (!seeScreenEnabled || origin.binding() == null) {
+            showLocalAssistantReply("Check See screen and the active account before using Browser controls.", speakReply);
+            return true;
+        }
+        assist.browserControl(command,
+            () -> currentComposer(visit, speakReply) && seeScreenEnabled && !controlActive && !protectedForeground
+                && origin.equals(chatOrigin()),
+            reply -> showLocalAssistantReply(reply, speakReply));
+        return true;
     }
 
     private boolean handleLocalAssistantRequest(String request, boolean speakReply) {

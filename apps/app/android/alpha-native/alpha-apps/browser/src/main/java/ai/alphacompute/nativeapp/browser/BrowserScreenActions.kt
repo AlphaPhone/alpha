@@ -34,18 +34,49 @@ internal fun BrowserStore.browserScreenSurface(
 ): ScreenSurface? {
     val state = frame.state
     val active = state.activeTab ?: return null
-    if (active.isPrivate || state.clearing) return null
+    if (state !== uiState.value || active.isPrivate || state.clearing || state.isEditingOmnibox) return null
+    if (!active.isBlank && !active.canAskAlpha) return null
+    fun sheet(label: String, next: BrowserSheet) = ScreenControl.Button(label) {
+        if (uiState.value !== state) return@Button false
+        setActiveSheet(next)
+        uiState.value.activeSheet == next
+    }
     if (state.activeSheet != BrowserSheet.NONE) {
-        return ScreenSurface(
-            view = "browser",
-            layer = "browser-${state.activeSheet.name.lowercase()}",
-            controls = listOf(
-                ScreenControl.Button("Close") {
-                    setActiveSheet(BrowserSheet.NONE)
-                    uiState.value.activeSheet == BrowserSheet.NONE
+        if (active.isBlank || state.findState.active) return null
+        return when (state.activeSheet) {
+            BrowserSheet.MENU -> ScreenSurface("browser", "browser-menu", listOf(
+                sheet("Close menu", BrowserSheet.NONE),
+                sheet("Library", BrowserSheet.BOOKMARKS),
+                ScreenControl.Button("Find in page") {
+                    if (uiState.value !== state) return@Button false
+                    openFindInPage()
+                    uiState.value.activeSheet == BrowserSheet.NONE && uiState.value.findState.active
                 },
-            ),
-        )
+            ))
+            BrowserSheet.BOOKMARKS, BrowserSheet.HISTORY -> ScreenSurface("browser", "browser-library", listOf(
+                sheet("Back to page", BrowserSheet.NONE),
+                sheet("Bookmarks", BrowserSheet.BOOKMARKS),
+                sheet("History", BrowserSheet.HISTORY),
+            ))
+            else -> null
+        }
+    }
+    if (state.findState.active) {
+        if (active.isBlank) return null
+        return ScreenSurface("browser", "browser-find", listOf(
+            ScreenControl.Field("Find in page") { value ->
+                if (uiState.value !== state || value.isBlank() || BrowserPageTextSanitizer.sensitiveDraft(value)) {
+                    return@Field false
+                }
+                updateFindQuery(value)
+                uiState.value.findState.let { it.active && it.query == value }
+            },
+            ScreenControl.Button("Close find in page") {
+                if (uiState.value !== state) return@Button false
+                closeFindInPage()
+                !uiState.value.findState.active
+            },
+        ))
     }
 
     val controls = buildList {
@@ -85,6 +116,7 @@ internal fun BrowserStore.browserScreenSurface(
             )
         }
         if (active.canAskAlpha) {
+            add(sheet("Menu", BrowserSheet.MENU))
             add(
                 ScreenControl.Button("Ask Alpha") {
                     onAskAlpha()

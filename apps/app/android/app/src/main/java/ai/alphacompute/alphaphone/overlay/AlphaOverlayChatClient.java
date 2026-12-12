@@ -2376,6 +2376,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             finishLocal("Turn on See screen to use the app’s controls.", speakReply);
             return;
         }
+        if (source != null && NATIVE_BROWSER_PACKAGE.equals(source.packageName)
+            && AlphaNativeScreen.BrowserCommand.parse(named) != null) {
+            finishLocal("Reopen Ask Alpha from Browser to use that control.", speakReply);
+            return;
+        }
         if (source == null || !source.canShare() || source.primaryWindowId < 0 || AlphaNativeScreen.isOwnedScreenPackage(source.packageName)
             || AlphaControlPolicy.isBlockedTarget(source.packageName, "")) {
             finishLocal(SCREEN_UNAVAILABLE, speakReply);

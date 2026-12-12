@@ -362,6 +362,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     final class CoreAssistVisit {
         private volatile boolean admittedOwnedApp;
         private boolean localAssistant;
+        private boolean localBrowser;
         private boolean acceptsInitialAssist = true;
         private CameraRetarget cameraRetarget;
         private CameraOrigin cameraOrigin;
@@ -490,6 +491,14 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             return open() && localAssistant && nativeScreen.currentLocalAssistant(packageName);
         }
 
+        boolean localBrowser() {
+            return open() && localBrowser;
+        }
+
+        void browserControl(AlphaNativeScreen.BrowserCommand command, BooleanSupplier live, Consumer<String> reply) {
+            if (localBrowser()) nativeScreen.browserControl(command, live, reply);
+        }
+
         void localAssistantControl(AlphaNativeScreen.AssistantCommand command, BooleanSupplier live, Consumer<String> reply) {
             if (open() && localAssistant) nativeScreen.localAssistantControl(command, live, reply);
         }
@@ -548,11 +557,14 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             ? nativeScreen.seeForeground(state.getActivityId(), component, state.getCount()) : null;
         if (BuildConfig.ALPHA_CORE_HEADLESS) {
             if (visit != null && component != null && !AlphaFloatingOverlayController.isPermissionController(component.getPackageName())) {
-                visit.admittedOwnedApp = ownedView != null || nativeScreen.isSignedOwnedActivity(component);
+                visit.localBrowser = AlphaNativeScreen.BROWSER_ACTIVITY.equals(component) && ownedView != null;
+                visit.admittedOwnedApp = !AlphaNativeScreen.BROWSER_ACTIVITY.equals(component)
+                    && (ownedView != null || nativeScreen.isSignedOwnedActivity(component));
                 visit.localAssistant = nativeScreen.isSignedLocalAssistant(component);
             }
             if (state.getCount() == 1 && component != null
                 && !AlphaFloatingOverlayController.isPermissionController(component.getPackageName())
+                && !AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(component.getPackageName())
                 && !AlphaNativeScreen.isOwnedScreenPackage(component.getPackageName())
                 && !AlphaControlPolicy.isBlockedTarget(component.getPackageName(), component.getClassName())) {
                 AssistContent content = state.getAssistContent();
@@ -561,7 +573,9 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
                     AlphaControlRuntimeBridge.forwardAssistWebUri(component.getPackageName(), headlessWebUri);
                 }
             }
-            if (ownedView != null && visit != null && !visit.localAssistant()) webViewPool.prewarmCoreEngine();
+            if (ownedView != null && visit != null && !visit.localAssistant() && !visit.localBrowser()) {
+                webViewPool.prewarmCoreEngine();
+            }
             return;
         }
         String packageName = component == null ? null : component.getPackageName();

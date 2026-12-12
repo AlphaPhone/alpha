@@ -296,6 +296,57 @@ public final class AlphaOverlayChatClientVoiceTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
+    public void browserControlsAcceptOnlyTheSignedActivityProtocolAndFixedVisibleLabels() {
+        var app = AlphaNativeScreen.BROWSER_ACTIVITY;
+        assertFalse(AlphaNativeScreen.isOwnedScreenPackage(app.getPackageName()));
+        var menu = nativeAction("browser", "browser-page", "button", "Menu");
+        var other = nativeAction("browser", "browser-page", "button", "Bookmark page");
+        var page = AlphaNativeScreen.Offer.parse(app, List.of(menu, other), 1);
+        assertNotNull(page);
+        assertEquals(1, page.actions().size());
+        assertTrue(page.summary().contains("Menu"));
+        assertFalse(page.summary().contains("Bookmark"));
+        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(other), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(new ComponentName(app.getPackageName(), "OtherActivity"), List.of(menu), 2));
+        var library = nativeAction("browser", "browser-menu", "button", "Library");
+        var history = nativeAction("browser", "browser-library", "button", "History");
+        assertNotNull(AlphaNativeScreen.Offer.parse(app, List.of(library), 3));
+        assertNotNull(AlphaNativeScreen.Offer.parse(app, List.of(history), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(menu, history), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(history, history), 3));
+        for (String label : List.of("Open saved page", "Clear history", "Private tab", "Delete", "Ask")) {
+            var unsafe = nativeAction("browser", "browser-library", "button", label);
+            assertNull(AlphaNativeScreen.Offer.parse(app, List.of(unsafe), 4));
+        }
+        var field = nativeAction("browser", "browser-find", "field", "Find in page");
+        assertNotNull(AlphaNativeScreen.Offer.parse(app, List.of(field), 5));
+        field.getExtras().putString("query", "Hidden search");
+        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(field), 6));
+        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(nativeAction("browser", "private-tab", "button", "Menu")), 7));
+        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(nativeAction("browser", "browser-menu", "field", "Library")), 8));
+    }
+
+    @Test
+    public void browserRequiresAnExplicitNamedPressOrFillAndKeepsTheQueryOutOfTheReply() {
+        for (String label : List.of("Menu", "Close menu", "Library", "History", "Bookmarks", "Back to page",
+            "Find in page", "Close find in page")) {
+            var command = AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse("Press " + label));
+            assertNotNull(label, command);
+            assertNull(command.value());
+        }
+        var fill = AlphaNativeScreen.BrowserCommand.parse(
+            AlphaOverlayChatClient.namedPhoneUse("Fill Find in page with Exact  words"));
+        assertNotNull(fill);
+        assertEquals("Exact  words", fill.value());
+        assertEquals("browser-find", fill.layer());
+        assertEquals("Fill Find in page", fill.summary());
+        for (String request : List.of("Tell me about Menu", "Find in page", "Press Delete", "Click History and open the first one",
+            "Fill Library with title", "Press Ask Alpha", "Press New tab", "Press Next match", "Press Clear history")) {
+            assertNull(request, AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse(request)));
+        }
+    }
+
+    @Test
     public void aospHomeOffersOnlyItsMountedMenuButtonOrDrawerSearch() {
         var launcher = new ComponentName("com.android.launcher3", "com.android.launcher3.uioverrides.QuickstepLauncher");
         var appsList = nativeAction("launcher", "launcher-home-menu", "button", "Apps list");

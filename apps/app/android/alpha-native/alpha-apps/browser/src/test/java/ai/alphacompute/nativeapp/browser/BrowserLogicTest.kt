@@ -240,6 +240,87 @@ class BrowserLogicTest {
     }
 
     @Test
+    fun directBrowserControlsFollowMountedMenuLibraryAndFindWithoutReadingPageOrRecords() = runTest {
+        val store = createStore()
+        val id = store.uiState.value.activeTabId
+        val url = "https://example.org/guide"
+        store.onWebPageFinished(id, url, "Private page title", false, false)
+        store.onWebPageTextExtracted(id, url, "Page text")
+        val assistant = Any()
+        val frames = BrowserScreenFrames()
+        val actions = ScreenActions<Any, BrowserScreenFrame> { frame -> store.browserScreenSurface(frame) { false } }
+        fun current() = frames.capture(store.uiState.value)
+        fun offer() = requireNotNull(actions.offer(assistant, current()))
+        fun labels() = offer().targets.map { it.label }.toSet()
+        suspend fun perform(label: String, input: ScreenInput = ScreenInput.Press): Boolean? {
+            val action = offer().targets.single { it.label == label }
+            return actions.perform(assistant, current(), action.id, input)
+        }
+
+        assertEquals(true, perform("Menu"))
+        assertEquals("browser-menu", offer().layer)
+        assertEquals(setOf("Library", "Close menu", "Find in page"), labels())
+        assertEquals(true, perform("Library"))
+        assertEquals(BrowserSheet.BOOKMARKS, store.uiState.value.activeSheet)
+        assertEquals(setOf("Bookmarks", "History", "Back to page"), labels())
+        assertEquals(true, perform("History"))
+        assertEquals(BrowserSheet.HISTORY, store.uiState.value.activeSheet)
+        assertFalse(offer().toString().contains("Private page title"))
+        assertFalse(offer().toString().contains("example.org"))
+        val historyButton = offer().targets.single { it.label == "Bookmarks" }
+        val confirmation = Any()
+        frames.coverChanged(confirmation, true)
+        assertNull(actions.offer(assistant, current()))
+        frames.coverChanged(confirmation, false)
+        assertFalse(actions.perform(assistant, current(), historyButton.id, ScreenInput.Press) == true)
+        assertEquals(true, perform("Bookmarks"))
+        assertEquals(true, perform("Back to page"))
+        assertEquals(true, perform("Menu"))
+        assertEquals(true, perform("Find in page"))
+        assertEquals("browser-find", offer().layer)
+        assertEquals(setOf("Find in page", "Close find in page"), labels())
+        assertEquals(false, perform("Find in page", ScreenInput.Fill("Code 839201")))
+        assertEquals(true, perform("Find in page", ScreenInput.Fill("A local query")))
+        assertEquals("A local query", store.uiState.value.findState.query)
+        store.onFindMatchesUpdated(2, 6)
+        assertFalse(offer().toString().contains("local query"))
+        assertEquals(setOf("Find in page", "Close find in page"), labels())
+        assertEquals(true, perform("Close find in page"))
+        assertFalse(store.uiState.value.findState.active)
+        assertEquals(true, perform("Menu"))
+        assertEquals(true, perform("Close menu"))
+        assertEquals(BrowserSheet.NONE, store.uiState.value.activeSheet)
+    }
+
+    @Test
+    fun menuControlsRefuseStaleTabsUncommittedSensitiveAndEditingSurfaces() = runTest {
+        val store = createStore()
+        val id = store.uiState.value.activeTabId
+        val url = "https://example.org/guide"
+        fun surface() = store.browserScreenSurface(BrowserScreenFrame(store.uiState.value)) { false }
+        store.onWebPageStarted(id, url)
+        assertNull(surface())
+        store.onWebPageFinished(id, url, "Guide", false, false)
+        assertNull(surface())
+        store.onWebPageTextExtracted(id, url, "Page text")
+        val old = requireNotNull(surface()).controls.single { it.label == "Menu" }
+            as ai.alphacompute.nativeapp.common.screen.ScreenControl.Button
+        store.setEditingOmnibox(true)
+        assertNull(surface())
+        assertEquals(false, old.press())
+        store.setEditingOmnibox(false)
+        store.setActiveSheet(BrowserSheet.TABS)
+        assertNull(surface())
+        store.setActiveSheet(BrowserSheet.MENU)
+        store.onWebPageTextExtracted(id, url, "", sensitiveWithheld = true)
+        assertNull(surface())
+        store.onWebPageFinished(id, "https://example.org/checkout", "Checkout", false, false)
+        assertNull(surface())
+        store.openNewTab(isPrivate = true)
+        assertNull(surface())
+    }
+
+    @Test
     fun intentParserAndAgentOpenHandleViewWebSearchAndDeepLinks() = runTest {
         val viewIntent = requireNotNull(BrowserIntentParser.parse(BrowserIntentParser.ACTION_VIEW, "https://alpha.dev/os", null))
         assertEquals("https://alpha.dev/os", viewIntent.url)

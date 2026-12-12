@@ -199,7 +199,7 @@ fun BrowserScreen(
     val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
     val dockClearance = if (imeVisible) 0.dp else BROWSER_ASK_ALPHA_DOCK_CLEARANCE
 
-    if (uiState.activeSheet != BrowserSheet.NONE) {
+    if (uiState.activeSheet == BrowserSheet.TABS) {
         val coverToken = remember { Any() }
         DisposableEffect(coverToken) {
             onCoverChanged(coverToken, true)
@@ -412,6 +412,7 @@ fun BrowserScreen(
                 onDeleteBookmark = onDeleteBookmark,
                 onDeleteHistory = onDeleteHistory,
                 onClearAllHistory = onClearAllData,
+                onCoverChanged = onCoverChanged,
             )
         }
     }
@@ -578,7 +579,7 @@ private fun BrowserTopBar(
         ) {
             Icon(
                 imageVector = BrowserOgIcons.Ellipsis,
-                contentDescription = "Browser menu",
+                contentDescription = "Menu",
                 tint = palette.foreground,
                 modifier = Modifier.size(21.dp),
             )
@@ -874,6 +875,7 @@ private fun BrowserOverflowMenuOverlay(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
+                    onClickLabel = "Close menu",
                     onClick = onDismiss,
                 ),
         )
@@ -1543,9 +1545,17 @@ private fun BrowserLibraryOverlay(
     onDeleteBookmark: (String) -> Unit,
     onDeleteHistory: (String) -> Unit,
     onClearAllHistory: () -> Unit,
+    onCoverChanged: (Any, Boolean) -> Unit,
 ) {
     var clearOpen by remember(section) { mutableStateOf(false) }
     val isHistory = section == BrowserSheet.HISTORY
+    if (isHistory && clearOpen) {
+        val token = remember { Any() }
+        DisposableEffect(token) {
+            onCoverChanged(token, true)
+            onDispose { onCoverChanged(token, false) }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -1882,7 +1892,7 @@ private fun FindInPageOverlayBar(
             IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
                 Icon(
                     imageVector = BrowserOgIcons.Close,
-                    contentDescription = "Close find",
+                    contentDescription = "Close find in page",
                     tint = palette.foreground,
                     modifier = Modifier.size(18.dp),
                 )
