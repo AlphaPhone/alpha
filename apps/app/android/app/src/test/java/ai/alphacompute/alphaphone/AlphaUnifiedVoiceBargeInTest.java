@@ -674,6 +674,7 @@ public final class AlphaUnifiedVoiceBargeInTest {
  @Test public void preReadyRingBufferCoalescesIntoBurstFramesOnWsConnect() throws Exception {
   CountDownLatch readySeen = new CountDownLatch(1);
   CountDownLatch burstFrameSeen = new CountDownLatch(1);
+  CountDownLatch captureLevels = new CountDownLatch(3);
   AtomicInteger maxBinaryFrameBytes = new AtomicInteger(0);
 
   String origin = startLoopbackServer((path, headers, body, in, out) -> {
@@ -681,7 +682,7 @@ public final class AlphaUnifiedVoiceBargeInTest {
     writeHttpResponse(out, 404, "text/plain", "not found", null);
     return;
    }
-   Thread.sleep(160);
+   assertTrue("Expected multiple audio frames before WS upgrade", captureLevels.await(4, TimeUnit.SECONDS));
    upgradeWebSocket(headers, out);
    while (!Thread.currentThread().isInterrupted()) {
     WsFrame frame = readClientWsFrame(in);
@@ -709,6 +710,7 @@ public final class AlphaUnifiedVoiceBargeInTest {
   AlphaUnifiedVoiceBridge.Host host = new TestHost(origin, "valid-token", Long.MAX_VALUE, events, null, null, null) {
    @Override public void emit(String eventName, JSONObject payload) {
     super.emit(eventName, payload);
+    if ("level".equals(payload.optString("type"))) captureLevels.countDown();
     if ("ready".equals(payload.optString("type"))) readySeen.countDown();
    }
   };
