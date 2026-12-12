@@ -32,6 +32,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import java.time.Instant
 import java.time.ZoneId
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 internal class CalendarTask(application: Application) : AndroidViewModel(application) {
@@ -73,12 +74,13 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
     private val cloudProbe get() = task.cloudProbe
     private lateinit var contextPublisher: AlphaContextPublisher
     private var isActivityResumed by mutableStateOf(false)
+    private var feedRead: Job? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
         store.refreshLocalCalendar()
-        lifecycleScope.launch { store.syncRemoteSources() }
+        refreshRemote()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -89,6 +91,7 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
         task.setSession(task.agentProbe.ownerSession.value)
         lifecycleScope.launch {
             task.agentProbe.ownerSession.collect { session ->
+                feedRead?.cancel()
                 contextPublisher.clear()
                 task.setSession(session)
                 if (session != null && isActivityResumed) refreshRemote()
@@ -128,7 +131,7 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
                     onNavigatePeriod = store::navigatePeriod,
                     onSyncNow = {
                         store.refreshLocalCalendar()
-                        lifecycleScope.launch { store.syncRemoteSources() }
+                        refreshRemote()
                     },
                     onOpenEvent = { store.openEvent(it) },
                     onCloseEventDetail = store::closeEventDetail,
@@ -207,14 +210,20 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
 
     private fun refreshRemote() {
         val cloud = cloudProbe ?: return
-        cloud.connect(onConnected = {
-            if (cloud === cloudProbe && isActivityResumed) lifecycleScope.launch { store.syncRemoteSources() }
-        })
-        if (!cloud.isConnected) lifecycleScope.launch { store.syncRemoteSources() }
+        if (!isActivityResumed) return
+        fun readFeed() {
+            if (cloud !== cloudProbe || !isActivityResumed) return
+            feedRead?.cancel()
+            feedRead = lifecycleScope.launch { store.syncRemoteSources() }
+        }
+        cloud.connect(onConnected = ::readFeed)
+        if (!cloud.isConnected) readFeed()
     }
 
     override fun onPause() {
         isActivityResumed = false
+        feedRead?.cancel()
+        feedRead = null
         store.cancelDeleteEvent()
         contextPublisher.clear()
         super.onPause()

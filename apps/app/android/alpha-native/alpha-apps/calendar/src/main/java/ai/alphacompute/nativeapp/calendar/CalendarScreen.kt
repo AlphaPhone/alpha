@@ -424,6 +424,17 @@ fun CalendarScreen(
                 )
             }
 
+            val readNotice = uiState.syncStatus.readNotice
+            if (readNotice != null && !uiState.syncStatus.isSyncing) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(text = readNotice, color = palette.foreground, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onSyncNow) { Text("Retry") }
+                }
+            }
+
             uiState.statusBanner?.let { message ->
                 OgCalendarStatusPill(
                     palette = palette,
@@ -444,6 +455,7 @@ fun CalendarScreen(
                     palette = palette,
                     query = searchQuery,
                     results = searchResults,
+                    readNotice = readNotice,
                     zone = zone,
                     onOpenEvent = onOpenEvent,
                 )
@@ -468,6 +480,7 @@ fun CalendarScreen(
                         selectedDate = uiState.selectedDate,
                         today = today,
                         events = selectedDayEvents,
+                        readNotice = readNotice,
                         zone = zone,
                         onOpenEvent = onOpenEvent,
                         onTapEmptyHour = { hour -> onNewEventAtHour(uiState.selectedDate, hour) },
@@ -477,6 +490,7 @@ fun CalendarScreen(
                         selectedDate = uiState.selectedDate,
                         today = today,
                         events = uiState.events,
+                        readNotice = readNotice,
                         zone = zone,
                         onOpenEvent = onOpenEvent,
                         onSwitchToDay = { onSelectViewMode(CalendarViewMode.DAY) },
@@ -486,6 +500,7 @@ fun CalendarScreen(
                         selectedDate = uiState.selectedDate,
                         today = today,
                         events = selectedDayEvents,
+                        readNotice = readNotice,
                         zone = zone,
                         onOpenEvent = onOpenEvent,
                         onTapEmptyHour = { hour -> onNewEventAtHour(uiState.selectedDate, hour) },
@@ -1062,6 +1077,7 @@ private fun OgCalendarWeekStrip(
 
 @Composable
 private fun OgCalendarTimelineView(
+    readNotice: String?,
     palette: OgCalendarPalette,
     selectedDate: LocalDate,
     today: LocalDate,
@@ -1227,7 +1243,7 @@ private fun OgCalendarTimelineView(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = if (selectedDate == today) "Nothing scheduled today" else "Nothing scheduled",
+                            text = readNotice ?: if (selectedDate == today) "Nothing scheduled today" else "Nothing scheduled",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Normal,
                             color = palette.muted,
@@ -1350,6 +1366,7 @@ private fun OgTimelineEventCard(
 
 @Composable
 private fun OgCalendarScheduleView(
+    readNotice: String?,
     palette: OgCalendarPalette,
     selectedDate: LocalDate,
     today: LocalDate,
@@ -1409,7 +1426,7 @@ private fun OgCalendarScheduleView(
                     )
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        text = "Nothing scheduled",
+                        text = readNotice ?: "Nothing scheduled",
                         fontSize = 15.sp,
                         color = palette.muted,
                     )
@@ -1507,6 +1524,7 @@ private fun OgCalendarAgendaRow(
 
 @Composable
 private fun OgCalendarSearchResults(
+    readNotice: String?,
     palette: OgCalendarPalette,
     query: String,
     results: List<CalendarEvent>,
@@ -1537,7 +1555,7 @@ private fun OgCalendarSearchResults(
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = "No matching events",
+                text = readNotice ?: "No matching events",
                 fontSize = 14.sp,
                 color = palette.muted,
             )

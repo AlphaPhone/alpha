@@ -70,7 +70,12 @@ data class CalendarEvent(
     val conferenceUrl: String? = null,
     val repeating: Boolean = !recurrenceRule.isNullOrBlank(),
     val providerTitle: String? = null,
+    val iCalUid: String? = null,
 ) {
+    internal fun sameProviderEvent(other: CalendarEvent): Boolean =
+        source == other.source && grantId == other.grantId && calendarId == other.calendarId && eventId == other.eventId
+
+
     val fromProvider: Boolean
         get() = source == CalendarSource.DEVICE && !id.startsWith("local-ev-")
 
@@ -135,7 +140,15 @@ data class CalendarSyncStatus(
     val cloudAccountEmail: String? = null,
     val isSyncing: Boolean = false,
     val lastSyncedLabel: String? = null,
-)
+    val incomplete: Boolean = false,
+) {
+    val readNotice: String?
+        get() = when {
+            isSyncing -> "Checking calendars…"
+            incomplete -> "Some events may be missing."
+            else -> null
+        }
+}
 
 enum class CalendarDeleteScope { EVENT, OCCURRENCE, SERIES }
 
@@ -421,17 +434,14 @@ object CalendarDateMath {
         remoteEvents: List<CalendarEvent>,
     ): List<CalendarEvent> {
         val merged = LinkedHashMap<String, CalendarEvent>()
-        val signatures = HashSet<String>()
-        for (ev in deviceEvents) {
-            merged[ev.id] = ev
-            signatures += dedupeSignature(ev)
-        }
-        for (ev in remoteEvents) {
-            val sig = dedupeSignature(ev)
-            if (!merged.containsKey(ev.id) && !signatures.contains(sig)) {
-                merged[ev.id] = ev
-                signatures += sig
-            }
+        val occurrences = mutableSetOf<Triple<String, Long, Boolean>>()
+        val sources = mutableSetOf<SourceOccurrence>()
+        for (event in deviceEvents + remoteEvents) {
+            val source = SourceOccurrence(event.source, event.grantId, event.calendarId, event.eventId, event.startEpochMs)
+            if (!sources.add(source)) continue
+            val uid = event.iCalUid?.takeIf { it.isNotBlank() }
+            if (uid != null && !occurrences.add(Triple(uid, event.startEpochMs, event.isAllDay))) continue
+            merged[event.id] = event
         }
         return merged.values.sortedWith(
             compareBy<CalendarEvent> { it.startEpochMs }
@@ -440,9 +450,24 @@ object CalendarDateMath {
         )
     }
 
-    private fun dedupeSignature(event: CalendarEvent): String {
-        val startBucket = event.startEpochMs / 60_000L
-        return "${event.title.trim().lowercase(Locale.ROOT)}|$startBucket|${event.isAllDay}"
+    private data class SourceOccurrence(
+        val source: CalendarSource,
+        val grant: String?,
+        val calendar: String,
+        val event: String,
+        val start: Long,
+    )
+
+    internal fun distinctRemoteIds(events: List<CalendarEvent>): List<CalendarEvent> {
+        val counts = events.groupingBy { it.id }.eachCount()
+        if (counts.values.none { it > 1 }) return events
+        return events.map { event ->
+            if (counts[event.id] == 1) event else {
+                val fields = listOf(event.id, event.source.name, event.grantId.orEmpty(), event.calendarId, event.startEpochMs.toString())
+                val key = fields.joinToString("") { it.length.toString() + ":" + it }
+                event.copy(id = "occurrence-" + UUID.nameUUIDFromBytes(key.toByteArray()))
+            }
+        }
     }
 }
 
@@ -666,7 +691,9 @@ class CalendarStore(
         val combinedCalendars = deviceCalendarsCache + remoteCalendarsCache
         val combinedEvents = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
         _uiState.update { state ->
-            val keepSelected = state.selectedEventId?.takeIf { id -> combinedEvents.any { it.id == id } }
+            val keepSelected = state.selectedEvent?.takeIf { before ->
+                combinedEvents.any { it.id == before.id && it.sameProviderEvent(before) }
+            }?.id
             state.copy(
                 permissions = perms,
                 dataSource = CalendarDataSource.READY,
@@ -689,22 +716,24 @@ class CalendarStore(
         } catch (e: CancellationException) {
             if (request == remoteRequest) invalidateSnapshot()
             throw e
-        } catch (_: Throwable) {
-            null
+        } catch (_: Exception) {
+            CalendarRemoteSnapshot(incomplete = true)
         }
         if (request != remoteRequest) return
-        if (result == null || month != _uiState.value.visibleMonth || zone != zoneProvider()) {
+        if (month != _uiState.value.visibleMonth || zone != zoneProvider()) {
             invalidateSnapshot()
             return
         }
         val perms = systemProvider.permissionsSnapshot()
         if (perms != _uiState.value.permissions) refreshLocalCalendar()
         remoteCalendarsCache = result.calendars
-        remoteEventsCache = result.events
+        remoteEventsCache = CalendarDateMath.distinctRemoteIds(result.events)
         val combinedCalendars = deviceCalendarsCache + remoteCalendarsCache
         val combinedEvents = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
         _uiState.update { state ->
-            val keepSelected = state.selectedEventId?.takeIf { id -> combinedEvents.any { it.id == id } }
+            val keepSelected = state.selectedEvent?.takeIf { before ->
+                combinedEvents.any { it.id == before.id && it.sameProviderEvent(before) }
+            }?.id
             state.copy(
                 calendars = combinedCalendars,
                 events = combinedEvents,
@@ -720,10 +749,8 @@ class CalendarStore(
                     cloudConnected = result.cloudConnected,
                     cloudAccountEmail = result.cloudAccountEmail,
                     isSyncing = false,
-                    lastSyncedLabel = when {
-                        result.agentConnected || result.cloudConnected -> "Synced"
-                        else -> null
-                    },
+                    incomplete = result.incomplete,
+                    lastSyncedLabel = if (!result.incomplete && (result.agentConnected || result.cloudConnected)) "Synced" else null,
                 ),
             )
         }
@@ -1049,6 +1076,7 @@ class CalendarStore(
             cancellationMode = editing?.cancellationMode ?: CalendarEvent.DEFAULT_CANCELLATION_MODE,
             backedByLifeOps = isRemoteBacked,
             conferenceUrl = editing?.conferenceUrl,
+            iCalUid = editing?.iCalUid,
         )
 
         var persistedEvent: CalendarEvent? = null
@@ -1320,14 +1348,15 @@ object CalendarContextBuilder {
                 view = "calendar",
                 route = "alpha://calendar/${state.viewMode.name.lowercase(Locale.ROOT)}?date=${state.selectedDate}",
                 screen = state.viewMode.name.lowercase(Locale.ROOT),
-                summary = "${state.selectedDate}: ${formatCalendarEventCount(dayEvents.size)}",
+                summary = "${state.selectedDate}: ${state.syncStatus.readNotice ?: formatCalendarEventCount(dayEvents.size)}",
                 sensitive = false,
                 metadata = mapOf(
                     "viewMode" to state.viewMode.name.lowercase(Locale.ROOT),
                     "selectedDate" to state.selectedDate.toString(),
                     "dayEventCount" to dayEvents.size.toString(),
-                    "agentSynced" to state.syncStatus.agentConnected.toString(),
-                    "cloudSynced" to state.syncStatus.cloudConnected.toString(),
+                    "agentSynced" to (state.syncStatus.agentConnected && state.syncStatus.readNotice == null).toString(),
+                    "cloudSynced" to (state.syncStatus.cloudConnected && state.syncStatus.readNotice == null).toString(),
+                    "incomplete" to state.syncStatus.incomplete.toString(),
                 ),
             )
         }

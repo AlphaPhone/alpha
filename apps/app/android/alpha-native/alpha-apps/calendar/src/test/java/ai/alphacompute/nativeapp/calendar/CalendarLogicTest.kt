@@ -230,7 +230,7 @@ class CalendarLogicTest {
                     frame.path.startsWith(CalendarRemoteRoutes.AGENT_CALENDAR_FEED) -> BrokerResponseFrame(
                         callId = frame.callId,
                         status = 200,
-                        bodyJson = """{"state":"complete","events":[{"id":"ag-1","calendarId":"eliza","calendarSummary":"Alpha Agent","provider":"eliza","title":"Agent Standup","location":"HQ","description":"Daily sync","startAt":"2026-12-08T16:00:00Z","endAt":"2026-12-08T16:30:00Z","isAllDay":false}]}""",
+                        bodyJson = """{"state":"complete","events":[{"id":"ag-1","metadata":{"iCalUID":"standup@example.org"},"calendarId":"eliza","calendarSummary":"Alpha Agent","provider":"eliza","title":"Agent Standup","location":"HQ","description":"Daily sync","startAt":"2026-12-08T16:00:00Z","endAt":"2026-12-08T16:30:00Z","isAllDay":false}]}""",
                     )
                     frame.path.startsWith(CalendarRemoteRoutes.AGENT_CALENDAR_LIST) -> BrokerResponseFrame(
                         callId = frame.callId,
@@ -264,7 +264,7 @@ class CalendarLogicTest {
                         CloudResponseFrame(
                             frame.callId,
                             200,
-                            """{"items":[{"id":"g-99","summary":"Board Call","start":{"dateTime":"2026-12-08T18:00:00Z"},"end":{"dateTime":"2026-12-08T19:00:00Z"}},{"id":"g-dup","summary":"Agent Standup","start":{"dateTime":"2026-12-08T16:00:00Z"},"end":{"dateTime":"2026-12-08T16:30:00Z"}}]}""",
+                            """{"items":[{"id":"g-99","summary":"Board Call","start":{"dateTime":"2026-12-08T18:00:00Z"},"end":{"dateTime":"2026-12-08T19:00:00Z"}},{"id":"g-dup","iCalUID":"standup@example.org","summary":"Agent Standup","start":{"dateTime":"2026-12-08T16:00:00Z"},"end":{"dateTime":"2026-12-08T16:30:00Z"}}]}""",
                         )
                     }
                     else -> CloudResponseFrame(frame.callId, 404, "{}")
