@@ -2,6 +2,10 @@ package ai.alphacompute.nativeapp.messages
 
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
+import ai.alphacompute.nativeapp.common.ui.AlphaEntryAction
+import ai.alphacompute.nativeapp.common.ui.AlphaEntryField
+import ai.alphacompute.nativeapp.common.ui.AlphaEntryHeader
+import ai.alphacompute.nativeapp.common.ui.AlphaEntrySheet
 import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
 import ai.alphacompute.nativeapp.common.ui.ContactPhotoAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
@@ -16,6 +20,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,7 +61,7 @@ import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -68,7 +74,6 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -81,8 +86,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -105,8 +112,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun MessagesScreen(
@@ -128,9 +138,9 @@ internal fun MessagesScreen(
     onDismissSendError: () -> Unit = {},
     onDismissDigest: () -> Unit,
     onNewChatDialogChange: (Boolean) -> Unit,
-    onNewChatDraftChange: (NewChatField, String) -> Unit,
+    onNewChatDraftChange: (NewChatField, String) -> NewChatDraft?,
     onAttachSheetChange: (Boolean) -> Unit,
-    onStartChat: (name: String, phone: String, initialMessage: String) -> Unit,
+    onStartChat: (name: String, phone: String, initialMessage: String) -> Boolean,
     onRequestPermissions: () -> Unit = {},
 ) {
     val activeThread = uiState.activeThread
@@ -184,6 +194,7 @@ internal fun MessagesScreen(
         NewChatDialog(
             owner = requireNotNull(uiState.draftOwner),
             draft = draft,
+            visible = visible,
             recipientError = uiState.lastSendError,
             mounts = mounts,
             onDraftChange = onNewChatDraftChange,
@@ -1193,98 +1204,144 @@ private fun MessageComposerBar(
 private fun NewChatDialog(
     owner: String,
     draft: NewChatDraft,
+    visible: Boolean,
     recipientError: String?,
     mounts: MessagesScreenMounts,
-    onDraftChange: (NewChatField, String) -> Unit,
+    onDraftChange: (NewChatField, String) -> NewChatDraft?,
     onDismiss: () -> Unit,
-    onCreate: (name: String, phone: String, initialMessage: String) -> Unit,
+    onCreate: (name: String, phone: String, initialMessage: String) -> Boolean,
 ) {
-    val editor = rememberNewChatEditor(owner, draft, onDraftChange)
-    val valid = CarrierSend.recipients(draft.phoneNumber.ifBlank { draft.recipient }) != null
+    val editor = rememberNewChatEditor(owner, draft, visible, onDraftChange)
+    if (!visible) return
+    val latestDraft by rememberUpdatedState(draft)
+    val scope = key(editor) { rememberCoroutineScope() }
     fun discard() {
-        editor.edit("", emptyList())
-        onDismiss()
+        if (!editor.ready && editor.failure != null) {
+            onDismiss()
+            return
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            if (editor.discardNewChat() && latestDraft === draft) onDismiss()
+        }
     }
-    val layouts = remember(draft.visit) { mutableMapOf<View, NewChatLayout>() }
-    fun layoutOf(view: View) = layouts.getOrPut(view) { NewChatLayout(draft.visit, view) }
-    fun report(layout: NewChatLayout) {
-        if (layout.attached) mounts.newChat(layout.drawn(draft))
-    }
-    AlertDialog(
-        onDismissRequest = ::discard,
-        title = {
-            val view = LocalView.current
-            val layout = layoutOf(view)
-            DisposableEffect(layout, mounts) {
-                layout.attached = true
-                onDispose {
-                    layout.attached = false
-                    layouts.remove(view, layout)
-                    mounts.retireNewChat(layout.mount)
-                }
+    AlphaEntrySheet(
+        onDismiss = onDismiss,
+        allowDismiss = { editor.mayLeave(latestDraft) },
+    ) {
+        val view = LocalView.current
+        val layout = remember(editor, view) {
+            NewChatLayout(draft.visit, view, { editor.canSave }, { editor.mayLeave(latestDraft) })
+        }
+        fun report() {
+            if (layout.attached) mounts.newChat(layout.drawn(draft))
+        }
+        DisposableEffect(layout, mounts) {
+            layout.attached = true
+            onDispose {
+                layout.attached = false
+                mounts.retireNewChat(layout.mount)
             }
-            SideEffect { report(layout) }
-            Text("New conversation", modifier = Modifier.onGloballyPositioned {
-                layout.title.coordinates = it
-                report(layout)
-            })
-        },
-        text = {
-            val layout = layoutOf(LocalView.current)
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                editor.failure?.let { failure ->
-                    Text(failure, color = MaterialTheme.colorScheme.error)
-                    TextButton(onClick = editor::retry) { Text("Retry") }
-                }
-                if (recipientError != null) Text(recipientError, color = MaterialTheme.colorScheme.error)
-                for (field in NewChatField.entries) {
-                    val multiline = field == NewChatField.MESSAGE
-                    OutlinedTextField(
-                        value = draft.value(field),
-                        readOnly = !editor.ready,
-                        isError = field == NewChatField.PHONE_NUMBER && draft.phoneNumber.isNotBlank() && !valid,
-                        onValueChange = { value ->
-                            editor.edit(draft.edit(field, value).encodeFields(), emptyList())
-                            onDraftChange(field, value)
-                        },
-                        label = { Text(field.label) },
-                        supportingText = if (field == NewChatField.PHONE_NUMBER) {
-                            { Text(if (!valid) "Enter a phone number. Separate group numbers with commas." else "Add group numbers with commas.") }
-                        } else null,
-                        singleLine = !multiline,
-                        maxLines = if (multiline) 3 else 1,
-                        modifier = Modifier.onGloballyPositioned {
-                            layout.fields.getValue(field).coordinates = it
-                            report(layout)
-                        },
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
+        }
+        SideEffect { report() }
+        NewConversationSheetContent(
+            draft = draft,
+            ready = editor.ready && editor.conflict == null && !editor.discarding,
+            canContinue = editor.mayLeave(draft),
+            error = editor.failure ?: recipientError,
+            onEdit = { field, value ->
+                if (!editor.discarding) onDraftChange(field, value)?.let { editor.edit(it.encodeFields(), emptyList()) }
+            },
+            onCancel = ::discard,
+            onContinue = {
+                if (latestDraft === draft && editor.mayLeave(draft) &&
                     onCreate(draft.recipient, draft.phoneNumber, draft.message)
+                ) {
                     editor.edit("", emptyList())
-                },
-                enabled = valid && editor.ready && editor.conflict == null,
-            ) {
-                Text("Continue")
+                }
+            },
+            controlModifier = { field ->
+                Modifier.onGloballyPositioned {
+                    val control = if (field == null) layout.cancel else layout.fields.getValue(field)
+                    control.coordinates = it
+                    report()
+                }
+            },
+            titleModifier = Modifier.onGloballyPositioned {
+                layout.title.coordinates = it
+                report()
+            },
+            retry = if (editor.failure == null || editor.discarding) null else editor::retry,
+        )
+    }
+}
+
+@Composable
+internal fun NewConversationSheetContent(
+    draft: NewChatDraft,
+    ready: Boolean,
+    error: String?,
+    onEdit: (NewChatField, String) -> Unit,
+    onCancel: () -> Unit,
+    onContinue: () -> Unit,
+    controlModifier: (NewChatField?) -> Modifier = { Modifier },
+    titleModifier: Modifier = Modifier,
+    retry: (() -> Unit)? = null,
+    canContinue: Boolean = true,
+) {
+    val colors = MaterialTheme.colorScheme
+    val valid = CarrierSend.recipients(draft.phoneNumber.ifBlank { draft.recipient }) != null
+    Column(
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+            .padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
+    ) {
+        AlphaEntryHeader(
+            "New conversation", onCancel, titleModifier, controlModifier(null), MESSAGES_CANCEL_NEW_CHAT_LABEL,
+        )
+        Surface(shape = RoundedCornerShape(20.dp), color = colors.surfaceContainerHigh) {
+            Column {
+                AlphaEntryField(
+                    value = draft.phoneNumber,
+                    onValueChange = { onEdit(NewChatField.PHONE_NUMBER, it) },
+                    label = NewChatField.PHONE_NUMBER.label,
+                    icon = Icons.Outlined.Call,
+                    modifier = controlModifier(NewChatField.PHONE_NUMBER),
+                    readOnly = !ready,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Next),
+                )
+                HorizontalDivider(Modifier.padding(start = 48.dp), color = colors.outlineVariant)
+                AlphaEntryField(
+                    value = draft.recipient,
+                    onValueChange = { onEdit(NewChatField.RECIPIENT, it) },
+                    label = NewChatField.RECIPIENT.label,
+                    placeholder = "Name (optional)",
+                    icon = Icons.Outlined.Person,
+                    modifier = controlModifier(NewChatField.RECIPIENT),
+                    readOnly = !ready,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                )
             }
-        },
-        dismissButton = {
-            val layout = layoutOf(LocalView.current)
-            TextButton(
-                onClick = ::discard,
-                modifier = Modifier.onGloballyPositioned {
-                    layout.cancel.coordinates = it
-                    report(layout)
-                },
-            ) {
-                Text(MESSAGES_CANCEL_NEW_CHAT_LABEL)
-            }
-        },
-    )
+        }
+        if (error != null) {
+            Text(error, Modifier.padding(top = 8.dp), color = colors.error, style = MaterialTheme.typography.bodyMedium)
+            if (retry != null) TextButton(onClick = retry) { Text("Retry") }
+        } else if (draft.phoneNumber.isNotBlank() && !valid) {
+            Text("Check the number. Separate numbers with commas.", Modifier.padding(top = 8.dp),
+                color = colors.error, style = MaterialTheme.typography.bodyMedium)
+        }
+        Spacer(Modifier.height(12.dp))
+        Surface(shape = RoundedCornerShape(20.dp), color = colors.surfaceContainerHigh) {
+            AlphaEntryField(
+                value = draft.message,
+                onValueChange = { onEdit(NewChatField.MESSAGE, it) },
+                label = NewChatField.MESSAGE.label,
+                modifier = controlModifier(NewChatField.MESSAGE),
+                readOnly = !ready,
+                multiline = true,
+            )
+        }
+        Spacer(Modifier.height(20.dp))
+        AlphaEntryAction("Continue", enabled = valid && ready && canContinue, onClick = onContinue)
+    }
 }
 
 private class MessageListLayout(private val view: View) {
@@ -1338,14 +1395,20 @@ private class MessageReplyLayout(
     }
 }
 
-private class NewChatLayout(visit: NewChatVisit, private val view: View) {
+private class NewChatLayout(
+    visit: NewChatVisit,
+    private val view: View,
+    canEdit: () -> Boolean,
+    canDismiss: () -> Boolean,
+) {
     var attached = false
-    val title = control()
-    val fields = NewChatField.entries.associateWith { control() }
-    val cancel = control()
+    val title = control { true }
+    val fields = NewChatField.entries.associateWith { control(canEdit) }
+    val cancel = control(canDismiss)
     val mount = MountedNewChat(visit, title.mount)
 
-    private fun control() = MessageControlLayout(view, { it.fullyVisibleIn(view) }) { attached }
+    private fun control(available: () -> Boolean) =
+        MessageControlLayout(view, { it.fullyVisibleIn(view) }) { attached && available() }
 
     fun drawn(draft: NewChatDraft) = DrawnNewChat(mount, draft, fields.mapValues { it.value.mount }, cancel.mount)
 }

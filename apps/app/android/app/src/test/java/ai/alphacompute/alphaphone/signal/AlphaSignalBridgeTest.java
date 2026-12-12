@@ -10,6 +10,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 
 import android.app.Application;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -552,11 +553,61 @@ public final class AlphaSignalBridgeTest {
         String request = buildHttp("GET", "/status", "127.0.0.1:" + session.port(),
             "Bearer " + session.bearerToken(), null, null);
         var response = sendRaw(session.port(), request);
-        assertEquals(401, response.status);
-        assertEquals("SESSION_RETIRED", new JSONObject(response.body).getString("code"));
+        assertEquals(409, response.status);
+        JSONObject conflict = new JSONObject(response.body);
+        assertEquals("SESSION_RETIRED", conflict.getString("code"));
+        assertFalse(conflict.has("connected"));
+        assertFalse(conflict.has("aci"));
         assertEquals(2, checks.get());
-        assertEquals(401, sendRaw(session.port(), request).status);
+        assertEquals(409, sendRaw(session.port(), request).status);
         assertEquals(3, checks.get());
+
+        String host = "127.0.0.1:" + session.port();
+        String events = "/events?after=0&limit=50";
+        var retired = sendRaw(session.port(), buildHttp("GET", events, host, "Bearer " + session.bearerToken(), null, null));
+        assertEquals(409, retired.status);
+        JSONObject denied = new JSONObject(retired.body);
+        assertEquals("SESSION_RETIRED", denied.getString("code"));
+        assertFalse(denied.has("events"));
+        assertEquals(4, checks.get());
+
+        var unauthenticated = sendRaw(session.port(), buildHttp("GET", events, host, null, null, null));
+        assertEquals(401, unauthenticated.status);
+        assertEquals("UNAUTHORIZED", new JSONObject(unauthenticated.body).getString("code"));
+        assertEquals(4, checks.get());
+    }
+
+    @Test
+    public void anAcceptedPeerRetiresDuringHeadersEvenIfThePortIsReused() throws Exception {
+        var first = bridge.startSession();
+        String request = buildHttp("GET", "/events?after=0&limit=50", "127.0.0.1:" + first.port(),
+            "Bearer " + first.bearerToken(), null, null);
+        var in = new ByteArrayInputStream(request.getBytes(StandardCharsets.US_ASCII)) {
+            @Override public synchronized int read() {
+                if (available() == 1) bridge.stop();
+                return super.read();
+            }
+        };
+        var out = new ByteArrayOutputStream();
+        bridge.serveRequest(in, out, first);
+        assertFalse(bridge.isRunning());
+        String reply = out.toString(StandardCharsets.UTF_8.name());
+        assertTrue(reply.startsWith("HTTP/1.1 409 "));
+        assertTrue(reply.contains("SESSION_RETIRED"));
+        assertFalse(reply.contains("WWW-Authenticate"));
+        assertFalse(reply.contains("\"events\""));
+
+        bridge = new AlphaSignalBridge(new FakeSignalBackend(store));
+        var fresh = bridge.startSession();
+        var stale = new AlphaSignalBridge.Session(fresh.port(), fresh.baseUrl(), first.bearerToken());
+        String host = "127.0.0.1:" + fresh.port();
+        String oldRequest = buildHttp("GET", "/status", host, "Bearer " + first.bearerToken(), null, null);
+        out.reset();
+        bridge.serveRequest(new ByteArrayInputStream(oldRequest.getBytes(StandardCharsets.US_ASCII)), out, stale);
+        assertTrue(out.toString(StandardCharsets.UTF_8.name()).startsWith("HTTP/1.1 409 "));
+        assertEquals(401, sendRaw(fresh.port(), oldRequest).status);
+        assertEquals(200, sendRaw(fresh.port(), buildHttp("GET", "/status", host,
+            "Bearer " + fresh.bearerToken(), null, null)).status);
     }
 
     @Test
