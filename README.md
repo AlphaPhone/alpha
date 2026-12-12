@@ -307,7 +307,14 @@ The same command accepts one of the following journeys in place of
 emulator and start with a fresh Ask Alpha chat. Use empty test accounts
 and the English UI. The draft checks open the editor, ask Core to name its
 visible controls, then compare the Android text fields before and after
-the fill. The draft stays open. The checks never press Save, Start or Allow.
+the fill. The draft stays open. The checks never press Save, Continue or Allow.
+
+Calendar, Reminders and Contacts require the owner's decision. Wait until
+the driver reports that it sees the expected review on the emulator.
+Check the field, proposed value and app before deciding. The driver never
+presses Approve or Decline. A pass requires the matching review, a new
+receipt for that draft and the value in the target field alone. An
+unanswered review, a refusal or a changed foreground cannot pass.
 
 | Journey | Starting screen | Expected change |
 | --- | --- | --- |
@@ -316,9 +323,9 @@ the fill. The draft stays open. The checks never press Save, Start or Allow.
 | `live-settings-local-ai` | Alpha OS Settings hub with Local AI visible and Core connected | Ask Alpha opens Local AI, identifies the status controls and returns to the hub without changing models |
 | `live-phone-keypad` | Empty Recents | Keypad opens with no number entered |
 | `live-browser-library` | Empty new tab with no saved pages | Menu opens, then Library shows the empty bookmarks page |
-| `live-calendar-draft` | Empty day | New event with Title set to Planning |
-| `live-reminders-draft` | Overview with zero counts | New reminder with Title set to Check calendar |
-| `live-contacts-draft` | No contacts yet | New contact with Name set to Kelly |
+| `live-calendar-draft` | Today with an empty visible timeline, including when both the banner and timeline warn of missing events | New event with Title set to Planning after review |
+| `live-reminders-draft` | Overview with zero counts | New reminder with Title set to Check calendar after review |
+| `live-contacts-draft` | No contacts yet | New contact with Name set to Kelly after review |
 | `live-messages-draft` | Messages access off | New conversation with Recipient set to Alex |
 | `live-photos-albums` | Empty Library | Albums shows No albums |
 | `live-workflows-filters` | All workflows with no search | Filters opens, Search routines receives Morning and Clear search removes it |
@@ -340,7 +347,7 @@ sit above the visible Android keyboard. The editor must focus and the keyboard
 must open before the first keystroke, without a second tap. The driver leaves navigation and
 keyboard preferences untouched.
 
-These checks stop if Ask Alpha presents a review or retry. A missing
+These checks stop if Ask Alpha presents an unexpected review or a retry. A missing
 control, a successful reply without the expected app state, or an edit
 to another visible field fails the journey.
 

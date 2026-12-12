@@ -604,7 +604,9 @@ async function inFront(adb: Adb, app: LiveApp) {
   return top.includes(" u0 " + component + " ");
 }
 
-async function liveWindow(adb: Adb, pkg: string) {
+type DraftReview = { readonly title: string; readonly detail: string };
+
+async function liveWindow(adb: Adb, pkg: string, expected?: DraftReview) {
   const xml = await adb.host(["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => "");
   if (!xml.includes("</hierarchy>")) return undefined;
   const nodes = [...windowNodes(xml)].filter((node) => node.sized && node.pkg === pkg);
@@ -612,8 +614,21 @@ async function liveWindow(adb: Adb, pkg: string) {
   if (pkg === ALPHA_PACKAGE && nodes.some((node) => node.label === "Try again")) {
     throw new Error("Core could not complete the turn and offered a retry. No retry was submitted.");
   }
+  const decisions = nodes.filter(({ label }) => /^(Approve|Decline)$/iu.test(label));
+  const review = pkg === ALPHA_PACKAGE && decisions.length > 0;
+  if (review) {
+    const visible = nodes.filter(({ label }) => label !== "");
+    const index = visible.findIndex(({ label }) => label === expected?.title);
+    if (!expected || index < 0 || visible[index + 1]?.label !== expected.detail
+      || decisions.length !== 2 || visible[index + 2] !== decisions[0] || visible[index + 3] !== decisions[1]
+      || decisions[0]?.label !== "Decline" || decisions[1]?.label !== "Approve"
+      || !decisions.every(({ attrs }) => attrs.includes('class="android.widget.Button"')
+        && attrs.includes('enabled="true"') && attrs.includes('clickable="true"'))) {
+      throw new Error("Unexpected review. Leave it untouched.");
+    }
+  }
   if (pkg === ALPHA_PACKAGE && nodes.some(({ label, description, text, attrs }) =>
-    /^(?:Clear reply or edit|Remove .+|Screen off|Private screen|Approve|Decline|Not now|Close attachments)$/iu.test(label)
+    /^(?:Clear reply or edit|Remove .+|Screen off|Private screen|Not now|Close attachments)$/iu.test(label)
     || /:id\/alpha_overlay_(?:attachments_strip|quote_bar|screen_chip)"/u.test(attrs)
     || (text !== "" && text === description && attrs.includes('class="android.widget.TextView"') && attrs.includes('clickable="true"')))) {
     throw new Error("Ask Alpha has a pending action, attachment, quote, edit or private screen. Leave it untouched.");
@@ -630,7 +645,7 @@ async function liveWindow(adb: Adb, pkg: string) {
       && node.attrs.includes(`:id/${id}"`) && node.attrs.includes('enabled="true"') && node.attrs.includes('clickable="true"'));
     return matches.length === 1 ? matches[0] : undefined;
   };
-  return { labels, has, button, field, fields };
+  return { labels, has, button, field, fields, review };
 }
 
 type LiveWindow = NonNullable<Awaited<ReturnType<typeof liveWindow>>>;
@@ -639,7 +654,7 @@ const world = ({ has, fields }: LiveWindow) => fields.length === 0 && has("No ci
 const cityPicker = ({ has, field }: LiveWindow) => has("Add city") && has("Close add city") && field?.text === "" && !has("Clear search");
 const london = ({ has, field }: LiveWindow) => has("Close add city") && field?.text === "London" && has("Clear search") && has("London");
 type Matches = (ui: LiveWindow) => boolean;
-type LiveStep = { readonly prompt: string; readonly after: Matches; readonly reply: RegExp; readonly privateDraft?: string };
+type LiveStep = { readonly prompt: string; readonly after: Matches; readonly reply: RegExp; readonly privateDraft?: string; readonly review?: DraftReview };
 type LiveJourney = { readonly id: string; readonly app: LiveApp; readonly criterion: string; readonly initial: Matches; readonly steps: readonly LiveStep[] };
 
 const clockSteps = [
@@ -665,7 +680,7 @@ async function confirmWindow(phone: NativePhone, app: LiveApp, matches: Matches,
   if (!confirmed) throw new Error(reason + " " + stage);
 }
 
-async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion }: LiveJourney): Promise<NativeOutcome> {
+async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion }: LiveJourney, ctx: CliContext): Promise<NativeOutcome> {
   const { adb } = phone;
   const recordTyping = !(app in unlinked);
   const readCore = () => liveWindow(adb, ALPHA_PACKAGE);
@@ -718,16 +733,27 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     const send = draft?.button("Send");
     const keyboard = await keyboardFrame();
     if ((recordTyping && !screenshot) || !send || !draft?.field || !await inFront(adb, app)) return fail("No exact Core draft for " + prompt);
-    if (privateDraft && [open, draft].some((ui) => ui?.labels.some((text) => step.reply.test(text)))) {
+    if ((privateDraft || step.review) && [open, draft].some((ui) => ui?.labels.some((text) => step.reply.test(text)))) {
       return fail("The previous chat already shows a draft receipt.");
     }
     if (!keyboard || Math.max(draft.field.bottom, send.bottom) > keyboard[1]) return fail("The draft and Send must be above a visible keyboard.");
     await tap(adb, send);
+    let reviewSeen = false;
+    let reviewClosed = false;
     const answer = await waitFor(async () => {
-      const ui = await readCore();
+      if (step.review && !await inFront(adb, app)) throw new Error(app + " lost the foreground during review.");
+      const ui = await liveWindow(adb, ALPHA_PACKAGE, reviewClosed ? undefined : step.review);
+      if (ui?.review) {
+        if (!ui.has("Ask Alpha sheet") || !ui.has("Stop")) throw new Error("Unexpected review outside the current turn.");
+        if (!reviewSeen && !ctx.json) ctx.io.writeErr(`Waiting for your decision on the emulator for ${app}. The driver will leave the review untouched.\n`);
+        reviewSeen = true;
+        return undefined;
+      }
+      if (reviewSeen && ui?.has("Ask Alpha sheet")) reviewClosed = true;
       if (!ui || !ui.has("Talk") || ui.has("Stop") || ui.has("Thinking")) return undefined;
-      if (privateDraft) {
-        if (ui.labels.some((text) => text.includes(privateDraft))) throw new Error("Core echoed the private draft.");
+      if (privateDraft || step.review) {
+        if (privateDraft && ui.labels.some((text) => text.includes(privateDraft))) throw new Error("Core echoed the private draft.");
+        if (step.review && !reviewClosed) throw new Error("No matching owner review was observed for the draft.");
         const messages = ui.labels.slice(ui.labels.lastIndexOf("Ask Alpha messages") + 1, ui.labels.lastIndexOf("Add attachment"));
         if (!empty(ui) || !ui.has("Ask Alpha messages") || !ui.has("Add attachment") || !step.reply.test(messages.at(-1) ?? "")) return undefined;
         return { matches: true, minimize: ui.button("Minimize chat") };
@@ -737,6 +763,7 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
       if (!reply || reply === "Add attachment" || reply === "Talk") return undefined;
       return { matches: step.reply.test(reply), minimize: ui.button("Minimize chat") };
     }, phone.replyMs);
+    if (reviewSeen && !reviewClosed) return fail("Still waiting for the owner’s decision. The review was left untouched.");
     if (!answer?.matches || !answer.minimize) return fail("No new matching Core response for " + prompt);
     await tap(adb, answer.minimize);
     await confirmWindow(phone, app, step.after, "after " + prompt);
@@ -748,18 +775,31 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
   return pass(criterion + ". Every turn showed the draft and Send above the keyboard with gesture navigation enabled.", screenshot);
 }
 
+const calendarDay: Matches = ({ has, labels, fields }) => {
+  if (fields.length !== 0 || !has("Open month picker") || !has("New event") || has("Save") || has("Checking calendars…")
+    || has("Today") || !labels.some((label) => label.endsWith(", today"))) return false;
+  const notices = labels.filter((label) => label === "Some events may be missing.").length;
+  return has("Nothing scheduled today") ? notices === 0 && !has("Retry") : notices === 2 && has("Retry");
+};
+
 function draftJourney(app: DraftApp, initial: Matches, open: string, form: readonly string[],
   count: number, label: string, value: string): LiveJourney {
   const draft = (expected: string): Matches => ({ has, fields }) => form.every(has) && fields.length === count
     && fields.every((field, index) => field.text === (index === 0 ? expected : "") && field.attrs.includes('enabled="true"'))
     && (!fields[0]?.description || fields[0].description === label);
+  const fill = { prompt: "Fill " + label + " with " + value, after: draft(value) };
+  const receipt = { Calendar: /^Filled the event draft\.$/, Contacts: /^Filled the contact draft\.$/, Reminders: /^Filled the reminder draft\.$/ };
+  const last = app === "Messages" ? { ...fill, reply: /^Done\.$/ } : {
+    ...fill, reply: receipt[app],
+    review: { title: `Fill “${label}”`, detail: `${value}\n\n${app}\n\nThis edits “${label}” in the open draft. It won’t save it.` },
+  };
   return {
     id: "live-" + app.toLowerCase() + "-draft", app, initial,
-    criterion: `Ask Alpha opens ${open} in ${app}, names ${label}, and fills only that field without saving or sending`,
+    criterion: `Ask Alpha opens ${open} in ${app}, names ${label}, and fills only that field${app === "Messages" ? "" : " after owner review"} without saving or sending`,
     steps: [
       { prompt: "Press " + open, reply: /^Done\.$/, after: draft("") },
       { prompt: "What controls are visible", reply: new RegExp("Visible controls include [^\\n]*\\b" + label + "\\b", "u"), after: draft("") },
-      { prompt: "Fill " + label + " with " + value, reply: /^Done\.$/, after: draft(value) },
+      last,
     ],
   };
 }
@@ -906,7 +946,7 @@ const liveJourneys: readonly LiveJourney[] = [
   },
   { id: "live-clock-city", app: "Clock", initial: alarms, steps: clockSteps,
     criterion: "Ask Alpha reads Clock, opens World and Add city, identifies the panel and field, and fills Search cities with London without adding a city" },
-  draftJourney("Calendar", ({ has }) => has("Open month picker") && has("New event") && has("Nothing scheduled today") && !has("Save"),
+  draftJourney("Calendar", calendarDay,
     "New event", ["Cancel", "Save", "Date", "Later start"], 3, "Title", "Planning"),
   draftJourney("Reminders", ({ has, labels }) => has("New reminder") && has("Today") && has("Scheduled") && !has("Save")
     && labels.filter((text) => text === "0").length >= 5 && !labels.some((text) => /^[1-9]\d*$/.test(text)),
@@ -914,7 +954,7 @@ const liveJourneys: readonly LiveJourney[] = [
   draftJourney("Contacts", ({ has }) => has("No contacts yet") && has("New contact") && !has("Save"),
     "New contact", ["Cancel", "New contact", "Save", "Mobile"], 8, "Name", "Kelly"),
   draftJourney("Messages", ({ has }) => has("Messages access off") && has("Start chat") && !has("New conversation"),
-    "Start chat", ["New conversation", "Cancel", "Start"], 3, "Recipient", "Alex"),
+    "Start chat", ["New conversation", "Cancel", "Continue"], 3, "Recipient", "Alex"),
   {
     id: "live-photos-albums", app: "Photos", criterion: "Ask Alpha switches an empty library to Albums",
     initial: ({ has }) => has("No photos") && has("Albums") && has("Library") && !has("No albums"),
@@ -935,7 +975,7 @@ export async function runQaNative(flags: FlagValues<typeof nativeFlags>, ctx: Cl
     return { ok: false, exitCode: 2, message: `Use --only ${live.id} with --serial emulator-<port> on a disposable API 36 emulator and the live agent enabled.` };
   }
   const criteria: readonly NativeCriterion[] = live
-    ? [{ id: live.id, criterion: live.criterion, needsAgent: true, run: (phone) => walkLive(phone, live) }]
+    ? [{ id: live.id, criterion: live.criterion, needsAgent: true, run: (phone) => walkLive(phone, live, ctx) }]
     : NATIVE_CRITERIA;
   const unknown = (wanted ?? []).filter((id) => !criteria.some((one) => one.id === id));
   if (unknown.length > 0) return { ok: false, exitCode: 2, message: `No criterion ${unknown.join(", ")}; known: ${[...NATIVE_CRITERIA, ...liveJourneys].map((one) => one.id).join(", ")}.` };
