@@ -78,7 +78,7 @@ import { TelegramDesk } from "../telegram/desk.vibe"
 import { agentWarmUp } from "./warm-up.vibe"
 import { type Locating, heldForTurn } from "./locating.vibe"
 import { type ContactAttachmentScope, contactFileSendCurrent, contactFileTargetCurrent } from "./contact-attachments.vibe"
-import { type Attached, type Board, type BrowserPageOffer, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type StoredNotice, Talk, keepUpTo, recentVoiceTurnsPayload, talk } from "./talk.vibe"
+import { type Attached, type Board, type BrowserPageOffer, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type Seen, type StoredNotice, Talk, keepUpTo, recentVoiceTurnsPayload, talk } from "./talk.vibe"
 import { Views, carried, carriedAloud, delivery, handoffs, openingReceipt, pageIn, preparedIn, resendWithoutMode } from "./views.vibe"
 import { attachmentAuthority, dropFiles, readFiles, rememberFiles, retireTranscript, sameBinding, stageFiles } from "./attachments.vibe"
 import { readMessage, readPage } from "./read-aloud.vibe"
@@ -285,6 +285,16 @@ function replied(turn: number, result: TurnResult | undefined, untold: readonly 
   if (result.kind === "AgentFailed") return isCloudFundsRefusal(result) || result.code === "allowance_exhausted" ? { type: "failed", turn, kind: "OutOfFunds" } : failed(result.reply, result.code)
   if (result.kind === "StoppedByOwner") return { type: "stop", turn }
   return { type: "failed", turn, kind: "OtherFailure" }
+}
+
+function replyEndingChange(ending: Reply.Event, result: TurnResult | undefined, messageId: string | undefined): Partial<Seen> {
+  const keepStreamed = ending.type === "stop" || (ending.type === "failed" && !Reply.refusedBeforeOutput(ending.kind))
+  return {
+    ...(keepStreamed ? {} : { reply: "", replyUntold: [] }), label: "", steps: [],
+    ...(ending.type === "failed" ? { failure: {
+      kind: ending.kind, fix: fixOf(result), waitMs: waitOf(result), cutOff: cutOffOf(result), ...(messageId === undefined ? {} : { messageId }),
+    } } : {}),
+  }
 }
 
 function fixOf(result: TurnResult | undefined): Reply.Fix {
@@ -1117,9 +1127,10 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const staged = stage?.ticket === ticket && (contactDraft !== undefined
       ? stage.contactDraft === contactDraft && stage.binding.owner === seat.number && stage.binding.conversation === chats.chosen
       : request === undefined && stage.contactDraft === undefined && stage.hold === composer.hold && sameBinding(stage.binding, composer.binding)) ? stage : undefined
-    const { files = [], transcript, authority, mail } = staged ?? {}
+    const files = staged?.files ?? []
     const quoted = board.line(chats.chosen, held.quote)
-    if (known === undefined || (text === "" && files.length === 0 && !held.mail && !held.transcript) || (held.quote > 0 && quoted === undefined) || files.length !== (contactDraft?.files.length ?? held.files)) {
+    const expectedFiles = contactDraft?.files.length ?? held.files
+    if (known === undefined || (text.trim() === "" && files.length === 0 && !held.mail && !held.transcript) || (held.quote > 0 && quoted === undefined) || expectedFiles !== files.length) {
       return try endRefused(queue, ticket, false)
     }
     if (controller.conversation?.id !== known.record.id) try ignore(tryPromise(() => controller.bind(known.record)))
@@ -1127,22 +1138,24 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const enrolled = context.sensitive ? undefined : try review.session()
     const messageTarget = enrolled === undefined ? undefined : try review.messageTarget()
     // spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view"
-    const plainWords = request === undefined && !held.mail && !held.transcript && files.length === 0 && quoted === undefined ? text : undefined
-    const mayAskFiles = enrolled !== undefined && told && plainWords !== undefined
+    const mayAskFiles = enrolled !== undefined && request === undefined && told && !held.mail && !held.transcript && files.length === 0 && quoted === undefined
     const requestedFiles = mayAskFiles && viewOf(context.showing) === "files" ? try review.filesContext() : undefined
     const outsideOrigin = mayAskFiles && viewOf(context.showing) !== "files" ? try review.filesOrigin() : undefined
     const voicemail = enrolled === undefined ? undefined : try review.voicemailTarget()
     try ignore(reply.send({ type: "begin", turn: ticket }))
     board.change({ steps: [] })
+    const transcript = staged?.transcript
     const attachedPage = sameBinding(board.snapshot().page?.binding, composer.binding) ? board.snapshot().page : undefined
     const effectiveTold = try ensureOptionalFieldsSupport(told, held.mail || held.transcript || attachedPage !== undefined)
-    const mailReview = try reviewedEmailForSend(held.mail, mail, effectiveTold)
+    const mailReview = try reviewedEmailForSend(held.mail, staged?.mail, effectiveTold)
     if (!mailReview.ok) return try endRefused(queue, ticket, true)
+    const authority = staged?.authority
     const observed = files.length === 0 ? undefined : try attachmentAuthority()
     if (files.length > 0 && (authority === undefined || observed === undefined || !Attachments.sameArchiveAuthority(authority, observed))) {
       board.change({ attachmentNotice: "Could not verify the owner for these attachments. Try again." })
       return try endRefused(queue, ticket, true)
     }
+    const plainWords = request === undefined && !held.mail && !held.transcript && files.length === 0 && quoted === undefined ? text : undefined
     // spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"
     const pendingBeforeTurn = try turnReviews(board, chats.chosen, known.record.id, context.revision, context.sensitive, effectiveTold)
     const { metadata: screen, captured, sms, attachment: openFile } = try screenTold(effectiveTold, context, pendingBeforeTurn.summaries.length > 0, transcript?.offered, mailReview.email, attachedPage?.offered, attachedPage === undefined ? plainWords : undefined)
@@ -1150,13 +1163,14 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const inboxDraft = screen?.screen?.view === "inbox" ? inboxDraftOnScreen() : undefined
     const selected = screen?.observation?.selectedObject
     const owns = try ownsSeat(board, seat)
+    const checkedOwner = owns ? seat?.authority : undefined
     const current = try conversation.get()
     const currentComposer = try (try Composer.Machine).get()
     const exactNote = sameStagedTranscript(transcript, staged, board, composer, currentComposer, current, selected)
     const { exact, carried } = structuredAttachmentsReady(held, exactNote, screen, current.context.sensitive, effectiveTold)
     const onContact = contact === undefined || (staged === board.staged
       && board.snapshot().contactDraft === contactDraft && (try contactFileSendCurrent(contact)))
-    if (!owns || !exact || !carried || !onContact || (authority !== undefined && !Attachments.sameArchiveAuthority(authority, seat.authority)) ||
+    if (!owns || !exact || !carried || !onContact || (authority !== undefined && (checkedOwner === undefined || !Attachments.sameArchiveAuthority(authority, checkedOwner))) ||
       !Conversation.canFinish(current, ticket) || current.turn.stopping || current.context.revision !== context.revision || (try history.get()).chosen !== chats.chosen) {
       if (!exact && transcript !== undefined) try retireTranscript(transcript)
       return try endRefused(queue, ticket, true, Conversation.canRefuse(current, ticket))
@@ -1322,13 +1336,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     }
     const ending = replied(ticket, result, untold)
     if (ending.type === "failed" && ending.kind === "OutOfFunds") try allowanceSpent(chargedTo)
-    const keepStreamed = ending.type === "stop" || (ending.type === "failed" && !Reply.refusedBeforeOutput(ending.kind))
-    show(ending, () => board.change({
-      ...(keepStreamed ? {} : { reply: "", replyUntold: [] }), label: "", steps: [],
-      ...(ending.type === "failed" ? { failure: {
-        kind: ending.kind, fix: fixOf(result), waitMs: waitOf(result), cutOff: cutOffOf(result), ...(messageId === undefined ? {} : { messageId }),
-      } } : {}),
-    }))
+    show(ending, () => board.change(replyEndingChange(ending, result, messageId)))
     const pendingShow = shown
     if (pendingShow !== undefined) try promise(() => pendingShow)
     // spec/app/assistant/reply.md, "Read again from history, a reply the owner stopped here before any text settled keeps no bubble, any other stopped or dropped one only says it did not finish, and text that settled before a Stop stays"
