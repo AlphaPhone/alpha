@@ -1201,12 +1201,27 @@ describe("Settings", () => {
   it('Opens Android voicemail settings from Settings -> Phone and falls back to Mobile network when unavailable (spec/app/phone/details.md, "Story: See my SIM, carrier and number on the image")', async () => {
     const unconfigured = { ...scene(), phone: true, image: true };
     unconfigured.telephony.carrier = "unconfigured";
+    unconfigured.telephony.dialer = false;
+    unconfigured.telephony.smsRole = false;
+    unconfigured.telephony.allowRoleChange = false;
     await settingsOpen(unconfigured);
     await press("General");
     await press("Phone");
     await vi.waitFor(() => expect(titled("Set up voicemail")).toBeDefined());
     expect(titled("Voicemail settings")).toBeUndefined();
     expect(document.querySelector('section[aria-label="Phone details"]')?.textContent).toContain("Not set up");
+    // spec/app/phone/details.md, "Story: Keep Alpha as my phone and SMS app"
+    await press("Set as default phone app", "roleAsked");
+    await vi.waitFor(() => expect(titled("Set as default phone app")).toBeDefined());
+    expect(unconfigured.telephony.dialer).toBe(false);
+    unconfigured.telephony.allowRoleChange = true;
+    await press("Set as default phone app", "roleAsked");
+    await vi.waitFor(() => expect(titled("Set as default SMS app")).toBeDefined());
+    expect([unconfigured.telephony.dialer, unconfigured.telephony.smsRole]).toEqual([true, false]);
+    await press("Set as default SMS app", "roleAsked");
+    await vi.waitFor(() => expect(titled("Set up voicemail")).toBeDefined());
+    expect([unconfigured.telephony.smsRole, titled("Set as default phone app"), titled("Set as default SMS app")])
+      .toEqual([true, undefined, undefined]);
     await tap("Set up voicemail");
     await vi.waitFor(() => expect(unconfigured.settings.opened).toEqual(["voicemail"]));
     await tap("Mobile network");

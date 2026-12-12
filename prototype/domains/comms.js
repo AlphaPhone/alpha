@@ -207,12 +207,31 @@ function callBarWords(call) {
   return `On call · ${fmtClock(call.seconds)}`;
 }
 
+function currentRing(S, el) {
+  const call = S.comms.call;
+  return S.assistantDetent === "Sheet" && P.COMMS_VIEWS.has(S.view) &&
+    call?.phase === "Incoming" && call.emergency === false && call.id === el.dataset.id;
+}
+
 function renderCallStrip(S, stage = false) {
   const call = S.comms.call;
   if (!call) return "";
   const isComms = P.COMMS_VIEWS.has(S.view);
   if (stage && !isComms) return "";
   if (!stage && isComms) return "";
+  if (call.phase === "Incoming") {
+    if (!stage || S.assistantDetent !== "Sheet" || call.emergency !== false) return "";
+    const attrs = {
+      "data-id": call.id,
+      "data-story": 'spec/app/phone/comms.md, "Story: Answer or decline a call while I talk to Alpha"',
+      "data-quint": "ringChosen",
+    };
+    return `<div class="call-stage-card" role="group" aria-label="Incoming call" data-screen-withheld>
+      <span>Incoming call</span>
+      ${ui.button({ label: "Decline", variant: "outline", act: "call-decline", id: "call-decline-btn", attrs })}
+      ${ui.button({ label: "Answer", variant: "primary", act: "call-answer", id: "call-answer-btn", attrs })}
+    </div>`;
+  }
   const ended = call.phase === "Ended";
   const held = call.phase === "Held";
   const words = callBarWords(call);
@@ -232,9 +251,7 @@ function renderCallStrip(S, stage = false) {
         <div style="font-weight:600;font-size:var(--text-md)" class="truncate">${esc(call.name)}</div>
         <div style="font-size:var(--text-caption);color:var(--muted-foreground)" class="tabular">${esc(call.number)} · ${esc(words)}</div>
       </div>
-      ${call.phase === "Incoming"
-        ? ui.button({ label: "Answer", size: "sm", variant: "primary", act: "call-answer", id: "call-answer-btn" })
-        : ui.statusDot({ status: held ? "warn" : "ok", label: held ? "Held" : "Connected" })}
+      ${ui.statusDot({ status: held ? "warn" : "ok", label: held ? "Held" : "Connected" })}
     </div>
     <div class="call-stage-controls">
       <button type="button" class="call-ctrl-btn${call.muted ? " active" : ""}" data-act="call-toggle-mute" aria-pressed="${call.muted}" data-proto-id="call-mute-btn">
@@ -585,9 +602,9 @@ function renderPhoneDetails(S) {
       id: "phone-details-apps",
       rows: [
         ui.listRow({ title: "Calls", trailing: D.phoneAlpha ? "Alpha" : "System Phone", id: "phone-role-calls" }),
-        !D.phoneAlpha ? ui.listRow({ title: "Set as default phone app", trailing: icon("chevronRight", "ico-sm"), act: "phone-set-role", attrs: { "data-role": "phone" }, id: "phone-role-set-phone" }) : "",
+        !D.phoneAlpha ? ui.listRow({ title: "Set as default phone app", trailing: icon("chevronRight", "ico-sm"), act: "phone-set-role", attrs: { "data-role": "phone", "data-story": 'spec/app/phone/details.md, "Story: Keep Alpha as my phone and SMS app"', "data-quint": "roleAsked" }, id: "phone-role-set-phone" }) : "",
         ui.listRow({ title: "Texts", trailing: D.smsAlpha ? "Alpha" : "Google Messages", id: "phone-role-texts" }),
-        !D.smsAlpha ? ui.listRow({ title: "Set as default SMS app", trailing: icon("chevronRight", "ico-sm"), act: "phone-set-role", attrs: { "data-role": "sms" }, id: "phone-role-set-sms" }) : "",
+        !D.smsAlpha ? ui.listRow({ title: "Set as default SMS app", trailing: icon("chevronRight", "ico-sm"), act: "phone-set-role", attrs: { "data-role": "sms", "data-story": 'spec/app/phone/details.md, "Story: Keep Alpha as my phone and SMS app"', "data-quint": "roleAsked" }, id: "phone-role-set-sms" }) : "",
         ui.listRow({ title: "Voicemail", trailing: D.voicemailSetup === "VoicemailOn" ? "Set up" : D.voicemailSetup === "VoicemailNotSetUp" ? "Not set up" : "Not offered", id: "phone-role-vm" }),
         ui.listRow({ title: "IMEI", trailing: "In Android settings", id: "phone-details-imei" }),
       ],
@@ -1421,8 +1438,13 @@ P.registerDomain("comms", {
     "call-demo-incoming": (S) => {
       S.comms.call = { id: `c${Date.now()}`, name: "Maya Chen", number: "+1 (415) 555-0183", phase: "Incoming", seconds: 0, muted: false, speaker: false, expanded: true, emergency: false };
     },
-    "call-answer": (S) => {
-      if (S.comms.call) { S.comms.call.phase = "Active"; S.comms.call.seconds = 0; }
+    "call-answer": (S, el) => {
+      if (!currentRing(S, el)) return;
+      S.comms.call.phase = "Active";
+      S.comms.call.seconds = 0;
+    },
+    "call-decline": (S, el) => {
+      if (currentRing(S, el)) S.comms.call = null;
     },
     "call-toggle-stage": (S, el, ctx) => {
       if (!S.comms.call || S.comms.call.phase === "Ended") return;
