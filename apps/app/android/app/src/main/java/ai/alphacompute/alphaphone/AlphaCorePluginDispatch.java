@@ -654,14 +654,14 @@ public final class AlphaCorePluginDispatch {
         try {
             switch (method) {
                 case "getConfig" -> resolve.accept(AlphaDirectConfigStore.readLlmSummaryJson(context));
-                case "saveConfig" -> {
-                    JSONObject config = AlphaDirectConfigStore.saveLlm(context, options);
-                    AlphaAgentService.onDirectConfigChanged(context);
-                    resolve.accept(new JSONObject().put("ok", true).put("config", config));
-                }
-                case "clearConfig" -> {
-                    JSONObject config = AlphaDirectConfigStore.clearLlm(context);
-                    AlphaAgentService.onDirectConfigChanged(context);
+                case "saveConfig", "clearConfig" -> {
+                    // spec/app/account/provider.md, "Story: Choose Cloud or my key"
+                    JSONObject config = AlphaAgentService.editDirectLlm(context, () -> "clearConfig".equals(method)
+                        ? AlphaDirectConfigStore.clearLlm(context) : AlphaDirectConfigStore.saveLlm(context, options));
+                    if (config == null) {
+                        reject.accept("BUSY", "Wait for the current request to finish before changing the key.");
+                        return;
+                    }
                     resolve.accept(new JSONObject().put("ok", true).put("config", config));
                 }
                 default -> reject.accept("UNIMPLEMENTED", "Unsupported ElizaDirectLlm method: " + method);

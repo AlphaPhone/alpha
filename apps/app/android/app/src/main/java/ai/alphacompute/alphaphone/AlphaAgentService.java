@@ -19,7 +19,11 @@ import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentConfig;
 import ai.eliza.os.agent.AgentCredentials;
 import ai.eliza.os.agent.AgentService;
+import ai.eliza.os.agent.ChannelPolicy;
 import ai.eliza.os.agent.ChannelPolicy.CallerKind;
+import ai.eliza.os.agent.ChannelPolicy.FailCode;
+import ai.eliza.os.agent.ChannelPolicy.Outcome;
+import ai.eliza.os.agent.ChannelPolicy.OutcomeKind;
 import ai.eliza.os.agent.ScheduledMessagesTransport;
 import ai.eliza.os.agent.inference.InferenceHost;
 import ai.eliza.plugins.messages.ScheduledMessageReader;
@@ -48,12 +52,14 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -85,6 +91,9 @@ public final class AlphaAgentService extends AgentService {
   private static final String LOCAL_LLM_MODE_PATH = "/api/alpha/local-llm/mode";
   private static volatile AlphaAgentCredentials.Owner stoppedOwner;
   private static volatile long unavailableProviderEpoch;
+  private static volatile boolean editingDirectLlm;
+  // Guarded by the resident channel policy. Sequence numbers never repeat on a channel.
+  private static final java.util.Set<Long> directRequests = new java.util.HashSet<>();
   private static final Object AI_MODE_LOCK = new Object();
   private static final Object SHARED_SPEECH_LOCK = new Object();
   private static final ExecutorService MODE_SYNC_EXECUTOR = Executors.newSingleThreadExecutor(task -> {
@@ -677,6 +686,10 @@ public final class AlphaAgentService extends AgentService {
   }
 
   private static void launchLocalRunner(Context context, boolean restart, TextSelection selected) {
+    launchLocalRunner(context, restart ? AlphaLocalAgentRunner.LaunchReason.RESTART : AlphaLocalAgentRunner.LaunchReason.START, selected);
+  }
+
+  private static void launchLocalRunner(Context context, AlphaLocalAgentRunner.LaunchReason reason, TextSelection selected) {
     if (!AlphaApplication.credentialsReady(context)) return;
     Context appContext = context.getApplicationContext();
     RuntimeUpdatePause.beforeStart();
@@ -692,11 +705,7 @@ public final class AlphaAgentService extends AgentService {
     variables.put(LLM_MODE_ENV, launchMode);
     long voiceUpdatedAtMs = directVoice != null ? directVoice.updatedAtMs() : 0L;
     AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(appContext);
-    if (restart) {
-      runner.restart(variables, kept(appContext), directLlm, secretEnv, voiceUpdatedAtMs);
-    } else {
-      runner.start(variables, kept(appContext), directLlm, secretEnv, voiceUpdatedAtMs);
-    }
+    runner.requestLaunch(variables, kept(appContext), directLlm, secretEnv, voiceUpdatedAtMs, reason);
   }
 
   private static void injectDirectVoiceMetadata(Context context, Map<String, String> variables) {
@@ -845,7 +854,7 @@ public final class AlphaAgentService extends AgentService {
         if (localRunner.isRunning() && !launchConfigChanged && localRunner.matchesOwner(AlphaAgentCredentials.owner(appContext))) {
           notifyRunningAgentModeAsync(appContext, localRunner.statusJson().optLong("epoch"));
         } else {
-          launchLocalRunner(appContext, localRunner.isActive(), selected);
+          launchLocalRunner(appContext, AlphaLocalAgentRunner.LaunchReason.PREFERENCES, selected);
         }
         AgentService.stop(appContext);
         return;
@@ -1037,6 +1046,28 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
+  // spec/app/account/provider.md, "Removing a key leaves no provider chosen rather than switching to Cloud, removing the key in use waits for a reply in flight and holds the agent, and a removal the phone could not confirm keeps the key"
+  // Never wait for an answer or touch encrypted storage while holding the channel monitor.
+  static JSONObject editDirectLlm(Context context, Callable<JSONObject> persist) throws Exception {
+    var policy = AgentService.channel().policy();
+    synchronized (policy) {
+      if (editingDirectLlm) return null;
+      long epoch = policy.servingEpoch();
+      if (AlphaLocalAgentRunner.directLaunch(epoch) != null && policy.pending().stream()
+          .anyMatch(call -> call.epoch() == epoch && directRequests.contains(call.seq()))) return null;
+      editingDirectLlm = true;
+    }
+    try {
+      JSONObject config = persist.call();
+      onDirectConfigChanged(context);
+      return config;
+    } finally {
+      synchronized (policy) {
+        editingDirectLlm = false;
+      }
+    }
+  }
+
   public static boolean requiresInferenceCheck(long epoch, String method, String path) {
     return isInferenceTurn(method, path) && AlphaLocalAgentRunner.directLaunch(epoch) != null;
   }
@@ -1052,9 +1083,56 @@ public final class AlphaAgentService extends AgentService {
   public static boolean admitsInference(long epoch, String method, String path) {
     if (!isInferenceTurn(method, path)) return true;
     var runner = AlphaLocalAgentRunner.directLaunch(epoch);
-    return (runner == null || runner.currentDirect(epoch)) && INFERENCE.admit(epoch);
+    return !editingDirectLlm && (runner == null || runner.currentDirect(epoch)) && INFERENCE.admit(epoch);
   }
 
+  /** Tag only successful own-key admissions. A status probe, mode sync or watch must never pin a key. */
+  public static <T> T dispatchChecked(ChannelPolicy policy, long epoch, String method, String path,
+                                      T denied, Supplier<T> send) {
+    synchronized (policy) {
+      if (epoch != policy.servingEpoch() || !admitsInference(epoch, method, path)) return denied;
+      if (!requiresInferenceCheck(epoch, method, path)) return send.get();
+      if (policy != AgentService.channel().policy()) return denied;
+      // The policy records a sequence number but discards the route. The lock spans exactly one ask.
+      if (!directRequests.isEmpty()) {
+        var pending = new java.util.HashSet<Long>();
+        for (var entry : policy.pending()) pending.add(entry.seq());
+        directRequests.retainAll(pending);
+      }
+      long sequence = policy.nextSeq();
+      try {
+        return send.get();
+      } finally {
+        if (policy.nextSeq() != sequence) directRequests.add(sequence);
+      }
+    }
+  }
+
+  /** Like AgentChannel.request, but cancellation releases this call even on a silent socket. */
+  public static CompletableFuture<AgentChannel.Response> requestChecked(AgentChannel channel, long epoch,
+      CallerKind kind, String method, String path, byte[] body, Map<String, ?> headers) {
+    String id = UUID.randomUUID().toString();
+    var answer = new CompletableFuture<AgentChannel.Response>();
+    var listener = new AgentChannel.Listener() {
+      @Override public void head(String id, long index, int status, Map<String, String> headers) {}
+      @Override public void chunk(String id, long index, byte[] data) {}
+      @Override public void event(String id, long index, JSONObject event) {}
+      @Override public void settled(String id, Outcome outcome, byte[] data) {
+        if (outcome.kind() == OutcomeKind.RESPONSE) answer.complete(new AgentChannel.Response((int) outcome.status(), data));
+        else answer.completeExceptionally(new AgentChannel.Unanswered(outcome));
+      }
+    };
+    FailCode refused = dispatchChecked(channel.policy(), epoch, method, path, FailCode.NOT_READY,
+        () -> channel.ask(kind, AgentChannel.NATIVE_OWNER, id, method, path, false, body, headers, listener));
+    if (refused != null) answer.completeExceptionally(new AgentChannel.Unanswered(Outcome.failed(refused)));
+    answer.whenComplete((response, error) -> {
+      if (answer.isCancelled()) channel.abort(AgentChannel.NATIVE_OWNER, id);
+    });
+    return answer;
+  }
+
+  private static final java.util.regex.Pattern RUN_TRIGGER =
+      java.util.regex.Pattern.compile("/api/triggers/[^/]+/execute");
   private static final java.util.regex.Pattern READ_COMPLETION =
       java.util.regex.Pattern.compile("/api/client-devices/proposals/[^/]+/read-completion");
 
@@ -1065,8 +1143,8 @@ public final class AlphaAgentService extends AgentService {
     int query = path.indexOf('?');
     String route = query < 0 ? path : path.substring(0, query);
     return switch (route) {
-      case "/api/chat", "/api/messages/reply-draft", "/api/workflow/phone/generate" -> true;
-      default -> READ_COMPLETION.matcher(route).matches();
+      case "/api/chat", "/api/turns/warm", "/api/messages/reply-draft", "/api/workflow/phone/generate" -> true;
+      default -> READ_COMPLETION.matcher(route).matches() || RUN_TRIGGER.matcher(route).matches();
     };
   }
 
@@ -1077,8 +1155,8 @@ public final class AlphaAgentService extends AgentService {
     String model = resolvedLocalModel(context);
     INFERENCE.select(epoch, mode, model, () -> expected.equals(servingSession(context)), body -> {
       var reply = new AtomicReference<CompletableFuture<AgentChannel.Response>>();
-      dispatchMode(context, expected, () -> reply.set(AgentService.channel().request(
-          CallerKind.RENDERER, "POST", LOCAL_LLM_MODE_PATH, body)));
+      dispatchMode(context, expected, () -> reply.set(requestChecked(AgentService.channel(), epoch,
+          CallerKind.RENDERER, "POST", LOCAL_LLM_MODE_PATH, body, Map.of())));
       return reply.get();
     });
   }

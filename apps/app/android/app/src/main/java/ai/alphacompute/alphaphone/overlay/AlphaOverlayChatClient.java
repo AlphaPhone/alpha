@@ -1661,15 +1661,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         boolean posted = false;
         try {
             if (!consentCurrent(channel, consent, current)) return LeaseOutcome.REFUSED;
-            JSONObject state = controlState(channel);
+            JSONObject state = controlState(channel, consent.servingEpoch());
             if (!canApproveLease(state, consent) || !consentCurrent(channel, consent, current)) return LeaseOutcome.REFUSED;
             LeaseRequest request = consent.request();
             byte[] body = new JSONObject().put("packageName", request.packageName()).put("requestedAt", request.requestedAt())
                 .put("maxOps", APPROVED_CONTROL_OPS).put("durationMs", APPROVED_LEASE_MS)
                 .toString().getBytes(StandardCharsets.UTF_8);
             posted = true;
-            AgentChannel.Response response = channel.request(CallerKind.RENDERER, "POST", CONTROL_LEASE_PATH, body)
-                .get(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            AgentChannel.Response response = residentRequest(channel, consent.servingEpoch(), "POST", CONTROL_LEASE_PATH,
+                body, Map.of(), this::controlUnavailable, CONTROL_TIMEOUT_MS);
             if (response == null || channel.policy().servingEpoch() != consent.servingEpoch()) return LeaseOutcome.UNKNOWN;
             if (response.status() >= 400 && response.status() < 500) return LeaseOutcome.REFUSED;
             return consentCurrent(channel, consent, current) && response.status() == 200 && response.body() != null
@@ -1683,12 +1683,16 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     private boolean consentCurrent(AgentChannel channel, LeaseConsent consent, BooleanSupplier current) {
         return consent != null && consent.servingEpoch() > 0 && channel.policy().servingEpoch() == consent.servingEpoch()
-            && !closed.get() && consent.sourceCurrent().getAsBoolean() && current.getAsBoolean();
+            && !controlUnavailable() && consent.sourceCurrent().getAsBoolean() && current.getAsBoolean();
     }
 
-    private static JSONObject controlState(AgentChannel channel) throws Exception {
-        AgentChannel.Response response = channel.request(CallerKind.RENDERER, "GET", CONTROL_STATE_PATH, null)
-            .get(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+    private boolean controlUnavailable() {
+        return closed.get() || controlStopping.get() != null;
+    }
+
+    private JSONObject controlState(AgentChannel channel, long epoch) throws Exception {
+        AgentChannel.Response response = residentRequest(channel, epoch, "GET", CONTROL_STATE_PATH,
+            null, Map.of(), this::controlUnavailable, CONTROL_TIMEOUT_MS);
         return response == null || response.status() != 200 || response.body() == null
             ? null : new JSONObject(new String(response.body(), StandardCharsets.UTF_8));
     }
@@ -1765,7 +1769,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         LeaseConsent consent = new LeaseConsent(request, epoch, source, sourceCurrent, reveal);
         try {
             if (!consentCurrent(channel, consent, current)) return false;
-            JSONObject state = controlState(channel);
+            JSONObject state = controlState(channel, epoch);
             if (canApproveLease(state, consent) && consentCurrent(channel, consent, current)) {
                 listener.onLeaseRequested(consent, resolveAppLabel(request.packageName()));
                 return true;
@@ -1796,10 +1800,14 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             var status = residentStatus(channel, owner.epoch(), 3000);
             if (status == null || !Boolean.TRUE.equals(status.opt("canRespond")) || !current.getAsBoolean()) return null;
             var headers = deviceActionClient.prepareTurnHeaders(channel);
-            if (!headers.isEmpty() && current.getAsBoolean()) {
-                channel.request(CallerKind.RENDERER, "POST", "/api/turns/warm", "{}".getBytes(StandardCharsets.UTF_8),
-                    AlphaAgentBrokerService.alignClientIdHeader(headers, headlessViewClientId)).get(3, TimeUnit.SECONDS);
-            }
+            // Warming the planner can start inference even though the caller ignores the response.
+            // spec/app/account/provider.md, "The agent answers with the owner's key, with Cloud while the plan allows, or not at all"
+            String path = "/api/turns/warm";
+            long epoch = owner.epoch();
+            if (headers.isEmpty() || !AlphaAgentService.verifyInference(epoch, "POST", path)
+                || !current.getAsBoolean()) return null;
+            residentRequest(channel, epoch, "POST", path, "{}".getBytes(StandardCharsets.UTF_8),
+                AlphaAgentBrokerService.alignClientIdHeader(headers, headlessViewClientId), closed::get, 3000L);
             return null;
         });
         if (!warming.compareAndSet(null, task)) return;
@@ -1830,6 +1838,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         cancelControl(AgentService.channel());
     }
 
+    // spec/app/control/overlay.md, "The agent's answer ends the stop as it says, or unknown, and the overlay asks the agent again at once"
     void cancelControl(AgentChannel channel) {
         Object request = new Object();
         if (closed.get() || !controlStopping.compareAndSet(null, request)) return;
@@ -1837,8 +1846,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         controlStateRead.set(null);
         long epoch = channel.policy().servingEpoch();
         byte[] body = "{\"reason\":\"kill_switch\"}".getBytes(StandardCharsets.UTF_8);
-        CompletableFuture<ControlStopOutcome> stop = postStop(channel, CallerKind.RENDERER, CONTROL_STOP_PATH, body);
-        CompletableFuture<ControlStopOutcome> interrupt = postStop(channel, CallerKind.NATIVE, CONTROL_INTERRUPT_PATH, body);
+        CompletableFuture<ControlStopOutcome> stop = postStop(channel, epoch, CallerKind.RENDERER, CONTROL_STOP_PATH, body);
+        CompletableFuture<ControlStopOutcome> interrupt = postStop(channel, epoch, CallerKind.NATIVE, CONTROL_INTERRUPT_PATH, body);
         cancelActiveTurn();
         stop.thenCombine(interrupt, (resident, nativeReply) -> resident == nativeReply ? resident : ControlStopOutcome.UNKNOWN)
             .whenComplete((outcome, failure) -> {
@@ -1846,15 +1855,23 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 ControlStopOutcome actual = failure == null && epoch > 0 && channel.policy().servingEpoch() == epoch
                     ? outcome : ControlStopOutcome.UNKNOWN;
                 listener.onControlStop(actual);
-                if (actual == ControlStopOutcome.STOPPED) {
-                    refreshControlState(channel);
-                }
+                // Ask again even after a refusal or timeout. One peer alone cannot confirm both stopped.
+                refreshControlState(channel, epoch, actual == ControlStopOutcome.STOPPED);
             });
     }
 
-    private static CompletableFuture<ControlStopOutcome> postStop(AgentChannel channel, CallerKind caller, String path, byte[] body) {
+    private CompletableFuture<AgentChannel.Response> controlCall(AgentChannel channel, long epoch, CallerKind caller,
+            String method, String path, byte[] body) {
+        var result = AlphaAgentService.requestChecked(channel, epoch, caller, method, path, body, Map.of());
+        Runnable expire = () -> result.cancel(false);
+        if (!voiceHandler.postDelayed(expire, CONTROL_TIMEOUT_MS)) expire.run();
+        result.whenComplete((response, failure) -> voiceHandler.removeCallbacks(expire));
+        return result;
+    }
+
+    private CompletableFuture<ControlStopOutcome> postStop(AgentChannel channel, long epoch, CallerKind caller, String path, byte[] body) {
         try {
-            return channel.request(caller, "POST", path, body).handle((response, failure) ->
+            return controlCall(channel, epoch, caller, "POST", path, body).handle((response, failure) ->
                 failure == null ? stoppedControl(response) : ControlStopOutcome.UNKNOWN);
         } catch (RuntimeException unavailable) {
             return CompletableFuture.completedFuture(ControlStopOutcome.UNKNOWN);
@@ -1884,30 +1901,39 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return "LeaseInactive".equals(lease.opt("status")) || "LeaseRevoked".equals(lease.opt("status"));
     }
 
-    private void publishControlState(JSONObject state) {
+    private void publishControlState(JSONObject state, boolean allowInactive) {
         JSONObject lease = state == null ? null : state.optJSONObject("lease");
         if (lease == null) return;
         boolean active = "LeaseActive".equals(lease.opt("status"));
-        if (!active && !inactiveLease(lease)) return;
+        if (!active && (!allowInactive || !inactiveLease(lease))) return;
         String pkg = lease.optString("packageName", "");
         listener.onControlState(active, pkg, resolveAppLabel(pkg), lease.optInt("usedOps", 0),
             lease.optInt("maxOps", APPROVED_CONTROL_OPS));
     }
 
     private void refreshControlState(AgentChannel channel) {
-        long epoch = channel.policy().servingEpoch();
-        if (closed.get() || epoch <= 0 || controlStopping.get() != null) return;
+        refreshControlState(channel, channel.policy().servingEpoch(), true);
+    }
+
+    private void refreshControlState(AgentChannel channel, long epoch, boolean allowInactive) {
+        if (controlUnavailable() || epoch <= 0) return;
         Object read = new Object();
-        controlStateRead.set(read);
-        channel.request(CallerKind.RENDERER, "GET", CONTROL_STATE_PATH, null).thenAccept(response -> {
-            if (closed.get() || controlStopping.get() != null || controlStateRead.get() != read
-                || channel.policy().servingEpoch() != epoch || response == null
-                || response.status() != 200 || response.body() == null) return;
-            try {
-                publishControlState(new JSONObject(new String(response.body(), StandardCharsets.UTF_8)));
-            } catch (JSONException malformed) {
-            }
-        });
+        if (!controlStateRead.compareAndSet(null, read)) return;
+        try {
+            controlCall(channel, epoch, CallerKind.RENDERER, "GET", CONTROL_STATE_PATH, null).whenComplete((response, failure) -> {
+                try {
+                    if (failure != null || controlUnavailable() || controlStateRead.get() != read
+                        || channel.policy().servingEpoch() != epoch || response == null
+                        || response.status() != 200 || response.body() == null) return;
+                    publishControlState(new JSONObject(new String(response.body(), StandardCharsets.UTF_8)), allowInactive);
+                } catch (JSONException malformed) {
+                } finally {
+                    controlStateRead.compareAndSet(read, null);
+                }
+            });
+        } catch (RuntimeException unavailable) {
+            controlStateRead.compareAndSet(read, null);
+        }
     }
 
     /** Polls the resident agent's current device-control lease and pending operation state. */
@@ -2238,7 +2264,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             if (!browser && !readingScreen && description != null && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()) {
                 JSONArray controls = shown == null ? null : shown.optJSONArray("controls");
                 if (coreScreen != null && controls != null && controls.length() > 0 && coreScreen.current().getAsBoolean()) {
-                    String convId = ensureConversationId(turnGen, channel, readyDeadlineNanos);
+                    String convId = ensureConversationId(turnGen, channel, epoch, readyDeadlineNanos);
                     if (!convId.isEmpty() && !conversationRoom.isEmpty() && runCoreScreen(convId, prompt, speakReply, epoch, channel, coreScreen)) return;
                 }
             }
@@ -2265,7 +2291,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     current -> AlphaControlRuntimeBridge.publishNamedObservation(current.prepared(), current.live()), reveal);
                 return;
             }
-            String convId = ensureConversationId(turnGen, channel, readyDeadlineNanos);
+            String convId = ensureConversationId(turnGen, channel, epoch, readyDeadlineNanos);
             if (!turnCurrent.getAsBoolean()) return;
             if (convId.isEmpty()) {
                 notifyAssistantError(AGENT_STARTING_UP);
@@ -2312,6 +2338,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             boolean retriedMissingConversation = false;
             boolean retriedTransientFailure = false;
             while (turnCurrent.getAsBoolean()) {
+                if (epoch != channel.policy().servingEpoch()) {
+                    notifyAssistantError(AGENT_STARTING_UP);
+                    return;
+                }
                 if (shared != null && (shared.epoch() != channel.policy().servingEpoch()
                     || !listener.isSeeScreenEnabled() || !shared.current().getAsBoolean())) throw new ScreenChanged();
                 AlphaHeadlessDeviceActionClient devClient = deviceActionClient;
@@ -2356,34 +2386,20 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 if (result == StreamTurnResult.TRANSIENT_RETRY) {
                     retriedTransientFailure = true;
                     if (!waitTransientRetryBackoff(turnGen) || !turnCurrent.getAsBoolean()) return;
-                    long currentEpoch = channel.policy().servingEpoch();
-                    if (currentEpoch == 0L) {
-                        ensureAgentStarted.run();
-                        long retryReadyDeadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(agentReadyTimeoutMs);
-                        if (!awaitAgentChannelReady(turnGen, channel, retryReadyDeadlineNanos)) {
-                            if (turnCurrent.getAsBoolean()) notifyAssistantError(AGENT_STARTING_UP);
-                            return;
-                        }
-                        currentEpoch = channel.policy().servingEpoch();
-                    }
-                    if (conversationEpoch != currentEpoch || conversationId.isEmpty()) {
-                        long retryConvDeadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(agentReadyTimeoutMs);
-                        convId = ensureConversationId(turnGen, channel, retryConvDeadlineNanos);
-                        if (!turnCurrent.getAsBoolean()) return;
-                        if (convId.isEmpty()) {
-                            notifyAssistantError(AGENT_STARTING_UP);
-                            return;
-                        }
-                    }
                     continue;
                 }
                 if (result == StreamTurnResult.CONVERSATION_NOT_FOUND) {
+                    if (!turnCurrent.getAsBoolean()) return;
+                    if (epoch != channel.policy().servingEpoch()) {
+                        notifyAssistantError(AGENT_STARTING_UP);
+                        return;
+                    }
                     retriedMissingConversation = true;
                     clearCachedConversation();
                     handedConversation = "";
                     freshConversation = true;
                     if (!turnCurrent.getAsBoolean()) return;
-                    convId = ensureConversationId(turnGen, channel, readyDeadlineNanos);
+                    convId = ensureConversationId(turnGen, channel, epoch, readyDeadlineNanos);
                     if (!turnCurrent.getAsBoolean()) return;
                     if (convId.isEmpty()) {
                         if (channel.policy().servingEpoch() == 0L) {
@@ -2412,7 +2428,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     if (turnCurrent.getAsBoolean()) notifyAssistantError(AGENT_STARTING_UP);
                     return;
                 }
-                convId = ensureConversationId(turnGen, channel, readyDeadlineNanos);
+                convId = ensureConversationId(turnGen, channel, epoch, readyDeadlineNanos);
                 if (!turnCurrent.getAsBoolean()) return;
                 if (convId.isEmpty()) {
                     notifyAssistantError(AGENT_STARTING_UP);
@@ -2629,7 +2645,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             }
             if (published <= 0 || !current.getAsBoolean()) return SCREEN_UNAVAILABLE;
             JSONObject probe = named.request("probe", source.packageName).put("snapshotId", published);
-            JSONObject offer = postNamedControl(channel, probe, CONTROL_TIMEOUT_MS);
+            JSONObject offer = postNamedControl(channel, epoch, probe, CONTROL_TIMEOUT_MS);
             if (!current.getAsBoolean()) return SCREEN_UNAVAILABLE;
             if (offer == null) return "Phone Use is unavailable right now.";
             if ("approval-required".equals(offer.opt("status"))) {
@@ -2663,7 +2679,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             if (named.text() != null) operation.put("text", named.text());
             if (!current.getAsBoolean()) return SCREEN_UNAVAILABLE;
             dispatched = true;
-            JSONObject receipt = postNamedControl(channel, operation, NAMED_CONTROL_TIMEOUT_MS);
+            JSONObject receipt = postNamedControl(channel, epoch, operation, NAMED_CONTROL_TIMEOUT_MS);
             if (!turn.getAsBoolean() || receipt == null) return NAMED_ACTION_UNCONFIRMED;
             if ("refused".equals(receipt.opt("status"))) return namedRefusal(receipt);
             if (!"done".equals(receipt.opt("status")) || exactInteger(receipt, "postSnapshotId") <= snapshot) return NAMED_ACTION_UNCONFIRMED;
@@ -2710,9 +2726,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
     }
 
-    private static JSONObject postNamedControl(AgentChannel channel, JSONObject body, long timeoutMs) throws Exception {
-        AgentChannel.Response response = channel.request(CallerKind.NATIVE, "POST", CONTROL_NAMED_PATH,
-            body.toString().getBytes(StandardCharsets.UTF_8)).get(timeoutMs, TimeUnit.MILLISECONDS);
+    private JSONObject postNamedControl(AgentChannel channel, long epoch, JSONObject body, long timeoutMs) throws Exception {
+        AgentChannel.Response response = residentRequest(channel, epoch, CallerKind.NATIVE, "POST", CONTROL_NAMED_PATH,
+            body.toString().getBytes(StandardCharsets.UTF_8), Map.of(), this::controlUnavailable, timeoutMs);
         if (response == null || response.body() == null) return null;
         JSONObject result = new JSONObject(new String(response.body(), StandardCharsets.UTF_8));
         return response.status() == 200 || (response.status() >= 400 && response.status() < 500 && "refused".equals(result.opt("status")))
@@ -2893,11 +2909,29 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
     }
 
+    static AgentChannel.Response residentRequest(AgentChannel channel, long epoch, String method, String path,
+            byte[] body, Map<String, ?> headers, BooleanSupplier closed, long timeoutMs) throws Exception {
+        return residentRequest(channel, epoch, CallerKind.RENDERER, method, path, body, headers, closed, timeoutMs);
+    }
+
+    private static AgentChannel.Response residentRequest(AgentChannel channel, long epoch, CallerKind caller,
+            String method, String path, byte[] body, Map<String, ?> headers, BooleanSupplier closed, long timeoutMs) throws Exception {
+        CompletableFuture<AgentChannel.Response> result;
+        synchronized (channel.policy()) {
+            if (closed.getAsBoolean() || Thread.currentThread().isInterrupted() || channel.policy().servingEpoch() != epoch) return null;
+            result = AlphaAgentService.requestChecked(channel, epoch, caller, method, path, body, headers);
+        }
+        try {
+            return result.get(timeoutMs, TimeUnit.MILLISECONDS);
+        } finally {
+            if (!result.isDone()) result.cancel(false);
+        }
+    }
+
     private static JSONObject residentStatus(AgentChannel channel, long epoch, long timeoutMs) throws InterruptedException {
         if (epoch <= 0) return null;
         try {
-            AgentChannel.Response status = channel.request(CallerKind.RENDERER, "GET", "/api/status", null)
-                .get(timeoutMs, TimeUnit.MILLISECONDS);
+            var status = residentRequest(channel, epoch, "GET", "/api/status", null, Map.of(), () -> false, timeoutMs);
             if (channel.policy().servingEpoch() != epoch || status == null || status.status() != 200 || status.body() == null) return null;
             return new JSONObject(new String(status.body(), StandardCharsets.UTF_8));
         } catch (InterruptedException interrupted) {
@@ -2926,21 +2960,21 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
      * recently updated conversation (the one every Alpha surface continues), else a new one. A fork, and a turn whose
      * conversation the agent no longer has, always starts a new one.
      */
-    private String ensureConversationId(long turnGen, AgentChannel channel, long deadlineNanos) throws Exception {
-        long currentEpoch = channel.policy().servingEpoch();
-        if (!conversationId.isEmpty() && currentEpoch > 0L && conversationEpoch == currentEpoch) {
+    // spec/app/assistant/index.md, "A restart or a reload ends the turn in flight as losing the agent does, and posts nothing again"
+    private String ensureConversationId(long turnGen, AgentChannel channel, long requestEpoch, long deadlineNanos) throws Exception {
+        if (requestEpoch <= 0L || requestEpoch != channel.policy().servingEpoch()) return "";
+        if (!conversationId.isEmpty() && conversationEpoch == requestEpoch) {
             return conversationId;
         }
         if (!conversationId.isEmpty() || !conversationRoom.isEmpty() || conversationEpoch != 0L) {
             clearCachedConversation();
         }
-        while (isTurnCurrent(turnGen)) {
-            long requestEpoch = channel.policy().servingEpoch();
+        while (isTurnCurrent(turnGen) && requestEpoch == channel.policy().servingEpoch()) {
             JSONObject conversation;
             try {
-                conversation = freshConversation ? null : listedConversation(channel, handedConversation);
+                conversation = freshConversation ? null : listedConversation(channel, requestEpoch, handedConversation);
                 if (!isTurnCurrent(turnGen)) return "";
-                if (conversation == null) conversation = conversationRequest(channel, "POST", "{}".getBytes(StandardCharsets.UTF_8));
+                if (conversation == null) conversation = conversationRequest(channel, requestEpoch, "POST", "{}".getBytes(StandardCharsets.UTF_8));
             } catch (ExecutionException failed) {
                 if (!isNotReadyFailure(failed)) {
                     throw failed;
@@ -2958,13 +2992,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             String id = record.optString("id", "");
             long postEpoch = channel.policy().servingEpoch();
             if (!id.isEmpty()) {
-                if (requestEpoch > 0L && postEpoch > 0L && postEpoch != requestEpoch && System.nanoTime() < deadlineNanos) {
+                if (postEpoch != requestEpoch) {
                     clearCachedConversation();
-                    continue;
+                    return "";
                 }
                 conversationId = id;
                 conversationRoom = record.optString("roomId", "");
-                conversationEpoch = postEpoch > 0L ? postEpoch : requestEpoch;
+                conversationEpoch = requestEpoch;
                 handedConversation = "";
                 freshConversation = false;
             }
@@ -2973,10 +3007,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return "";
     }
 
-    private JSONObject listedConversation(AgentChannel channel, String wanted) throws Exception {
+    private JSONObject listedConversation(AgentChannel channel, long epoch, String wanted) throws Exception {
         JSONObject listing;
         try {
-            listing = conversationRequest(channel, "GET", null);
+            listing = conversationRequest(channel, epoch, "GET", null);
         } catch (ExecutionException refused) {
             if (isStartupFailure(refused)) throw refused;
             return null;
@@ -3003,10 +3037,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
     }
 
-    private JSONObject conversationRequest(AgentChannel channel, String method, byte[] body) throws Exception {
-        AgentChannel.Response response = channel
-            .request(CallerKind.RENDERER, method, "/api/conversations", body)
-            .get(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+    private JSONObject conversationRequest(AgentChannel channel, long epoch, String method, byte[] body) throws Exception {
+        var response = residentRequest(channel, epoch, method, "/api/conversations", body, Map.of(), closed::get, CONTROL_TIMEOUT_MS);
         if (response == null || response.status() < 200 || response.status() >= 300 || response.body() == null) return null;
         String raw = new String(response.body(), StandardCharsets.UTF_8);
         return raw.isBlank() ? new JSONObject() : new JSONObject(raw);
@@ -3123,7 +3155,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         BooleanSupplier leaseSourceCurrent,
         SharedScreen shared
     ) throws Exception {
-        var origin = new AlphaHeadlessViewOpenHandler.ViewOrigin(channel);
+        var origin = new AlphaHeadlessViewOpenHandler.ViewOrigin(channel,
+            turnGen < 0 ? channel.policy().servingEpoch() : conversationEpoch);
         reply.viewOrigin = origin;
         Map<String, Object> safeHeaders = requestHeaders == null ? Map.of() : requestHeaders;
         long epoch = origin.epoch();
@@ -3345,13 +3378,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 shared == null ? null : shared.current());
             synchronized (channel.policy()) {
                 if (shared != null && (shared.epoch() != epoch || !listener.isSeeScreenEnabled())) throw new ScreenChanged();
-                if (!current.getAsBoolean()) {
+                if (!current.getAsBoolean() || (turnGen >= 0 && !convId.equals(conversationId))) {
                     throw new IllegalStateException("Resident changed before stream admission");
                 }
-                if (!AlphaAgentService.admitsInference(epoch, "POST", path)) {
-                    throw new IllegalStateException("Alpha is confirming your AI provider. Try again shortly.");
-                }
-                call = channel.requestStream(CallerKind.RENDERER, "POST", path, body, safeHeaders, stream);
+                call = AlphaAgentService.dispatchChecked(channel.policy(), epoch, "POST", path, null,
+                    () -> channel.requestStream(CallerKind.RENDERER, "POST", path, body, safeHeaders, stream));
+                if (call == null) throw new IllegalStateException("Alpha is confirming your AI provider. Try again shortly.");
             }
         } catch (RuntimeException | Error failed) {
             mapsRelay.close();
@@ -4624,12 +4656,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     JSONObject readResidentObject(long epoch, String path) throws Exception {
         AgentChannel channel = channelSupplier.get();
         if (closed.get() || channel == null || epoch <= 0L) return null;
-        CompletableFuture<AgentChannel.Response> pending;
-        synchronized (channel.policy()) {
-            if (epoch != channel.policy().servingEpoch()) return null;
-            pending = channel.request(CallerKind.RENDERER, "GET", path, null);
-        }
-        var response = pending.get(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        var response = residentRequest(channel, epoch, "GET", path, null, Map.of(), closed::get, CONTROL_TIMEOUT_MS);
         if (closed.get() || epoch != channel.policy().servingEpoch() || response == null
             || response.status() < 200 || response.status() >= 300 || response.body() == null) return null;
         String raw = new String(response.body(), StandardCharsets.UTF_8);

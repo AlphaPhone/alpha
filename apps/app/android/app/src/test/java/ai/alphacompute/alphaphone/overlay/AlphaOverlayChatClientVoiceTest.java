@@ -126,6 +126,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         final CountDownLatch assistantSettled = new CountDownLatch(1);
         final CountDownLatch controlStopSettled = new CountDownLatch(1);
         final CountDownLatch controlStateRead = new CountDownLatch(1);
+        final CountDownLatch controlInactive = new CountDownLatch(1);
         @Override public void onAssistantDelta(String accumulatedText) { assistantUpdates.add(accumulatedText); }
         @Override public void onAssistantProgress(String label, List<AlphaOverlayChatClient.StepSummary> steps) {
             progressLabels.add(label);
@@ -167,6 +168,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
         @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {
             controlStates.add(active);
+            if (!active) controlInactive.countDown();
             controlStateRead.countDown();
         }
     }
@@ -1073,6 +1075,34 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
+    // spec/app/control/overlay.md, "The agent's answer ends the stop as it says, or unknown, and the overlay asks the agent again at once"
+    @Test
+    public void aSilentPhoneUseStopReleasesBothRequestsAndTheOwnerCanStopAgain() throws Exception {
+        var listener = new RecordingListener();
+        try (var peer = new PhoneUsePeer(PhoneUsePeer.TARGET); var client = new AlphaOverlayChatClient(app, listener)) {
+            peer.stopReplyCodes(200, 200);
+            peer.state = new JSONObject().put("lease", new JSONObject().put("status", "LeaseActive")
+                .put("packageName", PhoneUsePeer.TARGET)).toString();
+            try {
+                client.cancelControl(peer.channel);
+                assertTrue(peer.stopRequests.await(5, TimeUnit.SECONDS));
+                ShadowLooper.shadowMainLooper().idleFor(Duration.ofSeconds(11));
+                assertEquals(List.of(AlphaOverlayChatClient.ControlStopOutcome.UNKNOWN), listener.controlStops);
+                assertTrue(listener.controlStateRead.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of(true), listener.controlStates);
+                assertTrue(peer.channel.policy().pending().isEmpty());
+            } finally {
+                peer.releaseStop.countDown();
+            }
+            client.cancelControl(peer.channel);
+            assertTrue(listener.controlInactive.await(5, TimeUnit.SECONDS));
+            assertEquals(List.of(true, false), listener.controlStates);
+            assertEquals(List.of(AlphaOverlayChatClient.ControlStopOutcome.UNKNOWN,
+                AlphaOverlayChatClient.ControlStopOutcome.STOPPED), listener.controlStops);
+            assertEquals(4, peer.stopPosts.size());
+        }
+    }
+
     @Test
     public void phoneUseStopRefusalOrPartialAcknowledgmentNeverReportsInactive() throws Exception {
         for (var expected : List.of(AlphaOverlayChatClient.ControlStopOutcome.REFUSED, AlphaOverlayChatClient.ControlStopOutcome.UNKNOWN)) {
@@ -1118,23 +1148,21 @@ public final class AlphaOverlayChatClientVoiceTest {
         private volatile Runnable afterNamedProbe = () -> {};
         private volatile Runnable afterNamedAct = () -> {};
 
-        PhoneUsePeer(String foregroundPackage) {
+        private static JSONObject route(String method, String path) throws JSONException {
+            return new JSONObject().put("method", method).put("path", path);
+        }
+
+        PhoneUsePeer(String foregroundPackage) throws JSONException {
             this.foregroundPackage = foregroundPackage;
             ChannelPolicy policy = new ChannelPolicy();
-            assertTrue(policy.loadRouteTable(ChannelPolicy.CallerKind.RENDERER, """
-                [
-                  {"method":"POST","path":"/api/conversations/fixture/messages/stream","stream":true},
-                  {"method":"GET","path":"/api/alpha/control/state"},
-                  {"method":"POST","path":"/api/alpha/control/lease"},
-                  {"method":"POST","path":"/api/alpha/control/stop"}
-                ]
-                """));
-            assertTrue(policy.loadRouteTable(ChannelPolicy.CallerKind.NATIVE, """
-                [
-                  {"method":"POST","path":"/api/alpha-control/interrupt"},
-                  {"method":"POST","path":"/api/alpha-control/named","maxBodyBytes":32768}
-                ]
-                """));
+            assertTrue(policy.loadRouteTable(ChannelPolicy.CallerKind.RENDERER, new JSONArray()
+                .put(route("POST", STREAM).put("stream", true))
+                .put(route("GET", STATE))
+                .put(route("POST", LEASE))
+                .put(route("POST", STOP)).toString()));
+            assertTrue(policy.loadRouteTable(ChannelPolicy.CallerKind.NATIVE, new JSONArray()
+                .put(route("POST", INTERRUPT))
+                .put(route("POST", NAMED).put("maxBodyBytes", 32768)).toString()));
             AgentSocketClient socket = new AgentSocketClient(path -> new AgentSocketClient.Link() {
                 private final ByteArrayOutputStream written = new ByteArrayOutputStream();
                 private volatile boolean blockedChat;
