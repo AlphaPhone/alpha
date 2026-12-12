@@ -615,7 +615,7 @@ describe("Browser hit-test", () => {
     await dock.getByRole("button", { name: "Send", exact: true }).click();
     await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-city-search" }) as unknown]);
     const metadata = world.ask.metadata.at(-1);
-    expect(metadata).toMatchObject({ screen: { view: "clock", layer: "Add city" } });
+    expect(metadata).toMatchObject({ screen: { view: "clock", layer: "Add city", truncated: false } });
     expect(metadata).toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Search cities", role: "field" }) as unknown]) as unknown);
     await expect.element(search).toHaveValue("Tokyo");
     await expect.element(sheet.getByRole("button", { name: /^Tokyo\b/ })).toBeVisible();
@@ -2298,6 +2298,7 @@ describe("Browser hit-test", () => {
     };
     await actThin("Describe to Alpha");
     await generate.click();
+    // spec/app/workflows/builder.md, "Story: Use a draft the agent wrote"
     const staleReview = await prepareUse();
     await discard.click();
     await expect.element(generate).toBeEnabled();

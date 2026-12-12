@@ -388,7 +388,10 @@ find in page. When its native host confirms individual Find steps, Ask
 Alpha can also press Previous match and Next match on a settled search
 with at least two matches. The same page and find bar have to show the
 expected new position. An overlapping step or changed search retires the
-old offer. Hosts that report only search positions offer the field and
+old offer. In the standalone Android Browser, both buttons wait for the
+current search to finish counting. Each step waits for its own result on
+that tab, with the same text and count. The first and last positions wrap
+to each other. Hosts that report only search positions offer the field and
 Close. The screen offer withholds the query, match count and page content.
 The phone draws a shown page below Alpha, at its
 full size whether or not the find bar is open, so Ask Alpha's bar is always

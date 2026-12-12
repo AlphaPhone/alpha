@@ -48,7 +48,7 @@ interface Run {
 }
 
 const HOME_ACTIVITY = `${ALPHA_PACKAGE}/.MainActivity`;
-const APPS = ["Phone", "Messages", "Contacts", "Inbox", "Telegram", "Slack", "Calendar", "Clock", "Reminders", "Browser", "Camera", "Photos", "Maps", "Notes", "Files", "Workflows", "Wallet", "Settings"] as const;
+const APPS = ["Phone", "Messages", "Contacts", "Inbox", "Telegram", "Slack", "Signal", "Calendar", "Clock", "Reminders", "Browser", "Camera", "Photos", "Maps", "Notes", "Files", "Drive", "Workflows", "Wallet", "Settings"] as const;
 const STANDALONE_CLOCK = "ai.alphacompute.clock/";
 const TALK_STARTS = "Talk starts listening at Home";
 const TALK_MOVED = "Talk when the owner switches app from Recents";

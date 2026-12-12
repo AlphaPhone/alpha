@@ -118,7 +118,11 @@ pure def alwaysValidEditAlarmSheet(s: ClockView): bool = validSheet(s.sheet)
 Android keeps the next enabled alarm and each running timer while Clock is closed.
 Pausing, editing, deleting and dismissing update those native deadlines. Tapping a
 posted notification opens its Clock tab and selects the matching ringing alert within its kind. If an alarm has priority, a tapped timer opens after the alarm settles. Clock shows when Android notification
-or exact alarm access limits delivery. When the standalone Clock is installed, the launcher opens it. Its scheduler takes over after it has loaded the resident agent’s Clock snapshot.
+or exact alarm access limits delivery. Standalone Clock refreshes its exact alarm
+access indicator on opening and returning from settings. Timer ticks and agent
+reads keep that indicator without asking Android again. The scheduler checks
+current access when it schedules an alert.
+When the standalone Clock is installed, the launcher opens it. Its scheduler takes over after it has loaded the resident agent’s Clock snapshot.
 
 ### A ringing alarm takes priority over a ringing timer
 

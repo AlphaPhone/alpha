@@ -62,6 +62,13 @@ enum class SmsDispatchOutcome {
  * and ONLY fires on an explicit user tap with `SEND_SMS` granted and valid recipient/body.
  */
 object SmsSendGate {
+    /** Formatting is optional. A contact label must never be reduced to a dialable short code. */
+    fun destination(address: String): String? {
+        val compact = address.filterNot { it.isWhitespace() || it in "().-–‑" }
+        val digits = compact.removePrefix("+")
+        return compact.takeIf { digits.length >= 3 && digits.all { digit -> digit in '0'..'9' } }
+    }
+
     fun evaluate(
         userInitiatedTap: Boolean,
         hasSendSmsPermission: Boolean,
@@ -69,8 +76,7 @@ object SmsSendGate {
         body: String,
     ): SmsSendGateDecision {
         if (!userInitiatedTap) return SmsSendGateDecision.BLOCKED_NON_USER_INITIATED
-        val dialable = destinationAddress.filter { it.isDigit() || it == '+' }
-        if (dialable.length < 3 || body.trim().isEmpty()) {
+        if (destination(destinationAddress) == null || body.isBlank()) {
             return SmsSendGateDecision.BLOCKED_INVALID_INPUT
         }
         if (!hasSendSmsPermission) return SmsSendGateDecision.BLOCKED_NO_PERMISSION
@@ -221,9 +227,9 @@ object SmsPersistencePlanner {
         body: String,
         nowEpochMs: Long,
     ): SmsPersistenceRecord? {
-        val dialable = destinationAddress.filter { it.isDigit() || it == '+' }
+        val dialable = SmsSendGate.destination(destinationAddress) ?: return null
         val trimmedBody = body.trim()
-        if (dialable.length < 3 || trimmedBody.isEmpty()) return null
+        if (trimmedBody.isEmpty()) return null
         return SmsPersistenceRecord(
             address = dialable,
             body = trimmedBody,
@@ -355,7 +361,7 @@ class AndroidSmsSystemProvider(private val context: Context) : SmsSystemProvider
             SmsSendGateDecision.BLOCKED_NO_PERMISSION -> SmsDispatchOutcome.SAVED_LOCAL_ONLY
 
             SmsSendGateDecision.ALLOW_CARRIER_SEND -> {
-                val dialable = destinationAddress.filter { it.isDigit() || it == '+' }
+                val dialable = SmsSendGate.destination(destinationAddress) ?: return SmsDispatchOutcome.BLOCKED_SAFETY_GATE
                 val trimmedBody = body.trim()
                 val dispatched = runCatching {
                     val manager = resolveSmsManager() ?: return@runCatching false

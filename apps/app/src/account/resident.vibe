@@ -153,6 +153,7 @@ const pausedForUpdate = following(
 
 /** Resident agent lifecycle machine: boot, retries, holds for sign-in, key changes and an update's pause, probes, and recovery. */
 export const residentMachine = together(
+  // spec/app/account/index.md, "Story: Reopen Alpha"
   reacting(Resident, { open: [{ type: "reopened", rebooted: false }, residentBy], carry: carryResident, timers: residentTimers }),
   bootResident,
   watchAgentStatus,
@@ -254,6 +255,7 @@ effect function archiveKeptRecords(attempt: number): Records.Event!!RecordsPorts
 effect function notifyCleared(): void!!Resident.Machine {
   const resident = try Resident.Machine
   if (Resident.canCleared(try resident.get())) {
+    // spec/app/account/index.md, "Story: Restart after a failure that kept records"
     try contained(resident.send({ type: "cleared" }, residentBy), "resident cleared")
   }
 }

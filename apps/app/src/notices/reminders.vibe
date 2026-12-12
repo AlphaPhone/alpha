@@ -251,6 +251,7 @@ export effect function ringNoticeReminder(number: number, revision: number, noti
 
 // spec/app/notices/reminders.md, "The owner's decisions, the phone's ringing, changes made elsewhere and a deletion carried out reach the reminder they name"
 /** Apply an owner decision (Complete, Snooze, Reopen, Cancel) to a reminder and dispatch the operation. */
+// spec/app/notices/reminder.md, "Story: Complete, snooze, reopen or remove"
 export effect function decideNoticeReminder(input: {
   readonly number: number
   readonly change: Reminder.Change
@@ -274,6 +275,7 @@ export effect function decideNoticeReminder(input: {
 
 // spec/app/notices/reminders.md, "A restart marks every reminder to be picked up and the list out of date, and each reminder is then picked up once: read back if a change was sent, armed again if it has a time"
 /** Restart notice-side reminders and recover each one (reading back sent changes and re-arming scheduled alarms). */
+// spec/app/notices/reminder.md, "Story: Pick up a reminder after a restart"
 export effect function restartAndRecoverNoticeReminders(): void!!NoticeReminders.Machine {
   const machine = try NoticeReminders.Machine
   if (NoticeReminders.canRestart(try machine.get(), "Phone")) {

@@ -193,6 +193,24 @@ for await (const line of rl) {
     const third = await conformance(root, machines, {}, remember, wrote, "normal", { owner: uncachedOwner, inputFingerprint: fp });
     expect(third[0][0]).toBe(true);
     expect(fs.readFileSync(runsFile, "utf8").trim().split("\n")).toHaveLength(2);
+    const unavailable = makeMemoryRemember();
+    let calls = 0;
+    const unkeyed = await conformance(root, machines, {}, unavailable.remember, wrote, "normal", {
+      owner, inputFingerprint: () => { calls++; return undefined; },
+    });
+    expect(unkeyed[0][0]).toBe(true);
+    expect(calls).toBe(1);
+    expect(unavailable.store.size).toBe(0);
+    const changed = await conformance(root, machines, {}, unavailable.remember, wrote, "normal", {
+      owner, inputFingerprint: () => {
+        if (++calls === 2) return "readable";
+        throw new Error("the driver removed an input");
+      },
+    });
+    expect(changed[0][0]).toBe(true);
+    expect(calls).toBe(3);
+    expect(unavailable.store.size).toBe(0);
+    expect(fs.readFileSync(runsFile, "utf8").trim().split("\n")).toHaveLength(4);
   });
 
   it("shrinks failing external driver traces, saves counterexamples, and replays them first", async () => {
@@ -389,11 +407,19 @@ export function parseEvent(event) {
       "Cargo.toml": '[workspace]\nmembers = ["gen", "crates/*"]\n',
       "gen/Cargo.toml": '[package]\nname = "demo_gen"\nversion = "0.1.0"\n',
       "crates/game/Cargo.toml": '[package]\nname = "game"\nversion = "0.1.0"\n',
-      "crates/game/src/engine.rs": "use demo_gen::vault_machine::Machine;\n",
+      "crates/game/src/engine.rs": [
+        "use demo_gen::vault_machine::Machine;",
+        "use demo_gen::{ledger::{initial, step}, dungeon_machine::Machine as Dungeon};",
+        "use demo_gen as model;",
+        "fn enter() { model::entrance::enter(); }",
+        'const EXAMPLE: &str = r#"use demo_gen::fake::step;"#;',
+        "/* outer /* inner */ use demo_gen::ghost_machine::Machine; */",
+      ].join("\n"),
+      "crates/game/src/bin/driver_alt/main.rs": "use demo_gen::ignored_alt_machine::Machine;",
       "crates/game/src/bin/driver.rs": "use demo_gen::ignored_machine::Machine;\n",
     });
     const found = shelled(root);
-    expect([...found].sort()).toEqual(["alpha", "beta", "gamma", "vault"]);
+    expect([...found].sort()).toEqual(["alpha", "beta", "dungeon", "entrance", "gamma", "ledger", "vault"]);
   });
 
   it("runs seeded random walks and auto-probes JSONL v2 string drivers while respecting explicit probeRaw: false", async () => {
@@ -501,12 +527,16 @@ for await (const line of rl) {
     collectTargetFastStamps("solidity", solDir, solDir, clock);
     expect(clock.maxCtimeMs).toBeGreaterThan(0);
     const onlyGenDir = makeTempDir("vibestack-stamps-sol-gen-");
+    const toolClock = { maxCtimeMs: 0 };
+    const tools = collectTargetFastStamps("solidity", onlyGenDir, onlyGenDir, toolClock);
+    expect(tools.every(([name]) => name.startsWith("bin:"))).toBe(true);
     writeTree(onlyGenDir, {
       "src/gen/Vault.sol": "contract Gen {}\n",
     });
     const genOnlyClock = { maxCtimeMs: 0 };
-    collectTargetFastStamps("solidity", onlyGenDir, onlyGenDir, genOnlyClock);
-    expect(genOnlyClock.maxCtimeMs).toBe(0);
+    const generated = collectTargetFastStamps("solidity", onlyGenDir, onlyGenDir, genOnlyClock);
+    expect(generated.map(([name]) => name)).toEqual(["src/gen/Vault.sol", ...tools.map(([name]) => name)]);
+    expect(genOnlyClock.maxCtimeMs).toBe(toolClock.maxCtimeMs);
   });
 });
 

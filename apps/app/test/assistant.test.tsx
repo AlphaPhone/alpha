@@ -72,7 +72,7 @@ const rows = (list: string) => document.querySelector(`section[aria-label='${lis
 /** Write `text` in the composer, as the owner types it. */
 function write(text: string) {
   act(() => {
-    const box = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
+    const box = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha'][data-story][data-quint='edit']");
     if (!box) throw new Error("no composer");
     typeInto(box, text);
   });
@@ -481,6 +481,7 @@ it('Describe Home, then press the Notes control explicitly named by the owner (s
   // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
   await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Notes"));
   await later(alpha, 150);
+  // spec/app/assistant/reply.md, "Story: Know what my agent changed"
   await vi.waitFor(() => expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-notes" })]), { timeout: 10_000 });
   expect(document.querySelector("section[aria-label='Ask Alpha'] [data-screen-withheld]")).toBeNull();
 
@@ -650,6 +651,12 @@ it('Works the labeled controls of foreground native apps through Ask Alpha (spec
   const { alpha } = await openOver(fakeWorld(world, { nativePlugins: { AlphaOverlayHost: endpoint } }), only("assistant"), { world, surface: { mode: "overlay" } });
   const runtime = assistant.runtime(alpha);
   await until(alpha, runtime, Conversation, (state) => state.ready && state.observing);
+  // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
+  await drawn(() => window.dispatchEvent(new CustomEvent("alpha-overlay-hide")));
+  await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+  await drawn(() => window.dispatchEvent(new CustomEvent("alpha-overlay-show", { detail: { entrySource: "search-widget", startVoice: false } })));
+  await until(alpha, alpha.runtime, Shell, (state) => state.assistant !== "Bar");
+  expect([world.voice.startCloudSpeechCalls, world.voice.startLiveCaptureCalls]).toEqual([0, 0]);
   await drawn(() => window.dispatchEvent(new CustomEvent("alpha-assist-context", { detail: { packageName: "ai.alphacompute.native.notes", view: "Notes" } })));
   await until(alpha, runtime, Conversation, ({ context }) => context.showing.tag === "App" && context.showing.view === "Notes");
   await until(alpha, alpha.runtime, Prefs.Machine, (state) => state.document.read.status === "Loaded");
@@ -865,7 +872,8 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     for (const release of world.ask.heldPages.splice(0)) release();
     await until(alpha, runtime, Chats, (s) => s.page.status === "Loaded");
     // spec/app/assistant/index.md, "The agent is told the view, the time zone, the day only from Calendar, and whether something is selected"
-    expect(world.ask.metadata).toMatchObject([{ observation: { view: "home", sensitive: false } }]);
+    // spec/app/assistant/context.md, "Story: Keep my agent on my clock"
+    expect(world.ask.metadata).toMatchObject([{ observation: { view: "home", sensitive: false, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } }]);
     // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": Home's own controls are named, and the composer's Send is not.
     const described = (world.ask.metadata[0] as { screen?: { view: string; revision: number; controls: ReadonlyArray<{ role: string; label: string }> } }).screen;
     expect([described?.view, described?.controls.some(({ label }) => label === "Send" || label === "Message Alpha")]).toEqual(["home", false]);

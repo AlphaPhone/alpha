@@ -554,12 +554,13 @@ class SlackStore(
         api.setFront(null, null)
     }
 
-    suspend fun openThread(threadTs: String) {
-        val accountId = _uiState.value.activeAccount?.accountId ?: return
-        val channelId = _uiState.value.activeChannelId ?: return
+    suspend fun openThread(threadTs: String, visit: Any = Any(), origin: SlackUiState = _uiState.value) {
+        val accountId = origin.activeAccount?.accountId ?: return
+        val channelId = origin.activeChannelId ?: return
         _uiState.update {
+            if (it !== origin) return
             it.copy(
-                panelVisit = Any(),
+                panelVisit = visit,
                 activeThreadTs = threadTs,
                 threadReplies = emptyList(),
                 repliesLoaded = false,
@@ -571,7 +572,7 @@ class SlackStore(
                 statusMessage = null,
             )
         }
-        loadThreadReplies(accountId, channelId, threadTs)
+        loadThreadReplies(accountId, channelId, threadTs, visit)
     }
 
     fun closeThread() {
@@ -1204,14 +1205,22 @@ class SlackStore(
         }
     }
 
-    private suspend fun loadThreadReplies(accountId: String, channelId: String, threadTs: String) {
+    private suspend fun loadThreadReplies(
+        accountId: String,
+        channelId: String,
+        threadTs: String,
+        visit: Any = _uiState.value.panelVisit,
+    ) {
         val res = api.getReplies(accountId, channelId, threadTs)
-        val current = _uiState.value
-        if (current.activeAccount?.accountId != accountId || current.activeChannelId != channelId || current.activeThreadTs != threadTs) return
-        when (res) {
-            is SlackApiResult.Ok -> _uiState.update { it.copy(threadReplies = res.value, repliesLoaded = true) }
-            is SlackApiResult.Error -> _uiState.update { it.copy(repliesLoaded = false, errorBanner = res.message) }
-            is SlackApiResult.Unreachable -> _uiState.update { it.copy(repliesLoaded = false, unreachable = true, errorBanner = res.message) }
+        _uiState.update { current ->
+            if (current.panelVisit !== visit || current.activeAccount?.accountId != accountId ||
+                current.activeChannelId != channelId || current.activeThreadTs != threadTs
+            ) return@update current
+            when (res) {
+                is SlackApiResult.Ok -> current.copy(threadReplies = res.value, repliesLoaded = true)
+                is SlackApiResult.Error -> current.copy(repliesLoaded = false, errorBanner = res.message)
+                is SlackApiResult.Unreachable -> current.copy(repliesLoaded = false, unreachable = true, errorBanner = res.message)
+            }
         }
     }
 

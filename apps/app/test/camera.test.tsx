@@ -592,6 +592,7 @@ describe("Camera on a phone", () => {
 
   it('Returns Blocked Denied immediately when agent capture runs with camera permission denied (spec/app/camera/agent.md, "Story: Take a photo for Alpha")', async () => {
     const world = { ...scene(), phone: true };
+    // spec/kit/permission.md, "Story: Ask for access"
     world.camera.permission = "denied";
     const { alpha } = await open(world, only("home", "view:Camera", "notice"));
     const runtime = camera.runtime(alpha);

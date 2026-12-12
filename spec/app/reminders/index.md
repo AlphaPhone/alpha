@@ -281,6 +281,14 @@ Deleting a custom list either reassigns its items to the default Reminders list
 or cascades and deletes its items; it is refused while an Undo window is held so
 a held item is never orphaned.
 
+In the native Android app, Ask Alpha can press **New list** on the
+overview and fill **List name** only in the new list form. It can name
+the visible **New list** heading without reading the draft or other lists.
+**Close list editor** always asks the owner to review the dismissal. Any
+change to the name, color or icon invalidates that approval, as does
+reopening the editor. Closing returns to the overview without a write.
+Only the owner saves, edits an existing list or uses a list menu.
+
 In the standalone Reminders app, Ask Alpha can press the current list
 editor's close button while no save is underway. This dismisses the
 unsubmitted draft and returns to the same lists or list view without

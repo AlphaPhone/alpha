@@ -561,6 +561,7 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
   // spec/app/browser/share.md, "Only an unreachable HTTPS address makes a failed page leave, and only from a normal tab": the offer is drawn under the bar, never near Ask Alpha; a failed page has no secure mark, so only a stranded page is offered here.
   const elsewhere = { type: "openExternally", kind: state.kind, secure: false } as const;
   const offerElsewhere = state.phase === "Failed" && share.can(elsewhere);
+  // spec/app/browser/shared.md, "Story: Tell normal tabs from private tabs"
   const privateTab = state.kind === "Private";
   const readSuggestions = () => hasLibrary ? loadLibrary(runtime) : undefined;
   const cover = (layer: State["layer"]) => (browser.can({ type: "cover", layer }) ? () => void browser.send({ type: "cover", layer }) : undefined);

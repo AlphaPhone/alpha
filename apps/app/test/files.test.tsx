@@ -376,6 +376,7 @@ describe("Files on a phone", () => {
     world.files.listMost = 1;
     await fill("Filter", "absent filename");
     await press("Apply filter");
+    // spec/app/files/search.md, "Story: Filter what I see"
     await until(alpha, runtime, Browser, (s) => s.search.query.status === "Loaded" && s.search.filter.text === "absent filename");
     expect([search().complete, search().hits]).toEqual([false, []]);
     await drawn(() => expect(document.body.textContent).toContain("No matches (partial)"));

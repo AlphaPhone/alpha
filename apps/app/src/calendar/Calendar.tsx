@@ -606,6 +606,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
   const open = s.open === 0 ? undefined : shown.find(s.open);
   const cut = s.connected && (s.googleLimited || shown.partial("Google"));
   const free = dayEmptiness(!cut, allows(s.access) && s.phoneLimited, View.empty(s)) === "DayFree";
+  // spec/app/calendar/presentation.md, "Story: Know what to do when Calendar cannot read"
   const disconnected = s.owner === 0 && !shown.present() && statusAction(s.connected, false) === "OfferSettings"
     && visible.length === 0 && dayReminders === 0;
   const searching = s.overlay === "Search";

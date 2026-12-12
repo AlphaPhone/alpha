@@ -197,7 +197,7 @@ export function ProfileEditSheet({
         closeLabel="Close profile"
         data-signal-profile-sheet=""
         actions={(
-          <Button variant="primary" loading={saving} disabled={saving || displayName.trim() === ""} onClick={submit}>
+          <Button variant="primary" data-consequence="outward" loading={saving} disabled={saving || displayName.trim() === ""} onClick={submit}>
             Save
           </Button>
         )}

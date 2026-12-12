@@ -425,6 +425,7 @@ function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
     return changes.can(event, "Owner") ? () => void changes.send(event, From.owner) : undefined;
   };
   const fault = state.body.status === "Failed" && state.fault in faultNames ? faultNames[state.fault as keyof typeof faultNames] : undefined;
+  // spec/app/inbox/access.md, "Story: Do only what the grant allows"
   const gmailId = fault === "tooLarge" && access.grant.read ? mail.gmailId(state.message, state.account) : undefined;
   const faultAction = gmailId ? () => {
     const account = mail.email(state.account);

@@ -44,7 +44,7 @@ function VerifiedProfileSummary({ profile }: { readonly profile: Profile }) {
       const primary = profile.contact || profile.name || "Signed in";
       const secondary = profile.contact && profile.name && profile.contact !== profile.name ? profile.name : undefined;
       return (
-        <div className="min-w-0 wrap-anywhere">
+        <div data-screen-withheld="" className="min-w-0 wrap-anywhere">
           <p className="text-sm text-muted-foreground">{primary}</p>
           {secondary ? <p className="text-sm text-muted-foreground">{secondary}</p> : null}
         </div>
@@ -202,6 +202,7 @@ export function AccountPanel({
                     size="sm"
                     variant="secondary"
                     onClick={() => { void session.send({ type: "askSignOut" }); }}
+                    data-story='spec/app/account/session.md, "Story: Sign out"' data-quint="askSignOut"
                   >
                     Sign out
                   </Button>

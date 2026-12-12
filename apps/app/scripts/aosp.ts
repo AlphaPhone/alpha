@@ -23,7 +23,7 @@ import {
   readsSourceLock, signerRecordAdmitted, stageProblems, type CoreShape, type HomeCandidate, type OtaCommand, type Patch, type Stage, type Target,
 } from "../gen/app__image.ts";
 import * as Os from "../gen/release__os.ts";
-import { pixelCameraOverrides, pixelImagePatches, pixelSourceRequest, soongNativePatch } from "./pixel-source.ts";
+import { pixelCameraOverrides, pixelImagePatches, pixelSourceRequest, sdkSourcePatch } from "./pixel-source.ts";
 import { ReleaseRefused, checkImageUpdater, checkPilotUpdater, dispatch, ledger, osKept, runCli } from "./release.ts";
 
 const app = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -552,6 +552,7 @@ export function stageRequest(argv: readonly string[]) {
 interface Launcher { readonly moduleName: string; readonly packageName: string }
 
 const launcherOf = (target: Target) => attempt(() => (json(PRODUCTS[target]) as { readonly launcher: Launcher }).launcher);
+// spec/app/image/index.md, "Story: Start a fresh phone with nothing to allow"
 const alphaPermissions = { defaultPermissions: firstBootGrants, privilegedPermissions: alphaPrivileged };
 
 /** The descriptor a stage installs: the reviewed one, or one described from a development APK, held to Alpha's first-boot grants and privileges. */
@@ -612,7 +613,7 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
   const buildDate = found.values["updater-build-date-utc"] === undefined ? Math.floor(Date.now() / 1000) : Number(found.values["updater-build-date-utc"]);
   if (!Number.isSafeInteger(buildDate) || buildDate <= 0) return yield* new UsageError({ message: "The updater needs a positive OS build date in UTC seconds" });
   const production = stage.mode === "Production" || listenerImage(stage);
-  const patches = yield* attempt(() => [...(stage.target === "Pixel10a" ? pixelImagePatches() : [soongNativePatch()]),
+  const patches = yield* attempt(() => [...(stage.target === "Pixel10a" ? pixelImagePatches() : [sdkSourcePatch("soong-app-native")]),
     ...(found.repeated.patch ?? []).flatMap((name) => { const known = PATCHES[name]; return known === undefined ? [] : [patchReference(known.patch === "ProtectedPower" ? "power" : name, known.manifest, known.file)]; })]);
   const factory = found.values["factory-image"];
   const sourceOptions = yield* attempt(() => {
@@ -1092,6 +1093,7 @@ const builtHomeProblems = (out: string, aapt2: string, packageName: string, core
   const eligible = [...homes].filter(([, { pkg }]) => pkg !== handler?.pkg);
   const candidates = eligible.map(([, { candidate }]) => candidate);
   const observed = eligible.map(([component, { candidate }]) => `${component} priority ${candidate.priority}`).join(", ") || "no Home activity";
+  // spec/app/image/index.md, "Story: Start a fresh phone with nothing to allow"
   if (!homeFallsTo(candidates, "ProvisionHome")) problems.push(`before setup the built product's Home would not fall to Provision alone: ${observed}`);
   if (!homeFallsTo(homeAfterSetup(candidates), expectedHome(core))) problems.push(`after setup the built product's Home would not fall to ${expectedHome(core)} alone: ${observed}`);
   return problems;

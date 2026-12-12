@@ -35,7 +35,9 @@ the corresponding field is fully visible. On a new or edited timed event
 it can press **Earlier start**, **Later start**, **Shorter duration** or
 **Longer duration** in fifteen-minute steps. Calendar offers only visible
 steps that change the draft within the day and confirms them when the same
-draft displays the change. Descriptions share labels
+draft displays the change. The fully visible **All day** switch toggles
+the same draft between timed and all-day without changing its stored times.
+Time steps disappear while All day is on. Descriptions share labels
 without event details or field contents. **Cancel** discards the open
 native draft only after the owner reviews the exact request. The owner
 uses Calendar's own Save and Delete controls.

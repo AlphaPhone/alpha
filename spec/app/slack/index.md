@@ -157,6 +157,14 @@ loading history, verification conversations and pending approvals on the
 list withhold their controls. The channel names, search terms, drafts and
 history stay out of the screen description.
 
+On a loaded channel with an empty composer, Ask Alpha can press **Open
+thread** when exactly one existing thread's replies button is fully visible.
+The action uses the same parent message as the owner's tap. A changed
+channel, workspace, message or draft retires it. Slack confirms only after
+the same thread visit has loaded ordinary replies and shows **Back to
+channel**. Late replies cannot replace those of a reopened thread. The
+offer includes no message text, names or identifiers.
+
 ### While Slack is open the phone asks the agent what changed after the newest event it saw, and never goes back
 
 The agent numbers each change it keeps. The phone asks for the changes

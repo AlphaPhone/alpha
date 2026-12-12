@@ -252,6 +252,7 @@ const returns = started(effect {
       if (state.unsettled) try recheckPlan()
       return
     }
+    // spec/app/account/outside.md, "Story: Visit the browser and come back"
     const returned = try takeBillingReturn()
     if (state.visit.orphan) {
       if (returned !== null && Billing.canReturnedCold(state, state.visit.number)) {

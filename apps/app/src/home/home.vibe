@@ -56,12 +56,14 @@ effect function saveTiles(tiles: ReadonlyArray<Tile>, ticket: number): Event!!Ke
 effect function readApps(ticket: number): Event!!(Launcher | Device | Home.Machine) {
   const listed = (try Launcher).apps() catch () => undefined
   const visible = try (try Device).showing()
+  // spec/app/home/apps.md, "Story: Know what is installed"
   if (listed === undefined) return { type: "appsRead", ticket, ok: false, listed: [], visible }
   if (Home.canAppsRead(try (try Home.Machine).get(), ticket)) catalog.listed(listed)
   return { type: "appsRead", ticket, ok: true, listed: [...new Set(listed.map(({ key }) => key))], visible }
 }
 
 // spec/app/home/index.md, "Android's answer ends the wait; a refusal is told with its reason, and the apps are read again"
+// spec/app/home/android.md, "Story: Ask Android one thing at a time"
 effect function asked(ask: Ask, ticket: number, visit: AndroidVisit): Event!!(Launcher | Home.Machine | Shell.Machine | Device | Canvas | Layers.Machine) {
   const launcher = try Launcher
   if (visit.tag === "FavoriteVisit" && ask.tag === "OpenApp") {
@@ -230,6 +232,7 @@ export effect function openHomeFavorite(app: string, route: number, beside: bool
   const showing = try shell.get()
   if (!admits(try home.get(), showing)) return
   const event = { type: "openFavorite", app, shell: showing, beside, now: untimed } as const
+  // spec/app/home/index.md, "Story: What Alpha's agent may do on Home"
   try contained(home.send(event, owner, (state) => admits(state, Effect.runSync(shell.get()))), "choosing an installed favorite")
 }
 

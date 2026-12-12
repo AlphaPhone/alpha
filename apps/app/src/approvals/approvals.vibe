@@ -439,6 +439,7 @@ export effect function recoverPending(): void!!(Approvals.Machine | ApprovalDesk
   for (const id of state.interrupted) {
     const current = try machine.get()
     const p = Approvals.entry(current, id)
+    // spec/app/approvals/proposal.md, "Story: Pick up after a restart"
     if (outstanding(p) && askedAgain(p) !== "Reserve" && holder.detail(id) === undefined) continue
     if (Approvals.canRecover(current, id, "Phone")) {
       try contained(machine.send({ type: "recover", id }, From.phone), "recovering interrupted proposal")

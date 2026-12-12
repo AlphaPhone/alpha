@@ -811,6 +811,9 @@ class PhoneLogicTest {
         assertTrue(contacts[0].isFavorite)
         assertEquals("ada@analytical.example", contacts[0].email)
         assertEquals("Lab", contacts[1].phoneLabel)
+        val otherArea = ContactEntry("44", "Another person", "(650) 555-0101")
+        assertNull(ContactsOrganizer.resolveContactByNumber(otherArea.phoneNumber, contacts))
+        assertEquals(otherArea, ContactsOrganizer.resolveContactByNumber("+16505550101", contacts + otherArea))
 
         val nowMs = 1_764_750_000_000L
         val rawLogs = listOf(

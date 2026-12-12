@@ -247,6 +247,12 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     const colState = await runtime.runPromise(Effect.flatMap(Collection, (m) => m.get()));
     expect([colState.previews, colState.kept]).toEqual([false, 20]);
 
+    // spec/app/notices/collection.md, "Story: Act on another app's notification"
+    expect(button("Open Message 1")).toBeUndefined();
+    await press("Open Message 2");
+    const shelf = runtime.runSync(ShadeShelf);
+    expect(shelf.snapshot().openedIds).toEqual(["n-2"]);
+
     // spec/app/notices/collection.md, "History older than its limit is forgotten"
     await later(alpha, CollectionGen.historyAge);
     await until(alpha, runtime, Collection, (c) => c.kept === 0);
@@ -380,6 +386,14 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     expect(deskSnap.restored).toEqual([n1]);
     expect(deskSnap.committed).toEqual([n2]);
 
+    // spec/app/notices/deletion.md, "Story: See how a deletion ended"
+    // spec/app/notices/deletions.md, "Story: See how my deletions ended"
+    expect(document.querySelector("[data-alpha-deletions-bar]")?.textContent).toContain("Deleted Buy milk");
+    await press("Dismiss Buy milk");
+    await until(alpha, runtime, Deletions, (d) => DeletionsGen.held(d, n2).dismissed);
+    expect(button("Dismiss Buy milk")).toBeUndefined();
+    expect(runtime.runSync(DeletionDesk).snapshot().dismissed).toEqual([n2]);
+
     // spec/app/notices/deletions.md, "A restart marks every deletion it left unsettled to be picked up, and each is then picked up once: written again, paused, or read back"
     let n3 = 0;
     await drawn(async () => {
@@ -387,6 +401,7 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     });
     await until(alpha, runtime, Deletions, (d) => DeletionsGen.held(d, n3).window.holding === "Held");
     await runtime.runPromise(markDeletionItemChanged(n3));
+    // spec/app/notices/deletion.md, "Story: Change owner or restart with a deletion pending"
     await runtime.runPromise(restartDeletions());
     await until(alpha, runtime, Deletions, (d) => d.interrupted.includes(n3));
     await runtime.runPromise(recoverDeletions());
@@ -429,29 +444,45 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     await runtime.runPromise(queueNotice({ id: 202, title: "Approval", body: "Ready", channel: "AssistantChannel", owner: 1 }));
     await runtime.runPromise(markNoticeSpent(202));
     expect(await runtime.runPromise(deliverNotice(202, { notifications: true, channelBlocked: false, groupBlocked: false }, 1))).toBe(false);
+    // spec/app/notices/posting.md, "Story: Change owner or restart with a notice out"
+    await runtime.runPromise(queueNotice({ id: 203, title: "New reply", body: "Read reply", channel: "AssistantChannel", owner: 1 }));
+    expect(await runtime.runPromise(deliverNotice(203, { notifications: true, channelBlocked: false, groupBlocked: false }, 1))).toBe(true);
+    await until(alpha, runtime, Posting, (p) => PostingGen.held(p, 203).attempt.outcome === "Confirmed");
     await runtime.runPromise(concealNoticesForOwner(2));
     await runtime.runPromise(restartAndCheckPosting());
+    await until(alpha, runtime, Posting, (p) => PostingGen.held(p, 203).closed && p.interrupted.length === 0);
+    const posting = runtime.runSync(PostingDesk).snapshot();
+    expect(posting.withdrawn).toEqual([203]);
+    expect(posting.posted.filter((id) => id === 203)).toEqual([203]);
 
     // spec/app/notices/reminders.md, "The agent creates a reminder under a new number; while one is unconfirmed or not saved, another needs the owner's explicit choice, and past a few the agent is refused and the owner told until one is saved or discarded"
+    // spec/app/notices/reminders.md, "Story: See my reminders as they are"
     await runtime.runPromise(readNoticeReminders());
     await until(alpha, runtime, NoticeReminders, (r) => !r.stale);
 
     expect(await runtime.runPromise(createNoticeReminder({ number: 1, title: "Take meds", at: 500, daily: true, approval: 1, signedIn: 1 }))).toBe(true);
     await until(alpha, runtime, NoticeReminders, (r) => NoticeRemindersGen.held(r, 1).status === "Scheduled");
 
+    // spec/app/notices/reminder.md, "Story: Be reminded on time"
+    expect(await runtime.runPromise(ringNoticeReminder(1, 1, true))).toBe(false);
     await later(alpha, 500);
     expect(await runtime.runPromise(ringNoticeReminder(1, 1, false))).toBe(false);
     expect(await runtime.runPromise(ringNoticeReminder(1, 1, true))).toBe(true);
     await until(alpha, runtime, NoticeReminders, (r) => NoticeRemindersGen.held(r, 1).status === "Posted");
 
     // spec/app/notices/reminder.md, "Android's answer settles the change: done, saved without its alert, refused with a reason, or lost; a lost answer, and a reopening, are read back once before they settle"
+    // spec/app/notices/reminder.md, "Story: Complete, snooze, reopen or remove"
+    // spec/app/notices/reminders.md, "Story: Act on my reminders"
+    expect(await runtime.runPromise(decideNoticeReminder({ number: 1, change: "Complete", seen: 0, fresh: 2, target: 0, signedIn: 1 }))).toBe(false);
     expect(await runtime.runPromise(decideNoticeReminder({ number: 1, change: "Complete", seen: 1, fresh: 2, target: 0, signedIn: 1 }))).toBe(true);
     await until(alpha, runtime, NoticeReminders, (r) => NoticeRemindersGen.held(r, 1).status === "Scheduled" && NoticeRemindersGen.held(r, 1).at === 600);
 
     // spec/app/notices/reminders.md, "A restart marks every reminder to be picked up and the list out of date, and each reminder is then picked up once: read back if a change was sent, armed again if it has a time"
+    // spec/app/notices/reminder.md, "Story: Pick up a reminder after a restart"
     await runtime.runPromise(restartAndRecoverNoticeReminders());
     await until(alpha, runtime, NoticeReminders, (r) => r.interrupted.length === 0);
     const remSnap = await runtime.runPromise(Effect.flatMap(NoticeRemindersDesk, (d) => Effect.sync(() => d.snapshot())));
+    expect(await runtime.runPromise(ringNoticeReminder(1, 1, true))).toBe(false);
     expect(remSnap.withdrawn).toEqual([1]);
     expect(remSnap.armed.some((a) => a.number === 1 && a.at === 600)).toBe(true);
   });

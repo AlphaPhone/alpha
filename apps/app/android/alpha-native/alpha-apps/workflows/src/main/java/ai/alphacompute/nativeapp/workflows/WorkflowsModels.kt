@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.workflows
 
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -100,12 +101,30 @@ data class ScheduledWorkflowDraft(
     val displayName: String = "",
     val instructions: String = "",
     val preset: SchedulePreset = SchedulePreset.DAILY,
-    val hour: Int = 9,
-    val minute: Int = 0,
+    val timeInput: String = "09:00",
     val onceDate: String = "",
     val timezone: String = ZoneId.systemDefault().id,
     val enabled: Boolean = true,
-)
+) {
+    val time = WorkflowScheduleCodec.parseTimeText(timeInput)
+    val validDate = onceDate.length == 10 && runCatching { LocalDate.parse(onceDate).year > 0 }.getOrDefault(false)
+    val validTiming = time != null && (preset != SchedulePreset.ONCE || validDate)
+}
+
+internal enum class WorkflowEditorField(
+    val label: String,
+    val text: (ScheduledWorkflowDraft) -> String,
+    val edit: (ScheduledWorkflowDraft, String) -> ScheduledWorkflowDraft,
+) {
+    NAME("Name", ScheduledWorkflowDraft::displayName, { draft, text -> draft.copy(displayName = text) }),
+    INSTRUCTIONS("Instructions", ScheduledWorkflowDraft::instructions, { draft, text -> draft.copy(instructions = text) }),
+    DATE("Date (YYYY-MM-DD)", ScheduledWorkflowDraft::onceDate, { draft, text -> draft.copy(onceDate = text) }),
+    TIME("Time (e.g. 09:00 or 8:30 AM)", ScheduledWorkflowDraft::timeInput, { draft, text -> draft.copy(timeInput = text) });
+
+    val multiline: Boolean get() = this == INSTRUCTIONS
+
+    fun available(draft: ScheduledWorkflowDraft) = this != DATE || draft.preset == SchedulePreset.ONCE
+}
 
 enum class WorkflowsPanel {
     LIST, FILTERS, ADD, MORE, ROUTINE_MENU,
@@ -257,6 +276,7 @@ object WorkflowScheduleCodec {
         var h = match.groupValues[1].toIntOrNull() ?: return null
         val m = match.groupValues[2].takeIf { it.isNotEmpty() }?.toIntOrNull() ?: 0
         val mer = match.groupValues[3].lowercase(Locale.ROOT)
+        if (mer.isNotEmpty() && h !in 1..12) return null
         if (mer == "pm" && h in 1..11) h += 12
         if (mer == "am" && h == 12) h = 0
         if (h !in 0..23 || m !in 0..59) return null

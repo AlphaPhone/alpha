@@ -482,8 +482,13 @@ class AndroidSettingsPlatformBridge(
         if (agentLifecycleBound) return true
         val intent = Intent(AlphaIpcContract.ACTION_AGENT_BROKER)
             .setPackage(AlphaIpcContract.CORE_PACKAGE)
+        val bindFlags = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            Context.BIND_AUTO_CREATE or Context.BIND_INCLUDE_CAPABILITIES
+        } else {
+            Context.BIND_AUTO_CREATE
+        }
         val bound = runCatching {
-            appContext.bindService(intent, agentLifecycleConnection, Context.BIND_AUTO_CREATE)
+            appContext.bindService(intent, agentLifecycleConnection, bindFlags)
         }.getOrDefault(false)
         agentLifecycleBound = bound
         if (!bound) {

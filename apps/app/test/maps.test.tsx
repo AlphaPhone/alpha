@@ -7,6 +7,7 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
 import { Machine as Reply } from "../gen/app__assistant__reply.effect.vibe";
 import { Machine as Screen, type Maps as ScreenState } from "../gen/app__maps.effect.vibe";
+import { alwaysTheConnectionKeepsItsRules, alwaysTheTripKeepsItsRules, canAnswerRoute } from "../gen/app__maps.ts";
 import { Machine as Credits } from "../gen/app__maps__credits.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Canvas } from "../gen/app__shell__keyboard.effect.vibe";
@@ -16,7 +17,7 @@ import assistant from "../src/assistant/index.tsx";
 import { screenShown } from "../src/assistant/screen-control.vibe";
 import { Atlas } from "../src/maps/atlas.vibe";
 import { mapsSelected, readSelected } from "../src/maps/agent.vibe";
-import { measured, meters, pointIn, toLine } from "../src/maps/geometry.ts";
+import { coordinateOf, measured, meters, pointIn, pointOf, toLine } from "../src/maps/geometry.ts";
 import { handToMaps } from "../src/maps/handoff.ts";
 import maps from "../src/maps/index.tsx";
 import { handedOver, tile, tileAhead } from "../src/maps/maps.vibe";
@@ -117,6 +118,53 @@ async function startHarbourGuidance(world: ReturnType<typeof scene>, ready: (s: 
 }
 
 describe("Maps on a phone", () => {
+  // spec/app/maps/navigation.md, "Story: Reroute"
+  // spec/app/maps/index.md, "Story: Keep the trip's and the connection's rules"
+  it("Keeps directions on screen while rerouting and refuses the old journey's late route", async () => {
+    const world = { ...scene(), phone: true };
+    const { alpha, runtime } = await startHarbourGuidance(world, (s) => s.trip.guidance === "Going" && s.link.locator === "Guide" && s.trip.service === "Running");
+    const snapshot = async () => {
+      const state = await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
+      expect(alwaysTheTripKeepsItsRules(state)).toBe(true);
+      expect(alwaysTheConnectionKeepsItsRules(state)).toBe(true);
+      return state;
+    };
+    const previous = (await snapshot()).trip;
+    const delayed = Promise.withResolvers<void>();
+    onTestFinished(() => delayed.resolve());
+    world.maps.routeAnswer = delayed.promise;
+    const from = { latitude: 43.735, longitude: 7.415 };
+    world.maps.routes = [cloudRoute("detour", from, harbour.coordinate, 950, 5)];
+    move(world.maps, from.latitude, from.longitude, 8, world.now);
+    await until(alpha, runtime, Screen, (s) => s.trip.rerouting);
+    await vi.waitFor(() => expect(world.maps.asked.filter((r) => r.path.endsWith("/routes"))).toHaveLength(2));
+    expect(document.body.textContent).toContain("Rerouting");
+    const pending = (await snapshot()).trip;
+    expect([pending.route, pending.turns, pending.journey]).toEqual([previous.route, previous.turns, previous.journey]);
+    delayed.resolve();
+    await until(alpha, runtime, Screen, (s) => !s.trip.rerouting && s.trip.route === pending.plan.ticket && s.trip.turns === 5);
+    expect(document.body.textContent).not.toContain("Rerouting");
+    const replacement = (await snapshot()).trip;
+    expect(replacement.route).not.toBe(previous.route);
+    const late = Promise.withResolvers<void>();
+    onTestFinished(() => late.resolve());
+    world.maps.routeAnswer = late.promise;
+    move(world.maps, 43.724, 7.433, 8, world.now);
+    await until(alpha, runtime, Screen, (s) => s.trip.rerouting);
+    await vi.waitFor(() => expect(world.maps.asked.filter((r) => r.path.endsWith("/routes"))).toHaveLength(3));
+    const stale = (await snapshot()).trip.plan.ticket;
+    await press("End navigation");
+    await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Stopped");
+    world.maps.here = { ...from, accuracy: 8 };
+    await press("Start");
+    await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Going" && s.trip.journey > previous.journey);
+    late.resolve();
+    await drawn(() => undefined);
+    const restarted = await snapshot();
+    expect(canAnswerRoute(restarted, stale, true, 5, 1)).toBe(false);
+    expect(restarted.trip.route).toBe(replacement.route);
+  });
+
   it.each(["completed reply", "card tap"])('Passes the directions to the nearest Starbucks to standalone Maps via %s (spec/app/maps/index.md, "Story: Let the agent help with Maps"; spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows")', async (opensFrom) => {
     const world = { ...scene(), phone: true };
     const originalUrl = window.location.href;
@@ -300,6 +348,7 @@ describe("Maps on a phone", () => {
 
     // spec/app/maps/index.md, "A fix goes to whoever holds the location"
     await press("Directions");
+    // spec/app/maps/navigation.md, "Story: Plan a route"
     await until(alpha, runtime, Screen, (s) => s.trip.route !== 0 && s.trip.origin === "MyLocation" && s.link.locator === "Nobody");
     expect(world.maps.asked.at(-1)?.body).toMatchObject({ from: start, to: harbour.coordinate, mode: "drive" });
     // spec/app/maps/index.md, "While Maps is in front the agent is told what it shows, a place, a route or a search, by a handle that names it on this phone only": a route from where the phone is is told as its destination alone
@@ -989,9 +1038,26 @@ describe("Maps in a browser", () => {
     await until(alpha, runtime, Screen, (s) => s.trip.turn === 1);
     expect(document.body.textContent).toMatch(/(?:400 m|0\.2 mi)/);
 
+    // spec/app/maps/navigation.md, "Story: Reroute"
+    const plans = () => world.maps.asked.filter(({ path }) => path === "/api/v1/maps/routes");
+    const original = plans().length;
+    const reroute = () => drawn(async () => {
+      expect(await runtime.runPromise(navigated({ kind: "reroute" }))).toEqual({ status: { state: "navigating" } });
+    });
+    await later(alpha, 60_000);
     move(world.maps, stepOne.latitude, stepOne.longitude, 8, world.now - 60_000);
     await until(alpha, runtime, Screen, (s) => s.imprecise);
     expect(document.body.textContent).toContain("Precise location needed");
+    await reroute();
+    await until(alpha, runtime, Screen, (s) => s.guideNotice === "RerouteKept" && s.trip.turn === 1);
+    expect(plans()).toHaveLength(original);
+    move(world.maps, stepOne.latitude, stepOne.longitude, 8, world.now);
+    await until(alpha, runtime, Screen, (s) => !s.imprecise);
+    world.maps.routes = [cloudRoute("replacement", stepOne, harbour.coordinate, 500, 2)];
+    await reroute();
+    await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Going" && !s.trip.rerouting && plans().length > original);
+    expect(plans().at(-1)?.body).toMatchObject({ from: coordinateOf(pointOf(stepOne)), to: harbour.coordinate });
+    expect(plans()).toHaveLength(original + 1);
   });
 
   it(`Strips provider details from saved storage, enforces legacy 200-place limit, forgets details on leave, and blocks cross-provider saved origins (spec/app/maps/places.md, "A saved place keeps its name, its coordinates and the provider's identity of it, and nothing else"; spec/app/maps/places.md, "A saved provider place is used only with the open-data provider that served it"; spec/app/maps/index.md, "A place's details are read from its provider once it is on the card, and shown only while it still is")`, async () => {
