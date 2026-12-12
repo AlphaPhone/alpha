@@ -4,6 +4,7 @@ import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaMapsNavigationRelay;
 import ai.alphacompute.alphaphone.linux.AlphaLinuxLoopbackBridge;
+import ai.alphacompute.alphaphone.signal.AlphaSignalBridge;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaAgentBroker;
@@ -47,6 +48,8 @@ public final class AlphaAgentBrokerService extends Service {
     private static final String TAG = "AlphaAgentBroker";
     private static final String ARCHIVE_RECOVERY_PREFIX = "archiveRecovery:";
     private static final String OS_SETTINGS_PACKAGE = "ai.alphacompute.os.settings";
+    private static final String SIGNAL_PACKAGE = "ai.alphacompute.native.signal";
+    private static final String SIGNAL_SYNC_PATH = "/api/signal/account/sync";
     private static final String CLIENT_ID_HEADER = "x-elizaos-client-id";
     private static final String ENROLLMENT_KEY_HEADER = "x-eliza-device-key";
     private static final Pattern DEVICE_HEADER_PATTERN = Pattern.compile("^x-eliza-device-(?:[a-z0-9]+-)*([a-z0-9]+)$");
@@ -191,6 +194,7 @@ public final class AlphaAgentBrokerService extends Service {
         }
     };
     private volatile MapsNavigationRelayOpener mapsRelayOpener;
+    private volatile Supplier<AlphaSignalBridge.DirectReply> signalSyncHandler;
     private volatile boolean destroyed;
     private static final long RECENT_NATIVE_CALLER_WINDOW_MS = 120_000L;
     private static volatile String recentNativeCallerPackage = "";
@@ -547,6 +551,46 @@ public final class AlphaAgentBrokerService extends Service {
         return AlphaMapsNavigationRelay.open(this, policy, channel, convId, headers);
     }
 
+    void setSignalSyncHandlerForTest(Supplier<AlphaSignalBridge.DirectReply> handler) {
+        this.signalSyncHandler = handler;
+    }
+
+    private static boolean isSignalSyncPath(String rawPath) {
+        if (rawPath == null) return false;
+        int q = rawPath.indexOf('?');
+        String clean = q >= 0 ? rawPath.substring(0, q) : rawPath;
+        return SIGNAL_SYNC_PATH.equals(clean);
+    }
+
+    private void handleSignalSyncIntercept(String owner, String callId, String method, IAlphaRequestCallback cb) {
+        if (owner == null || !owner.startsWith("ipc-" + SIGNAL_PACKAGE + "-")) {
+            notifyRequestError(cb, callId, AlphaIpcContract.FAIL_ROUTE_REFUSED, "Signal sync route not permitted");
+            return;
+        }
+        int status;
+        byte[] replyBody;
+        if (!"POST".equals(method)) {
+            status = 405;
+            replyBody = "{\"ok\":false,\"code\":\"METHOD_NOT_ALLOWED\",\"error\":\"Expected POST\"}"
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        } else {
+            Supplier<AlphaSignalBridge.DirectReply> custom = signalSyncHandler;
+            AlphaSignalBridge.DirectReply direct = custom != null
+                ? custom.get()
+                : AlphaSignalBridge.shared(AlphaAgentBrokerService.this).requestSyncDirect();
+            status = direct.status();
+            replyBody = direct.body() != null ? direct.body() : new byte[0];
+        }
+        try (PfdStreams.Payload packed = PfdStreams.pack(replyBody, AlphaIpcContract.MAX_PFD_BODY_BYTES)) {
+            cb.onResponse(callId, status, packed.inlineBody(), packed.bodyFd());
+        } catch (IOException | RemoteException failed) {
+            String code = failed instanceof PfdStreams.PayloadTooLargeException
+                ? AlphaIpcContract.FAIL_TOO_LARGE
+                : AlphaIpcContract.FAIL_BROKEN;
+            notifyRequestError(cb, callId, code, failed.getMessage());
+        }
+    }
+
     private void executeRequest(
         String owner,
         String callId,
@@ -565,6 +609,10 @@ public final class AlphaAgentBrokerService extends Service {
                 ? AlphaIpcContract.FAIL_TOO_LARGE
                 : AlphaIpcContract.FAIL_BROKEN;
             notifyRequestError(cb, callId, code, failed.getMessage());
+            return;
+        }
+        if (isSignalSyncPath(path)) {
+            handleSignalSyncIntercept(owner, callId, method, cb);
             return;
         }
         AlphaHeadlessViewOpenHandler.EnrichedTurnBody enriched =
