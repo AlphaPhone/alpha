@@ -1535,10 +1535,14 @@ private fun OgWorkflowsFilterSheetOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    IconButton(onClick = onRefresh, enabled = !isLoading) {
+                    IconButton(
+                        onClick = onRefresh,
+                        enabled = !isLoading,
+                        modifier = Modifier.workflowControl(WorkflowLayer.FILTERS, WORKFLOWS_REFRESH_LABEL, !isLoading),
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh workflows",
+                            contentDescription = WORKFLOWS_REFRESH_LABEL,
                             tint = palette.foreground,
                             modifier = Modifier.size(20.dp),
                         )

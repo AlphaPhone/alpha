@@ -975,6 +975,8 @@ const calendarDay: Matches = ({ has, labels, fields }) => {
 
 const emptyReminders: Matches = ({ has, labels }) => has("New reminder") && has("Today") && has("Scheduled") && !has("Save")
   && labels.filter((text) => text === "0").length >= 5 && !labels.some((text) => /^[1-9]\d*$/.test(text));
+const emptyReminderList: Matches = ({ has, field }) => has("Reminders") && has("Back") && has("Sort and filter")
+  && has("All clear") && !has("New list") && field?.text === "";
 
 function draftJourney(open: keyof typeof draftEditors, initial: Matches, form: readonly string[],
   count: number, label: string, value: string): LiveJourney {
@@ -1016,6 +1018,8 @@ const settingsHub: Matches = ({ has, fields }) => fields.length === 0 && has("Al
 const localAi: Matches = ({ has, fields }) => fields.length === 0 && has("Local AI") && has("Refresh local AI status") && !has("Resident Agent");
 const workflowFilters = (query: string): Matches => ({ has, field }) => has("Close filters") && has("Filter workflows")
   && has("Type") && has("Status") && field?.text === query && has("Clear search") === (query !== "");
+const refreshableFilters: Matches = (ui) => workflowFilters("")(ui) && ui.has("Done")
+  && ui.has("Refresh workflows") && !ui.disabled("Refresh workflows");
 const newFolder: Matches = ({ has, field }) => has("New folder") && has("Cancel") && has("Create")
   && has("Folder name") && field?.text === "";
 const fileTools: Matches = ({ has }) => has("Filter files") && has("New folder") && has("Open a file") && has("Scan document");
@@ -1085,13 +1089,14 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   {
     id: "live-workflows-filters", app: "Workflows",
-    criterion: "Ask Alpha opens Workflow filters, identifies Search routines, fills it and clears the search in place",
+    criterion: "Ask Alpha opens Workflow filters, fills Search routines, clears it and refreshes with the sheet still open",
     initial: ({ has, fields }) => has("Filter workflows") && has("All workflows") && !has("Close filters") && fields.length === 0,
     steps: [
       { prompt: "Press Filter workflows", reply: /^Done\.$/, after: workflowFilters("") },
       { prompt: "What controls are visible", reply: /^Workflow filters\s+Visible controls include .*Search routines/u, after: workflowFilters("") },
       { prompt: "Fill Search routines with Morning", reply: /^Done\.$/, after: workflowFilters("Morning") },
-      { prompt: "Press Clear search", reply: /^Done\.$/, after: workflowFilters("") },
+      { prompt: "Press Clear search", reply: /^Done\.$/, after: refreshableFilters },
+      { prompt: "Press Refresh workflows", reply: /^Done\.$/, after: refreshableFilters },
     ],
   },
   {
@@ -1150,6 +1155,16 @@ export const liveJourneys: readonly LiveJourney[] = [
   { id: "live-clock-city", app: "Clock", initial: alarms, steps: clockSteps,
     criterion: "Ask Alpha reads Clock, opens World and Add city, identifies the panel and field, and fills Search cities with London without adding a city" },
   draftJourney("New event", calendarDay, ["Cancel", "Save", "Date", "Later start"], 3, "Title", "Planning"),
+  {
+    id: "live-reminders-list", app: "Reminders",
+    criterion: "Ask Alpha names and opens the visible default list, then reads the list controls without adding a reminder",
+    initial: (ui) => emptyReminders(ui) && ui.has("New list") && ui.has("Reminders"),
+    steps: [
+      { prompt: "What controls are visible", reply: /^Reminders\s+Visible controls include [^\n]*\bReminders\b/u, after: emptyReminders },
+      { prompt: "Press Reminders", reply: /^Done\.$/, after: emptyReminderList },
+      { prompt: "What controls are available", reply: /^Reminders\s+Visible controls include (?=.*Sort and filter)(?=.*New reminder\.\.\.)/u, after: emptyReminderList },
+    ],
+  },
   draftJourney("New reminder", emptyReminders, ["Back", "New reminder", "Save", "Date", "Time"], 2, "Title", "Check calendar"),
   draftJourney("New list", (ui) => emptyReminders(ui) && ui.has("New list") && !ui.has("Close list editor"),
     ["New list", "Close list editor", "Name", "Color", "Icon"], 1, "List name", "Weekend"),
