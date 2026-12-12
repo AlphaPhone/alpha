@@ -903,11 +903,13 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     if (!bounds || !viewport || bounds.left >= bar.right || bounds.right <= bar.left) return [];
     return [{
       position: Number(row[1]),
+      height: bounds.bottom - bounds.top,
       clear: bounds.top >= viewport.top && bounds.bottom <= Math.min(bar.top, viewport.bottom),
       behindBar: bounds.top <= centre(bar).y && bounds.bottom > centre(bar).y,
     }];
   }) : [];
-  const visibleFolders = folderRows.filter((row) => row.clear).map((row) => row.position);
+  const rowHeight = Math.max(0, ...folderRows.map((row) => row.height));
+  const visibleFolders = folderRows.filter((row) => row.clear && row.height === rowHeight).map((row) => row.position);
   const overlapsFolder = folderRows.some((row) => row.behindBar);
   return { visibleFolders, overlapsFolder, labels, has, selected, disabled, buttonEnabled, dialReadout, exposes, button, field, fields, review, dates,
     selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
@@ -930,20 +932,25 @@ const lowerAlarm = (duration: string, vibrate: boolean, silent = false): Matches
   && (silent ? has("Silent") && has("Select sound") : has("Default alarm") && has("Mute alarm sound"));
 const snoozePicker: Matches = ({ has, selected, fields }) => has("Close snooze duration") && !has("Cancel")
   && !has("Vibrate") && fields.length === 0 && ["5m", "10m", "15m", "20m", "30m"].every((label) => selected(label) === (label === "10m"));
-const firstFolders: Matches = ({ has, visibleFolders, overlapsFolder }) => has("Parent folder") && overlapsFolder
-  && visibleFolders.length > 0 && visibleFolders.every((position, index) => position === index + 1);
-const deepFolders: Matches = ({ has, fields, visibleFolders }) => fields.length === 0 && has("AlphaRows5594") && has("Parent folder")
-  && [61, 62, 63].every((position) => visibleFolders.includes(position)) && !has("Row 01") && !has("Empty folder");
+const folderList: Matches = ({ has, fields, visibleFolders }) => fields.length === 0 && has("AlphaRows5594")
+  && has("Parent folder") && has("Files options") && !has("Empty folder")
+  && visibleFolders.every((position, index) => position >= 1 && position <= 65 && position - index === visibleFolders[0]);
+const firstFolders: Matches = (ui) => folderList(ui) && ui.overlapsFolder && ui.visibleFolders[0] === 1;
+const deepFolders: Matches = (ui) => folderList(ui) && !ui.has("Row 01")
+  && [61, 62, 63].every((position) => ui.visibleFolders.includes(position));
 
 function readFolders(prompt: string, ready: Matches) {
   return (before: LiveWindow): LiveStep => {
     if (!ready(before)) throw new LivePrerequisite("Keep the expected test folders fully visible above the Ask Alpha bar.");
+    const maxControls = 16;
+    const browseControls = 2;
+    if (before.visibleFolders.length > maxControls - browseControls) throw new LivePrerequisite("Show at most 14 fully visible rows above the Ask Alpha bar.");
     const folders = before.visibleFolders.map((position) => "Open folder in position " + position).join(", ");
     return {
       prompt,
       after: (ui) => ready(ui) && ui.visibleFolders.join() === before.visibleFolders.join(),
       reply: new RegExp("^Files\\s+Visible controls include "
-        + "(?:Parent folder|Files options|Refresh)(?:, (?:Parent folder|Files options|Refresh))*, " + folders + "\\.$", "u"),
+        + "(?:Files options, Parent folder|Parent folder, Files options), " + folders + "\\.$", "u"),
     };
   };
 }
