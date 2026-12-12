@@ -761,11 +761,12 @@ function bootPrototype(config = {}) {
         (S.view === "Wallet" && front && !native)) return;
     if (native && page.hasAttribute("data-screen-withheld")) return;
     const controls = [];
-    let contactRows = 0;
+    let placedRows = 0;
     const candidates = page.querySelectorAll('button[data-act],[role="button"][data-act],[role="tab"][data-act],[role="switch"][data-act],input[data-input],textarea[data-input],select[data-change]');
     const viewport = phone.getBoundingClientRect();
     const fixedTitle = page.dataset.nativeTitle || page.querySelector("[data-native-title]")?.dataset.nativeTitle;
-    const limit = { Notes: 60, Photos: 16, Messages: 16, Phone: fixedTitle === "Keypad" ? 18 : 17 }[S.view];
+    const limit = { Notes: 60, Photos: 16, Messages: 16, Phone: fixedTitle === "Keypad" ? 18 : 17, Contacts: 16, Maps: 16, Files: 16 }[S.view];
+    const rowLimit = { Contacts: 11, Maps: 12 }[S.view] ?? limit;
     for (const el of candidates) {
       const field = el.matches("input,textarea,select");
       const action = el.dataset.act || el.dataset.input || el.dataset.change || "";
@@ -777,8 +778,8 @@ function bootPrototype(config = {}) {
           !el.getClientRects().length || getComputedStyle(el).visibility !== "visible") continue;
       const bounds = el.getBoundingClientRect();
       if (!fullyPlaced(el, viewport, bounds)) continue;
-      if (native && S.view === "Contacts" && el.dataset.nativeControl.startsWith("Open contact in position ") &&
-          (!/^Open contact in position (?:[1-9]|[1-5][0-9]|60)$/.test(el.dataset.nativeControl) || ++contactRows > 11)) continue;
+      const row = native && / in position (.*)$/s.exec(el.dataset.nativeControl);
+      if (row && (field || !/^[1-9][0-9]{0,8}$/.test(row[1]) || ++placedRows > rowLimit)) continue;
       const labelled = (el.getAttribute("aria-labelledby") || "").split(/\s+/).map(id => document.getElementById(id)?.textContent).join(" ").trim();
       const name = native ? el.dataset.nativeControl : (el.getAttribute("aria-label") || labelled || el.labels?.[0]?.innerText ||
         el.querySelector(".home-tile-label,.list-row-title")?.innerText || el.placeholder || el.innerText || el.title || "").replace(/\s+/g, " ").trim();

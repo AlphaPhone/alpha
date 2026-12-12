@@ -160,9 +160,12 @@ class MessagesLogicTest {
             lastUpdatedEpochSec = readFixture.lastUpdatedEpochSec + 1, unreadCount = 1,
         )
         val otpFixture = otpThread.copy(id = "sys-thread-603", senderName = "Harbor Verification Fixture", unreadCount = 0)
+        val newer = List(59) { n ->
+            unreadFixture.copy(id = "sys-thread-${700 + n}", senderName = "Harbor $n", lastUpdatedEpochSec = unreadFixture.lastUpdatedEpochSec + n + 1)
+        }
         val provider = FakeSmsSystemProvider(
             perms = SmsPermissionsSnapshot(readSms = true, sendSms = true),
-            systemThreads = fixtureThreads() + listOf(otpThread, unreadFixture, readFixture, otpFixture),
+            systemThreads = fixtureThreads() + listOf(otpThread, unreadFixture, readFixture, otpFixture) + newer,
         )
         var clearedNotifications = 0
         val notifications = object : MessagesNotificationController by NoOpMessagesNotificationController {
@@ -350,13 +353,13 @@ class MessagesLogicTest {
         searchDrawing = SearchPillDrawing("Harbor", clearVisible = true)
         drawList()
         var rowDrawn = true
-        mounts.row(MountedMessageRow(listMount, unreadFixture, 1) { true }, true)
-        val readRow = MountedMessageRow(listMount, readFixture, 2) { rowDrawn }
+        mounts.row(MountedMessageRow(listMount, unreadFixture, 60) { true }, true)
+        val readRow = MountedMessageRow(listMount, readFixture, 61) { rowDrawn }
         mounts.row(readRow, true)
-        mounts.row(MountedMessageRow(listMount, otpFixture, 3) { true }, true)
+        mounts.row(MountedMessageRow(listMount, otpFixture, 62) { true }, true)
         fun ScreenActions.Offer.conversationRows() = targets.filter { it.label.startsWith("Open conversation in position ") }
         val listRows = requireNotNull(offer())
-        assertEquals(listOf("Open conversation in position 2"), listRows.conversationRows().map { it.label })
+        assertEquals(listOf("Open conversation in position 61"), listRows.conversationRows().map { it.label })
         val clippedConversation = listRows.conversationRows().single()
         rowDrawn = false
         assertFalse(perform(clippedConversation.id, ScreenInput.Press))
@@ -381,7 +384,7 @@ class MessagesLogicTest {
         drawList()
         val includingRead = requireNotNull(offer())
         val openingThread = async(start = CoroutineStart.UNDISPATCHED) {
-            perform(includingRead.id("Open conversation in position 2"), ScreenInput.Press)
+            perform(includingRead.id("Open conversation in position 61"), ScreenInput.Press)
         }
         val visit = requireNotNull(store.uiState.value.readConversationVisit)
         assertEquals(readFixture.id, store.uiState.value.activeThreadId)
@@ -408,7 +411,7 @@ class MessagesLogicTest {
         val openRead = requireNotNull(offer())
         assertEquals("messages-thread", openRead.layer)
         assertEquals(listOf("Back"), openRead.targets.map { it.label })
-        assertFalse(perform(includingRead.id("Open conversation in position 2"), ScreenInput.Press))
+        assertFalse(perform(includingRead.id("Open conversation in position 61"), ScreenInput.Press))
         val field = MountedMessageReply(readFixture.id, readFixture.transport, visit) { "" }
         mounts.reply(DrawnMessageReply(field))
         val replyId = requireNotNull(offer()).targets.single { it.role == "field" }.id

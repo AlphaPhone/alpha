@@ -1038,9 +1038,9 @@ private fun SearchResultsSheet(
             itemsIndexed(results, key = { _, place -> place.id }) { index, place ->
                 Surface(
                     onClick = { onSelectPlace(place) },
-                    modifier = if (index < MAX_MAP_RESULT_POSITION) Modifier.trackMapsPlacement(
+                    modifier = Modifier.trackMapsPlacement(
                         placements, MapsPlacement.Result(index + 1, place.id),
-                    ) else Modifier,
+                    ),
                     shape = RoundedCornerShape(14.dp),
                     color = colors.surfaceContainer,
                     border = BorderStroke(1.dp, colors.outlineVariant),

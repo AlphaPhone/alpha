@@ -3,12 +3,12 @@ package ai.alphacompute.nativeapp.maps
 import ai.alphacompute.nativeapp.common.screen.DrawnSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import ai.alphacompute.nativeapp.common.screen.screenRowPositions
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 
 internal const val MAPS_SEARCH_LABEL = "Search"
-internal const val MAX_MAP_RESULT_POSITION = 60
 
 internal sealed interface MapsPlacement {
     data object ResultsViewport : MapsPlacement
@@ -142,7 +142,8 @@ internal fun MapsStore.mapsScreenSurface(
                         confirmChange { ordinaryMapRendered(it) && it.state.searchQuery == state.searchQuery }
                     })
                 }
-                val rows = frame.targets.keys.filterIsInstance<MapsPlacement.Result>().sortedBy { it.position }.take(12)
+                val rows = frame.targets.keys.filterIsInstance<MapsPlacement.Result>()
+                    .filter { it.position in screenRowPositions }.sortedBy { it.position }.take(12)
                 for (row in rows) {
                     val place = state.searchResults.getOrNull(row.position - 1)?.takeIf { it.id == row.id } ?: continue
                     add(ScreenControl.Button("Open result in position ${row.position}") {

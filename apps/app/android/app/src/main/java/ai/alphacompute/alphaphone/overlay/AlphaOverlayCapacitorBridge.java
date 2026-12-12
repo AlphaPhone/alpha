@@ -812,6 +812,9 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         String id = options.optString("id", "");
         String resolvedId = id.isEmpty() ? UUID.randomUUID().toString() : id;
         PreparedAgentAsk prepared = prepareAgentAsk(options);
+        String turnPrompt = prepared.viewClientId() != null
+            ? AlphaHeadlessViewOpenHandler.extractTurnPrompt(prepared.body())
+            : null;
         AlphaMapsNavigationRelay.Session mapsRelay = openMapsNavigationRelay(origin, prepared);
         FailCode refused;
         try {
@@ -829,7 +832,8 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                                 origin,
                                 body,
                                 prepared.viewClientId(),
-                                browserReviewer()
+                                browserReviewer(),
+                                turnPrompt
                             );
                         }
                         resolveCall(callId, agentResponseJson(outcome.status(), body));
@@ -853,6 +857,9 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
     private void handleAgentStream(String callId, JSONObject options, AlphaHeadlessViewOpenHandler.ViewOrigin origin) {
         String id = options.optString("id", "");
         PreparedAgentAsk prepared = prepareAgentAsk(options);
+        String turnPrompt = prepared.viewClientId() != null
+            ? AlphaHeadlessViewOpenHandler.extractTurnPrompt(prepared.body())
+            : null;
         AlphaMapsNavigationRelay.Session mapsRelay = openMapsNavigationRelay(origin, prepared);
         FailCode refused;
         try {
@@ -861,7 +868,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
 
                 @Override public void head(String streamId, long index, int status, Map<String, String> headers) {
                     scanner = prepared.viewClientId() != null && status >= 200 && status < 300
-                        ? new AlphaHeadlessViewOpenHandler.SseViewScanner(prepared.viewClientId()) : null;
+                        ? new AlphaHeadlessViewOpenHandler.SseViewScanner(prepared.viewClientId(), turnPrompt) : null;
                     JSONObject frame = agentFrame(streamId, "head", index);
                     JSONObject named = new JSONObject();
                     try {
@@ -921,7 +928,8 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                                 origin,
                                 body,
                                 prepared.viewClientId(),
-                                browserReviewer()
+                                browserReviewer(),
+                                turnPrompt
                             );
                         }
                     }

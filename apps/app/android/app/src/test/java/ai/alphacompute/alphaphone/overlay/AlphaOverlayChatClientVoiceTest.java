@@ -412,10 +412,12 @@ public final class AlphaOverlayChatClientVoiceTest {
         var menu = AlphaNativeScreen.Offer.parse(launcher, List.of(appsList), 1);
         assertNotNull(menu);
         assertEquals("launcher-home-menu", menu.layer());
+        assertEquals("Home menu", menu.text());
         assertEquals(1, menu.actions().size());
         var drawer = AlphaNativeScreen.Offer.parse(launcher, List.of(searchApps), 2);
         assertNotNull(drawer);
         assertEquals("launcher-apps", drawer.layer());
+        assertEquals("Apps list", drawer.text());
         assertEquals(1, drawer.actions().size());
         assertNull(AlphaNativeScreen.Offer.parse(launcher, List.of(appsList, searchApps), 3));
         assertNull(AlphaNativeScreen.Offer.parse(launcher,

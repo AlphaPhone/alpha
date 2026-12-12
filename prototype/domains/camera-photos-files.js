@@ -477,7 +477,7 @@ function renderPhotosGrid(Ph, items, isTrash) {
         ${g.items.map((item) => {
           const sel = Ph.selectedIds.includes(item.id);
           position++;
-          return `<button type="button" class="mw-photo-tile${sel ? " selected" : ""}" data-act="${Ph.selecting ? "ph-toggle-select" : "ph-open-viewer"}" data-id="${esc(item.id)}" aria-label="${esc(item.title)}" data-proto-id="ph-tile-${esc(item.id)}"${offerItems && position <= 60 ? ` data-native-control="Open item in position ${position}" data-native-review="true"` : ""}>
+          return `<button type="button" class="mw-photo-tile${sel ? " selected" : ""}" data-act="${Ph.selecting ? "ph-toggle-select" : "ph-open-viewer"}" data-id="${esc(item.id)}" aria-label="${esc(item.title)}" data-proto-id="ph-tile-${esc(item.id)}"${offerItems ? ` data-native-control="Open item in position ${position}" data-native-review="true"` : ""}>
             ${renderPhotoScene(item.scene, "mw-scene")}
             ${item.favorite && !isTrash ? `<span class="mw-photo-badge-fav" aria-hidden="true">${heartIcon(true, "ico-xs")}</span>` : ""}
             ${item.kind === "video" ? `<span class="mw-photo-badge-vid">${icon("play", "ico-xs")} ${esc(item.length || "0:15")}</span>` : ""}
@@ -753,7 +753,7 @@ function renderPhotos(S, ctx) {
     const query = P.nativeSuite && Ph.searchOpen ? Ph.search.trim().toLowerCase() : "";
     const matches = query ? allCards.filter(a => a.name.toLowerCase().includes(query)) : allCards;
     bodyHtml = matches.length === 0 ? renderPhotosGrid(Ph, [], false) : `<div class="mw-albums-grid" data-proto-id="photos-albums-grid">
-      ${matches.map((a, i) => `<button type="button" class="mw-album-card" data-act="ph-open-album" data-id="${esc(a.id)}" data-proto-id="ph-album-${esc(a.id)}"${browsing && i < 60 ? ` data-native-control="Open album in position ${i + 1}"` : ""}>
+      ${matches.map((a, i) => `<button type="button" class="mw-album-card" data-act="ph-open-album" data-id="${esc(a.id)}" data-proto-id="ph-album-${esc(a.id)}"${browsing ? ` data-native-control="Open album in position ${i + 1}"` : ""}>
         <span class="mw-album-cover">${renderPhotoScene(a.scene, "mw-scene")}</span>
         <span class="mw-album-title truncate">${esc(a.name)}</span>
         <span class="mw-album-meta">${a.count} ${a.count === 1 ? "item" : "items"}</span>
@@ -1363,6 +1363,9 @@ function renderFiles(S, ctx) {
   const main = native && !F.toolsOpen;
   const tools = native && F.toolsOpen;
   const filter = main && F.filterOpen;
+  const folderLabel = (item, index) => main && loc.kind === "Folder" && item.kind === "Folder" &&
+    [...item.path, item.name].every(part => part && part !== "." && part !== ".." && !part.includes("/"))
+    ? `Open folder in position ${index + 1}` : "";
 
   const headerTitle = F.selecting
     ? `${F.selectedIds.length} selected`
@@ -1553,9 +1556,10 @@ function renderFiles(S, ctx) {
           })
         : F.viewMode === "grid"
           ? `<div class="mw-files-grid" data-proto-id="files-grid-view">
-              ${listed.map((item) => {
+              ${listed.map((item, index) => {
                 const sel = F.selectedIds.includes(item.id);
-                return `<button type="button" class="mw-file-grid-card${sel ? " selected" : ""}" data-act="${F.selecting ? "fl-toggle-select" : (item.kind === "Folder" ? "fl-open-folder" : "fl-open-preview")}" data-id="${esc(item.id)}" data-proto-id="fl-grid-${esc(item.id)}">
+                const label = folderLabel(item, index);
+                return `<button type="button" class="mw-file-grid-card${sel ? " selected" : ""}" data-act="${F.selecting ? "fl-toggle-select" : (item.kind === "Folder" ? "fl-open-folder" : "fl-open-preview")}" data-id="${esc(item.id)}" data-proto-id="fl-grid-${esc(item.id)}"${label ? ` data-native-control="${label}"` : ""}>
                   ${icon(fileIconName(item), "ico-lg")}
                   <span class="mw-file-grid-name">${esc(item.name)}</span>
                   <span style="font-size:var(--text-2xs);color:var(--muted-foreground)">${item.kind === "Folder" ? "Folder" : fmtBytes(item.bytes)}</span>
@@ -1565,7 +1569,7 @@ function renderFiles(S, ctx) {
           : `<div class="screen-pad">
               ${ui.listGroup({
                 id: "files-list-view",
-                rows: listed.map((item) => {
+                rows: listed.map((item, index) => {
                   const sel = F.selectedIds.includes(item.id);
                   return ui.listRow({
                     title: esc(item.name),
@@ -1575,7 +1579,7 @@ function renderFiles(S, ctx) {
                       : `<span class="list-row-icon">${icon(fileIconName(item), "ico-sm")}</span>`,
                     trailing: F.selecting ? "" : icon("chevronRight", "ico-sm"),
                     act: F.selecting ? "fl-toggle-select" : (item.kind === "Folder" ? "fl-open-folder" : "fl-open-preview"),
-                    attrs: { "data-id": item.id },
+                    attrs: { "data-id": item.id, ...ui.native(folderLabel(item, index)) },
                     selected: sel,
                     id: `fl-row-${item.id}`,
                   });
@@ -2402,6 +2406,7 @@ P.registerDomain("camera-photos-files", {
     "fl-open-folder": (S, el) => {
       const folder = S.files.items.find((i) => i.id === el.dataset.id);
       if (folder && folder.kind === "Folder") {
+        if (P.nativeSuite) clearFilesFilter(S.files);
         S.files.location = { kind: "Folder", path: [...folder.path, folder.name] };
       }
     },

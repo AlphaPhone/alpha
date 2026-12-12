@@ -189,11 +189,11 @@ public final class NativeAppScreensTest {
             String layer = pattern.substring(0, pattern.indexOf(':'));
             String view = layer.substring(0, layer.indexOf('-'));
             String prefix = pattern.substring(pattern.indexOf(':') + 1) + " in position ";
-            for (String number : List.of("1", "60")) {
+            for (String number : List.of("1", "60", "61", "999999999")) {
                 assertNotNull(layer, parse(view, layer, button(prefix + number)));
                 assertNull(layer, parse(view, layer, field(prefix + number)));
             }
-            for (String number : List.of("0", "01", "61", "1 extra", "999999999999999")) {
+            for (String number : List.of("0", "01", "1000000000", "1 extra", "999999999999999")) {
                 assertNull(layer, parse(view, layer, button(prefix + number)));
             }
         }

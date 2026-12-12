@@ -4,6 +4,7 @@ import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import ai.alphacompute.nativeapp.common.screen.DrawnSearchPill
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
+import ai.alphacompute.nativeapp.common.screen.screenRowPositions
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -20,7 +21,6 @@ internal const val CONTACT_DETAILS_TITLE = "Contact details"
 internal const val CLOSE_CONTACT_DETAILS_LABEL = "Close contact details"
 
 internal const val PHONE_SCREEN_CONTROL_LIMIT = 17
-internal const val PHONE_SCREEN_POSITION_LIMIT = 60
 
 internal enum class RecentPanel(val verb: String) { CLOSED("Expand"), OPEN("Collapse") }
 internal class PhoneForegroundVisit
@@ -234,7 +234,7 @@ internal fun PhoneStore.phoneScreenSurface(frame: PhoneScreenFrame, mounts: Phon
             if (foreground != null && frame.anchors.contactRows.isNotEmpty() && canReadContactRows(state)) {
                 val order = positionedContacts(state.contacts, state.searchQuery)
                 val rows = frame.anchors.contactRows.values.filter { row ->
-                    row.source.position.number in 1..PHONE_SCREEN_POSITION_LIMIT && order.at(row.source.position) == row.source.contact
+                    row.source.position.number in screenRowPositions && order.at(row.source.position) == row.source.contact
                 }.sortedWith(compareBy({ it.source.position.section }, { it.source.position.number }))
                 for (row in rows.take((PHONE_SCREEN_CONTROL_LIMIT - size).coerceAtLeast(0))) {
                     val position = row.source.position
@@ -267,7 +267,7 @@ internal fun PhoneStore.phoneScreenSurface(frame: PhoneScreenFrame, mounts: Phon
             val recentControls = frame.anchors.recentRows.values.mapNotNull { row ->
                 val panel = row.panel ?: return@mapNotNull null
                 val position = row.mount.position
-                if (position !in 1..PHONE_SCREEN_POSITION_LIMIT
+                if (position !in screenRowPositions
                     || order.getOrNull(position - 1)?.entry?.id != row.mount.entryId
                     || (state.expandedRecentId == row.mount.entryId) != (panel == RecentPanel.OPEN)) return@mapNotNull null
                 row to panel
