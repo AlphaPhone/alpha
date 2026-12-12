@@ -10,7 +10,9 @@ import org.junit.Test;
 public final class AlphaOverlayResilienceTest {
     @Test
     public void ensureResidentAgentStartedRevivesFailedCloudAndLocalAgentsWhenConfigured() {
-        assertTrue(AlphaVoiceInteractionService.shouldRestartOnEnsure("stopped", false, false));
+        assertFalse(AlphaVoiceInteractionService.shouldRestartOnEnsure("stopped", false, false));
+        assertTrue(AlphaVoiceInteractionService.shouldRestartOnEnsure("stopped", false, true));
+        assertTrue(AlphaVoiceInteractionService.shouldRestartOnEnsure("stopped", true, false));
         assertTrue(AlphaVoiceInteractionService.shouldRestartOnEnsure("failed", false, true));
         assertTrue(AlphaVoiceInteractionService.shouldRestartOnEnsure("failed", true, false));
         assertTrue(AlphaVoiceInteractionService.shouldRestartOnEnsure("", false, true));

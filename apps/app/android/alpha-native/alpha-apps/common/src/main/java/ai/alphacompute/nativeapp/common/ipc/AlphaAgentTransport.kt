@@ -30,6 +30,13 @@ object AlphaBinderContract {
     const val CORE_OVERLAY_SERVICE = "ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayService"
     const val ACTION_CORE_ASK_ALPHA = "ai.alphacompute.alphaphone.action.ASK_ALPHA"
     const val ACTION_AGENT_BROKER = "ai.alphacompute.ipc.ACTION_AGENT_BROKER"
+
+    fun agentBrokerBindFlags(sdkInt: Int = android.os.Build.VERSION.SDK_INT): Int =
+        if (sdkInt >= android.os.Build.VERSION_CODES.Q) {
+            Context.BIND_AUTO_CREATE or Context.BIND_INCLUDE_CAPABILITIES
+        } else {
+            Context.BIND_AUTO_CREATE
+        }
     const val AGENT_BROKER_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaAgentBroker"
     const val REQUEST_CALLBACK_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaRequestCallback"
     const val ACTION_ASK_ALPHA = "ai.alphacompute.os.overlay.ASK_ALPHA"
@@ -1027,7 +1034,7 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
             val bound = context.applicationContext.bindService(
                 intent,
                 serviceConnection,
-                Context.BIND_AUTO_CREATE,
+                AlphaBinderContract.agentBrokerBindFlags(),
             )
             if (bound) {
                 connection = serviceConnection
