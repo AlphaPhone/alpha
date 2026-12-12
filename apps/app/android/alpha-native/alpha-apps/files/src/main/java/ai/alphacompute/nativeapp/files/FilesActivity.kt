@@ -341,6 +341,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                 it.visit === active && it.state === state && it.visible == visible && it.previewReady == ready
             } ?: FilesScreenFrame(state, visible, ready, requireNotNull(active))
         }
+        if (mounted.value !== frame) actions.retire()
         screenRendered(frame)
         mounted.value = frame
         return frame
@@ -359,6 +360,13 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
             AlphaCrossAppIntents.isUnlocked(this)
         if (!current()) return null
         request.entry?.let { return if (openRequestedEntry(it)) "open" else null }
+        request.filter?.let { filter ->
+            if (filter.directory != null && AndroidFilesRepository.requestedEntry(filter.directory)?.isDirectory != true) return null
+            if (!current()) return null
+            overviewJob?.cancel()
+            return "filter".takeIf { applyRequestedFilter(filter, frame.visit) && owner === filesOwner() && storageGranted() &&
+                AlphaCrossAppIntents.isUnlocked(this) }
+        }
         val name = request.folder ?: return null
         val result = AndroidFilesRepository.createFolder(frame.state.currentDirectoryPath, name, ::current)
         if (result.isFailure) return null
@@ -415,6 +423,13 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         }
     }
 
+    private suspend fun applyRequestedFilter(filter: FilesRequestedAction.Filter, active: FilesVisit): Boolean {
+        store.applyFilter(filter)
+        refreshActiveListing()
+        val loaded = listingJob?.await() ?: return false
+        return store.confirmFilesFrame(active, visit, loaded, mounted, ::currentScreen) { filter.matches(it.state) } == true
+    }
+
     private fun requestFilesAction(verified: VerifiedAgentOpen, action: String) {
         requestedAction?.cancel()
         requestedAction = lifecycleScope.launch {
@@ -450,12 +465,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                             }
                             if (!current() || before !== store.uiState.value) return@withTimeoutOrNull false
                             started = true
-                            store.applyFilter(route)
-                            refreshActiveListing()
-                            val loaded = listingJob?.await() ?: return@withTimeoutOrNull false
-                            store.confirmFilesFrame(requireNotNull(active), visit, loaded, mounted, ::currentScreen) {
-                                route.matches(it.state)
-                            } == true && current()
+                            applyRequestedFilter(route, requireNotNull(active)) && current()
                         }
                     }
                 }

@@ -2504,6 +2504,11 @@ public final class AlphaFloatingOverlayController implements
             .start();
     }
 
+    /** A settled local listing can replace the current turn's decline-only Files notice. */
+    public void onFilesListing() {
+        if (!isDeviceLocked() && !isSensitiveHidden() && mode == Mode.SHEET) chatClient.onFilesListing();
+    }
+
     /** Reconciles the ambient window with the foreground communications app's signed lifecycle report. */
     public void onForegroundAppBarChanged() {
         if (!BuildConfig.ALPHA_CORE_HEADLESS) return;

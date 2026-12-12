@@ -199,6 +199,10 @@ public final class AlphaContextRegistryService extends Service {
             }
             if (stateChanged) {
                 notifyContextChangeWaiters();
+                if (BuildConfig.ALPHA_CORE_HEADLESS && isFilesListing(callingPkg, view, bounded, sensitive)) {
+                    var context = AlphaContextRegistryService.this;
+                    getMainExecutor().execute(() -> AlphaFloatingOverlayController.shared(context).onFilesListing());
+                }
             }
             broadcastContext();
             if (notifyOverlay) {
@@ -295,6 +299,16 @@ public final class AlphaContextRegistryService extends Service {
     private boolean signedBrowserCaller(String callingPkg) {
         return AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(callingPkg)
             && AlphaCameraCaptureHandoff.signedOnlyPackage(this, Binder.getCallingUid(), callingPkg);
+    }
+
+    static boolean isFilesListing(String pkg, String view, String snapshot, boolean sensitive) {
+        if (sensitive || !DriveCloudRequest.CALLER.equals(pkg) || !"files".equals(view)) return false;
+        try {
+            var frame = new JSONObject(snapshot);
+            return "browse".equals(frame.opt("screen")) && "browse".equals(frame.getJSONObject("meta").opt("section"));
+        } catch (JSONException | RuntimeException invalid) {
+            return false;
+        }
     }
 
     static boolean isFilesActionSource(IBinder token) {

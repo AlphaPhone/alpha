@@ -16,7 +16,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.After;
@@ -235,7 +238,33 @@ public final class AlphaHeadlessOgParityActionsTest {
                 .put("version", 1)
                 .put("installationId", TEST_AGENT_ID)
                 .put("enrollmentId", TEST_ENROLLMENT_ID)
+                .put("requestMessageId", "current-user-message")
                 .put("operation", operation));
+    }
+
+    private static JSONObject terminalAction(String id, boolean direct) throws Exception {
+        var data = new JSONObject().put("proposalId", id).put("state", "pending").put("executed", false)
+            .put("approvalRequired", !direct);
+        if (direct) data.put("directRequest", true).put("awaitingDeviceExecution", true);
+        else data.put("awaitingUserInput", true);
+        return new JSONObject().put("action", "PROPOSE_DEVICE_ACTION").put("data", data);
+    }
+
+    private static JSONObject terminal(String message, JSONArray actions) throws Exception {
+        return new JSONObject().put("type", "done").put("kind", new JSONObject().put("tag", "Answered"))
+            .put("userMessageId", message).put("actionResults", actions);
+    }
+
+    private static AlphaHeadlessDeviceActionClient.FilesTurn filesTurn(JSONArray proposals) throws Exception {
+        return filesTurn(proposals, "current-user-message", () -> true, id -> {});
+    }
+
+    private static AlphaHeadlessDeviceActionClient.FilesTurn filesTurn(JSONArray proposals, String message,
+        BooleanSupplier current, Consumer<String> dismiss) throws Exception {
+        var actions = new JSONArray();
+        for (int i = 0; i < proposals.length(); i++) actions.put(terminalAction(proposals.getJSONObject(i).getString("id"), false));
+        return new AlphaHeadlessDeviceActionClient.FilesTurn(AlphaFilesReply.from(terminal(message, actions)),
+            AlphaFilesReply.Mode.TYPED, current, () -> true, null, dismiss);
     }
 
     private static JSONObject findReceiptBody(List<RecordedRpc> recorded, String proposalId) throws Exception {
@@ -341,7 +370,8 @@ public final class AlphaHeadlessOgParityActionsTest {
             client.pollAndReviewPendingProposals(
                 createRpc(recorded, proposals),
                 1L,
-                (title, detail, approveLabel, cancelLabel, choose) -> choose.accept(true)
+                (id, kind, title, detail, approveLabel, cancelLabel, choose) -> choose.accept(true),
+                filesTurn(proposals)
             );
 
         assertEquals(11, futures.size());
@@ -429,15 +459,15 @@ public final class AlphaHeadlessOgParityActionsTest {
                 assertEquals("", approve);
                 assertFalse(detail.contains("Documents"));
                 choose.accept(true);
-            });
+            }, filesTurn(requests));
         assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNREVIEWED, away.get(0).get(5, TimeUnit.SECONDS));
         exec.allowFiles = true;
         var stale = client.pollAndReviewPendingProposals(createRpc(recorded, requests), 1L,
-            (title, detail, approve, cancel, choose) -> {
+            (id, kind, title, detail, approve, cancel, choose) -> {
                 assertFalse(detail.contains("Documents"));
                 exec.listingLive = false;
                 choose.accept(true);
-            });
+            }, filesTurn(requests));
         assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNREVIEWED, stale.get(0).get(5, TimeUnit.SECONDS));
         assertTrue(exec.calls.isEmpty());
         assertFalse(recorded.stream().anyMatch(call -> call.path().endsWith("/claim")));
@@ -451,12 +481,209 @@ public final class AlphaHeadlessOgParityActionsTest {
         var op = new JSONObject().put("type", "files_folder_create").put("name", "Receipts").put("parent", "Documents");
         var requests = new JSONArray().put(proposal("prop-one-write", op));
         var outcome = client.pollAndReviewPendingProposals(createRpc(recorded, requests), 1L,
-            (title, detail, approve, cancel, choose) -> { choose.accept(true); choose.accept(true); });
+            (id, kind, title, detail, approve, cancel, choose) -> { choose.accept(true); choose.accept(true); }, filesTurn(requests));
         assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNKNOWN, outcome.get(0).get(5, TimeUnit.SECONDS));
         assertEquals("unknown", findReceiptBody(recorded, "prop-one-write").getString("outcome"));
         assertTrue(client.pollAndReviewPendingProposals(createRpc(recorded, requests), 1L,
-            (title, detail, approve, cancel, choose) -> choose.accept(true)).isEmpty());
+            (id, kind, title, detail, approve, cancel, choose) -> choose.accept(true), filesTurn(requests)).isEmpty());
         assertEquals(List.of("files_folder_create:Documents:Receipts"), exec.calls);
+    }
+
+    @Test public void showsOneFreshFolderCardAfterASettledListingAndRechecksBeforeApproval() throws Exception {
+        var exec = new ParityExecutor();
+        var client = newClient(exec, false);
+        var recorded = new ArrayList<RecordedRpc>();
+        var op = new JSONObject().put("type", "files_folder_create").put("name", "Receipts").put("parent", "Documents");
+        var requests = new JSONArray().put(proposal("prop-refresh", op));
+        var events = new ArrayList<String>();
+        var turn = filesTurn(requests, "current-user-message", () -> true, id -> events.add("dismiss"));
+        exec.allowFiles = false;
+        var outcome = client.pollAndReviewPendingProposals(createRpc(recorded, requests), 1L,
+            (id, kind, title, detail, approve, cancel, choose) -> {
+                events.add(kind);
+                if (!approve.isBlank()) choose.accept(true);
+            }, turn).get(0);
+        assertEquals(List.of("files_notice"), events);
+        assertFalse(outcome.isDone());
+        exec.allowFiles = true;
+        client.onFilesListing();
+        client.onFilesListing();
+        assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED, outcome.get(5, TimeUnit.SECONDS));
+        assertEquals(List.of("files_notice", "dismiss", "device_action"), events);
+        assertEquals(List.of("files_folder_create:Documents:Receipts"), exec.calls);
+        assertEquals(2, recorded.stream().filter(call ->
+            call.method().equals("GET") && call.path().equals(AlphaHeadlessDeviceActionClient.ROUTE_PROPOSALS)).count());
+    }
+
+    @Test public void aChangedDigestExpiryOwnerConversationOrMessageCannotRefreshTheNotice() throws Exception {
+        for (String change : List.of("digest", "expiresAt", "requestMessageId", "enrollmentId", "owner", "closed")) {
+            var exec = new ParityExecutor();
+            var client = newClient(exec, true);
+            var recorded = new ArrayList<RecordedRpc>();
+            var op = new JSONObject().put("type", "files_folder_create").put("name", "Receipts").put("parent", "Documents");
+            var proposal = proposal("prop-stale", op);
+            var requests = new JSONArray().put(proposal);
+            var current = new AtomicBoolean(true);
+            var turn = filesTurn(requests, "current-user-message", current::get, id -> {});
+            var cards = new ArrayList<String>();
+            exec.allowFiles = false;
+            var outcome = client.pollAndReviewPendingProposals(createRpc(recorded, requests), 1L,
+                (id, kind, title, detail, approve, cancel, choose) -> cards.add(kind), turn).get(0);
+            exec.allowFiles = true;
+            switch (change) {
+                case "digest" -> proposal.put(change, "f".repeat(64));
+                case "expiresAt" -> proposal.put(change, Instant.EPOCH.toString());
+                case "owner" -> current.set(false);
+                case "closed" -> proposal.put("state", "executed");
+                default -> proposal.getJSONObject("payload").put(change, "replacement");
+            }
+            client.onFilesListing();
+            assertEquals(change, AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNREVIEWED, outcome.get(5, TimeUnit.SECONDS));
+            assertEquals(List.of("files_notice"), cards);
+            assertTrue(exec.calls.isEmpty());
+            assertFalse(recorded.stream().anyMatch(call -> call.path().endsWith("/claim")));
+        }
+    }
+
+    @Test public void noFilesOfferSurvivesAnUnknownOrStaleTurnOrARetiredApproval() throws Exception {
+        var exec = new ParityExecutor();
+        var client = newClient(exec, true);
+        var recorded = new ArrayList<RecordedRpc>();
+        var op = new JSONObject().put("type", "files_open").put("path", "Documents/report.pdf");
+        var requests = new JSONArray().put(proposal("prop-open", op));
+        var rpc = createRpc(recorded, requests);
+        var current = new AtomicBoolean(true);
+        for (String message : List.of("", "stale")) {
+            var turn = filesTurn(requests, message, current::get, ignored -> {});
+            assertTrue(client.pollAndReviewPendingProposals(rpc, 1L,
+                (id, kind, title, detail, approve, cancel, choose) -> { throw new AssertionError("stale offer"); }, turn).isEmpty());
+        }
+        var turn = filesTurn(requests, "current-user-message", current::get, ignored -> {});
+        var outcome = client.pollAndReviewPendingProposals(rpc, 1L,
+            (id, kind, title, detail, approve, cancel, choose) -> {
+                current.set(false);
+                choose.accept(true);
+            }, turn).get(0);
+        assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNREVIEWED, outcome.get(5, TimeUnit.SECONDS));
+        assertTrue(exec.calls.isEmpty());
+        assertFalse(recorded.stream().anyMatch(call -> call.path().endsWith("/decision")));
+    }
+
+    @Test public void filesNegotiationIsPerTurnAndNeverAuthorizesOtherFamiliesOrAttachedDocuments() throws Exception {
+        var voice = new JSONObject().put("viewDelivery", "completed-action").put("uiClientId", "alpha-headless-123");
+        var metadata = new JSONObject().put("voiceUi", voice);
+        var headers = java.util.Map.<String, Object>of("x-eliza-device-capabilities", "views.telephony.v1,files.browser.v1");
+        assertEquals(AlphaFilesReply.Mode.TYPED, AlphaFilesReply.negotiate(metadata, headers, false, false, true));
+        assertEquals("direct-files-v1", voice.getString("agentActionMode"));
+        assertEquals(AlphaFilesReply.Mode.SPOKEN, AlphaFilesReply.negotiate(metadata, headers, false, true, true));
+        assertEquals("direct-files-only-v1", voice.getString("agentActionMode"));
+        assertEquals(AlphaFilesReply.Mode.NONE, AlphaFilesReply.negotiate(metadata, headers, true, false, true));
+        assertFalse(voice.has("agentActionMode"));
+        assertEquals(AlphaFilesReply.Mode.NONE, AlphaFilesReply.negotiate(metadata, headers, false, true, false));
+        assertEquals(AlphaFilesReply.Mode.REVIEW, AlphaFilesReply.negotiate(metadata, headers, false, false, false));
+        assertEquals(AlphaFilesReply.Mode.NONE, AlphaFilesReply.negotiate(metadata,
+            java.util.Map.of("x-eliza-device-capabilities", "files.browser.v11"), false, false, true));
+        metadata.put("askBeforeActing", true);
+        assertEquals(AlphaFilesReply.Mode.REVIEW, AlphaFilesReply.negotiate(metadata, headers, false, false, true));
+        metadata.remove("askBeforeActing");
+        metadata.put("quote", "untrusted");
+        assertEquals(AlphaFilesReply.Mode.REVIEW, AlphaFilesReply.negotiate(metadata, headers, false, false, true));
+        assertFalse(voice.has("agentActionMode"));
+    }
+
+    @Test public void aReviewTerminalWithoutRequestMessageIsNeverPromotedToDirect() throws Exception {
+        var exec = new ParityExecutor();
+        var client = newClient(exec, false);
+        var recorded = new ArrayList<RecordedRpc>();
+        var request = proposal("reviewed", new JSONObject().put("type", "files_open").put("path", "Documents/report.pdf"));
+        request.getJSONObject("payload").remove("requestMessageId");
+        var requests = new JSONArray().put(request);
+        var reviews = new AtomicInteger();
+        var outcome = client.pollAndReviewPendingProposals(createRpc(recorded, requests), 1L,
+            (id, kind, title, detail, approve, cancel, choose) -> {
+                assertFalse(detail.contains("Documents/"));
+                reviews.incrementAndGet();
+                choose.accept(false);
+            }, filesTurn(requests)).get(0);
+        assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.REJECTED_BY_OWNER, outcome.get(5, TimeUnit.SECONDS));
+        assertEquals(1, reviews.get());
+        assertTrue(exec.calls.isEmpty());
+        assertFalse(recorded.stream().anyMatch(call -> call.path().endsWith("/claim")));
+    }
+
+    @Test public void onlyAnExactLiveDirectTerminalMayOpenAPathFromAnotherWindow() throws Exception {
+        var exec = new ParityExecutor();
+        var client = newClient(exec, false);
+        var recorded = new ArrayList<RecordedRpc>();
+        var id = "direct";
+        var actions = new JSONArray().put(terminalAction(id, true));
+        var terminal = terminal("current-user-message", actions);
+        var reply = AlphaFilesReply.from(terminal);
+        var request = proposal(id, new JSONObject().put("type", "files_open").put("path", "Documents/report.pdf"));
+        var requests = new JSONArray().put(request);
+        var rpc = createRpc(recorded, requests);
+        AtomicBoolean live = new AtomicBoolean(false);
+        var turn = new AlphaHeadlessDeviceActionClient.FilesTurn(reply, AlphaFilesReply.Mode.TYPED,
+            () -> true, live::get, null, ignored -> {});
+        AlphaHeadlessDeviceActionClient.TrackedProposalReviewer never = (key, kind, title, detail, approve, cancel, choose) -> {
+            throw new AssertionError("no card expected");
+        };
+        assertTrue(client.pollAndReviewPendingProposals(rpc, 1, never, turn).isEmpty());
+        live.set(true);
+        var payload = request.getJSONObject("payload");
+        for (String field : List.of("installationId", "enrollmentId", "requestMessageId")) {
+            Object saved = payload.remove(field);
+            assertTrue(client.pollAndReviewPendingProposals(rpc, 1, never, turn).isEmpty());
+            payload.put(field, "another-owner");
+            assertTrue(client.pollAndReviewPendingProposals(rpc, 1, never, turn).isEmpty());
+            payload.put(field, saved);
+        }
+        var original = payload.remove("operation");
+        payload.put("operation", new JSONObject().put("type", "files_open").put("shown", 1));
+        assertTrue(client.pollAndReviewPendingProposals(rpc, 1, never, turn).isEmpty());
+        payload.put("operation", new JSONObject().put("type", "files_folder_create").put("name", "Trips").put("parent", ""));
+        assertTrue(client.pollAndReviewPendingProposals(rpc, 1, never, turn).isEmpty());
+        payload.put("operation", original);
+        payload.put("workflow", new JSONObject());
+        assertTrue(client.pollAndReviewPendingProposals(rpc, 1, never, turn).isEmpty());
+        payload.remove("workflow");
+        assertTrue(exec.calls.isEmpty());
+        var outcome = client.pollAndReviewPendingProposals(rpc, 1, never, turn).get(0);
+        assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED, outcome.get(5, TimeUnit.SECONDS));
+        assertTrue(client.pollAndReviewPendingProposals(rpc, 1, never, turn).isEmpty());
+        assertEquals(List.of("files_open:Documents/report.pdf:null"), exec.calls);
+    }
+
+    @Test public void ambiguousFailedOrIncompleteTerminalsGrantNoAuthority() throws Exception {
+        for (String invalid : List.of("conflict", "executed", "coerced", "wrongAction", "wrongProposal", "earlier",
+            "failed", "aborted", "noMessage", "noActions", "notPending", "noApproval")) {
+            var exec = new ParityExecutor();
+            var client = newClient(exec, false);
+            var proposal = proposal("test", new JSONObject().put("type", "files_filter").put("text", "report"));
+            var action = terminalAction("test", true);
+            var data = action.getJSONObject("data");
+            var actions = new JSONArray().put(action);
+            var terminal = terminal("current-user-message", actions);
+            switch (invalid) {
+                case "conflict" -> actions.put(terminalAction("test", false));
+                case "executed" -> data.put("executed", true);
+                case "coerced" -> data.put("executed", "false");
+                case "wrongAction" -> action.put("action", "VIEWS");
+                case "wrongProposal" -> data.put("proposalId", "other");
+                case "earlier" -> terminal.put("type", "reply_ready");
+                case "failed" -> terminal.put("failureKind", "timeout");
+                case "aborted" -> terminal.getJSONObject("kind").put("tag", "Aborted");
+                case "noMessage" -> terminal.remove("userMessageId");
+                case "noActions" -> terminal.remove("actionResults");
+                case "notPending" -> data.put("state", "approved");
+                case "noApproval" -> data.remove("approvalRequired");
+            }
+            var turn = new AlphaHeadlessDeviceActionClient.FilesTurn(AlphaFilesReply.from(terminal), AlphaFilesReply.Mode.TYPED,
+                () -> true, () -> true, null, ignored -> {});
+            assertTrue(invalid, client.pollAndReviewPendingProposals(createRpc(new ArrayList<>(), new JSONArray().put(proposal)), 1,
+                (id, kind, title, detail, approve, cancel, choose) -> { throw new AssertionError(invalid); }, turn).isEmpty());
+            assertTrue(exec.calls.isEmpty());
+        }
     }
 
     @Test public void uriBuildersFormatCanonicalAlphaDeepLinks() {

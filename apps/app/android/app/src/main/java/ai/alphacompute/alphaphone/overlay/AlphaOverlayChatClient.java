@@ -2285,6 +2285,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 }
                 attachChatHeight(metadata, listener.chatHeight(), acceptsContext && channel.policy().servingEpoch() == epoch,
                     sensitiveTurn || AlphaHeadlessViewOpenHandler.isTurnSensitive(appContext, metadata));
+                configureFilesTurn(reply, metadata, rawTurnHeaders, screen, leaseSourceCurrent, speakReply,
+                    sensitiveTurn || AlphaHeadlessViewOpenHandler.isTurnSensitive(appContext, metadata),
+                    !readingScreen && !pageQuestion && !hasUserAttachments && quotedText.isBlank() && forkContext.isBlank());
                 byte[] requestBody = payload.toString().getBytes(StandardCharsets.UTF_8);
                 StreamTurnResult result = streamTurnInternal(
                     turnGen,
@@ -2448,6 +2451,30 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         } else if (metadata != null) {
             metadata.remove("askBeforeActing");
         }
+    }
+
+    private void configureFilesTurn(StreamedReply reply, JSONObject metadata, Map<String, Object> headers,
+        ScreenSnapshot source, BooleanSupplier visit, boolean spoken, boolean sensitive, boolean plainRequest) throws JSONException {
+        var fallback = AlphaFilesReply.negotiate(metadata, headers, sensitive, false, false);
+        if (fallback == AlphaFilesReply.Mode.NONE) return;
+        var owner = AlphaAgentService.servingSession(appContext);
+        if (owner == null) return;
+        BooleanSupplier lifetime = () -> owner.equals(AlphaAgentService.servingSession(appContext))
+            && AlphaIpcContract.isInteractiveAndUnlocked(appContext);
+        boolean local = source != null && "ai.alphacompute.native.files".equals(source.packageName);
+        BooleanSupplier direct = () -> plainRequest && source != null && visit.getAsBoolean() && lifetime.getAsBoolean()
+            && !isScreenProtectedOrBlocked(source)
+            && (local ? AlphaContextRegistryService.currentFilesSource() != null
+                : exactNamedWindow(source, peekNamedWindow()) && (source.prepared == null || source.prepared.isCurrent()));
+        boolean eligible = !askBeforeActingSupplier.getAsBoolean() && direct.getAsBoolean();
+        var mode = AlphaFilesReply.negotiate(metadata, headers, false, spoken, eligible);
+        if (local && (mode == AlphaFilesReply.Mode.TYPED || mode == AlphaFilesReply.Mode.SPOKEN)) {
+            reply.filesFrame = AlphaFilesAction.bindFrame(owner, lifetime);
+            if (reply.filesFrame == null) mode = AlphaFilesReply.negotiate(metadata, headers, false, spoken, false);
+        }
+        reply.filesMode = mode;
+        reply.filesOwner = lifetime;
+        reply.filesSource = direct;
     }
 
     static String missingOwnedScreenReply(String prompt, boolean ownedScreen, boolean seeScreen) {
@@ -3217,7 +3244,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                             }
                             AlphaHeadlessDeviceActionClient devClient = deviceActionClient;
                             if (devClient != null && !safeHeaders.isEmpty()) {
-                                devClient.pollAndReviewPendingProposalsAsync(channel, listener::onTrackedProposalReview);
+                                var terminal = !ended || reply.viewOrigin == null ? AlphaFilesReply.EMPTY
+                                    : reply.done ? reply.filesReply : AlphaFilesReply.from(parseJsonObject(replyBody));
+                                var owner = reply.filesOwner;
+                                var filesTurn = new AlphaHeadlessDeviceActionClient.FilesTurn(terminal, reply.filesMode,
+                                    () -> current.getAsBoolean() && devClient == deviceActionClient &&
+                                        epoch == conversationEpoch && convId.equals(activeConversationId()) &&
+                                        owner.getAsBoolean() && !isActiveContextSensitive(),
+                                    reply.filesSource, reply.filesFrame, listener::dismissTrackedProposalReview);
+                                devClient.pollAndReviewPendingProposalsAsync(channel, listener::onTrackedProposalReview, filesTurn);
                             }
                             if (ended && reply.viewOrigin != null && current.getAsBoolean() && !reply.dispatchedPreparedView && replyBody != null && replyBody.length > 0) {
                                 AlphaHeadlessViewOpenHandler.handleUnaryReplyBytesAsync(
@@ -3308,6 +3343,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         boolean dispatchedPreparedView;
         volatile AlphaHeadlessViewOpenHandler.ViewOrigin viewOrigin;
         AlphaDriveReview drive;
+        AlphaFilesReply filesReply = AlphaFilesReply.EMPTY;
+        AlphaFilesReply.Mode filesMode = AlphaFilesReply.Mode.NONE;
+        AlphaFilesAction filesFrame;
+        BooleanSupplier filesOwner = () -> false;
+        BooleanSupplier filesSource = () -> false;
         final String turnScope = UUID.randomUUID().toString();
         final AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot preTurnReviews;
         AlphaHeadlessViewOpenHandler.PreparedBrowserOpen pendingBrowserOpen;
@@ -3476,6 +3516,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (done || "reply_ready".equals(type)) {
             reply.ready = true;
             reply.done = done;
+            if (done) reply.filesReply = AlphaFilesReply.from(obj);
             if (done && screen != null && screen.canShare() && !screen.ownedDirectActionApp) reply.leaseRequest = leaseRequest(obj);
             String full = firstNonBlank(obj.optString("fullText", ""), obj.optString("text", ""), obj.optString("content", ""), extractNestedText(obj));
             if (obj.has("fullText") || !full.isEmpty()) {
@@ -4426,6 +4467,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     /** Restored message row returned by {@code GET /api/conversations/:id/messages}. */
     public record StoredMessage(String id, boolean user, String text, long createdAtMs) {}
+
+    void onFilesListing() {
+        AlphaHeadlessDeviceActionClient client = deviceActionClient;
+        if (!closed.get() && client != null) client.onFilesListing();
+    }
 
     String activeConversationId() {
         return conversationId;

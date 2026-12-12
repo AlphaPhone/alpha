@@ -4,6 +4,8 @@ import ai.alphacompute.ipc.AlphaCameraCaptureHandoff
 import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.ipc.IAlphaActionCallback
 import ai.alphacompute.ipc.IAlphaFilesActionSource
+import ai.alphacompute.nativeapp.common.ipc.AgentOpenTarget
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import android.os.Binder
@@ -31,8 +33,16 @@ internal sealed interface FilesRequestedAction {
                 val path = route.query("path") ?: return null
                 return Open(resolveFilesPath(root, path) ?: return null)
             }
-            if (route.payloadString("filesAction") != "filter" || route.queryParams.keys.any { it !in setOf("q", "kind", "folder") }) return null
-            val section = FilesSection.fromWire(segment) ?: return null
+            if (route.payloadString("filesAction") != "filter") return null
+            return parseFilter(route, root)
+        }
+
+        fun parseFilter(route: AgentOpenTarget, root: String): Filter? {
+            if (route.host != "files" || route.pathSegments.size != 1 ||
+                route.queryParams.keys.any { it !in setOf("q", "kind", "folder") }
+            ) return null
+            val section = FilesSection.fromWire(route.firstSegment()) ?: return null
+            if (section == FilesSection.TRASH) return null
             val directory = route.query("folder")?.let {
                 if (section != FilesSection.BROWSE) return null
                 resolveFilesPath(root, it) ?: return null
@@ -69,6 +79,27 @@ internal class FilesReviewedEntry(val path: String, val entry: FileEntry, privat
         entry == other.entry && identity == other.identity
 }
 
+private fun FilesScreenFrame.idleForAction(): Boolean = visible.isNotEmpty() && with(state) {
+    hasAllFilesAccess && !isHomeScreen && section != FilesSection.TRASH && !isLoading && !hasOwnerDialog &&
+        !isOpenDocumentMode && previewState == null && selectedInfoEntry == null && menu == null && statusMessage == null
+}
+
+/** An opaque challenge stays inside the signed Binder pair. Re-rendering the same public counts cannot revive it. */
+internal class FilesTurnFrame private constructor(
+    private val token: String,
+    private val session: ResidentSession,
+    private val frame: FilesScreenFrame,
+    private val started: Long,
+) {
+    fun matches(ticket: String?, owner: ResidentSession, current: FilesScreenFrame?, now: Long) =
+        ticket == token && owner === session && frame === current && now - started in 0L..180_000L
+
+    companion object {
+        fun bind(token: String, owner: ResidentSession, current: FilesScreenFrame, now: Long): FilesTurnFrame? =
+            if (token.isBlank() || !current.idleForAction()) null else FilesTurnFrame(token, owner, current, now)
+    }
+}
+
 /** A ticket names only this owner session, app visit and exact rendered listing. */
 internal class FilesActionReview private constructor(
     val ticket: String,
@@ -78,6 +109,7 @@ internal class FilesActionReview private constructor(
     val entry: FileEntry?,
     private val started: Long,
     private val pinned: FilesReviewedEntry? = null,
+    val filter: FilesRequestedAction.Filter? = null,
 ) {
     private var submitted = false
 
@@ -105,12 +137,14 @@ internal class FilesActionReview private constructor(
             shown: Int,
             now: Long,
             pinned: FilesReviewedEntry? = null,
+            filter: FilesRequestedAction.Filter? = null,
         ): FilesActionReview? {
             val state = frame.state
-            if (ticket.isBlank() || frame.visible.isEmpty() || !state.hasAllFilesAccess || state.isHomeScreen || state.section == FilesSection.TRASH ||
-                state.isLoading || state.hasOwnerDialog || state.isOpenDocumentMode || state.previewState != null ||
-                state.selectedInfoEntry != null || state.menu != null || state.statusMessage != null
-            ) return null
+            if (ticket.isBlank() || !frame.idleForAction()) return null
+            if (filter != null) {
+                if (parent != null || name != null || shown != 0 || pinned != null) return null
+                return FilesActionReview(ticket, owner, frame, null, null, now, filter = filter)
+            }
             if (name == null) {
                 val entry = when {
                     shown > 0 && parent == null -> state.visibleEntries.getOrNull(shown - 1)
@@ -146,25 +180,55 @@ internal fun filesReceipt(action: String): String = """{"view":"files","action":
 internal class FilesActionSource(activity: FilesActivity) : IAlphaFilesActionSource.Stub() {
     private val host = WeakReference(activity)
     private var pending: FilesActionReview? = null
+    private var turn: FilesTurnFrame? = null
 
     fun retire() {
         pending = null
+        turn = null
+    }
+
+    override fun bindFrame(
+        ownerScope: String?, epoch: Long, deadlineMs: Long, visit: String?, reply: IAlphaActionCallback?,
+    ) = respond(ownerScope, epoch, deadlineMs, visit, reply) { owner, frame, id ->
+        turn = FilesTurnFrame.bind(id, owner, frame, SystemClock.elapsedRealtime())
+        "ready".takeIf { turn != null }
+    }
+
+    override fun prepareBound(
+        ownerScope: String?, epoch: Long, deadlineMs: Long, ticket: String?, visit: String?, path: String?, shown: Int,
+        filterUri: String?, reply: IAlphaActionCallback?,
+    ) = respond(ownerScope, epoch, deadlineMs, ticket, reply) { owner, frame, id ->
+        if (turn?.matches(visit, owner, frame, SystemClock.elapsedRealtime()) != true) return@respond null
+        turn = null
+        val filter = if (filterUri == null) null else {
+            if (path != null || shown != 0) return@respond null
+            val route = AlphaAgentOpenRouter.parse(filterUri) ?: return@respond null
+            FilesRequestedAction.parseFilter(route, frame.state.rootPath) ?: return@respond null
+        }
+        prepareAction(id, owner, frame, path, null, shown, filter)
     }
 
     override fun prepare(
         ownerScope: String?, epoch: Long, deadlineMs: Long, ticket: String?, parent: String?, name: String?, shown: Int,
         reply: IAlphaActionCallback?,
     ) = respond(ownerScope, epoch, deadlineMs, ticket, reply) { owner, frame, id ->
+        prepareAction(id, owner, frame, parent, name, shown, null)
+    }
+
+    private suspend fun FilesActivity.prepareAction(
+        id: String, owner: ResidentSession, frame: FilesScreenFrame, parent: String?, name: String?, shown: Int,
+        filter: FilesRequestedAction.Filter?,
+    ): String? {
         pending = null
-        val path = if (name != null) null else when {
-            shown > 0 && parent == null -> frame.state.visibleEntries.getOrNull(shown - 1)?.path
-            shown == 0 && !parent.isNullOrEmpty() -> resolveFilesPath(frame.state.rootPath, parent) ?: return@respond null
-            else -> return@respond null
+        val path = if (name != null || filter != null) null else when {
+            shown > 0 && parent == null -> frame.state.visibleEntries.getOrNull(shown - 1)?.path ?: return null
+            shown == 0 && !parent.isNullOrEmpty() -> resolveFilesPath(frame.state.rootPath, parent) ?: return null
+            else -> return null
         }
-        val pin = if (path == null) null else AndroidFilesRepository.reviewEntry(path) ?: return@respond null
-        if (frame !== filesFrame() || owner !== filesOwner()) return@respond null
-        pending = FilesActionReview.prepare(id, owner, frame, parent, name, shown, SystemClock.elapsedRealtime(), pin)
-        "ready".takeIf { pending != null }
+        val pin = if (path == null) null else AndroidFilesRepository.reviewEntry(path) ?: return null
+        if (frame !== filesFrame() || owner !== filesOwner()) return null
+        pending = FilesActionReview.prepare(id, owner, frame, parent, name, shown, SystemClock.elapsedRealtime(), pin, filter)
+        return "ready".takeIf { pending != null }
     }
 
     override fun verify(ownerScope: String?, epoch: Long, deadlineMs: Long, ticket: String?, reply: IAlphaActionCallback?) =

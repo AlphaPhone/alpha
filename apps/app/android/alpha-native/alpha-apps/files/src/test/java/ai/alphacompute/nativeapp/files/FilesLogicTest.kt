@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.files
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
@@ -655,6 +656,59 @@ class FilesLogicTest {
     private fun owner(epoch: Long = 1, key: Char = 'a'): ResidentSession {
         val scope = key.toString().repeat(64)
         return requireNotNull(ResidentSession.read("""{"state":"running","epoch":$epoch,"ownerScope":"$scope"}"""))
+    }
+
+    @Test
+    fun aTurnCannotFollowAReorderedOrReplacedListingEvenWithTheSamePublicCounts() {
+        val session = owner()
+        val state = FilesUiState(
+            hasAllFilesAccess = true, section = FilesSection.BROWSE, currentDirectoryPath = "/storage/emulated/0/Documents",
+            isHomeScreen = false, entries = sampleEntries,
+        )
+        val frame = FilesScreenFrame(state, setOf("Files tools"))
+        val turn = requireNotNull(FilesTurnFrame.bind("ticket", session, frame, 100))
+        assertTrue(turn.matches("ticket", session, frame, 101))
+        assertFalse(turn.matches("other", session, frame, 101))
+        assertFalse(turn.matches("ticket", owner(), frame, 101))
+        assertFalse(turn.matches("ticket", owner(2), frame, 101))
+        assertFalse(turn.matches("ticket", owner(key = 'b'), frame, 101))
+        assertFalse(turn.matches("ticket", session, null, 101))
+        assertFalse(turn.matches("ticket", session, frame, 99))
+        assertFalse(turn.matches("ticket", session, frame, 180_101))
+        assertFalse(turn.matches("ticket", session, FilesScreenFrame(state, frame.visible), 101))
+        val changedOrder = state.copy(sortDirection = SortDirection.ASC)
+        assertEquals(FilesContextBuilder.fromState(state), FilesContextBuilder.fromState(changedOrder))
+        for (replacement in listOf(
+            changedOrder, state.copy(entries = sampleEntries.reversed()), state.copy(searchQuery = "photo"),
+            state.copy(hasAllFilesAccess = false), state.copy(currentDirectoryPath = state.rootPath),
+        )) {
+            val changed = FilesScreenFrame(replacement, frame.visible, visit = frame.visit)
+            assertFalse(turn.matches("ticket", session, changed, 101))
+        }
+        assertNull(FilesTurnFrame.bind("ticket", session, FilesScreenFrame(state.copy(hasAllFilesAccess = false), frame.visible), 100))
+        assertNull(FilesTurnFrame.bind("ticket", session, FilesScreenFrame(state.copy(isLoading = true), frame.visible), 100))
+        assertNull(FilesTurnFrame.bind("ticket", session, FilesScreenFrame(state.copy(isOpenDocumentMode = true), frame.visible), 100))
+    }
+
+    @Test
+    fun directFilterOnlyAcceptsACleanListingAndOneOperation() {
+        val session = owner()
+        val state = FilesUiState(hasAllFilesAccess = true, section = FilesSection.BROWSE, isHomeScreen = false)
+        val frame = FilesScreenFrame(state, setOf("Files tools"))
+        fun parse(uri: String) = FilesRequestedAction.parseFilter(requireNotNull(AlphaAgentOpenRouter.parse(uri)), state.rootPath)
+        val filter = requireNotNull(parse("alpha://files/browse?folder=Documents&kind=pdf&q=book"))
+        assertEquals(state.rootPath + "/Documents", filter.directory)
+        assertEquals(FileKind.PDF, filter.kind)
+        assertEquals("book", filter.query)
+        for (uri in listOf("alpha://drive/browse", "alpha://files/trash", "alpha://files/browse?folder=..",
+            "alpha://files/browse?unknown=true", "alpha://files/browse?kind=unknown", "alpha://files/images?folder=private")
+        ) assertNull(parse(uri))
+        val review = requireNotNull(FilesActionReview.prepare("id", session, frame, null, null, 0, 1, filter = filter))
+        assertTrue(review.consume("id", session, frame, 2))
+        assertFalse(review.consume("id", session, frame, 3))
+        assertNull(FilesActionReview.prepare("id", session, frame, null, null, 1, 1, filter = filter))
+        assertNull(FilesActionReview.prepare("id", session, frame, "", "new", 0, 1, filter = filter))
+        assertNull(FilesActionReview.prepare("id", session, frame, "Documents", null, 0, 1, filter = filter))
     }
 
     @Test

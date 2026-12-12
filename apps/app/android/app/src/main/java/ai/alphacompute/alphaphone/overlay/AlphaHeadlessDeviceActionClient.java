@@ -58,6 +58,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -584,8 +586,16 @@ public final class AlphaHeadlessDeviceActionClient {
         String enrollmentId,
         String expiresAt,
         DeviceOperation operation,
-        boolean workflow
+        boolean workflow,
+        String requestMessageId,
+        String installationId
     ) {
+        public PendingDeviceProposal(
+            String id, String digest, String enrollmentId, String expiresAt, DeviceOperation operation, boolean workflow
+        ) {
+            this(id, digest, enrollmentId, expiresAt, operation, workflow, "", "");
+        }
+
         public PendingDeviceProposal(
             String id,
             String digest,
@@ -958,6 +968,37 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
+    record FilesTurn(AlphaFilesReply reply, AlphaFilesReply.Mode mode, BooleanSupplier current,
+        BooleanSupplier directSource, AlphaFilesAction frame, Consumer<String> dismiss) {
+        boolean requestedDirectly(PendingDeviceProposal proposal) {
+            return mode != AlphaFilesReply.Mode.REVIEW && reply.actions().size() == 1
+                && reply.actions().get(proposal.id()) == AlphaFilesReply.Authority.DIRECT;
+        }
+
+        boolean admits(PendingDeviceProposal proposal, EnrollmentState state, Instant now) {
+            var authority = reply.actions().get(proposal.id());
+            if (mode == AlphaFilesReply.Mode.NONE || reply.messageId().isBlank() || proposal.workflow()
+                || !state.capabilities().contains(CAP_FILES_BROWSER_V1) || !state.agentId().equals(proposal.installationId())
+                || state.enrollmentId() == null || state.enrollmentId().isBlank()
+                || !state.enrollmentId().equals(proposal.enrollmentId()) || !current.getAsBoolean()) return false;
+            if (authority == AlphaFilesReply.Authority.DIRECT) {
+                if (mode == AlphaFilesReply.Mode.REVIEW || !reply.messageId().equals(proposal.requestMessageId())
+                    || !canExecuteDirectlyWithoutReview(proposal) || !directSource.getAsBoolean()
+                    || (frame == null && proposal.operation() instanceof FilesOpenOperation open && open.shown() != null)) return false;
+            } else if (authority != AlphaFilesReply.Authority.REVIEW || (!proposal.requestMessageId().isEmpty()
+                && !reply.messageId().equals(proposal.requestMessageId()))) {
+                return false;
+            }
+            if (mode == AlphaFilesReply.Mode.SPOKEN && !requestedDirectly(proposal)) return false;
+            try {
+                return Instant.parse(proposal.expiresAt()).isAfter(now);
+            } catch (RuntimeException invalid) {
+                return false;
+            }
+        }
+    }
+
+    private final AtomicReference<Runnable> waitingForFiles = new AtomicReference<>();
     private final KeyProvider keyProvider;
     private final ContactResolver contactResolver;
     private final DeviceActionExecutor actionExecutor;
@@ -1321,13 +1362,17 @@ public final class AlphaHeadlessDeviceActionClient {
 
     /** Polls {@code GET /api/client-devices/proposals} asynchronously using tracked review identifiers. */
     public void pollAndReviewPendingProposalsAsync(AgentChannel channel, TrackedProposalReviewer reviewer) {
+        pollAndReviewPendingProposalsAsync(channel, reviewer, null);
+    }
+
+    void pollAndReviewPendingProposalsAsync(AgentChannel channel, TrackedProposalReviewer reviewer, FilesTurn turn) {
         if (!BuildConfig.ALPHA_CORE_HEADLESS || channel == null || reviewer == null) {
             return;
         }
         long epoch = channel.policy() == null ? 0L : channel.policy().servingEpoch();
         Rpc rpc = rpcForChannel(channel);
         try {
-            executor.execute(() -> pollAndReviewPendingProposals(rpc, epoch, reviewer));
+            executor.execute(() -> pollAndReviewPendingProposals(rpc, epoch, reviewer, turn));
         } catch (RejectedExecutionException ignored) {
         }
     }
@@ -1350,6 +1395,12 @@ public final class AlphaHeadlessDeviceActionClient {
         long servingEpoch,
         TrackedProposalReviewer reviewer
     ) {
+        return pollAndReviewPendingProposals(rpc, servingEpoch, reviewer, null);
+    }
+
+    List<CompletableFuture<ExecutionOutcome>> pollAndReviewPendingProposals(
+        Rpc rpc, long servingEpoch, TrackedProposalReviewer reviewer, FilesTurn turn
+    ) {
         if (rpc == null || reviewer == null) {
             return List.of();
         }
@@ -1363,12 +1414,26 @@ public final class AlphaHeadlessDeviceActionClient {
         }
         List<CompletableFuture<ExecutionOutcome>> outcomes = new ArrayList<>();
         for (PendingDeviceProposal proposal : proposals) {
+            if (isFilesOperation(proposal.operation()) && (turn == null || !turn.admits(proposal, state, actionExecutor.now()))) continue;
             if (!handledProposalIds.add(proposal.id())) {
                 continue;
             }
-            outcomes.add(reviewAndExecuteDeviceProposal(rpc, state, proposal, reviewer));
+            outcomes.add(reviewAndExecuteDeviceProposal(rpc, state, proposal, reviewer, turn, false));
         }
         return outcomes;
+    }
+
+    void onFilesListing() {
+        Runnable waiting = waitingForFiles.getAndSet(null);
+        if (waiting == null) return;
+        try {
+            executor.execute(waiting);
+        } catch (RejectedExecutionException closed) {
+        }
+    }
+
+    private static boolean isFilesOperation(DeviceOperation op) {
+        return op instanceof FilesFolderCreateOperation || op instanceof FilesOpenOperation || op instanceof FilesFilterOperation;
     }
 
     private static TrackedProposalReviewer asTrackedReviewer(ProposalReviewer reviewer) {
@@ -1487,7 +1552,12 @@ public final class AlphaHeadlessDeviceActionClient {
             DeviceOperation op = parseDeviceOperation(payload.optJSONObject("operation"));
             if (op == null) continue;
             boolean workflow = payload.has("workflow") && !payload.isNull("workflow");
-            found.add(new PendingDeviceProposal(id, digest, enrollmentId, expiresAt, op, workflow));
+            String request = payload.opt("requestMessageId") instanceof String message ? message : "";
+            String installation = payload.opt("installationId") instanceof String device ? device : "";
+            if (isFilesOperation(op) && (!"device_action".equals(payload.opt("action")) || !Integer.valueOf(1).equals(payload.opt("version"))
+                || !id.equals(entry.opt("id")) || !enrollmentId.equals(payload.opt("enrollmentId"))
+                || payload.has("workflow") || (payload.has("requestMessageId") && request.isBlank()))) continue;
+            found.add(new PendingDeviceProposal(id, digest, enrollmentId, expiresAt, op, workflow, request, installation));
         }
         return found;
     }
@@ -1972,34 +2042,78 @@ public final class AlphaHeadlessDeviceActionClient {
         PendingDeviceProposal proposal,
         TrackedProposalReviewer reviewer
     ) {
+        return reviewAndExecuteDeviceProposal(rpc, state, proposal, reviewer, null, false);
+    }
+
+    private CompletableFuture<ExecutionOutcome> reviewAndExecuteDeviceProposal(
+        Rpc rpc, EnrollmentState state, PendingDeviceProposal proposal, TrackedProposalReviewer reviewer,
+        FilesTurn turn, boolean refreshed
+    ) {
         CompletableFuture<ExecutionOutcome> settled = new CompletableFuture<>();
         if (rpc == null || state == null || proposal == null || proposal.operation() == null || reviewer == null) {
             settled.complete(ExecutionOutcome.ABORTED);
             return settled;
         }
         DeviceOperation op = proposal.operation();
-        boolean files = op instanceof FilesFolderCreateOperation || op instanceof FilesOpenOperation || op instanceof FilesFilterOperation;
+        boolean files = isFilesOperation(op);
+        BooleanSupplier live = () -> !files || (turn != null && turn.admits(proposal, state, actionExecutor.now()));
+        if (!live.getAsBoolean()) return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
         boolean askFirst = askFirstSupplier == null || askFirstSupplier.getAsBoolean();
-        boolean direct = !askFirst && canExecuteDirectlyWithoutReview(proposal);
-        FilesAction fileAction = files ? actionExecutor.prepareFiles(op, state.servingEpoch(), !direct) : null;
-        var answered = new java.util.concurrent.atomic.AtomicBoolean();
-        if (files && fileAction == null) {
-            reviewer.review(reviewIdForProposal(proposal.id()), FILES_NOTICE, "Open Files to review this action.",
+        boolean direct = !askFirst && canExecuteDirectlyWithoutReview(proposal) && (!files || turn.requestedDirectly(proposal));
+        if (files && !direct && turn.mode() == AlphaFilesReply.Mode.SPOKEN) {
+            return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
+        }
+        FilesAction prepared = !files ? null : direct && turn.frame() != null
+            ? turn.frame().prepareBound(op) : actionExecutor.prepareFiles(op, state.servingEpoch(), !direct);
+        AtomicBoolean answered = new AtomicBoolean();
+        if (!live.getAsBoolean()) return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
+        if (files && prepared == null) {
+            if (refreshed || !(op instanceof FilesFolderCreateOperation)) {
+                return CompletableFuture.completedFuture(ExecutionOutcome.UNAVAILABLE);
+            }
+            String reviewId = reviewIdForProposal(proposal.id());
+            Runnable reread = () -> {
+                boolean valid = live.getAsBoolean() && fetchPendingProposals(rpc, state).contains(proposal) && live.getAsBoolean();
+                if (!answered.compareAndSet(false, true)) return;
+                turn.dismiss().accept(reviewId);
+                if (!valid) {
+                    settled.complete(ExecutionOutcome.UNREVIEWED);
+                    return;
+                }
+                reviewAndExecuteDeviceProposal(rpc, state, proposal, reviewer, turn, true)
+                    .whenComplete((outcome, failure) -> settled.complete(failure == null ? outcome : ExecutionOutcome.ABORTED));
+            };
+            waitingForFiles.set(reread);
+            reviewer.review(reviewId, FILES_NOTICE, "Open Files to review this action.",
                 "Return to the requested listing in Files.", "", "Decline", approved -> {
                     if (!answered.compareAndSet(false, true)) return;
-                    if (!Boolean.FALSE.equals(approved)) {
+                    waitingForFiles.compareAndSet(reread, null);
+                    if (!Boolean.FALSE.equals(approved) || !live.getAsBoolean()) {
                         handledProposalIds.remove(proposal.id());
                         settled.complete(ExecutionOutcome.UNREVIEWED);
                         return;
                     }
                     try {
-                        executor.execute(() -> settled.complete(settleOwnerDecision(rpc, state, proposal, null, false, null)));
+                        executor.execute(() -> settled.complete(live.getAsBoolean()
+                            ? settleOwnerDecision(rpc, state, proposal, null, false, null)
+                            : ExecutionOutcome.UNREVIEWED));
                     } catch (RejectedExecutionException closed) {
                         settled.complete(ExecutionOutcome.ABORTED);
                     }
                 });
             return settled;
         }
+        FilesAction fileAction = prepared == null ? null : new FilesAction() {
+            private boolean permitted() {
+                return live.getAsBoolean() && (!direct || (askFirstSupplier != null && !askFirstSupplier.getAsBoolean()));
+            }
+            @Override public boolean current() {
+                return permitted() && prepared.current() && permitted();
+            }
+            @Override public ExecutionOutcome execute() {
+                return permitted() ? prepared.execute() : ExecutionOutcome.UNAVAILABLE;
+            }
+        };
         ResolvedContact preResolved = preResolveForReview(op);
         if (direct) {
             try {
@@ -2029,7 +2143,9 @@ public final class AlphaHeadlessDeviceActionClient {
                 }
                 try {
                     executor.execute(() -> {
-                        ExecutionOutcome outcome = settleOwnerDecision(rpc, state, proposal, preResolved, approved, fileAction);
+                        ExecutionOutcome outcome = live.getAsBoolean()
+                            ? settleOwnerDecision(rpc, state, proposal, preResolved, approved, fileAction)
+                            : ExecutionOutcome.UNREVIEWED;
                         settled.complete(outcome);
                     });
                 } catch (RejectedExecutionException closed) {
@@ -5083,6 +5199,7 @@ public final class AlphaHeadlessDeviceActionClient {
     }
 
     public void close() {
+        waitingForFiles.set(null);
         executor.shutdownNow();
     }
 
