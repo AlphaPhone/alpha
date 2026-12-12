@@ -1,7 +1,7 @@
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 // eslint-disable-next-line @typescript-eslint/consistent-type-imports -- ConversationRecord is the schema `schema CoreTurn` decodes with, a value the projection ESLint reads does not show
-import { ConversationRecord, NOT_DISPATCHED, TurnController, encodeTurnContext, learnPeer, mayRunDirectly, notLearned, readOperation, sendsOptionalFields, statusRead, type ExecutorCall } from "@elizaos/agent"
-import { Agent, choicesDocument, getNativeScreen, performNativeScreenAction, preferenceKeys, relayedAgent, type NativeScreenAction } from "../platform/index.vibe"
+import { ConversationRecord, NOT_DISPATCHED, TurnController, encodeTurnContext, learnPeer, mayRunDirectly, notLearned, readOperation, sendsOptionalFields, statusRead, type ExecutorCall, type TurnResult } from "@elizaos/agent"
+import { Agent, choicesDocument, getNativeScreen, isCloudFundsRefusal, performNativeScreenAction, preferenceKeys, relayedAgent, type NativeScreenAction } from "../platform/index.vibe"
 import { coreScreenEnrollment, proposedReview } from "./media-review.vibe"
 import { nativeScreenShown, screenRunNow, screenVisit, screenWords, type ScreenOperation } from "./screen-control.vibe"
 
@@ -17,7 +17,7 @@ module native {
     prepare(input: { id: string; lease: string; label: string }): Promise<unknown>
     commit(input: { id: string; lease: string; nonce: string }): Promise<{ applied: boolean }>
     review(input: { id: string; title: string; detail: string; action?: NativeScreenAction }): Promise<{ approved: boolean }>
-    reply(input: { id: string; kind: "preview" | "finished" | "unavailable" | "failed"; text?: string }): Promise<void>
+    reply(input: { id: string; kind: "preview" | "finished" | "unavailable" | "failed"; text?: string; failureKind?: string; retryAfterMs?: number }): Promise<void>
   }
 
   /** @throws {never} */
@@ -66,6 +66,37 @@ const draftKinds: ReadonlyMap<string, string> = new Map([
   ["slack", "message"], ["telegram", "message"],
 ])
 
+// spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"; spec/app/assistant/reply.md, "Story: Know what my agent changed"
+const knownFailure = Schema.is(Schema.Literals([
+  "credential_invalid", "insufficient_credits", "limit_reached", "rate_limited", "provider_issue", "timeout",
+  "missing_capability", "no_provider", "no_model", "model_unavailable", "aborted",
+]))
+
+/** SDK refusal codes can contain diagnostic text. Only fixed reasons and a limit's wait cross into the overlay. */
+function failedTurn(result: TurnResult) {
+  const failed = (failureKind: string) => ({ kind: "failed", failureKind } as const)
+  if (result.kind === "StoppedByOwner") return failed("aborted")
+  if (result.kind === "NotAccepted") {
+    const status = result.refusal?.status
+    if (status === 401 || status === 403) return failed("credential_invalid")
+    if (status === 402) return failed("insufficient_credits")
+    if (status === 429) return failed("rate_limited")
+    return failed("not_accepted")
+  }
+  if (result.kind === "RefusedBusy") return failed("not_accepted")
+  if (result.kind !== "AgentFailed" && result.kind !== "Replied") return failed("unconfirmed")
+  const reply = result.reply
+  const code = reply?.failureKind ?? (result.kind === "AgentFailed" ? result.code : "")
+  if (reply?.cutOffEffect === "applied") return failed("applied")
+  if (isCloudFundsRefusal(result) || code === "allowance_exhausted") return failed("out_of_funds")
+  if (reply?.planAction === "sign-in") return failed("credential_invalid")
+  if (reply?.planAction === "funding") return failed("insufficient_credits")
+  if ((code === "limit_reached" || code === "rate_limited") && reply?.retryAfterMs !== undefined) {
+    return { ...failed("rate_limited"), retryAfterMs: reply.retryAfterMs }
+  }
+  return failed(knownFailure(code) ? code : "unknown")
+}
+
 effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof bridge>, setController: (value: TurnController) => void) {
   const { runtime } = try Agent
   const offer = try getNativeScreen()
@@ -83,7 +114,7 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   }
   const peerStatus = tryPromise(() => runtime.request("/api/status")) catch () => undefined
   const peer = statusRead(peerStatus)
-  if (!sendsOptionalFields(learnPeer(notLearned, peer), peer)) return { kind: "failed" } as const
+  if (!sendsOptionalFields(learnPeer(notLearned, peer), peer)) return { kind: "failed", failureKind: "peer_unavailable" } as const
   let dispatched = false
   let approvedReview: { readonly proposalId: string; readonly label: string; readonly nonce: string } | undefined
   const nativeAction = (operation: ScreenOperation): NativeScreenAction => operation.type === "screen_fill"
@@ -117,9 +148,12 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
     text: input.text,
     metadata: { ...metadata, ...(askBeforeActing ? { askBeforeActing: true } : {}) },
   }, { headers: enrolled.headers, stream: {
-    onPreview: (text) => { void port.reply({ id: input.id, kind: "preview", text }).catch(() => undefined) },
+    // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken"
+    onPreview: (text, provisional) => {
+      if (!provisional) void port.reply({ id: input.id, kind: "preview", text }).catch(() => undefined)
+    },
   } }))
-  if (result.kind !== "Replied") return { kind: "failed" } as const
+  if (result.kind !== "Replied" || result.reply.failureKind !== undefined) return failedTurn(result)
   const finished = { kind: "finished", text: result.reply.text } as const
   const offers = try tryPromise(() => enrolled.offered(result.reply.userMessageId, result.reply.actionResults))
   const [proposal] = offers
@@ -198,11 +232,11 @@ export async function attachCoreScreen() {
       posted = true
       active = { id: input.id, controller }
     }), relayedAgent)
-    const finish = (answer: { kind: "finished" | "unavailable" | "failed"; text?: string }) => {
+    const finish = (answer: { kind: "finished" | "unavailable" | "failed"; text?: string; failureKind?: string; retryAfterMs?: number }) => {
       if (active?.id === input.id) active = undefined
       void port.reply({ id: input.id, ...answer }).catch(() => undefined)
     }
-    void stopping.then(() => Effect.runPromise(work)).then(finish, () => finish({ kind: posted ? "failed" : "unavailable" }))
+    void stopping.then(() => Effect.runPromise(work)).then(finish, () => finish(posted ? { kind: "failed", failureKind: "unconfirmed" } : { kind: "unavailable" }))
   })
   await port.ready()
 }
