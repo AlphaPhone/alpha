@@ -1397,7 +1397,7 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack, thinLis
           {shown.matches.map((match) => {
             const channel = desk.numberShown("channel", match.channel);
             const opens: SlackScreenEvent | undefined = channel === undefined ? undefined : { type: "openConversation", channel };
-            const channelLabel = formatSlackSearchChannel(match.channel, match.channelName, shown.conversations);
+            const channelLabel = formatSlackSearchChannel(match, shown.conversations);
             const sender = slackSender(match);
             const rowTitle = channelLabel === ""
               ? sender

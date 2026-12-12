@@ -1,5 +1,5 @@
 // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Know who a message mentions"
-import type { SlackConversationView, SlackMessageView } from "@elizaos/plugin-slack-client";
+import type { SlackConversationView, SlackMessageView, SlackSearchPage } from "@elizaos/plugin-slack-client";
 import type { MessageBodyPart, MessageMention } from "@repo/ui";
 
 const QUICK_REACTION_CODES: ReadonlyMap<string, string> = new Map(Object.entries({
@@ -531,14 +531,13 @@ export function formatSlackTitle(conversation: SlackConversationView | undefined
 
 /** Formats a Slack search match's channel label without prefixing `#` onto direct messages or raw `mpdm-` group slugs. */
 export function formatSlackSearchChannel(
-  channelId: string,
-  channelName: string,
-  known?: readonly SlackConversationView[],
+  { channel, channelName, user }: SlackSearchPage["matches"][number],
+  known: readonly SlackConversationView[],
 ): string {
-  const matched = known?.find((conversation) => conversation.id === channelId);
+  const matched = known.find((conversation) => conversation.id === channel);
   if (matched !== undefined) return formatSlackTitle(matched);
   const cleaned = channelName.replace(/^#+/u, "");
   if (cleaned.startsWith("mpdm-")) return formatMpdmSlug(cleaned);
-  if (channelId.startsWith("D")) return cleaned;
+  if (channel.startsWith("D")) return slackSender({ user, userName: cleaned });
   return `#${cleaned}`;
 }

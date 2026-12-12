@@ -999,7 +999,7 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     world.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" }];
     world.slack.conversations.set("T1", [
       conversation("D1", { kind: "direct", title: "USLACK", peer: "USLACK" }),
-      conversation("D2", { kind: "direct", name: "USLACKBOT", title: "USLACKBOT", peer: "USLACKBOT" }),
+      conversation("D2", { kind: "direct", name: "USLACKBOT", title: "USLACKBOT", peer: "USLACKBOT", unread: 1 }),
       conversation("D3", { kind: "direct", title: "USLACKBOT", peer: "U8" }),
       conversation("D4", { kind: "direct", title: "constructor", peer: "U9" }),
       conversation("C1", { name: "uslackbot", title: "uslackbot" }),
@@ -1014,7 +1014,7 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await vi.waitFor(() => expect(button(/^Slackbot.*Welcome/)).toBeDefined());
     await press(/^Slackbot.*Welcome/);
     await vi.waitFor(() => expect(saying("Welcome")).toBe("Welcome @Slack and @Helper"));
-    expect(world.slack.marked).toContain("D2@1700000002.000100");
+    await vi.waitFor(() => expect(world.slack.marked).toContain("D2@1700000002.000100"));
     expect(button("@Helper")).toBeUndefined();
   });
 });
