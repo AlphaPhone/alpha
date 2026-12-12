@@ -1,4 +1,5 @@
 export { commands } from "./commands/index.ts";
+export { assistantClearOfOverlays } from "./commands/qa/native.ts";
 export { visibleKeyboardFrame } from "./commands/qa/device-adb.ts";
 export type { AlphaNextSubcommand } from "./commands/alpha-next.ts";
 export {

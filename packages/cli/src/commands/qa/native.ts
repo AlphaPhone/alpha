@@ -74,12 +74,32 @@ const STOWED_MAX_HEIGHT_DP = 72;
 const STOWED_MAX_WIDTH_DP = 140;
 const APP_BAR_CLEARANCE_DP = 64;
 
-/** The frame of window `title` while it is on screen, from `dumpsys window windows`. */
+function windowBlocks(dump: string) {
+  return dump.split(/\r?\n(?=[ \t]*Window #\d+ )/).flatMap((block) => {
+    const title = /^[ \t]*Window #\d+ Window\{\S+ \S+ ([^}\s]+)/.exec(block)?.[1];
+    if (!title) return [];
+    const shown = /\bisOnScreen=true\b/.test(block) && /\bisVisible=true\b/.test(block) && /\bmViewVisibility=0x0\b/.test(block);
+    const hidden = /\bisOnScreen=false\b/.test(block) && /\bisVisible=false\b/.test(block);
+    const visible = shown && !/\b(?:isOnScreen|isVisible)=false\b/.test(block);
+    const absent = hidden && !/\b(?:isOnScreen|isVisible)=true\b/.test(block);
+    return [{ title, block, visible, absent }];
+  });
+}
+
+/** The frame of the named window while it is on screen, from dumpsys window windows. */
 export function windowFrame(dump: string, title: string): Frame | undefined {
-  const blocks = dump.split(/\n(?=\s*Window #\d+ )/);
-  const block = blocks.find((one) => new RegExp(`Window\\{\\S+ \\S+ ${title}\\}:`).test(one.split("\n")[0] ?? ""));
-  if (block === undefined || !/isOnScreen=true/.test(block) || !/isVisible=true/.test(block) || !/mViewVisibility=0x0\b/.test(block)) return undefined;
-  return frameNamed(block, "frame");
+  for (const entry of windowBlocks(dump)) {
+    if (entry.title !== title || !entry.visible) continue;
+    const frame = frameNamed(entry.block, "frame");
+    if (frame) return frame;
+  }
+  return undefined;
+}
+
+export function assistantClearOfOverlays(dump: string): boolean {
+  const blocks = windowBlocks(dump);
+  return blocks.some(({ title, visible }) => visible && title.startsWith(nativePackage("Assistant") + "/"))
+    && blocks.every(({ title, absent }) => (title !== DOCK_WINDOW && title !== SHEET_WINDOW) || absent);
 }
 
 /** The rectangle printed as `name=[left,top][right,bottom]` in `text`. */
@@ -720,11 +740,8 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     if (!answer?.matches || !answer.minimize) return fail("No new matching Core response for " + prompt);
     await tap(adb, answer.minimize);
     await confirmWindow(phone, app, step.after, "after " + prompt);
-    if (app === "Assistant") {
-      const dump = await windows(phone);
-      if (!dump.includes(nativePackage(app)) || windowFrame(dump, DOCK_WINDOW) || windowFrame(dump, SHEET_WINDOW)) {
-        return fail("Could not verify the standalone Assistant is clear of the floating bar and sheet.");
-      }
+    if (app === "Assistant" && !assistantClearOfOverlays(await windows(phone))) {
+      return fail("Could not verify the standalone Assistant is clear of the floating bar and sheet.");
     }
     before = step.after;
   }
