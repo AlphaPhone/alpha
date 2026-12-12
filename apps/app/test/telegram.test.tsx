@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { mounts } from "../src/areas.ts";
-import { screenShown } from "../src/assistant/screen-control.vibe";
+import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
 import { type TimelineRuntime, useChatScroll } from "../src/messaging/timeline.tsx";
@@ -221,26 +221,47 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     expect(button("New code")).toBeUndefined();
   });
 
-  it("clears the New chat input when dismissed without submitting", async () => {
+  it("protects newer New chat edits and returns to the same filtered list when dismissed without submitting", async () => {
     const world = signedInWorld(1_700_000_300_000);
+    world.telegram.chats = [chat("user:2", "Alex", { archived: true })];
     const { alpha } = await open(world, only("home", "view:Telegram"));
     await enterTelegram(alpha);
     await vi.waitFor(() => expect(shownText()).toContain("No chats"));
+    await press("Archived");
+    await vi.waitFor(() => expect(shownText()).toContain("Alex"));
+    const list = document.querySelector("[data-alpha-telegram-list]");
 
     await choose("Telegram options", "New chat");
     await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>("#telegram-person")).not.toBeNull());
     await fill("Username or phone number", "@abandoned");
     expect(document.querySelector<HTMLInputElement>("#telegram-person")?.value).toBe("@abandoned");
-    const sheet = screenShown("telegram", 3, false, true, false)?.description;
+    const offered = screenShown("telegram", 3, false, true, false);
+    const sheet = offered?.description;
     expect(sheet?.controls.map((control) => control.label)).toEqual(expect.arrayContaining(["Close new chat", "Username or phone number"]));
     expect(JSON.stringify(sheet)).not.toMatch(/@abandoned|"Open"/);
+    const finderActions = (shown: typeof offered) => [
+      screenRunNow({ type: "screen_fill", label: "Username or phone number", value: "@sample" }, false, screenVisit(shown, "Fill Username or phone number with @sample")),
+      screenRunNow({ type: "screen_press", label: "Close new chat" }, false, screenVisit(shown, "Press Close new chat")),
+    ];
+    expect(finderActions(offered)).toEqual(["ControlRunsNow", "ControlRunsNow"]);
+    await fill("Username or phone number", "@newer");
+    expect(finderActions(offered)).toEqual(["ControlNotRun", "ControlNotRun"]);
+    expect(finderActions(screenShown("telegram", 3, false, true, false))).toEqual(["ControlRunsNow", "ControlRunsNow"]);
 
     await pressOnTop("Close new chat");
-    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>("#telegram-person")).toBeNull());
+    await vi.waitFor(() => {
+      expect(document.querySelector<HTMLInputElement>("#telegram-person")).toBeNull();
+      expect(screenShown("telegram", 4, false, true, false)?.description.tab).toBe("Archived");
+    });
+    expect(list?.isConnected).toBe(true);
+    expect(shownText()).toContain("Alex");
 
     await choose("Telegram options", "New chat");
     await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>("#telegram-person")).not.toBeNull());
     expect(document.querySelector<HTMLInputElement>("#telegram-person")?.value).toBe("");
+    await pressOnTop("Close new chat");
+    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>("#telegram-person")).toBeNull());
+    expect(world.telegram.sent).toEqual([]);
   });
 
   // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"

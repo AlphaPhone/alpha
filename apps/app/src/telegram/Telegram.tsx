@@ -52,7 +52,7 @@ import { Effect, type ManagedRuntime } from "effect";
 import { Bell, BellOff, Ellipsis, FileText, Image, LogOut, MessageSquare, Search, SquarePen, Terminal, UserPen, X } from "lucide-react";
 import { type ReactNode, type Ref, type RefCallback, type RefObject, memo, use, useCallback, useMemo, useRef, useState } from "react";
 import { telegramShowsChats } from "../../gen/app__telegram.ts";
-import { bindScreenFill } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, bindScreenFill } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { sized } from "../files/entries.vibe";
 import { CopyToast, backButton, hasMessagingListVisit, messagingClockNow, openMessagingAlpha, useCopyToast, useMessagingListVisit } from "../messaging/back.tsx";
@@ -751,6 +751,10 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
   const name = newChat?.name ?? "";
   const openNewChat = () => setNewChat({ listOwner, name: "", revision: 0 });
   const typeNewChat = (next: string) => setNewChat((draft) => draft && { ...draft, name: next, revision: draft.revision + 1 });
+  const launcherDraft = !standalone && newChat !== undefined && listOwner !== undefined && newChat.listOwner === listOwner
+    && shown.proposal === undefined ? newChat : false;
+  const bindLauncherDraft: RefCallback<HTMLElement> | undefined = standalone ? undefined
+    : (element) => element ? bindScreenControlVisit(element, launcherDraft) : undefined;
   const finderVisit = standalone && thinList !== undefined && query === "" && listOwner !== undefined
     && !editingMe && shown.proposal === undefined && shown.conversation.state.chat === "" ? thinList : undefined;
   const finderRevision = newChat !== undefined && newChat.listOwner === listOwner && finderVisit !== undefined
@@ -881,13 +885,14 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
       ) : null}
       <Sheet open={newChat !== undefined} onOpenChange={(open) => { if (open) openNewChat(); else setNewChat(undefined); }}>
         <SheetContent
-          withAskAlpha={!standalone && listOwner !== undefined && newChat?.listOwner === listOwner && shown.proposal === undefined}
+          withAskAlpha={launcherDraft !== false}
           title="New chat"
           closeLabel="Close new chat"
           data-alpha-telegram-new-chat=""
           data-alpha-thin-layer={finderRevision === undefined ? undefined : "telegram-new-chat"}
           data-alpha-draft-revision={finderRevision}
-          closeButtonProps={finderRevision === undefined ? undefined : { ref: bindCloseNewChat, "data-alpha-thin-control": "telegram-chat-filters" }}
+          closeButtonProps={finderRevision === undefined ? bindLauncherDraft && { ref: bindLauncherDraft }
+            : { ref: bindCloseNewChat, "data-alpha-thin-control": "telegram-chat-filters" }}
           actions={(
             <Button
               variant="primary"
@@ -904,7 +909,7 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
         >
           <Field id="telegram-person" label="Username or phone number">
             <Input id="telegram-person" aria-label="Username or phone number" placeholder="@username" value={name}
-              ref={finderRevision === undefined ? undefined : bindNewChatName} data-alpha-thin-control={finderRevision === undefined ? undefined : ""}
+              ref={finderRevision === undefined ? bindLauncherDraft : bindNewChatName} data-alpha-thin-control={finderRevision === undefined ? undefined : ""}
               data-screen-value-withheld="" onChange={(event) => typeNewChat(event.target.value)} />
           </Field>
         </SheetContent>
