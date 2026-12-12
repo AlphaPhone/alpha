@@ -1,5 +1,5 @@
 name: release-pixel
-run-name: Pixel 10a ${{ inputs.purpose }} for launcher publication ${{ inputs.publish_run }}.${{ inputs.publish_attempt }}
+run-name: Pixel 10a ${{ inputs.legacy_ota == 'original-v1508-v1532' && 'retained v1508 to v1532 OTA' || format('{0} for launcher publication {1}.{2}', inputs.purpose, inputs.publish_run, inputs.publish_attempt) }}
 on:
   workflow_dispatch:
     inputs:
@@ -9,9 +9,15 @@ on:
         type: choice
         default: release
         options: [release, qualification]
+      legacy_ota:
+        description: Optional private preserving OTA packages for an approved hardware drill
+        required: false
+        type: choice
+        default: none
+        options: [none, original-v1508-v1532]
       publish_run:
-        description: Main launcher release workflow run that published the APK
-        required: true
+        description: Main launcher publication for a new image (unused for the original historical pair)
+        required: false
         type: string
       publish_attempt:
         description: Its successful publish or reconcile job attempt
@@ -52,7 +58,7 @@ env:
 
 jobs:
   admit:
-    if: github.repository_id == '1396333361' && github.ref == 'refs/heads/main'
+    if: github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && (inputs.legacy_ota == '' || inputs.legacy_ota == 'none')
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -316,8 +322,26 @@ jobs:
       source: ${{ steps.source.outputs.source }}
       attempt: ${{ steps.attempt.outputs.number }}
 
+  retained-pair:
+    if: github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && inputs.legacy_ota == 'original-v1508-v1532'
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Admit the historical pair on its protected release lane
+        env:
+          ORIGINAL_PAIR: ${{ inputs.purpose == 'release' && !inputs.native_ui && inputs.os_ci_run == '' && inputs.os_ci_attempt == '' && inputs.suite_run == '' && inputs.publish_run == '' && inputs.delivery_run == '' }}
+        run: |
+          if [[ "$ORIGINAL_PAIR" != true ]]; then
+            echo "The original signed releases require purpose=release and the original OS inputs." >&2
+            exit 1
+          fi
+
   compute:
-    needs: admit
+    needs: [admit, retained-pair]
+    if: >-
+      ${{ !cancelled() && github.repository_id == '1396333361' && github.ref == 'refs/heads/main' &&
+      ((needs.admit.result == 'success' && needs.retained-pair.result == 'skipped') ||
+      (needs.admit.result == 'skipped' && needs.retained-pair.result == 'success')) }}
     concurrency:
       group: alpha-production-pixel-compute
       queue: max
@@ -336,8 +360,8 @@ jobs:
       ALPHA_OS_MODULE_KEYS_PART2_B64: ${{ secrets.ALPHA_OS_MODULE_KEYS_PART2_B64 }}
       ALPHA_OS_MODULE_KEYS_PASSPHRASE: ${{ secrets.ALPHA_OS_MODULE_KEYS_PASSPHRASE }}
     with:
-      source: ${{ needs.admit.outputs.source }}
-      attempt: ${{ needs.admit.outputs.attempt }}
+      source: ${{ needs.admit.outputs.source || github.sha }}
+      attempt: ${{ needs.admit.outputs.attempt || format('{0}', github.run_attempt) }}
       purpose: ${{ inputs.purpose || 'release' }}
       os_ci_run: ${{ inputs.os_ci_run }}
       os_ci_attempt: ${{ inputs.os_ci_attempt }}

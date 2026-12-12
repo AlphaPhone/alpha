@@ -690,6 +690,16 @@ GitHub requires in that case. [GitHub release API](https://docs.github.com/en/re
    checks the compiled keyboard and gesture defaults and matches the build and
    signing receipts to the protected fleet enrollment for that build.
 
+For the preserving hardware drill from the original v1508 to the original v1532, use the
+protected `release-pixel.yml` dispatch with `purpose=release`. The default
+`legacy_ota=none` signs the full release without opening the legacy archives.
+`original-v1508-v1532` signs only the incremental between the two versioned
+original archives. Dispatch it on green main and leave the launcher publication
+and alternate OS source empty. Its `alpha-pixel-historical-signing/v1` receipt
+identifies the incremental ZIP, compatibility record and partition verification
+by generation and digest. This private selection skips public promotion. Match the handset's full source fingerprint and the sideloaded
+ZIP digest to that receipt before recording the result of the physical drill.
+
 Use a backed-up spare for the four recovery drills and the unattended updater test.
 Their results support [OS updater enrollment on GCP](#os-updater-enrollment-on-gcp).
 Phones can receive a launcher update while OS qualification is in progress.

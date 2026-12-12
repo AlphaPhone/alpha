@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 // spec/release/index.md, "Story: Build a candidate"; spec/release/index.md, "Story: Sign a release"; spec/release/index.md, "Story: Publish a release"; spec/release/index.md, "A build is a candidate only when its verification recorded it distributable: no test mocks, the production bundle audit passed, Alpha's one signer, the runtime packaged with its notices, an on-device voice slot, and for an image its platform certificate"; spec/release/index.md, "An APK is admitted to the channel only as Alpha's launcher, first signed by Alpha's one key, at the candidate's version, not debuggable, of at most 2 GiB, and with only the entries a release may hold"; spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid"; spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"; spec/release/index.md, "The manifest is moved only after the download was verified, with the APK still in the channel's final inventory, the channel unchanged since publishing began, and the version above the floor and the published version as they are then"; spec/release/pilot.md, "Story: Update a pilot phone by cable"; spec/release/index.md, "Story: Read back a phone that updated itself"; spec/release/index.md, "A candidate is built only from an eliza pin that the branch its lock names reaches, by a compare made for exactly that pin"; spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the 23 OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"; spec/release/os.md, "Story: Sign a preserving OS update"; spec/release/os.md, "Story: Publish a signed OS update"; spec/release/os.md, "Story: Recover an image"
+import pixelChannel from "../aosp/pixel10a-ota-channel.json" with { type: "json" };
+import reviewedBridgeSources from "../aosp/pixel10a-bridge-sources.json" with { type: "json" };
 import { admitPixelArchiveLayout, admittedPixelToolArguments } from "./pixel-archive.ts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { constants as cryptoConstants, createHash, createPrivateKey, randomBytes, sign as signBytes, verify as verifyBytes, X509Certificate } from "node:crypto";
@@ -14,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   aaptManifestTree, apkReleaseBlockers, apkUpdateAdmission, apkUpdateReceipt, integrityQuery, listAndroidArtifactEntries, manifestFacts,
-  readApkBuildFlags, readApkSignerDigest, readbackInventory, releaseArchiveEntries, reviewAppliedCandidateChallenge, snapshotAndroidArtifact,
+  packageRetainedIncremental, readApkBuildFlags, readApkSignerDigest, readbackInventory, releaseArchiveEntries, reviewAppliedCandidateChallenge, snapshotAndroidArtifact,
   type AppliedCandidateChallenge,
 } from "@elizaos/os";
 import { resolveAapt2Path, verifyImageUpdater, type ImageUpdaterProfile } from "@repo/cli";
@@ -66,6 +68,7 @@ const USAGE = [
   "pnpm release readback --serial SERIAL --record NEW_FILE [--unattended] [--before FILE]",
   "pnpm release custody --out NEW_FILE [--scratch TMPFS_DIR]",
   "pnpm release pixel-sign --request FILE [--scratch TMPFS_DIR] < PROTECTED_KEY_STREAM",
+  "pnpm release pixel-sign-historical --work DIR < PROTECTED_OTA_KEY_STREAM",
   "pnpm release pixel-resolve --challenge FILE --action finish-superseded|recover-withdrawn --applied-sha256 HEX --challenge-sha256 HEX --out NEW_FILE",
   "pnpm release os-plan --plan FILE --plan-sha256 HEX",
   "pnpm release os-sign --plan FILE --plan-sha256 HEX --target-files FILE --ota-tools FILE --work NEW_DIR [--scratch TMPFS_DIR]",
@@ -1335,6 +1338,41 @@ const commands = {
     if (found.on.has("signal-ready")) yield* attempt(() => writeFileSync("/srv/alpha-release/keys-ready", "ready\n", { flag: "wx", mode: 0o600 }));
     return yield* attempt(() => signPixelRelease(request, scratch));
   }),
+  "pixel-sign-historical": (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
+    const found = yield* attempt(() => flags(argv, ["work"], ["signal-ready"]));
+    const [work = ""] = yield* attempt(() => found.need("work"));
+    const factory = join("/srv/factory", pixelChannel.recovery.stockFactoryImage.filename);
+    const scratch = "/dev/shm";
+    for (const name of CUSTODY_SECRETS) delete process.env[name];
+    yield* attempt(() => requirePixelSigningHost(scratch));
+    const pair = reviewedBridgeSources.retainedPair;
+    const archived = (digest: string) => {
+      const release = reviewedBridgeSources.sources.find(item => item.targetFiles.sha256 === digest);
+      if (!release) return refuse("the historical pair is absent from reviewed releases");
+      const stem = join(work, `previous-${digest}`);
+      return { targets: { file: stem + ".zip", sha256: digest }, record: { file: stem + ".json", sha256: release.record.sha256 },
+        ota: { file: stem + "-full.zip", sha256: release.ota.sha256 } };
+    };
+    const source = archived(pair.source);
+    const target = archived(pair.target);
+    for (const release of [source, target]) yield* admitPixelTargetFiles(release.targets.file);
+    const tools = yield* attempt(() => {
+      const archive = "/srv/releasetools/otatools.zip";
+      const expected = readFileSync("/srv/releasetools/otatools.sha256", "utf8").trim();
+      if (!HEX.test(expected) || digestFile(archive) !== expected) return refuse("the OTA tools differ from the protected signer image pin");
+      return unpackTools(archive, join(work, "tools"));
+    });
+    if (found.on.has("signal-ready")) yield* attempt(() => writeFileSync("/srv/alpha-release/keys-ready", "ready\n", { flag: "wx", mode: 0o600 }));
+    const signed = yield* Effect.tryPromise({ try: () => withOsUpdateKey(
+      pixelSigningSecrets(0, undefined, CUSTODY_SECRETS.slice(0, 3)), scratch, async ({ directory, certificateSha256 }) => ({
+        packaged: await Effect.runPromise(packageRetainedIncremental({
+          source, target, unsignedTarget: { file: join(work, `previous-${pair.unsignedTarget.sha256}-unsigned.zip`), sha256: pair.unsignedTarget.sha256 },
+          channel: join(app, "aosp/pixel10a-ota-channel.json"), factory, keysDir: directory, releasetools: join(tools, "bin"), out: join(work, "signed"),
+        }).pipe(Effect.provide(NodeServices.layer))), certificateSha256,
+      })), catch: refused });
+    if (wholeFileSigner(signed.packaged.ota, work) !== signed.certificateSha256) return yield* new ReleaseRefused({ message: "the historical OTA lacks the enrolled whole-file signature" });
+    return signed.packaged;
+  }),
   "pixel-resolve": (argv: readonly string[], _port: ChannelPort) => resolvePixelCandidate(argv),
   "os-plan": (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
     const found = yield* attempt(() => flags(argv, ["plan", "plan-sha256"]));
@@ -2173,6 +2211,7 @@ function readPacketFromFd(
 export function pixelSigningSecrets(
   fd = 0,
   options?: { readonly retryMs?: number; readonly timeoutMs?: number },
+  names: readonly string[] = CUSTODY_SECRETS,
 ) {
   const packet = Buffer.alloc(PIXEL_KEY_PACKET_LIMIT + 1);
   try {
@@ -2183,8 +2222,8 @@ export function pixelSigningSecrets(
     catch { return refuse("the Pixel signing key packet is invalid"); }
     if (input === null || typeof input !== "object" || Array.isArray(input)) return refuse("the Pixel signing key packet is invalid");
     const entries = new Map<string, unknown>(Object.entries(input));
-    if (entries.size !== CUSTODY_SECRETS.length) return refuse("the Pixel signing key packet is incomplete");
-    return Object.fromEntries(CUSTODY_SECRETS.map((name) => {
+    if (entries.size !== names.length) return refuse("the Pixel signing key packet is incomplete");
+    return Object.fromEntries(names.map((name) => {
       const entry = entries.get(name);
       if (typeof entry !== "string" || entry === "") return refuse("the Pixel signing key packet is incomplete");
       return [name, entry] as const;
@@ -2226,7 +2265,7 @@ function requirePixelSigningHost(scratch: string) {
 export function pixelSigningRequest(file: string) {
   const request: unknown = JSON.parse(readFileSync(file, "utf8"));
   if (request === null || typeof request !== "object" || Array.isArray(request)
-    || ["keysDir", "managed", "apksigner", "incrementalFrom", "descriptor", "product", "channel", "keyManifest", "apkSourceCertificateSha256"].some((field) => Object.hasOwn(request, field))
+    || ["keysDir", "managed", "apksigner", "incrementalFrom", "additionalIncrementalSources", "retainedIncremental", "bridgeSourceDigests", "packReviewedHistoricalPair", "descriptor", "product", "channel", "keyManifest", "apkSourceCertificateSha256"].some((field) => Object.hasOwn(request, field))
     || !("targetFiles" in request) || typeof request.targetFiles !== "string" || !("out" in request) || typeof request.out !== "string"
     || !("targetFilesSha256" in request) || typeof request.targetFilesSha256 !== "string" || !HEX.test(request.targetFilesSha256)) {
     throw new UsageError({ message: "supply a full Pixel signing request without signer, executable or policy overrides" });
@@ -2519,6 +2558,34 @@ export function osSignedOf(file: string, plan: OsSigningPlan, postTime: number, 
   };
 }
 
+async function withOsUpdateKey<T>(secrets: Readonly<Record<string, string>>, scratch: string,
+  sign: (key: { directory: string; prefix: string; bits: number; certificateSha256: string }) => T | Promise<T>): Promise<T> {
+  if (execFileSync("stat", ["-f", "-c", "%T", scratch], { encoding: "utf8" }).trim() !== "tmpfs") throw new ReleaseRefused({ message: `${scratch} is not memory that never reaches a disk` });
+  const [part1 = "", part2 = "", passphrase = ""] = CUSTODY_SECRETS.slice(0, 3).map((name) => secrets[name] ?? "");
+  const files = keyArchive(Buffer.concat([decoded(part1), decoded(part2)]));
+  const certificate = files.get("releasekey.x509.pem") ?? Buffer.alloc(0);
+  const identity = identityOf(certificate);
+  const expected = (JSON.parse(readFileSync(join(app, "aosp/signing/os-custody-expected.json"), "utf8")) as { readonly osCertificateSha256: Readonly<Record<string, string>> }).osCertificateSha256.releasekey;
+  const bits = (JSON.parse(readFileSync(join(app, "aosp/signing/alpha-key-manifest.json"), "utf8")) as { readonly keys: readonly { readonly name: string; readonly bits: number }[] }).keys.find((key) => key.name === "releasekey")?.bits ?? 0;
+  if (identity.sha256 !== expected) throw new ReleaseRefused({ message: "the OS release certificate is not the enrolled one" });
+  const stage = join(realpathSync(scratch), `alpha-os-ota-${randomBytes(8).toString("hex")}`);
+  mkdirSync(stage, { mode: 0o700 });
+  try {
+    const encrypted = join(stage, "releasekey.pk8.enc");
+    writeFileSync(encrypted, files.get("releasekey.pk8.enc") ?? Buffer.alloc(0), { mode: 0o600 });
+    const key = openssl(["pkcs8", "-inform", "DER", "-in", encrypted, "-passin", "env:ALPHA_PROOF_PASSWORD"], undefined, passphrase);
+    if (!publicOf(key).equals(identity.publicKey)) throw new ReleaseRefused({ message: "the OS release key does not pair with its certificate" });
+    if (!new RegExp(`Public-Key: \\(${bits} bit\\)`).test(openssl(["pkey", "-pubin", "-inform", "DER", "-text", "-noout"], identity.publicKey).toString())) throw new ReleaseRefused({ message: "the OS release key has another size than its manifest" });
+    const prefix = join(stage, "releasekey");
+    writeFileSync(`${prefix}.x509.pem`, certificate, { mode: 0o600 });
+    writeFileSync(`${prefix}.pem`, key, { mode: 0o600 });
+    writeFileSync(`${prefix}.pk8`, openssl(["pkcs8", "-topk8", "-nocrypt", "-outform", "DER"], key), { mode: 0o600 });
+    return await sign({ directory: stage, prefix, bits, certificateSha256: identity.sha256 });
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+}
+
 /**
  * Signs a preserving pilot update of the OS from the reviewed plan, on the exact build and tools it names, with the
  * enrolled release key read only into `scratch`, a memory-backed directory; keeps the signed update in `work` with a
@@ -2534,29 +2601,10 @@ export async function signOsUpdate({ plan: text, reviewed, target, tools, work, 
   if (!osPlanAdmitted(facts)) throw new ReleaseRefused({ message: `the OS signing plan is not admitted: ${JSON.stringify(facts)}` });
   const { build, updaterOnReviewedChannel, postTime } = await osBuildOf(target, plan, pin, binding);
   if (!osImageAdmitted(build, updaterOnReviewedChannel)) throw new ReleaseRefused({ message: `the OS build is not one a preserving update may be signed from: ${JSON.stringify({ ...build, updaterOnReviewedChannel })}` });
-  if (execFileSync("stat", ["-f", "-c", "%T", scratch], { encoding: "utf8" }).trim() !== "tmpfs") throw new ReleaseRefused({ message: `${scratch} is not memory that never reaches a disk` });
-  const [part1 = "", part2 = "", passphrase = ""] = CUSTODY_SECRETS.slice(0, 3).map((name) => secrets[name] ?? "");
-  const files = keyArchive(Buffer.concat([decoded(part1), decoded(part2)]));
-  const certificate = files.get("releasekey.x509.pem") ?? Buffer.alloc(0);
-  const identity = identityOf(certificate);
-  const expected = (JSON.parse(readFileSync(join(app, "aosp/signing/os-custody-expected.json"), "utf8")) as { readonly osCertificateSha256: Readonly<Record<string, string>> }).osCertificateSha256.releasekey;
-  const bits = (JSON.parse(readFileSync(join(app, "aosp/signing/alpha-key-manifest.json"), "utf8")) as { readonly keys: readonly { readonly name: string; readonly bits: number }[] }).keys.find((key) => key.name === "releasekey")?.bits ?? 0;
-  if (identity.sha256 !== expected) throw new ReleaseRefused({ message: "the OS release certificate is not the enrolled one" });
   mkdirSync(work, { mode: 0o700 });
   const toolsAt = unpackTools(tools, join(work, "tools"));
   const output = join(work, "ota.zip");
-  const stage = join(realpathSync(scratch), `alpha-os-ota-${randomBytes(8).toString("hex")}`);
-  mkdirSync(stage, { mode: 0o700 });
-  try {
-    const encrypted = join(stage, "releasekey.pk8.enc");
-    writeFileSync(encrypted, files.get("releasekey.pk8.enc") ?? Buffer.alloc(0), { mode: 0o600 });
-    const key = openssl(["pkcs8", "-inform", "DER", "-in", encrypted, "-passin", "env:ALPHA_PROOF_PASSWORD"], undefined, passphrase);
-    if (!publicOf(key).equals(identity.publicKey)) throw new ReleaseRefused({ message: "the OS release key does not pair with its certificate" });
-    if (!new RegExp(`Public-Key: \\(${bits} bit\\)`).test(openssl(["pkey", "-pubin", "-inform", "DER", "-text", "-noout"], identity.publicKey).toString())) throw new ReleaseRefused({ message: "the OS release key has another size than its manifest" });
-    const prefix = join(stage, "releasekey");
-    writeFileSync(`${prefix}.x509.pem`, certificate, { mode: 0o600 });
-    writeFileSync(`${prefix}.pem`, key, { mode: 0o600 });
-    writeFileSync(`${prefix}.pk8`, openssl(["pkcs8", "-topk8", "-nocrypt", "-outform", "DER"], key), { mode: 0o600 });
+  const expected = await withOsUpdateKey(secrets, scratch, ({ prefix, bits, certificateSha256 }) => {
     mkdirSync(join(work, "tmp"), { mode: 0o700 });
     const signer = ["pkeyutl", "-sign", "-inkey", `${prefix}.pem`, "-pkeyopt", "digest:sha256"].join(" ");
     const run = spawnSync(join(toolsAt, "bin/ota_from_target_files"), ["-k", prefix, "--payload_signer", "/usr/bin/openssl", "--payload_signer_args", signer,
@@ -2565,9 +2613,8 @@ export async function signOsUpdate({ plan: text, reviewed, target, tools, work, 
       stdio: ["ignore", "ignore", "ignore"], timeout: 7_200_000,
     });
     if (run.status !== 0) throw new ReleaseRefused({ message: "ota_from_target_files did not sign the update" });
-  } finally {
-    rmSync(stage, { recursive: true, force: true });
-  }
+    return certificateSha256;
+  });
   const signed = osSignedOf(output, plan, postTime, expected, work);
   if (!osSignedKept(signed)) throw new ReleaseRefused({ message: `the signed OS update is not kept: ${JSON.stringify(signed)}` });
   const receipt = {
