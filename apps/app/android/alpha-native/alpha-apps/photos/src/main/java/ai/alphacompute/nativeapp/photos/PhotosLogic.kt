@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.photos
 
+import ai.alphacompute.nativeapp.common.ipc.AgentOpenTarget
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
@@ -595,6 +596,12 @@ object PhotosContextBuilder {
 }
 
 object PhotosAgentOpenHandler {
+    internal fun requiresLibrary(target: AgentOpenTarget): Boolean =
+        when (target.firstSegment()?.lowercase(Locale.ROOT)) {
+            "newest", "viewer", "item", "photo", "album", "search" -> true
+            else -> target.queryOrPayload("search", "q") != null
+        }
+
     fun apply(
         store: PhotosStore,
         verified: VerifiedAgentOpen,
@@ -607,6 +614,12 @@ object PhotosAgentOpenHandler {
         val target = verified.parseTarget()
         if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "photos")) {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return false
+        }
+        val state = store.uiState.value
+        val ready = state.permissionState.readable && state.libraryLoad == PhotosLibraryLoad.READY
+        if (state.permissionState == PhotosPermissionState.LOCKED || (!ready && requiresLibrary(target))) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
             return false
         }
         val first = target.firstSegment()?.lowercase(Locale.ROOT)
@@ -677,8 +690,10 @@ object PhotosAgentOpenHandler {
             store.updateSearch(q)
         }
         val current = store.uiState.value
-        val resultJson =
-            """{"view":"photos","tab":"${BinderJsonCodec.escape(current.selectedTab.wireId)}","count":${current.visibleItems.size}}"""
+        val count = if (ready && current.permissionState == PhotosPermissionState.FULL) {
+            ""","count":${current.visibleItems.size}"""
+        } else ""
+        val resultJson = """{"view":"photos","tab":"${BinderJsonCodec.escape(current.selectedTab.wireId)}"$count}"""
         verified.reply(true, resultJson, null)
         return true
     }

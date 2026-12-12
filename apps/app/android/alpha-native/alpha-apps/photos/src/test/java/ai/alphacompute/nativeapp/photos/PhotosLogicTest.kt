@@ -543,6 +543,50 @@ class PhotosLogicTest {
         assertNull(actions.offer(caller, draw()))
     }
 
+    // spec/app/photos/index.md, "Story: Browse the library"; spec/app/photos/index.md, "Story: Give Photos access"
+    @Test
+    fun agentNavigationNeverClaimsAnUnverifiedLibraryCountOrSearchResult() {
+        val store = PhotosStore()
+        fun open(path: String, result: String? = null) {
+            var replied = false
+            var response: String? = null
+            var error: String? = null
+            val target = VerifiedAgentOpen("alpha://photos/$path", "claim", 1, "nonce", null) { _, _, json, failure ->
+                replied = true
+                response = json
+                error = failure
+            }
+            assertEquals(result != null, PhotosAgentOpenHandler.apply(store, target))
+            assertTrue(replied)
+            assertEquals(result, response)
+            assertEquals(if (result == null) AlphaAgentOpenContract.FAIL_NOT_READY else null, error)
+        }
+
+        val library = """{"view":"photos","tab":"all"}"""
+        open("library", library)
+        open("newest")
+        store.setPermissionState(PhotosPermissionState.PARTIAL)
+        store.replaceItems(sampleItems)
+        open("all", library)
+        open("item/1", library)
+        assertEquals(1L, store.uiState.value.activeViewerItem?.id)
+        store.beginLibraryRead()
+        open("album/Camera")
+        open("library", library)
+        store.setPermissionState(PhotosPermissionState.FULL, readFailed = true)
+        open("videos?q=trip")
+        assertEquals(PhotosTab.ALL, store.uiState.value.selectedTab)
+        assertEquals("", store.uiState.value.searchQuery)
+        open("all", library)
+        store.beginLibraryRead()
+        store.replaceItems(emptyList())
+        open("library", """{"view":"photos","tab":"all","count":0}""")
+        store.setPermissionState(PhotosPermissionState.LOCKED)
+        open("videos")
+        assertEquals(PhotosTab.ALL, store.uiState.value.selectedTab)
+    }
+
+    // spec/app/photos/index.md, "Story: Browse the library"
     @Test
     fun agentOpenNewestOpensLatestMatchingMediaKind() {
         val store = PhotosStore()
@@ -570,6 +614,8 @@ class PhotosLogicTest {
         assertEquals(MediaKind.IMAGE, store.uiState.value.activeViewerItem?.kind)
 
         val emptyStore = PhotosStore()
+        emptyStore.setPermissionState(PhotosPermissionState.FULL)
+        emptyStore.replaceItems(emptyList())
         var notFoundErr: String? = null
         val missingNewest = VerifiedAgentOpen(
             uri = "alpha://photos/newest",
