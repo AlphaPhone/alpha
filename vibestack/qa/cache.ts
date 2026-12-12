@@ -711,7 +711,7 @@ function getWorkspaceMap(root: string, memo: QaFingerprintMemo): { map: Map<stri
     return { map: memo.workspaceMap, sig: memo.workspaceSig };
   }
   const map = new Map<string, WorkspacePkgInfo>();
-  const sigParts: string[] = ["ts-paths-v1"];
+  const sigParts: string[] = ["ts-paths-v2"];
   for (const absDir of readWorkspacePackageDirs(root)) {
     const relDir = toPosix(path.relative(root, absDir));
     let pkg: Record<string, any>;
@@ -973,7 +973,7 @@ function resolveWorkspaceImport(
     const candidate = path.resolve(pkg.absDir, target);
     const hit = resolveLocalCandidate(root, candidate, memo);
     if (hit) resolved.add(hit);
-    const distMatch = /^\.\/dist\/(.+)$/.exec(target);
+    const distMatch = /^\.\/dist\/(?:src\/)?(.+)$/.exec(target);
     if (distMatch) {
       const srcCandidate = path.resolve(pkg.absDir, "src", distMatch[1]);
       const srcHit = resolveLocalCandidate(root, srcCandidate, memo);
@@ -1876,6 +1876,19 @@ function scriptConfigInputs(root: string, files: readonly string[], memo: QaFing
                 continue;
               }
               const owner = findEnclosingManifestDir(root, absolute, "package.json") ?? root;
+              const { map } = getWorkspaceMap(root, memo);
+              const pkg = map.get(spec);
+              if (pkg) {
+                const linked = realPathMemo(path.join(owner, "node_modules", spec), memo);
+                const targets = resolveWorkspaceImport(root, spec, map, memo);
+                if (linked !== pkg.absDir || !targets.length) {
+                  unresolved();
+                  continue;
+                }
+                found.add(pkg.relDir + "/package.json");
+                for (const target of targets) found.add(target);
+                continue;
+              }
               let resolved = false;
               for (const base of new Set([path.dirname(absolute), owner])) {
                 const setup = resolveLocalCandidate(root, path.resolve(base, spec), memo);
