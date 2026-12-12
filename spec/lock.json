@@ -11712,10 +11712,10 @@
     },
     "spec/release/os.md": {
       "@document": [
-        "bafbf928b02c"
+        "fae197a4ad6f"
       ],
       "## Story: Enrol the image's updater": [
-        "81448e35960e"
+        "d9b2340b86d6"
       ],
       "Story: Enrol the image's updater / The channel is pinned to its manifest, hosts, product, device, OTA certificate and AVB key, with no key rotation, no data wipe and no downgrade": [
         "9993e5d8918f",
@@ -11845,6 +11845,11 @@
       "Story: Sign a preserving OS update / The build keeps its own APK signers and verified-boot keys, replaces no data or trust-state partition, and brings no signing hook of its own": [
         "e3b0c44298fc",
         "e555750466b0"
+      ],
+      "Story: Sign a preserving OS update / Every new image has an enabled updater for its reviewed channel": [
+        "62c3034379d2",
+        "5d4fef0ec3cd",
+        "b9565d3618e0"
       ],
       "Story: Sign a preserving OS update / The signed update is kept only when one certificate, the enrolled release key's, signs it whole, for the planned build and time, with no wipe and no downgrade": [
         "9c43dde3d0cc",
