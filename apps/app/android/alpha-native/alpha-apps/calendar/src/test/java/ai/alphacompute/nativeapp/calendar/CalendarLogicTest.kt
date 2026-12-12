@@ -139,6 +139,11 @@ class CalendarLogicTest {
             }
         }
         fun newEvent() = requireNotNull(actions.offer(caller, current())).targets.single { it.label == NEW_EVENT_LABEL }
+        val denied = newEvent()
+        ungranted.refreshLocalCalendar()
+        assertNull(current())
+        yield()
+        assertEquals(false, actions.perform(caller, current(), denied.id, ScreenInput.Press))
         val stale = newEvent()
         ungranted.syncRemoteSources()
         assertNull(current())
@@ -415,7 +420,7 @@ class CalendarLogicTest {
         val caller = Any()
         var visibleControls = emptySet<CalendarDraftControl>()
         var days = emptySet<LocalDate>()
-        fun rendered() = CalendarScreenFrame(store.uiState.value, fixedToday, visibleControls, days)
+        fun rendered() = CalendarScreenFrame(store.uiState.value, fixedToday, visibleControls, days.mapTo(mutableSetOf()) { it.toString() })
         var mounted = rendered()
         val actions = ScreenActions<Any, CalendarScreenFrame> {
             store.calendarScreenSurface(it) { matches ->
@@ -432,6 +437,25 @@ class CalendarLogicTest {
         val dayOffer = offer()
         assertEquals("calendar-day", dayOffer.layer)
         assertFalse(dayOffer.targets.any { it.label == CalendarViewMode.AGENDA.label || it.label == NEXT_PERIOD_LABEL })
+        val yearEnd = LocalDate.of(2026, 12, 31)
+        val nextYear = yearEnd.plusDays(1)
+        store.selectDate(yearEnd)
+        days = setOf(yearEnd, nextYear, nextYear.plusWeeks(1))
+        mounted = rendered()
+        assertEquals(listOf("Choose date 2027-01-01"), offer().targets.map { it.label }.filter { it.startsWith("Choose date ") })
+        val hiddenDate = offer().targets.single { it.label == "Choose date 2027-01-01" }.id
+        days = emptySet()
+        mounted = rendered()
+        assertEquals(false, actions.perform(caller, mounted, hiddenDate, ScreenInput.Press))
+        days = setOf(yearEnd, nextYear)
+        mounted = rendered()
+        assertEquals(true, press("Choose date 2027-01-01"))
+        assertEquals(nextYear, store.uiState.value.selectedDate)
+        assertFalse(offer().targets.any { it.label == "Choose date 2027-01-01" })
+        days = emptySet()
+        assertNull(press("Choose date 2026-12-31"))
+        store.selectDate(fixedToday)
+        mounted = rendered()
         days = setOf(fixedToday, fixedToday.plusDays(1), fixedToday.withDayOfMonth(1).minusDays(1))
         assertEquals(true, press(OPEN_MONTH_PICKER_LABEL))
         assertEquals("calendar-month", offer().layer)
@@ -650,9 +674,11 @@ class CalendarLogicTest {
     fun failedOrTruncatedDeviceReadsStayIncompleteAcrossRemoteRefreshUntilRecovery() = runTest {
         val raw = FakeCalendarSystemProvider()
         var calendarsAvailable = false
+        var permitted = true
         var events: List<CalendarEvent>? = null
         var instanceQueries = 0
         val provider = object : CalendarSystemProvider by raw {
+            override fun permissionsSnapshot() = CalendarPermissionsSnapshot(permitted, permitted)
             override fun readCalendars() = if (calendarsAvailable) raw.readCalendars() else null
             override fun readEvents(windowStartMs: Long, windowEndMs: Long, calendars: List<CalendarAccount>): List<CalendarEvent>? {
                 instanceQueries++
@@ -677,10 +703,50 @@ class CalendarLogicTest {
         assertEquals(limit, store.uiState.value.events.size)
         assertNotNull(store.uiState.value.syncStatus.readNotice)
         assertEquals("true", CalendarContextBuilder.fromState(store.uiState.value).metadata["incomplete"])
+        val caller = Any()
+        var visible = setOf(RETRY_CALENDAR_LABEL, fixedToday.toString())
+        fun draw() = CalendarScreenFrame(store.uiState.value, fixedToday, emptySet(), visible)
+        var mounted = draw()
+        val actions = ScreenActions<Any, CalendarScreenFrame> {
+            store.calendarScreenSurface(it) { matches ->
+                mounted = draw()
+                if (matches(mounted)) true else null
+            }
+        }
+        fun offer() = requireNotNull(actions.offer(caller, mounted))
+        suspend fun press(label: String) =
+            actions.perform(caller, mounted, offer().targets.single { it.label == label }.id, ScreenInput.Press)
+
+        assertNull(press(RETRY_CALENDAR_LABEL))
+        mounted = draw()
         events = emptyList()
-        store.refreshLocalCalendar()
+        visible = setOf(fixedToday.toString())
+        assertEquals(true, press(RETRY_CALENDAR_LABEL))
         assertTrue(store.uiState.value.events.isEmpty())
         assertNull(store.uiState.value.syncStatus.readNotice)
+        assertFalse(offer().targets.any { it.label == RETRY_CALENDAR_LABEL })
+
+        store.openMonthPicker()
+        visible = setOf(REFRESH_CALENDAR_LABEL)
+        mounted = draw()
+        val reads = instanceQueries
+        assertEquals(true, press(REFRESH_CALENDAR_LABEL))
+        assertEquals(reads + 1, instanceQueries)
+        assertEquals(CalendarPanel.Month, store.uiState.value.panel)
+        val oldOwner = offer().targets.single { it.label == REFRESH_CALENDAR_LABEL }.id
+        var remote = CalendarRemoteSnapshot(agentConnected = true)
+        store.setRemoteClient(object : CalendarRemoteSyncClient by NoOpCalendarRemoteSyncClient {
+            override suspend fun fetchRemoteSnapshot(windowStartMs: Long, windowEndMs: Long, zone: ZoneId) = remote
+        })
+        assertEquals(false, actions.perform(caller, mounted, oldOwner, ScreenInput.Press))
+        mounted = draw()
+        assertEquals(true, press(REFRESH_CALENDAR_LABEL))
+        remote = CalendarRemoteSnapshot(agentConnected = true, incomplete = true)
+        assertNull(press(REFRESH_CALENDAR_LABEL))
+        mounted = draw()
+        val revoked = offer().targets.single { it.label == REFRESH_CALENDAR_LABEL }.id
+        permitted = false
+        assertEquals(false, actions.perform(caller, mounted, revoked, ScreenInput.Press))
     }
 
     @Test

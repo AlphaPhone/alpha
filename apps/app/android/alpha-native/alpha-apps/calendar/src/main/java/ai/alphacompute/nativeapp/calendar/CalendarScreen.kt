@@ -241,7 +241,7 @@ fun CalendarScreen(
     onOpenSearch: () -> Unit,
     onEditSearch: (String) -> Unit,
     onChooseMonthDay: (LocalDate) -> Unit,
-    monthDays: ScreenPlacements<CalendarPanel>,
+    navigation: ScreenPlacements<CalendarPanel>,
     onShiftMonth: (Int) -> Unit,
     onSyncNow: () -> Unit,
     onOpenEvent: (String) -> Unit,
@@ -428,7 +428,7 @@ fun CalendarScreen(
                     onPrevMonth = { onShiftMonth(-1) },
                     onNextMonth = { onShiftMonth(1) },
                     onSelectDate = onChooseMonthDay,
-                    monthDays = monthDays,
+                    navigation = navigation,
                 )
             }
 
@@ -439,7 +439,12 @@ fun CalendarScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(text = readNotice, color = palette.foreground, modifier = Modifier.weight(1f))
-                    TextButton(onClick = onSyncNow) { Text("Retry") }
+                    TextButton(
+                        onClick = onSyncNow,
+                        modifier = if (uiState.panel == CalendarPanel.Closed && activeView == CalendarViewMode.DAY) {
+                            Modifier.screenPlacement(navigation, CalendarPanel.Closed, RETRY_CALENDAR_LABEL)
+                        } else Modifier,
+                    ) { Text(RETRY_CALENDAR_LABEL) }
                 }
             }
 
@@ -471,6 +476,7 @@ fun CalendarScreen(
                 if (activeView == CalendarViewMode.DAY && !monthPanelOpen) {
                     OgCalendarWeekStrip(
                         palette = palette,
+                        navigation = navigation,
                         selectedDate = uiState.selectedDate,
                         today = today,
                         eventDates = eventDatesInMonth,
@@ -785,7 +791,7 @@ private fun OgCalendarMonthPanel(
     onPrevMonth: () -> Unit,
     onNextMonth: () -> Unit,
     onSelectDate: (LocalDate) -> Unit,
-    monthDays: ScreenPlacements<CalendarPanel>,
+    navigation: ScreenPlacements<CalendarPanel>,
 ) {
     val grid = remember(visibleMonth) { CalendarDateMath.buildMonthGridMondayFirst(visibleMonth) }
     val weeks = remember(grid, visibleMonth) {
@@ -858,11 +864,12 @@ private fun OgCalendarMonthPanel(
                 IconButton(
                     onClick = onSyncNow,
                     enabled = !isSyncing,
-                    modifier = Modifier.size(36.dp),
+                    modifier = if (isSyncing) Modifier.size(36.dp) else Modifier.size(36.dp)
+                        .screenPlacement(navigation, CalendarPanel.Month, REFRESH_CALENDAR_LABEL),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Refresh,
-                        contentDescription = "Refresh",
+                        contentDescription = REFRESH_CALENDAR_LABEL,
                         tint = if (isSyncing) palette.foreground else palette.secondary,
                         modifier = Modifier.size(19.dp),
                     )
@@ -938,7 +945,7 @@ private fun OgCalendarMonthPanel(
                         val isToday = date == today
                         val hasEvents = date in eventDates
                         val placement = if (inMonth && !isSelected && CalendarDateMath.supports(date)) {
-                            Modifier.screenPlacement(monthDays, CalendarPanel.Month, date.toString())
+                            Modifier.screenPlacement(navigation, CalendarPanel.Month, date.toString())
                         } else Modifier
 
                         Column(
@@ -1003,6 +1010,7 @@ private fun OgCalendarMonthPanel(
 @Composable
 private fun OgCalendarWeekStrip(
     palette: OgCalendarPalette,
+    navigation: ScreenPlacements<CalendarPanel>,
     selectedDate: LocalDate,
     today: LocalDate,
     eventDates: Set<LocalDate>,
@@ -1041,6 +1049,7 @@ private fun OgCalendarWeekStrip(
             Column(
                 modifier = Modifier
                     .weight(1f)
+                    .screenPlacement(navigation, CalendarPanel.Closed, date.toString())
                     .calendarDay(date, today, isSelected, onSelectDate, hasEvents, onShiftWeek),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {

@@ -725,6 +725,8 @@ export async function liveWindow(adb: Pick<Adb, "shell" | "host">, pkg: string, 
   return parseLiveWindow(xml, pkg, expected);
 }
 
+const fullDate = new Intl.DateTimeFormat("en-US", { dateStyle: "full", timeZone: "UTC" });
+
 /** Only a complete, package-matched window can establish a live checkpoint. */
 export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview) {
   if (!xml.includes("</hierarchy>")) return undefined;
@@ -782,13 +784,17 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
       && node.attrs.includes(`:id/${id}"`) && node.attrs.includes('enabled="true"') && node.attrs.includes('clickable="true"'));
     return matches.length === 1 ? matches[0] : undefined;
   };
-  const selectedDates = controls.flatMap(({ attrs, description, parent }) => {
-    const day = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), ([A-Za-z]+) (\d{1,2}), (\d{4})(, today)?$/u.exec(description);
+  const dates = controls.flatMap(({ attrs, description, parent }) => {
+    const day = /^(\w+, \w+ \d{1,2}, \d{4})(, today)?$/u.exec(description);
     const node = attrs.includes('clickable="true"') ? attrs : parent;
-    return day && node?.includes('checked="true"') && node.includes('clickable="true"') && node.includes('package="' + pkg + '"')
-      ? [{ month: day[1], day: Number(day[2]), year: day[3], today: !!day[4] }] : [];
+    if (!day || !node?.includes('clickable="true"') || !node.includes('package="' + pkg + '"') || node.includes('enabled="false"')) return [];
+    const instant = Date.parse(day[1] + " UTC");
+    if (!Number.isFinite(instant) || fullDate.format(instant) !== day[1]) return [];
+    const iso = new Date(instant).toISOString().slice(0, 10);
+    return [{ iso, month: iso.slice(0, 7), day: Number(iso.slice(-2)), today: !!day[2], selected: node.includes('checked="true"') }];
   });
-  return { labels, has, disabled, exposes, button, field, fields, review, selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
+  const selectedDates = dates.filter((date) => date.selected);
+  return { labels, has, disabled, exposes, button, field, fields, review, dates, selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
 }
 
 type LiveWindow = NonNullable<Awaited<ReturnType<typeof liveWindow>>>;
@@ -971,6 +977,10 @@ const calendarDay: Matches = ({ has, labels, fields }) => {
     || has("Today") || !labels.some((label) => label.endsWith(", today"))) return false;
   const notices = labels.filter((label) => label === "Some events may be missing.").length;
   return has("Nothing scheduled today") ? notices === 0 && !has("Retry") : notices === 2 && has("Retry");
+};
+
+const returnToToday: LiveStep = {
+  prompt: "Press Today", reply: /^Done\.$/, after: (ui) => calendarDay(ui) && ui.selectedDate?.today === true,
 };
 
 const emptyReminders: Matches = ({ has, labels }) => has("New reminder") && has("Today") && has("Scheduled") && !has("Save")
@@ -1177,10 +1187,10 @@ export const liveJourneys: readonly LiveJourney[] = [
         return {
           prompt: "Press Choose day " + target, reply: /^Done\.$/,
           after: ({ has, selectedDate }) => has("Open month picker") && has("Today") && has("New event") && !has("Close month picker")
-            && selectedDate?.day === target && selectedDate.month === current.month && selectedDate.year === current.year && !selectedDate.today,
+            && selectedDate?.day === target && selectedDate.month === current.month && !selectedDate.today,
         };
       },
-      { prompt: "Press Today", reply: /^Done\.$/, after: (ui) => calendarDay(ui) && ui.selectedDate?.today === true },
+      returnToToday,
     ],
   },
   {
@@ -1191,6 +1201,22 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "What controls are visible", reply: /^Reminders\s+Visible controls include [^\n]*\bReminders\b/u, after: emptyReminders },
       { prompt: "Press Reminders", reply: /^Done\.$/, after: emptyReminderList },
       { prompt: "What controls are available", reply: /^Reminders\s+Visible controls include (?=.*Sort and filter)(?=.*New reminder\.\.\.)/u, after: emptyReminderList },
+    ],
+  },
+  {
+    id: "live-calendar-week", app: "Calendar", initial: calendarDay,
+    criterion: "Ask Alpha chooses a visible week date and returns to Today without opening an event",
+    steps: [
+      ({ dates, selectedDate }) => {
+        const target = dates.find((date) => !date.selected && !date.today && date.month === selectedDate?.month);
+        if (!selectedDate?.today || !target) throw new LivePrerequisite("Start on Today with another day of this month in the week strip.");
+        return {
+          prompt: "Press Choose date " + target.iso, reply: /^Done\.$/,
+          after: ({ has, selectedDate: current }) => has("Open month picker") && has("Today") && has("New event")
+            && current?.iso === target.iso && !current.today,
+        };
+      },
+      returnToToday,
     ],
   },
   draftJourney("New reminder", emptyReminders, ["Back", "New reminder", "Save", "Date", "Time"], 2, "Title", "Check calendar"),

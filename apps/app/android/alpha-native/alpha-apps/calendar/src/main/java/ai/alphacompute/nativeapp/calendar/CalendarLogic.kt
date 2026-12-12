@@ -307,6 +307,7 @@ data class CalendarUiState(
     val syncStatus: CalendarSyncStatus = CalendarSyncStatus(),
     val statusBanner: String? = null,
     val screenRevision: Long = 0L,
+    internal val navigationRevision: Long = 0L,
 ) {
     val selectedEvent: CalendarEvent?
         get() = selectedEventId?.let { id -> events.firstOrNull { it.id == id } }
@@ -787,7 +788,7 @@ class CalendarStore(
         remoteSyncClient = client
         remoteCalendarsCache = emptyList()
         remoteEventsCache = emptyList()
-        updateScreen { state ->
+        updateScreen(ScreenUpdate.REFRESH) { state ->
             state.copy(
                 calendars = deviceCalendarsCache,
                 events = deviceEventsCache,
@@ -801,10 +802,35 @@ class CalendarStore(
         }
     }
 
-    private inline fun updateScreen(change: (CalendarUiState) -> CalendarUiState) {
+    private enum class ScreenUpdate { CHANGE, REFRESH, FEED }
+
+    private inline fun updateScreen(kind: ScreenUpdate = ScreenUpdate.CHANGE, change: (CalendarUiState) -> CalendarUiState) {
         _uiState.update { current ->
             val next = change(current)
-            if (next == current) current else next.copy(screenRevision = current.screenRevision + 1)
+            if (next == current && kind != ScreenUpdate.REFRESH) current else next.copy(
+                screenRevision = current.screenRevision + 1,
+                navigationRevision = if (kind == ScreenUpdate.FEED) current.navigationRevision else current.screenRevision + 1,
+            )
+        }
+    }
+
+    internal val phoneOnly: Boolean get() = remoteSyncClient === NoOpCalendarRemoteSyncClient
+
+    internal fun canReadCalendar(state: CalendarUiState): Boolean =
+        state.permissions.readCalendar == systemProvider.permissionsSnapshot().readCalendar &&
+            (state.permissions.readCalendar || (!phoneOnly && (state.syncStatus.agentConnected || state.syncStatus.cloudConnected)))
+
+    internal suspend fun refreshCalendar(): CalendarUiState? {
+        val before = uiState.value
+        refreshLocalCalendar()
+        val local = uiState.value
+        if (phoneOnly) return local
+        val fresh = syncRemoteSources() ?: return null
+        val status = fresh.syncStatus
+        return fresh.takeIf {
+            it.navigationRevision == local.navigationRevision && (status.agentConnected || status.cloudConnected) &&
+                (!before.syncStatus.agentConnected || status.agentConnected) &&
+                (!before.syncStatus.cloudConnected || status.cloudConnected)
         }
     }
 
@@ -826,7 +852,7 @@ class CalendarStore(
         val visible = if (perms.readCalendar) provider.orEmpty().take(limit) else emptyList()
         deviceEventsCache = CalendarDateMath.mergeEvents(visible, local.orEmpty())
         val combinedEvents = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
-        updateScreen { state ->
+        updateScreen(ScreenUpdate.REFRESH) { state ->
             val keepSelected = state.selectedEvent?.takeIf { before ->
                 combinedEvents.any { it.id == before.id && it.sameProviderEvent(before) }
             }?.id
@@ -852,12 +878,12 @@ class CalendarStore(
         }
     }
 
-    suspend fun syncRemoteSources() {
+    suspend fun syncRemoteSources(): CalendarUiState? {
         val request = ++remoteRequest
         val month = _uiState.value.visibleMonth
         val zone = zoneProvider()
         val (windowStart, windowEnd) = CalendarDateMath.queryWindowForMonth(_uiState.value.visibleMonth, zone)
-        updateScreen { it.copy(syncStatus = it.syncStatus.copy(isSyncing = true)) }
+        updateScreen(ScreenUpdate.FEED) { it.copy(syncStatus = it.syncStatus.copy(isSyncing = true)) }
         val result = try {
             remoteSyncClient.fetchRemoteSnapshot(windowStart, windowEnd, zone)
         } catch (e: CancellationException) {
@@ -866,10 +892,10 @@ class CalendarStore(
         } catch (_: Exception) {
             CalendarRemoteSnapshot(incomplete = true)
         }
-        if (request != remoteRequest) return
+        if (request != remoteRequest) return null
         if (month != _uiState.value.visibleMonth || zone != zoneProvider()) {
             invalidateSnapshot()
-            return
+            return null
         }
         val perms = systemProvider.permissionsSnapshot()
         if (perms != _uiState.value.permissions) refreshLocalCalendar()
@@ -877,7 +903,7 @@ class CalendarStore(
         remoteEventsCache = CalendarDateMath.distinctRemoteIds(result.events)
         val combinedCalendars = deviceCalendarsCache + remoteCalendarsCache
         val combinedEvents = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
-        updateScreen { state ->
+        updateScreen(ScreenUpdate.FEED) { state ->
             val keepSelected = state.selectedEvent?.takeIf { before ->
                 combinedEvents.any { it.id == before.id && it.sameProviderEvent(before) }
             }?.id
@@ -902,6 +928,7 @@ class CalendarStore(
                 ),
             )
         }
+        return uiState.value
     }
 
     fun selectViewMode(mode: CalendarViewMode) {

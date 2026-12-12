@@ -536,6 +536,13 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   expect(pick.after(timeline("Tuesday, December 1, 2026, today"))).toBe(false);
   expect(pick.after(timeline("Monday, November 2, 2026"))).toBe(false);
   expect(pick.after(picker)).toBe(false);
+  const strip = liveUi(calendar, header + selected("Tuesday, December 1, 2026, today")
+    + liveNode("", 'clickable="true" content-desc="Wednesday, December 2, 2026"'));
+  const choose = liveStep("calendar-week", 0, strip);
+  expect(choose.prompt).toBe("Press Choose date 2026-12-02");
+  expect(choose.after(timeline("Wednesday, December 2, 2026"))).toBe(true);
+  expect(choose.after(timeline("Thursday, December 3, 2026"))).toBe(false);
+  expect(choose.after(timeline("Wednesday, December 2, 2026, has events"))).toBe(false);
   expect(initialBlocker("Calendar", emptyTimeline)).toBeUndefined();
   expect(day?.initial(liveUi(calendar, today + warning + liveNode("Retry")))).toBe(false);
   expect(day?.initial(liveUi(calendar, today + liveNode("Nothing scheduled today")))).toBe(true);

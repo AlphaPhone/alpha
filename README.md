@@ -378,6 +378,7 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-browser-library` | Empty new tab with no saved pages | Menu opens, then Library shows the empty bookmarks page |
 | `live-calendar-draft` | Today with an empty visible timeline, including when both the banner and timeline warn of missing events | New event with Title set to Planning after review |
 | `live-calendar-month` | Today with an empty visible timeline | Opens the month picker, selects a different day, verifies the exact date in the week strip and returns to Today |
+| `live-calendar-week` | Today with an empty visible timeline and another date in this month in the week strip | Selects another visible date by year, month and day, verifies the exact selected cell and returns to Today |
 | `live-reminders-draft` | Overview with zero counts | New reminder with Title set to Check calendar after review |
 | `live-reminders-list-draft` | Overview with zero counts and New list visible | List name set to Weekend after review, with the list left uncreated |
 | `live-reminders-list` | Empty overview with the default Reminders row visible | Ask Alpha opens Reminders and identifies Sort and filter and the empty quick entry field |

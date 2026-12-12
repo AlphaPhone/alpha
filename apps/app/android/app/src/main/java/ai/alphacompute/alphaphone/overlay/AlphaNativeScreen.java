@@ -29,6 +29,9 @@ import android.service.voice.VoiceInteractionSession.ActivityId;
 import android.util.Base64;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.DayOfWeek;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -111,6 +114,7 @@ final class AlphaNativeScreen {
         "ai.alphacompute.nativeapp.calendar.CalendarActivity");
     private static final String CALENDAR_NEW_EVENT = "calendar-new-event";
     private static final String CALENDAR_EDIT_EVENT = "calendar-edit-event";
+    private static final String CALENDAR_DATE = "Choose date ";
     private static final Control CALENDAR_MONTH_PICKER = new Control("button", "Open month picker");
     private static final Control CALENDAR_TODAY = new Control("button", "Today");
     private static final Control CALENDAR_ADD = new Control("button", "New event");
@@ -407,7 +411,7 @@ final class AlphaNativeScreen {
                 new Control("button", "Search in chat"), new Control("field", "Search messages in chat")))),
         BROWSER,
         new App(NATIVE_CALENDAR, "Calendar", Map.of(
-            "calendar-day", CALENDAR_OVERVIEW,
+            "calendar-day", withButtons(CALENDAR_OVERVIEW, "Retry"),
             "calendar-agenda", CALENDAR_OVERVIEW,
             "calendar-month", CALENDAR_MONTH,
             "calendar-search", Set.of(CALENDAR_MONTH_PICKER, CALENDAR_ADD, CALENDAR_TODAY,
@@ -547,7 +551,7 @@ final class AlphaNativeScreen {
     private static Set<Control> calendarMonth() {
         var days = new HashSet<Control>();
         for (int day = 1; day <= 31; day++) days.add(new Control("button", "Choose day " + day));
-        return withButtons(days, "Close month picker", CALENDAR_TODAY.label(), "Day", "Schedule", "Previous", "Next", "Search events");
+        return withButtons(days, "Close month picker", CALENDAR_TODAY.label(), "Day", "Schedule", "Previous", "Next", "Search events", "Refresh");
     }
 
     private static Set<Control> withButtons(Set<Control> controls, String... labels) {
@@ -760,6 +764,7 @@ final class AlphaNativeScreen {
             Set<Control> seen = new HashSet<>();
             boolean expandedRecent = false;
             boolean cityResult = false;
+            LocalDate calendarWeek = null;
             long revision = -1;
             String layer = null;
             List<NativeSettingsScreen.Choice> choices = null;
@@ -808,8 +813,21 @@ final class AlphaNativeScreen {
                     OTHER_BROWSER_PAGE_CONTROLS.contains(control)) {
                     continue;
                 }
+                boolean weekDate = NATIVE_CALENDAR.equals(activity) && control.label().startsWith(CALENDAR_DATE);
+                if (weekDate) {
+                    if (!"calendar-day".equals(place) || !"button".equals(control.role())) return null;
+                    try {
+                        LocalDate day = LocalDate.parse(control.label().substring(CALENDAR_DATE.length()));
+                        if (day.getYear() < 1 || day.getYear() > 9999 || !control.label().equals(CALENDAR_DATE + day)) return null;
+                        LocalDate week = day.with(DayOfWeek.MONDAY);
+                        if (calendarWeek != null && !week.equals(calendarWeek)) return null;
+                        calendarWeek = week;
+                    } catch (DateTimeParseException invalid) {
+                        return null;
+                    }
+                }
                 var recent = RecentPosition.parse(app, place, control);
-                boolean position = recent != null || opensNativeContactPosition(app, place, control)
+                boolean position = weekDate || recent != null || opensNativeContactPosition(app, place, control)
                     || targetsNativeRow(app, place, control);
                 if ((position ? extras.size() != 6 : !admitted(app, place, control)) || byControl.containsKey(control)) return null;
                 if (position && NATIVE_CLOCK.equals(activity)) cityResult = true;

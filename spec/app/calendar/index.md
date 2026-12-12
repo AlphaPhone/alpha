@@ -307,7 +307,8 @@ pure def chooseLayout(s: Calendar, layout: Layout): Viewed =
 
 The month dialog closes; from the agenda, the timeline shows the day picked.
 On the standalone day view, Ask Alpha can press an enabled week-strip button
-by its full date, including the year. It confirms the selected date in the same
+by its full date, including the year. Native Calendar offers it as
+**Choose date YYYY-MM-DD**. It confirms the selected date in the same
 week strip. The event titles and busy indicators stay out of that turn.
 In the native month picker, **Choose day N** selects a fully visible,
 unselected day of the displayed month. Changing the month, closing the

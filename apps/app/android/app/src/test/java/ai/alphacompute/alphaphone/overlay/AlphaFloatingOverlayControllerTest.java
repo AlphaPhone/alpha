@@ -1349,7 +1349,7 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNull(AlphaNativeScreen.Offer.parse(browser, List.of(find, previous, next, close), 3));
     }
 
-    // spec/app/calendar/editor.md, "Story: Write an event"
+    // spec/app/calendar/editor.md, "Story: Write an event"; spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"; spec/app/calendar/index.md, "The owner reads again whenever a source can be read"
     @Test public void restrictsNativeCalendarToItsVisibleDraftAndNavigation() throws Exception {
         var calendar = new ComponentName("ai.alphacompute.native.calendar", "ai.alphacompute.nativeapp.calendar.CalendarActivity");
         var searchButton = nativeAction("calendar", "calendar-month", "button", "Search events");
@@ -1365,6 +1365,20 @@ public final class AlphaFloatingOverlayControllerTest {
         }
         assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(nativeAction("calendar", "calendar-day", "button", "Choose day 1")), 1));
         assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(nativeAction("calendar", "calendar-month", "field", "Choose day 1")), 1));
+        var first = nativeAction("calendar", "calendar-day", "button", "Choose date 2026-12-31");
+        var second = nativeAction("calendar", "calendar-day", "button", "Choose date 2027-01-01");
+        var retry = nativeAction("calendar", "calendar-day", "button", "Retry");
+        assertNotNull(AlphaNativeScreen.Offer.parse(calendar, List.of(first, second, retry), 1));
+        for (String date : List.of("2027-01-04", "2027-02-29", "2027-1-1", "0000-01-01", "2027-01-01, has events")) {
+            assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(first,
+                nativeAction("calendar", "calendar-day", "button", "Choose date " + date)), 1));
+        }
+        assertNotNull(AlphaNativeScreen.Offer.parse(calendar, List.of(nativeAction("calendar", "calendar-month", "button", "Refresh")), 1));
+        for (String layer : List.of("calendar-month", "calendar-agenda", "calendar-search")) {
+            assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(nativeAction("calendar", layer, "button", "Choose date 2027-01-01")), 1));
+            assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(nativeAction("calendar", layer, "button", "Retry")), 1));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(nativeAction("calendar", "calendar-day", "button", "Refresh")), 1));
         var searchField = nativeAction("calendar", "calendar-search", "field", "Search events");
         assertNotNull(AlphaNativeScreen.Offer.parse(calendar, List.of(searchField), 2));
         assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(searchButton, searchField), 2));
