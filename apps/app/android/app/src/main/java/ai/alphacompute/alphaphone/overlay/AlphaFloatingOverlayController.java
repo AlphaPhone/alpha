@@ -3259,30 +3259,7 @@ public final class AlphaFloatingOverlayController implements
         host.setBackgroundColor(Color.TRANSPARENT);
         host.setClipChildren(false);
         host.setClipToPadding(false);
-        ViewCompat.setOnApplyWindowInsetsListener(host, (view, insets) -> {
-            var nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars());
-            var status = insets.getInsets(WindowInsetsCompat.Type.statusBars());
-            var ime = insets.getInsets(WindowInsetsCompat.Type.ime());
-            int measuredNav = Math.max(measureNavBottomInset(activeWindowManager), nav.bottom);
-            int measuredStatus = Math.max(measureStatusTopInset(activeWindowManager), status.top);
-            boolean insetsChanged = measuredNav != navBottomInsetPx || measuredStatus != statusTopInsetPx;
-            boolean imeChanged = ime.bottom != imeBottomInsetPx;
-            navBottomInsetPx = measuredNav;
-            statusTopInsetPx = measuredStatus;
-            imeBottomInsetPx = ime.bottom;
-            notifyBackCollapseSettledIfReady();
-            if (sheetCard != null && !sheetDragging && !sheetDismissing) {
-                syncSettledSheetGeometry(computeSheetBounds());
-            }
-            if (insetsChanged && mode != Mode.SHEET) {
-                cancelDockYAnimator();
-                updateWindowParamsForCurrentMode();
-            }
-            if ((insetsChanged || imeChanged) && !envHideAnimating) {
-                applyVisibilityState();
-            }
-            return insets;
-        });
+        ViewCompat.setOnApplyWindowInsetsListener(host, this::applyOverlayInsets);
         host.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             int newH = bottom - top;
             int oldH = oldBottom - oldTop;
@@ -3291,6 +3268,34 @@ public final class AlphaFloatingOverlayController implements
             }
         });
         return host;
+    }
+
+    private WindowInsetsCompat applyOverlayInsets(View view, WindowInsetsCompat insets) {
+        var safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+        if (view == sheetWindowRoot && sheetCard != null) {
+            int gutter = dp(16);
+            sheetCard.setPadding(gutter + safe.left, sheetCard.getPaddingTop(), gutter + safe.right, sheetCard.getPaddingBottom());
+        }
+        var ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+        int measuredNav = Math.max(measureNavBottomInset(activeWindowManager), safe.bottom);
+        int measuredStatus = Math.max(measureStatusTopInset(activeWindowManager), safe.top);
+        boolean insetsChanged = measuredNav != navBottomInsetPx || measuredStatus != statusTopInsetPx;
+        boolean imeChanged = ime.bottom != imeBottomInsetPx;
+        navBottomInsetPx = measuredNav;
+        statusTopInsetPx = measuredStatus;
+        imeBottomInsetPx = ime.bottom;
+        notifyBackCollapseSettledIfReady();
+        if (sheetCard != null && !sheetDragging && !sheetDismissing) {
+            syncSettledSheetGeometry(computeSheetBounds());
+        }
+        if (insetsChanged && mode != Mode.SHEET) {
+            cancelDockYAnimator();
+            updateWindowParamsForCurrentMode();
+        }
+        if ((insetsChanged || imeChanged) && !envHideAnimating) {
+            applyVisibilityState();
+        }
+        return insets;
     }
 
     private void detachWindow() {
@@ -3470,30 +3475,7 @@ public final class AlphaFloatingOverlayController implements
         root.setBackgroundColor(Color.TRANSPARENT);
         root.setClipChildren(false);
         root.setClipToPadding(false);
-        ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
-            var nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars());
-            var status = insets.getInsets(WindowInsetsCompat.Type.statusBars());
-            var ime = insets.getInsets(WindowInsetsCompat.Type.ime());
-            int measuredNav = Math.max(measureNavBottomInset(activeWindowManager), nav.bottom);
-            int measuredStatus = Math.max(measureStatusTopInset(activeWindowManager), status.top);
-            boolean insetsChanged = measuredNav != navBottomInsetPx || measuredStatus != statusTopInsetPx;
-            boolean imeChanged = ime.bottom != imeBottomInsetPx;
-            navBottomInsetPx = measuredNav;
-            statusTopInsetPx = measuredStatus;
-            imeBottomInsetPx = ime.bottom;
-            notifyBackCollapseSettledIfReady();
-            if (sheetCard != null && !sheetDragging && !sheetDismissing) {
-                syncSettledSheetGeometry(computeSheetBounds());
-            }
-            if (insetsChanged && mode != Mode.SHEET) {
-                cancelDockYAnimator();
-                updateWindowParamsForCurrentMode();
-            }
-            if ((insetsChanged || imeChanged) && !envHideAnimating) {
-                applyVisibilityState();
-            }
-            return insets;
-        });
+        ViewCompat.setOnApplyWindowInsetsListener(root, this::applyOverlayInsets);
 
         root.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             int newH = bottom - top;
@@ -5548,7 +5530,7 @@ public final class AlphaFloatingOverlayController implements
                 sheetFooterContainer.setPadding(0, dp(6), 0, targetBottom);
             }
         } else if (sheetCard.getPaddingBottom() != targetBottom) {
-            sheetCard.setPadding(dp(16), dp(8), dp(16), targetBottom);
+            sheetCard.setPadding(sheetCard.getPaddingLeft(), dp(8), sheetCard.getPaddingRight(), targetBottom);
         }
     }
 
@@ -8878,7 +8860,7 @@ public final class AlphaFloatingOverlayController implements
         try {
             int bottom = wm.getCurrentWindowMetrics()
                 .getWindowInsets()
-                .getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars())
+                .getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars() | WindowInsets.Type.displayCutout())
                 .bottom;
             return Math.max(bottom, fallback);
         } catch (RuntimeException unavailable) {
@@ -8892,7 +8874,7 @@ public final class AlphaFloatingOverlayController implements
         try {
             int top = wm.getCurrentWindowMetrics()
                 .getWindowInsets()
-                .getInsetsIgnoringVisibility(WindowInsets.Type.statusBars())
+                .getInsetsIgnoringVisibility(WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout())
                 .top;
             return Math.max(top, fallback);
         } catch (RuntimeException unavailable) {
