@@ -248,7 +248,7 @@ private fun AlphaSettingsNavApp(
             val resident by viewModel.residentSession.collectAsStateWithLifecycle()
             HubScreen(
                 state = state,
-                serving = resident != null && resident === viewModel.residentSession.value,
+                serving = resident != null,
                 accountState = accountState,
                 updatesState = updatesState,
                 vaultState = vaultState,
@@ -290,7 +290,7 @@ private fun AlphaSettingsNavApp(
                     onOpenBillingPortal = { viewModel.openBillingPortal(reviewed) },
                     onOpenInvoice = { viewModel.openBillingInvoice(it, reviewed) },
                     onCancelSubscription = { viewModel.cancelSubscription(reviewed) },
-                    onKeepSubscription = viewModel::keepSubscription,
+                    onKeepSubscription = { viewModel.keepSubscription(reviewed) },
                     onRedeemCode = viewModel::redeemSubscriptionCode,
                     onCopyReferralCode = viewModel::copyReferralCode,
                     onShareReferralCode = viewModel::shareReferralCode,

@@ -358,7 +358,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun cancelSubscription(reviewed: AccountBillingUiState) = accountController.cancelSubscription(reviewed)
 
-    fun keepSubscription() = accountController.keepSubscription()
+    fun keepSubscription(reviewed: AccountBillingUiState) = accountController.keepSubscription(reviewed)
 
     fun redeemSubscriptionCode(code: String) = accountController.redeemCode(code)
 
