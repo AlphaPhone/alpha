@@ -2334,7 +2334,9 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           "Put Wallet on my Home screen", "Move the Camera tile to the first spot on my Home screen",
           "Remove Notes from Home", "Remove Camera from Home",
         ]) {
-          expect(await ask(words, home)).toMatchObject({ text: expect.stringMatching(/long press.*Add to Home.*drag.*Remove.*Done/u), toolCalls: [] });
+          const instructions = await ask(words, home);
+          expect(instructions).toHaveProperty("text", expect.stringMatching(/long press.*Add to Home.*drag.*Remove.*Done/u));
+          expect(instructions).toMatchObject({ toolCalls: [] });
           expect(await ask(words, { ...home, hosted: true })).toMatchObject({ tools: [], toolChoice: "none" });
         }
         expect(await ask("Put Wallet on my Home screen", maps)).toMatchObject(inference);

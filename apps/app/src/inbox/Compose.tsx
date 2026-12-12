@@ -263,9 +263,9 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
     && letter.recipients > 0 && letter.invalid === 0 && letter.sent === 0 && letter.doubt.revision === 0;
   const offerReview = (element: HTMLDivElement | null) => {
     if (!element || !reviewable) return;
-    return bindInboxReview(element, (current) => runtime.runPromiseExit(Changes.use((machine) => machine.send(sending, From.owner, (before) => {
-      const writing = runtime.runSync(Writing.use((held) => held.get()));
-      const mailbox = runtime.runSync(List.use((held) => held.get()));
+    return bindInboxReview(element, (current) => runtime.runPromiseExit(Effect.flatMap(Changes, (machine) => machine.send(sending, From.owner, (before) => {
+      const writing = runtime.runSync(Effect.flatMap(Writing, (held) => held.get()));
+      const mailbox = runtime.runSync(Effect.flatMap(List, (held) => held.get()));
       return before.session === operations.session && before.attempts === operations.attempts && !before.review.showing
         && writing.open && !writing.leaving && !writing.discarding && writing.stored && flushed(writing)
         && writing.session === state.session && writing.letter.id === draft && writing.letter.account === letter.account
