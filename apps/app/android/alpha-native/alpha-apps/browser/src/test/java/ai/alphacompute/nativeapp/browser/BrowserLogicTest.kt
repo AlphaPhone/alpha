@@ -211,6 +211,96 @@ class BrowserLogicTest {
     }
 
     @Test
+    fun historyRangesAreInclusiveAndAllTimeIsExplicit() {
+        val now = 1_780_000_000_000L
+        for ((range, minutes) in listOf(
+            BrowserHistoryRange.FIFTEEN_MINUTES to 15,
+            BrowserHistoryRange.HOUR to 60,
+            BrowserHistoryRange.DAY to 1_440,
+            BrowserHistoryRange.WEEK to 10_080,
+            BrowserHistoryRange.YEAR to 525_600,
+        )) {
+            val cutoff = now - minutes * 60_000L
+            val window = requireNotNull(range.window(now))
+            assertTrue(cutoff in window)
+            assertFalse(cutoff - 1 in window)
+            assertTrue(now in window)
+            assertFalse(now + 1 in window)
+        }
+        assertNull(BrowserHistoryRange.ALL.window(now))
+    }
+
+    @Test
+    fun clearingOnlySelectedVisitsRetainsLaterVisitsBookmarksAndOpenTabsWithoutTriggeringSiteClear() {
+        val db = InMemoryBrowserPersistence()
+        var now = 1_780_000_000_000L
+        val store = createStore(db, clock = { now })
+        val tab = store.uiState.value.activeTabId
+        fun visit(path: String) = store.onWebPageFinished(tab, "https://example.org/$path", "Example", false, false)
+        visit("older")
+        now += 16 * 60_000L
+        visit("chosen")
+        assertTrue(store.toggleBookmarkForActiveTab())
+        visit("repeated")
+        val saved = db.loadBookmarks()
+        store.setActiveSheet(BrowserSheet.HISTORY)
+        val ticket = requireNotNull(store.reviewHistory(BrowserHistoryRange.FIFTEEN_MINUTES))
+        assertEquals(2, ticket.count)
+        assertNull(store.reviewHistory(BrowserHistoryRange.ALL))
+        assertNull(store.clearAllBrowsingData())
+        visit("repeated")
+        visit("later")
+        val tabs = db.loadTabs()
+        val normal = store.uiState.value.tabs
+        assertTrue(store.confirmHistoryReview(ticket))
+        assertFalse(store.confirmHistoryReview(ticket))
+        assertEquals(listOf("later", "repeated", "older"), db.loadHistory().map { it.url.substringAfterLast('/') })
+        assertEquals(db.loadHistory(), store.uiState.value.history)
+        assertEquals(saved, db.loadBookmarks())
+        assertEquals(tabs, db.loadTabs())
+        assertEquals(normal, store.uiState.value.tabs)
+        assertEquals(0L, store.uiState.value.allDataClearNonce)
+        assertFalse(store.uiState.value.clearing)
+        val all = requireNotNull(store.reviewHistory(BrowserHistoryRange.ALL))
+        assertTrue(store.confirmHistoryReview(all))
+        assertTrue(db.loadHistory().isEmpty())
+        assertEquals(tabs, db.loadTabs())
+        assertEquals(saved, db.loadBookmarks())
+        assertNull(store.reviewHistory(BrowserHistoryRange.ALL))
+        assertNotNull(store.clearAllBrowsingData())
+        assertTrue(db.loadTabs().isEmpty())
+        assertEquals(saved, db.loadBookmarks())
+    }
+
+    @Test
+    fun historyEraseRequiresTheSameReviewOwnerAndSectionAndFailedWritesDoNotErase() {
+        val sessions = MutableStateFlow<ResidentSession?>(session())
+        val db = object : BrowserPersistence by InMemoryBrowserPersistence() {
+            override fun deleteHistoryEntries(ids: Set<String>) = error("Read only")
+        }
+        db.recordHistory(HistoryEntry("one", "https://example.org/", "Example", 1L))
+        val store = createStore(db, sessions = sessions)
+        assertNull(store.reviewHistory(BrowserHistoryRange.ALL))
+        store.setActiveSheet(BrowserSheet.HISTORY)
+        assertNull(store.reviewHistory(BrowserHistoryRange.YEAR))
+        val cancel = requireNotNull(store.reviewHistory(BrowserHistoryRange.ALL))
+        store.cancelHistoryReview(cancel)
+        val replacement = requireNotNull(store.reviewHistory(BrowserHistoryRange.ALL))
+        assertFalse(store.confirmHistoryReview(cancel))
+        sessions.value = session(2, "b")
+        assertFalse(store.confirmHistoryReview(replacement))
+        val old = requireNotNull(store.reviewHistory(BrowserHistoryRange.ALL))
+        store.setActiveSheet(BrowserSheet.NONE)
+        store.setActiveSheet(BrowserSheet.HISTORY)
+        assertFalse(store.confirmHistoryReview(old))
+        val blocked = requireNotNull(store.reviewHistory(BrowserHistoryRange.ALL))
+        assertFalse(store.confirmHistoryReview(blocked))
+        assertEquals("Could not clear history.", store.uiState.value.statusBanner)
+        assertEquals("one", db.loadHistory().single().id)
+        assertEquals(db.loadHistory(), store.uiState.value.history)
+    }
+
+    @Test
     fun unreadStorageDoesNotOverwriteSavedTabsOrPretendAHistoryOrBookmarkWriteSucceeded() {
         var writes = 0
         val db = object : BrowserPersistence by InMemoryBrowserPersistence() {

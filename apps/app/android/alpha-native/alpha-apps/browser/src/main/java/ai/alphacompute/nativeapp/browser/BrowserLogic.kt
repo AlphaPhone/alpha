@@ -7,6 +7,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaContextContract
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.BrowserPageContext
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -87,6 +88,19 @@ enum class BrowserSheet {
     MENU,
 }
 
+enum class BrowserHistoryRange(val label: String, private val minutes: Long?) {
+    FIFTEEN_MINUTES("Last 15 minutes", 15),
+    HOUR("Last hour", 60),
+    DAY("Last day", 24L * 60),
+    WEEK("Last week", 7L * 24 * 60),
+    YEAR("Last year", 365L * 24 * 60),
+    ALL("All time", null);
+
+    fun window(now: Long): LongRange? = minutes?.let { (now - it * 60_000L).coerceAtLeast(0L)..now }
+}
+
+internal class HistoryReview(val range: BrowserHistoryRange, val count: Int)
+
 private const val FIND_NEEDS_PAGE = "Load a page before using Find in page."
 
 data class FindInPageState(
@@ -149,6 +163,12 @@ class BrowserStore(
     private var savedTabs: List<PersistedTabEntry>? = null
     private var damagedBookmarks: List<BookmarkEntry>? = null
     private var libraryRead: BrowserUiState? = null
+    private class HistorySelection(
+        val review: HistoryReview,
+        val ids: Set<String>,
+        val owner: ResidentSession?,
+    )
+    private var historySelection: HistorySelection? = null
 
     init {
         val library = BrowserLibraryRead.load(persistence::loadBookmarks, persistence::loadHistory)
@@ -745,9 +765,11 @@ class BrowserStore(
 
     fun deleteHistoryEntry(id: String) {
         val state = _uiState.value
-        if (state.clearing || state.libraryStatus != BrowserLibraryStatus.READY || state.history.none { it.id == id }) return
+        if (historySelection != null || state.clearing || state.libraryStatus != BrowserLibraryStatus.READY ||
+            state.history.none { it.id == id }
+        ) return
         try {
-            persistence.deleteHistoryEntry(id)
+            persistence.deleteHistoryEntries(setOf(id))
         } catch (_: Exception) {
             libraryNotice("Could not remove visit.")
             return
@@ -755,9 +777,54 @@ class BrowserStore(
         _uiState.value = state.copy(history = state.history.filterNot { it.id == id })
     }
 
+    internal fun reviewHistory(range: BrowserHistoryRange): HistoryReview? {
+        val state = _uiState.value
+        if (historySelection != null || state.activeSheet != BrowserSheet.HISTORY ||
+            state.clearing || state.libraryStatus != BrowserLibraryStatus.READY
+        ) return null
+        val owner = ownerSession.value
+        val ids = try {
+            persistence.historyIds(range.window(nowMs().coerceAtLeast(0L)))
+        } catch (_: Exception) {
+            libraryNotice("Could not read visits for this range.")
+            return null
+        }
+        if (ids.isEmpty()) {
+            libraryNotice("No visits in that range.")
+            return null
+        }
+        if (_uiState.value !== state || owner !== ownerSession.value) return null
+        val review = HistoryReview(range, ids.size)
+        historySelection = HistorySelection(review, ids, owner)
+        return review
+    }
+
+    internal fun cancelHistoryReview(review: HistoryReview? = null) {
+        if (review == null || historySelection?.review === review) historySelection = null
+    }
+
+    internal fun confirmHistoryReview(review: HistoryReview): Boolean {
+        val selection = historySelection?.takeIf { it.review === review } ?: return false
+        historySelection = null
+        val state = _uiState.value
+        if (selection.owner !== ownerSession.value || state.activeSheet != BrowserSheet.HISTORY ||
+            state.clearing || state.libraryStatus != BrowserLibraryStatus.READY
+        ) return false
+        try {
+            persistence.deleteHistoryEntries(selection.ids)
+        } catch (_: Exception) {
+            return libraryNotice("Could not clear history.")
+        }
+        _uiState.value = state.copy(
+            history = state.history.filterNot { it.id in selection.ids },
+            statusBanner = "Selected history cleared.",
+        )
+        return true
+    }
+
     fun clearAllBrowsingData(): Long? {
         val state = _uiState.value
-        if (state.clearing || state.libraryStatus != BrowserLibraryStatus.READY) return null
+        if (historySelection != null || state.clearing || state.libraryStatus != BrowserLibraryStatus.READY) return null
         try {
             persistence.clearHistoryAndTabs()
             savedTabs = emptyList()
@@ -793,6 +860,7 @@ class BrowserStore(
     }
 
     fun setActiveSheet(sheet: BrowserSheet) {
+        cancelHistoryReview()
         _uiState.update { state ->
             state.copy(
                 activeSheet = sheet,

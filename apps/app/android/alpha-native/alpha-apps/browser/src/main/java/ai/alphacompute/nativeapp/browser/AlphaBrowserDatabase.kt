@@ -118,7 +118,9 @@ interface BrowserPersistence {
 
     fun loadHistory(): List<HistoryEntry>
     fun recordHistory(entry: HistoryEntry)
-    fun deleteHistoryEntry(id: String)
+    fun historyIds(window: LongRange?): Set<String> = loadHistory()
+        .filter { window == null || it.visitedEpochMs in window }.mapTo(mutableSetOf()) { it.id }
+    fun deleteHistoryEntries(ids: Set<String>)
     fun clearHistoryAndTabs()
 
     fun loadTabs(): List<PersistedTabEntry>
@@ -158,8 +160,8 @@ class InMemoryBrowserPersistence : BrowserPersistence {
         }
     }
 
-    override fun deleteHistoryEntry(id: String) {
-        history.removeAll { it.id == id }
+    override fun deleteHistoryEntries(ids: Set<String>) {
+        history.removeAll { it.id in ids }
     }
 
     override fun clearHistoryAndTabs() {
@@ -361,13 +363,34 @@ class SqliteBrowserPersistence(
         }
     }
 
-    override fun deleteHistoryEntry(id: String) {
-        val db = dbHelper.writableDatabase
-        db.delete(
+    /** Includes older stored visits beyond the display limit, identified once before confirmation. */
+    override fun historyIds(window: LongRange?): Set<String> {
+        val ids = mutableSetOf<String>()
+        dbHelper.readableDatabase.query(
             BrowserDbSchema.TABLE_HISTORY,
-            "${BrowserDbSchema.COL_ID} = ?",
-            arrayOf(id),
-        )
+            arrayOf(BrowserDbSchema.COL_ID),
+            window?.let { "${BrowserDbSchema.COL_VISITED_MS} BETWEEN ? AND ?" },
+            window?.let { arrayOf(it.first.toString(), it.last.toString()) },
+            null, null, null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) ids.add(cursor.getString(0))
+        }
+        return ids
+    }
+
+    override fun deleteHistoryEntries(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            ids.chunked(BrowserDbSchema.MAX_HISTORY_ENTRIES).forEach { batch ->
+                val slots = batch.joinToString(",") { "?" }
+                db.delete(BrowserDbSchema.TABLE_HISTORY, "${BrowserDbSchema.COL_ID} IN ($slots)", batch.toTypedArray())
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     override fun clearHistoryAndTabs() {

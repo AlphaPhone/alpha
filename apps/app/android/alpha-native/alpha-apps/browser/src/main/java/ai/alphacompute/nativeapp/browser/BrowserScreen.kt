@@ -43,6 +43,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -78,6 +80,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -184,7 +187,8 @@ fun BrowserScreen(
     onOpenUrl: (String) -> Unit,
     onDeleteBookmark: (String) -> Unit,
     onDeleteHistory: (String) -> Unit,
-    onClearAllData: () -> Unit,
+    onClearHistory: (BrowserUiState, BrowserHistoryRange) -> Unit,
+    onResetData: (BrowserUiState) -> Unit,
     onRetryLibrary: (BrowserUiState) -> Unit,
     onLibraryDrawn: (BrowserUiState) -> Unit,
     onReplaceBookmarks: (BrowserUiState) -> Unit,
@@ -412,7 +416,8 @@ fun BrowserScreen(
                 onOpenUrl = onOpenUrl,
                 onDeleteBookmark = onDeleteBookmark,
                 onDeleteHistory = onDeleteHistory,
-                onClearAllHistory = onClearAllData,
+                onClearHistory = { range -> onClearHistory(uiState, range) },
+                onResetData = { onResetData(uiState) },
                 onCoverChanged = onCoverChanged,
             )
         }
@@ -1502,7 +1507,8 @@ private fun BrowserLibraryOverlay(
     onOpenUrl: (String) -> Unit,
     onDeleteBookmark: (String) -> Unit,
     onDeleteHistory: (String) -> Unit,
-    onClearAllHistory: () -> Unit,
+    onClearHistory: (BrowserHistoryRange) -> Unit,
+    onResetData: () -> Unit,
     onCoverChanged: (Any, Boolean) -> Unit,
 ) {
     var clearOpen by remember(section) { mutableStateOf(false) }
@@ -1570,7 +1576,7 @@ private fun BrowserLibraryOverlay(
 
             Spacer(modifier = Modifier.weight(1f))
 
-            if (isHistory && history.isNotEmpty() && status == BrowserLibraryStatus.READY) {
+            if (isHistory && status == BrowserLibraryStatus.READY) {
                 IconButton(
                     onClick = { clearOpen = !clearOpen },
                     modifier = Modifier.size(44.dp),
@@ -1656,17 +1662,31 @@ private fun BrowserLibraryOverlay(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    text = "Close normal tabs and clear their history, cache and cookies? Bookmarks and private tabs will stay.",
-                    color = palette.foreground,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                var range by remember { mutableStateOf(BrowserHistoryRange.FIFTEEN_MINUTES) }
+                var choosing by remember { mutableStateOf(false) }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.weight(1f)) {
+                        TextButton(onClick = { choosing = true }) {
+                            Text(range.label, color = palette.foreground)
+                        }
+                        DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
+                            BrowserHistoryRange.entries.forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text(option.label) },
+                                    modifier = Modifier.semantics { selected = range == option },
+                                    onClick = {
+                                        range = option
+                                        choosing = false
+                                    },
+                                )
+                            }
+                        }
+                    }
                     Button(
+                        enabled = history.isNotEmpty(),
                         onClick = {
                             clearOpen = false
-                            onClearAllHistory()
+                            onClearHistory(range)
                         },
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -1676,8 +1696,16 @@ private fun BrowserLibraryOverlay(
                     ) {
                         Text("Clear history", fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        clearOpen = false
+                        onResetData()
+                    }) {
+                        Text("Reset browser data", color = palette.foreground)
+                    }
                     TextButton(onClick = { clearOpen = false }) {
-                        Text("Cancel", color = palette.mutedForeground, fontSize = 14.sp)
+                        Text("Cancel", color = palette.mutedForeground)
                     }
                 }
             }
