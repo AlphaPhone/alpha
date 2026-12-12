@@ -158,7 +158,7 @@ async function completeEmailOtpSignIn(runtime: ReturnType<typeof accountRuntime>
 }
 
 async function confirmPanelSignOut() {
-  await press("Sign out");
+  await press("Sign out", "askSignOut");
   await vi.waitFor(() => expect(document.body.textContent).toContain("Confirm sign out"));
   await pressOnTop("Confirm sign out");
 }

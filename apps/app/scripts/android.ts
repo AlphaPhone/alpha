@@ -14,6 +14,7 @@ import { FetchHttpClient } from "effect/http";
 import { androidPaths, identity, production, signInCallbackPath, updateManifestUrl } from "../capacitor.config.ts";
 import { releaseBlockedByLicences } from "../gen/app__image__licences.ts";
 import { assertSafeZipEntry, buildTool, deployDisabled, keepGzipAssets } from "./apk-tools.ts";
+import { reviewedFieldUpdater } from "./aosp.ts";
 import { inventory as licenceInventory } from "./licences.ts";
 import { localOcrAssets } from "./ocr-assets.ts";
 
@@ -732,6 +733,22 @@ export function checkApk(file: string, mode: "debug" | "release", env: NodeJS.Pr
     assertSafeZipEntry(entry);
     return execFileSync("unzip", ["-p", file, entry], { maxBuffer: limit });
   };
+  const fieldPrefix = "assets/alpha-system-update/";
+  const fieldAssets = entries.filter(entry => entry.startsWith(fieldPrefix) && !entry.endsWith("/")).sort();
+  const field = variant === "launcher" && mode === "release" ? reviewedFieldUpdater(app) : undefined;
+  const metadata = fieldPrefix + "offer.json", installer = fieldPrefix + "system-updater.apk";
+  if (fieldAssets.join("\n") !== (field ? [metadata, installer].join("\n") : "")) throw new Error(`${name} differs from the approved field updater file inventory`);
+  if (field) {
+    const published = execFileSync("curl", ["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https",
+      "--retry", "2", "--max-time", "30", "--max-filesize", "1048576", `https://github.com/AlphaPhone/alpha/releases/download/${field.tag}/alpha-release-bundle.json`],
+      { maxBuffer: 1 << 20 });
+    if (sha256(published) !== field.bundleSha256) throw new Error(`${name}'s field updater references a different public Pixel release`);
+    const packaged = read(installer, field.offer.bytes);
+    if (packaged.byteLength !== field.offer.bytes || sha256(packaged) !== field.offer.sha256 ||
+        read(metadata, 65536).toString("utf8") !== JSON.stringify(field.offer, null, 2) + "\n") {
+      throw new Error(`${name} carries a field updater different from the qualified production offer`);
+    }
+  }
   const voiceFiles = new Set<string>();
   const voiceDir = voiceDirectory();
   const hasVoiceReceipt = existsSync(join(voiceDir, "build-record.json"));

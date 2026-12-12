@@ -35,6 +35,7 @@
     "vibestack/testing/index.ts",
     "vibestack/testing/vitest.ts",
     "vibestack/testing/generate.ts",
+    "vibestack/testing/conformance.ts",
     "vibestack/testing/plain-properties.ts",
     "vibestack/stories/meta.ts",
     "vibestack/stories/storybook.ts",

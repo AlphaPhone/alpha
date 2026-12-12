@@ -765,7 +765,7 @@ function resolveDirectPythonCommand(command: string, root: string): string | und
 }
 
 /** Run the package's app script or configured explore command until it serves, explore it, and stop it. */
-async function served<T>(root: string, launch: { command: string; script?: "start" | "dev"; url?: string; readyPath?: string }, checking: string, explore: (origin: string) => Promise<T>, onFailed: (failed: Extract<Explored, { kind: "failed" }>) => T, signal?: AbortSignal): Promise<T> {
+export async function served<T>(root: string, launch: { command: string; script?: "start" | "dev"; url?: string; readyPath?: string }, checking: string, explore: (origin: string) => Promise<T>, onFailed: (failed: Extract<Explored, { kind: "failed" }>) => T, signal?: AbortSignal): Promise<T> {
   if (signal?.aborted) return onFailed({ kind: "failed", why: "aborted", output: "" });
   const command = launch.command;
   const directVite = launch.script ? resolveViteServeCommand(root, launch.script) : undefined;

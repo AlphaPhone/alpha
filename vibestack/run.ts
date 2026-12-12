@@ -72,17 +72,17 @@ export const stamp = (files: string[]) => files.map((f) => formatStamp(fs.statSy
 
 /** An executable from the toolchain's dependencies, wherever npm put it: beside the tools, or in the project. */
 export function findBin(cmd: string, root: string): string | undefined {
+  return localBin(cmd, path.join(import.meta.dirname, "..")) ?? localBin(cmd, root);
+}
+
+export function localBin(cmd: string, root: string): string | undefined {
   // On Windows pnpm installs a `.cmd` shim beside the extensionless shell script, and only the shim runs there.
   const name = WINDOWS ? `${cmd}.cmd` : cmd;
-  for (let dir of [path.join(import.meta.dirname, ".."), root]) {
-    for (;;) {
-      const candidate = path.join(dir, "node_modules/.bin", name);
-      if (fs.existsSync(candidate)) return candidate;
-      if (dir === path.dirname(dir)) break;
-      dir = path.dirname(dir);
-    }
+  for (let dir = root; ; dir = path.dirname(dir)) {
+    const candidate = path.join(dir, "node_modules/.bin", name);
+    if (fs.existsSync(candidate)) return candidate;
+    if (dir === path.dirname(dir)) return undefined;
   }
-  return undefined;
 }
 export function bin(cmd: string, root: string): string {
   const exe = findBin(cmd, root);

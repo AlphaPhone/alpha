@@ -30,7 +30,6 @@ export {
   buildGcpAospPlan,
   isGcpAospAction,
   isGcpAospTarget,
-  renderGcpBootstrapScript,
   type GcpAospAction,
   type GcpAospFlags,
   type GcpAospPlan,
@@ -131,3 +130,5 @@ export {
   type RunCliOptions,
 } from "./runner.ts";
 export { NATIVE_CAMERA_PACKAGE, checkPlatformModule, renderNativeSecureCameraOverlay, type CheckedPlatformModule } from "./commands/pixel-native-suite.ts";
+
+export { verifyImageUpdater, type ImageUpdaterProfile } from "./commands/pixel-release.ts";

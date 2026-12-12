@@ -14,7 +14,12 @@
   <link rel="stylesheet" href="./domains/system.css" />
 </head>
 <body>
-  <div id="app"></div>
+  <div id="app">
+    <button type="button" data-proto-id="approvals-approve-btn"
+      data-story='spec/app/approvals/index.md, "Story: One action at a time"' data-quint="approve"></button>
+    <button type="button" data-proto-id="approvals-decline-btn"
+      data-story='spec/app/approvals/proposal.md, "Story: Decide"' data-quint="decline"></button>
+  </div>
   <script src="./icons.js"></script>
   <script src="./core/runtime.js"></script>
   <script src="./domains/home.js"></script>

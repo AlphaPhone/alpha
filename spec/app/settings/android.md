@@ -16,7 +16,7 @@ that its microphone may still be on can open it from Privacy.
 On a phone, General is the page for Wi-Fi, Bluetooth, mobile networks,
 airplane mode, the screen lock, default apps, and system updates.
 Alpha shows the System update row there only when Android reports that
-a system package provides the updater. Display offers Android's display and
+a system package provides the updater and the phone has no qualified field updater to enable. Display offers Android's display and
 brightness; Sound its sound and Do Not Disturb; Battery the battery saver;
 the Phone page default apps. Notifications offers Alpha's alerts, each of
 its channels and notification access.
@@ -39,13 +39,13 @@ import index as I from "./index"
 import read as R from "../../kit/read"
 import timed as T from "./timed"
 
-type Target = AndroidHome | AccountsSync | WifiNetworks | BluetoothDevices | MobileNetworks | AirplaneMode | ScreenLock | DefaultApps | SystemUpdate | PasswordAutofill | DisplaySettings | Brightness | SoundSettings | DoNotDisturb | BatterySaver | AlphaAlerts | AlertChannel | NotificationAccess | AppPermissions | PhotoPermissions | AllFilesAccess | LocationSettings | InternetPanel | SimCards | AccessPointNames | AboutPhone | DeveloperOptions
+type Target = AndroidHome | AccountsSync | WifiNetworks | BluetoothDevices | MobileNetworks | AirplaneMode | ScreenLock | DefaultApps | SystemUpdate | FieldSystemUpdate | PasswordAutofill | DisplaySettings | Brightness | SoundSettings | DoNotDisturb | BatterySaver | AlphaAlerts | AlertChannel | NotificationAccess | AppPermissions | PhotoPermissions | AllFilesAccess | LocationSettings | InternetPanel | SimCards | AccessPointNames | AboutPhone | DeveloperOptions
 
 pure def offers(page: I::Page, target: Target): bool =
   if (page == I::Top or page == I::Privacy) target == AndroidHome
   else if (page == I::General)
     target == WifiNetworks or target == BluetoothDevices or target == MobileNetworks or target == AirplaneMode
-      or target == ScreenLock or target == DefaultApps or target == SystemUpdate
+      or target == ScreenLock or target == DefaultApps or target == SystemUpdate or target == FieldSystemUpdate
   else if (page == I::Display) target == DisplaySettings or target == Brightness
   else if (page == I::Sound) target == SoundSettings or target == DoNotDisturb
   else if (page == I::Battery) target == BatterySaver
@@ -59,6 +59,22 @@ pure def offers(page: I::Page, target: Target): bool =
   else if (I::passwordPage(page)) target == PasswordAutofill
   else if (page == I::Developer) target == DeveloperOptions
   else false
+```
+
+### Home and General offer to enable system updates only on a phone with a qualified updater
+
+The phone reports whether its installed OS qualifies for a field updater.
+When it does, Home and General show the same action to open Android's installer.
+Only the owner's tap starts that handoff. After a cancellation the action is
+available again while the phone still reports eligibility. When eligibility
+ends, General offers Android's ordinary system update page if it is available.
+Opening the installer confirms neither installation nor an OS update.
+
+```quint
+type SystemUpdateAction = NoSystemUpdate | EnableSystemUpdates | OpenSystemUpdate
+
+pure def systemUpdateAction(eligible: bool, available: bool): SystemUpdateAction =
+  if (eligible) EnableSystemUpdates else if (available) OpenSystemUpdate else NoSystemUpdate
 ```
 
 ### Alpha's alert, permission and photo pages open for Alpha itself, never for another app, and a channel's page names its channel

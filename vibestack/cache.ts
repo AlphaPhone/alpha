@@ -1379,7 +1379,7 @@ const TOOL_DIRS = ["", "gen", "testing", "stories", "design"];
  * program a run used is in its key (action.ts), so none of them changes what a kept run holds. Any other declaration,
  * a new one included, is part of the code that decides it (`answeringCode`).
  */
-const SCHEDULING = new Set(["TOOL_TIMEOUT", "WATCH", "ACCOUNTING_TIMEOUT", "onPath", "cachedDafnyDir", "findDafny", "writeWhole", "tryLock", "findBin", "bin",
+const SCHEDULING = new Set(["TOOL_TIMEOUT", "WATCH", "ACCOUNTING_TIMEOUT", "onPath", "cachedDafnyDir", "findDafny", "writeWhole", "tryLock", "findBin", "localBin", "bin",
   "seconds", "psArgs", "processTable", "processes", "readCounters", "startedBy", "darwinCpu", "linuxTicksPerSecond", "cpuCounters", "CpuReading",
   "toolCpuSeconds", "CpuRetry", "CpuWatcher", "watched", "watchTimer", "polling", "watchCpu", "signal", "ending", "endAll", "endsWithTheCheck",
   "startAttached", "Priority", "SLOTS", "withProgramCapacity", "memoryKey", "busy", "waiting", "abortedTables", "waitForSlot", "releaseSlot", "inSlot", "startGroup", "NEEDS_DAFNY", "run",
@@ -1642,10 +1642,10 @@ const shownPart = (part: string | undefined) => part === undefined ? "(unknown)"
  */
 export async function entry(root: string, stage: Stage, subject: string, key: Key,
   evaluates = ["simulate", "tests", "traces"].includes(stage) || (stage === "explore" && (exploreRunsTools.getStore() ?? true))): Promise<Entry> {
-  const staticTests = stage === "tests" && typeof key.inputs === "string" && key.inputs.startsWith("static-v1:");
+  const staticTests = stage === "tests" && typeof key.inputs === "string" && /^static-v\d+:/.test(key.inputs);
   const effectiveSubject = staticTests ? `${subject}#static` : subject;
   const runsTools = stage === "explore" ? (exploreRunsTools.getStore() ?? true)
-    : stage === "tests" ? (testsRunsTools.getStore() ?? true)
+    : stage === "tests" ? !staticTests && (testsRunsTools.getStore() ?? true)
     : stage === "traces" ? (tracesRunsTools.getStore() ?? true)
     : true;
   const effectiveEvaluates = staticTests ? false : evaluates && (stage === "simulate" || runsTools);

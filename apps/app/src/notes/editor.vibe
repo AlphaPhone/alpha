@@ -172,6 +172,7 @@ const typing = Layer.effect(NoteEditor, effect {
     close: () => turn.withPermit(close()),
     left: () => turn.withPermit(effect {
       try keep()
+      // spec/app/notes/editor.md, "Story: Leave the editor"
       const moved = (editor.send({ type: "left" }, phone) catch () => undefined)?.state
       if (moved !== undefined && !Editor.waiting(moved)) try read.showDraft(undefined)
     }),

@@ -1221,8 +1221,8 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
   writeRolesOverlay(suiteOut);
   writeSuiteMakefile(suiteOut, thinApps, hasPrivapp, hasNatives);
 
-  const productMakefile = path.join(options.stagedDir, "alpha_stallion_phone.mk");
-  if (!existsSync(productMakefile)) throw new Error(`Missing staged Pixel product makefile: ${productMakefile}`);
+  const productMakefile = path.join(options.stagedDir, "brand/image-features/product.mk");
+  if (!existsSync(productMakefile)) throw new Error(`Missing staged Pixel image features: ${productMakefile}`);
   const inheritLine = "$(call inherit-product, vendor/alphaphone/alpha-next-suite/alpha-suite.mk)";
   const productContent = readFileSync(productMakefile, "utf8");
   if (!productContent.includes(inheritLine)) {

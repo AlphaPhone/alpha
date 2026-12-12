@@ -1131,7 +1131,7 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     expect(shownText()).not.toMatch(SLOP_PATTERN);
 
     // spec/app/signal/index.md, "A search goes to the agent once typing pauses, and clearing it shows the chats at once"
-    await press("Search Signal");
+    await press("Search Signal", "signalShowsChats");
     await fill("Search Signal", "thermal");
     await later(alpha, 150);
     expect(state.searched).toEqual([]);

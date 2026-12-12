@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type * as TS from "typescript";
-import { cacheDirectory, isExcludedSpecPath, loadConfig, ownerConfigFor, type ResolvedOwnerConfig } from "./config.ts";
+import { cacheDirectory, isExcludedSpecPath, loadConfig, ownerConfigFor, ownerConfigsFor, type ResolvedOwnerConfig } from "./config.ts";
 import { generate, kindModel, type Model, type Origin } from "./gen.ts";
 import { writeConformance } from "./conform.ts";
 import { refusalFile, simulated, witnessFile } from "./gen/harness.ts";
@@ -18,7 +18,7 @@ import { escapeRegex } from "./run.ts";
 import { plainText } from "./scan.ts";
 import { loadTarget } from "./targets/index.ts";
 import type { EmitContext, EvaluatedKindInstance } from "./targets/types.ts";
-import { codeDirOf, codeDirs, filesUnder, manifest, owner, readSrc, sha, SIMULATIONS, tsApi, writeWhole, type SrcFile } from "./util.ts";
+import { codeDirOf, codeDirs, filesUnder, manifest, ownerFrom, readSrc, sha, SIMULATIONS, tsApi, writeWhole, type SrcFile } from "./util.ts";
 import { effectAdapterTs, everyKindsTs } from "./gen/effect-ts.ts";
 import { emitDafnyBundle, type DafnyBundle } from "./gen/dafny.ts";
 import { plainStoreTs } from "./gen/store-ts.ts";
@@ -188,7 +188,7 @@ function typeErrors(spec: Spec, ir: any, out: string, specs: Spec[]): Error {
 }
 
 /** The model of a spec, from Quint's typed IR: gen/<name>.ts and its simulation harness. `models` receives it. */
-export function generated(root: string, spec: Spec, ir: any, models: Map<string, Model>, staged?: Map<string, string>): Model {
+export function generated(root: string, spec: Spec, ir: any, models: Map<string, Model>, staged?: Map<string, string>, rootOwner = ownerConfigFor(root, "")): Model {
   const dir = genDir(root, staged);
   const top = new Set<string>((ir.modules?.find((m: any) => m.name === spec.name)?.declarations ?? [])
     .filter((d: any) => d.kind === "def" || d.kind === "typedef").map((d: any) => d.name));
@@ -216,7 +216,7 @@ export function generated(root: string, spec: Spec, ir: any, models: Map<string,
   // A spec that holds instances has its module written once they are checked, with them in it (`instantiated`).
   if (!spec.instances.length) {
     write(`${spec.name}.ts`, model.ts);
-    writeFaces(root, root, dir, spec, model.ts, ownerConfigFor(root, ""), staged);
+    writeFaces(root, root, dir, spec, model.ts, rootOwner, staged);
   }
   if (model.opaques.length) write(`${spec.name}.sim.qnt`, simulated(spec.qnt, model.opaques));
   writeConformance(model, write);
@@ -228,7 +228,7 @@ export function generated(root: string, spec: Spec, ir: any, models: Map<string,
  * The module of a spec whose instances were checked (kinds.ts): gen/<name>.ts with each instance as a constant after
  * the spec's own definitions, its faces, and gen/<name>.reflect.qnt, the Quint that was checked.
  */
-export function instantiated(root: string, spec: Spec, model: Model, held: Held, staged?: Map<string, string>): Model {
+export function instantiated(root: string, spec: Spec, model: Model, held: Held, staged?: Map<string, string>, rootOwner = ownerConfigFor(root, "")): Model {
   const dir = genDir(root, staged);
   model.ts = [model.ts.trimEnd(), ...held.ts, ""].join("\n");
   // Code proved beside the module reads it as gen/<name>.ts has it, instances included; a proof bundle's prefixed copies need none.
@@ -252,7 +252,7 @@ export function instantiated(root: string, spec: Spec, model: Model, held: Held,
   put(root, path.join(dir, reflectFile(spec.name)), held.reflect, staged);
   const kindsFile = everyKindsTs(spec.name, spec.file, held);
   if (kindsFile) put(root, path.join(dir, `${spec.name}.kinds.ts`), kindsFile, staged);
-  writeFaces(root, root, dir, spec, nextModel.ts, ownerConfigFor(root, ""), staged);
+  writeFaces(root, root, dir, spec, nextModel.ts, rootOwner, staged);
   return nextModel;
 }
 
@@ -395,7 +395,8 @@ export function mirrorGen(
   written.add(path.join(output, SIMULATIONS));
   written.add(path.join(output, "gen", "proof"));
   const from = path.join(output, "gen");
-  const rootOwnerCfg = scope ? undefined : ownerConfigFor(root, "");
+  const config = loadConfig(root);
+  const rootOwnerCfg = scope ? undefined : config.rootOwner;
   if (rootOwnerCfg && !isPureTsFamilyOwner(rootOwnerCfg)) {
     if (fs.existsSync(from)) {
       const keepTs = isTsFamilyOwner(rootOwnerCfg);
@@ -414,9 +415,10 @@ export function mirrorGen(
     sweepTree(from, written, wrote);
   }
   const byName = new Map(specs.map((s) => [s.name, s]));
+  const owners = ownerConfigsFor(root, scope ? [scope.ownerDir] : codeDirs(root).filter(Boolean));
   const rootsByOwner = new Map<string, string[]>();
-  for (const dir of scope ? [scope.ownerDir] : codeDirs(root).filter(Boolean)) rootsByOwner.set(dir, []);
-  if (rootsByOwner.size) for (const spec of specs) rootsByOwner.get(`${owner(root, spec.file)}/`)?.push(spec.name);
+  for (const [dir, cfg] of owners) if (isPureTsFamilyOwner(cfg)) rootsByOwner.set(dir, []);
+  if (rootsByOwner.size) for (const spec of specs) rootsByOwner.get(`${ownerFrom(root, spec.file, config.spec)}/`)?.push(spec.name);
   const fromFileSet = new Set<string>(fs.existsSync(from) ? fs.readdirSync(from) : []);
   if (cachedText) {
     for (const file of cachedText.keys()) {
@@ -425,8 +427,7 @@ export function mirrorGen(
   }
   const fromFiles = [...fromFileSet].sort();
   for (const [dir, roots] of rootsByOwner) {
-    const ownerCfg = ownerConfigFor(root, dir);
-    if (!isPureTsFamilyOwner(ownerCfg)) continue;
+    const ownerCfg = owners.get(dir)!;
     const needed = new Set<string>();
     const need = (name: string) => { if (!needed.has(name)) { needed.add(name); byName.get(name)?.imports.forEach(need); } };
     for (const name of roots) need(name);
@@ -461,6 +462,25 @@ export function mirrorGen(
   return wrote;
 }
 
+export function targetModules(root: string, specs: readonly Spec[], owners: ReadonlyMap<string, ResolvedOwnerConfig>): Map<string, Set<string>> {
+  const result = new Map<string, Set<string>>();
+  for (const [dir, cfg] of owners) if (!isPureTsFamilyOwner(cfg)) result.set(dir, new Set());
+  if (!result.size) return result;
+  const config = loadConfig(root);
+  const byName = new Map(specs.map((s) => [s.name, s]));
+  const need = (names: Set<string>, name: string) => {
+    if (names.has(name)) return;
+    names.add(name);
+    for (const dep of byName.get(name)?.imports ?? []) need(names, dep);
+  };
+  for (const spec of specs) {
+    const dir = ownerFrom(root, spec.file, config.spec);
+    const names = result.get(dir ? `${dir}/` : "");
+    if (names) need(names, spec.name);
+  }
+  return result;
+}
+
 /** Emit any non-TS or multi-target owner (including root when `defaults.lang` is non-TS, or async TargetBackend.emitOwner implementations). */
 export async function emitTargetOwners(
   root: string,
@@ -470,20 +490,10 @@ export async function emitTargetOwners(
   held?: ReadonlyMap<string, Held>,
 ): Promise<string[]> {
   const wrote: string[] = [];
-  const byName = new Map(specs.map((s) => [s.name, s]));
   const dirs = scope ? [scope.ownerDir] : codeDirs(root);
-  const rootsByOwner = new Map<string, string[]>(dirs.map((d) => [d, []]));
-  for (const spec of specs) {
-    const ownedBy = owner(root, spec.file);
-    const key = ownedBy ? `${ownedBy}/` : "";
-    rootsByOwner.get(key)?.push(spec.name);
-  }
-  for (const [dir, roots] of rootsByOwner) {
-    const ownerCfg = ownerConfigFor(root, dir);
-    if (isPureTsFamilyOwner(ownerCfg)) continue;
-    const needed = new Set<string>();
-    const need = (name: string) => { if (!needed.has(name)) { needed.add(name); byName.get(name)?.imports.forEach(need); } };
-    for (const name of roots) need(name);
+  const owners = ownerConfigsFor(root, dirs);
+  for (const [dir, needed] of targetModules(root, specs, owners)) {
+    const ownerCfg = owners.get(dir)!;
     if (!needed.size) continue;
     const ownerDir = path.join(root, dir);
     const to = path.join(ownerDir, "gen");
@@ -848,7 +858,24 @@ export function proofUnits(root: string, models: Model[], srcFiles: SrcFile[] = 
     return unitObj;
   });
 
-  const other = srcFiles.find((u) => !u.ts);
+  for (const { file, code, python } of srcFiles) {
+    if (!python) continue;
+    units.push({
+      unit: file.replaceAll("/", "-"),
+      backend: "direct-dafny",
+      dfy: python.dfy,
+      text: code,
+      meaning: python.dfy,
+      src: true,
+      proofFile: `${file}.proof.dfy`,
+      imports: { text: "", lemmas: [] },
+      rests: [],
+      externs: [],
+      assumed: [],
+      requires: python.requires,
+    });
+  }
+  const other = srcFiles.find((u) => !u.ts && !u.python);
   if (other) throw new Error(`${other.file}: \`//@\` appears in it, but only .ts files under src/ are proved; rename it to .ts or remove the annotations`);
   const modelsByPackage = new Map<string, Map<string, string>>();
   const genLookupFor = (dir: string) => {

@@ -398,6 +398,7 @@ describe("Notes", () => {
     // spec/app/notes/index.md, "A voice note opens only as a voice note, a link note only in its dialog, and text and checklists only in the editor"
     await control("Open Enclave launch");
     await press("Open Enclave launch");
+    // spec/app/notes/note.md, "Story: Say what a note is"
     await until(alpha, runtime, Editor, (s) => s.showing && s.kind === "Text");
 
     // spec/app/notes/editor.md, "The owner types, adds or ticks an item, and the phone keeps the draft within a second, and at once when the note closes, Notes is left or Alpha goes to the background"
@@ -427,6 +428,7 @@ describe("Notes", () => {
     await close();
     world.update.state = { idle: true };
     await seen(true);
+    // spec/app/notes/editor.md, "Story: Keep my draft through a restart"
     const reopened = await openNotesFromHome(world);
     await control("Reopen");
     await press("Reopen");
@@ -1516,6 +1518,7 @@ describe("Notes", () => {
     await until(alpha, runtime, PreviousNotes, (state) => state.earlier);
 
     await press("Open The case for on-device agents");
+    // spec/app/notes/linkNote.md, "Story: Open a link note"
     await until(alpha, runtime, LinkNote, (state) => state.showing);
     await chooseNotesOption("More", "Remove source");
     await until(alpha, runtime, LinkNote, (state) => state.showing && state.review.showing);
