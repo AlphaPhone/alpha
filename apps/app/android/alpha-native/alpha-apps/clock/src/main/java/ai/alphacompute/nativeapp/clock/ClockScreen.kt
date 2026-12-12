@@ -92,6 +92,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -102,6 +103,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -187,14 +189,30 @@ internal class ClockScreenMounts(private val changed: () -> Unit) {
     }
 }
 
+private class DrawnPlacement {
+    var coordinates: LayoutCoordinates? = null
+    var drawn = false
+}
+
 @Composable
-private fun Modifier.clockControl(label: String, result: CityResult? = null): Modifier {
+private fun Modifier.clockControl(label: String, result: CityResult? = null, drawing: Any? = null): Modifier {
     val mounts = LocalClockScreenMounts.current ?: return this
-    val token = remember(label, result) { result?.let(::CityResultMount) ?: Any() }
+    val token = remember(label, result, drawing) { result?.let(::CityResultMount) ?: Any() }
     DisposableEffect(mounts, token) {
         onDispose { mounts.remove(token) }
     }
-    return onGloballyPositioned { mounts.placed(token, label, it) }
+    if (drawing == null) return onGloballyPositioned { mounts.placed(token, label, it) }
+    val layout = remember(token) { DrawnPlacement() }
+    return onGloballyPositioned {
+        layout.coordinates = it
+        if (layout.drawn) mounts.placed(token, label, it)
+    }.drawWithContent {
+        drawContent()
+        if (!layout.drawn) {
+            layout.drawn = true
+            layout.coordinates?.let { mounts.placed(token, label, it) }
+        }
+    }
 }
 
 @Composable
@@ -282,7 +300,6 @@ private val OgTabOrder: List<ClockTab> = listOf(
     ClockTab.STOPWATCH,
 )
 
-private val SnoozeChoices: List<Int> = listOf(5, 10, 15, 20, 30)
 
 @Composable
 internal fun ClockScreen(
@@ -299,7 +316,8 @@ internal fun ClockScreen(
     onDraftVibrateChange: (Long, Boolean) -> Unit,
     onDraftPickRingtone: (Long, String?) -> Unit,
     onDraftSilentRingtone: (Long) -> Unit,
-    onDraftSnoozeChange: (Long, Int) -> Unit,
+    onOpenSnooze: (Long) -> Unit,
+    onFinishSnooze: (Long, Int?) -> Unit,
     onCloseAlarmDraft: (Long) -> Unit,
     onSaveAlarmDraft: (Long) -> Unit,
     onDismissRinging: () -> Unit,
@@ -406,7 +424,7 @@ internal fun ClockScreen(
                     onVibrateChange = { onDraftVibrateChange(alarmDraft.visit, it) },
                     onPickRingtone = { onDraftPickRingtone(alarmDraft.visit, alarmDraft.ringtoneUri) },
                     onSilentRingtone = { onDraftSilentRingtone(alarmDraft.visit) },
-                    onSnoozeChange = { onDraftSnoozeChange(alarmDraft.visit, it) },
+                    onOpenSnooze = { onOpenSnooze(alarmDraft.visit) },
                     onDelete = {
                         alarmDraft.editingAlarmId?.let(onDeleteAlarm)
                         onCloseAlarmDraft(alarmDraft.visit)
@@ -414,6 +432,9 @@ internal fun ClockScreen(
                     onClose = { onCloseAlarmDraft(alarmDraft.visit) },
                     onSave = { onSaveAlarmDraft(alarmDraft.visit) },
                 )
+                alarmDraft.snoozeVisit?.let { picker ->
+                    SnoozePicker(palette, alarmDraft.snoozeMinutes) { onFinishSnooze(picker, it) }
+                }
             } else if (picker != null) {
                 AddWorldCitySheetOverlay(
                     picker = picker,
@@ -1941,6 +1962,53 @@ private fun StopwatchTabContent(
     }
 }
 
+@Composable
+private fun SnoozePicker(palette: OgClockPalette, minutes: Int, finish: (Int?) -> Unit) {
+    Box(
+        modifier = Modifier.fillMaxSize()
+            .background(Color.Black.copy(alpha = if (palette.isDark) 0.65f else 0.32f))
+            .clickable(remember { MutableInteractionSource() }, indication = null) { finish(null) }
+            .statusBarsPadding().navigationBarsPadding()
+            .padding(horizontal = 28.dp).padding(bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(shape = RoundedCornerShape(24.dp), color = palette.popover) {
+            Column(modifier = Modifier.fillMaxWidth().padding(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = SNOOZE_DURATION_LABEL,
+                        color = palette.foreground,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f).padding(start = 16.dp),
+                    )
+                    IconButton(onClick = { finish(null) }, modifier = Modifier.clockControl(CLOSE_SNOOZE_LABEL)) {
+                        Icon(Icons.Rounded.Close, contentDescription = CLOSE_SNOOZE_LABEL, tint = palette.foreground)
+                    }
+                }
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    for (choice in SnoozeChoices) {
+                        val label = "${choice}m"
+                        val current = choice == minutes
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = label,
+                                    color = palette.foreground,
+                                    fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth().clockControl(label)
+                                .then(if (current) Modifier.background(palette.accent, RoundedCornerShape(14.dp)) else Modifier)
+                                .semantics { selected = current; contentDescription = label },
+                            onClick = { finish(choice) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AlarmEditorSheetOverlay(
@@ -1954,7 +2022,7 @@ private fun AlarmEditorSheetOverlay(
     onVibrateChange: (Boolean) -> Unit,
     onPickRingtone: () -> Unit,
     onSilentRingtone: () -> Unit,
-    onSnoozeChange: (Int) -> Unit,
+    onOpenSnooze: () -> Unit,
     onDelete: () -> Unit,
     onClose: () -> Unit,
     onSave: () -> Unit,
@@ -1970,8 +2038,6 @@ private fun AlarmEditorSheetOverlay(
         afterEpochMs = nowEpochMs,
     )
     val countdown = AlarmScheduleCalculator.formatCountdownUntil(nextFireMs, nowEpochMs)
-    var snoozeMenuOpen by remember { mutableStateOf(false) }
-    ClockMenuCover(snoozeMenuOpen)
     fun adjustTime(unit: AlarmDraftUnit, increase: Boolean) {
         val (hour, minute) = unit.adjust(draft, increase)
         onTimeChange(hour, minute)
@@ -1979,6 +2045,7 @@ private fun AlarmEditorSheetOverlay(
 
     Box(
         modifier = Modifier
+            .then(if (draft.snoozeVisit != null) Modifier.clearAndSetSemantics {} else Modifier)
             .fillMaxSize()
             .background(Color.Black.copy(alpha = if (palette.isDark) 0.65f else 0.32f))
             .clickable(
@@ -2271,15 +2338,14 @@ private fun AlarmEditorSheetOverlay(
                                         )
                                     }
                                 }
-                                val isSilent = draft.ringtoneUri == "silent" ||
-                                    draft.ringtoneTitle.equals("Silent", ignoreCase = true)
+                                val soundLabel = if (draft.silent) SELECT_SOUND_LABEL else MUTE_SOUND_LABEL
                                 IconButton(
-                                    onClick = { if (isSilent) onPickRingtone() else onSilentRingtone() },
-                                    modifier = Modifier.size(40.dp),
+                                    onClick = if (draft.silent) onPickRingtone else onSilentRingtone,
+                                    modifier = Modifier.size(40.dp).clockControl(soundLabel, drawing = soundLabel),
                                 ) {
                                     Icon(
-                                        imageVector = if (isSilent) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp,
-                                        contentDescription = if (isSilent) "Select sound" else "Mute alarm sound",
+                                        imageVector = if (draft.silent) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp,
+                                        contentDescription = soundLabel,
                                         tint = palette.foreground,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -2300,11 +2366,13 @@ private fun AlarmEditorSheetOverlay(
                                 )
                                 Box(modifier = Modifier.weight(1f)) {
                                     Surface(
-                                        onClick = { snoozeMenuOpen = true },
+                                        onClick = onOpenSnooze,
                                         shape = RoundedCornerShape(14.dp),
                                         color = palette.background,
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .clockControl(SNOOZE_DURATION_LABEL, drawing = draft.snoozeMinutes to draft.snoozeVisit)
+                                            .semantics { contentDescription = SNOOZE_DURATION_LABEL }
                                             .height(44.dp),
                                     ) {
                                         Row(
@@ -2328,27 +2396,6 @@ private fun AlarmEditorSheetOverlay(
                                             )
                                         }
                                     }
-                                    DropdownMenu(
-                                        expanded = snoozeMenuOpen,
-                                        onDismissRequest = { snoozeMenuOpen = false },
-                                        containerColor = palette.popover,
-                                    ) {
-                                        for (mins in SnoozeChoices) {
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Text(
-                                                        text = "${mins}m",
-                                                        color = palette.foreground,
-                                                        fontWeight = if (draft.snoozeMinutes == mins) FontWeight.SemiBold else FontWeight.Normal,
-                                                    )
-                                                },
-                                                onClick = {
-                                                    snoozeMenuOpen = false
-                                                    onSnoozeChange(mins)
-                                                },
-                                            )
-                                        }
-                                    }
                                 }
                             }
 
@@ -2366,7 +2413,7 @@ private fun AlarmEditorSheetOverlay(
                                 Switch(
                                     checked = draft.vibrate,
                                     onCheckedChange = onVibrateChange,
-                                    modifier = Modifier.clockControl(VIBRATE_LABEL).semantics { contentDescription = VIBRATE_LABEL },
+                                    modifier = Modifier.clockControl(VIBRATE_LABEL, drawing = draft.vibrate).semantics { contentDescription = VIBRATE_LABEL },
                                     colors = ogSwitchColors(palette),
                                 )
                             }

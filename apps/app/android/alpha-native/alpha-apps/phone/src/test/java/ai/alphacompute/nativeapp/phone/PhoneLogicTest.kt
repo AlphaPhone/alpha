@@ -277,6 +277,15 @@ class PhoneLogicTest {
         assertEquals(true, actions.perform(assistant, frame(), all.id, ScreenInput.Press))
         store.refreshFromSystemProviders(requireNotNull(store.uiState.value.providerRead))
         assertEquals(rows, store.uiState.value.recents)
+        rows += List(58) { rows.first().copy(id = "earlier-$it") }
+        store.refreshFromSystemProviders()
+        val last = MountedRecentRow(rows.last().id, 61, { true }, { true })
+        mounts.recentRow(last, DrawnRecentRow(last, true, RecentPanel.CLOSED, true))
+        val target = offer().targets.single { it.label == "Expand recent call in position 61" }
+        val opening = async(start = CoroutineStart.UNDISPATCHED) { actions.perform(assistant, frame(), target.id, ScreenInput.Press) }
+        assertEquals(rows.last().id, store.uiState.value.expandedRecentId)
+        mounts.recentRow(last, DrawnRecentRow(last, true, RecentPanel.OPEN, true))
+        assertEquals(true, opening.await())
         assertTrue(store.selectRecentsFilter(RecentsFilter.MISSED))
         rows.removeAt(1)
         store.refreshFromSystemProviders(requireNotNull(store.uiState.value.providerRead))
@@ -725,6 +734,19 @@ class PhoneLogicTest {
         assertEquals("", store.uiState.value.dialInput)
         assertEquals(listOf(existing), systemContacts)
         assertEquals(listOf(existing), store.uiState.value.contacts)
+        assertTrue(provider.placedNumbers.isEmpty())
+
+        systemContacts += List(60) { existing.copy(id = "earlier-$it", name = "Adams $it") }
+        store.selectTab(PhoneTab.CONTACTS)
+        store.refreshFromSystemProviders()
+        val source = MountedContactRow(PositionedContact(existing, ContactRowPosition(ContactRowSection.CONTACTS, 61))) { true }
+        mounts.contactRow(source, true)
+        val target = requireNotNull(offer()).id("Open contact in position 61")
+        val openingContact = async(start = CoroutineStart.UNDISPATCHED) { perform(target, ScreenInput.Press) }
+        val detail = requireNotNull(store.uiState.value.contactDetail)
+        assertEquals(existing, detail.contact)
+        drawDetail(detail.visit)
+        assertTrue(openingContact.await())
         assertTrue(provider.placedNumbers.isEmpty())
     }
 

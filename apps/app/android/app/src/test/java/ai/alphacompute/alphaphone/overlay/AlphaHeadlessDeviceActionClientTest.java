@@ -1959,8 +1959,12 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertEquals(5, reviewCount.get());
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test public void pollAndReviewPendingProposalsOrdersDescResultsOldestToNewestWithTrackedIds() throws Exception {
         FakeDeviceActionExecutor exec = new FakeDeviceActionExecutor();
+        JSONObject oldFill = proposalJson("prop-fill", TEST_DIGEST, TEST_ENROLLMENT_ID, "pending",
+            "2026-12-09T19:04:00Z", new JSONObject().put("type", "screen_fill").put("label", "Title").put("value", "Draft"));
+        oldFill.getJSONObject("payload").put("requestMessageId", "earlier-turn");
         JSONArray descProposals = new JSONArray()
             .put(proposalJson(
                 "prop-newest",
@@ -1976,6 +1980,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
                         .put("end", "2026-12-10T19:00:00.000Z")
                         .put("timeZone", "America/Los_Angeles"))
             ))
+            .put(oldFill)
             .put(proposalJson(
                 "prop-middle",
                 TEST_DIGEST,
@@ -1988,6 +1993,8 @@ public final class AlphaHeadlessDeviceActionClientTest {
                     .put("end", "2026-12-10T21:00:00.000Z")
                     .put("timeZone", "America/Los_Angeles")
             ))
+            .put(proposalJson("prop-press", TEST_DIGEST, TEST_ENROLLMENT_ID, "pending",
+                "2026-12-09T19:02:00Z", new JSONObject().put("type", "screen_press").put("label", "Done")))
             .put(proposalJson(
                 "prop-oldest",
                 TEST_DIGEST,
@@ -1996,10 +2003,12 @@ public final class AlphaHeadlessDeviceActionClientTest {
                 "2026-12-09T19:01:00Z",
                 new JSONObject().put("type", "calendar_read_day").put("date", "2026-12-09").put("days", 1)
             ));
+        assertEquals(5, AlphaHeadlessDeviceActionClient.parsePendingProposals(descProposals, TEST_ENROLLMENT_ID, exec.now()).size());
         AlphaHeadlessDeviceActionClient.Rpc rpc = (method, path, body, headers) -> {
             try {
                 if (AlphaHeadlessDeviceActionClient.ROUTE_CAPABILITIES.equals(path)) {
                     return okJson(capabilitiesJson(
+                        "screen.control.v1",
                         "calendar.draft.v1",
                         "calendar.day-read.v1",
                         "calendar.availability-read.v1"
@@ -2011,7 +2020,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
                 if (AlphaHeadlessDeviceActionClient.ROUTE_PROPOSALS.equals(path)) {
                     return okJson(new JSONObject().put("proposals", descProposals));
                 }
-                return okJson(new JSONObject().put("digest", TEST_DIGEST));
+                throw new AssertionError("An unreviewed proposal cannot be decided or claimed: " + path);
             } catch (Exception failed) {
                 throw new RuntimeException(failed);
             }

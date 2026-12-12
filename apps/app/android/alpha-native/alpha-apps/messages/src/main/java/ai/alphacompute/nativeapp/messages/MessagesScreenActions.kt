@@ -4,6 +4,7 @@ import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import ai.alphacompute.nativeapp.common.screen.DrawnSearchPill
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
+import ai.alphacompute.nativeapp.common.screen.screenRowPositions
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -21,7 +22,6 @@ internal const val MESSAGES_ATTACH_LABEL = "Attach"
 internal const val MESSAGES_ATTACHMENTS_TITLE = "Attachments"
 internal const val MESSAGES_CLOSE_ATTACHMENTS_LABEL = "Close attachments"
 private const val MESSAGES_CONTROL_LIMIT = 16
-internal const val MESSAGE_POSITION_LIMIT = 60
 
 internal val NewChatField.label: String
     get() = when (this) {
@@ -241,7 +241,7 @@ internal fun MessagesStore.messagesScreenSurface(frame: MessagesScreenFrame, mou
         if (foreground != null && list != null && list.query == state.searchQuery && anchors.rows.isNotEmpty() && canReadConversationRows(state)) {
             val order = MessagesOrganizer.filterThreads(state.threads, list.query)
             val rows = anchors.rows.values.filter { row ->
-                row.position in 1..MESSAGE_POSITION_LIMIT && row.thread.canOpenReadConversation() &&
+                row.position in screenRowPositions && row.thread.canOpenReadConversation() &&
                     order.getOrNull(row.position - 1) == row.thread
             }.sortedBy { it.position }
             for (row in rows.take(MESSAGES_CONTROL_LIMIT - size)) {

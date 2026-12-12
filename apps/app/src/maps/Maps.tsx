@@ -597,9 +597,9 @@ function MapCreditsBar({ runtime, state, credits, info, style, coverage, floatBo
   style: MapStyle; coverage: Coverage | undefined; floatBottom: number; standalone: boolean;
 }) {
   const creditsPanelId = useId();
-  const infoShown = !badgeOnly(state.link) && coverage?.available === true;
-  const screenCredits = infoShown && ordinaryBrowse(state) && info.drawn
-    && info.plane === state.link.plane && state.link.surface === "Drawn";
+  const drawn = info.drawn && info.plane === state.link.plane && state.link.surface === "Drawn";
+  const infoShown = drawn && !badgeOnly(state.link) && coverage?.available === true;
+  const screenCredits = infoShown && ordinaryBrowse(state);
   const creditsLayer = screenCredits && info.infoOpen ? mapsCreditsLayer : undefined;
   const thinCredits = standalone && screenCredits;
   const launcherCredits = !standalone && screenCredits;
@@ -618,7 +618,7 @@ function MapCreditsBar({ runtime, state, credits, info, style, coverage, floatBo
   return (
     <Floating at={floatBottom} className="pointer-events-none absolute right-21 left-4 z-10 flex items-center gap-2 text-xs leading-tight text-muted-foreground" style={{ bottom: `min(${floatBottom}px, ${floatCeiling})` }}>
       {badgeOnly(state.link)
-        ? credits.can({ type: "openInfo" }) && <button type="button" aria-label="Google Maps" className={cn(focusRing, "pointer-events-auto inline-flex min-h-11 items-center rounded-full bg-background/90 px-3 shadow-sm")} onClick={() => void credits.send({ type: "openInfo" })}><img src={googleMaps} alt="Google Maps" width={98} height={18} className="dark:invert" /></button>
+        ? drawn && credits.can({ type: "openInfo" }) && <button type="button" aria-label="Google Maps" className={cn(focusRing, "pointer-events-auto inline-flex min-h-11 items-center rounded-full bg-background/90 px-3 shadow-sm")} onClick={() => void credits.send({ type: "openInfo" })}><img src={googleMaps} alt="Google Maps" width={98} height={18} className="dark:invert" /></button>
         : (
           <span className="pointer-events-auto min-w-0 max-w-full rounded-xl bg-background/90 px-2.5 py-1.5 wrap-anywhere shadow-credit ring-1 ring-border/60 backdrop-blur-sm dark:shadow-credit-dark [&_a]:font-medium [&_a]:text-foreground/80 [&_a]:no-underline [&_a]:hover:underline [&_a]:focus-visible:underline">
             {style.kind === "raster"
@@ -645,7 +645,7 @@ function MapCreditsBar({ runtime, state, credits, info, style, coverage, floatBo
           )}
         </div>
       )}
-      {badgeOnly(state.link) && info.infoOpen && (
+      {drawn && badgeOnly(state.link) && info.infoOpen && (
         <div role="dialog" aria-label="Map credits" className="absolute bottom-[calc(100%+10px)] left-0 z-dialog grid max-h-60 w-[min(300px,calc(100vw-32px))] gap-2.5 overflow-y-auto rounded-xl bg-background px-4 py-3.5 text-sm leading-snug wrap-anywhere text-foreground shadow-float ring-1 ring-border dark:shadow-float-dark">
           <p>{info.copyrightShown ? info.copyright : coverage?.available ? coverage.attribution : ""}</p>
           {coverage?.available && <p className="flex items-center gap-2"><Lock aria-hidden className="size-4 shrink-0" />Routes share selected points</p>}

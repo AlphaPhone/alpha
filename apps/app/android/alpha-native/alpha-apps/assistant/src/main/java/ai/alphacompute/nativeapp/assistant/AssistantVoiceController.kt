@@ -89,7 +89,8 @@ interface AssistantSpeechOutput {
         onDone: () -> Unit = {},
         onError: () -> Unit = {},
     )
-    fun stop()
+    /** True only if no queued or playing speech can still be heard. */
+    fun stop(): Boolean
     fun release()
 }
 
@@ -100,7 +101,7 @@ class NoOpSpeechOutput : AssistantSpeechOutput {
         onDone: () -> Unit,
         onError: () -> Unit,
     ) = Unit
-    override fun stop() = Unit
+    override fun stop() = true
     override fun release() = Unit
 }
 
@@ -214,7 +215,7 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
     }
 }
 
-class AndroidTextToSpeechOutput(context: Context) : AssistantSpeechOutput {
+class AndroidTextToSpeechOutput(context: Context, private val voiceAllowed: () -> Boolean) : AssistantSpeechOutput {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private var engine: TextToSpeech? = null
@@ -351,6 +352,10 @@ class AndroidTextToSpeechOutput(context: Context) : AssistantSpeechOutput {
     }
 
     private fun dispatchSpeak(tts: TextToSpeech, request: PendingSpeech) {
+        if (isReleased || tts !== engine || !voiceAllowed()) {
+            request.onError()
+            return
+        }
         activeRequest = request
         val status = runCatching {
             tts.speak(request.text, TextToSpeech.QUEUE_FLUSH, null, request.utteranceId)
@@ -363,10 +368,11 @@ class AndroidTextToSpeechOutput(context: Context) : AssistantSpeechOutput {
         }
     }
 
-    override fun stop() {
+    override fun stop(): Boolean {
+        val playing = activeRequest != null
         pendingRequest = null
         activeRequest = null
-        runCatching { engine?.stop() }
+        return !playing || engine?.stop() == TextToSpeech.SUCCESS
     }
 
     override fun release() {

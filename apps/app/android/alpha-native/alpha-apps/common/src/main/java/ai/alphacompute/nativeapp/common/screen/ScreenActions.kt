@@ -19,6 +19,8 @@ sealed class ScreenControl(val label: String, val role: String) {
     class Field(label: String, val multiline: Boolean = false, val fill: suspend (String) -> Boolean?) : ScreenControl(label, "field")
 }
 
+val screenRowPositions = 1..999_999_999
+
 data class ScreenSurface(val view: String, val layer: String, val controls: List<ScreenControl>)
 
 sealed interface ScreenInput {

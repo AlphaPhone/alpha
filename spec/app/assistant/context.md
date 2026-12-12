@@ -1004,9 +1004,12 @@ to the selected day's timeline.
 
 In a new or edited alarm draft, native Clock names the seven repeat buttons
 by full day, such as **Repeat on Monday**, and reports whether each visible
-day is on or off. A press changes that one day in the same unsaved draft
-and confirms the redrawn choice. It never schedules
-an alarm. Native Contacts distinguishes the visible phone and email type
+day and **Vibrate** are on or off. A press changes that one setting and
+confirms the redrawn choice. With **Snooze duration** open, only its visible
+minute choices and close button are available. The selection returns to
+the same unsaved draft. None of these presses schedules an alarm.
+
+Native Contacts distinguishes the visible phone and email type
 choices on a new contact, including **Phone Work** and **Email Work**.
 Each group reports its selected type. A press changes only its own group
 in that draft. The owner saves the contact. While Ask Alpha has focus,
@@ -1014,6 +1017,14 @@ the alarm and contact forms keep the space their own keyboard occupied
 when the owner left the form. Typing a request cannot push another row
 out of view or uncover a row the owner's keyboard had hidden. Each
 request still reads the controls from the current drawing.
+
+In Contacts, Phone, Messages, Files, Maps and Photos, the number in a row
+control counts from the start of the current ordered list, even after the
+owner scrolls past position 60. Only fully visible rows may be offered.
+The limit on controls in a single offer still applies. The owner app checks
+the same row and position again before acting. Core can describe public
+selections such as the active Recents filter while keeping personal row
+contents and field values private.
 
 Maps can edit Search, zoom, change map style,
 open a visible result by position and close results, directions, saved
