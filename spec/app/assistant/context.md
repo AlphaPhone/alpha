@@ -973,6 +973,7 @@ their own Close button. The screen description leaves out account
 information, file names, document text, fields and filter values.
 Searching, reading files and making changes still require the phone's
 [Drive approval](../drive/agent.md), even under Direct.
+The Settings row offers **Account** without its status or address.
 The account profile and linked Google accounts stay private. Only the
 owner can connect, disconnect or change the agent's permissions.
 
