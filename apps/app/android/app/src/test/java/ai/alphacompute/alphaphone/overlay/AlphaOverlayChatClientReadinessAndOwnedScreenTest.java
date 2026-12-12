@@ -339,12 +339,15 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         assertEquals(0, notesClear.readableNodes);
         assertEquals("", notesClear.summary);
         AtomicReference<AlphaAccessibilityService.CapturedObservation> visible = new AtomicReference<>(clear);
+        AtomicReference<AlphaAccessibilityService.CapturedObservation> atRead = new AtomicReference<>(clear);
         AtomicReference<AlphaAccessibilityService.CapturedObservation> afterRead = new AtomicReference<>(clear);
         try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(
             app, new RecordingListener(), null, visible::get,
-            () -> {
+            (packageName, windowId) -> {
                 captureCalls.incrementAndGet();
+                var target = atRead.get();
                 visible.set(afterRead.get());
+                if (!target.packageName.equals(packageName) || target.primaryWindowId != windowId) return null;
                 return new byte[] {(byte) 0xFF, (byte) 0xD8, 1, 2, (byte) 0xFF, (byte) 0xD9};
             }
         )) {
@@ -383,9 +386,19 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             assertNull(withoutAttachment);
             assertEquals(1, captureCalls.get());
 
+            var otherApp = captureTarget("com.example.other", AlphaControlPolicy.ScreenProtection.ScreenClear);
+            var otherWindow = new AlphaAccessibilityService.CapturedObservation(1, clear.packageName, "", null,
+                clear.protection, 1, clear.primaryWindowId + 1, Collections.emptyList());
+            for (var switched : List.of(otherApp, otherWindow)) {
+                atRead.set(switched);
+                assertNull(chooseScreen(client, notesClear));
+            }
+            assertEquals(3, captureCalls.get());
+            atRead.set(clear);
+            assertNotNull(chooseScreen(client, notesClear));
             for (AlphaAccessibilityService.CapturedObservation unavailable : java.util.Arrays.asList(
                 null, captureTarget("", AlphaControlPolicy.ScreenProtection.ScreenClear),
-                captureTarget("com.example.other", AlphaControlPolicy.ScreenProtection.ScreenClear),
+                otherApp, otherWindow,
                 captureTarget(notesClear.packageName, AlphaControlPolicy.ScreenProtection.SecureFlag)
             )) {
                 visible.set(unavailable);
