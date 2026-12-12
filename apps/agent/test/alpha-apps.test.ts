@@ -764,6 +764,25 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     ]).toEqual(["Admitted", "Admitted", "RouteRefused"]);
   });
 
+  it("completes a recurring reminder from its reviewed notification only once (spec/app/reminders/alerts.md, \"Story: Alert on due reminders and act from the banner\")", async () => {
+    const store = new AlphaAppsStore({ now: () => Date.UTC(2026, 10, 24, 15) });
+    const routes = createAlphaAppsPlugin({ store, timeZone: "UTC" }).plugin.routes!;
+    const creation = await callRoute(routes, "POST", "/api/alpha/reminders/items", {
+      body: { title: "Stretch", dueDate: "2026-11-24", dueMinute: 14 * 60, alertMinutes: 0, recurrence: "daily" },
+    });
+    const { id, revision } = creation.body.item as ReminderItemRecord;
+    const complete = (expectedRevision: number) => callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/complete", {
+      params: { id }, body: { expectedRevision },
+    });
+    expect((await complete(0)).status).toBe(400);
+    expect((await complete(revision + 1)).status).toBe(409);
+    expect((await complete(revision)).status).toBe(200);
+    expect((await complete(revision)).status).toBe(409);
+    expect(store.getReminders().items.find((item) => item.id === id)).toMatchObject({
+      dueDate: "2026-11-25", revision: revision + 1, completed: false,
+    });
+  });
+
   it("reopens the reviewed Calendar reminder without firing its old task (spec/agent/index.md, \"A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder\")", async () => {
     const store = new AlphaAppsStore({ now: () => Date.UTC(2026, 10, 24, 15) });
     const { runtime, tasks, refusing } = makeFakeRuntime([]);

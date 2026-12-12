@@ -17,6 +17,7 @@ import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
 import android.Manifest
 import android.app.Activity
+import android.app.NotificationManager
 import android.content.Intent
 import android.media.RingtoneManager
 import android.net.Uri
@@ -62,8 +63,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
     private var openJob: Job? = null
     private var isActivityResumed by mutableStateOf(false)
     private var pendingRingtoneDraftVisit: Long? = null
-    private var hasRequestedNotificationPermission = false
-    private var ownsNotificationPrompt = false
+    private var notificationAccess by mutableStateOf(ClockNotificationAccess())
     private val screenMounts = ClockScreenMounts(::captureScreen)
     private val screenFrames = ClockScreenFrames { page ->
         screenMounts.visibleControls(page, rowViewportBottom())
@@ -74,8 +74,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) {
-        ownsNotificationPrompt = false
-        notificationPromptInFlight = false
+        refreshNotificationAccess()
     }
 
     private val ringtonePickerLauncher = registerForActivityResult(
@@ -112,10 +111,11 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
         openStorage(null)
 
         if (savedInstanceState != null) {
-            hasRequestedNotificationPermission = savedInstanceState.getBoolean(STATE_PERMISSION_REQUESTED, false)
+            notificationAccess = ClockNotificationAccess(requested = savedInstanceState.getBoolean(STATE_PERMISSION_REQUESTED))
             savedInstanceState.getString(STATE_SELECTED_TAB)?.let { savedTabName ->
                 ClockTab.entries.firstOrNull { it.name == savedTabName }?.let { store.selectTab(it) }
             }
+            if (savedInstanceState.getBoolean(STATE_POSTED_ALERT) && intent.action == null) handleIntent(intent)
         } else {
             handleIntent(intent)
         }
@@ -135,8 +135,6 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                 key(source) { AlertScreen(store, source, available, scheduler) }
             }
         }
-
-        if (savedInstanceState == null && !isFinishing) requestNotificationPermissionIfNeeded()
     }
 
     private fun openStorage(source: AlertSession?) {
@@ -202,13 +200,13 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                 }
             }
 
-            LaunchedEffect(uiState.ringingAlert, isActivityResumed) {
+            LaunchedEffect(uiState.ringingAlert, uiState.selectedTimer, isActivityResumed) {
                 val alert = uiState.ringingAlert
                 setShowWhenLocked(alert != null)
                 setTurnScreenOn(alert != null)
                 if (alert == null) {
                     ringer.stop()
-                } else if (ClockAlarmForegroundService.isRingingAlert(scheduler.wireId(alert.id))) {
+                } else if (ClockAlarmForegroundService.isRingingAlert(scheduler.wireId(alert.id), alert)) {
                     ringer.stop()
                 } else if (isActivityResumed) {
                     val startedService = ClockAlarmForegroundService.startRinging(
@@ -261,6 +259,13 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                 }
             }
 
+            fun respondToRing(snooze: Boolean) {
+                if (store !== this@ClockActivity.store || !isActivityResumed) return
+                if (!store.respondToRing(uiState.ringingAlert, snooze)) return
+                setShowWhenLocked(store.uiState.value.ringingAlert != null)
+                ringer.stop()
+            }
+
             CompositionLocalProvider(LocalClockScreenMounts provides screenMounts) {
                 ClockScreen(
                     uiState = uiState,
@@ -270,6 +275,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                     onNewAlarm = { store.openNewAlarmDraft() },
                     onEditAlarm = { store.openEditAlarmDraft(it) },
                     onToggleAlarm = { store.toggleAlarm(it) },
+                    onAcknowledgeMissed = { store.acknowledgeMissedAlarm(it) },
                     onDeleteAlarm = { store.deleteAlarm(it) },
                     onDraftTimeChange = store::updateAlarmDraftTime,
                     onDraftToggleDay = store::toggleAlarmDraftDay,
@@ -282,22 +288,8 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                     onFinishSnooze = store::finishSnooze,
                     onCloseAlarmDraft = { store.closeAlarmDraft(it) },
                     onSaveAlarmDraft = { store.saveAlarmDraft(it) },
-                    onDismissRinging = {
-                        uiState.ringingAlert?.let { alert ->
-                            setShowWhenLocked(false)
-                            AndroidClockAlertScheduler.cancelNotification(applicationContext, scheduler.wireId(alert.id))
-                        }
-                        ringer.stop()
-                        store.dismissRingingAlert()
-                    },
-                    onSnoozeRinging = {
-                        uiState.ringingAlert?.let { alert ->
-                            setShowWhenLocked(false)
-                            AndroidClockAlertScheduler.cancelNotification(applicationContext, scheduler.wireId(alert.id))
-                        }
-                        ringer.stop()
-                        store.snoozeRingingAlert()
-                    },
+                    onDismissRinging = { respondToRing(snooze = false) },
+                    onSnoozeRinging = { respondToRing(snooze = true) },
                     onOpenTimerCreator = { store.openTimerCreator() },
                     onCloseTimerCreator = store::closeTimerCreator,
                     onUpdateTimerCreator = store::updateTimerCreator,
@@ -318,6 +310,8 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                     onCitySearchChange = store::updateCitySearch,
                     onAddCity = { store.selectCity(it) },
                     onRemoveCity = { store.removeWorldCity(it) },
+                    notificationControl = notificationAccess.controlFor(uiState),
+                    onNotificationControl = ::selectNotificationControl,
                     onOpenExactAlarmSettings = ::openExactAlarmSettings,
                     onDismissStatusBanner = store::clearStatusBanner,
                 )
@@ -335,7 +329,16 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(STATE_SELECTED_TAB, store.uiState.value.selectedTab.name)
-        outState.putBoolean(STATE_PERMISSION_REQUESTED, hasRequestedNotificationPermission)
+        outState.putBoolean(STATE_PERMISSION_REQUESTED, notificationAccess.requested)
+        val address = AlertAddress.parse(intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_ID)) ?: return
+        if (address.ownerScope == activeSource?.ownerScope && intent.action == null) {
+            val selected = store.uiState.value.isSelectedRing(
+                address.itemId,
+                intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_KIND),
+                intent.getLongExtra(ClockAlertContract.EXTRA_OCCURRENCE, 0L),
+            )
+            outState.putBoolean(STATE_POSTED_ALERT, selected)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -354,10 +357,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
-        if (hasNotificationPermission()) {
-            ownsNotificationPrompt = false
-            notificationPromptInFlight = false
-        }
+        refreshNotificationAccess()
         store.reloadFromPersistence()
         store.tick()
         if (activeSource?.resident != null) sessionScope.launch { store.syncWithAgent() }
@@ -376,10 +376,6 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
     }
 
     override fun onDestroy() {
-        if (ownsNotificationPrompt && isFinishing) {
-            ownsNotificationPrompt = false
-            notificationPromptInFlight = false
-        }
         ringer.release()
         openJob?.cancel()
         sessionScope.cancel()
@@ -445,23 +441,35 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    private fun requestNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (hasNotificationPermission() || hasRequestedNotificationPermission || notificationPromptInFlight) {
-                return
-            }
-            hasRequestedNotificationPermission = true
-            ownsNotificationPrompt = true
-            notificationPromptInFlight = true
-            val launched = runCatching {
+    private fun refreshNotificationAccess() {
+        val granted = hasNotificationPermission()
+        val manager = getSystemService(NotificationManager::class.java)
+        val enabled = granted && manager?.areNotificationsEnabled() == true
+        val blockedChannel = enabled && manager?.notificationChannels?.any { channel ->
+            channel.importance == NotificationManager.IMPORTANCE_NONE && (
+                channel.id == ClockAlertContract.CHANNEL_ALARM ||
+                    channel.id == ClockAlertContract.CHANNEL_ALARM_VIBRATE ||
+                    channel.id == ClockAlertContract.CHANNEL_ALARM_RINGING
+                )
+        } == true
+        notificationAccess = notificationAccess.refreshed(granted, enabled, blockedChannel)
+    }
+
+    private fun selectNotificationControl(shown: ClockNotificationControl) {
+        if (!isActivityResumed || !hasWindowFocus() || isFinishing) return
+        val state = store.uiState.value
+        if (notificationAccess.controlFor(state) != shown) return
+        refreshNotificationAccess()
+        notificationAccess = notificationAccess.select(state, shown) ?: return
+        runCatching {
+            if (shown == ClockNotificationControl.REQUEST && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                true
-            }.getOrDefault(false)
-            if (!launched) {
-                ownsNotificationPrompt = false
-                notificationPromptInFlight = false
+            } else {
+                startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                })
             }
-        }
+        }.onFailure { refreshNotificationAccess() }
     }
 
     private fun extractPositiveIntExtra(intent: Intent, key: String): Int? {
@@ -494,17 +502,14 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
     }
 
     private fun openAlert(intent: Intent, alertId: String?) {
-        val alertKind = intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_KIND)
         if (!alertId.isNullOrBlank()) {
-            val state = store.uiState.value
-            if (alertKind == RingingAlert.Kind.TIMER.name) {
-                store.selectTab(ClockTab.TIMER)
-                return
-            }
-            if (state.alarms.any { it.id == alertId && it.isRinging }) {
+            val kind = intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_KIND)
+            if (kind != null || intent.hasExtra(ClockAlertContract.EXTRA_OCCURRENCE)) {
+                store.openRingingAlert(alertId, kind, intent.getLongExtra(ClockAlertContract.EXTRA_OCCURRENCE, 0L))
+            } else if (store.uiState.value.alarms.any { it.id == alertId && it.enabled }) {
                 store.selectTab(ClockTab.ALARMS)
-                return
             }
+            return
         }
 
         val daysExtra = intent.getIntegerArrayListExtra(AlarmClock.EXTRA_DAYS)
@@ -542,9 +547,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
 
     companion object {
         private const val STATE_SELECTED_TAB = "clock_selected_tab"
+        private const val STATE_POSTED_ALERT = "clock_posted_alert"
         private const val STATE_PERMISSION_REQUESTED = "clock_notification_permission_requested"
-
-        @Volatile
-        private var notificationPromptInFlight = false
     }
 }

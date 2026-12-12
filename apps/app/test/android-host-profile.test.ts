@@ -1,11 +1,12 @@
 // spec/app/image/index.md, "Story: Stage Alpha into an image"
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildSuiteOutputs, loadSuiteRegistry } from "../android/suite/generate-suite.ts";
 import { production, signInCallbackPath, updateManifestUrl } from "../capacitor.config.ts";
-import { carriesTelegramRegistration, environment, hostProfile, requiredClasses, telegramRegistrationProblem, telegramRegistrationWarning } from "../scripts/android.ts";
+import { carriesTelegramRegistration, environment, hostProfile, requiredClasses, runtimeArchiveFetch, telegramRegistrationProblem, telegramRegistrationWarning } from "../scripts/android.ts";
 
 const appDir = join(import.meta.dirname, "..");
 
@@ -18,6 +19,57 @@ function manifestPlaceholderRefs(file: string): string[] {
 }
 
 describe("Android host profile manifest placeholders and flavors (spec/app/image/index.md, \"Story: Stage Alpha into an image\")", () => {
+  it("reuses only the pinned runtime archive and replaces corrupt bytes on a successful retry", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "alpha-runtime-"));
+    const url = new URL("https://downloads.example.test/arm64.zip");
+    const archiveSha256 = createHash("sha256").update("locked").digest("hex");
+    const pins = [{ url: url.href, archiveSha256 }];
+    const requests: Parameters<typeof fetch>[] = [];
+    let reply = "locked";
+    let status = 200;
+    const download: typeof fetch = (...args) => {
+      requests.push(args);
+      return Promise.resolve(new Response(reply, { status }));
+    };
+    const fetchArchive = runtimeArchiveFetch(pins, dir, download);
+    const get = async () => (await fetchArchive(url, { method: "GET" })).text();
+    try {
+      status = 503;
+      expect((await fetchArchive(url, { method: "GET" })).status).toBe(503);
+      expect(readdirSync(dir)).toEqual([]);
+      status = 200;
+      reply = "wrong";
+      expect(await get()).toBe("wrong");
+      expect(readdirSync(dir)).toEqual([]);
+      reply = "locked";
+      expect(await get()).toBe("locked");
+      expect(readdirSync(dir)).toEqual([archiveSha256]);
+      expect(await get()).toBe("locked");
+      expect(requests).toEqual(Array(3).fill([url, { method: "GET" }]));
+      const signal = AbortSignal.abort();
+      await expect(fetchArchive(url, { method: "GET", signal })).rejects.toThrow();
+      writeFileSync(join(dir, archiveSha256), "damaged");
+      expect(await get()).toBe("locked");
+      expect(readFileSync(join(dir, archiveSha256), "utf8")).toBe("locked");
+      expect(requests).toHaveLength(4);
+      reply = "new";
+      expect(await (await fetchArchive(url, { method: "POST" })).text()).toBe("new");
+      expect(await (await fetchArchive(new URL("other", url), { method: "GET" })).text()).toBe("new");
+      const next = [{ url: url.href, archiveSha256: createHash("sha256").update("new").digest("hex") }];
+      expect(await (await runtimeArchiveFetch(next, dir, download)(url, { method: "GET" })).text()).toBe("new");
+      expect(requests).toHaveLength(7);
+      expect(await get()).toBe("locked");
+      expect(requests).toHaveLength(7);
+      expect(await (await fetchArchive(url.href, { method: "GET" })).text()).toBe("locked");
+      const request = new Request(url, { headers: { Range: "bytes=1-2" } });
+      expect(await (await fetchArchive(request, { method: "GET" })).text()).toBe("new");
+      expect(requests).toHaveLength(8);
+      expect(requests.at(-1)?.[0]).toBe(request);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("supplies every manifest placeholder required by main, launcher, and core Android manifests, deduplicates BuildConfig fields, and configures headless core flavor", () => {
     const profile = hostProfile();
     const placeholders = profile.manifestPlaceholders as Record<string, string>;

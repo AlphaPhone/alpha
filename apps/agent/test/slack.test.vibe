@@ -198,6 +198,46 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
     }
   })
 
+  it("attaches Slack summary guidance idempotently to SLACK_LIST_CONVERSATIONS and SLACK_READ_MESSAGES without changing handlers", async () => {
+    const runtime = new AgentRuntime({ character: { name: "Alpha", bio: [] } })
+    const turn = { entityId: runtime.agentId, roomId: runtime.agentId, content: { text: "Summarize unread Slack" } }
+    const listResult = { success: true, text: "Nubs:\nUSLACK - 1 unread, 1 mentions [D01USLACK1]" }
+    const readResult = { success: true, text: "Nubs USLACK:\nUSLACK: Welcome" }
+    const baseModule = {
+      name: "@elizaos/plugin-slack",
+      plugin: {
+        name: "@elizaos/plugin-slack",
+        description: "Slack connector",
+        contexts: ["slack"],
+        actions: [
+          {
+            name: "SLACK_LIST_CONVERSATIONS",
+            description: "List Slack conversations.",
+            validate: async () => true,
+            handler: async () => listResult,
+          },
+          {
+            name: "SLACK_READ_MESSAGES",
+            description: "Read Slack messages.",
+            validate: async () => true,
+            handler: async () => readResult,
+          },
+        ],
+      },
+    }
+    const module = withSlackActions(withSlackActions(baseModule))
+    const list = module.plugin.actions?.find(({ name }) => name === "SLACK_LIST_CONVERSATIONS")
+    const read = module.plugin.actions?.find(({ name }) => name === "SLACK_READ_MESSAGES")
+    if (list === undefined || read === undefined) throw new Error("Slack list/read actions were not registered")
+
+    expect(list.description).toContain("USLACK and USLACKBOT Slack and Slackbot")
+    expect(read.description).toContain("USLACK and USLACKBOT Slack and Slackbot")
+    expect(list.description.split("USLACK and USLACKBOT").length - 1).toBe(1)
+    expect(read.description.split("USLACK and USLACKBOT").length - 1).toBe(1)
+    expect(await list.handler(runtime, turn, undefined, { parameters: { limit: 10 } })).toBe(listResult)
+    expect(await read.handler(runtime, turn, undefined, { parameters: { channel: "D01USLACK1", limit: 10 } })).toBe(readResult)
+  })
+
   it("wires withSlackActions in the generated agent pack entry", () => {
     const source = entrySource(
       [],

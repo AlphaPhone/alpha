@@ -1286,6 +1286,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["notes-editor", "Note editor"],
     ["notes-editor-analysis", "Note analysis"],
     ["notes-editor-options", "Note options"],
+    ["notes-move", "Move to folder"],
     ["notes-folder-draft", "New folder"],
     ["notes-list", "Notes"],
     ["notes-list-options", "Notes options"],

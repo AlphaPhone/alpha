@@ -62,6 +62,13 @@ fun BroadcastReceiver.dispatchAlert(
     wireId: String?,
     action: String,
     deliver: (ownerScope: String?, itemId: String?) -> Unit,
+) = dispatchAlertWithAgent(context, wireId, action) { owner, id, _ -> deliver(owner, id) }
+
+fun BroadcastReceiver.dispatchAlertWithAgent(
+    context: Context,
+    wireId: String?,
+    action: String,
+    deliver: suspend (ownerScope: String?, itemId: String?, agent: BinderBrokerProbe?) -> Unit,
 ) {
     val rescheduleAll = rescheduleAlerts(action)
     val address = if (rescheduleAll) null else AlertAddress.parse(wireId) ?: return
@@ -70,7 +77,7 @@ fun BroadcastReceiver.dispatchAlert(
     CoroutineScope(alertIo).launch {
         try {
             if (address?.ownerScope == null) {
-                deliver(null, address?.itemId)
+                deliver(null, address?.itemId, null)
                 if (!rescheduleAll) return@launch
             }
             val probe = AndroidBinderBrokerProbe(app)
@@ -80,7 +87,7 @@ fun BroadcastReceiver.dispatchAlert(
                 if ((rescheduleAll || address?.ownerScope == active.ownerScope) &&
                     probe.isConnected && probe.alertSession.value === active
                 ) {
-                    deliver(active.ownerScope, address?.itemId)
+                    deliver(active.ownerScope, address?.itemId, active.resident?.let(probe::forSession))
                 }
             } finally {
                 probe.unbind()

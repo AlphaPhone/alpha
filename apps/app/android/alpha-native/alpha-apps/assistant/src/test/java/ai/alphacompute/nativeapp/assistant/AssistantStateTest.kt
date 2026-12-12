@@ -139,14 +139,18 @@ class AssistantStateTest {
     fun publicationRequiresBothCallbacksAndRejectsALateSnapshotAfterRapidPaneSwitches() {
         for (topFirst in listOf(true, false)) {
             var clears = 0
-            val screen = AssistantScreenVisit { clears++ }
+            var dock = false
+            val screen = AssistantScreenVisit({ dock = it }) { clears++ }
             if (topFirst) screen.foreground(true) else screen.resume()
             assertNull(screen.token)
+            assertFalse(dock)
             if (topFirst) screen.resume() else screen.foreground(true)
+            assertTrue(dock)
             val first = requireNotNull(screen.token)
             screen.foreground(true)
             assertTrue(screen.current(first))
             screen.foreground(false)
+            assertFalse(dock)
             assertTrue(screen.resumed)
             assertFalse(screen.current(first))
             assertFalse(screen.current(null))
@@ -156,7 +160,9 @@ class AssistantStateTest {
             val second = requireNotNull(screen.token)
             assertFalse(screen.current(first))
             assertTrue(screen.current(second))
+            assertTrue(dock)
             screen.pause()
+            assertFalse(dock)
             screen.pause()
             screen.resume()
             assertNull(screen.token)

@@ -12,9 +12,14 @@ import { bindCommand, type CommandBinding, CommandBindingSchema, matchesCommand,
 import { accountIsInFront, AccountWrites, billingSubscription, type Buyer, buyerOf, sameBuyer, signInOf } from "./profile.vibe"
 
 type Choice = "Upgrade" | "Downgrade" | "Cancel" | "Keep"
-type Selection = { readonly choice: Choice; readonly buyer: Buyer; readonly subscription: SnapshotSubscription }
-type Work = { readonly attempt: number; readonly action: PlanAction }
-type Payment = { readonly buyer: Buyer; readonly command: SubscriptionCommand }
+type Selection = { readonly choice: Choice | "Portal"; readonly buyer: Buyer; readonly subscription: SnapshotSubscription }
+type Work = { readonly attempt: number; readonly action: PlanAction; readonly catalogTicket?: number }
+type Payment = {
+  readonly buyer: Buyer
+  readonly command: SubscriptionCommand
+  readonly ticket?: number
+  readonly visit?: number
+}
 
 export interface ChangeReview {
   readonly selection?: Selection
@@ -65,7 +70,7 @@ effect function liveSelection(selection: Pick<Selection, "buyer" | "subscription
     sameBuyer(buyer, try reviewedBuyer(cloud))
 }
 
-const directionOf = (choice: Choice): PlanDirection | undefined =>
+const directionOf = (choice: Selection["choice"]): PlanDirection | undefined =>
   choice === "Upgrade" ? "upgrade" : choice === "Downgrade" ? "downgrade" : undefined
 
 const billingAuthorityKey = "alpha/account/plan-change-authority"
@@ -120,6 +125,15 @@ export effect function manageSubscription(buyer: Buyer, subscription: SnapshotSu
     return try contained(machine.send({ type: "manageBilling", signIn: signInOf(buyer), origin: "ByOwner",
       elsewhere: false, eligible: true, now: untimed }), "opening subscription billing")
   })
+}
+
+/** Ask for fresh account proof without staging a plan change or a payment. */
+export effect function requestPortalVerification(buyer: Buyer, subscription: SnapshotSubscription) {
+  const machine = try Change.Machine
+  if (!(try accountIsInFront) || (try changeIsOpen())) return
+  try (try BillingSession).retire()
+  try (try ChangeReviewPort).set({ selection: { choice: "Portal", buyer, subscription } })
+  try contained(machine.send({ type: "askToVerify", member: true, authorized: false }), "confirming the portal owner")
 }
 
 /** Elect a control for the exact displayed subscription. The effect is still guarded by the server's fresh session. */
@@ -217,7 +231,7 @@ effect function submit(attempt: number): Change.Event!!(Inputs | Attempts) {
   if ((try shelf.get()).selection !== select || !Change.canConcluded(current, attempt) || !sameBuyer(owner, after)) return { ...missing, result: "NotKnown" }
   if (verdict.result === "NotAuthorized") try (try BillingSession).retire()
   if (verdict.result === "PayNeeded" && verdict.command !== undefined) {
-    try shelf.set({ selection: select, payment: { buyer: owner, command: verdict.command } })
+    try shelf.set({ selection: select, payment: { buyer: owner, command: verdict.command, ticket: work.catalogTicket } })
   } else {
     try shelf.set({ selection: select })
     if (verdict.result !== "NotKnown") {
@@ -250,7 +264,8 @@ export effect function confirmReviewedChange(): boolean!!Inputs {
     }
     const now = try Clock.currentTimeMillis
     if (view.quote === undefined || !sameBuyer(view.quote.buyer, buyer) || !Change.canConfirmChange(state, now, authorized)) return false
-    try shelf.stage({ attempt: state.attempt.id + 1, action: { tag: "Change", quote: view.quote } })
+    const catalogTicket = (try (try Billing.Machine).get()).offers.ticket
+    try shelf.stage({ attempt: state.attempt.id + 1, action: { tag: "Change", quote: view.quote }, catalogTicket })
     return try contained(machine.send({ type: "confirmChange", now: untimed, authorized }), "confirming the exact quote")
   })
 }
@@ -283,6 +298,14 @@ export effect function settleBillingVerification(typed: string, factor?: "sms" |
   if (result.tag !== "Verified") return result
   return try (try AccountWrites).admission.withPermits(1)(effect {
     if (selected !== (try shelf.get()).selection || (try holdingAccount()) || !(try liveSelection(selected))) return { tag: "Unavailable" } as const
+    if (selected.choice === "Portal") {
+      const billing = try Billing.Machine
+      const state = try billing.get()
+      if (state.goal === "Portal" && state.notice === "BrowserUnopened") try ignore(billing.send({ type: "dismissNotice" }))
+      try shelf.set({})
+      try ignore((try Change.Machine).send({ type: "dismissNotice" }))
+      return result
+    }
     if (selected.choice === "Cancel") {
       const machine = try Change.Machine
       return (try contained(machine.send({ type: "askCancel", member: true, ending: selected.subscription.cancelAtPeriodEnd, elsewhere: false }), "restoring the cancellation review"))
@@ -292,16 +315,52 @@ export effect function settleBillingVerification(typed: string, factor?: "sms" |
   })
 }
 
-export effect function payInvoice(): void!!Inputs {
+// spec/app/account/billing.md, "A payment a plan change needs opens Stripe's invoice page"
+export effect function payInvoice(attempt: number, ticket?: number): void!!Inputs {
+  try (try AccountWrites).admission.withPermits(1)(effect {
+    const shelf = try ChangeReviewPort
+    const view = try shelf.get()
+    const payment = view.payment
+    const change = try (try Change.Machine).get()
+    if (!payment || change.attempt.id !== attempt || (!change.unsettled && change.notice !== "FinishPayment")
+        || (ticket === undefined && payment.visit !== undefined) || !(try accountIsInFront) || (try holdingAccount())) return
+    const billing = try Billing.Machine
+    const state = try billing.get()
+    if (state.offers.status !== "Loaded" || state.offers.ticket !== (ticket ?? payment.ticket)
+        || !Billing.canPayInvoice(state, untimed)) return
+    if (Billing.canDismissNotice(state)) try ignore(billing.send({ type: "dismissNotice" }))
+    try shelf.set({ ...view, payment: { ...payment, visit: state.visit.number + 1 } })
+    if (!(try contained(billing.send({ type: "payInvoice", now: untimed }), "starting the invoice visit"))) try shelf.set(view)
+  })
+}
+
+/** A payment link is usable only for its original command, sign-in and open visit. */
+export effect function openPlanInvoice(visit: number, displayed: () => boolean): void!!Inputs {
+  const billing = try Billing.Machine
   const shelf = try ChangeReviewPort
-  const payment = (try shelf.get()).payment
-  if (payment === undefined || !(try accountIsInFront)) return
   const cloud = try Cloud
-  if (!sameBuyer(payment.buyer, try reviewedBuyer(cloud))) return
-  const invoice = try readInvoice((request) => cloud.callBillingFor(request, payment.buyer.credentialId), payment.command)
-  if (invoice === undefined || (try shelf.get()).payment !== payment || !(try accountIsInFront) ||
-      !sameBuyer(payment.buyer, try reviewedBuyer(cloud))) return
-  try openCloudInvoice(invoice)
+  const payment = (try shelf.get()).payment
+  const active = effect {
+    const state = try billing.get()
+    return state.goal === "Pay" && Billing.canReturned(state, visit, 0, "", untimed)
+  }
+  if (!(try active)) return
+  const opened = effect {
+    if (payment?.visit !== visit) return false
+    const { buyer, command } = payment
+    const current = effect {
+      const binding = try pendingCommand()
+      return binding?.owner === buyer.credentialId && matchesCommand(command, binding) &&
+        sameBuyer(buyer, try reviewedBuyer(cloud)) && (try accountIsInFront) &&
+        (try shelf.get()).payment === payment && (try active) && displayed()
+    }
+    if (!(try current)) return false
+    const invoice = try readInvoice((request) => cloud.callBillingFor(request, buyer.credentialId), command)
+    return invoice !== undefined && (try current) && (try openCloudInvoice(invoice))
+  }
+  if (!(try opened) && (try active)) {
+    try contained(billing.send({ type: "unopened", visit, signIn: 0, session: "", now: untimed }), "leaving unopened invoice")
+  }
 }
 
 /** Check the exact retained request through the owner's read-only command history. */
@@ -333,7 +392,10 @@ export effect function checkPlanChange(refresh: () => void, fromOwner?: Buyer) {
       if (saved?.owner !== binding.owner || saved.commandId !== binding.commandId ||
           !(try accountIsInFront) || !sameBuyer(buyer, try reviewedBuyer(cloud))) return
       const shelf = try ChangeReviewPort
-      try shelf.set({ ...(try shelf.get()), payment: { buyer, command: payment } })
+      const view = try shelf.get()
+      if (view.payment && sameBuyer(buyer, view.payment.buyer) && matchesCommand(view.payment.command, binding)) return
+      try shelf.set({ ...view, payment: { buyer, command: payment } })
+      try sync(refresh)
     })
     return
   }
@@ -359,12 +421,12 @@ export effect function checkPlanChange(refresh: () => void, fromOwner?: Buyer) {
 }
 
 function effects(refresh: () => void) {
-  return (fx: Change.Effect): Job<Change.Event, Inputs | Attempts, []> => match (fx) {
+  return (fx: Change.Effect, moved: Change.Moved): Job<Change.Event, Inputs | Attempts, []> => match (fx) {
     when { tag: "AskQuote", let ticket, let revision }: answer("review subscription quote", quote(ticket, revision), { type: "quoted", ticket, ok: false, quote: 0, ends: 0 });
     when { tag: "ConfirmChange", let attempt }: answer("send plan change", submit(attempt), { type: "concluded", attempt, result: "NotKnown" });
     when { tag: "CancelAtEnd", let attempt }: answer("send plan cancellation", submit(attempt), { type: "concluded", attempt, result: "NotKnown" });
     when { tag: "KeepGoing", let attempt }: answer("send plan continuation", submit(attempt), { type: "concluded", attempt, result: "NotKnown" });
-    when { tag: "PayInvoice" }: run("open exact Stripe invoice", payInvoice());
+    when { tag: "PayInvoice" }: run("start invoice visit", payInvoice(moved.state.attempt.id));
     when { tag: "VerifyOwner" }: run("show owner verification", Effect.void);
     when { tag: "CheckPlan" }: run("refresh subscription", effect { try sync(refresh); try checkPlanChange(refresh) });
   }

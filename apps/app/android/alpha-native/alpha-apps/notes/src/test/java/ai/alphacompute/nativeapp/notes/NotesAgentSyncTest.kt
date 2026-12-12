@@ -661,6 +661,7 @@ class NotesAgentSyncTest {
         return NotesAgentOpenHandler.apply(store, verified, brokerWaitTimeoutMs = 0)
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     fun accountCacheWaitsForFreshFormatAndLinksStayOwnerOnlyAcrossAllAgentEntrypoints() = runTest {
         val link = noteRow("clip-1", "Travel", "", ""","format":{"kind":"link","data":{"url":"https://example.org"}}""")
@@ -698,6 +699,12 @@ class NotesAgentSyncTest {
         assertNull(context.focusedEntityId)
         assertTrue(listOf(clip.id, clip.title, clip.body).none(context.toBoundedSnapshotJson()::contains))
         assertNull(offer(NotesScreenControl.TITLE, NotesScreenControl.BODY, NotesScreenControl.BACK))
+        val moving = requireNotNull(store.showMoveSheet(clip.id)?.moveSheet)
+        frames.listCoverChanged(moving, true)
+        assertTrue(NotesContextBuilder.fromState(store.uiState.value).sensitive)
+        assertNull(offer(NotesScreenControl.CLOSE_MOVE, NotesScreenControl.TITLE))
+        store.showMoveSheet(null)
+        frames.listCoverChanged(moving, false)
         store.addToChecklist(clip.id)
         store.addChecklistItem(clip.id, "item")
         assertEquals(clip, store.uiState.value.editingNote)

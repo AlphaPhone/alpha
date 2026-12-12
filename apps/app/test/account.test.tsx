@@ -603,6 +603,44 @@ describe("Account", () => {
     await reviewAndChoosePro(runtime, signIn);
   };
 
+  // spec/app/account/billing.md, "Story: Pay in the browser"
+  it.each(["offer", "session"] as const)("keeps the reserved checkout while waiting for the %s", async (stage) => {
+    const { runtime, scene } = await bootFreeAccount();
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    const request = "/api/v1/subscriptions/checkout";
+    const held = Promise.withResolvers<void>();
+    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "askOffers", signIn })));
+    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
+    if (stage === "offer") scene.holdSnapshot = held.promise;
+    else scene.holdAccountReply = { target: request, wait: held.promise };
+    const read = () => runtime.runPromise(Billing.Machine.use((m) => m.get()));
+    try {
+      await reviewAndChoosePro(runtime, signIn);
+      await vi.waitFor(() => expect(stage === "offer" ? scene.holdSnapshot : scene.holdAccountReply).toBeUndefined());
+      const before = await read();
+      expect(before.visit.open).toBe(true);
+      expect(before.pending).toBe(true);
+      expect(Billing.canStopWaiting(before, scene.now)).toBe(false);
+      expect(Billing.canCheckPayment(before, scene.now)).toBe(false);
+      expect(Billing.canResumed(before, scene.now)).toBe(false);
+      expect(scene.openedExternalUrls).toEqual([]);
+      expect(scene.billingRequests).toHaveLength(stage === "offer" ? 0 : 1);
+      const timeout = before.visit.at + Billing.visitLimit + 1;
+      expect(Billing.canVisitTimedOut(before, timeout)).toBe(true);
+      const expired = Billing.visitTimedOut(before, timeout).state;
+      expect(expired).toMatchObject({ visit: { open: false }, pending: true, unsettled: true, notice: "ConfirmUnknown" });
+      expect(Billing.canCheckoutOpened(expired, before.visit.number, signIn, "late", "session", before.pendingEnds, timeout)).toBe(false);
+      expect(Billing.quiet(Billing.planAnswered(expired))).toBe(false);
+    } finally {
+      held.resolve();
+    }
+    await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://checkout.stripe.com/session/cs_1"]));
+    expect(scene.billingRequests.map((entry) => entry.target)).toEqual([request]);
+    const opened = await read();
+    expect(Billing.canStopWaiting(opened, scene.now)).toBe(true);
+    expect(Billing.canCheckPayment(opened, scene.now)).toBe(true);
+  });
+
   it.each(["completed", "expired"] as const)('ends a %s checkout confirmed on resume before the browser returns (spec/app/account/billing.md, "Story: Pay in the browser")', async (confirmCheckoutStatus) => {
     const { scene, runtime } = await bootFreeAccount({ confirmCheckoutStatus });
     const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
@@ -679,6 +717,20 @@ describe("Account", () => {
   });
 
   // spec/app/account/billing.md, "Story: Pay in the browser"
+  it('offers sign-in on a fresh-session refusal without reopening Stripe (spec/app/account/billing.md, "Only the signed-in owner can open the billing portal for an eligible account")', async () => {
+    const { alpha, scene, runtime } = await bootFreeAccount({ portalStatus: 428 });
+    await openAccountTab(alpha, "Billing");
+    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
+    await press("Manage billing");
+    await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.notice === "BrowserUnopened");
+    await vi.waitFor(() => expect(button("Sign in again")).toBeDefined());
+    expect(document.body.textContent).not.toContain("Could not open Stripe billing. Try again.");
+    await press("Sign in again");
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose");
+    expect(scene.billingRequests).toHaveLength(1);
+    expect(scene.openedExternalUrls).toEqual([]);
+  });
+
   it("shows the Stripe portal only with evidence of a billing customer", async () => {
     const { alpha, runtime, scene } = await bootFreeAccount({ invoices: [] });
     await openAccountTab(alpha, "Billing");
@@ -692,7 +744,13 @@ describe("Account", () => {
     await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
     await press("Manage billing");
     await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://billing.stripe.com/portal"]));
-    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "resumed", now: untimed })));
+    // spec/app/account/billing.md, "Coming back to Alpha with a visit open confirms and checks once for that visit"
+    const priorRead = (await runtime.runPromise(Plan.Machine.use((m) => m.get()))).check.ticket;
+    await seen(false);
+    scene.checkout = { returned: "cs_old" };
+    await seen(true);
+    await vi.waitFor(() => expect(scene.checkout?.returned).toBeNull());
+    await vi.waitFor(async () => expect((await runtime.runPromise(Plan.Machine.use((m) => m.get()))).check.ticket).toBe(priorRead + 1));
     await waitFor(runtime, Billing.Machine, (b) => !b.visit.open);
     expect(scene.billingRequests).toHaveLength(1);
   });
@@ -2617,10 +2675,26 @@ describe("Account", () => {
     await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && !b.pending && b.notice === "CheckoutUnavailable");
     scene.checkoutStatus = "open";
 
+    const refuse = Promise.withResolvers<void>();
+    const refresh = Promise.withResolvers<void>();
     scene.checkoutStatusCode = 503;
-    await reviewAndChoosePro(runtime, signIn);
-    await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.pending && b.notice === "ConfirmUnknown");
-    await vi.waitFor(() => expect(document.body.textContent).toContain("Rechecking plan…"));
+    scene.holdAccountReply = { target: "/api/v1/subscriptions/checkout", wait: refuse.promise };
+    try {
+      await reviewAndChoosePro(runtime, signIn);
+      await vi.waitFor(() => expect(scene.holdAccountReply).toBeUndefined());
+      await vi.waitFor(() => expect(document.body.textContent).toContain("Opening Stripe…"));
+      expect(document.body.textContent).not.toContain("Check status");
+      scene.holdSnapshot = refresh.promise;
+      refuse.resolve();
+      await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.pending && b.unsettled && b.notice === "ConfirmUnknown");
+      await vi.waitFor(() => expect(document.body.textContent).toContain("Rechecking plan…"));
+    } finally {
+      refuse.resolve();
+      refresh.resolve();
+    }
+    await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.pending && !b.unsettled && b.notice === "ConfirmUnknown");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Payment status unconfirmed"));
+    expect(document.body.textContent).not.toContain("Rechecking plan…");
     const manage = await runtime.runPromise(Effect.exit(Billing.Machine.use((m) => m.send({
       type: "manageBilling", eligible: true, signIn, origin: "ByOwner", elsewhere: false, now: untimed,
     }))));

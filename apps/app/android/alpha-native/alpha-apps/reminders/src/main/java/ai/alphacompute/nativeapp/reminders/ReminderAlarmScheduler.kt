@@ -1,7 +1,7 @@
 package ai.alphacompute.nativeapp.reminders
 
 import ai.alphacompute.nativeapp.common.ipc.AlertAddress
-import ai.alphacompute.nativeapp.common.ipc.dispatchAlert
+import ai.alphacompute.nativeapp.common.ipc.dispatchAlertWithAgent
 import android.Manifest
 import android.app.AlarmManager
 import android.app.NotificationChannel
@@ -33,12 +33,19 @@ interface ReminderAlarmScheduler {
     }
 }
 
+internal enum class ReminderBannerAction(val broadcast: String) {
+    COMPLETE(ReminderAlarmContract.ACTION_NOTIFICATION_COMPLETE),
+    SNOOZE(ReminderAlarmContract.ACTION_NOTIFICATION_SNOOZE),
+    DISMISS(ReminderAlarmContract.ACTION_NOTIFICATION_DISMISS),
+}
+
 object ReminderAlarmContract {
     const val CHANNEL_ID = "alpha_reminders_due"
     const val CHANNEL_NAME = "Reminders"
     const val ACTION_ALARM_FIRE = "ai.alphacompute.native.reminders.ACTION_ALARM_FIRE"
     const val ACTION_NOTIFICATION_COMPLETE = "ai.alphacompute.native.reminders.ACTION_NOTIFICATION_COMPLETE"
     const val ACTION_NOTIFICATION_SNOOZE = "ai.alphacompute.native.reminders.ACTION_NOTIFICATION_SNOOZE"
+    const val ACTION_NOTIFICATION_DISMISS = "ai.alphacompute.native.reminders.ACTION_NOTIFICATION_DISMISS"
     const val EXTRA_REMINDER_ID = "reminder_id"
     const val EXTRA_REVISION = "reminder_revision"
     const val EXTRA_OCCURRENCE = "reminder_occurrence"
@@ -52,7 +59,42 @@ object ReminderAlarmContract {
     }
 
     fun matchesBanner(item: ReminderItem, revision: Int, occurrence: Long): Boolean =
-        !item.completed && item.revision == revision && item.notifiedAtMs == occurrence
+        !item.completed && revision in 1 until Int.MAX_VALUE && occurrence > 0L &&
+            item.revision == revision && item.notifiedAtMs == occurrence
+
+    internal suspend fun applyBanner(
+        action: ReminderBannerAction,
+        saved: ReminderItem,
+        revision: Int,
+        occurrence: Long,
+        now: Long,
+        zone: ZoneId,
+        persistence: RemindersPersistence,
+        scheduler: ReminderAlarmScheduler,
+        agent: RemindersAgentClient?,
+    ) {
+        if (!matchesBanner(saved, revision, occurrence) || agent?.isLive == false) return
+        val updated = when (action) {
+            ReminderBannerAction.COMPLETE -> complete(saved, now)
+            ReminderBannerAction.SNOOZE -> snooze(saved, maxOf(now, occurrence), DEFAULT_SNOOZE_MINUTES)
+            ReminderBannerAction.DISMISS -> saved.copy(
+                notifiedAtMs = maxOf(now, occurrence),
+                updatedAtMs = now,
+                revision = revision + 1,
+            )
+        }
+        if (action == ReminderBannerAction.SNOOZE &&
+            updated.snoozedUntilMs?.let(ReminderTimeMath::isValidSnooze) != true
+        ) return
+        if (!persistence.replaceCurrentItem(saved, updated)) return
+        if (action == ReminderBannerAction.DISMISS) scheduler.cancel(saved.id) else scheduler.sync(updated, now, zone)
+        if (agent == null || persistence.loadRevisions().items[saved.id] != revision) return
+        val receipt = agent.syncBanner(action, saved, updated) ?: return
+        if (!agent.isLive || !persistence.replaceCurrentItem(updated, receipt, confirmed = true)) return
+        if (ReminderTimeMath.alertTriggerMs(receipt, zone) != ReminderTimeMath.alertTriggerMs(updated, zone)) {
+            scheduler.sync(receipt, now, zone)
+        }
+    }
 
     fun complete(item: ReminderItem, now: Long): ReminderItem {
         val nextDate = item.dueDate?.let { ReminderTimeMath.advanceRecurrenceDate(it, item.recurrence) }
@@ -134,7 +176,7 @@ class AndroidReminderAlarmScheduler(
             manager.createNotificationChannel(channel)
         }
 
-        private fun clearNotification(context: Context, id: String) {
+        internal fun clearNotification(context: Context, id: String) {
             context.getSystemService(NotificationManager::class.java)?.cancel(id, ReminderAlarmContract.requestCodeFor(id))
         }
 
@@ -157,12 +199,20 @@ class AndroidReminderAlarmScheduler(
 class ReminderAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
-        dispatchAlert(context, intent.getStringExtra(ReminderAlarmContract.EXTRA_REMINDER_ID), action) { owner, id ->
-            handle(context.applicationContext, intent, action, owner, id)
+        val wireId = intent.getStringExtra(ReminderAlarmContract.EXTRA_REMINDER_ID)
+        dispatchAlertWithAgent(context, wireId, action) { owner, id, probe ->
+            handle(context.applicationContext, intent, action, owner, id, probe?.let(::RemindersAgentClient))
         }
     }
 
-    private fun handle(appContext: Context, intent: Intent, action: String, owner: String?, itemId: String?) {
+    private suspend fun handle(
+        appContext: Context,
+        intent: Intent,
+        action: String,
+        owner: String?,
+        itemId: String?,
+        agent: RemindersAgentClient?,
+    ) {
         val database = AlphaRemindersDatabase(appContext, owner)
         val persistence = SqliteRemindersPersistence(database)
         val scheduler = AndroidReminderAlarmScheduler(appContext, owner)
@@ -173,8 +223,7 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                 scheduler.syncAll(persistence.loadItems(), now, zone)
                 return
             }
-            val id = itemId
-            val saved = persistence.loadItems().firstOrNull { it.id == id } ?: return
+            val saved = persistence.loadItem(itemId) ?: return
             if (action == ReminderAlarmContract.ACTION_ALARM_FIRE) {
                 if (!ReminderAlarmContract.canFire(saved, now, zone)) return
                 val ringing = saved.copy(notifiedAtMs = now)
@@ -183,21 +232,18 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                     title = "Alpha reminder",
                     notes = "Open Reminders to view",
                 )
-                if (postDueNotification(appContext, notification)) persistence.upsertItem(ringing)
+                if (postDueNotification(appContext, notification) && !persistence.replaceCurrentItem(saved, ringing)) {
+                    AndroidReminderAlarmScheduler.clearNotification(appContext, notification.id)
+                }
                 return
             }
-            val revision = intent.getIntExtra(ReminderAlarmContract.EXTRA_REVISION, -1)
-            val occurrence = intent.getLongExtra(ReminderAlarmContract.EXTRA_OCCURRENCE, -1L)
-            if (!ReminderAlarmContract.matchesBanner(saved, revision, occurrence)) return
-            val updated = when (action) {
-                ReminderAlarmContract.ACTION_NOTIFICATION_COMPLETE -> ReminderAlarmContract.complete(saved, now)
-                ReminderAlarmContract.ACTION_NOTIFICATION_SNOOZE -> ReminderAlarmContract.snooze(
-                    saved, maxOf(now, occurrence), ReminderAlarmContract.DEFAULT_SNOOZE_MINUTES,
-                )
-                else -> return
-            }
-            persistence.upsertItem(updated)
-            scheduler.sync(updated, now, zone)
+            val control = ReminderBannerAction.entries.firstOrNull { it.broadcast == action } ?: return
+            ReminderAlarmContract.applyBanner(
+                control, saved,
+                intent.getIntExtra(ReminderAlarmContract.EXTRA_REVISION, -1),
+                intent.getLongExtra(ReminderAlarmContract.EXTRA_OCCURRENCE, -1L),
+                now, zone, persistence, scheduler, agent,
+            )
         } finally {
             database.close()
         }
@@ -232,11 +278,11 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val completePending = PendingIntent.getBroadcast(
+        fun control(button: ReminderBannerAction) = PendingIntent.getBroadcast(
             context,
-            notificationId + 1,
+            notificationId,
             Intent(context, ReminderAlarmReceiver::class.java).apply {
-                action = ReminderAlarmContract.ACTION_NOTIFICATION_COMPLETE
+                action = button.broadcast
                 data = identity
                 putExtra(ReminderAlarmContract.EXTRA_REMINDER_ID, itemId)
                 putExtra(ReminderAlarmContract.EXTRA_REVISION, item.revision)
@@ -244,18 +290,7 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val snoozePending = PendingIntent.getBroadcast(
-            context,
-            notificationId + 2,
-            Intent(context, ReminderAlarmReceiver::class.java).apply {
-                action = ReminderAlarmContract.ACTION_NOTIFICATION_SNOOZE
-                data = identity
-                putExtra(ReminderAlarmContract.EXTRA_REMINDER_ID, itemId)
-                putExtra(ReminderAlarmContract.EXTRA_REVISION, item.revision)
-                putExtra(ReminderAlarmContract.EXTRA_OCCURRENCE, occurrence)
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val dismiss = control(ReminderBannerAction.DISMISS)
         val notification = NotificationCompat.Builder(context, ReminderAlarmContract.CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle(item.title)
@@ -264,8 +299,10 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setAutoCancel(true)
             .setContentIntent(openPending)
-            .addAction(0, "Complete", completePending)
-            .addAction(0, "Snooze 15m", snoozePending)
+            .setDeleteIntent(dismiss)
+            .addAction(0, "Complete", control(ReminderBannerAction.COMPLETE))
+            .addAction(0, "Snooze 15m", control(ReminderBannerAction.SNOOZE))
+            .addAction(0, "Dismiss", dismiss)
             .build()
         return try {
             manager.notify(itemId, notificationId, notification)

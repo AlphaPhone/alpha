@@ -2,8 +2,10 @@ package ai.alphacompute.nativeapp.calendar
 
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import ai.alphacompute.nativeapp.common.screen.screenRowPositions
 import java.time.LocalDate
 import java.time.YearMonth
+import java.time.temporal.ChronoUnit
 
 internal const val NEW_EVENT_LABEL = "New event"
 internal const val TODAY_LABEL = "Today"
@@ -19,6 +21,8 @@ internal const val CLOSE_EVENT_LABEL = "Close event"
 internal const val EDIT_EVENT_LABEL = "Edit event"
 internal const val CANCEL_EVENT_DRAFT_LABEL = "Cancel"
 internal const val CLOSE_CALENDAR_APPROVAL_LABEL = "Done"
+internal const val DISMISS_CALENDAR_STATUS_LABEL = "Dismiss"
+internal val calendarHourLabels = List(24) { "New event at ${it.toString().padStart(2, '0')}:00" }
 private const val CALENDAR_SCREEN_CONTROL_LIMIT = 60
 
 internal data class CalendarEventRow(val position: Int, val event: CalendarEvent, val mount: Any) {
@@ -49,7 +53,7 @@ internal fun CalendarStore.calendarScreenSurface(
     state.draft?.let { draft ->
         val fields = frame.visibleDraftControls.filterIsInstance<CalendarDraftField>().map { field ->
             ScreenControl.Field(field.label, multiline = field == CalendarDraftField.NOTES) { value ->
-                if (!updateDraftField(draft.visit, field, value)) return@Field false
+                if (uiState.value !== state || !updateDraftField(draft.visit, field, value)) return@Field false
                 confirm { rendered ->
                     val current = rendered.state.draft
                     current != null && current.visit == draft.visit && field in rendered.visibleDraftControls &&
@@ -77,15 +81,51 @@ internal fun CalendarStore.calendarScreenSurface(
             }
         }
         val cancel = ScreenControl.Button(CANCEL_EVENT_DRAFT_LABEL) {
-            if (!closeDraft(draft.visit)) return@Button false
+            if (uiState.value !== state || !closeDraft(draft.visit)) return@Button false
             confirmState { it.draft == null && it.selectedEventId == state.selectedEventId && it.panel == state.panel }
+        }
+        val controls = fields + steps + listOfNotNull(allDay, cancel)
+        val choices = buildList {
+            for (date in draft.quickDates(frame.today)) {
+                val choice = CalendarDraftControl.QuickDate(date)
+                if (date == draft.startDate || choice !in frame.visibleDraftControls) continue
+                val days = ChronoUnit.DAYS.between(draft.startDate, date)
+                val shifted = draft.shiftedBy(days) ?: continue
+                add(ScreenControl.Button(choice.label) {
+                    if (uiState.value !== state || !shiftDraftStartDate(draft.visit, days)) return@Button false
+                    confirm { it.state.draft == shifted && choice in it.visibleDraftControls }
+                })
+            }
+            if (!draft.canSelectCalendar) return@buildList
+            val calendars = state.writableCalendars
+            for (choice in frame.visibleDraftControls.filterIsInstance<CalendarDraftControl.Destination>().sortedBy { it.position }) {
+                if (size + controls.size >= CALENDAR_SCREEN_CONTROL_LIMIT) break
+                if (choice.position !in screenRowPositions || calendars.getOrNull(choice.position - 1) != choice.account ||
+                    draft.matchesCalendar(choice.account)
+                ) continue
+                add(ScreenControl.Button(choice.label) {
+                    if (uiState.value !== state || !selectDraftCalendar(draft.visit, choice.account)) return@Button false
+                    val expected = uiState.value.draft ?: return@Button null
+                    if (expected.visit != draft.visit || !expected.matchesCalendar(choice.account)) return@Button null
+                    val receipt = if (expected.hasOtherDestination(calendars)) choice else CalendarDraftControl.DestinationSummary
+                    confirm { it.state.draft === expected && receipt in it.visibleDraftControls }
+                })
+            }
         }
         return ScreenSurface(
             view = "calendar",
             layer = if (draft.isEditing) "calendar-edit-event" else "calendar-new-event",
-            controls = fields + steps + listOfNotNull(allDay, cancel),
+            controls = controls + choices,
         )
     }
+
+    val dismiss = if (state.statusBanner != null && DISMISS_CALENDAR_STATUS_LABEL in frame.visibleNavigation) {
+        ScreenControl.Button(DISMISS_CALENDAR_STATUS_LABEL) {
+            if (uiState.value !== state) return@Button false
+            clearStatusBanner()
+            confirm { it.state.statusBanner == null && DISMISS_CALENDAR_STATUS_LABEL !in it.visibleNavigation }
+        }
+    } else null
 
     state.selectedEvent?.let { selected ->
         val controls = buildList {
@@ -93,6 +133,7 @@ internal fun CalendarStore.calendarScreenSurface(
                 closeEventDetail()
                 confirmState { it.selectedEventId == null && it.draft == null && it.panel == state.panel }
             })
+            dismiss?.let(::add)
             if (selected.supportsEditing && (!selected.fromProvider || state.permissions.writeCalendar)) {
                 add(ScreenControl.Button(EDIT_EVENT_LABEL) {
                     val visit = openEditEventDraft(selected.id) ?: return@Button false
@@ -115,6 +156,7 @@ internal fun CalendarStore.calendarScreenSurface(
     }
 
     val controls = buildList {
+        dismiss?.let(::add)
         if (read != null && read in frame.visibleNavigation && !state.syncStatus.isSyncing && canReadCalendar(state)) {
             add(ScreenControl.Button(read) {
                 if (uiState.value !== state || !canReadCalendar(state)) return@Button false
@@ -208,11 +250,27 @@ internal fun CalendarStore.calendarScreenSurface(
                     it.selectedDate == state.selectedDate }
             })
         }
+        if (day) {
+            for ((hour, label) in calendarHourLabels.withIndex()) {
+                if (label !in frame.visibleNavigation || CalendarDateMath.formatTimelineHour(hour) !in frame.visibleNavigation ||
+                    hour == 23 && !CalendarDateMath.supports(state.selectedDate.plusDays(1))
+                ) continue
+                add(ScreenControl.Button(label) {
+                    if (uiState.value !== state) return@Button false
+                    val visit = openNewEventDraft(date = state.selectedDate, startHour = hour)
+                    confirm { rendered ->
+                        val current = rendered.state.draft
+                        current != null && current.visit == visit && !current.isEditing && current.startDate == state.selectedDate &&
+                            current.startHour == hour && current.startMinute == 0 && CalendarDraftField.TITLE in rendered.visibleDraftControls
+                    }
+                })
+            }
+        }
         if (state.canOpenVisibleEventRows()) {
             val positions = frame.visibleEventRows.groupingBy { it.position }.eachCount()
             val events = state.events.groupBy { it.id }
             val limit = CALENDAR_SCREEN_CONTROL_LIMIT - size
-            frame.visibleEventRows.asSequence().filter { it.position in 1..999_999_999 && positions[it.position] == 1 }
+            frame.visibleEventRows.asSequence().filter { it.position in screenRowPositions && positions[it.position] == 1 }
                 .mapNotNull { row -> events[row.event.id]?.singleOrNull()?.takeIf { it == row.event }?.let { row to it } }
                 .take(limit).forEach { (row, event) ->
                     add(ScreenControl.Button(row.label) {

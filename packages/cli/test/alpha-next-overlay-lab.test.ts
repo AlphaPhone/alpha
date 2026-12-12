@@ -620,6 +620,74 @@ test("a Files provider without a launcher opens its own picker and a wrong foreg
   }
 });
 
+// spec/app/assistant/dock.md, "Story: Keep the app's screen while Ask Alpha rests"
+async function externalPolicyCase(change = "") {
+  const files = "com.google.android.documentsui";
+  const launcher = "com.android.launcher";
+  let foreground = files;
+  return nativeRun("floats-other-apps", command => {
+    const home = foreground === launcher;
+    const activity = foreground + "/com.android.Activity";
+    const focus = "mCurrentFocus=Window{bc u0 " + activity + "}";
+    const id = home && change === "replaced" ? "dd" : "aa";
+    const window = "  Window #7 Window{" + id + " u0 AskAlphaOverlay}:\n";
+    const hidden = "isVisible=false isOnScreen=false";
+    if (command.startsWith("pm list packages -U ")) return "package:" + core + " uid:" + (change === "uid" ? "10009" : "10237");
+    if (command.startsWith("pm list packages ")) {
+      const pkg = command.split(" ").at(-1);
+      return pkg === files || (change === "other failure" && pkg === "org.mozilla.firefox") ? "package:" + pkg : "";
+    }
+    if (command.startsWith("cmd package resolve-activity ")) return command.split(" ").at(-1) + "/com.android.Activity";
+    if (command.startsWith("am start -W ")) return command.includes(files) ? "Status: ok" : "Error";
+    if (command === "input keyevent KEYCODE_HOME") { foreground = launcher; return ""; }
+    if (command === "input tap 40 4") return "";
+    if (command.includes("mCurrentFocus")) return focus;
+    if (command.startsWith("settings --user current get secure ")) return change === "accessibility" ? "null\n1" : "null\n0";
+    if (command.startsWith("dumpsys activity service ")) return change === "service" ? "" : "mode=PILL windowType=2038 sheet=none";
+    if (command === "dumpsys window windows") return window + (home && change !== "no recovery" ? visible : hidden);
+    if (command !== "dumpsys window") throw new Error("Unexpected command " + command);
+    const surface = "mDisplayId=0 mHasSurface=true mWindowRemovalAllowed=false ";
+    const shown = "isReadyForDisplay()=true Surface: shown=true isVisible=true isOnScreen=true";
+    const dump = [
+      focus, "mFocusedApp=ActivityRecord{ee u0 " + activity + " t29}",
+      "isKeyguardShowing=false mTopFocusedDisplayId=0",
+      home ? "* Task{fe #29 type=home U=0 visible=true visibleRequested=true}" : "",
+      window + "  mOwnerUid=10237 package=" + core + " appop=SYSTEM_ALERT_WINDOW ty=APPLICATION_OVERLAY",
+      surface + (home ? shown : "isReadyForDisplay()=false Surface: shown=false " + hidden),
+      home ? "" : "mPolicyVisibility=false mLegacyPolicyVisibilityAfterAnim=false mAppOpVisibility=true parentHidden=false "
+        + "mPermanentlyHidden=false mHiddenWhileSuspended=false mForceHideNonSystemOverlayWindow=true",
+      "  Window #9 Window{bc u0 " + activity + "}:",
+      "    package=" + foreground + " taskId=29 ty=BASE_APPLICATION",
+      "      pfl=NO_MOVE_ANIMATION " + (home ? "" : "HIDE_NON_SYSTEM_OVERLAY_WINDOWS ") + "FIT_INSETS_CONTROLLED",
+      surface + shown,
+    ].join("\n");
+    if (home) return change === "not Home" ? dump.replace("type=home", "type=standard") : dump;
+    if (change === "mixed") return dump + windowBlock(sheet);
+    if (change === "duplicate") return dump + windowBlock("AskAlphaOverlay", hidden);
+    if (change === "conflict") return dump + "\nmCurrentFocus=null";
+    if (change === "another host") return dump.replace("HIDE_NON_SYSTEM_OVERLAY_WINDOWS", "")
+      + windowBlock("other/.Host", "pfl=HIDE_NON_SYSTEM_OVERLAY_WINDOWS\n" + shown);
+    return change.includes("=") ? dump.replace(change, "") : dump;
+  });
+}
+
+test("only explicit Android policy with the same Core dock back on Home needs setup", async () => {
+  const result = await externalPolicyCase();
+  expect(result.verdict).toBe("needs-setup");
+  expect(result.screenshot).toContain("floats-com.google.android.documentsui");
+  expect(result.evidence).toContain("HIDE_NON_SYSTEM_OVERLAY_WINDOWS");
+  expect(result.evidence).toContain("same dock returned on Home");
+});
+
+test.each([
+  "uid", "service", "accessibility", "replaced", "not Home", "no recovery", "mixed", "duplicate", "conflict",
+  "another host", "other failure", "ty=APPLICATION_OVERLAY", "package=" + core, "mHasSurface=true", "shown=false",
+  "isOnScreen=false", "isVisible=false", "isVisible=true", "mAppOpVisibility=true", "mPolicyVisibility=false",
+  "mForceHideNonSystemOverlayWindow=true", "pfl=NO_MOVE_ANIMATION HIDE_NON_SYSTEM_OVERLAY_WINDOWS",
+])("missing or contradictory overlay policy evidence fails for %s", async change => {
+  expect((await externalPolicyCase(change)).verdict).toBe("fail");
+});
+
 test("the second Back requires both a live Core pill and a visible dock", async () => {
   for (const variant of ["restored", "no service", "no dock", "sheet still visible", "unmeasured sheet"]) {
     let detent = "";
@@ -696,10 +764,16 @@ test.each([
 
 test('the dock opens over Calendar and Back must restore its activity (spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone")', async () => {
   const activity = "ai.alphacompute.native.calendar/ai.alphacompute.nativeapp.calendar.CalendarActivity";
-  for (const variant of ["restored", "wrong host", "other sheet", "did not close", "sheet without frame"]) {
+  for (const variant of ["restored", "fallback", "wrong host", "other sheet", "did not close", "sheet without frame",
+    "wrong type", "sheet changed", "dock changed", "service changed", "ambiguous service"]) {
     let opened = false;
     let backed = false;
     const result = await nativeRun("calendar-dock-and-back", command => {
+      if (command.startsWith("settings --user current get secure ")) {
+        if (variant === "ambiguous service") return "null\n0\n1";
+        if (variant === "fallback" || (backed && variant === "service changed")) return "null\n0";
+        return core + "/ai.alphacompute.control.AlphaAccessibilityService\n1";
+      }
       if (command === "input tap 40 4" || command.startsWith("am start -W ")) return "";
       if (command.startsWith("input swipe ")) opened = true;
       else if (command === "input keyevent KEYCODE_BACK" && opened) {
@@ -714,11 +788,14 @@ test('the dock opens over Calendar and Back must restore its activity (spec/app/
       } else if (command.includes("topResumedActivity=")) {
         return "topResumedActivity=ActivityRecord{42 u0 " + (opened && variant === "wrong host" ? notes : activity) + " t1}";
       } else if (command.startsWith("dumpsys activity service")) {
-        return "windowType=2032 " + (opened ? "mode=SHEET sheet=[0,300][800,1200] composer=[30,600][620,670]" : "mode=PILL");
+        const fallback = ["fallback", "wrong type", "ambiguous service"].includes(variant)
+          || (opened && variant === "sheet changed") || (backed && variant === "dock changed");
+        return (fallback ? "windowType=2038 " : "windowType=2032 ")
+          + (opened ? "mode=SHEET sheet=[0,300][800,1200] composer=[30,600][620,670]" : "mode=PILL");
       } else throw new Error("Unexpected command " + command);
       return "";
     });
-    expect(result.verdict, variant + ": " + result.evidence).toBe(variant === "restored" ? "pass" : "fail");
+    expect(result.verdict, variant + ": " + result.evidence).toBe(variant === "restored" || variant === "fallback" ? "pass" : "fail");
   }
 });
 
@@ -826,6 +903,30 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   expect(choose.after(timeline("Thursday, December 3, 2026"))).toBe(false);
   expect(choose.after(timeline("Wednesday, December 2, 2026, has events"))).toBe(true);
   expect(choose.after(timeline("Wednesday, December 2, 2026, Meeting"))).toBe(false);
+  const emptyDraft = [liveNode("Cancel"), liveNode("Save"), liveNode("Date"), liveField("Title"), liveField("Location"), liveField("Notes")].join("");
+  const draftDate = liveStep("calendar-date", 1, liveUi(calendar, emptyDraft + selected("Tuesday, December 1, 2026, today")
+    + liveNode("", 'clickable="true" content-desc="Wednesday, December 2, 2026"')));
+  expect(draftDate.prompt).toBe("Press Choose date 2026-12-02");
+  expect(draftDate.after(timeline("Wednesday, December 2, 2026"))).toBe(false);
+  expect(draftDate.after(liveUi(calendar, emptyDraft + selected("Wednesday, December 2, 2026")))).toBe(true);
+  expect(draftDate.after(liveUi(calendar, emptyDraft + selected("Thursday, December 3, 2026")))).toBe(false);
+  const photoScene = (timer: string) => liveUi("ai.alphacompute.native.camera", liveNode("Take photo") + liveNode("Switch camera")
+    + liveNode("Video") + liveNode("", 'content-desc="Timer: ' + timer + '"'));
+  expect(liveStep("camera-timer", 1).after(photoScene("3s"))).toBe(true);
+  expect(liveStep("camera-timer", 1).after(photoScene("Off"))).toBe(false);
+  expect(liveStep("camera-timer", 3).after(photoScene("Off"))).toBe(true);
+  const closeTrash = liveStep("notes-trash", 2);
+  const trashSheet = (top: number) => {
+    const content = liveNode("Close recently deleted") + liveNode("No recently deleted notes.").replace("[2,4][12,16]", "[20,55][175,78]");
+    const tree = "<hierarchy>" + content.replaceAll("<node ", '<node package="ai.alphacompute.native.notes" ') + "</hierarchy>";
+    const view = parseLiveWindow(tree, "ai.alphacompute.native.notes", undefined,
+      { window: { top, bottom: top + 78, left: 0, right: 190 }, density: 1.375 });
+    if (!view) throw new Error("Missing recently deleted sheet");
+    return view;
+  };
+  expect(closeTrash.after(trashSheet(90))).toBe(true);
+  expect(closeTrash.after(trashSheet(55))).toBe(false);
+  expect(closeTrash.reply.test("Recently deleted\nVisible controls include Close recently deleted, New note.")).toBe(false);
   const practice = liveUi(calendar, header + selected("Saturday, December 12, 2026, today, has events") + warning
     + liveNode("Willow practice") + liveNode("All day"));
   expect(initialBlocker("Calendar", practice)).toBeUndefined();
@@ -991,11 +1092,11 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(lengthPicker.after(durations("15m"))).toBe(false);
   expect(lengthPicker.after(durations("10m", liveNode("Vibrate")))).toBe(false);
   const pkg = "ai.alphacompute.native.files";
-  const folderList = (first: number, count: number, top: number, barTop: number) => {
-    const rows = Array.from({ length: count }, (_, i) => '<node clickable="true" bounds="[0,' + i * 60 + '][200,' + (i + 1) * 60 + ']">'
+  const folderList = (first: number, count: number, top: number, barTop: number, clipped = false) => {
+    const rows = Array.from({ length: count }, (_, i) => '<node clickable="true" bounds="[0,' + (clipped ? Math.max(i * 60, top) : i * 60) + '][200,' + (i + 1) * 60 + ']">'
       + liveNode("Row " + String(first + i).padStart(2, "0")) + "</node>").join("");
-    const tree = "<hierarchy>" + (liveNode("AlphaRows5594") + liveNode("Parent folder")
-      + '<node scrollable="true" bounds="[0,' + top + '][200,600]">' + rows + "</node>")
+    const tree = "<hierarchy>" + (liveNode("AlphaRows5594") + liveNode("Parent folder") + liveNode("Files options")
+      + '<node scrollable="true" bounds="[0,' + top + '][200,1200]">' + rows + "</node>")
       .replaceAll("<node ", `<node package="${pkg}" `) + "</hierarchy>";
     const parsed = parseLiveWindow(tree, pkg, undefined, { window: { top: barTop, bottom: barTop + 78, left: 10, right: 190 }, density: 1.375 });
     if (!parsed) throw new Error("Expected a visible folder list");
@@ -1004,12 +1105,25 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   const atBar = liveStep("files-clearance", 0, folderList(1, 3, 0, 109));
   const clear = "Files\nVisible controls include Parent folder, Files options, Open folder in position 1, Open folder in position 2";
   expect(atBar.reply.test(clear + ".")).toBe(true);
+  for (const header of ["Refresh", "Parent folder", "Files options, Files options"]) {
+    expect(atBar.reply.test(clear.replace("Files options", header) + ".")).toBe(false);
+  }
+  const capped = clear + Array.from({ length: 12 }, (_, i) => ", Open folder in position " + (i + 3)).join("");
+  for (const tall of [folderList(1, 15, 0, 849), folderList(1, 16, 0, 909)]) {
+    const reply = liveStep("files-clearance", 0, tall).reply;
+    expect(reply.test(capped + ".")).toBe(true);
+    expect(reply.test(capped + ", Open folder in position 15.")).toBe(false);
+    expect(reply.test(capped.replace(", Open folder in position 14", "."))).toBe(false);
+  }
+  expect(() => liveStep("files-scroll", 0, folderList(47, 19, 0, 1140))).toThrow("fully visible");
   expect(atBar.reply.test(clear + ", Open folder in position 3.")).toBe(false);
   expect(atBar.after(folderList(1, 3, 0, 108))).toBe(false);
   expect(atBar.after(liveUi(pkg, liveNode("Parent folder") + liveNode("Row 01")))).toBe(false);
   const folders = liveStep("files-scroll", 0, folderList(60, 5, 20, 250));
-  const shown = "Files\nVisible controls include Parent folder, Open folder in position 61, Open folder in position 62, Open folder in position 63.";
+  const shown = "Files\nVisible controls include Files options, Parent folder, Open folder in position 61, Open folder in position 62, Open folder in position 63.";
   expect(folders.reply.test(shown)).toBe(true);
+  expect(folders.after(folderList(60, 5, 20, 250, true))).toBe(true);
+  expect(() => liveStep("files-scroll", 0, folderList(61, 4, 20, 250, true))).toThrow("fully visible");
   expect(folders.reply.test(shown + " Row 61")).toBe(false);
   expect(folders.reply.test(shown + " Open folder in position 1.")).toBe(false);
   for (const stale of [59, 60, 64]) {

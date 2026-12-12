@@ -325,6 +325,7 @@ internal fun ClockScreen(
     onNewAlarm: () -> Unit,
     onEditAlarm: (String) -> Unit,
     onToggleAlarm: (String) -> Unit,
+    onAcknowledgeMissed: (AlarmRecord) -> Unit,
     onDeleteAlarm: (String) -> Unit,
     onDraftTimeChange: (Long, Int, Int) -> Unit,
     onDraftToggleDay: (Long, Int) -> Unit,
@@ -357,6 +358,8 @@ internal fun ClockScreen(
     onCitySearchChange: (String) -> Unit,
     onAddCity: (CityResult) -> Unit,
     onRemoveCity: (String) -> Unit,
+    notificationControl: ClockNotificationControl?,
+    onNotificationControl: (ClockNotificationControl) -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     onDismissStatusBanner: () -> Unit,
     sourceSelector: @Composable () -> Unit = {},
@@ -412,6 +415,7 @@ internal fun ClockScreen(
                 onNewAlarm = onNewAlarm,
                 onEditAlarm = onEditAlarm,
                 onToggleAlarm = onToggleAlarm,
+                onAcknowledgeMissed = onAcknowledgeMissed,
                 onDeleteAlarm = onDeleteAlarm,
                 onOpenNewTimerPage = onOpenTimerCreator,
                 onStartPresetTimer = onStartPresetTimer,
@@ -425,6 +429,8 @@ internal fun ClockScreen(
                 onResetStopwatch = onResetStopwatch,
                 onOpenAddCity = onOpenAddCity,
                 onRemoveCity = onRemoveCity,
+                notificationControl = notificationControl,
+                onNotificationControl = onNotificationControl,
                 onOpenExactAlarmSettings = onOpenExactAlarmSettings,
                 sourceSelector = sourceSelector,
             )
@@ -467,6 +473,45 @@ internal fun ClockScreen(
 }
 
 @Composable
+private fun ClockAccessRow(
+    palette: OgClockPalette,
+    message: String,
+    actionLabel: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = palette.warn.copy(alpha = 0.14f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = message,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.foreground,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onClick) {
+                Text(
+                    text = actionLabel,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.foreground,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ClockMainShell(
     uiState: ClockUiState,
     palette: OgClockPalette,
@@ -475,6 +520,7 @@ private fun ClockMainShell(
     onNewAlarm: () -> Unit,
     onEditAlarm: (String) -> Unit,
     onToggleAlarm: (String) -> Unit,
+    onAcknowledgeMissed: (AlarmRecord) -> Unit,
     onDeleteAlarm: (String) -> Unit,
     onOpenNewTimerPage: () -> Unit,
     onStartPresetTimer: (Long, String) -> Unit,
@@ -488,6 +534,8 @@ private fun ClockMainShell(
     onResetStopwatch: () -> Unit,
     onOpenAddCity: () -> Unit,
     onRemoveCity: (String) -> Unit,
+    notificationControl: ClockNotificationControl?,
+    onNotificationControl: (ClockNotificationControl) -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     sourceSelector: @Composable () -> Unit,
 ) {
@@ -518,37 +566,11 @@ private fun ClockMainShell(
                 .statusBarsPadding(),
         ) {
             sourceSelector()
-            if (!uiState.canScheduleExactAlarms && uiState.selectedTab == ClockTab.ALARMS) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = palette.warn.copy(alpha = 0.14f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Exact alarms off",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.foreground,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = onOpenExactAlarmSettings) {
-                            Text(
-                                text = "Open settings",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.foreground,
-                            )
-                        }
-                    }
-                }
+            notificationControl?.let { control ->
+                ClockAccessRow(palette, control.message, control.button) { onNotificationControl(control) }
+            }
+            if (!uiState.canScheduleExactAlarms && (uiState.selectedTab == ClockTab.ALARMS || uiState.selectedTab == ClockTab.TIMER)) {
+                ClockAccessRow(palette, "Exact alarms off", "Open settings", onOpenExactAlarmSettings)
             }
 
             OgClockTabsBar(
@@ -575,6 +597,7 @@ private fun ClockMainShell(
                     palette = palette,
                     onEditAlarm = onEditAlarm,
                     onToggleAlarm = onToggleAlarm,
+                    onAcknowledgeMissed = onAcknowledgeMissed,
                     onDeleteAlarm = onDeleteAlarm,
                     onNewAlarm = onNewAlarm,
                     modifier = Modifier.weight(1f),
@@ -983,6 +1006,7 @@ private fun AlarmsTabContent(
     palette: OgClockPalette,
     onEditAlarm: (String) -> Unit,
     onToggleAlarm: (String) -> Unit,
+    onAcknowledgeMissed: (AlarmRecord) -> Unit,
     onDeleteAlarm: (String) -> Unit,
     onNewAlarm: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1084,6 +1108,7 @@ private fun AlarmsTabContent(
                     palette = palette,
                     onClick = { onEditAlarm(alarm.id) },
                     onToggle = { onToggleAlarm(alarm.id) },
+                    onAcknowledgeMissed = { onAcknowledgeMissed(alarm) },
                     onDelete = { onDeleteAlarm(alarm.id) },
                 )
             }
@@ -1097,6 +1122,7 @@ private fun OgAlarmCard(
     palette: OgClockPalette,
     onClick: () -> Unit,
     onToggle: () -> Unit,
+    onAcknowledgeMissed: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val (timeDigits, timePeriod) = AlarmScheduleCalculator.formatAlarmTimeParts(alarm.hour, alarm.minute)
@@ -1108,7 +1134,7 @@ private fun OgAlarmCard(
     val customSound = alarm.ringtoneTitle.takeIf {
         it.isNotBlank() && !it.equals("Default alarm", ignoreCase = true)
     }.orEmpty()
-    val detailLine = listOf(alarm.label.trim(), repeatText, customSound)
+    val detailLine = listOf(if (alarm.missed) "Missed alarm" else "", alarm.label.trim(), repeatText, customSound)
         .filter { it.isNotEmpty() }
         .joinToString(" \u00B7 ")
     var menuExpanded by remember { mutableStateOf(false) }
@@ -1183,6 +1209,15 @@ private fun OgAlarmCard(
                     onDismissRequest = { menuExpanded = false },
                     containerColor = palette.popover,
                 ) {
+                    if (alarm.missed) {
+                        DropdownMenuItem(
+                            text = { Text("Dismiss missed alarm", color = palette.foreground) },
+                            onClick = {
+                                menuExpanded = false
+                                onAcknowledgeMissed()
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Edit", color = palette.foreground) },
                         leadingIcon = {

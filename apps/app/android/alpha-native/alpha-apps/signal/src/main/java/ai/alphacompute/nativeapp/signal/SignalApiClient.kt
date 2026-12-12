@@ -1277,14 +1277,22 @@ class SignalApiClient(
             val id = json.longOrNull("id") ?: return null
             val revision = json.intOrNull("revision") ?: return null
             if (id <= 0L || revision <= 0) return null
-            val chatId = json.nonBlankStringOrNull("chat")
-                ?: json.nonBlankStringOrNull("chatId")
-                ?: return null
-            val chatTitle = json.nonBlankStringOrNull("title")
-                ?: json.nonBlankStringOrNull("chatTitle")
-                ?: chatId
             val opKind = json.nonBlankStringOrNull("opKind") ?: "SendText"
             if (opKind !in PROPOSAL_OPS) return null
+            val rawChatId = json.nonBlankStringOrNull("chat")
+                ?: json.nonBlankStringOrNull("chatId")
+            val chatId = if (rawChatId != null) {
+                rawChatId
+            } else if (opKind in CHAT_OPTIONAL_PROPOSAL_OPS) {
+                ""
+            } else {
+                return null
+            }
+            val chatTitle = json.nonBlankStringOrNull("title")
+                ?: json.nonBlankStringOrNull("chatTitle")
+                ?: chatId.ifBlank {
+                    if (opKind == "ChangePolicy") "Signal settings" else "Signal devices"
+                }
             val rawText = json.stringOrNull("text")?.trim().orEmpty()
             val targetMsg = json.longOrNull("targetMsg") ?: 0L
             val resolvedText = if (rawText.isNotEmpty()) {
@@ -1308,6 +1316,9 @@ class SignalApiClient(
 
         private val TEXT_REQUIRED_PROPOSAL_OPS = setOf(
             "SendText", "ReplyText", "EditMsg", "SendMessage", "ReplyMessage", "EditMessage",
+        )
+        private val CHAT_OPTIONAL_PROPOSAL_OPS = setOf(
+            "LinkCompanion", "UnlinkDevice", "ManageDevices", "ChangePolicy",
         )
         private val PROPOSAL_OPS = TEXT_REQUIRED_PROPOSAL_OPS + setOf(
             "ForwardMsg", "React", "DeleteMsg", "SetTimer", "ManageChat", "ManageGroup", "VerifySafety",

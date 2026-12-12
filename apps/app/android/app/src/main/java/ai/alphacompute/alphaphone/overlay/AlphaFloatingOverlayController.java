@@ -4,6 +4,7 @@ import ai.alphacompute.ipc.AlphaVoiceContinuation;
 import ai.alphacompute.alphaphone.overlay.AlphaOverlayDraftStore.Slot;
 import android.os.ResultReceiver;
 import ai.alphacompute.alphaphone.AlphaAgentService;
+import ai.alphacompute.alphaphone.AlphaApplication;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
 import ai.alphacompute.alphaphone.ipc.AlphaAgentBrokerService;
@@ -564,13 +565,8 @@ public final class AlphaFloatingOverlayController implements
             } else if (Intent.ACTION_USER_PRESENT.equals(action) || Intent.ACTION_USER_UNLOCKED.equals(action)
                     || Intent.ACTION_SCREEN_ON.equals(action)) {
                 mainHandler.post(() -> {
-                    if (fallbackServiceHost != null && accessibilityHost == null) {
-                        refreshFallbackSurface();
-                    } else {
-                        keyguardHidden = isDeviceLocked();
-                        if (rootView == null && !keyguardHidden) ensureWindowAttached();
-                        else applyVisibilityState();
-                    }
+                    restoreAwakeSurface();
+                    if (rootView == null && keyguardHidden) scheduleKeyguardPoll();
                     if (!keyguardHidden && Intent.ACTION_USER_PRESENT.equals(action)) chatClient.warmResident();
                 });
             }
@@ -865,6 +861,7 @@ public final class AlphaFloatingOverlayController implements
     private boolean lastRenderedVoiceBar;
     private boolean pillMotionInitialized;
     private volatile boolean assistantForegroundHidden;
+    private volatile boolean sheetOverAssistant;
     private volatile boolean foregroundConfirmed;
     private boolean pendingTransientSurface;
     private boolean dodging;
@@ -960,6 +957,16 @@ public final class AlphaFloatingOverlayController implements
         });
     }
 
+    private void restoreAwakeSurface() {
+        if (fallbackServiceHost != null && accessibilityHost == null) {
+            refreshFallbackSurface();
+            return;
+        }
+        keyguardHidden = isDeviceLocked();
+        if (rootView == null && !keyguardHidden) ensureWindowAttached();
+        else applyVisibilityState();
+    }
+
     private void refreshFallbackSurface() {
         keyguardHidden = isDeviceLocked();
         setupHidden = isCurrentSurfaceOnboarding(foregroundPackage, foregroundActivity);
@@ -969,7 +976,6 @@ public final class AlphaFloatingOverlayController implements
             stopVoiceForProtectedOrLockedState();
             if (mode == Mode.SHEET) collapseSheet();
         }
-        assistantForegroundHidden = isFullScreenAssistantSurface(foregroundPackage);
         if (rootView == null
             && !isSensitiveHidden()
             && (!isAssistantSurfaceActive() || pendingExpand != null || controlActive || isVoiceSessionActive())) {
@@ -2021,7 +2027,8 @@ public final class AlphaFloatingOverlayController implements
                 clearPendingExpand();
             }
             setupHidden = isCurrentSurfaceOnboarding(activePkg, activeAct);
-            assistantForegroundHidden = isFullScreenAssistantSurface(activePkg);
+            assistantForegroundHidden = isFullScreenAssistantSurface(currentPkg);
+            sheetOverAssistant = mode == Mode.SHEET && isAssistantSurfaceActive();
             if (rootView == null
                 && !isSensitiveHidden()
                 && (!assistantForegroundHidden || pendingExpand != null || controlActive || isVoiceSessionActive())) {
@@ -2067,6 +2074,8 @@ public final class AlphaFloatingOverlayController implements
             brokerForegroundVisit.incrementAndGet();
             accessibilityHost = null;
             foregroundConfirmed = false;
+            assistantForegroundHidden = false;
+            sheetOverAssistant = sheetOverAssistant && isAssistantSurfaceActive();
             cancelPendingEnvRestore();
             recentsSystemUiHidden = false;
             envSystemOverlayHidden = false;
@@ -2102,8 +2111,8 @@ public final class AlphaFloatingOverlayController implements
                     ? cleanAct
                     : (effectivePkg.equals(foregroundPackage) ? foregroundActivity : ""));
             boolean hiddenAmbient = ALWAYS_HIDE_PACKAGES.contains(effectivePkg);
-            boolean assistantHidden = isFullScreenAssistantSurface(effectivePkg);
-            boolean wasAssistantHidden = assistantForegroundHidden;
+            boolean assistantHidden = transientEmptyPkg
+                ? assistantForegroundHidden : isFullScreenAssistantSurface(effectivePkg);
             boolean wasCameraHidden = cameraHidesDock();
             AppMode nextAppMode = resolveAppMode(effectivePkg, effectiveAct);
             boolean enteringHome = AlphaDockLayoutPolicy.isHomeLauncherPackage(effectivePkg)
@@ -2162,8 +2171,8 @@ public final class AlphaFloatingOverlayController implements
                 }
             } else if (recentsOrSysUi && mode == Mode.SHEET && sheetDetent == AlphaOverlaySheetPhysics.SheetDetent.FULL) {
                 collapseSheet();
-            } else if (assistantHidden && !wasAssistantHidden && mode == Mode.SHEET) {
-                collapseSheet();
+            } else {
+                reconcileAssistantSheet();
             }
             if (rootView == null && !shouldHide && (!assistantHidden || controlActive || isVoiceSessionActive())) {
                 ensureWindowAttached();
@@ -2746,9 +2755,7 @@ public final class AlphaFloatingOverlayController implements
                 lastForegroundAppBarPackage = nextAppBarPkg;
                 appBarStowDeclined = false;
             }
-            if (isAssistantSurfaceActive() && mode == Mode.SHEET) {
-                collapseSheet();
-            }
+            reconcileAssistantSheet();
             if (rootView == null) ensureWindowAttached(pendingExpand != null);
             else {
                 updatePillAppearance();
@@ -9134,6 +9141,7 @@ public final class AlphaFloatingOverlayController implements
         }
         mode = next;
         sheetWantsKeyboard = next == Mode.SHEET && showKeyboard;
+        sheetOverAssistant = next == Mode.SHEET && isAssistantSurfaceActive();
         if (screenshotRequest != null) {
             retireScreenshot();
             updateComposerActionButton();
@@ -9851,9 +9859,19 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
-    private boolean isAssistantSurfaceActive() {
+    private boolean isAssistantForeground() {
         return assistantForegroundHidden
             || isFullScreenAssistantSurface(AlphaContextRegistryService.currentForegroundRegisteredPackage());
+    }
+
+    private boolean isAssistantSurfaceActive() {
+        return AlphaContextRegistryService.assistantOwnsRestingDock() || isAssistantForeground();
+    }
+
+    private void reconcileAssistantSheet() {
+        if (mode != Mode.SHEET) return;
+        if (sheetOverAssistant) sheetOverAssistant = isAssistantSurfaceActive();
+        else if (isAssistantForeground()) collapseSheet();
     }
 
     private boolean hidesAmbientPill(Mode candidate) {
@@ -10229,7 +10247,8 @@ public final class AlphaFloatingOverlayController implements
         if (keyguardPollTask != null) return;
         keyguardPollTask = () -> {
             keyguardPollTask = null;
-            applyVisibilityState();
+            if (rootView != null) applyVisibilityState();
+            else if (!isDeviceLocked()) restoreAwakeSurface();
         };
         mainHandler.postDelayed(keyguardPollTask, KEYGUARD_POLL_MS);
     }
@@ -10748,10 +10767,9 @@ public final class AlphaFloatingOverlayController implements
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_SCREEN_ON);
-        filter.addAction(Intent.ACTION_USER_PRESENT);
         filter.addAction(Intent.ACTION_USER_UNLOCKED);
         try {
-            appContext.registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            AlphaApplication.registerWithUserPresent(appContext, screenReceiver, filter);
             screenReceiverRegistered = true;
         } catch (RuntimeException ignored) {
         }

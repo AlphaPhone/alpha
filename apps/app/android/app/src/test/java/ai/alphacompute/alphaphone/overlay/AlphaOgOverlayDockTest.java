@@ -1955,6 +1955,7 @@ public final class AlphaOgOverlayDockTest {
         }
     }
 
+    // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
     @Test
     public void fallbackOverlayHidesWhenAssistantPublishesActiveContextWithoutAccessibility() throws Exception {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
@@ -1987,7 +1988,64 @@ public final class AlphaOgOverlayDockTest {
             assertFalse(controller.isAssistantForegroundHidden());
 
             ShadowBinder.setCallingUid(assistantUid);
+            AlphaContextRegistryService.clearResident();
+            var visit = new Binder();
+            long first = android.os.SystemClock.elapsedRealtimeNanos();
+            registry.setForegroundAppBar(visit, first, true);
+            drainFrame();
+            assertFalse(controller.isRootVisible());
+            assertNull(controller.debugDockView());
+            assertFalse(controller.isSheetWindowAttached());
+            assertEquals(AlphaFloatingOverlayController.Mode.HIDDEN, controller.currentMode());
+            assertFalse(AlphaContextRegistryService.hasForegroundAppBarOwner());
+            assertEquals("", AlphaContextRegistryService.currentForegroundRegisteredPackage());
+            assertNull(AlphaContextRegistryService.currentActiveContextJson());
+
+            controller.onVoiceState(true, "Listening...");
+            drainFrame();
+            assertTrue(controller.isRootVisible());
+            assertEquals(AlphaFloatingOverlayController.Mode.VOICE_ACTIVE, controller.currentMode());
+            controller.onVoiceState(false, "");
+            drainFrame();
+            assertFalse(controller.isRootVisible());
+
+            controller.expandFromAssist("gesture", "", false);
+            drainFrame();
+            assertTrue(controller.isSheetExpanded());
+            var replacement = new Binder();
+            long next = android.os.SystemClock.elapsedRealtimeNanos();
+            registry.setForegroundAppBar(replacement, next, true);
+            registry.setForegroundAppBar(visit, first, false);
+            drainFrame();
+            assertTrue(controller.isSheetExpanded());
             registry.publishContext("assistant", "/chat", "{}", false, 30_000L);
+            controller.onForegroundWindowChanged(AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE,
+                "AssistantActivity", false, false);
+            drainFrame();
+            assertTrue(controller.isSheetExpanded());
+            controller.collapseSheet();
+            registry.clearContext("assistant");
+            controller.onAccessibilityDisconnected();
+            drainFrame();
+            assertFalse(controller.isRootVisible());
+            registry.setForegroundAppBar(replacement, next, false);
+            registry.setForegroundAppBar(visit, first, true);
+            drainFrame();
+            assertTrue(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+
+            controller.expandFromAssist("gesture", "", false);
+            drainFrame();
+            assertTrue(controller.isSheetExpanded());
+            var another = new Binder();
+            long returned = android.os.SystemClock.elapsedRealtimeNanos();
+            registry.setForegroundAppBar(another, returned, true);
+            drainFrame();
+            assertTrue(controller.isSheetExpanded());
+            registry.publishContext("assistant", "/chat", "{}", false, 30_000L);
+            drainFrame();
+            assertFalse(controller.isSheetExpanded());
+            registry.setForegroundAppBar(another, returned, false);
             drainFrame();
             assertTrue(controller.isAssistantForegroundHidden());
             assertFalse(controller.isRootVisible());
@@ -2008,6 +2066,8 @@ public final class AlphaOgOverlayDockTest {
             assertTrue(controller.isRootVisible());
         } finally {
             ShadowBinder.reset();
+            controller.onVoiceState(false, "");
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
             AlphaContextRegistryService.clearForPackage(AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE);
             registryHost.destroy();
             controller.collapseToPill();

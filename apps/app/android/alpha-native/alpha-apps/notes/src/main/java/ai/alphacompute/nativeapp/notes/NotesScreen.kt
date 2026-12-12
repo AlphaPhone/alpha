@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.screen.showsGroup
 import ai.alphacompute.nativeapp.common.screen.showsItem
 import ai.alphacompute.nativeapp.common.ui.AlphaSearchTriggerPill
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
+import ai.alphacompute.nativeapp.common.ui.rememberOwnerIme
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.content.Context
 import android.content.Intent
@@ -16,6 +17,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -31,13 +33,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -316,6 +317,7 @@ internal fun NotesScreen(
     onDeleteVoiceClip: (String, String) -> Unit = { _, _ -> },
     onDismissVoiceStatus: () -> Unit = {},
     onSelectFolder: (String?) -> Unit = {},
+    onMoveSheetChange: (String?) -> Unit,
     onCreateFolder: (String) -> NoteFolder? = { null },
     onRenameFolder: (String, String) -> NoteFolder? = { _, _ -> null },
     onDeleteFolder: (String) -> Boolean = { false },
@@ -352,11 +354,11 @@ internal fun NotesScreen(
             onCreateFolder = onCreateFolder,
             onRenameFolder = onRenameFolder,
             onDeleteFolder = onDeleteFolder,
-            onMoveNoteToFolder = onMoveNoteToFolder,
+            onOpenMoveSheet = onMoveSheetChange,
             onListControlPlaced = { control, coordinates -> onControlPlaced(control, null, coordinates) { true } },
             onListPlaced = onListPlaced,
             onSnackbarPlaced = onSnackbarPlaced,
-            onSavedCardPlaced = { card, coordinates, current -> onControlPlaced(card, null, coordinates, current) },
+            onListRowPlaced = { row, coordinates, current -> onControlPlaced(row, null, coordinates, current) },
         )
     } else {
         key(editor.visit) {
@@ -366,7 +368,6 @@ internal fun NotesScreen(
                 editor = editor,
                 palette = palette,
                 folders = uiState.folders,
-                folderCounts = folderCounts,
                 voiceRecording = uiState.voiceRecording,
                 voicePlayback = uiState.voicePlayback,
                 transcribingClipId = uiState.transcribingClipId,
@@ -387,8 +388,7 @@ internal fun NotesScreen(
                 onClearCompletedChecklist = { onClearCompletedChecklist(editingNote.id) },
                 onAddToChecklist = { onAddToChecklist(editingNote.id) },
                 onDeleteNote = { onDeleteNote(editingNote.id) },
-                onCreateFolder = onCreateFolder,
-                onMoveNoteToFolder = { folderId -> onMoveNoteToFolder(editingNote.id, folderId) },
+                onOpenMoveSheet = { onMoveSheetChange(editingNote.id) },
                 onAskAlpha = { onAskAlpha(editor.visit) },
                 onDismissAlphaAnalysis = { ready?.let(onDismissAlphaAnalysis) },
                 onAppendAlphaAnalysis = { ready?.let(onAppendAlphaAnalysis) },
@@ -399,6 +399,31 @@ internal fun NotesScreen(
                 onTranscribeVoiceClip = { clipId -> onTranscribeVoiceClip(editingNote.id, clipId) },
                 onDeleteVoiceClip = { clipId -> onDeleteVoiceClip(editingNote.id, clipId) },
                 onDismissVoiceStatus = onDismissVoiceStatus,
+            )
+        }
+    }
+    val move = uiState.moveSheet
+    val moving = uiState.movingNote
+    if (move != null && moving != null) {
+        key(move) {
+            fun selectDestination(folderId: String?) {
+                onMoveNoteToFolder(moving.id, folderId)
+                onMoveSheetChange(null)
+            }
+            MoveToFolderBottomSheet(
+                note = moving,
+                palette = palette,
+                folders = uiState.folders,
+                folderCounts = folderCounts,
+                onDismiss = { onMoveSheetChange(null) },
+                onSelectDestination = ::selectDestination,
+                onCreateFolderAndMove = { name ->
+                    onCreateFolder(name)?.let { selectDestination(it.id) } != null
+                },
+                onDrawn = { creating ->
+                    NotesListCoverEffect(if (creating) NotesListCover.BLOCKED else move, onListCoverChanged)
+                },
+                onClosePlaced = { onControlPlaced(NotesScreenControl.CLOSE_MOVE, editor?.visit, it) { true } },
             )
         }
     }
@@ -461,11 +486,11 @@ private fun NotesHomeScreen(
     onCreateFolder: (String) -> NoteFolder?,
     onRenameFolder: (String, String) -> NoteFolder?,
     onDeleteFolder: (String) -> Boolean,
-    onMoveNoteToFolder: (String, String?) -> Boolean,
+    onOpenMoveSheet: (String) -> Unit,
     onListControlPlaced: (NotesScreenControl, LayoutCoordinates) -> Unit,
     onListPlaced: (LayoutCoordinates) -> Unit,
     onSnackbarPlaced: (LayoutCoordinates) -> Unit,
-    onSavedCardPlaced: (NotesScreenControl.SavedCard, LayoutCoordinates?, () -> Boolean) -> Unit,
+    onListRowPlaced: (NotesScreenControl, LayoutCoordinates?, () -> Boolean) -> Unit,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val selecting = uiState.listMode as? NotesListMode.Selecting
@@ -477,7 +502,6 @@ private fun NotesHomeScreen(
     }
     var renamingFolder by remember { mutableStateOf<NoteFolder?>(null) }
     var deletingFolder by remember { mutableStateOf<NoteFolder?>(null) }
-    var moveSheetNoteId by remember { mutableStateOf<String?>(null) }
 
     val searchExpanded = uiState.listMode == NotesListMode.SEARCH
     val showSearchBar = searchExpanded || uiState.searchQuery.isNotEmpty()
@@ -498,8 +522,7 @@ private fun NotesHomeScreen(
             NotesHomeBackAction.PASS_THROUGH -> Unit
         }
     }
-    val moveTargetNote = moveSheetNoteId?.let { id -> uiState.notes.firstOrNull { it.id == id } }
-    if (renamingFolder != null || deletingFolder != null || moveTargetNote != null) {
+    if (renamingFolder != null || deletingFolder != null) {
         NotesListCoverEffect(NotesListCover.BLOCKED, onListCoverChanged)
     }
     val recentlyDeleted = uiState.recentlyDeletedNote
@@ -844,7 +867,7 @@ private fun NotesHomeScreen(
                                 shape = RoundedCornerShape(999.dp),
                                 color = palette.pillFill,
                                 border = BorderStroke(0.5.dp, palette.border),
-                                modifier = Modifier
+                                modifier = listPlacement(NotesScreenControl.CLEAR_FOLDER)
                                     .clip(RoundedCornerShape(999.dp))
                                     .clickable { onSelectFolder(null) },
                             ) {
@@ -869,7 +892,7 @@ private fun NotesHomeScreen(
                                     )
                                     Icon(
                                         imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Clear folder filter",
+                                        contentDescription = NotesScreenControl.CLEAR_FOLDER.label,
                                         tint = palette.muted,
                                         modifier = Modifier.size(14.dp),
                                     )
@@ -877,13 +900,16 @@ private fun NotesHomeScreen(
                             }
                         }
                     } else {
+                        val chips = rememberLazyListState()
                         LazyRow(
+                            state = chips,
                             modifier = Modifier.fillMaxWidth(),
                             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            items(uiState.folders, key = { "folder-pill-${it.id}" }) { folder ->
+                            itemsIndexed(uiState.folders, key = { _, folder -> folder.id }) { index, folder ->
+                                val chip = NotesScreenControl.FolderChip(folder.id, index + 1)
                                 val count = folderCounts[folder.id] ?: 0
                                 val label = if (count > 0) "${folder.name} ($count)" else folder.name
                                 Surface(
@@ -891,6 +917,9 @@ private fun NotesHomeScreen(
                                     color = palette.pillFill,
                                     border = BorderStroke(0.5.dp, palette.border),
                                     modifier = Modifier
+                                        .onGloballyPositioned { coordinates ->
+                                            onListRowPlaced(chip, coordinates) { chips.showsItem(folder.id, index) }
+                                        }
                                         .clip(RoundedCornerShape(999.dp))
                                         .clickable { onSelectFolder(folder.id) },
                                 ) {
@@ -979,7 +1008,7 @@ private fun NotesHomeScreen(
                         Surface(
                             shape = RoundedCornerShape(999.dp),
                             color = palette.pillFill,
-                            modifier = Modifier
+                            modifier = listPlacement(NotesScreenControl.SHOW_ALL)
                                 .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(999.dp))
                                 .clickable { onSelectFolder(null) },
@@ -989,7 +1018,7 @@ private fun NotesHomeScreen(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = "Show all notes",
+                                    text = NotesScreenControl.SHOW_ALL.label,
                                     fontSize = 14.5.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = palette.foreground,
@@ -1066,7 +1095,7 @@ private fun NotesHomeScreen(
         } else if (!uiState.isGridMode) {
             val list = rememberLazyListState()
             val placeCard: (NotesScreenControl.SavedCard, LayoutCoordinates?) -> Unit = { card, coordinates ->
-                onSavedCardPlaced(card, coordinates) { list.showsItem(card.note.id, lazyCardIndex(card.position)) }
+                onListRowPlaced(card, coordinates) { list.showsItem(card.note.id, lazyCardIndex(card.position)) }
             }
             LazyColumn(
                 state = list,
@@ -1112,7 +1141,7 @@ private fun NotesHomeScreen(
                             },
                             onLongClick = {
                                 if (!isSelecting) {
-                                    moveSheetNoteId = note.id
+                                    onOpenMoveSheet(note.id)
                                 }
                             },
                         )
@@ -1151,7 +1180,7 @@ private fun NotesHomeScreen(
                             },
                             onLongClick = {
                                 if (!isSelecting) {
-                                    moveSheetNoteId = note.id
+                                    onOpenMoveSheet(note.id)
                                 }
                             },
                         )
@@ -1161,7 +1190,7 @@ private fun NotesHomeScreen(
         } else {
             val grid = rememberLazyStaggeredGridState()
             val placeCard: (NotesScreenControl.SavedCard, LayoutCoordinates?) -> Unit = { card, coordinates ->
-                onSavedCardPlaced(card, coordinates) { grid.showsItem(card.note.id, lazyCardIndex(card.position)) }
+                onListRowPlaced(card, coordinates) { grid.showsItem(card.note.id, lazyCardIndex(card.position)) }
             }
             LazyVerticalStaggeredGrid(
                 state = grid,
@@ -1209,7 +1238,7 @@ private fun NotesHomeScreen(
                             },
                             onLongClick = {
                                 if (!isSelecting) {
-                                    moveSheetNoteId = note.id
+                                    onOpenMoveSheet(note.id)
                                 }
                             },
                             onToggleItem = { itemId -> onToggleChecklistItem(note.id, itemId) },
@@ -1248,7 +1277,7 @@ private fun NotesHomeScreen(
                             },
                             onLongClick = {
                                 if (!isSelecting) {
-                                    moveSheetNoteId = note.id
+                                    onOpenMoveSheet(note.id)
                                 }
                             },
                             onToggleItem = { itemId -> onToggleChecklistItem(note.id, itemId) },
@@ -1257,30 +1286,6 @@ private fun NotesHomeScreen(
                 }
             }
         }
-    }
-
-    if (moveTargetNote != null) {
-        MoveToFolderBottomSheet(
-            note = moveTargetNote,
-            palette = palette,
-            folders = uiState.folders,
-            folderCounts = folderCounts,
-            onDismiss = { moveSheetNoteId = null },
-            onSelectDestination = { targetFolderId ->
-                onMoveNoteToFolder(moveTargetNote.id, targetFolderId)
-                moveSheetNoteId = null
-            },
-            onCreateFolderAndMove = { folderName ->
-                val created = onCreateFolder(folderName)
-                if (created != null) {
-                    onMoveNoteToFolder(moveTargetNote.id, created.id)
-                    moveSheetNoteId = null
-                    true
-                } else {
-                    false
-                }
-            },
-        )
     }
 
     val creating = uiState.listMode as? NotesListMode.NewFolder
@@ -1350,6 +1355,7 @@ private fun NotesHomeScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
+                    .padding(bottom = NOTES_DOCK_CLEARANCE)
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -1360,7 +1366,7 @@ private fun NotesHomeScreen(
                 ) {
                     Text(
                         text = NotesScreenControl.TRASH_HEADING.label,
-                        modifier = listPlacement(NotesScreenControl.TRASH_HEADING),
+                        modifier = listPlacement(NotesScreenControl.TRASH_HEADING).weight(1f),
                         fontSize = 17.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.foreground,
@@ -1375,6 +1381,12 @@ private fun NotesHomeScreen(
                             Text("Empty", color = palette.danger, fontWeight = FontWeight.Medium)
                         }
                     }
+                    NotesSheetClose(
+                        label = NotesScreenControl.CLOSE_TRASH.label,
+                        modifier = listPlacement(NotesScreenControl.CLOSE_TRASH),
+                        palette = palette,
+                        onDismiss = { onListModeChange(NotesListMode.LIST) },
+                    )
                 }
                 if (uiState.trashedNotes.isEmpty()) {
                     Text(
@@ -1813,7 +1825,6 @@ private fun NoteEditorScreen(
     editor: NotesEditor,
     palette: NotesPalette,
     folders: List<NoteFolder>,
-    folderCounts: Map<String, Int>,
     voiceRecording: VoiceRecordingUiState?,
     voicePlayback: VoicePlaybackUiState,
     transcribingClipId: String?,
@@ -1834,8 +1845,7 @@ private fun NoteEditorScreen(
     onClearCompletedChecklist: () -> Unit,
     onAddToChecklist: () -> Unit,
     onDeleteNote: () -> Unit,
-    onCreateFolder: (String) -> NoteFolder?,
-    onMoveNoteToFolder: (String?) -> Boolean,
+    onOpenMoveSheet: () -> Unit,
     onAskAlpha: () -> Unit,
     onDismissAlphaAnalysis: () -> Unit,
     onAppendAlphaAnalysis: () -> Unit,
@@ -1848,13 +1858,14 @@ private fun NoteEditorScreen(
     onDismissVoiceStatus: () -> Unit,
 ) {
     val context = LocalContext.current
-    val density = LocalDensity.current
-    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+    val ime = rememberOwnerIme(editor.visit)
+    val isImeVisible = ime.getBottom(LocalDensity.current) > 0
     val fields = rememberLazyListState()
     val onControlPlaced: (NotesScreenControl, LayoutCoordinates) -> Unit = { control, coordinates ->
         val itemKey = when (control) {
             NotesScreenControl.TITLE -> "title"
             NotesScreenControl.BODY -> "body"
+            NotesScreenControl.MOVE_CHIP -> "note-folder-pill"
             NotesScreenControl.ADD_ITEM -> "add-checklist-item"
             is NotesScreenControl.ChecklistField -> control.itemId
             is NotesScreenControl.ChecklistToggle -> control.itemId
@@ -1864,7 +1875,6 @@ private fun NoteEditorScreen(
             itemKey == null || fields.showsGroup(itemKey)
         }
     }
-    var showMoveSheet by remember(note.id) { mutableStateOf(false) }
     val currentFolder = remember(note.folderId, folders) {
         note.folderId?.let { id -> folders.firstOrNull { it.id == id } }
     }
@@ -1941,21 +1951,23 @@ private fun NoteEditorScreen(
                                     modifier = Modifier.size(22.dp),
                                 )
                             }
+                            val cover = remember(editor.visit) { NotesScreenCover.Options(editor.visit) }
+                            val menuScroll = rememberScrollState()
                             DropdownMenu(
                                 expanded = editor.menuOpen,
                                 onDismissRequest = { onOverflowChange(false) },
+                                modifier = Modifier.onGloballyPositioned { onCoverControlPlaced(cover, it) },
+                                scrollState = menuScroll,
                                 containerColor = palette.elevated,
                                 shape = RoundedCornerShape(16.dp),
                                 border = BorderStroke(1.dp, palette.border),
                                 shadowElevation = 6.dp,
                             ) {
-                                val cover = remember(editor.visit) { NotesScreenCover.Options(editor.visit) }
                                 NotesCover(cover, onCoverChanged)
                                 NotesOverflowMenuItem(
                                     label = pinNoteLabel(note.isPinned),
                                     icon = if (note.isPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
                                     palette = palette,
-                                    modifier = Modifier.onGloballyPositioned { onCoverControlPlaced(cover, it) },
                                     onClick = {
                                         onOverflowChange(false)
                                         onTogglePin()
@@ -1972,13 +1984,13 @@ private fun NoteEditorScreen(
                                     },
                                 )
                                 NotesOverflowMenuItem(
-                                    label = "Move to folder",
+                                    label = NotesScreenControl.MOVE_MENU.label,
                                     icon = Icons.AutoMirrored.Outlined.DriveFileMove,
                                     palette = palette,
-                                    onClick = {
-                                        onOverflowChange(false)
-                                        showMoveSheet = true
+                                    modifier = Modifier.onGloballyPositioned {
+                                        reportControl(NotesScreenControl.MOVE_MENU, it) { !menuScroll.isScrollInProgress }
                                     },
+                                    onClick = onOpenMoveSheet,
                                 )
                                 NotesOverflowMenuItem(
                                     label = "Share",
@@ -2049,7 +2061,7 @@ private fun NoteEditorScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(surfaceColor)
-                    .imePadding()
+                    .windowInsetsPadding(ime)
                     .then(
                         if (isImeVisible) {
                             Modifier
@@ -2171,7 +2183,8 @@ private fun NoteEditorScreen(
                         border = BorderStroke(0.5.dp, palette.border),
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .clickable { showMoveSheet = true },
+                            .onGloballyPositioned { onControlPlaced(NotesScreenControl.MOVE_CHIP, it) }
+                            .clickable(onClick = onOpenMoveSheet),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -2364,6 +2377,8 @@ private fun NoteEditorScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
+                    .padding(bottom = NOTES_DOCK_CLEARANCE)
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -2432,29 +2447,12 @@ private fun NoteEditorScreen(
             }
         }
     }
+}
 
-    if (showMoveSheet) {
-        MoveToFolderBottomSheet(
-            note = note,
-            palette = palette,
-            folders = folders,
-            folderCounts = folderCounts,
-            onDismiss = { showMoveSheet = false },
-            onSelectDestination = { targetFolderId ->
-                onMoveNoteToFolder(targetFolderId)
-                showMoveSheet = false
-            },
-            onCreateFolderAndMove = { folderName ->
-                val created = onCreateFolder(folderName)
-                if (created != null) {
-                    onMoveNoteToFolder(created.id)
-                    showMoveSheet = false
-                    true
-                } else {
-                    false
-                }
-            },
-        )
+@Composable
+private fun NotesSheetClose(label: String, modifier: Modifier, palette: NotesPalette, onDismiss: () -> Unit) {
+    IconButton(onClick = onDismiss, modifier = modifier) {
+        Icon(Icons.Rounded.Close, contentDescription = label, tint = palette.foreground)
     }
 }
 
@@ -2468,6 +2466,8 @@ private fun MoveToFolderBottomSheet(
     onDismiss: () -> Unit,
     onSelectDestination: (String?) -> Unit,
     onCreateFolderAndMove: (String) -> Boolean,
+    onDrawn: @Composable (Boolean) -> Unit,
+    onClosePlaced: (LayoutCoordinates) -> Unit,
 ) {
     var showInlineCreate by remember { mutableStateOf(false) }
 
@@ -2475,10 +2475,12 @@ private fun MoveToFolderBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = palette.elevated,
     ) {
+        onDrawn(showInlineCreate)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .padding(bottom = NOTES_DOCK_CLEARANCE)
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -2488,7 +2490,8 @@ private fun MoveToFolderBottomSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Move to folder",
+                    text = NotesScreenControl.MOVE_MENU.label,
+                    modifier = Modifier.weight(1f),
                     fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.foreground,
@@ -2505,6 +2508,12 @@ private fun MoveToFolderBottomSheet(
                         Text("New folder", color = palette.foreground)
                     }
                 }
+                NotesSheetClose(
+                    label = NotesScreenControl.CLOSE_MOVE.label,
+                    modifier = Modifier.onGloballyPositioned(onClosePlaced),
+                    palette = palette,
+                    onDismiss = onDismiss,
+                )
             }
 
             LazyColumn(

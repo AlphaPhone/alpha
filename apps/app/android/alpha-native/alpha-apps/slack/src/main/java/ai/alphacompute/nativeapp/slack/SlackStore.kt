@@ -10,6 +10,7 @@ import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -75,6 +76,8 @@ data class SlackUiState(
     val sendingMessage: Boolean = false,
     val draftingReply: Boolean = false,
     val directory: Map<String, SlackUser> = emptyMap(),
+    val unknownMembers: Set<String> = emptySet(),
+    val memberProfile: SlackUser? = null,
     val drafts: List<SlackDraft> = emptyList(),
     val draftBusy: Boolean = false,
     val newDmDialogOpen: Boolean = false,
@@ -105,7 +108,29 @@ data class SlackUiState(
 
     internal val ownerSheetOpen: Boolean
         get() = isOAuthInProgress || signOutConfirmOpen || pendingDeleteMessage != null ||
-            newDmDialogOpen || workspaceSwitcherOpen
+            newDmDialogOpen || workspaceSwitcherOpen || memberProfile != null
+
+    internal fun visibleMentionIds(): Sequence<String> {
+        val texts = when {
+            activeChannelId == null -> searchMatches.asSequence().filter { searchQuery.isNotBlank() }.map { it.text }
+            activeThreadTs == null -> messages.asSequence().map { it.text }
+            else -> {
+                val thread = SlackChannelGrouping.buildThreadPresentation(activeThreadTs, messages, threadReplies)
+                sequenceOf(thread.parent?.text).filterNotNull() + thread.replies.asSequence().map { it.text }
+            }
+        }
+        return texts.flatMap { SlackTextFormatter.memberTokens(it) }.map { it.groupValues[1] }.distinct()
+    }
+
+    internal fun canMessageProfile(person: SlackUser): Boolean =
+        memberProfile === person && directory[person.id] == person && !checkingIdentity && !signingOut &&
+            !unreachable && !sendingMessage && !uploadingFile && !draftingReply && mutatingMessageTs == null &&
+            composerText.isEmpty() && editingMessage == null && pendingUpload == null &&
+            activeConversation?.let { conversation ->
+                val peer = conversation.peer ?: openedFromConversation?.takeIf { it.id == conversation.id }?.peer
+                    ?: SlackTextFormatter.unresolvedPeerId(conversation)
+                conversation.kind == "direct" && peer == person.id
+            } != true
 
     internal fun hasSensitiveConversation(): Boolean {
         if (OtpRedactionGuard.containsCredential(activeAccount?.teamName)) return true
@@ -144,6 +169,7 @@ class SlackStore(
     private var draftRequest = 0L
     private var statusRequest = 0L
     private var listRequest = 0L
+    private var searchRequest = 0L
     private val attemptedPeerLookups = mutableSetOf<String>()
     private var historyRequest = 0L
     private var composerRevision = 0L
@@ -158,10 +184,11 @@ class SlackStore(
         foreground = resumed
         if (!resumed) {
             statusRequest++
+            searchRequest++
             replyRequest++
             historyRequest++
             replyDraftRequest++
-            _uiState.update { it.copy(loadingMessages = false, draftingReply = false, checkingIdentity = it.isConnected) }
+            _uiState.update { it.copy(loadingMessages = false, draftingReply = false, checkingIdentity = it.isConnected, memberProfile = null) }
             presence.setResumed(false)
         }
     }
@@ -206,6 +233,8 @@ class SlackStore(
                 searchQuery = "",
                 searchMatches = emptyList(),
                 directory = emptyMap(),
+                memberProfile = null,
+                unknownMembers = emptySet(),
                 drafts = emptyList(),
                 draftBusy = false,
                 newDmDialogOpen = false,
@@ -508,24 +537,33 @@ class SlackStore(
         }
     }
 
-    suspend fun runSearch() {
-        val accountId = _uiState.value.activeAccount?.accountId ?: return
-        val query = _uiState.value.searchQuery.trim()
+    // spec/app/slack/index.md, "Story: Search my Slack workspace"
+    suspend fun runSearch(): Boolean {
+        val state = _uiState.value
+        val accountId = state.activeAccount?.accountId ?: return false
+        val request = ++searchRequest
+        val query = state.searchQuery.trim()
+        fun current(): Boolean {
+            val now = _uiState.value
+            return request == searchRequest && foreground && !now.checkingIdentity &&
+                now.panelVisit === state.panelVisit && now.activeAccount?.accountId == accountId
+        }
+        if (!current()) return false
         if (query.isEmpty()) {
             _uiState.update { it.copy(searchMatches = emptyList()) }
             refreshConversations()
-            return
+            return current() && !_uiState.value.loadingConversations && _uiState.value.errorBanner == null
         }
-        val account = accountRevision
-        val section = _uiState.value.section
+        delay(SEARCH_TYPING_PAUSE_MS)
+        if (!current()) return false
         val res = api.search(accountId, query)
-        val current = _uiState.value
-        if (accountRevision != account || current.activeAccount?.accountId != accountId || current.section != section || current.searchQuery.trim() != query) return
+        if (!current()) return false
         when (res) {
             is SlackApiResult.Ok -> _uiState.update { it.copy(searchMatches = res.value, errorBanner = null) }
             is SlackApiResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
             is SlackApiResult.Unreachable -> _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
         }
+        return res is SlackApiResult.Ok
     }
 
     suspend fun refreshConversations(isBackgroundPoll: Boolean = false) {
@@ -591,6 +629,7 @@ class SlackStore(
                 sendingMessage = false,
                 mutatingMessageTs = null,
                 uploadingFile = false,
+                memberProfile = null,
                 panelVisit = panelVisit,
                 activeChannelId = channelId,
                 openedFromConversation = existing.copy(),
@@ -622,6 +661,7 @@ class SlackStore(
                 sendingMessage = false,
                 mutatingMessageTs = null,
                 uploadingFile = false,
+                memberProfile = null,
                 panelVisit = visit,
                 activeChannelId = null,
                 openedFromConversation = null,
@@ -653,6 +693,7 @@ class SlackStore(
                 mutatingMessageTs = null,
                 uploadingFile = false,
                 loadingMessages = false,
+                memberProfile = null,
                 panelVisit = visit,
                 activeThreadTs = threadTs,
                 threadReplies = emptyList(),
@@ -677,6 +718,7 @@ class SlackStore(
                 sendingMessage = false,
                 mutatingMessageTs = null,
                 uploadingFile = false,
+                memberProfile = null,
                 loadingMessages = false,
                 activeThreadTs = null,
                 threadReplies = emptyList(),
@@ -1113,18 +1155,61 @@ class SlackStore(
         val latest = _uiState.value
         if (account != accountRevision || query != latest.newDmQuery || panel !== latest.panelVisit || !latest.newDmDialogOpen) return
         when (res) {
-            is SlackApiResult.Ok -> _uiState.update { it.copy(newDmUsers = res.value) }
+            is SlackApiResult.Ok -> _uiState.update { state ->
+                state.copy(newDmUsers = res.value.filter { SlackTextFormatter.memberLabel(it.id, it.displayName) != null })
+            }
             else -> {}
         }
     }
 
-    suspend fun openDirectWithUser(userId: String) {
+    internal suspend fun resolveVisibleMentions() {
+        val origin = _uiState.value
+        val account = origin.activeAccount ?: return
+        val visit = chatVisit
+        fun current(state: SlackUiState) = foreground && presence.isResumed && !state.checkingIdentity &&
+            !state.signingOut && !state.ownerSheetOpen && !state.unreachable &&
+            state.panelVisit === origin.panelVisit && visit == chatVisit && state.activeAccount == account
+        for (id in origin.visibleMentionIds()) {
+            val state = _uiState.value
+            if (!current(state)) return
+            if (id in state.unknownMembers || SlackTextFormatter.namedMember(id, state.directory) != null) continue
+            val result = api.findUsers(account.accountId, id)
+            if (result is SlackApiResult.Unreachable) return
+            if (result !is SlackApiResult.Ok) continue
+            val exact = result.value.singleOrNull { it.id == id && SlackTextFormatter.memberLabel(id, it.displayName) != null }
+            _uiState.update { latest ->
+                when {
+                    !current(latest) || SlackTextFormatter.namedMember(id, latest.directory) != null -> latest
+                    exact == null -> latest.copy(unknownMembers = latest.unknownMembers + id)
+                    else -> latest.copy(directory = latest.directory + (id to exact))
+                }
+            }
+        }
+    }
+
+    internal fun showMemberProfile(origin: SlackUiState, person: SlackUser?) {
+        _uiState.update { state ->
+            when {
+                person == null && state.memberProfile === origin.memberProfile -> state.copy(memberProfile = null)
+                state !== origin || person == null || !foreground || !presence.isResumed || state.checkingIdentity ||
+                    state.signingOut || state.ownerSheetOpen || state.messageActionTarget != null -> state
+                SlackTextFormatter.namedMember(person.id, state.directory) != person || person.id !in state.visibleMentionIds() -> state
+                else -> state.copy(memberProfile = person.copy())
+            }
+        }
+    }
+
+    suspend fun openDirectWithUser(userId: String, profile: SlackUser? = null) {
         val state = _uiState.value
         val accountId = state.activeAccount?.accountId ?: return
-        val person = state.newDmUsers.firstOrNull { it.id == userId } ?: state.directory[userId]
+        val person = profile ?: state.newDmUsers.firstOrNull { it.id == userId } ?: state.directory[userId]
         val visit = chatVisit
+        fun current() = visit == chatVisit && (profile == null || (
+            profile.id == userId && foreground && presence.isResumed && _uiState.value.canMessageProfile(profile)
+        ))
+        if (!current()) return
         val res = api.openDirect(accountId, userId)
-        if (visit != chatVisit) return
+        if (!current()) return
         when (res) {
             is SlackApiResult.Ok -> {
                 val channelId = res.value
@@ -1136,16 +1221,23 @@ class SlackStore(
                     peer = person?.id,
                     peerImage = person?.image,
                 )
+                refreshConversations()
+                if (!current()) return
+                val known = _uiState.value.conversations.firstOrNull { it.id == channelId }
+                if (profile != null && known != null && (known.kind != "direct" || (known.peer != null && known.peer != userId))) {
+                    reportError("Slack returned a different conversation.")
+                    return
+                }
                 _uiState.update {
                     it.copy(
+                        memberProfile = null,
                         newDmDialogOpen = false,
                         newDmQuery = "",
                         newDmUsers = emptyList(),
                         openedFromConversation = fallbackDm,
                     )
                 }
-                refreshConversations()
-                if (visit == chatVisit) openConversation(channelId)
+                openConversation(channelId)
             }
             is SlackApiResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
             is SlackApiResult.Unreachable -> _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
@@ -1476,6 +1568,7 @@ class SlackStore(
     companion object {
         const val DEFAULT_OAUTH_TTL_MS = 10 * 60_000L
         const val OAUTH_EXPIRED_MESSAGE = "Slack sign-in expired. Tap Connect workspace to try again."
+        private const val SEARCH_TYPING_PAUSE_MS = 300L
         private const val MAX_PEER_LOOKUPS_PER_REFRESH = 12
         private const val MAX_ATTEMPTED_PEER_CACHE = 512
 
@@ -1609,7 +1702,10 @@ object SlackAgentOpenHandler {
             }
             store.closeConversation()
             store.updateSearchQuery(search)
-            store.runSearch()
+            if (!store.runSearch()) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                return false
+            }
         } else if (store.uiState.value.isConnected && (firstLower == "list" || firstLower == "inbox")) {
             store.closeConversation()
         }

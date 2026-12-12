@@ -116,6 +116,7 @@ function makeInitialCameraState() {
     mode: "Photo", // "Video" | "Photo" (exact order in Camera.tsx)
     lens: "Back", // "Back" | "Front"
     flash: "FlashAuto", // "FlashOff" | "FlashAuto" | "FlashOn"
+    ...(P.nativeSuite ? { timer: "Off" } : {}),
     zoom: 10, // tenths: 5 (.5), 10 (1×), 20 (2), 50 (5)
     recording: false,
     recordingSec: 0,
@@ -257,6 +258,7 @@ function fmtBytes(b) {
    Camera Renderer
    ============================================================================ */
 let mediaVisit = 0;
+const nextCameraTimer = { Off: "3s", "3s": "10s", "10s": "Off" };
 
 function renderCamera(S, ctx) {
   const C = S.camera;
@@ -264,6 +266,7 @@ function renderCamera(S, ctx) {
   const hasFlash = C.lens === "Back";
   const lightNoun = isVideo ? "Light" : "Flash";
   const live = P.nativeSuite && C.status === "ready" && !C.recording && !C.flashPulse && !C.agentRequest && !C.said;
+  const timerLabel = live ? "Timer: " + C.timer : "";
   const flashLabel = isVideo ? (C.flash === "FlashOn" ? "Light off" : "Light on") : "Flash: " + C.flash.slice(5);
   const nextFlash = C.flash === "FlashOn" ? "FlashOff" : isVideo || C.flash === "FlashAuto" ? "FlashOn" : "FlashAuto";
   const lastPhoto = S.photos.items.find((p) => p.id === C.lastCaptureId && !p.trashed) || S.photos.items.find((p) => !p.trashed);
@@ -345,6 +348,11 @@ function renderCamera(S, ctx) {
     <div class="mw-camera-root" data-proto-id="camera-root">
       <header class="mw-camera-header" data-proto-id="camera-header">
         <button type="button" class="mw-camera-hdr-btn" data-act="back" aria-label="Back" data-proto-id="camera-back">${icon("chevronLeft")}</button>
+        ${live ? `<button type="button" class="mw-camera-hdr-btn" data-act="cam-cycle-timer" data-proto-id="camera-timer"
+          data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="screenStepAllowed"
+          aria-label="${esc(timerLabel)}" data-native-control="${esc(timerLabel)}">
+          ${C.timer === "Off" ? icon("timer") : icon("timer", "ico-sm") + `<span style="font-size:var(--text-xs)">${esc(C.timer)}</span>`}
+        </button>` : ""}
 
         ${C.recording
           ? `<div class="mw-camera-rec-pill" role="status" data-proto-id="camera-rec-timer">
@@ -1074,6 +1082,11 @@ function nativeFilesReady(F) {
     !F.trashSelecting && !F.trashItemCardId && !F.renameDialog && !F.newFolderDialog && !F.destPicker && !F.conflictDialog;
 }
 
+function canBrowseStorage(F) {
+  return nativeFilesReady(F) && F.toolsOpen && F.location.kind === "Folder" && F.location.path.length > 1 &&
+    !F.preview && !F.detailsId && !F.selecting && !F.filterOpen && !F.activeFilter.text.trim() && !F.activeFilter.kind;
+}
+
 function clearFilesFilter(F) {
   F.activeFilter = { text: "", kind: "" };
   F.filterDraft = { text: "", kind: "" };
@@ -1630,7 +1643,7 @@ function renderFiles(S, ctx) {
           ` : ""}
         ${isBrowse || tools ? `<button type="button" class="mw-menu-item" data-act="fl-filter-open" data-proto-id="fl-tool-filter"${tools ? ' data-native-control="Filter files"' : ""}>${icon("filter", "ico-sm")} Filter files</button>` : ""}
         <button type="button" class="mw-menu-item" data-act="fl-refresh" data-proto-id="fl-tool-refresh">${icon("refresh", "ico-sm")} Refresh</button>
-        ${!isHome ? `<button type="button" class="mw-menu-item" data-act="fl-go-home" data-proto-id="fl-tool-browse">${icon("hardDrive", "ico-sm")} Browse storage</button>` : ""}
+        ${(P.nativeSuite ? canBrowseStorage(F) : !isHome) ? `<button type="button" class="mw-menu-item" data-act="fl-go-home" data-proto-id="fl-tool-browse"${tools ? ` data-native-control="Browse storage" data-native-visit="${F.toolsVisit}"` : ""}>${icon("hardDrive", "ico-sm")} Browse storage</button>` : ""}
         ${isBrowse ? `<div class="mw-menu-sep"></div><div class="mw-menu-label">Sort (folders first)</div>
           ${(tools ? sortDefs.filter(([by, desc]) => desc === (by === F.sortBy && !F.sortDesc)) : sortDefs).map(([by, desc, lbl], si) => `<button type="button" class="mw-menu-item${F.sortBy === by && F.sortDesc === desc ? " active" : ""}" data-act="fl-set-sort" data-by="${by}" data-desc="${desc ? "1" : "0"}" data-proto-id="fl-sort-${si}"${tools ? ` data-native-control="${by.slice(2)}"` : ""}>${F.sortBy === by && F.sortDesc === desc ? icon("check", "ico-xs") : `<span style="width:0.875rem"></span>`} ${lbl}</button>`).join("")}` : ""}
       </div>
@@ -1980,6 +1993,7 @@ P.registerDomain("camera-photos-files", {
       S.camera.said = "";
     },
     "cam-set-flash": (S, el) => { S.camera.flash = el.dataset.flash || "FlashAuto"; },
+    "cam-cycle-timer": (S) => { S.camera.timer = nextCameraTimer[S.camera.timer]; },
     "cam-flip": (S) => {
       S.camera.lens = S.camera.lens === "Back" ? "Front" : "Back";
       if (P.nativeSuite) S.camera.zoom = 10;
@@ -2425,8 +2439,11 @@ P.registerDomain("camera-photos-files", {
         S.files.filterOpen = false;
       }
     },
-    "fl-go-home": (S) => {
-      if (P.nativeSuite) clearFilesFilter(S.files);
+    "fl-go-home": (S, el) => {
+      if (P.nativeSuite) {
+        if (!canBrowseStorage(S.files) || el.dataset.nativeVisit !== String(S.files.toolsVisit)) return;
+        clearFilesFilter(S.files);
+      }
       S.files.location = { kind: "Home" };
       S.files.toolsOpen = false;
     },

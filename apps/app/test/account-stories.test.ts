@@ -19,12 +19,13 @@ import * as Shell from "../gen/app__shell.effect.vibe";
 import * as Layers from "../gen/app__shell__layers.effect.vibe";
 import * as UpdatePage from "../gen/app__update__page.effect.vibe";
 import { allowanceOwner, allowanceSpent } from "../src/account/allowance.vibe";
-import { accountMachines } from "../src/account/account.vibe";
-import { checkout, storedBilling } from "../src/account/billing.vibe";
+import { accountMachines, sheetCommerce } from "../src/account/account.vibe";
+import { choosePurchase, storedBilling } from "../src/account/billing.vibe";
 import { AccountShelf } from "../src/account/bridge.vibe";
-import { accountIdNumber } from "../src/account/clock.vibe";
-import { accountProfile, openAccount } from "../src/account/profile.vibe";
+import { beginBillingVerification, chooseChange, confirmReviewedChange, manageSubscription, payInvoice, settleBillingVerification } from "../src/account/change.vibe";
+import { accountProfile, closeCatalog, openAccount, openCatalog, profileShelf } from "../src/account/profile.vibe";
 import { From, rooted, together, untimed, whole } from "../src/runtime/index.vibe";
+import { seen } from "./alpha.tsx";
 import { type AccountScene, accountPlatform, accountScene, makeSnapshot } from "./fakes/account.ts";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -105,6 +106,33 @@ function deferred() {
   return { promise, release };
 }
 
+async function compactAccount(scene: AccountScene) {
+  const root = rooted(Layer.provideMerge(whole(together(
+    Shell.machine(), Layers.machine(), Pages.machine(), accountProfile, sheetCommerce,
+  )), accountPlatform(scene)));
+  cleanups.push(() => root.dispose());
+  const { runtime } = root;
+  const shelf = await runtime.runPromise(profileShelf);
+  await runtime.runPromise(Shell.Machine.use((m) => m.send({ type: "openView", view: "Settings" })));
+  const open = async () => {
+    await runtime.runPromise(openAccount("Settings"));
+    await vi.waitFor(() => expect(shelf.snapshot()).toMatchObject({ tag: "Read", plan: { tag: "PlanRead" } }));
+    await runtime.runPromise(openCatalog());
+    return vi.waitFor(() => {
+      const catalog = shelf.catalog();
+      if (!catalog?.buyer) throw new Error("Plans have no current owner");
+      return { ...catalog, buyer: catalog.buyer };
+    });
+  };
+  const catalog = await open();
+  const reopen = async () => {
+    await runtime.runPromise(Layers.Machine.use((m) => m.send({ type: "closeLayer", id: "account" })));
+    await vi.waitFor(() => expect(shelf.catalog()).toBeUndefined());
+    expect((await open()).ticket).toBeGreaterThan(catalog.ticket);
+  };
+  return { runtime, shelf, catalog, reopen };
+}
+
 describe("Account story specifications", () => {
   it('allows only the eligible owner to manage billing (spec/app/account/billing.md, "Only the signed-in owner can open the billing portal for an eligible account")', async () => {
     const { scene, runtime, wait, signIn } = await startSignedInAccount();
@@ -127,28 +155,22 @@ describe("Account story specifications", () => {
     expect(portal.body).toBeUndefined();
   });
 
-  it.each(["allowed", "reauth", "replaced"] as const)('binds a compact billing portal to the native owner (%s) (spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async (outcome) => {
+  it.each(["allowed", "reauth", "replaced", "reopened", "collapsed"] as const)('binds a compact billing portal to the native owner (%s) (spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async (outcome) => {
     const scene = accountScene({ portalStatus: outcome === "reauth" ? 428 : 200 });
-    const root = rooted(Layer.provideMerge(whole(together(
-      Shell.machine(), Layers.machine(), Pages.machine(), checkout(() => undefined, () => undefined),
-    )), accountPlatform(scene)));
-    cleanups.push(() => root.dispose());
-    const { runtime } = root;
-    await runtime.runPromise(Shell.Machine.use((m) => m.send({ type: "openView", view: "Settings" })));
-    await runtime.runPromise(openAccount("Settings"));
-    const signIn = accountIdNumber(scene.credentialId);
+    const { runtime, shelf, catalog, reopen } = await compactAccount(scene);
+    if (!scene.snapshot.subscription) throw new Error("Expected a paid plan");
     const gate = deferred();
     scene.holdPortal = gate.promise;
     try {
-      await runtime.runPromise(Billing.Machine.use((m) => m.send({
-        type: "manageBilling", signIn, origin: "ByOwner", eligible: true, elsewhere: false, now: untimed,
-      })));
+      expect(await runtime.runPromise(manageSubscription(catalog.buyer, scene.snapshot.subscription, catalog.ticket))).toBe(true);
       await vi.waitFor(() => expect(scene.holdPortal).toBeUndefined());
       expect(scene.billingRequests[0]).toMatchObject({ target: "/api/v1/subscriptions/portal", expectedSessionCredentialId: scene.credentialId });
       window.dispatchEvent(new Event("alpha-billing-return"));
       await runtime.runPromise(TestClock.adjust(1));
       expect(await runtime.runPromise(Billing.Machine.use((m) => m.get()))).toMatchObject({ goal: "Portal", visit: { open: true } });
       if (outcome === "replaced") scene.credentialId = "replacement";
+      if (outcome === "reopened") await reopen();
+      if (outcome === "collapsed") await runtime.runPromise(closeCatalog(shelf.publishCatalog));
     } finally {
       gate.release();
     }
@@ -163,6 +185,31 @@ describe("Account story specifications", () => {
     expect(scene.billingRequests).toHaveLength(1);
   });
 
+  it('keeps the original checkout but never launches it from a reopened sheet (spec/app/account/billing.md, "Story: Pay in the browser")', async () => {
+    const scene = accountScene({ confirmCheckoutStatus: "open" });
+    scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: "free" });
+    const { runtime, catalog, shelf, reopen } = await compactAccount(scene);
+    const offer = catalog.offers.find((offer) => offer.key === "plus_monthly");
+    if (!offer) throw new Error("Expected a Plus offer");
+    const review = await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "reviewPlan", tier: "Plus", ticket: catalog.ticket })));
+    const gate = deferred();
+    scene.holdAccountReply = { target: "/api/v1/subscriptions/checkout", wait: gate.promise };
+    try {
+      await runtime.runPromise(choosePurchase(catalog, offer, review.state.reviewNumber, shelf.refresh));
+      await vi.waitFor(() => expect(scene.holdAccountReply).toBeUndefined());
+      await reopen();
+    } finally {
+      gate.release();
+    }
+    await vi.waitFor(async () => expect(await runtime.runPromise(Billing.Machine.use((m) => m.get()))).toMatchObject({
+      goal: "Subscribe", visit: { open: false }, notice: "BrowserUnopened", pending: true,
+    }));
+    expect(scene.openedExternalUrls).toEqual([]);
+    await vi.waitFor(() => expect(scene.billingRequests.map((request) => request.target)).toEqual([
+      "/api/v1/subscriptions/checkout", "/api/v1/subscriptions/checkout/confirm",
+    ]));
+  });
+
   it(`reports a missing invoice without opening a portal (spec/app/account/billing.md, "A payment a plan change needs opens Stripe's invoice page")`, async () => {
     const { scene, runtime, wait } = await startSignedInAccount();
     await wait(Plan.Machine, (p) => p.standing === "Member");
@@ -172,6 +219,67 @@ describe("Account story specifications", () => {
     }));
     expect(scene.billingRequests).toEqual([]);
     expect(scene.openedExternalUrls).toEqual([]);
+  });
+
+  // spec/app/account/change.md, "Story: Change or cancel my plan"; spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/billing.md, "Story: Keep billing to its sign-in"
+  it.each(["returned", "waiting", "replaced", "reopened", "unopened", "wrong origin"] as const)("keeps a compact upgrade invoice in its own billing visit (%s)", async (outcome) => {
+    const scene = accountScene({ planChangeOutcome: "awaiting_payment", openExternalFails: outcome === "unopened" });
+    if (outcome === "wrong origin") scene.planChangeFault = "wrong invoice origin";
+    const { runtime, catalog, reopen } = await compactAccount(scene);
+    const subscription = scene.snapshot.subscription;
+    if (!subscription) throw new Error("Expected a paid plan");
+    const billing = await runtime.runPromise(Billing.Machine);
+    const change = await runtime.runPromise(PlanChange.Machine);
+    expect(await runtime.runPromise(chooseChange("Upgrade", subscription))).toBe(true);
+    expect(await runtime.runPromise(beginBillingVerification())).toMatchObject({ tag: "EnterCode" });
+    expect(await runtime.runPromise(settleBillingVerification(scene.expectedCode))).toEqual({ tag: "Verified" });
+    await vi.waitFor(async () => expect((await runtime.runPromise(change.get())).step).toBe("Quoted"));
+    const gate = deferred();
+    scene.holdAccountReply = { target: /^\/api\/v1\/subscriptions\/upgrade\/cmd_[a-f0-9]{32}\/payment$/, wait: gate.promise };
+    try {
+      expect(await runtime.runPromise(confirmReviewedChange())).toBe(true);
+      await vi.waitFor(() => expect(scene.holdAccountReply).toBeUndefined());
+      expect(await runtime.runPromise(billing.get())).toMatchObject({ goal: "Pay", visit: { open: true }, pending: false });
+      const state = await runtime.runPromise(change.get());
+      expect(state.notice).toBe("FinishPayment");
+      await runtime.runPromise(payInvoice(state.attempt.id, catalog.ticket));
+      expect(scene.billingRequests).toHaveLength(1);
+      expect(scene.billingRequests[0]).toMatchObject({
+        target: `/api/v1/subscriptions/upgrade/${scene.changeCommand?.commandId}/payment`,
+        expectedSessionCredentialId: scene.credentialId,
+      });
+      if (outcome === "replaced") scene.credentialId = "replacement";
+      if (outcome === "reopened") await reopen();
+    } finally {
+      gate.release();
+    }
+    if (outcome !== "returned" && outcome !== "waiting") {
+      await vi.waitFor(async () => expect(await runtime.runPromise(billing.get())).toMatchObject({
+        visit: { open: false }, notice: "BrowserUnopened",
+      }));
+      expect(scene.openedExternalUrls).toEqual([]);
+      if (outcome !== "unopened") return;
+      scene.openExternalFails = false;
+      await runtime.runPromise(payInvoice((await runtime.runPromise(change.get())).attempt.id, catalog.ticket));
+    }
+    await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://invoice.stripe.com/i/upgrade"]));
+    expect(await runtime.runPromise(billing.get())).toMatchObject({ visit: { open: true }, notice: "Quiet" });
+    const command = scene.changeCommand;
+    if (!command) throw new Error("Expected the reviewed upgrade");
+    if (outcome !== "waiting") {
+      const revision = subscription.revision + 1;
+      scene.changeCommand = { ...command, status: "succeeded", resultRevision: revision };
+      scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: "pro_monthly", revision });
+    }
+    await seen(false, true);
+    await vi.waitFor(async () => expect(await runtime.runPromise(billing.get())).toMatchObject({
+      goal: "Pay", visit: { open: false }, pending: false, notice: "Quiet",
+    }));
+    await vi.waitFor(async () => expect((await runtime.runPromise(change.get())).notice).toBe(
+      outcome === "waiting" ? "FinishPayment" : "Quiet",
+    ));
+    expect(scene.changeRequests).toBe(1);
+    expect(scene.billingRequests).toHaveLength(outcome === "unopened" ? 2 : 1);
   });
 
   it.each(["Fund", "Subscribe"] as const)('recovers an earlier %s visit without replaying it (spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async (goal) => {

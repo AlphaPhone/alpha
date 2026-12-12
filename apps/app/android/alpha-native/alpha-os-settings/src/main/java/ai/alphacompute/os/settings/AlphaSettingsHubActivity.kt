@@ -12,6 +12,7 @@ import ai.alphacompute.os.settings.device.AndroidDevicePrivacyAdapter
 import ai.alphacompute.os.settings.device.DevicePrivacyController
 import ai.alphacompute.os.settings.device.DevicePrivacyRoute
 import ai.alphacompute.os.settings.screens.AccountBillingScreen
+import ai.alphacompute.os.settings.screens.PlanSwitchDialog
 import ai.alphacompute.os.settings.screens.DevicePrivacyScreen
 import ai.alphacompute.os.settings.screens.HubScreen
 import ai.alphacompute.os.settings.screens.LinuxTerminalScreen
@@ -275,6 +276,7 @@ private fun AlphaSettingsNavApp(
             }
             SettingsDetail(SettingsHubSection.ACCOUNT, entry, navController, onRouteRendered) { back ->
                 val reviewed = accountState
+                PlanSwitchDialog(reviewed.planSwitch, viewModel::decidePlanSwitch, viewModel::leaveBilling)
                 AccountBillingScreen(
                     state = reviewed,
                     onBack = back,

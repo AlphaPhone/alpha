@@ -9,7 +9,14 @@ and cancelling a plan are in [Plan changes](./change.md), whose
 plan's standing arrives as an event parameter from [Plan](./plan.md), the
 current sign-in from [Session](./session.md), and `elsewhere`, whether a
 plan change or a code is under way or has an unknown outcome, from those
-two machines.
+two machines. In native Settings, another checkout reservation for this
+sign-in also counts as work elsewhere. Welcome and Settings share this
+guard before sending a request. If the owner leaves before dispatch, Alpha
+releases the reservation. After dispatch, only the matching attempt can
+release it early. A restart keeps an opaque reservation number, a digest
+of the sign-in and the deadline. This prevents a second purchase without
+keeping the payment link or credentials. Only the original live visit can
+use its checkout receipt.
 
 ## Story: Pay in the browser
 
@@ -250,6 +257,13 @@ A cancel return has no session and can only prompt Alpha's foreground
 check. A checkout waiting to be confirmed is confirmed once for each return,
 until Cloud says it was paid or its deadline passes.
 
+While Alpha checks the offer or waits for Cloud to name a checkout,
+the owner sees that Stripe is opening. There is no Stripe visit to stop
+or payment to check yet. If this wait times out, Alpha reports that the
+outcome is unknown and rechecks the plan. The reservation prevents a
+second purchase until the checkout deadline. A late response cannot
+open Stripe.
+
 ```quint
 pure val visitLimit = 1800000
 
@@ -272,13 +286,24 @@ pure def lawASubscriptionReturnUsesTheOpenedSession(b: Billing, visit: int, sign
   b.goal == Subscribe and canReturned(b, visit, signIn, session, now) implies
     signIn > 0 and signIn == b.checkout.signIn and session != "" and session == b.checkout.session
 
-pure def canStopWaiting(b: Billing, now: int): bool = b.visit.open
+pure def canStopWaiting(b: Billing, now: int): bool =
+  b.visit.open and (not(b.pending) or b.checkout.session != "")
 
 pure def stopWaiting(b: Billing, now: int): Moved = confirming(now, { ...b, visit: O::back(b.visit) })
 
 pure def canVisitTimedOut(b: Billing, now: int): bool = O::overdue(b.visit, now, visitLimit)
 
-pure def visitTimedOut(b: Billing, now: int): Moved = confirming(now, { ...b, visit: O::back(b.visit) })
+pure def visitTimedOut(b: Billing, now: int): Moved =
+  if (b.pending and b.checkout.session == "" and now < b.pendingEnds)
+    checkoutUnopened(b, b.visit.number, b.checkout.signIn, true)
+  else confirming(now, { ...b, visit: O::back(b.visit) })
+
+pure def lawCheckingStatusCannotLoseAReservedCheckout(b: Billing, now: int): bool =
+  val after = visitTimedOut(b, now)
+  b.pending and b.checkout.session == "" and now < b.pendingEnds implies (
+    not(canStopWaiting(b, now)) and (canVisitTimedOut(b, now) implies
+      (not(after.state.visit.open) and after.state.pending and after.state.unsettled
+        and after.state.notice == ConfirmUnknown and after.out == List(CheckPlan))))
 ```
 
 ### Coming back to Alpha with a visit open confirms and checks once for that visit
