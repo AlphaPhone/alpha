@@ -10675,7 +10675,7 @@ await win.close();
     // Repeat upgrade on a catalog workspace preserves "catalog:" in package.json; non-catalog --from rewrites manifests instead of writing file: into catalog.
     const catalogWs = scratch({
       "package.json": JSON.stringify({ name: "ws-app", private: true, type: "module", devDependencies: { vibestack: "catalog:" } }, null, 2) + "\n",
-      "pnpm-workspace.yaml": "packages:\n  - apps/*\n\ncatalog:\n  vibestack: ^0.2.0\n",
+      "pnpm-workspace.yaml": "packages:\n  - apps/*\n\ncatalog:\n  vibestack: ^0.2.0\n  playwright: 1.0.0\n  \"@vitest/browser-playwright\": 1.0.0\n",
       "apps/web/package.json": JSON.stringify({ name: "@ws/web", private: true, devDependencies: { vibestack: "catalog:" } }, null, 2) + "\n",
     });
     fs.mkdirSync(path.join(catalogWs, "node_modules"), { recursive: true });
@@ -10688,6 +10688,7 @@ await win.close();
     assert.equal(localUpgrade.status, 0, localUpgrade.stdout + localUpgrade.stderr);
     assert.match(localUpgrade.stdout, /catalog\.vibestack removed/, localUpgrade.stdout);
     assert.doesNotMatch(localUpgrade.stderr, /signOff now defaults/, "a project without recorded reviews is not told");
+    assert.match(localUpgrade.stdout, /catalog\.@vitest\/browser-playwright -> 5\.1\.0, catalog\.playwright -> 1\.65\.0/, localUpgrade.stdout);
     fs.mkdirSync(path.join(catalogWs, "apps/web/spec"), { recursive: true });
     fs.writeFileSync(path.join(catalogWs, "apps/web/spec/lock.json"), JSON.stringify({ version: 1, specs: { "spec/index.md": { "Always nonnegative": ["prose", "quint"] } }, contracts: {}, unproved: {} }));
     const memberUpgrade = await runCli(cli, catalogWs, "upgrade", "--dry-run", "--from", project);

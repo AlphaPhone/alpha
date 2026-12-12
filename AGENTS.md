@@ -553,6 +553,16 @@ over proliferating handlers.
 - Put the exact story ID in `data-story` and its action in `data-quint` on the
   prototype and rendered control. Exercise the control through the real shell.
   Update both controls, source citation and test together when a heading moves.
+- Before running app journeys on a fresh checkout or after changing their
+  dependencies, build the same inputs as the app test jobs in
+  `.github/workflows/ci.yml`. Run this from the repository root and fix any
+  failure before collecting receipts. A missing generated theme, agent or
+  harness can prevent Vitest from importing a journey.
+
+  ```sh
+  node vibestack/spec.ts tasks //#gen @repo/agent#build @repo/deployment#build @repo/design-system#build @repo/eliza-harness#build @repo/cloud#build @repo/ui#gen --concurrency=2 --log-order=stream
+  ```
+
 - Run `pnpm qa plan --changed --json`, then `pnpm qa run --changed --json`.
   Follow the reported next command, repair failures and rerun the trace.
   Report linked stories separately from current automated passes. Skipped cases,
