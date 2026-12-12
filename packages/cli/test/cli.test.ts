@@ -167,12 +167,13 @@ describe("project CLI", () => {
     expect(alphaNextHelp.usage).toContain("sync-tokens|sync-fonts|manifest|validate|emulator-e2e|walkthrough|gcp-aosp|pixel-deploy");
     expect(Object.keys(alphaNextHelp.flags).sort()).toEqual([
       "aapt2", "apk-dir", "avd", "bucket", "builder-image", "builder-image-id", "check", "development", "disk-type", "dry-run", "execute",
-      "instance", "launcher-apk", "launcher-manifest", "machine", "models-dir", "out", "overlay-lab", "project", "receipt", "serial", "service-account", "spot",
+      "instance", "launcher-apk", "launcher-manifest", "machine", "models-dir", "native-plan", "out", "overlay-lab", "project", "receipt", "serial", "service-account", "spot",
       "suite", "target", "timeout", "tokens", "url", "with-fonts", "write", "zone",
     ]);
     expect(alphaNextHelp.flags.target?.short).toBe("t");
     expect(alphaNextHelp.flags.out?.short).toBe("o");
     expect(alphaNextHelp.flags.check?.kind).toBe("boolean");
+    expect(alphaNextHelp.flags["native-plan"]?.kind).toBe("boolean");
     expect(alphaNextHelp.flags.timeout?.kind).toBe("string");
     for (const flag of Object.values(alphaNextHelp.flags)) {
       expect(["boolean", "string"]).toContain(flag.kind);
