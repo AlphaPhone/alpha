@@ -1497,12 +1497,19 @@ class TelegramStore(
         }
     }
 
-    suspend fun handleDeepLink(parsed: ParsedTelegramIntent) {
-        if (!_uiState.value.isSignedIn) return
-        when {
-            parsed.chatId != null -> openChat(parsed.chatId, prefillDraft = parsed.draftText)
-            parsed.username != null -> resolveAndOpenUsername(parsed.username, prefillDraft = parsed.draftText)
-            parsed.phone != null -> resolveAndOpenUsername(parsed.phone, prefillDraft = parsed.draftText)
+    /** Public links share the draft-only handoff checks. Only an owner tap can acknowledge a chat. */
+    internal suspend fun handleDeepLink(parsed: ParsedTelegramIntent, current: () -> Boolean): Boolean {
+        val start = uiState.value
+        fun eligible(): Boolean {
+            val state = uiState.value
+            return current() && canFollowNotice() && !state.inChatSearchOpen &&
+                state.searchEdit === start.searchEdit && state.inChatSearchEdit === start.inChatSearchEdit
+        }
+        val peer = parsed.username ?: parsed.phone
+        return when {
+            parsed.chatId != null -> openForAgent(parsed.chatId, parsed.draftText, ::eligible)
+            peer != null -> resolveAndOpenUsername(peer, parsed.draftText, agentVisit = ::eligible)
+            else -> false
         }
     }
 
