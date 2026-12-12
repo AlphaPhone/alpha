@@ -17,11 +17,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface BrowserNavAction {
-    data class LoadUrl(val url: String, val siteQuery: String? = null) : BrowserNavAction
+    class AgentSearch internal constructor(val owner: ResidentSession, val siteQuery: String? = null)
+    data class LoadUrl(val url: String, val search: AgentSearch? = null) : BrowserNavAction
     data object GoBack : BrowserNavAction
     data object GoForward : BrowserNavAction
     data object Reload : BrowserNavAction
@@ -292,21 +294,27 @@ class BrowserStore(
 
     fun navigateActiveTab(rawUrl: String): Boolean = navigateActiveTab(rawUrl, null)
 
-    internal fun searchFromAgent(query: String, site: String?): Boolean {
+    internal suspend fun awaitSearchOwner(matches: (ResidentSession) -> Boolean): ResidentSession? =
+        withTimeoutOrNull(2_500L) { ownerSession.first { it != null } }
+            ?.takeIf { matches(it) && it === ownerSession.value }
+
+    internal fun searchFromAgent(query: String, site: String?, owner: ResidentSession?): Boolean {
+        if (owner == null || owner !== ownerSession.value) return false
         val words = query.trim()
         if (words.isEmpty() || words.length > 512 || words.any { it.isISOControl() }) return false
-        if (site == null) return openUrlInNewTab(_uiState.value.searchEngine.buildSearchUrl(words)) != null
-        val target = BrowserUrlEngine.sanitizeWebUrl(site) ?: return false
-        if (!BrowserUrlEngine.isSecureUrl(target) || BrowserUrlEngine.isSensitivePageUrl(target)) return false
+        val target = BrowserUrlEngine.sanitizeWebUrl(site ?: _uiState.value.searchEngine.buildSearchUrl(words)) ?: return false
+        if (site != null && (!BrowserUrlEngine.isSecureUrl(target) || BrowserUrlEngine.isSensitivePageUrl(target))) return false
         if (openNewTab(isPrivate = false) == null) return false
-        return navigateActiveTab(target, words)
+        return navigateActiveTab(target, BrowserNavAction.AgentSearch(owner, words.takeIf { site != null }))
     }
 
     internal fun isCurrentSearch(tabId: String, seq: Long): Boolean {
         val state = _uiState.value
         val tab = state.activeTab ?: return false
-        return !state.clearing && !tab.isPrivate && tab.id == tabId && tab.lastCommand?.seq == seq &&
-            (tab.lastCommand?.action as? BrowserNavAction.LoadUrl)?.siteQuery != null
+        val command = tab.lastCommand ?: return false
+        val search = (command.action as? BrowserNavAction.LoadUrl)?.search ?: return false
+        return !state.clearing && !tab.isPrivate && tab.id == tabId && command.seq == seq &&
+            search.owner === ownerSession.value
     }
 
     internal fun completeSiteSearch(
@@ -319,7 +327,8 @@ class BrowserStore(
         if (!isCurrentSearch(tabId, seq)) return
         val tab = _uiState.value.activeTab ?: return
         val action = tab.lastCommand?.action as? BrowserNavAction.LoadUrl ?: return
-        val query = action.siteQuery ?: return
+        val request = action.search ?: return
+        val query = request.siteQuery ?: return
         fun origin(raw: String?): String? {
             val url = BrowserUrlEngine.sanitizeWebUrl(raw) ?: return null
             if (!BrowserUrlEngine.isEligibleForPageTextExtraction(url)) return null
@@ -344,7 +353,6 @@ class BrowserStore(
             }
         }
         val recipient = if (fallback) java.net.URI(engine.queryUrlPrefix).host else shown
-        val owner = ownerSession.value
         val review = Any()
         searchReview = review
         fun search() {
@@ -352,16 +360,18 @@ class BrowserStore(
             searchReview = null
             val state = _uiState.value
             val current = state.activeTab ?: return
-            if (owner === ownerSession.value && (!fallback || state.searchEngine == engine) &&
+            if ((!fallback || state.searchEngine == engine) &&
                 isCurrentSearch(tabId, seq) && current.navigationGeneration == tab.navigationGeneration &&
                 current.url == tab.url && current.isSecure && current.committed &&
                 !current.isLoading && !current.pageTextSensitive && current.errorMessage == null
-            ) navigateActiveTab(destination)
+            ) navigateActiveTab(destination, BrowserNavAction.AgentSearch(request.owner))
         }
-        if (requested == recipient) search() else reviewRedirect(requested, recipient, words, ::search)
+        if (requested == recipient) search()
+        else if (isCurrentSearch(tabId, seq)) reviewRedirect(requested, recipient, words, ::search)
     }
 
-    private fun navigateActiveTab(rawUrl: String, siteQuery: String?): Boolean {
+    private fun navigateActiveTab(rawUrl: String, search: BrowserNavAction.AgentSearch?): Boolean {
+        if (search != null && search.owner !== ownerSession.value) return false
         if (_uiState.value.clearing && _uiState.value.activeTab?.isPrivate != true) return false
         val safeUrl = BrowserUrlEngine.sanitizeWebUrl(rawUrl)
         if (safeUrl == null) {
@@ -369,7 +379,7 @@ class BrowserStore(
             return false
         }
         val activeId = _uiState.value.activeTab?.id ?: openNewTab(isPrivate = false) ?: return false
-        val cmd = BrowserNavCommand(nextCommandSeq(), BrowserNavAction.LoadUrl(safeUrl, siteQuery))
+        val cmd = BrowserNavCommand(nextCommandSeq(), BrowserNavAction.LoadUrl(safeUrl, search))
         val stamp = nowMs()
         _uiState.update { state ->
             state.copy(
@@ -1164,10 +1174,12 @@ class BrowserStore(
         val normal = _uiState.value.tabs
             .filterNot { it.isPrivate }
             .mapIndexed { index, tab ->
+                val pending = !tab.committed && (tab.lastCommand?.action as? BrowserNavAction.LoadUrl)?.search != null
+                val previous = if (pending) savedTabs?.firstOrNull { it.id == tab.id } else null
                 PersistedTabEntry(
                     id = tab.id,
-                    url = tab.url,
-                    title = tab.title,
+                    url = if (pending) previous?.url.orEmpty() else tab.url,
+                    title = if (pending) previous?.title.orEmpty() else tab.title,
                     isDesktopMode = tab.isDesktopMode,
                     position = index,
                     updatedEpochMs = tab.updatedEpochMs,
@@ -1304,7 +1316,7 @@ object BrowserContextBuilder {
 }
 
 object BrowserAgentOpenHandler {
-    fun apply(store: BrowserStore, verified: VerifiedAgentOpen): Boolean {
+    fun apply(store: BrowserStore, verified: VerifiedAgentOpen, searchOwner: ResidentSession? = null): Boolean {
         val target = verified.parseTarget()
         if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "browser")) {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
@@ -1406,7 +1418,7 @@ object BrowserAgentOpenHandler {
                     verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
                     return false
                 }
-                val ok = store.searchFromAgent(rawQuery, target.queryOrPayload("site"))
+                val ok = store.searchFromAgent(rawQuery, target.queryOrPayload("site"), searchOwner)
                 if (ok) {
                     verified.reply(true, """{"view":"browser","query":"${BinderJsonCodec.escape(rawQuery)}"}""", null)
                 } else {

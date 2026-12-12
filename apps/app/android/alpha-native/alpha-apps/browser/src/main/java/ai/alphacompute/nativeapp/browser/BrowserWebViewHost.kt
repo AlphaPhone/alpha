@@ -75,6 +75,25 @@ object BrowserPageExtractionCodec {
 
     val PAGE_FIELD_CHECK_SCRIPT = fieldChecks + "\nreturn {text:'',truncated:false};\n})()"
 
+    val SEARCH_FORM_SCRIPT = fieldChecks + "\n" + """
+          if (document.hidden || document.querySelector('input[type=password],input[type=file],[autocomplete^="cc-"],[autocomplete="one-time-code"]')) return null;
+          const fields = document.querySelectorAll('input[type=search],input[role=searchbox],form[role=search] input[type=text]');
+          if (late()) return null;
+          if (!fields.length) return {missing:true};
+          for (const field of fields) {
+            if (late()) return null;
+            const form = field.form;
+            if (!form || field.disabled || field.readOnly || !/^(q|search|query)$/.test(field.name) ||
+                !/^(search|text)$/.test(field.type) || field.closest('[hidden],[inert],[data-secret]') || !shown(field)) continue;
+            if (form.method !== 'get' || (form.target && form.target !== '_self')) continue;
+            const target = new URL(form.action, location.href);
+            if (target.origin === location.origin && !target.username && !target.password && !target.search && !target.hash)
+                return {address:target.href, field:field.name};
+          }
+          return null;
+        })()
+    """.trimIndent()
+
     val PAGE_TEXT_EXTRACTION_SCRIPT = fieldChecks + "\n" + """
           const regions=[...document.querySelectorAll('main,[role="main"]')].filter(shown);
           const root=regions.length===1?regions[0]:document.body;
@@ -200,7 +219,7 @@ class BrowserWebViewPool(
         val cmd = tab.lastCommand
         if (cmd != null && cmd.seq > managed.lastExecutedCommandSeq) {
             managed.lastExecutedCommandSeq = cmd.seq
-            executeCommand(tab.id, managed, cmd, find)
+            executeCommand(tab, managed, cmd, find)
         }
     }
 
@@ -388,7 +407,7 @@ class BrowserWebViewPool(
                         BrowserUrlEngine.isEligibleForPageTextExtraction(finishedUrl)
                     ) {
                         val seq = managed.lastExecutedCommandSeq
-                        page.evaluateJavascript(searchFormScript) { answer ->
+                        page.evaluateJavascript(BrowserPageExtractionCodec.SEARCH_FORM_SCRIPT) { answer ->
                             if (entries[tab.id] === managed && managed.pendingSearch && page.isShown &&
                                 managed.lastExecutedCommandSeq == seq && managed.navigationGen == expectedGen &&
                                 page.url == finishedUrl && isCurrentSearch(tab.id, seq)
@@ -472,7 +491,8 @@ class BrowserWebViewPool(
         managed.webView.clearMatches()
     }
 
-    private fun executeCommand(tabId: String, managed: ManagedWebView, command: BrowserNavCommand, find: FindInPageState) {
+    private fun executeCommand(tab: BrowserTab, managed: ManagedWebView, command: BrowserNavCommand, find: FindInPageState) {
+        val tabId = tab.id
         val webView = managed.webView
         managed.pendingSearch = false
         when (command.action) {
@@ -485,11 +505,15 @@ class BrowserWebViewPool(
         when (val action = command.action) {
             is BrowserNavAction.LoadUrl -> {
                 val safe = BrowserUrlEngine.sanitizeWebUrl(action.url) ?: return
-                if (!managed.isPrivate && action.siteQuery != null) {
+                if (action.search != null && (managed.isPrivate || !isCurrentSearch(tabId, command.seq))) {
+                    onNavigationError(tabId, "Search cancelled.", BrowserLoad(tabId, tab.navigationGeneration, safe))
+                    return
+                }
+                if (action.search?.siteQuery != null) {
                     managed.pendingSearch = true
                     webView.postDelayed({
                         if (entries[tabId] === managed && managed.lastExecutedCommandSeq == command.seq &&
-                            managed.pendingSearch && webView.isShown
+                            managed.pendingSearch
                         ) {
                             managed.pendingSearch = false
                         }
@@ -518,27 +542,6 @@ class BrowserWebViewPool(
             BrowserNavAction.ClearFind -> clearFind(managed)
         }
     }
-
-    // Discover a public search form without reading values, injecting words, or submitting a form.
-    private val searchFormScript = """
-        (function() {
-          if (document.hidden || document.querySelector('input[type=password],input[type=file],[autocomplete^="cc-"],[autocomplete="one-time-code"]')) return null;
-          const fields = document.querySelectorAll('input[type=search],input[role=searchbox],form[role=search] input[type=text]');
-          if (!fields.length) return {missing:true};
-          for (const field of fields) {
-            const form = field.form;
-            if (!form || field.disabled || field.readOnly || !/^(q|search|query)$/.test(field.name) ||
-                !/^(search|text)$/.test(field.type) || field.closest('[hidden],[inert],[data-secret]') ||
-                !field.getClientRects().length || getComputedStyle(field).visibility !== 'visible' ||
-                getComputedStyle(field).opacity === '0') continue;
-            if (form.method !== 'get' || (form.target && form.target !== '_self')) continue;
-            const target = new URL(form.action, location.href);
-            if (target.origin === location.origin && !target.username && !target.password && !target.search && !target.hash)
-                return {address:target.href, field:field.name};
-          }
-          return null;
-        })()
-    """.trimIndent()
 
     internal suspend fun readPage(page: BrowserTab): ExtractedPagePayload? =
         if (page.isPrivate) null else readForReview(page)

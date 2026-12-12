@@ -4,6 +4,7 @@ import ai.alphacompute.ipc.AlphaCameraCaptureHandoff
 import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.ipc.IAlphaBrowserPageReply
 import ai.alphacompute.ipc.IAlphaBrowserPageSource
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
@@ -37,6 +38,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.lifecycleScope
 import java.lang.ref.WeakReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
@@ -59,6 +61,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         override fun onChange(selfChange: Boolean) = pageSharing.choiceChanged()
     }
     private var pendingAsk: Job? = null
+    private var pendingSearch: Job? = null
     private lateinit var excerptReview: BrowserExcerptReview
     private var screenOff: AutoCloseable? = null
     private var privateReview: AlertDialog? = null
@@ -275,6 +278,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     }
 
     private fun closePageVisit() {
+        pendingSearch?.cancel()
         pageSource = null
         screenFrames.foregroundChanged(false)
         screenRendered(null)
@@ -304,6 +308,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
+        pendingSearch?.cancel()
         topVisit.pause()
         screenOff?.close()
         screenOff = null
@@ -349,6 +354,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
 
     override fun onUserInteraction() {
         super.onUserInteraction()
+        pendingSearch?.cancel()
         if (isActivityResumed && pendingAsk?.isActive != true) pageSharing.releaseDraft()
     }
 
@@ -551,9 +557,26 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        pendingSearch?.cancel()
         if (intent == null) return
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
-            BrowserAgentOpenHandler.apply(store, verified)
+            if (!verified.parseTarget()?.firstSegment().equals("search", ignoreCase = true)) {
+                BrowserAgentOpenHandler.apply(store, verified)
+                return
+            }
+            pendingSearch = lifecycleScope.launch {
+                try {
+                    val owner = store.awaitSearchOwner(verified::matchesSession)
+                    if (owner != null && AlphaCrossAppIntents.isUnlocked(this@BrowserActivity)) {
+                        BrowserAgentOpenHandler.apply(store, verified, owner)
+                    } else {
+                        verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                    }
+                } catch (cancelled: CancellationException) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                    throw cancelled
+                }
+            }
             return
         }
         val parsed = BrowserIntentParser.parse(
