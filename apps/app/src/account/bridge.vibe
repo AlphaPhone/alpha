@@ -232,6 +232,7 @@ export service AccountShelf {
   snapshot(): AccountDetailsSnapshot
   subscribe(listener: () => void): () => void
   update(fn: (current: AccountDetailsSnapshot) => AccountDetailsSnapshot): void!!
+  eraseSession(): void!!
   pendingSignIn(): (PendingSignIn | undefined)!!
   setPendingSignIn(value: PendingSignIn | undefined): void!!
   nativeAttempt(attempt: number): (SignInAttempt | undefined)!!
@@ -477,6 +478,14 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
       return () => { listeners.delete(listener) }
     },
     update: (fn) => sync(() => mutate(fn)),
+    eraseSession: () => sync(() => {
+      pending = undefined
+      attempts.clear()
+      latestAttempt = undefined
+      paymentUrl = undefined
+      recoveryToken = undefined
+      mutate(() => emptySnapshot)
+    }),
     pendingSignIn: () => sync(() => pending),
     setPendingSignIn: (value) => sync(() => { pending = value }),
     nativeAttempt: (attempt: number) => sync(() => attempts.get(attempt)),

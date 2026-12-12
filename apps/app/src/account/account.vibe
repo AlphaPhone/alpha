@@ -39,11 +39,9 @@ const accountConnecting = started(effect {
 
 /** The agent, sign-in and Cloud account machines that act from launch, before a screen opens. */
 export const accountResident = together(
-  accountShelfLive,
   accountClock,
   residentMachine,
-  sessionMachine,
-  signInMachine,
+  Layer.provideMerge(sessionMachine, together(accountShelfLive, signInMachine)),
   providerMachine,
   bindingMachine,
   planMachine,
