@@ -84,7 +84,7 @@ export function MenuContent({ align = "end", sideOffset = 0, collisionPadding = 
  * One action of a menu; an icon before its words is decorative. A pointer release can choose the action only if
  * the press began on that item. The menu may open before the pointer that pressed its trigger is released.
  */
-export function MenuItem({ destructive = false, className, onPointerDown, onPointerUp, onPointerCancel, onClick, ...props }: MenuItemProps) {
+export function MenuItem({ destructive = false, className, onPointerDown, onPointerUp, onPointerCancel, onPointerLeave, onClick, ...props }: MenuItemProps) {
   const pressedRef = useRef(false);
   return (
     <MenuPrimitive.Item
@@ -100,6 +100,11 @@ export function MenuItem({ destructive = false, className, onPointerDown, onPoin
       onPointerCancel={(event) => {
         pressedRef.current = false;
         onPointerCancel?.(event);
+      }}
+      onPointerLeave={(event) => {
+        onPointerLeave?.(event);
+        const dialog = event.currentTarget.closest("[data-alpha-menu-dialog]");
+        if (dialog?.querySelector(":scope > [data-alpha-menu-dock]:focus-within")) event.preventDefault();
       }}
       onClick={(event) => {
         const touched = "pointerType" in event.nativeEvent && (event.nativeEvent.pointerType === "touch" || event.nativeEvent.pointerType === "pen");

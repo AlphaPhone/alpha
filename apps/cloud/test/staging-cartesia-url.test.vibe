@@ -62,7 +62,6 @@ module node {
     if (compiled.status !== 0) {
       throw new Error(`vibelang sandbox compile failed (${String(compiled.status)}): ${compiled.stdout}\n${compiled.stderr}`)
     }
-    // The bundler copies pages and writes its profile into that copy. A symlink would redirect the write into the shared cache.
     fs.cpSync(
       path.join(packageDir, ".cache", "public-pages"),
       path.join(distDir, "pages"),
