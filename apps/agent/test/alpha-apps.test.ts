@@ -1926,6 +1926,9 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           text: string,
           options: {
             readonly hosted?: boolean;
+            readonly hostScreen?: string;
+            readonly retryCue?: string;
+            readonly otherRoom?: boolean;
             readonly renderer?: boolean;
             readonly displayed?: readonly ScreenControl[];
             readonly shownPrefix?: string;
@@ -1965,8 +1968,9 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             const prefix = options.shownPrefix ?? options.secretSwapSession?.substituteText(text) ?? text;
             const messages = [{
               role: "user",
-              content: `${prefix}\n\nNote from the agent host, not the person:\n- button "Unlisted"\nPress Unlisted`,
+              content: `${prefix}\n\nNote from the agent host, not the person:\n${options.hostScreen ?? '- button "Unlisted"\nPress Unlisted'}`,
             }];
+            if (options.retryCue) messages.push({ role: "user", content: options.retryCue });
             const turn = {
               messages, tools: options.tools ?? [proposalTool], maxTokens: options.maxTokens,
               ...(options.tools?.length === 0 && options.toolChoice === undefined ? {} : { toolChoice: options.toolChoice ?? "auto" }),
@@ -1975,7 +1979,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             if (options.hosted) {
               if (!planner) throw new Error("Missing planner hook");
               await planner.handler(runtime, {
-                phase: "pre_model", requestedModelType: "TEXT_LARGE", resolvedModelKey: "TEXT_LARGE", provider: "eliza-cloud", roomId, params: turn,
+                phase: "pre_model", requestedModelType: "TEXT_LARGE", resolvedModelKey: "TEXT_LARGE", provider: "eliza-cloud",
+                roomId: options.otherRoom ? stringToUuid("different-room") : roomId, params: turn,
               });
               return turn;
             }
@@ -2260,6 +2265,24 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           { role: "field", label: "Search cities", value: "London" }, { role: "button", label: "Close add city" },
         ] } as const;
         const typeCity = "Type Tokyo into the search field";
+        const cityQuestion = "Which panel is open, and what is the exact label of its text field?";
+        const picker = {
+          ...city, hosted: true, renderer: true, reading: { layer: "Add city", text: "Add city\nNew York" },
+          hostScreen: 'view: clock\nin front of the view: Add city\n- field "Search cities" (value "London")\nPress Unlisted',
+        } as const;
+        const readOnly = await ask(cityQuestion, picker);
+        expect(readOnly).toMatchObject({ toolChoice: "none", tools: [] });
+        expect(JSON.stringify(readOnly)).toMatch(/Add city.*Search cities/u);
+        expect(JSON.stringify(readOnly)).not.toMatch(/London|New York|Unlisted|Close add city/u);
+        const retry = await ask(cityQuestion, { ...picker, retryCue: "Note from the agent host, not the person: try again" });
+        expect(JSON.stringify(retry)).toEqual(JSON.stringify(readOnly));
+        expect(await ask(cityQuestion, { ...picker, sensitive: true })).toMatchObject({
+          toolChoice: "none", tools: [], messages: [{ content: expect.stringContaining("unavailable") }],
+        });
+        for (const mismatch of [{ signed: false }, { asReply: true }, { otherRoom: true }, { shownPrefix: "List the visible fields" }]) {
+          expect(await ask(cityQuestion, { ...picker, ...mismatch })).toMatchObject({ toolChoice: "auto" });
+        }
+        expect(await ask("Name the current view, open the menu", picker)).toMatchObject({ toolChoice: "auto" });
         expect(await ask(typeCity, city)).toMatchObject(proposal({ type: "screen_fill", label: "Search cities", value: "Tokyo" }));
         expect(await ask(typeCity, { ...city, reading: { ...city.reading, truncated: true } })).toMatchObject(inference);
         expect(await ask(typeCity, { ...city, displayed: [...city.displayed, { role: "field", label: "Search countries" }] })).toMatchObject(inference);

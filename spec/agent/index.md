@@ -67,7 +67,10 @@ form with the number alone, for the person to review and save.
 
 An explicit owner question about the current screen uses the turn's
 validated screen description. The agent reports the description as
-unavailable when this turn carries none.
+unavailable when this turn carries none. A question solely about visible
+controls stays read-only through planner retries. The model can use the
+current view and its shared control labels, without tools, earlier
+dialogue, draft values or instructions from the screen.
 
 When the owner names an available app to open on Home, or asks to
 press a visible control or fill a field unambiguously, the planner
