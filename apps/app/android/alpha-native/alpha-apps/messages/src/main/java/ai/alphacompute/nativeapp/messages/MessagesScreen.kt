@@ -1211,7 +1211,10 @@ private fun NewChatDialog(
         onDismiss()
     }
     // Swiping the sheet away keeps the saved draft. Only explicit cancellation discards it.
-    AlphaEntrySheet(onDismiss = onDismiss) {
+    AlphaEntrySheet(
+        onDismiss = onDismiss,
+        allowDismiss = { editor.ready && editor.conflict == null && editor.failure == null },
+    ) {
         val view = LocalView.current
         val layout = remember(draft.visit, view) { NewChatLayout(draft.visit, view) }
         fun report() {
@@ -1228,6 +1231,7 @@ private fun NewChatDialog(
         NewConversationSheetContent(
             draft = draft,
             ready = editor.ready && editor.conflict == null,
+            canContinue = editor.failure == null,
             error = editor.failure ?: recipientError,
             onEdit = { field, value ->
                 editor.edit(draft.edit(field, value).encodeFields(), emptyList())
@@ -1235,8 +1239,10 @@ private fun NewChatDialog(
             },
             onCancel = ::discard,
             onContinue = {
-                onCreate(draft.recipient, draft.phoneNumber, draft.message)
-                editor.edit("", emptyList())
+                if (editor.ready && editor.conflict == null && editor.failure == null) {
+                    onCreate(draft.recipient, draft.phoneNumber, draft.message)
+                    editor.edit("", emptyList())
+                }
             },
             controlModifier = { field ->
                 Modifier.onGloballyPositioned {
@@ -1265,6 +1271,7 @@ internal fun NewConversationSheetContent(
     controlModifier: (NewChatField?) -> Modifier = { Modifier },
     titleModifier: Modifier = Modifier,
     retry: (() -> Unit)? = null,
+    canContinue: Boolean = true,
 ) {
     val colors = MaterialTheme.colorScheme
     val valid = CarrierSend.recipients(draft.phoneNumber.ifBlank { draft.recipient }) != null
@@ -1318,7 +1325,7 @@ internal fun NewConversationSheetContent(
             )
         }
         Spacer(Modifier.height(20.dp))
-        AlphaEntryAction("Continue", enabled = valid && ready, onClick = onContinue)
+        AlphaEntryAction("Continue", enabled = valid && ready && canContinue, onClick = onContinue)
     }
 }
 
