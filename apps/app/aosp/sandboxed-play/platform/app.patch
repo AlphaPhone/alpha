@@ -705,3 +705,128 @@ index 2544ed858680fed6a5d32230545ff0392f6ffff6..48a8f5515a0dd8ac8b39b52a4039fde2
 -
          ctx.registerReceiver(this, filter);
      }
+diff --git a/src/app/grapheneos/gmscompat/TempServiceBinding.java b/src/app/grapheneos/gmscompat/TempServiceBinding.java
+index 083790ea7307a2af916460f809715d3a470f7698..1d7f80ac25366ba4e0cc4a898ab27738f3d46874 100644
+--- a/src/app/grapheneos/gmscompat/TempServiceBinding.java
++++ b/src/app/grapheneos/gmscompat/TempServiceBinding.java
+@@ -1,20 +1,27 @@
+ package app.grapheneos.gmscompat;
+
+ import android.annotation.Nullable;
++import android.app.compat.gms.GmsCompat;
+ import android.content.ComponentName;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.ServiceConnection;
++import android.content.pm.PackageManager;
++import android.ext.PackageId;
++import android.os.Binder;
+ import android.os.IBinder;
+ import android.os.PowerExemptionManager;
+ import android.util.Log;
+
++import com.android.internal.gmscompat.GmsCompatApp;
+ import com.android.internal.gmscompat.client.GmsCompatClientService;
++import com.android.internal.gmscompat.client.GmsCorePersistentService;
+ import com.android.internal.infra.AndroidFuture;
+ import com.android.internal.os.BackgroundThread;
+
+ import java.util.concurrent.TimeUnit;
+ import java.util.concurrent.atomic.AtomicLong;
++import java.util.concurrent.atomic.AtomicReference;
+
+ public class TempServiceBinding implements ServiceConnection, Runnable {
+     private static final AtomicLong idSrc = new AtomicLong();
+@@ -23,36 +30,73 @@
+
+     private final AndroidFuture<Boolean> connectionResult = new AndroidFuture<>();
+
++    private static final AtomicReference<TempServiceBinding> persistent = new AtomicReference<>();
++
+     private TempServiceBinding() {}
++
++    private static boolean mayKeepGmsCoreAlive(Context context, String targetPkg, String serviceClassName) {
++        if (!PackageId.GMS_CORE_NAME.equals(targetPkg)
++                || !GmsCorePersistentService.class.getName().equals(serviceClassName)) {
++            return false;
++        }
++        try {
++            var info = context.getPackageManager().getApplicationInfo(targetPkg,
++                    PackageManager.ApplicationInfoFlags.of(0L));
++            return info.uid == Binder.getCallingUid() && info.ext().getPackageId() == PackageId.GMS_CORE
++                    && info.enabled && GmsCompat.isEnabledFor(info);
++        } catch (PackageManager.NameNotFoundException missing) {
++            return false;
++        }
++    }
+
+     public static void create(String targetPkg, long durationMs, @Nullable String reason, int reasonCode,
+                               @Nullable String serviceClassName) {
+-        if (durationMs < 0) {
+-            throw new IllegalArgumentException(Long.toString(durationMs));
++        Context appContext = App.ctx();
++        if (appContext.checkCallingPermission(GmsCompatApp.CLIENT_PERMISSION)
++                != PackageManager.PERMISSION_GRANTED || targetPkg == null || targetPkg.isEmpty()) {
++            return;
+         }
+
+         var instance = new TempServiceBinding();
++        if (serviceClassName != null) {
++            if (durationMs != 0 || !mayKeepGmsCoreAlive(appContext, targetPkg, serviceClassName)
++                    || !persistent.compareAndSet(null, instance)) {
++                return;
++            }
++        } else {
++            int limit = appContext.getResources().getInteger(
++                    com.android.internal.R.integer.device_idle_max_temp_app_allowlist_duration_ms);
++            if (durationMs <= 0 || limit <= 0) return;
++            durationMs = Math.min(durationMs, limit);
++        }
+         String TAG = instance.TAG;
+
+         Log.d(TAG, "create: pkgName " + targetPkg
+             + ", duration: " + durationMs
+-            + ", reason: " + reason
+             + ", reasonCode: " + PowerExemptionManager.reasonCodeToString(reasonCode));
+
+         var intent = new Intent();
+         intent.setClassName(targetPkg, serviceClassName != null ?
+                 serviceClassName : GmsCompatClientService.class.getName());
+
+-        Context appContext = App.ctx();
+-        if (!appContext.bindService(intent, Context.BIND_AUTO_CREATE, BackgroundThread.getExecutor(), instance)) {
+-            Log.e(TAG, "bindService() returned false");
++        boolean bound = false;
++        try {
++            bound = appContext.bindService(intent, Context.BIND_AUTO_CREATE,
++                    BackgroundThread.getExecutor(), instance);
++        } catch (SecurityException denied) {
++            Log.w(TAG, "Service binding denied");
++            return;
++        } finally {
++            if (!bound) persistent.compareAndSet(instance, null);
++        }
++        if (!bound) {
+             appContext.unbindService(instance);
+             return;
+         }
+
+-        if (durationMs > 0) {
+-            // unbind the service after timeout, see run() below
+-            BackgroundThread.getHandler().postDelayed(instance, durationMs);
++        if (durationMs > 0 && !BackgroundThread.getHandler().postDelayed(instance, durationMs)) {
++            instance.unbind();
++            return;
+         }
+
+         try {
+@@ -77,7 +121,8 @@
+
+     private boolean unbound;
+
+-    private void unbind() {
++    private synchronized void unbind() {
++        persistent.compareAndSet(this, null);
+         if (!connectionResult.isDone()) {
+             connectionResult.complete(Boolean.FALSE);
+         }

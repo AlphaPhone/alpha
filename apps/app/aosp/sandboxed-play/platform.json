@@ -987,7 +987,7 @@
       "path": "packages/apps/GmsCompat",
       "revision": "dfa825dc74281ff8d6db90731f8facb44b3238c9",
       "patch": "platform/app.patch",
-      "patchSha256": "8621ea9c175c3d1c9cb7a743bc28e056c000c20c2bced709bdf82bb1feddf62d",
+      "patchSha256": "305a1ca1a1f755db31eae6a4ea3c1841297560edaadf6c339a8a1fc9b11956a8",
       "files": {
         "AndroidManifest.xml": [
           "70fd62122cc7cc143d5763f24530280986382d86d27137ae64aa6b105fa35a27",
@@ -1024,6 +1024,10 @@
         "src/app/grapheneos/gmscompat/ConfigUpdateReceiver.java": [
           "3ca038422362507423e38fc4939dbbc02f5ea28af28bf20eb5b254267e2b5a3a",
           "8b46fbb488a805b78cf0a34ec0cea22a80299c5d8c1e2fcc240235a5baa7b981"
+        ],
+        "src/app/grapheneos/gmscompat/TempServiceBinding.java": [
+          "373a3c559b8d33c71044c35c385eb6cfa2f9a97e33ed4af4fd55264f97f6754e",
+          "4d17e0269c183d11d0d553d61ecb83887198c0b30d17ef7f4e59467975582202"
         ]
       }
     },
