@@ -1414,9 +1414,10 @@ which no other control is. A turn sent while a review card waits in Ask
 Alpha for the owner's yes, the cards that turn carries for the agent to
 decide, describes no answer: the question's buttons are then described as
 any consequential control is, so a yes decides the card it names and never
-also the question behind it. A control the native Notes list offers is
-never an answer, since that offer carries no consequence. The model below
-takes whether a control answers the question in front as the phone's
+also the question behind it. The native Notes list asks no question, so
+none of its controls is an answer. New note still needs review when it
+carries a consequence. The model below takes whether a control answers
+the question in front as the phone's
 reading of the view gives it, and states only what a waiting card does to
 it.
 
