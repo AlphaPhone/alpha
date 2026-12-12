@@ -1983,7 +1983,7 @@ sys.exit(2)
     expect(cfScript).toContain("--require-release-signer");
     expect(cfPlan.data.plan.commands.flashLocal).toContain("command -v cvd");
     expect(cfPlan.data.plan.commands.flashLocal.at(-1)).toBe(
-      'ANDROID_HOST_OUT="$PWD" ANDROID_PRODUCT_OUT="$PWD" cvd start --start_webrtc=true --daemon',
+      'cvd create --host_path="$PWD" --product_path="$PWD" --start_webrtc=true',
     );
 
     const badTarget = createRecorder();

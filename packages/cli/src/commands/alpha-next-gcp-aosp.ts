@@ -288,7 +288,7 @@ export function buildGcpAospPlan(flags: GcpAospFlags, ctx: CliContext, build?: B
   const fetch = ["gcloud", "storage", "cp", ...artifacts.map((name) => `${outputPrefix}/${name}`), outputDir];
   const flashLocal = cf ? [
     `cd ${outputDir}`, "command -v cvd", "tar -xzf cvd-host_package.tar.gz", `unzip ${stem}-img.zip`,
-    'ANDROID_HOST_OUT="$PWD" ANDROID_PRODUCT_OUT="$PWD" cvd start --start_webrtc=true --daemon',
+    'cvd create --host_path="$PWD" --product_path="$PWD" --start_webrtc=true',
   ] : [
     'adb -s "${ALPHA_PIXEL_SERIAL:?select the test Pixel}" reboot bootloader',
     `fastboot -s "\${ALPHA_PIXEL_SERIAL:?select the test Pixel}" update ${outputDir}${stem}-img.zip`,
