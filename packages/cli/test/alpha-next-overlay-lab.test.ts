@@ -545,6 +545,21 @@ test('live journeys distinguish missing Files access and the opposite map style 
   expect(initialBlocker("Maps", map("Dark map"))).toContain("light style");
   expect(initialBlocker("Maps", map("Dark map", "Paris"))).toBeUndefined();
   expect(initialBlocker("Maps", map("Light map"))).toBeUndefined();
+
+  const list = liveStep("reminders-list");
+  const reminders = (text: string, extra = "") => liveUi("ai.alphacompute.native.reminders",
+    liveNode("Reminders") + liveNode("Back") + liveNode("Sort and filter") + liveNode("All clear") + liveField("New reminder...", text) + extra);
+  expect(list.after(reminders(""))).toBe(true);
+  expect(list.after(reminders("unsent"))).toBe(false);
+  expect(list.after(reminders("", liveNode("New list")))).toBe(false);
+  expect(list.reply.test("Reminders\n\nVisible controls include Today, Scheduled, Reminders.")).toBe(false);
+  const refresh = liveStep("workflows-filters");
+  const filters = (enabled: boolean, query = "") => liveUi("ai.alphacompute.native.workflows",
+    ["Close filters", "Filter workflows", "Type", "Status", "Done"].map((name) => liveNode(name)).join("")
+      + liveField("Search routines", query) + liveNode("Refresh workflows", `clickable="true" enabled="${enabled}"`, "Button"));
+  expect(refresh.after(filters(true))).toBe(true);
+  expect(refresh.after(filters(false))).toBe(false);
+  expect(refresh.after(filters(true, "Morning"))).toBe(false);
 });
 
 test('live drafts wait for the owner and the exact new receipt (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
