@@ -1149,8 +1149,6 @@ function draftJourney(open: keyof typeof draftEditors, initial: Matches, form: r
         throw new Error("New conversation already contains text. Leave it untouched and start with an empty draft.");
       }
       if (!disabled("Continue") || has("Start")) return false;
-      // The compact sheet puts the phone number first. Match its accessible names,
-      // and use the older layout's order only when none of the fields have a name.
       if (fields.some((field) => field.description)) {
         const names = new Set(fields.map((field) => field.description));
         if (![label, "Phone number", "Message (optional)"].every((name) => names.has(name))) return false;

@@ -1221,7 +1221,6 @@ private fun NewChatDialog(
             if (editor.discardNewChat() && latestDraft === draft) onDismiss()
         }
     }
-    // Swiping the sheet away keeps the saved draft. Only explicit cancellation discards it.
     AlphaEntrySheet(
         onDismiss = onDismiss,
         allowDismiss = { editor.mayLeave(latestDraft) },
