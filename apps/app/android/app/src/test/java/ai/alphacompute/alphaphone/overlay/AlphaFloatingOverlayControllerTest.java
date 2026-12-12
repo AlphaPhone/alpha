@@ -861,7 +861,7 @@ public final class AlphaFloatingOverlayControllerTest {
         var signal = new ComponentName("ai.alphacompute.native.signal", "ai.alphacompute.nativeapp.signal.SignalActivity");
         String chats = "signal-chats";
         var search = nativeAction("signal", chats, "field", "Search Signal");
-        var list = AlphaNativeScreen.Offer.parse(signal, List.of(search, nativeAction("signal", chats, "button", "Refresh")), 1);
+        var list = AlphaNativeScreen.Offer.parse(signal, List.of(search, nativeAction("signal", chats, "button", "Unread")), 1);
         assertNotNull(list);
         assertTrue(list.summary().contains("Search Signal"));
         assertTrue(AlphaNativeScreen.isOwnedScreenPackage(signal.getPackageName()));
@@ -869,7 +869,10 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNull(AlphaNativeScreen.Offer.parse(signal, List.of(nativeAction("signal", "signal-link", "field", "Search Signal")), 1));
 
         String thread = "signal-conversation";
-        for (String label : List.of("All", "Unread", "Groups", "Requests", "Archived", "Note to Self")) {
+        for (String label : List.of("Refresh", "Sync from phone", "Archived", "Note to Self", "Unlink Signal")) {
+            assertNull(AlphaNativeScreen.Offer.parse(signal, List.of(nativeAction("signal", chats, "button", label)), 1));
+        }
+        for (String label : List.of("All", "Unread", "Groups", "Requests")) {
             assertNotNull(AlphaNativeScreen.Offer.parse(signal, List.of(search, nativeAction("signal", chats, "button", label),
                 nativeAction("signal", chats, "button", "Clear search")), 1));
             assertNull(AlphaNativeScreen.Offer.parse(signal, List.of(nativeAction("signal", thread, "button", label)), 2));

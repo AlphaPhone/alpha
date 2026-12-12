@@ -408,7 +408,7 @@ class SignalAppTest {
         var revision = 1
         var requested = 0
         val gate = CompletableDeferred<Unit>()
-        var receipt = """{"ok":true}"""
+        var receipt = """{"ok":true,"requested":true}"""
         fake.intercept = { frame ->
             val json = when (frame.path) {
                 "/api/signal/account/status" ->
@@ -448,7 +448,13 @@ class SignalAppTest {
         assertFalse(store.syncFromPhone())
         assertEquals(1, requested)
         store.refreshStatusAndData()
-        for (body in listOf("{}", """{"ok":false}""", """{"ok":"true"}""")) {
+        receipt = """{"ok":true,"requested":false,"reason":"primary_device"}"""
+        assertTrue(store.syncFromPhone())
+        assertEquals("Phone sync is unavailable. Refreshed chats on this device.", store.uiState.value.statusMessage)
+        for (body in listOf(
+            "{}", """{"ok":false}""", """{"ok":"true","requested":true}""", """{"ok":true}""",
+            """{"ok":true,"requested":false}""", """{"ok":true,"requested":"true"}""",
+        )) {
             receipt = body
             assertFalse(store.syncFromPhone())
             assertNotNull(store.uiState.value.errorBanner)
@@ -1101,7 +1107,7 @@ class SignalAppTest {
         val frameCache = SignalScreenFrameCache(mounts)
         val actions = ScreenActions<Any, SignalScreenFrame> { store.signalScreenSurface(it, frameCache) }
         val assistant = Any()
-        var visible = setOf(SIGNAL_REFRESH_LABEL, SIGNAL_SYNC_LABEL, "All", "Unread", "Groups", "Archived", "Note to Self")
+        var visible = setOf("All", "Unread", "Groups", "Requests", "Archived", "Note to Self", SIGNAL_SYNC_LABEL)
         var clearDrawn = true
         fun drawing(text: String) = SearchPillDrawing(text, clearVisible = clearDrawn && text.isNotEmpty(), emptyHintVisible = text.isEmpty())
         val listPill = MountedSearchPill { drawing(store.uiState.value.searchQuery) }
@@ -1122,8 +1128,12 @@ class SignalAppTest {
 
         val listOffer = offer()
         assertEquals("signal-chats", listOffer.layer)
-        assertEquals(setOf(SIGNAL_REFRESH_LABEL, SIGNAL_SEARCH_LABEL, "Unread", "Groups"), listOffer.targets.map { it.label }.toSet())
-        val clipped = listOffer.targets.single { it.label == "Groups" }
+        assertEquals(setOf(SIGNAL_SEARCH_LABEL, "Unread", "Groups"), listOffer.targets.map { it.label }.toSet())
+        assertFalse(listOffer.targets.any { it.label == SIGNAL_SYNC_LABEL })
+        store.setOverlay(SignalOverlay.LIST_OPTIONS)
+        assertNull(actions.offer(assistant, frame()))
+        store.setOverlay(null)
+        val clipped = offer().targets.single { it.label == "Groups" }
         visible = visible - "Groups"
         assertEquals(false, actions.perform(assistant, frame(), clipped.id, ScreenInput.Press))
         assertEquals(SignalChatFilter.ALL, store.uiState.value.filter)
@@ -1340,7 +1350,7 @@ class SignalAppTest {
         store.refreshStatusAndData()
         val list = store.uiState.value
         assertTrue(SignalContextBuilder.fromState(list).sensitive)
-        assertNull(SignalScreenFrameCache(SignalScreenMounts {}).rendered(list, setOf(SIGNAL_REFRESH_LABEL)))
+        assertNull(SignalScreenFrameCache(SignalScreenMounts {}).rendered(list, setOf(SignalChatFilter.ALL.label)))
         store.openChat("aci:auth")
 
         val ctx = SignalContextBuilder.fromState(store.uiState.value)

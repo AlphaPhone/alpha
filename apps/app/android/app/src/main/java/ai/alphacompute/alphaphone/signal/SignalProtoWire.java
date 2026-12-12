@@ -170,8 +170,40 @@ public final class SignalProtoWire {
     /** Parsed Signal {@code SyncMessage.Contacts} metadata and encrypted attachment pointer. */
     public record SyncContacts(AttachmentPointer blob, boolean complete) {}
 
+    /** Parsed Signal {@code SyncMessage.Groups} encrypted attachment pointer. */
+    public record SyncGroups(AttachmentPointer blob) {}
+
     /** Parsed Signal {@code ContactDetails} entry from a decrypted {@code SyncMessage.Contacts} stream. */
-    public record ContactDetails(String aci, String number, String name, int expireTimer, boolean blocked) {}
+    public record ContactDetails(
+        String aci,
+        String number,
+        String name,
+        int expireTimer,
+        boolean blocked,
+        int inboxPosition,
+        boolean archived
+    ) {
+        public ContactDetails(String aci, String number, String name, int expireTimer, boolean blocked) {
+            this(aci, number, name, expireTimer, blocked, 0, false);
+        }
+    }
+
+    /** Parsed Signal {@code GroupDetails} entry from a decrypted {@code SyncMessage.Groups} stream. */
+    public record GroupDetails(
+        byte[] id,
+        String name,
+        List<String> members,
+        boolean active,
+        int expireTimer,
+        boolean blocked,
+        int inboxPosition,
+        boolean archived
+    ) {
+        public GroupDetails {
+            id = id == null ? null : Arrays.copyOf(id, id.length);
+            members = members == null ? List.of() : List.copyOf(members);
+        }
+    }
 
     /** Parsed Signal {@code ReceiptMessage} (delivery / read / viewed). */
     public record ReceiptMessage(int type, List<Long> timestamps) {
@@ -197,10 +229,38 @@ public final class SignalProtoWire {
         boolean hasContactsSync,
         boolean hasGroupsSync,
         SyncRequest syncRequest,
-        SyncContacts syncContacts
+        SyncContacts syncContacts,
+        SyncGroups syncGroups
     ) {
         public DecodedContent {
             syncReadReceipts = syncReadReceipts == null ? List.of() : List.copyOf(syncReadReceipts);
+        }
+
+        public DecodedContent(
+            DataMessage dataMessage,
+            SyncSentMessage syncSentMessage,
+            List<SyncReadReceipt> syncReadReceipts,
+            ReceiptMessage receiptMessage,
+            TypingMessage typingMessage,
+            EditMessage editMessage,
+            boolean hasContactsSync,
+            boolean hasGroupsSync,
+            SyncRequest syncRequest,
+            SyncContacts syncContacts
+        ) {
+            this(
+                dataMessage,
+                syncSentMessage,
+                syncReadReceipts,
+                receiptMessage,
+                typingMessage,
+                editMessage,
+                hasContactsSync,
+                hasGroupsSync,
+                syncRequest,
+                syncContacts,
+                null
+            );
         }
 
         public DecodedContent(
@@ -223,12 +283,13 @@ public final class SignalProtoWire {
                 hasContactsSync,
                 hasGroupsSync,
                 null,
+                null,
                 null
             );
         }
 
         public DecodedContent(DataMessage dataMessage, SyncSentMessage syncSentMessage) {
-            this(dataMessage, syncSentMessage, List.of(), null, null, null, false, false, null, null);
+            this(dataMessage, syncSentMessage, List.of(), null, null, null, false, false, null, null, null);
         }
     }
 
@@ -689,6 +750,7 @@ public final class SignalProtoWire {
         boolean hasGroupsSync = false;
         SyncRequest syncRequest = null;
         SyncContacts syncContacts = null;
+        SyncGroups syncGroups = null;
 
         ProtoReader reader = new ProtoReader(contentBytes);
         while (reader.hasNext()) {
@@ -705,6 +767,7 @@ public final class SignalProtoWire {
                 hasGroupsSync = hasGroupsSync || sync.hasGroups;
                 if (sync.request != null) syncRequest = sync.request;
                 if (sync.contacts != null) syncContacts = sync.contacts;
+                if (sync.groups != null) syncGroups = sync.groups;
             } else if (field == 5 && wire == WIRE_LENGTH_DELIMITED) {
                 receiptMessage = decodeReceiptMessage(reader.readBytes());
             } else if (field == 6 && wire == WIRE_LENGTH_DELIMITED) {
@@ -725,7 +788,8 @@ public final class SignalProtoWire {
             hasContactsSync,
             hasGroupsSync,
             syncRequest,
-            syncContacts
+            syncContacts,
+            syncGroups
         );
     }
 
@@ -1067,6 +1131,7 @@ public final class SignalProtoWire {
         boolean hasGroups;
         SyncRequest request;
         SyncContacts contacts;
+        SyncGroups groups;
     }
 
     private static SyncPayload decodeSyncMessage(byte[] syncBytes) throws IOException {
@@ -1082,7 +1147,7 @@ public final class SignalProtoWire {
                 payload.contacts = decodeSyncContacts(reader.readBytes());
                 payload.hasContacts = true;
             } else if (field == 3 && wire == WIRE_LENGTH_DELIMITED) {
-                reader.readBytes();
+                payload.groups = decodeSyncGroups(reader.readBytes());
                 payload.hasGroups = true;
             } else if (field == 4 && wire == WIRE_LENGTH_DELIMITED) {
                 payload.request = decodeSyncRequest(reader.readBytes());
@@ -1094,6 +1159,22 @@ public final class SignalProtoWire {
             }
         }
         return payload;
+    }
+
+    private static SyncGroups decodeSyncGroups(byte[] bytes) throws IOException {
+        AttachmentPointer blob = null;
+        ProtoReader reader = new ProtoReader(bytes);
+        while (reader.hasNext()) {
+            int tag = (int) reader.readVarint();
+            int field = tag >>> 3;
+            int wire = tag & 0x07;
+            if (field == 1 && wire == WIRE_LENGTH_DELIMITED) {
+                blob = decodeAttachmentPointer(reader.readBytes());
+            } else {
+                reader.skip(wire);
+            }
+        }
+        return new SyncGroups(blob);
     }
 
     private static SyncRequest decodeSyncRequest(byte[] bytes) throws IOException {
@@ -1170,6 +1251,8 @@ public final class SignalProtoWire {
         byte[] aciBinary = null;
         int expireTimer = 0;
         boolean blocked = false;
+        int inboxPosition = 0;
+        boolean archived = false;
         int avatarLength = 0;
 
         ProtoReader reader = new ProtoReader(bytes);
@@ -1190,6 +1273,8 @@ public final class SignalProtoWire {
                 case 7 -> blocked = readVarintOrSkip(reader, wire) != 0L;
                 case 8 -> expireTimer = Math.max(0, (int) readVarintOrSkip(reader, wire));
                 case 9 -> aci = readStringOrSkip(reader, wire);
+                case 10 -> inboxPosition = Math.max(0, (int) readVarintOrSkip(reader, wire));
+                case 11 -> archived = readVarintOrSkip(reader, wire) != 0L;
                 case 13 -> aciBinary = readBytesOrSkip(reader, wire);
                 default -> reader.skip(wire);
             }
@@ -1200,7 +1285,143 @@ public final class SignalProtoWire {
                 aci = decodedAci;
             }
         }
-        return new DecodedContactDetails(new ContactDetails(aci, number, name, expireTimer, blocked), avatarLength);
+        return new DecodedContactDetails(
+            new ContactDetails(aci, number, name, expireTimer, blocked, inboxPosition, archived),
+            avatarLength
+        );
+    }
+
+    /**
+     * Decodes a bounded Signal {@code GroupDetails} chunked stream (varint length + protobuf + optional inline avatar bytes).
+     */
+    public static List<GroupDetails> decodeGroupDetailsStream(byte[] streamBytes, int maxGroups) throws IOException {
+        if (streamBytes == null || streamBytes.length == 0 || maxGroups <= 0) {
+            return List.of();
+        }
+        List<GroupDetails> out = new ArrayList<>();
+        ProtoReader reader = new ProtoReader(streamBytes);
+        while (reader.hasNext() && out.size() < maxGroups) {
+            long entryLen = reader.readVarint();
+            if (entryLen <= 0L || entryLen > reader.remaining()) {
+                break;
+            }
+            byte[] entryBytes = reader.readExact((int) entryLen);
+            DecodedGroupDetails parsed = decodeSingleGroupDetails(entryBytes);
+            if (parsed.avatarLength > 0) {
+                if (parsed.avatarLength > reader.remaining()) {
+                    break;
+                }
+                reader.skipExact(parsed.avatarLength);
+            }
+            if (parsed.details.id() != null && parsed.details.id().length > 0) {
+                out.add(parsed.details);
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    private record DecodedGroupDetails(GroupDetails details, int avatarLength) {}
+
+    private record DecodedGroupMember(String uuid, String e164) {}
+
+    private static DecodedGroupDetails decodeSingleGroupDetails(byte[] bytes) throws IOException {
+        byte[] id = null;
+        String name = null;
+        List<String> membersE164 = new ArrayList<>();
+        List<DecodedGroupMember> structuredMembers = new ArrayList<>();
+        boolean active = true;
+        int expireTimer = 0;
+        boolean blocked = false;
+        int inboxPosition = 0;
+        boolean archived = false;
+        int avatarLength = 0;
+
+        ProtoReader reader = new ProtoReader(bytes);
+        while (reader.hasNext()) {
+            int tag = (int) reader.readVarint();
+            int field = tag >>> 3;
+            int wire = tag & 0x07;
+            switch (field) {
+                case 1 -> id = readBytesOrSkip(reader, wire);
+                case 2 -> name = readStringOrSkip(reader, wire);
+                case 3 -> {
+                    String e164 = readStringOrSkip(reader, wire);
+                    if (e164 != null && !e164.isBlank()) {
+                        membersE164.add(e164.trim());
+                    }
+                }
+                case 4 -> {
+                    if (wire == WIRE_LENGTH_DELIMITED) {
+                        avatarLength = decodeContactAvatarLength(reader.readBytes());
+                    } else {
+                        reader.skip(wire);
+                    }
+                }
+                case 5 -> active = readVarintOrSkip(reader, wire) != 0L;
+                case 6 -> expireTimer = Math.max(0, (int) readVarintOrSkip(reader, wire));
+                case 8 -> blocked = readVarintOrSkip(reader, wire) != 0L;
+                case 9 -> {
+                    if (wire == WIRE_LENGTH_DELIMITED) {
+                        DecodedGroupMember member = decodeGroupMember(reader.readBytes());
+                        if (member != null) {
+                            structuredMembers.add(member);
+                        }
+                    } else {
+                        reader.skip(wire);
+                    }
+                }
+                case 10 -> inboxPosition = Math.max(0, (int) readVarintOrSkip(reader, wire));
+                case 11 -> archived = readVarintOrSkip(reader, wire) != 0L;
+                default -> reader.skip(wire);
+            }
+        }
+        java.util.LinkedHashSet<String> mergedMembers = new java.util.LinkedHashSet<>();
+        java.util.HashSet<String> coveredE164 = new java.util.HashSet<>();
+        for (DecodedGroupMember member : structuredMembers) {
+            if (member.e164 != null && !member.e164.isBlank()) {
+                coveredE164.add(member.e164);
+            }
+            if (member.uuid != null && !member.uuid.isBlank()) {
+                mergedMembers.add(member.uuid);
+            } else if (member.e164 != null && !member.e164.isBlank()) {
+                mergedMembers.add(member.e164);
+            }
+        }
+        for (String e164 : membersE164) {
+            if (!coveredE164.contains(e164)) {
+                mergedMembers.add(e164);
+            }
+        }
+        return new DecodedGroupDetails(
+            new GroupDetails(id, name, List.copyOf(mergedMembers), active, expireTimer, blocked, inboxPosition, archived),
+            avatarLength
+        );
+    }
+
+    private static DecodedGroupMember decodeGroupMember(byte[] bytes) throws IOException {
+        String uuid = null;
+        String e164 = null;
+        ProtoReader reader = new ProtoReader(bytes);
+        while (reader.hasNext()) {
+            int tag = (int) reader.readVarint();
+            int field = tag >>> 3;
+            int wire = tag & 0x07;
+            switch (field) {
+                case 1 -> {
+                    String raw = readStringOrSkip(reader, wire);
+                    if (raw != null && !raw.isBlank()) uuid = raw.trim();
+                }
+                case 2 -> {
+                    String raw = readStringOrSkip(reader, wire);
+                    if (raw != null && !raw.isBlank()) e164 = raw.trim();
+                }
+                default -> reader.skip(wire);
+            }
+        }
+        if (uuid == null && e164 == null) {
+            return null;
+        }
+        return new DecodedGroupMember(uuid, e164);
     }
 
     private static int decodeContactAvatarLength(byte[] bytes) throws IOException {

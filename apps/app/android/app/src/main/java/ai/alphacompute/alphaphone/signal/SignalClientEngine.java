@@ -24,6 +24,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import kotlin.Pair;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -216,6 +218,9 @@ public final class SignalClientEngine {
         ) throws BridgeException, JSONException {
             throw new BridgeException(501, "Not Implemented", "NOT_IMPLEMENTED", "Group update not supported");
         }
+        default SignalDeviceSync.Request prepareSync() {
+            return current -> SignalDeviceSync.Result.UNSUPPORTED;
+        }
         JSONObject disconnect(boolean wipe) throws JSONException;
         void close();
     }
@@ -243,6 +248,7 @@ public final class SignalClientEngine {
         private static final int MAX_MISMATCH_RETRY_ATTEMPTS = 3;
         private static final int PRIMARY_DEVICE_ID = 1;
         private static final int MAX_SYNC_CONTACTS = 500;
+        private static final int MAX_SYNC_GROUPS = 200;
         static final int[] INITIAL_SYNC_REQUEST_TYPES = new int[] {
             SignalProtoWire.SYNC_REQUEST_CONTACTS,
             SignalProtoWire.SYNC_REQUEST_GROUPS,
@@ -262,11 +268,13 @@ public final class SignalClientEngine {
         });
         private final Object stateLock = new Object();
         private final Object connectionLock = new Object();
+        private volatile SignalDeviceSync deviceSync = new SignalDeviceSync();
+        private final AtomicBoolean coldEmptySyncScheduled = new AtomicBoolean(false);
 
         private volatile Network network;
         private volatile ProvisioningConnection provisioningConnection;
         private Object linkAttempt;
-        private boolean unlinking;
+        private volatile boolean unlinking;
         private volatile AuthenticatedChatConnection authConnection;
         private volatile ScheduledFuture<?> reconnectFuture;
         private volatile String state = "disconnected";
@@ -640,6 +648,7 @@ public final class SignalClientEngine {
                     lastError = null;
                 }
                 closeProvisioningQuietly(source);
+                coldEmptySyncScheduled.set(true);
                 connectAuthenticatedChatQuietly();
                 uploadInitialOneTimePreKeysQuietly(aciPair);
                 requestInitialSyncQuietly();
@@ -771,6 +780,7 @@ public final class SignalClientEngine {
                     scheduler.execute(() -> {
                         if (!scheduler.isShutdown() && authConnection == conn) replenishPreKeysIfNeededQuietly();
                     });
+                    scheduleInitialSyncOnColdEmptyConnectIfNeeded(acct);
                 } catch (Exception failed) {
                     websocketConnected = false;
                     lastError = failed.getMessage();
@@ -1063,6 +1073,11 @@ public final class SignalClientEngine {
                 scheduler.execute(() -> ingestSyncedContactsBlobQuietly(acct, contactsBlob));
             }
 
+            if (decoded.syncGroups() != null && decoded.syncGroups().blob() != null && !scheduler.isShutdown()) {
+                SignalProtoWire.AttachmentPointer groupsBlob = decoded.syncGroups().blob();
+                scheduler.execute(() -> ingestSyncedGroupsBlobQuietly(acct, groupsBlob));
+            }
+
             if (decoded.syncSentMessage() != null && decoded.syncSentMessage().message() != null) {
                 SignalProtoWire.SyncSentMessage sent = decoded.syncSentMessage();
                 SignalProtoWire.DataMessage dm = sent.message();
@@ -1119,8 +1134,35 @@ public final class SignalClientEngine {
             SignalProtoWire.AttachmentPointer blob
         ) throws BridgeException, IOException {
             if (blob == null || !store.matchesLinkedDevice(acct)) return 0;
-            SignalEncryptedStore.AttachmentRecord record = new SignalEncryptedStore.AttachmentRecord(
-                "sync_contacts_blob",
+            SignalEncryptedStore.AttachmentRecord record = buildSyncBlobAttachmentRecord("sync_contacts_blob", blob);
+            byte[] plaintext = downloadAndDecryptAttachment(record);
+            List<SignalProtoWire.ContactDetails> contacts = SignalProtoWire.decodeContactDetailsStream(
+                plaintext,
+                MAX_SYNC_CONTACTS
+            );
+            return store.upsertSyncedContacts(acct, contacts, MAX_SYNC_CONTACTS);
+        }
+
+        int ingestSyncedGroupsBlob(
+            SignalEncryptedStore.AccountState acct,
+            SignalProtoWire.AttachmentPointer blob
+        ) throws BridgeException, IOException {
+            if (blob == null || !store.matchesLinkedDevice(acct)) return 0;
+            SignalEncryptedStore.AttachmentRecord record = buildSyncBlobAttachmentRecord("sync_groups_blob", blob);
+            byte[] plaintext = downloadAndDecryptAttachment(record);
+            List<SignalProtoWire.GroupDetails> groups = SignalProtoWire.decodeGroupDetailsStream(
+                plaintext,
+                MAX_SYNC_GROUPS
+            );
+            return store.upsertSyncedGroups(acct, groups, MAX_SYNC_GROUPS);
+        }
+
+        private static SignalEncryptedStore.AttachmentRecord buildSyncBlobAttachmentRecord(
+            String id,
+            SignalProtoWire.AttachmentPointer blob
+        ) {
+            return new SignalEncryptedStore.AttachmentRecord(
+                id,
                 blob.contentType() == null || blob.contentType().isBlank()
                     ? "application/octet-stream"
                     : blob.contentType().trim(),
@@ -1137,12 +1179,6 @@ public final class SignalClientEngine {
                 blob.uploadTimestamp(),
                 false
             );
-            byte[] plaintext = downloadAndDecryptAttachment(record);
-            List<SignalProtoWire.ContactDetails> contacts = SignalProtoWire.decodeContactDetailsStream(
-                plaintext,
-                MAX_SYNC_CONTACTS
-            );
-            return store.upsertSyncedContacts(acct, contacts, MAX_SYNC_CONTACTS);
         }
 
         private void ingestSyncedContactsBlobQuietly(
@@ -1154,6 +1190,33 @@ public final class SignalClientEngine {
             } catch (Exception failed) {
                 Log.w(TAG, "Failed to ingest Signal SyncMessage.Contacts blob", failed);
             }
+        }
+
+        private void ingestSyncedGroupsBlobQuietly(
+            SignalEncryptedStore.AccountState acct,
+            SignalProtoWire.AttachmentPointer blob
+        ) {
+            try {
+                ingestSyncedGroupsBlob(acct, blob);
+            } catch (Exception failed) {
+                Log.w(TAG, "Failed to ingest Signal SyncMessage.Groups blob", failed);
+            }
+        }
+
+        boolean shouldAutoSyncOnColdEmptyConnect(SignalEncryptedStore.AccountState acct) {
+            return store.matchesLinkedDevice(acct) && acct.deviceId() != PRIMARY_DEVICE_ID && store.chatCount() == 0
+                && coldEmptySyncScheduled.compareAndSet(false, true);
+        }
+
+        private void scheduleInitialSyncOnColdEmptyConnectIfNeeded(SignalEncryptedStore.AccountState acct) {
+            if (scheduler.isShutdown() || !shouldAutoSyncOnColdEmptyConnect(acct)) return;
+            var request = prepareSync();
+            scheduler.execute(() -> {
+                if (scheduler.isShutdown() || !store.matchesLinkedDevice(acct)) return;
+                var result = request.dispatch(() -> !scheduler.isShutdown() && store.matchesLinkedDevice(acct));
+                if ((result == SignalDeviceSync.Result.OFFLINE || result == SignalDeviceSync.Result.STALE)
+                    && !scheduler.isShutdown() && store.matchesLinkedDevice(acct)) coldEmptySyncScheduled.set(false);
+            });
         }
 
         private static boolean hasMessageContent(SignalProtoWire.DataMessage dm) {
@@ -1240,8 +1303,9 @@ public final class SignalClientEngine {
         }
 
         @Override public JSONObject listChats(int limit) throws JSONException {
+            List<SignalEncryptedStore.ChatRecord> listed = store.listChats(limit);
             JSONArray chatsArr = new JSONArray();
-            for (SignalEncryptedStore.ChatRecord chat : store.listChats(limit)) {
+            for (SignalEncryptedStore.ChatRecord chat : listed) {
                 chatsArr.put(chat.toJson());
             }
             return new JSONObject().put("ok", true).put("chats", chatsArr);
@@ -1644,15 +1708,16 @@ public final class SignalClientEngine {
             if (raw.isBlank()) {
                 throw new BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "Invalid Signal group identifier");
             }
+            byte[] decoded;
             try {
-                byte[] decoded = Base64.getUrlDecoder().decode(raw);
-                if (decoded.length == 0) {
-                    throw new BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "Invalid Signal group identifier");
-                }
-                return decoded;
+                decoded = Base64.getUrlDecoder().decode(raw);
             } catch (IllegalArgumentException badBase64) {
-                return raw.getBytes(StandardCharsets.UTF_8);
+                decoded = new byte[0];
             }
+            if (decoded.length != SignalEncryptedStore.GROUP_MASTER_KEY_BYTES) {
+                throw new BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "Invalid Signal group identifier");
+            }
+            return decoded;
         }
 
         /**
@@ -1668,13 +1733,15 @@ public final class SignalClientEngine {
         ) throws Exception {
             AuthKeysService keysService = new AuthKeysService(conn);
             AuthMessagesService messagesService = new AuthMessagesService(conn);
+            BooleanSupplier current = () -> !unlinking && !scheduler.isShutdown() && authConnection == conn && websocketConnected;
             String recipientKey = recipientServiceId.toServiceIdString();
 
             for (int attempt = 0; attempt < MAX_MISMATCH_RETRY_ATTEMPTS; attempt++) {
+                if (!current.getAsBoolean()) throw new IOException("Signal session ended");
                 requireTrustedRecipients(List.of(recipientServiceId));
                 List<Integer> targetDevices = store.getAllDeviceSessionIds(recipientKey);
                 if (targetDevices.isEmpty()) {
-                    targetDevices = fetchAndEstablishSessions(keysService, localAddress, recipientServiceId, DeviceSpecifier.AllDevices.INSTANCE);
+                    targetDevices = fetchAndEstablishSessions(keysService, localAddress, recipientServiceId, DeviceSpecifier.AllDevices.INSTANCE, current);
                 }
                 List<SingleOutboundMessage<CiphertextMessage>> outbound = new ArrayList<>(targetDevices.size());
                 for (int targetDeviceId : targetDevices) {
@@ -1685,6 +1752,7 @@ public final class SignalClientEngine {
                     outbound.add(new SingleOutboundMessage<>(targetDeviceId, remoteRegId, encrypted));
                 }
 
+                if (!current.getAsBoolean()) throw new IOException("Signal session ended");
                 RequestResult<?, ?> sendResult = messagesService
                     .sendMessage(recipientServiceId, timestamp, outbound, false, false)
                     .get(NETWORK_OP_TIMEOUT_MS, TimeUnit.MILLISECONDS);
@@ -1694,7 +1762,7 @@ public final class SignalClientEngine {
                 if (sendResult instanceof RequestResult.ApplicationError appErr
                     && appErr.getCause() instanceof MismatchedDeviceException mismatch
                     && attempt + 1 < MAX_MISMATCH_RETRY_ATTEMPTS) {
-                    reconcileMismatchedDevices(keysService, localAddress, recipientServiceId, mismatch);
+                    reconcileMismatchedDevices(keysService, localAddress, recipientServiceId, mismatch, current);
                     continue;
                 }
                 if (sendResult instanceof RequestResult.RetryableNetworkError && attempt + 1 < MAX_MISMATCH_RETRY_ATTEMPTS) {
@@ -1709,8 +1777,10 @@ public final class SignalClientEngine {
             AuthKeysService keysService,
             SignalProtocolAddress localAddress,
             ServiceId recipientServiceId,
-            DeviceSpecifier specifier
+            DeviceSpecifier specifier,
+            BooleanSupplier current
         ) throws Exception {
+            if (!current.getAsBoolean()) throw new IOException("Signal session ended");
             RequestResult<Pair<IdentityKey, List<PreKeyBundle>>, ?> preKeysResult = keysService
                 .getPreKeys(recipientServiceId, specifier)
                 .get(NETWORK_OP_TIMEOUT_MS, TimeUnit.MILLISECONDS);
@@ -1722,6 +1792,7 @@ public final class SignalClientEngine {
             List<PreKeyBundle> bundles = pair.getSecond();
             List<Integer> devices = new ArrayList<>(bundles.size());
             for (PreKeyBundle bundle : bundles) {
+                if (!current.getAsBoolean()) throw new IOException("Signal session ended");
                 SignalProtocolAddress remoteAddr = new SignalProtocolAddress(recipientServiceId, bundle.getDeviceId());
                 new SessionBuilder(store, localAddress, remoteAddr).process(bundle);
                 devices.add(bundle.getDeviceId());
@@ -1733,15 +1804,18 @@ public final class SignalClientEngine {
             AuthKeysService keysService,
             SignalProtocolAddress localAddress,
             ServiceId fallbackRecipient,
-            MismatchedDeviceException mismatch
+            MismatchedDeviceException mismatch,
+            BooleanSupplier current
         ) throws Exception {
+            if (!current.getAsBoolean()) throw new IOException("Signal session ended");
             MismatchedDeviceException.Entry[] entries = mismatch.getEntries();
             if (entries == null || entries.length == 0) {
                 store.deleteAllSessions(fallbackRecipient.toServiceIdString());
-                fetchAndEstablishSessions(keysService, localAddress, fallbackRecipient, DeviceSpecifier.AllDevices.INSTANCE);
+                fetchAndEstablishSessions(keysService, localAddress, fallbackRecipient, DeviceSpecifier.AllDevices.INSTANCE, current);
                 return;
             }
             for (MismatchedDeviceException.Entry entry : entries) {
+                if (!current.getAsBoolean()) throw new IOException("Signal session ended");
                 ServiceId accountId = entry.getAccount() != null ? entry.getAccount() : fallbackRecipient;
                 if (entry.getExtraDevices() != null) {
                     for (int extraId : entry.getExtraDevices()) {
@@ -1761,32 +1835,31 @@ public final class SignalClientEngine {
                     }
                 }
                 for (int deviceId : toFetch) {
-                    fetchAndEstablishSessions(keysService, localAddress, accountId, new DeviceSpecifier.SpecificDevice(deviceId));
+                    fetchAndEstablishSessions(keysService, localAddress, accountId, new DeviceSpecifier.SpecificDevice(deviceId), current);
                 }
             }
         }
 
-        private void requestInitialSyncQuietly() {
+        @Override public SignalDeviceSync.Request prepareSync() {
             AuthenticatedChatConnection conn = authConnection;
-            SignalEncryptedStore.AccountState acct = store.account();
-            if (conn == null || !websocketConnected || acct == null || !acct.isLinked()) {
-                return;
-            }
-            if (acct.deviceId() == PRIMARY_DEVICE_ID) {
-                return;
-            }
-            SignalProtocolAddress localAddress = new SignalProtocolAddress(acct.aci(), acct.deviceId());
-            long baseTimestamp = System.currentTimeMillis();
-            for (int i = 0; i < INITIAL_SYNC_REQUEST_TYPES.length; i++) {
-                byte[] requestContent = SignalProtoWire.encodeSyncRequestContent(INITIAL_SYNC_REQUEST_TYPES[i]);
-                sendSyncContentToOwnDevicesQuietly(
-                    conn,
-                    acct,
-                    localAddress,
-                    requestContent,
-                    baseTimestamp + i,
-                    true
-                );
+            SignalDeviceSync gate = deviceSync;
+            return active -> {
+                if (gate != deviceSync || !active.getAsBoolean()) return SignalDeviceSync.Result.STALE;
+                SignalEncryptedStore.AccountState acct = store.account();
+                boolean connected = conn != null && authConnection == conn && websocketConnected;
+                BooleanSupplier current = () -> !unlinking && !scheduler.isShutdown() && conn == authConnection
+                    && websocketConnected && gate == deviceSync && active.getAsBoolean() && store.matchesLinkedDevice(acct);
+                return gate.request(acct, connected, System.nanoTime(), current, (type, timestamp) ->
+                    sendSyncContentToOwnDevicesQuietly(conn, acct, new SignalProtocolAddress(acct.aci(), acct.deviceId()),
+                        SignalProtoWire.encodeSyncRequestContent(type), timestamp, true, current));
+            };
+        }
+
+        private void requestInitialSyncQuietly() {
+            try {
+                prepareSync().dispatch(() -> !scheduler.isShutdown());
+            } catch (IllegalStateException unavailable) {
+                coldEmptySyncScheduled.set(false);
             }
         }
 
@@ -1805,18 +1878,22 @@ public final class SignalClientEngine {
                 timestamp,
                 dataMessage
             );
-            sendSyncContentToOwnDevicesQuietly(conn, acct, localAddress, encodedSync, timestamp, false);
+            sendSyncContentToOwnDevicesQuietly(conn, acct, localAddress, encodedSync, timestamp, false,
+                () -> !unlinking && !scheduler.isShutdown() && authConnection == conn && websocketConnected
+                    && store.matchesLinkedDevice(acct));
         }
 
-        private void sendSyncContentToOwnDevicesQuietly(
+        private boolean sendSyncContentToOwnDevicesQuietly(
             AuthenticatedChatConnection conn,
             SignalEncryptedStore.AccountState acct,
             SignalProtocolAddress localAddress,
             byte[] encodedSyncContent,
             long timestamp,
-            boolean ensurePrimaryDevice
+            boolean ensurePrimaryDevice,
+            BooleanSupplier current
         ) {
             try {
+                if (!current.getAsBoolean()) return false;
                 ServiceId selfId = parseServiceIdNormalized(acct.aci());
                 String selfKey = selfId.toServiceIdString();
                 AuthKeysService keysService = new AuthKeysService(conn);
@@ -1836,14 +1913,16 @@ public final class SignalClientEngine {
                             keysService,
                             localAddress,
                             selfId,
-                            DeviceSpecifier.AllDevices.INSTANCE
+                            DeviceSpecifier.AllDevices.INSTANCE,
+                            current
                         );
                         ownDevices.clear();
                         for (int devId : fetched) {
                             if (devId != acct.deviceId()) ownDevices.add(devId);
                         }
                     }
-                    if (ownDevices.isEmpty()) return;
+                    if (!current.getAsBoolean() || ownDevices.isEmpty()
+                        || (ensurePrimaryDevice && !ownDevices.contains(PRIMARY_DEVICE_ID))) return false;
 
                     List<SingleOutboundMessage<CiphertextMessage>> syncOutbound = new ArrayList<>();
                     for (int ownDeviceId : ownDevices) {
@@ -1852,23 +1931,25 @@ public final class SignalClientEngine {
                         CiphertextMessage encrypted = cipher.encrypt(syncPadded);
                         syncOutbound.add(new SingleOutboundMessage<>(ownDeviceId, cipher.getRemoteRegistrationId(), encrypted));
                     }
-                    if (syncOutbound.isEmpty()) return;
+                    if (syncOutbound.isEmpty() || !current.getAsBoolean()) return false;
                     RequestResult<?, ?> syncRes = messagesService
                         .sendSyncMessage(timestamp, syncOutbound, false)
                         .get(NETWORK_OP_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-                    if (syncRes instanceof RequestResult.Success<?>) {
-                        return;
-                    }
+                    if (!current.getAsBoolean()) return false;
+                    if (syncRes instanceof RequestResult.Success<?>) return true;
                     if (syncRes instanceof RequestResult.ApplicationError appErr
                         && appErr.getCause() instanceof MismatchedDeviceException mismatch
                         && attempt + 1 < MAX_MISMATCH_RETRY_ATTEMPTS) {
-                        reconcileMismatchedDevices(keysService, localAddress, selfId, mismatch);
+                        reconcileMismatchedDevices(keysService, localAddress, selfId, mismatch, current);
                         continue;
                     }
-                    return;
+                    return false;
                 }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
             } catch (Exception ignored) {
             }
+            return false;
         }
 
         // ---- Expanded Signal endpoints ----
@@ -2327,7 +2408,11 @@ public final class SignalClientEngine {
                     websocketConnected = false;
                     lastError = null;
                     pendingSafetyReview = null;
-                    if (wipe) store.wipe();
+                    if (wipe) {
+                        store.wipe();
+                        deviceSync = new SignalDeviceSync();
+                        coldEmptySyncScheduled.set(false);
+                    }
                 }
             } finally {
                 synchronized (stateLock) {

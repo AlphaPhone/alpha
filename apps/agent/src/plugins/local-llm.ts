@@ -6,7 +6,7 @@ import net from "node:net";
 import path from "node:path";
 import { chooseScreenControl, readTurnContext, screenControlRun, type DeviceOperation, type ScreenControl, type ScreenDescription } from "@elizaos/agent";
 import { deviceTurnFor, type DeviceTurn } from "@elizaos/agent-host";
-import { getTrajectoryContext, validateUuid, type IAgentRuntime } from "@elizaos/core";
+import { getTrajectoryContext, validateUuid, type IAgentRuntime, type Memory } from "@elizaos/core";
 import { Option, Schema } from "effect";
 import { brainPin, localLlmControlLimit, localTextProvider } from "../../gen/agent.ts";
 import { CONTROL_ACTION_NAME } from "./control.ts";
@@ -960,7 +960,7 @@ function screenFacts(screen: ScreenDescription): string[] {
 
 function selectedFacts(answer: string, facts: readonly string[]): string | undefined {
   const ids = answer.trim().replace(/^\[([^\]]+)\]$/u, "$1");
-  if (!/^\d+(?:[, ]+\d+)*$/u.test(ids)) return undefined;
+  if (!/^[1-9]\d*(?:(?: *, *| +)[1-9]\d*)*$/u.test(ids)) return undefined;
   const chosen = [...new Set(ids.split(/[, ]+/u))].map((id) => facts[Number(id) - 1]);
   return chosen.every((fact) => fact !== undefined) ? chosen.join(" ") : undefined;
 }
@@ -995,7 +995,7 @@ async function localScreenRead(
   if (turn === undefined || turn.ownerText !== request || screen === undefined || observation?.sensitive !== false) return answer();
   if (params.maxTokens !== undefined && (!Number.isSafeInteger(params.maxTokens) || params.maxTokens <= 0)) return answer();
   const snapshot = JSON.stringify(screen);
-  const matches = (source: DeviceTurn["message"]) => {
+  const matches = (source: Memory) => {
     const context = readTurnContext(source);
     return source.content.text === request && source.content.inReplyTo === undefined && !source.content.attachments?.length
       && context.observation?.sensitive === false && context.browserPage === undefined && context.reviewedEmail === undefined

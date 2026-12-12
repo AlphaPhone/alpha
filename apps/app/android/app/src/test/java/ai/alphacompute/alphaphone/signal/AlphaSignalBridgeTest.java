@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
 import javax.crypto.spec.IvParameterSpec;
@@ -429,6 +430,73 @@ public final class AlphaSignalBridgeTest {
         assertEquals(500, sendRaw(session.port(), request).status);
         Files.delete(blocked.resolve("unrelated"));
         assertEquals(200, sendRaw(session.port(), request).status);
+    }
+
+    @Test
+    public void phoneSyncChecksBothTheCapturedListenerAndTheCurrentLaunch() {
+        var current = new AtomicBoolean(true);
+        BooleanSupplier launch = current::get;
+        var env = new LinkedHashMap<String, String>();
+        assertTrue(AlphaSignalBridge.injectEnvironment(env, launch, () -> fakeBackend));
+        var calls = new AtomicInteger();
+        fakeBackend.sync = active -> {
+            calls.incrementAndGet();
+            return SignalDeviceSync.Result.REQUESTED;
+        };
+        var request = AlphaSignalBridge.prepareSync(launch);
+        assertEquals(SignalDeviceSync.Result.REQUESTED, request.dispatch(() -> true));
+        assertEquals(SignalDeviceSync.Result.STALE, request.dispatch(() -> false));
+        assertEquals(SignalDeviceSync.Result.STALE, AlphaSignalBridge.prepareSync(current::get).dispatch(() -> true));
+        assertEquals(1, calls.get());
+        fakeBackend.sync = active -> {
+            current.set(false);
+            assertFalse(active.getAsBoolean());
+            return SignalDeviceSync.Result.REQUESTED;
+        };
+        assertEquals(SignalDeviceSync.Result.STALE, AlphaSignalBridge.prepareSync(launch).dispatch(() -> true));
+        current.set(true);
+        assertTrue(AlphaSignalBridge.injectEnvironment(env, launch, () -> new FakeSignalBackend(store)));
+        assertEquals(SignalDeviceSync.Result.STALE, request.dispatch(() -> true));
+        assertEquals(1, calls.get());
+    }
+
+    @Test
+    public void linkedDeviceSyncRequiresEveryRequestAcceptedAndEnforcesMonotonicCooldown() {
+        var gate = new SignalDeviceSync();
+        SignalDeviceSync.Sender unexpected = (type, ts) -> { throw new AssertionError("unexpected dispatch"); };
+        assertEquals(SignalDeviceSync.Result.NOT_LINKED, gate.request(null, true, 0, () -> true, unexpected));
+        var primary = new SignalEncryptedStore.AccountState(
+            "self", null, null, 1, "phone", "fake", null, 1, 2, "ZmFrZQ==", null, 0);
+        assertEquals(SignalDeviceSync.Result.PRIMARY, gate.request(primary, true, 0, () -> true, unexpected));
+        fakeBackend.completeFakeLink("self", "+15550100");
+        var linked = store.account();
+        assertEquals(SignalDeviceSync.Result.OFFLINE, gate.request(linked, false, 0, () -> true, unexpected));
+        assertEquals(SignalDeviceSync.Result.STALE, gate.request(linked, true, 0, () -> false, unexpected));
+        long interval = SignalDeviceSync.COOLDOWN_NS;
+        var sent = new java.util.ArrayList<Integer>();
+        var stamps = new java.util.HashSet<Long>();
+        assertEquals(SignalDeviceSync.Result.REQUESTED, gate.request(linked, true, 0, () -> true, (type, ts) -> {
+            assertEquals(SignalDeviceSync.Result.BUSY, gate.request(linked, true, interval, () -> true, unexpected));
+            sent.add(type);
+            return stamps.add(ts);
+        }));
+        assertEquals(List.of(SignalProtoWire.SYNC_REQUEST_CONTACTS, SignalProtoWire.SYNC_REQUEST_GROUPS,
+            SignalProtoWire.SYNC_REQUEST_CONFIGURATION, SignalProtoWire.SYNC_REQUEST_BLOCKED), sent);
+        assertEquals(SignalDeviceSync.Result.BUSY, gate.request(linked, true, interval - 1, () -> true, unexpected));
+        assertEquals(SignalDeviceSync.Result.UNCONFIRMED, gate.request(linked, true, interval, () -> true,
+            (type, ts) -> type != SignalProtoWire.SYNC_REQUEST_GROUPS));
+        assertEquals(SignalDeviceSync.Result.UNCONFIRMED, gate.request(linked, true, 2 * interval, () -> true,
+            (type, ts) -> { throw new IOException("transport failed"); }));
+        var active = new AtomicBoolean(true);
+        assertEquals(SignalDeviceSync.Result.STALE, gate.request(linked, true, 3 * interval, active::get, (type, ts) -> {
+            assertTrue(active.getAndSet(false));
+            return true;
+        }));
+        assertEquals(SignalDeviceSync.Result.STALE, gate.request(linked, true, 4 * interval, () -> store.matchesLinkedDevice(linked),
+            (type, ts) -> {
+                if (type == SignalProtoWire.SYNC_REQUEST_BLOCKED) store.wipe();
+                return true;
+            }));
     }
 
     @Test
@@ -906,6 +974,40 @@ public final class AlphaSignalBridgeTest {
         assertTrue(new JSONObject(delReply.body).getBoolean("deleted"));
     }
 
+    @Test
+    public void bridgeSyncEndpointSupportsOnDemandSyncAndRateLimiting() throws Exception {
+        AlphaSignalBridge.Session session = bridge.startSession();
+        String host = "127.0.0.1:" + session.port();
+        String auth = "Bearer " + session.bearerToken();
+
+        RawReply wrongMethod = sendRaw(session.port(), buildHttp("GET", "/api/signal/account/sync", host, auth, null, null));
+        assertEquals(405, wrongMethod.status);
+
+        RawReply unlinked = sendRaw(session.port(), buildHttp("POST", "/api/signal/account/sync", host, auth, null, "{}"));
+        assertEquals(409, unlinked.status);
+        assertEquals("NOT_LINKED", new JSONObject(unlinked.body).getString("code"));
+
+        fakeBackend.completeFakeLink("self-aci-sync", "+14155550199");
+
+        RawReply firstSync = sendRaw(session.port(), buildHttp("POST", "/api/signal/account/sync", host, auth, null, "{}"));
+        assertEquals(200, firstSync.status);
+        JSONObject firstJson = new JSONObject(firstSync.body);
+        assertTrue(firstJson.getBoolean("ok"));
+        assertTrue(firstJson.getBoolean("requested"));
+
+        RawReply rateLimited = sendRaw(session.port(), buildHttp("POST", "/api/alpha/signal/sync", host, auth, null, "{}"));
+        assertEquals(429, rateLimited.status);
+        assertEquals("RATE_LIMITED", new JSONObject(rateLimited.body).getString("code"));
+
+        RawReply aliasRateLimited = sendRaw(session.port(), buildHttp("POST", "/sync", host, auth, null, "{}"));
+        assertEquals(429, aliasRateLimited.status);
+        assertEquals("RATE_LIMITED", new JSONObject(aliasRateLimited.body).getString("code"));
+
+        AlphaSignalBridge.DirectReply directLimited = bridge.requestSyncDirect();
+        assertEquals(429, directLimited.status());
+        assertEquals("RATE_LIMITED", new JSONObject(new String(directLimited.body(), StandardCharsets.UTF_8)).getString("code"));
+    }
+
     private record RawReply(int status, String body) {}
 
     private static String buildHttp(
@@ -960,6 +1062,7 @@ public final class AlphaSignalBridgeTest {
         private String provisioningUri;
         private String deviceName;
         private boolean closed;
+        private boolean syncRequested;
 
         FakeSignalBackend(SignalEncryptedStore store) {
             this.store = store;
@@ -1108,6 +1211,20 @@ public final class AlphaSignalBridgeTest {
             return new JSONObject().put("ok", true).put("chat", store.upsertGroup(
                 groupId, title, null, null, null, adminOnly, description
             ).toJson());
+        }
+
+        private SignalDeviceSync.Request sync;
+
+        @Override public SignalDeviceSync.Request prepareSync() {
+            if (sync != null) return sync;
+            return active -> {
+                if (!active.getAsBoolean()) return SignalDeviceSync.Result.STALE;
+                var acct = store.account();
+                if (acct == null || !acct.isLinked()) return SignalDeviceSync.Result.NOT_LINKED;
+                if (syncRequested) return SignalDeviceSync.Result.BUSY;
+                syncRequested = true;
+                return SignalDeviceSync.Result.REQUESTED;
+            };
         }
 
         @Override public JSONObject disconnect(boolean wipe) throws JSONException {

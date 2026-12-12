@@ -334,7 +334,6 @@ internal fun SignalScreen(
                 onOverlayChange = onOverlayChange,
                 onCreateChat = onCreateChat,
                 onCreateGroup = onCreateGroup,
-                onRefresh = onRetryStatus,
                 onSyncFromPhone = onSyncFromPhone,
                 onOpenSettings = { onOpenSettings(true) },
                 onEditProposal = onEditProposal,
@@ -1171,7 +1170,6 @@ private fun SignalChatsListScreen(
     onOverlayChange: (SignalOverlay?) -> Unit,
     onCreateChat: (String, String?) -> Unit,
     onCreateGroup: (String, List<String>) -> Unit,
-    onRefresh: () -> Unit,
     onSyncFromPhone: () -> Unit,
     onOpenSettings: () -> Unit,
     onEditProposal: () -> Unit,
@@ -1216,16 +1214,6 @@ private fun SignalChatsListScreen(
                             imageVector = Icons.Outlined.Edit,
                             contentDescription = "New chat",
                             tint = MaterialTheme.colorScheme.onBackground,
-                        )
-                    }
-                    IconButton(
-                        modifier = Modifier.screenPlacement(mounts.buttons, Unit, SIGNAL_REFRESH_LABEL),
-                        onClick = onRefresh,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Refresh,
-                            contentDescription = SIGNAL_REFRESH_LABEL,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     Box {

@@ -378,7 +378,7 @@ final class AlphaNativeScreen {
                 "messages-attachments", Set.of(new Control("button", "Close attachments")))),
         new App(NATIVE_SIGNAL, "Signal", Map.of(
             SIGNAL_CHATS, withButtons(Set.of(new Control("field", "Search Signal"), CLEAR_SEARCH),
-                "Refresh", "All", "Unread", "Groups", "Requests", "Archived", "Note to Self"),
+                "All", "Unread", "Groups", "Requests"),
             SIGNAL_CONVERSATION, Set.of(SIGNAL_BACK, SIGNAL_MESSAGE, SIGNAL_CAPTION, CLEAR_SEARCH,
                 new Control("button", "Search in chat"), new Control("field", "Search messages in chat")))),
         BROWSER,

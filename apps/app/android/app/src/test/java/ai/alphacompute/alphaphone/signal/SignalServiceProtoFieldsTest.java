@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -199,6 +200,7 @@ public class SignalServiceProtoFieldsTest {
 
     @Test
     public void decodeSyncContactsBlobAndIngestBoundedContactDetailsStream() throws Exception {
+        UUID selfUuid = UUID.fromString("eeeeeeee-1111-4222-8333-ffffffffffff");
         UUID aliceUuid = UUID.fromString("aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb");
         UUID bobUuid = UUID.fromString("cccccccc-2222-4333-9444-dddddddddddd");
 
@@ -211,6 +213,7 @@ public class SignalServiceProtoFieldsTest {
         writeString(aliceEntry, 2, "Alice Cooper");
         writeBytes(aliceEntry, 3, avatarMeta.toByteArray());
         writeVarint(aliceEntry, 8, 604_800L);
+        writeVarint(aliceEntry, 10, 2L);
         writeBytes(aliceEntry, 13, uuidBytes(aliceUuid));
 
         ByteArrayOutputStream bobEntry = new ByteArrayOutputStream();
@@ -218,10 +221,18 @@ public class SignalServiceProtoFieldsTest {
         writeString(bobEntry, 2, "Bob Builder");
         writeVarint(bobEntry, 7, 1L);
         writeString(bobEntry, 9, bobUuid.toString());
+        writeVarint(bobEntry, 10, 1L);
+        writeVarint(bobEntry, 11, 1L);
 
         ByteArrayOutputStream charlieEntry = new ByteArrayOutputStream();
         writeString(charlieEntry, 1, "+14155550103");
         writeString(charlieEntry, 2, "Charlie");
+        writeVarint(charlieEntry, 10, 3L);
+
+        ByteArrayOutputStream selfEntry = new ByteArrayOutputStream();
+        writeString(selfEntry, 1, "+14155550199");
+        writeBytes(selfEntry, 13, uuidBytes(selfUuid));
+        writeVarint(selfEntry, 10, 4L);
 
         ByteArrayOutputStream stream = new ByteArrayOutputStream();
         byte[] aliceBytes = aliceEntry.toByteArray();
@@ -239,24 +250,36 @@ public class SignalServiceProtoFieldsTest {
         writeRawVarint(stream, charlieBytes.length);
         stream.write(charlieBytes);
 
+        byte[] selfBytes = selfEntry.toByteArray();
+        writeRawVarint(stream, selfBytes.length);
+        stream.write(selfBytes);
+
         stream.write(new byte[16]);
 
         byte[] rawStream = stream.toByteArray();
         List<SignalProtoWire.ContactDetails> allParsed = SignalProtoWire.decodeContactDetailsStream(rawStream, 10);
-        assertEquals(3, allParsed.size());
+        assertEquals(4, allParsed.size());
         assertEquals(aliceUuid.toString(), allParsed.get(0).aci());
         assertEquals("+14155550101", allParsed.get(0).number());
         assertEquals("Alice Cooper", allParsed.get(0).name());
         assertEquals(604_800, allParsed.get(0).expireTimer());
+        assertEquals(2, allParsed.get(0).inboxPosition());
+        assertFalse(allParsed.get(0).archived());
         assertFalse(allParsed.get(0).blocked());
 
         assertEquals(bobUuid.toString(), allParsed.get(1).aci());
         assertEquals("Bob Builder", allParsed.get(1).name());
         assertTrue(allParsed.get(1).blocked());
+        assertEquals(1, allParsed.get(1).inboxPosition());
+        assertTrue(allParsed.get(1).archived());
 
         assertNull(allParsed.get(2).aci());
         assertEquals("+14155550103", allParsed.get(2).number());
         assertEquals("Charlie", allParsed.get(2).name());
+        assertEquals(3, allParsed.get(2).inboxPosition());
+
+        assertEquals(selfUuid.toString(), allParsed.get(3).aci());
+        assertNull(allParsed.get(3).name());
 
         List<SignalProtoWire.ContactDetails> bounded = SignalProtoWire.decodeContactDetailsStream(rawStream, 2);
         assertEquals(2, bounded.size());
@@ -299,7 +322,7 @@ public class SignalServiceProtoFieldsTest {
                 SignalEncryptedStore.aesGcmCipher(storeKey)
             );
             SignalEncryptedStore.AccountState acct = new SignalEncryptedStore.AccountState(
-                "eeeeeeee-1111-4222-8333-ffffffffffff",
+                selfUuid.toString(),
                 null,
                 "+14155550199",
                 2,
@@ -344,7 +367,7 @@ public class SignalServiceProtoFieldsTest {
             SignalClientEngine.LibSignalClientEngine engine = new SignalClientEngine.LibSignalClientEngine(store, mockCdn);
             try {
                 int imported = engine.ingestSyncedContactsBlob(acct, decoded.syncContacts().blob());
-                assertEquals(1, imported);
+                assertEquals(4, imported);
 
                 SignalEncryptedStore.ChatRecord aliceChat = store.findChat(aliceUuid.toString());
                 assertNotNull(aliceChat);
@@ -353,15 +376,36 @@ public class SignalServiceProtoFieldsTest {
                 assertEquals("Existing thread", aliceChat.lastMessage());
                 assertEquals(1, aliceChat.unreadCount());
                 assertEquals(604_800, aliceChat.disappearingSeconds());
+                assertEquals(2, aliceChat.inboxPosition());
 
-                assertNull(store.findChat(bobUuid.toString()));
-                assertNull(store.findChat("+14155550103"));
+                SignalEncryptedStore.ChatRecord bobChat = store.findChat(bobUuid.toString());
+                assertNotNull(bobChat);
+                assertEquals("Bob Builder", bobChat.title());
+                assertTrue(bobChat.blocked());
+                assertTrue(bobChat.archived());
+                assertEquals(1, bobChat.inboxPosition());
+
+                SignalEncryptedStore.ChatRecord charlieChat = store.findChat("+14155550103");
+                assertNotNull(charlieChat);
+                assertEquals("Charlie", charlieChat.title());
+                assertEquals(3, charlieChat.inboxPosition());
+
+                SignalEncryptedStore.ChatRecord noteToSelf = store.findChat(selfUuid.toString());
+                assertNotNull(noteToSelf);
+                assertEquals("Note to Self", noteToSelf.title());
+
                 List<SignalEncryptedStore.ChatRecord> listed = store.listChats(200);
-                assertEquals(1, listed.size());
-                for (SignalEncryptedStore.ChatRecord chat : listed) {
-                    assertNotNull(chat.lastMessage());
-                    assertTrue(chat.lastMessageAt() > 0L);
-                }
+                assertEquals(4, listed.size());
+                assertEquals(aliceUuid.toString(), listed.get(0).id());
+                assertEquals(bobUuid.toString(), listed.get(1).id());
+                assertEquals("+14155550103", listed.get(2).id());
+                assertEquals(selfUuid.toString(), listed.get(3).id());
+
+                assertEquals(0, store.upsertSyncedContacts(acct,
+                    List.of(new SignalProtoWire.ContactDetails(null, "+14155550104", "Dana", 0, false)),
+                    10
+                ));
+                assertNull(store.findChat("+14155550104"));
 
                 var foreignRead = SignalProtoWire.decodeContent(SignalProtoWire.encodeSyncReadContent(
                     List.of(new SignalProtoWire.SyncReadReceipt(aliceUuid.toString(), 1_765_000_001_000L))));
@@ -375,6 +419,22 @@ public class SignalServiceProtoFieldsTest {
                 assertTrue(store.matchesLinkedDevice(acct));
                 engine.ingestDecodedContent(acct, foreignRead, "ACI:" + acct.aci(), null, "m-same-read", 6L);
                 assertEquals(0, store.findChat(aliceUuid.toString()).unreadCount());
+
+                store.recordMessage(
+                    aliceUuid.toString(),
+                    "direct",
+                    "+14155550101",
+                    "+14155550101",
+                    aliceUuid.toString(),
+                    "msg-2",
+                    aliceUuid.toString(),
+                    "+14155550101",
+                    "inbound",
+                    "Follow-up message",
+                    1_765_000_002_000L,
+                    false
+                );
+                assertEquals("Alice Cooper", store.findChat(aliceUuid.toString()).title());
 
                 SignalProtoWire.AttachmentPointer untrusted = new SignalProtoWire.AttachmentPointer(
                     0L, "untrusted-contacts", 3, "application/octet-stream", encrypted.key(),
@@ -400,15 +460,325 @@ public class SignalServiceProtoFieldsTest {
                 engine.close();
             }
         } finally {
-            try (var walk = Files.walk(tempDir)) {
-                walk.sorted((a, b) -> b.compareTo(a)).forEach(path -> {
-                    try {
-                        Files.deleteIfExists(path);
-                    } catch (IOException ignored) {
-                    }
-                });
-            }
+            deleteRecursively(tempDir);
         }
+    }
+
+    @Test
+    public void decodeSyncGroupsBlobAndIngestBoundedGroupDetailsStream() throws Exception {
+        UUID selfUuid = UUID.fromString("eeeeeeee-1111-4222-8333-ffffffffffff");
+        UUID memberA = UUID.fromString("11111111-2222-4333-8444-555555555555");
+        UUID memberB = UUID.fromString("66666666-7777-4888-9999-aaaaaaaaaaaa");
+
+        byte[] groupOneId = new byte[32];
+        Arrays.fill(groupOneId, (byte) 0x1a);
+        byte[] groupTwoId = new byte[16];
+        Arrays.fill(groupTwoId, (byte) 0x2b);
+        byte[] inactiveGroupId = new byte[16];
+        Arrays.fill(inactiveGroupId, (byte) 0x3c);
+
+        ByteArrayOutputStream avatarMeta = new ByteArrayOutputStream();
+        writeString(avatarMeta, 1, "image/png");
+        writeVarint(avatarMeta, 2, 10L);
+
+        ByteArrayOutputStream memberOneProto = new ByteArrayOutputStream();
+        writeString(memberOneProto, 1, memberA.toString());
+        writeString(memberOneProto, 2, "+14155550111");
+
+        ByteArrayOutputStream memberTwoProto = new ByteArrayOutputStream();
+        writeString(memberTwoProto, 1, memberB.toString());
+
+        ByteArrayOutputStream groupOne = new ByteArrayOutputStream();
+        writeBytes(groupOne, 1, groupOneId);
+        writeString(groupOne, 2, "Alpha Builders");
+        writeString(groupOne, 3, "+14155550111");
+        writeString(groupOne, 3, "+14155550113");
+        writeBytes(groupOne, 4, avatarMeta.toByteArray());
+        writeVarint(groupOne, 5, 1L);
+        writeVarint(groupOne, 6, 3_600L);
+        writeVarint(groupOne, 8, 0L);
+        writeBytes(groupOne, 9, memberOneProto.toByteArray());
+        writeBytes(groupOne, 9, memberTwoProto.toByteArray());
+        writeVarint(groupOne, 10, 1L);
+        writeVarint(groupOne, 11, 0L);
+
+        ByteArrayOutputStream groupTwo = new ByteArrayOutputStream();
+        writeBytes(groupTwo, 1, groupTwoId);
+        writeString(groupTwo, 2, "Archived Crew");
+        writeString(groupTwo, 3, "+14155550120");
+        writeVarint(groupTwo, 8, 1L);
+        writeVarint(groupTwo, 10, 2L);
+        writeVarint(groupTwo, 11, 1L);
+
+        ByteArrayOutputStream inactiveGroup = new ByteArrayOutputStream();
+        writeBytes(inactiveGroup, 1, inactiveGroupId);
+        writeString(inactiveGroup, 2, "Left Group");
+        writeVarint(inactiveGroup, 5, 0L);
+
+        ByteArrayOutputStream stream = new ByteArrayOutputStream();
+        byte[] g1Bytes = groupOne.toByteArray();
+        writeRawVarint(stream, g1Bytes.length);
+        stream.write(g1Bytes);
+        byte[] fakeAvatar = new byte[10];
+        Arrays.fill(fakeAvatar, (byte) 0x66);
+        stream.write(fakeAvatar);
+
+        byte[] g2Bytes = groupTwo.toByteArray();
+        writeRawVarint(stream, g2Bytes.length);
+        stream.write(g2Bytes);
+
+        byte[] g3Bytes = inactiveGroup.toByteArray();
+        writeRawVarint(stream, g3Bytes.length);
+        stream.write(g3Bytes);
+        stream.write(new byte[12]);
+
+        byte[] rawStream = stream.toByteArray();
+        List<SignalProtoWire.GroupDetails> parsed = SignalProtoWire.decodeGroupDetailsStream(rawStream, 10);
+        assertEquals(3, parsed.size());
+        assertArrayEquals(groupOneId, parsed.get(0).id());
+        assertEquals("Alpha Builders", parsed.get(0).name());
+        assertEquals(List.of(memberA.toString(), memberB.toString(), "+14155550113"), parsed.get(0).members());
+        assertTrue(parsed.get(0).active());
+        assertEquals(3_600, parsed.get(0).expireTimer());
+        assertFalse(parsed.get(0).blocked());
+        assertEquals(1, parsed.get(0).inboxPosition());
+        assertFalse(parsed.get(0).archived());
+
+        assertEquals("Archived Crew", parsed.get(1).name());
+        assertTrue(parsed.get(1).active());
+        assertTrue(parsed.get(1).blocked());
+        assertTrue(parsed.get(1).archived());
+        assertEquals(2, parsed.get(1).inboxPosition());
+
+        assertFalse(parsed.get(2).active());
+
+        assertEquals(2, SignalProtoWire.decodeGroupDetailsStream(rawStream, 2).size());
+
+        byte[] key64 = new byte[SignalAttachmentCrypto.KEY_BYTES];
+        byte[] iv16 = new byte[SignalAttachmentCrypto.IV_BYTES];
+        Arrays.fill(key64, (byte) 0x51);
+        Arrays.fill(iv16, (byte) 0x62);
+        SignalAttachmentCrypto.EncryptedAttachment encrypted = SignalAttachmentCrypto.encrypt(rawStream, key64, iv16);
+
+        SignalProtoWire.AttachmentPointer pointer = new SignalProtoWire.AttachmentPointer(
+            0L,
+            "groups-cdn-key-1",
+            3,
+            "application/octet-stream",
+            encrypted.key(),
+            encrypted.plaintextSize(),
+            encrypted.digest(),
+            null,
+            0,
+            0,
+            0,
+            null,
+            1_765_000_090_000L
+        );
+
+        SignalProtoWire.DecodedContent decoded = groupsSyncContent(pointer);
+        assertTrue(decoded.hasGroupsSync());
+        assertNotNull(decoded.syncGroups());
+        assertNotNull(decoded.syncGroups().blob());
+        assertEquals("groups-cdn-key-1", decoded.syncGroups().blob().cdnKey());
+
+        Path tempDir = Files.createTempDirectory("signal-groups-sync-test");
+        try {
+            byte[] storeKey = new byte[32];
+            Arrays.fill(storeKey, (byte) 0x79);
+            SignalEncryptedStore store = new SignalEncryptedStore(
+                tempDir.resolve("store.enc"),
+                SignalEncryptedStore.aesGcmCipher(storeKey)
+            );
+            SignalEncryptedStore.AccountState acct = new SignalEncryptedStore.AccountState(
+                selfUuid.toString(),
+                null,
+                "+14155550199",
+                2,
+                "Alpha Phone",
+                "pw",
+                null,
+                1001,
+                1002,
+                "YWJj",
+                null,
+                1_765_000_000_000L
+            );
+            store.saveAccount(acct);
+
+            List<String> downloadedKeys = new CopyOnWriteArrayList<>();
+            CountDownLatch trustedDownloads = new CountDownLatch(2);
+            SignalAttachmentCdnClient mockCdn = new SignalAttachmentCdnClient() {
+                @Override public byte[] download(int cdnNumber, String cdnKey, long cdnId, int maxBytes) {
+                    downloadedKeys.add(cdnKey);
+                    if ("groups-cdn-key-1".equals(cdnKey)) trustedDownloads.countDown();
+                    return encrypted.ciphertext();
+                }
+
+                @Override public UploadResult upload(UploadForm form, byte[] ciphertext) throws IOException {
+                    throw new IOException("Unused in test");
+                }
+            };
+            SignalClientEngine.LibSignalClientEngine engine = new SignalClientEngine.LibSignalClientEngine(store, mockCdn);
+            try {
+                int imported = engine.ingestSyncedGroupsBlob(acct, decoded.syncGroups().blob());
+                assertEquals(1, imported);
+
+                String g1ChatId = "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(groupOneId);
+                String g2ChatId = "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(groupTwoId);
+                String g3ChatId = "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(inactiveGroupId);
+
+                SignalEncryptedStore.ChatRecord g1Chat = store.findChat(g1ChatId);
+                assertNotNull(g1Chat);
+                assertEquals("group", g1Chat.type());
+                assertEquals("Alpha Builders", g1Chat.title());
+                assertEquals(List.of(memberA.toString(), memberB.toString(), "+14155550113"), g1Chat.memberIds());
+                assertEquals(3_600, g1Chat.disappearingSeconds());
+                assertEquals(1, g1Chat.inboxPosition());
+
+                assertNull(store.findChat(g2ChatId));
+
+                assertNull(store.findChat(g3ChatId));
+
+                SignalProtoWire.AttachmentPointer untrusted = new SignalProtoWire.AttachmentPointer(
+                    0L, "untrusted-groups", 3, "application/octet-stream", encrypted.key(),
+                    encrypted.plaintextSize(), encrypted.digest(), null, 0, 0, 0, null, 1_765_000_090_000L
+                );
+                engine.ingestDecodedContent(acct, groupsSyncContent(untrusted), null, null, "g-null", 1L);
+                engine.ingestDecodedContent(acct, groupsSyncContent(untrusted), memberA.toString(), null, "g-foreign", 2L);
+                engine.ingestDecodedContent(acct, decoded, acct.aci(), null, "g-self", 3L);
+                assertTrue(trustedDownloads.await(10, TimeUnit.SECONDS));
+                assertEquals(List.of("groups-cdn-key-1", "groups-cdn-key-1"), List.copyOf(downloadedKeys));
+                var replacement = new SignalEncryptedStore.AccountState(
+                    acct.aci(), acct.pni(), acct.number(), acct.deviceId(), acct.deviceName(), "new link",
+                    acct.profileKeyBase64(), acct.aciRegistrationId(), acct.pniRegistrationId(),
+                    acct.aciIdentityKeyPairBase64(), acct.pniIdentityKeyPairBase64(), acct.lastSyncAt());
+                store.saveAccount(replacement);
+                assertEquals(0, store.upsertSyncedGroups(acct, parsed, 3));
+                assertEquals(0, engine.ingestSyncedGroupsBlob(acct, untrusted));
+                assertEquals(2, downloadedKeys.size());
+            } finally {
+                engine.close();
+            }
+        } finally {
+            deleteRecursively(tempDir);
+        }
+    }
+
+    @Test
+    public void coldEmptyConnectAndOnDemandSyncRequireALinkAndAnAuthenticatedConnection() throws Exception {
+        Path tempDir = Files.createTempDirectory("signal-sync-guards-test");
+        try {
+            byte[] storeKey = new byte[32];
+            Arrays.fill(storeKey, (byte) 0x41);
+            SignalEncryptedStore store = new SignalEncryptedStore(
+                tempDir.resolve("store.enc"),
+                SignalEncryptedStore.aesGcmCipher(storeKey)
+            );
+            SignalAttachmentCdnClient unusedCdn = new SignalAttachmentCdnClient() {
+                @Override public byte[] download(int cdnNumber, String cdnKey, long cdnId, int maxBytes) throws IOException {
+                    throw new IOException("Unused in test");
+                }
+
+                @Override public UploadResult upload(UploadForm form, byte[] ciphertext) throws IOException {
+                    throw new IOException("Unused in test");
+                }
+            };
+            SignalClientEngine.LibSignalClientEngine engine = new SignalClientEngine.LibSignalClientEngine(store, unusedCdn);
+            try {
+                assertEquals(SignalDeviceSync.Result.NOT_LINKED, engine.prepareSync().dispatch(() -> true));
+
+                SignalEncryptedStore.AccountState primary = new SignalEncryptedStore.AccountState(
+                    "11111111-2222-4333-8444-555555555555",
+                    null,
+                    "+14155550199",
+                    1,
+                    "Primary Phone",
+                    "pw",
+                    null,
+                    1001,
+                    1002,
+                    "YWJj",
+                    null,
+                    1_765_000_000_000L
+                );
+                store.saveAccount(primary);
+                assertFalse(engine.shouldAutoSyncOnColdEmptyConnect(primary));
+                var primaryResult = engine.prepareSync().dispatch(() -> true);
+                assertEquals(SignalDeviceSync.Result.PRIMARY, primaryResult);
+                assertFalse(primaryResult.body().getBoolean("requested"));
+
+                SignalEncryptedStore.AccountState linked = new SignalEncryptedStore.AccountState(
+                    "11111111-2222-4333-8444-555555555555",
+                    null,
+                    "+14155550199",
+                    2,
+                    "Alpha Phone",
+                    "pw",
+                    null,
+                    1001,
+                    1002,
+                    "YWJj",
+                    null,
+                    1_765_000_000_000L
+                );
+                store.saveAccount(linked);
+                assertTrue(engine.shouldAutoSyncOnColdEmptyConnect(linked));
+                assertFalse(engine.shouldAutoSyncOnColdEmptyConnect(linked));
+                assertEquals(SignalDeviceSync.Result.OFFLINE, engine.prepareSync().dispatch(() -> true));
+                var retired = engine.prepareSync();
+                engine.disconnect(true);
+                store.saveAccount(linked);
+                assertEquals(SignalDeviceSync.Result.STALE, retired.dispatch(() -> true));
+
+                store.recordMessage(
+                    "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb",
+                    "direct",
+                    "Alice",
+                    "+14155550101",
+                    "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb",
+                    "m-1",
+                    "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb",
+                    "Alice",
+                    "inbound",
+                    "Hello",
+                    1_765_000_010_000L,
+                    false
+                );
+                SignalClientEngine.LibSignalClientEngine nonEmptyEngine = new SignalClientEngine.LibSignalClientEngine(store, unusedCdn);
+                try {
+                    assertFalse(nonEmptyEngine.shouldAutoSyncOnColdEmptyConnect(linked));
+                } finally {
+                    nonEmptyEngine.close();
+                }
+            } finally {
+                engine.close();
+            }
+        } finally {
+            deleteRecursively(tempDir);
+        }
+    }
+
+    private static void deleteRecursively(Path dir) throws IOException {
+        try (var walk = Files.walk(dir)) {
+            walk.sorted((a, b) -> b.compareTo(a)).forEach(path -> {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException ignored) {
+                }
+            });
+        }
+    }
+
+    private static SignalProtoWire.DecodedContent groupsSyncContent(SignalProtoWire.AttachmentPointer pointer)
+        throws Exception {
+        ByteArrayOutputStream groupsProto = new ByteArrayOutputStream();
+        writeBytes(groupsProto, 1, SignalProtoWire.encodeAttachmentPointer(pointer));
+        ByteArrayOutputStream syncProto = new ByteArrayOutputStream();
+        writeBytes(syncProto, 3, groupsProto.toByteArray());
+        ByteArrayOutputStream contentProto = new ByteArrayOutputStream();
+        writeBytes(contentProto, 2, syncProto.toByteArray());
+        return SignalProtoWire.decodeContent(contentProto.toByteArray());
     }
 
     private static SignalProtoWire.DecodedContent contactsSyncContent(SignalProtoWire.AttachmentPointer pointer)
