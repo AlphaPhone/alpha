@@ -13,6 +13,7 @@ import { Machine as Canvas } from "../gen/app__shell__keyboard.effect.vibe";
 import { Machine as Layers } from "../gen/app__shell__layers.effect.vibe";
 import { Machine as Toasts } from "../gen/app__notices__toasts.effect.vibe";
 import { pressElement, seeScreen } from "../src/assistant/screen-dom.ts";
+import { screenReadCommand, screenReadReply, screenShown } from "../src/assistant/screen-control.vibe";
 import home from "../src/home/index.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { button, closeAll, coverLifted, drawn, fill, hardware, heard, later, only, open, press, seen, underAct, until } from "./alpha.tsx";
@@ -561,10 +562,17 @@ describe("Home on a phone", () => {
     expect(agendaHeard()).toMatch(/^\S+ \d+Dentist/);
     expect(agenda()?.textContent).toContain(`${time(9)} – `);
     expect(agenda()?.textContent).toContain(time(10));
+    const readCard = () => {
+      const read = screenReadCommand("What does the agenda card on my Home screen say?", screenShown("home", 1, false, true, false));
+      return read && screenReadReply(read, true);
+    };
+    expect(readCard()).toContain("Dentist");
 
     // spec/app/home/cards.md, "The agenda draws on both calendars and the reminders saved on the phone, leaving out a calendar Calendar hides and a reminder already done"
     await drawn(() => fromAreas.hidden([2]));
     expect(agendaHeard()).toMatch(/^\S+ \d+Standup/);
+    expect(readCard()).toContain("Standup");
+    expect(readCard()).not.toContain("Dentist");
     await drawn(() => fromAreas.reminders([{ due: day + 7 * hour, overdue: true, done: false, title: "Call the bank" }, { due: day, overdue: true, done: true, title: "Paid rent" }]));
     // spec/app/home/cards.md, "Under an overdue reminder the card also names the next item that is not overdue, so the reminder never hides it"
     expect(agendaHeard()).toMatch(/^1 overdueCall the bank/);

@@ -44,7 +44,7 @@ class AssistantStateTest {
             original,
         )
         assertTrue(report("cloud") === original)
-        assertEquals("Prompts and the context you share go to Alpha Cloud.", original.inferenceProvider.value?.disclosure())
+        assertEquals("Alpha Cloud", original.inferenceProvider.value?.label)
         assertTrue(ResidentSession.read("""{"state":"running","ownerScope":"${original.ownerScope}","epoch":5}""", original) === original)
         assertNull(original.inferenceProvider.value)
         assertTrue(report("openai") === original)
@@ -134,6 +134,64 @@ class AssistantStateTest {
     private fun session(scope: Char, epoch: Int): ResidentSession = requireNotNull(
         ResidentSession.read("""{"state":"running","ownerScope":"${scope.toString().repeat(64)}","epoch":$epoch}"""),
     )
+
+    @Test
+    fun publicationRequiresBothCallbacksAndRejectsALateSnapshotAfterRapidPaneSwitches() {
+        for (topFirst in listOf(true, false)) {
+            var clears = 0
+            val screen = AssistantScreenVisit { clears++ }
+            if (topFirst) screen.foreground(true) else screen.resume()
+            assertNull(screen.token)
+            if (topFirst) screen.resume() else screen.foreground(true)
+            val first = requireNotNull(screen.token)
+            screen.foreground(true)
+            assertTrue(screen.current(first))
+            screen.foreground(false)
+            assertTrue(screen.resumed)
+            assertFalse(screen.current(first))
+            assertFalse(screen.current(null))
+            screen.foreground(false)
+            assertEquals(1, clears)
+            screen.foreground(true)
+            val second = requireNotNull(screen.token)
+            assertFalse(screen.current(first))
+            assertTrue(screen.current(second))
+            screen.pause()
+            screen.pause()
+            screen.resume()
+            assertNull(screen.token)
+            assertFalse(screen.current(second))
+            assertEquals(2, clears)
+        }
+    }
+
+    @Test
+    fun returningToTheSameComposerAfterPaneLossRequiresFreshControlsAndKeepsTheDraft() = runTest {
+        val store = createStore()
+        store.updateComposer("Keep these words")
+        lateinit var navigation: AssistantScreenNavigation
+        val screen = AssistantScreenVisit { navigation.retire() }
+        navigation = AssistantScreenNavigation(
+            { if (screen.token != null) store.currentScreenState() else null },
+            store::updateComposer, { _, _ -> false }, { true }, store::startNewThread,
+        ) {}
+        screen.resume()
+        screen.foreground(true)
+        navigation.placed(AssistantComposerControl) { true }
+        navigation.committed(store.uiState.value, { AssistantPanel.CHAT }) { true }
+        val first = requireNotNull(navigation.current())
+        val caller = Any()
+        val actions = ScreenActions<Any, AssistantNavigationFrame>(navigation::describe)
+        val offer = requireNotNull(actions.offer(caller, first))
+        screen.foreground(false)
+        assertNull(navigation.current())
+        screen.foreground(true)
+        val returned = requireNotNull(navigation.current())
+        assertTrue(first.visit !== returned.visit)
+        assertEquals(false, actions.perform(caller, returned, offer.targets.single().id, ScreenInput.Fill("Late edit")))
+        assertEquals("Keep these words", store.uiState.value.composerText)
+        assertTrue(actions.offer(caller, returned) != null)
+    }
 
     @Test
     fun localControlsRejectReplacementBeforeTheOwnerCollectorRuns() = runTest {
@@ -859,7 +917,7 @@ class AssistantStateTest {
                 spoken += text
                 onDone()
             }
-            override fun stop() = Unit
+            override fun stop() = true
             override fun release() = Unit
         }
         val voice = FakeVoiceBridge()

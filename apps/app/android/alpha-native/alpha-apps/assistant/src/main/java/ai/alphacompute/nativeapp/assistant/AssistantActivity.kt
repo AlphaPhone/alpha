@@ -14,6 +14,7 @@ import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
+import ai.alphacompute.nativeapp.common.ipc.NativeVoiceAccess
 import android.os.SystemClock
 import android.Manifest
 import android.content.Intent
@@ -50,6 +51,39 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 
+/** A visible pane can stay resumed while another app takes focus. Each return starts a fresh visit. */
+internal class AssistantScreenVisit(private val leave: () -> Unit) {
+    var resumed = false
+        private set
+    private var top = false
+    var token by mutableStateOf<Any?>(null)
+        private set
+
+    fun resume() {
+        resumed = true
+        update()
+    }
+
+    fun foreground(topResumed: Boolean) {
+        top = topResumed
+        update()
+    }
+
+    fun pause() {
+        resumed = false
+        foreground(false)
+    }
+
+    fun current(expected: Any?) = expected != null && expected === token
+
+    private fun update() {
+        val active = resumed && top
+        if (active == (token != null)) return
+        token = if (active) Any() else null
+        if (!active) leave()
+    }
+}
+
 class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private lateinit var transport: AlphaAgentTransport
     private lateinit var contextPublisher: AlphaContextPublisher
@@ -58,12 +92,13 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private var requestingMic = false
     private var pendingAgentOpen: Intent? = null
     private var screenOff: AutoCloseable? = null
+    private lateinit var voiceAccess: NativeVoiceAccess
     private lateinit var voiceBridge: AndroidSpeechVoiceBridge
     private lateinit var speechOutput: AndroidTextToSpeechOutput
     private lateinit var store: AssistantStore
-    private var isActivityResumed by mutableStateOf(false)
+    private val screenVisit = AssistantScreenVisit(::leaveScreen)
     private val navigation = AssistantScreenNavigation(
-        { if (isActivityResumed) store.currentScreenState() else null },
+        { if (screenVisit.token != null) store.currentScreenState() else null },
         { store.updateComposer(it) },
         { state, value -> store.updateVoiceTranscript(state.voiceVisit, value, state) },
         ::canStartScreenThread,
@@ -80,7 +115,10 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private val audioPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (!requestingMic || !isCurrentOwner()) return@registerForActivityResult
+        if (!requestingMic || !voiceAccess.allowed()) {
+            requestingMic = false
+            return@registerForActivityResult
+        }
         requestingMic = false
         if (granted) {
             voiceEntry.request(SystemClock.elapsedRealtime(), AlphaCrossAppIntents.isUnlocked(this))
@@ -169,22 +207,25 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         transport = AlphaAgentTransportFactory.create(applicationContext)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "assistant")
         voiceBridge = AndroidSpeechVoiceBridge(applicationContext)
-        speechOutput = AndroidTextToSpeechOutput(applicationContext)
+        voiceAccess = NativeVoiceAccess(this, { !isDestroyed && !isFinishing && isCurrentOwner() }) {
+            voiceEntry.retire()
+            requestingMic = false
+            store.retireVoice()
+        }
+        speechOutput = AndroidTextToSpeechOutput(applicationContext, voiceAccess::allowed)
         store = AssistantStore(
             transport = transport,
             voiceBridge = voiceBridge,
             speechOutput = speechOutput,
+            voiceAllowed = voiceAccess::allowed,
         )
         lifecycleScope.launch { transport.ownerSession.collect(::switchOwner) }
         screenOff = AlphaCrossAppIntents.onScreenOff(this) {
             discardAgentOpen()
-            voiceEntry.retire()
-            requestingMic = false
             cancelAttachmentRead()
             picker.begin(null)
             camera.finish(false)
-            store.retireVoice()
-            contextPublisher.clear()
+            screenVisit.foreground(false)
         }
         if (savedInstanceState == null) {
             AssistantOnboardingGate.launchWelcomeIfUnconfigured(
@@ -197,14 +238,18 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
 
         setContent {
             AlphaAppTheme {
-                val uiState by store.uiState.collectAsState()
+                val uiState = store.uiState.collectAsState().value
                 val connectionState by transport.connectionState.collectAsState()
                 val contextSnapshot = remember(uiState) { AssistantContextBuilder.fromState(uiState) }
 
-                LaunchedEffect(isActivityResumed, contextSnapshot, owner) {
-                    if (isActivityResumed && isCurrentOwner()) {
-                        contextPublisher.publish(contextSnapshot)
-                    }
+                val visit = screenVisit.token
+                val session = owner
+                LaunchedEffect(visit, contextSnapshot, session) {
+                    if (!screenVisit.current(visit) || session !== owner || !isCurrentOwner() ||
+                        !AlphaCrossAppIntents.isUnlocked(this@AssistantActivity)
+                    ) return@LaunchedEffect
+                    val current = store.currentScreenState() ?: return@LaunchedEffect
+                    contextPublisher.publish(if (current === uiState) contextSnapshot else AssistantContextBuilder.fromState(current))
                 }
 
                 LaunchedEffect(connectionState.mode) {
@@ -310,16 +355,23 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         contextPublisher.connect()
     }
 
+    protected override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        screenVisit.foreground(topResumed)
+    }
+
+    private fun leaveScreen() {
+        navigation.retire()
+        contextPublisher.clear()
+    }
+
     override fun onResume() {
         super.onResume()
-        isActivityResumed = true
+        screenVisit.resume()
         takeAgentOpen()
     }
 
     override fun onPause() {
-        isActivityResumed = false
-        navigation.retire()
-        contextPublisher.clear()
+        screenVisit.pause()
         super.onPause()
     }
 
@@ -330,7 +382,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         store.stopReadAloud()
         val shouldHandoffVoice = shouldHandoffVoiceOnStop(
             isVoiceSheetOpen = store.uiState.value.isVoiceSheetOpen && voiceBridge.hasMicPermission() &&
-                AlphaCrossAppIntents.isUnlocked(this),
+                voiceAccess.allowed(),
             isFinishing = isFinishing,
             isChangingConfigurations = isChangingConfigurations,
         )
@@ -351,7 +403,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private fun handOffVoice(heard: String, finalWords: VoiceFinalizer.Ticket? = null) {
         val session = owner
         if (session == null || !isCurrentOwner() || !voiceBridge.hasMicPermission() ||
-            !AlphaCrossAppIntents.isUnlocked(this) || !AlphaCrossAppIntents.hasTrustedCore(this)
+            !voiceAccess.allowed() || !AlphaCrossAppIntents.hasTrustedCore(this)
         ) {
             finalWords?.close()
             return
@@ -383,6 +435,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
 
     override fun onDestroy() {
         discardAgentOpen()
+        if (::voiceAccess.isInitialized) voiceAccess.close()
         screenOff?.close()
         if (isFinishing) camera.finish(false)
         cancelAttachmentRead()
@@ -442,7 +495,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private fun takeVoiceEntry() {
-        if (isActivityResumed && isCurrentOwner() && voiceEntry.take(SystemClock.elapsedRealtime(), AlphaCrossAppIntents.isUnlocked(this)) &&
+        if (screenVisit.resumed && isCurrentOwner() && voiceEntry.take(SystemClock.elapsedRealtime(), AlphaCrossAppIntents.isUnlocked(this)) &&
             !store.uiState.value.isVoiceSheetOpen && !store.uiState.value.isSending
         ) handleVoiceMicTap()
     }
@@ -454,7 +507,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private fun handleVoiceMicTap() {
-        if (!requireOwner() || !canStartScreenThread() || !AlphaCrossAppIntents.isUnlocked(this)) return
+        if (!requireOwner() || !canStartScreenThread() || !voiceAccess.allowed()) return
         if (!voiceBridge.hasMicPermission()) {
             requestingMic = true
             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -551,9 +604,6 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         }.also { job -> job.invokeOnCompletion { cleanup() } }
     }
 
-    private fun canCopyWindow() = isActivityResumed && !isFinishing && !isDestroyed &&
-        isCurrentOwner() && AlphaCrossAppIntents.isUnlocked(this)
-
     private suspend fun copyWindow(): Bitmap? {
         val decor = window.decorView
         if (decor.width <= 0 || decor.height <= 0) return null
@@ -576,6 +626,9 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private fun captureCurrentScreenshot() {
+        val visit = screenVisit.token
+        fun canCopyWindow() = screenVisit.current(visit) && !isFinishing && !isDestroyed &&
+            isCurrentOwner() && AlphaCrossAppIntents.isUnlocked(this)
         store.setAttachSheetOpen(false)
         if (!requireOwner() || !canCopyWindow()) return
         readAttachments { ticket ->
@@ -665,7 +718,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
 
     private fun takeAgentOpen() {
         val pending = pendingAgentOpen ?: return
-        if (!isActivityResumed || !isCurrentOwner()) return
+        if (!screenVisit.resumed || !isCurrentOwner()) return
         pendingAgentOpen = null
         val verified = AlphaNativeAgentOpenActivity.consumeHandoff(pending, owner) ?: return
         if (!AlphaCrossAppIntents.isUnlocked(this) || !canStartScreenThread() || !isCurrentOwner()) {

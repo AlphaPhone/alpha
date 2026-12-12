@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.browser
 
+import ai.alphacompute.nativeapp.common.ipc.AgentOpenTarget
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
@@ -64,6 +65,7 @@ data class BrowserTab(
     val homeQuery: String = "",
     val committed: Boolean = false,
     val navigationGeneration: Long = 0L,
+    internal val pendingSearch: BrowserNavAction.AgentSearch? = null,
 ) {
     val isBlank: Boolean
         get() = url.isBlank()
@@ -280,6 +282,7 @@ class BrowserStore(
     }
 
     fun submitOmnibox(rawInput: String = _uiState.value.omniboxText): Boolean {
+        if (revokeStaleSearches()) return false
         val resolution = BrowserUrlEngine.resolveOmniboxInput(rawInput, _uiState.value.searchEngine)
         return when (resolution) {
             is OmniboxResolution.Rejected -> {
@@ -306,6 +309,28 @@ class BrowserStore(
         if (site != null && (!BrowserUrlEngine.isSecureUrl(target) || BrowserUrlEngine.isSensitivePageUrl(target))) return false
         if (openNewTab(isPrivate = false) == null) return false
         return navigateActiveTab(target, BrowserNavAction.AgentSearch(owner, words.takeIf { site != null }))
+    }
+
+    /** Retire the WebView identity as well as the URL so an old redirect cannot revive the search.
+     * Returns true if the active tab was replaced. Committed visits remain device history. */
+    internal fun revokeStaleSearches(): Boolean {
+        val owner = ownerSession.value
+        val state = _uiState.value
+        fun stale(tab: BrowserTab) = tab.pendingSearch?.let { it.owner !== owner } == true
+        if (state.tabs.none(::stale)) return false
+        val tabs = state.tabs.map { if (stale(it)) createFreshTab(isPrivate = false) else it }
+        val active = tabs[state.tabs.indexOfFirst { it.id == state.activeTabId }.coerceAtLeast(0)]
+        val replaced = active.id != state.activeTabId
+        _uiState.value = if (replaced) state.copy(
+            tabs = tabs,
+            activeTabId = active.id,
+            omniboxText = "",
+            isEditingOmnibox = false,
+            findState = FindInPageState(),
+            statusBanner = "Search cancelled.",
+        ) else state.copy(tabs = tabs)
+        persistNormalTabs()
+        return replaced
     }
 
     internal fun isCurrentSearch(tabId: String, seq: Long): Boolean {
@@ -371,6 +396,7 @@ class BrowserStore(
     }
 
     private fun navigateActiveTab(rawUrl: String, search: BrowserNavAction.AgentSearch?): Boolean {
+        revokeStaleSearches()
         if (search != null && search.owner !== ownerSession.value) return false
         if (_uiState.value.clearing && _uiState.value.activeTab?.isPrivate != true) return false
         val safeUrl = BrowserUrlEngine.sanitizeWebUrl(rawUrl)
@@ -386,6 +412,7 @@ class BrowserStore(
                 tabs = state.tabs.map { tab ->
                     if (tab.id == activeId) {
                         tab.issue(cmd).copy(
+                            pendingSearch = search?.takeIf { it.siteQuery == null },
                             url = safeUrl,
                             homeQuery = "",
                             title = BrowserUrlEngine.displayHost(safeUrl),
@@ -507,9 +534,12 @@ class BrowserStore(
     fun goForward() = dispatchActiveCommand(BrowserNavAction.GoForward)
 
     private fun reloadAction(tab: BrowserTab) =
-        if (tab.stopped || tab.errorMessage != null) BrowserNavAction.LoadUrl(tab.url) else BrowserNavAction.Reload
+        if (tab.pendingSearch != null || tab.stopped || tab.errorMessage != null) {
+            BrowserNavAction.LoadUrl(tab.url, tab.pendingSearch)
+        } else BrowserNavAction.Reload
 
     fun reloadActiveTab(): Boolean {
+        if (revokeStaleSearches()) return false
         val active = _uiState.value.activeTab ?: return false
         if (active.isPrivate || active.isBlank) return false
         dispatchActiveCommand(reloadAction(active))
@@ -517,6 +547,7 @@ class BrowserStore(
     }
 
     fun reloadOrStop() {
+        if (revokeStaleSearches()) return
         val active = _uiState.value.activeTab ?: return
         if (active.isLoading) {
             dispatchActiveCommand(BrowserNavAction.Stop)
@@ -526,6 +557,7 @@ class BrowserStore(
     }
 
     fun toggleDesktopMode() {
+        if (revokeStaleSearches()) return
         val active = _uiState.value.activeTab ?: return
         val nextDesktop = !active.isDesktopMode
         val reloadCmd = if (active.url.isNotBlank()) {
@@ -551,6 +583,7 @@ class BrowserStore(
     }
 
     fun onWebPageStarted(tabId: String, url: String, commandSeq: Long? = null): BrowserLoad? {
+        revokeStaleSearches()
         val current = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return null
         if (current.stopped || (commandSeq != null && current.isLoading &&
                 (current.lastCommand?.seq ?: 0L) != commandSeq)) return null
@@ -628,6 +661,7 @@ class BrowserStore(
         certificateAccepted: Boolean,
     ): Boolean {
         val tabId = load.tabId
+        revokeStaleSearches()
         val targetBefore = _uiState.value.tabs.firstOrNull(load::matches) ?: return false
         if (!targetBefore.isLoading || targetBefore.errorMessage != null || targetBefore.stopped) return false
         val effectiveUrl = BrowserUrlEngine.sanitizeWebUrl(url) ?: run {
@@ -669,6 +703,7 @@ class BrowserStore(
                         isLoading = false,
                         progress = 100,
                         committed = true,
+                        pendingSearch = null,
                         canGoBack = canGoBack,
                         canGoForward = canGoForward,
                         isSecure = certificateAccepted && BrowserUrlEngine.isSecureUrl(effectiveUrl),
@@ -706,6 +741,7 @@ class BrowserStore(
     }
 
     fun onWebNavigationError(tabId: String, description: String, load: BrowserLoad? = null) {
+        revokeStaleSearches()
         val tab = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
         if (tab.stopped || load != null && (!load.matches(tab) || !tab.isLoading)) return
         val message = description.trim().ifEmpty { "Unable to load page." }
@@ -1174,7 +1210,8 @@ class BrowserStore(
         val normal = _uiState.value.tabs
             .filterNot { it.isPrivate }
             .mapIndexed { index, tab ->
-                val pending = !tab.committed && (tab.lastCommand?.action as? BrowserNavAction.LoadUrl)?.search != null
+                val pending = tab.pendingSearch != null ||
+                    (!tab.committed && (tab.lastCommand?.action as? BrowserNavAction.LoadUrl)?.search != null)
                 val previous = if (pending) savedTabs?.firstOrNull { it.id == tab.id } else null
                 PersistedTabEntry(
                     id = tab.id,
@@ -1315,6 +1352,12 @@ object BrowserContextBuilder {
     }
 }
 
+internal fun AgentOpenTarget.isBrowserSearch(): Boolean = when (firstSegment()?.lowercase(Locale.ROOT)) {
+    "search" -> true
+    "open", "go", null -> queryOrPayload("url", "href").isNullOrBlank() && !queryOrPayload("q", "query", "search").isNullOrBlank()
+    else -> false
+}
+
 object BrowserAgentOpenHandler {
     fun apply(store: BrowserStore, verified: VerifiedAgentOpen, searchOwner: ResidentSession? = null): Boolean {
         val target = verified.parseTarget()
@@ -1324,7 +1367,17 @@ object BrowserAgentOpenHandler {
         }
         val segment = target.firstSegment()?.lowercase(Locale.ROOT)
         val rawUrl = target.queryOrPayload("url", "href")
-        val rawQuery = target.queryOrPayload("q", "query", "search")
+        store.revokeStaleSearches()
+        if (target.isBrowserSearch()) {
+            val query = target.queryOrPayload("q", "query", "search").orEmpty()
+            val ok = store.searchFromAgent(query, target.queryOrPayload("site"), searchOwner)
+            if (ok) {
+                verified.reply(true, """{"view":"browser","query":"${BinderJsonCodec.escape(query)}"}""", null)
+            } else {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            }
+            return ok
+        }
 
         when (segment) {
             "new" -> {
@@ -1383,7 +1436,10 @@ object BrowserAgentOpenHandler {
                         "forward"
                     }
                     else -> {
-                        store.reloadActiveTab()
+                        if (!store.reloadActiveTab()) {
+                            verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                            return false
+                        }
                         "reload"
                     }
                 }
@@ -1401,30 +1457,8 @@ object BrowserAgentOpenHandler {
                     }
                     return ok
                 }
-                if (!rawQuery.isNullOrBlank()) {
-                    val ok = store.openNewTab(isPrivate = false) != null && store.submitOmnibox(rawQuery)
-                    if (ok) {
-                        verified.reply(true, """{"view":"browser","query":"${BinderJsonCodec.escape(rawQuery)}"}""", null)
-                    } else {
-                        verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
-                    }
-                    return ok
-                }
                 verified.reply(true, """{"view":"browser"}""", null)
                 return true
-            }
-            "search" -> {
-                if (rawQuery.isNullOrBlank()) {
-                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
-                    return false
-                }
-                val ok = store.searchFromAgent(rawQuery, target.queryOrPayload("site"), searchOwner)
-                if (ok) {
-                    verified.reply(true, """{"view":"browser","query":"${BinderJsonCodec.escape(rawQuery)}"}""", null)
-                } else {
-                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
-                }
-                return ok
             }
             else -> {
                 verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)

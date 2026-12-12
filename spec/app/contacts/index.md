@@ -487,7 +487,8 @@ pure def sometimesNotesUnavailable(s: Contacts): bool = shown(s) and not(s.held.
 In signed native Contacts, Ask Alpha can search, switch between **All**
 and **Favorites**, or open a fully visible contact by position. The offer
 uses the row's position in the filtered directory and omits the name. It
-includes up to eleven visible rows among the first sixty positions.
+includes up to eleven fully visible rows at any scroll position. Section
+headings and the favorites strip do not count as rows in the directory.
 With write access, Ask Alpha can open **New contact** or press **Edit
 contact** on the open card.
 
@@ -497,8 +498,11 @@ The native editor offers the fully visible fields among **Name**, **Phone**,
 draft fill, including the first fill of an empty field. A search needs
 no draft review. A fill confirms only when the same draft displays the
 exact value. **Cancel** waits for the owner's review before discarding
-changes. The owner uses Contacts to save, select a phone or email type,
-or resolve a choice between multiple people.
+changes. On a new contact, Ask Alpha can choose a fully visible phone or
+email type. The choice changes only that group and confirms when the same
+draft shows it selected. On an existing contact the owner chooses the
+type where available. The owner saves the contact and resolves any choice
+between multiple people.
 
 ### A new contact starts from a blank form, and a change from the contact as the phone holds it now
 

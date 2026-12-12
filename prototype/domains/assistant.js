@@ -276,6 +276,9 @@ function renderAttachedPhoto(S) {
   </div>`;
 }
 
+const readingStory = 'spec/app/voice/output.md, "Story: Listen to a message, a note or a page"';
+const canReadMessage = (S) => !S.voice.active && !S.dictation.active;
+
 function renderMessageBubble(S, msg) {
   const A = S.assistant;
   const isUser = msg.role === "user";
@@ -307,7 +310,7 @@ function renderMessageBubble(S, msg) {
         ${isUser ? `<button type="button" class="asst-action-chip" data-act="asst-msg-edit" data-msg-id="${esc(msg.id)}" data-proto-id="asst-act-edit-${esc(msg.id)}">${ui.icon("pencil", "ico-xs")}<span>Edit again</span></button>` : ""}
         <button type="button" class="asst-action-chip" data-act="asst-msg-fork" data-msg-id="${esc(msg.id)}" data-proto-id="asst-act-fork-${esc(msg.id)}">${ui.icon("gitBranch", "ico-xs")}<span>Fork</span></button>
         ${!isUser ? `<button type="button" class="asst-action-chip" data-act="asst-msg-email" data-msg-id="${esc(msg.id)}" data-proto-id="asst-act-email-${esc(msg.id)}">${ui.icon("inbox", "ico-xs")}<span>Use in email</span></button>` : ""}
-        <button type="button" class="asst-action-chip" data-act="asst-msg-read" data-msg-id="${esc(msg.id)}" data-proto-id="asst-act-read-${esc(msg.id)}">${ui.icon(isReading ? "volumeX" : "volume", "ico-xs")}<span>${isReading ? "Stop reading" : "Read aloud"}</span></button>
+        <button type="button" class="asst-action-chip" data-story="${esc(readingStory)}" data-quint="${isReading ? "stop" : "read"}" ${canReadMessage(S) ? "" : "disabled"} data-act="${isReading ? "asst-msg-stop" : "asst-msg-read"}" data-msg-id="${esc(msg.id)}" data-proto-id="asst-act-read-${esc(msg.id)}">${ui.icon(isReading ? "volumeX" : "volume", "ico-xs")}<span>${isReading ? "Stop reading" : "Read aloud"}</span></button>
       </div>`
     : "";
 
@@ -331,7 +334,7 @@ function renderMessageBubble(S, msg) {
         <button type="button" class="asst-bubble alpha${isSelected ? " selected" : ""}" data-act="asst-msg-select" data-msg-id="${esc(msg.id)}" data-proto-id="asst-bubble-${esc(msg.id)}">
           ${msg.screen ? esc(msg.text) : renderMarkdown(msg.text)}
         </button>
-        ${isReading ? `<div class="asst-reading-bar" data-proto-id="asst-reading-${esc(msg.id)}">${ui.icon("volume", "ico-xs")}<span>Reading aloud</span><button type="button" class="asst-link-btn" data-act="asst-msg-read" data-msg-id="${esc(msg.id)}">Stop</button></div>` : ""}
+        ${isReading ? `<div class="asst-reading-bar" data-proto-id="asst-reading-${esc(msg.id)}">${ui.icon("volume", "ico-xs")}<span>Reading aloud</span><button type="button" class="asst-link-btn" data-story="${esc(readingStory)}" data-quint="stop" data-act="asst-msg-stop" data-msg-id="${esc(msg.id)}">Stop</button></div>` : ""}
       </div>
     </div>
     ${actionsHtml}
@@ -717,9 +720,9 @@ function inferenceNotice(S) {
     && S.scenario !== "loading" && ["Active", "Credits", "OfflineGrace"].includes(account.billing.standing);
   const direct = model.modelMode === "key" && model.keys.cerebras.saved;
   if (!cloud && !direct) return "";
-  const recipient = cloud ? "Alpha Cloud" : "Cerebras using your key";
+  const recipient = cloud ? "Alpha Cloud" : "Cerebras";
   return `<div id="asst-inference" class="asst-inference" data-proto-id="asst-inference"
-    data-story='spec/app/assistant/context.md, "Story: Know when my words leave the phone"' data-quint="disclosed">Prompts and the context you share go to ${recipient}.</div>`;
+    data-story='spec/app/assistant/context.md, "Story: Know when my words leave the phone"' data-quint="disclosed">${recipient}</div>`;
 }
 
 function renderComposerFooter(S) {
@@ -1549,9 +1552,15 @@ P.registerDomain("assistant", {
         ctx.showToast("Added to email draft");
       }
     },
+    "asst-msg-stop": (S, el) => {
+      if (S.assistant.readingMessageId !== el.dataset.msgId) return false;
+      S.assistant.readingMessageId = null;
+      S.assistant.selectedMessageId = null;
+    },
     "asst-msg-read": (S, el) => {
+      if (!canReadMessage(S)) return false;
       const id = el.dataset.msgId;
-      S.assistant.readingMessageId = S.assistant.readingMessageId === id ? null : id;
+      S.assistant.readingMessageId = id;
       S.assistant.selectedMessageId = null;
     },
     "asst-remove-attach": (S, el) => {
@@ -1784,6 +1793,7 @@ P.registerDomain("assistant", {
 
     /* Voice TalkControls actions */
     "voice-start": (S) => {
+      S.assistant.readingMessageId = null;
       S.dictation.active = false;
       S.voice.active = true;
       S.voice.phase = "starting";
@@ -1883,6 +1893,7 @@ P.registerDomain("assistant", {
 
     /* DictationControls actions */
     "dictation-open": (S) => {
+      S.assistant.readingMessageId = null;
       S.voice.active = false;
       S.dictation.active = true;
       S.dictation.stage = "recording";

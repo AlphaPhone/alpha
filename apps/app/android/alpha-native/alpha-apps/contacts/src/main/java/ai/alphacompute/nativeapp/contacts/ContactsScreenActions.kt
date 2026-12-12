@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.contacts
 import ai.alphacompute.nativeapp.common.screen.DrawnSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import ai.alphacompute.nativeapp.common.screen.screenRowPositions
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 
@@ -12,7 +13,6 @@ internal const val NEW_CONTACT_LABEL = "New contact"
 internal const val CLOSE_CONTACT_LABEL = "Back to contacts"
 internal const val EDIT_CONTACT_LABEL = "Edit contact"
 internal const val CANCEL_DRAFT_LABEL = "Cancel"
-internal const val LAST_CONTACT_POSITION = 60
 
 internal enum class ContactsRegion { DIRECTORY, ROWS, DETAIL, DRAFT_HEADER, DRAFT_FIELDS }
 
@@ -39,6 +39,16 @@ internal sealed interface ContactsPlacement {
         override val region = ContactsRegion.DRAFT_FIELDS
     }
 
+    data class PhoneType(val kind: PhoneKind) : Target {
+        override val region = ContactsRegion.DRAFT_FIELDS
+        val label: String get() = "Phone ${kind.label}"
+    }
+
+    data class EmailType(val kind: EmailKind) : Target {
+        override val region = ContactsRegion.DRAFT_FIELDS
+        val label: String get() = "Email ${kind.label}"
+    }
+
     data class Row(val contactId: String, val position: Int) : Target {
         override val region = ContactsRegion.ROWS
     }
@@ -59,12 +69,13 @@ internal class ContactsPlacements(private val changed: () -> Unit) {
         changed()
     }
 
-    fun visibleTargets(): Set<ContactsPlacement.Target> =
+    fun visibleTargets(rowBottom: Float): Set<ContactsPlacement.Target> =
         placed.keys.filterIsInstance<ContactsPlacement.Target>().filterTo(mutableSetOf()) { target ->
             val coordinates = placed[target]?.coordinates?.takeIf { it.isAttached } ?: return@filterTo false
             val viewport = placed[ContactsPlacement.Viewport(target.region)]?.coordinates?.takeIf { it.isAttached }
                 ?: return@filterTo false
             val bounds = coordinates.boundsInWindow()
+            if (target is ContactsPlacement.Row && bounds.bottom > rowBottom) return@filterTo false
             val visible = viewport.boundsInWindow()
             !bounds.isEmpty && bounds.width + 1 >= coordinates.size.width && bounds.height + 1 >= coordinates.size.height &&
                 bounds.left >= visible.left && bounds.top >= visible.top && bounds.right <= visible.right && bounds.bottom <= visible.bottom
@@ -116,6 +127,25 @@ internal fun ContactsStore.contactsScreenSurface(
                         same != null && same.visit == draft.visit && target in after.targets && field.read(same) == value
                     }
                 })
+            }
+            if (!draft.isEditing) {
+                fun pickKind(target: ContactsPlacement.Target, label: String, expected: ContactDraft, change: () -> Boolean) {
+                    if (target !in frame.targets) return
+                    add(if (expected == draft) ScreenControl.SelectedOption(label) else ScreenControl.Button(label) {
+                        if (uiState.value !== state || !change()) return@Button false
+                        confirmChange { after ->
+                            after.state.draft == expected && target in after.targets && after.state.permissions.writeContacts
+                        }
+                    })
+                }
+                for (kind in PhoneKind.entries) {
+                    val target = ContactsPlacement.PhoneType(kind)
+                    pickKind(target, target.label, draft.copy(phoneKind = kind)) { updateDraftPhoneKind(draft.visit, kind) }
+                }
+                for (kind in EmailKind.entries) {
+                    val target = ContactsPlacement.EmailType(kind)
+                    pickKind(target, target.label, draft.copy(emailKind = kind)) { updateDraftEmailKind(draft.visit, kind) }
+                }
             }
             if (ContactsPlacement.Button.CANCEL in frame.targets) {
                 add(ScreenControl.Button(CANCEL_DRAFT_LABEL) {
@@ -179,7 +209,7 @@ internal fun ContactsStore.contactsScreenSurface(
             })
         }
         val rows = frame.targets.filterIsInstance<ContactsPlacement.Row>()
-            .filter { it.position in 1..LAST_CONTACT_POSITION }.sortedBy { it.position }.take(11)
+            .filter { it.position in screenRowPositions }.sortedBy { it.position }.take(11)
         for (row in rows) {
             add(ScreenControl.Button("Open contact in position ${row.position}") {
                 if (!openContact(row.contactId)) return@Button false

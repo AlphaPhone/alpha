@@ -22,6 +22,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -117,11 +118,13 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
     private val screenFrames = RemindersScreenFrames()
     private val foreground = MutableStateFlow<Any?>(null)
     private val renderedReminders = MutableStateFlow<RemindersScreenFrame?>(null)
+    private data class PlacedRow(val state: RemindersUiState, val row: ReminderRow, val coordinates: LayoutCoordinates)
+    private val placedRows = mutableMapOf<Int, PlacedRow>()
     private val placedControls = mutableMapOf<String, Pair<Long?, LayoutCoordinates>>()
     private val covers = mutableMapOf<Any, RemindersCover>()
     private var editorViewport: Pair<Long, LayoutCoordinates>? = null
     private var displayedListDraft: ReminderListDraft? = null
-    private var listWindow: android.view.View? = null
+    private var listWindow: View? = null
     private var savingDraft = false
 
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -270,6 +273,10 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                     placedControls[label] = owner to coordinates
                     currentScreen()
                 },
+                onRowPlaced = { row, coordinates ->
+                    placedRows[row.position] = PlacedRow(uiState, row, coordinates)
+                    currentScreen()
+                },
                 onEditorViewportPlaced = { coordinates ->
                     editorViewport = uiState.editorDraft?.let { it.visit to coordinates }
                     currentScreen()
@@ -330,6 +337,13 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
         currentScreen()
     }
 
+    private fun View.keyboardInset() = ViewCompat.getRootWindowInsets(this)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        currentScreen()
+    }
+
     override fun currentScreen(): RemindersScreenFrame? {
         val state = displayedState?.takeIf {
             isActivityResumed && foreground.value != null && store.sourceCurrent() && !savingDraft &&
@@ -342,9 +356,22 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
         val viewport = editorViewport?.takeIf { (owner, coordinates) ->
             visit == owner && coordinates.isAttached
         }?.second?.boundsInWindow()
-        val root = listWindow ?: window.decorView
-        val ime = ViewCompat.getRootWindowInsets(root)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
-        val availableBottom = root.height - ime
+        val availableBottom = listWindow?.let { it.height - it.keyboardInset() } ?: keyboardViewportBottom()
+        placedRows.values.removeAll { !it.coordinates.isAttached }
+        val rows = if (state == null || visit != null || state.sortMenuOpen || state.isSyncing) emptyList() else {
+            val rowBottom = minOf(
+                rowViewportBottom(),
+                window.decorView.height - DockClearanceBottom.value * resources.displayMetrics.density,
+            )
+            placedRows.values.mapNotNull { (owner, row, coordinates) ->
+                if (owner !== state) return@mapNotNull null
+                val bounds = coordinates.boundsInWindow()
+                row.takeIf {
+                    !bounds.isEmpty && bounds.width + 1 >= coordinates.size.width &&
+                        bounds.height + 1 >= coordinates.size.height && bounds.bottom <= rowBottom
+                }
+            }.sortedBy { it.position }
+        }
         val visible = if (state == null) emptySet() else placedControls.filter { (label, placement) ->
             val (owner, coordinates) = placement
             if (owner != visit || !coordinates.isAttached) return@filter false
@@ -356,7 +383,7 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                 bounds.right <= viewport.right && bounds.bottom <= viewport.bottom))
         }.keys
         val drawn = state?.takeIf { it.listDraft == null || REMINDERS_LIST_HEADING in visible }
-        return screenFrames.capture(drawn, visible, displayedToday).also { frame ->
+        return screenFrames.capture(drawn, visible, displayedToday, rows).also { frame ->
             screenRendered(frame)
             renderedReminders.value = frame
         }

@@ -234,6 +234,14 @@ public final class AlphaDirectConfigStore {
                 throw new IllegalArgumentException("API key must be 1 to 1024 visible ASCII characters.");
             }
 
+            // spec/app/account/provider.md, "The agent answers with the owner's key, with Cloud while the plan allows, or not at all"
+            // Reconfirming an unchanged selection must not invalidate a running conversation.
+            if (previous != null && previous.version() >= 1 && previous.enabled() == enabled
+                && previous.provider().equals(provider) && previous.model().equals(model)
+                && previous.baseUrl().equals(cleanBaseUrl == null ? "" : cleanBaseUrl)
+                && previous.apiKey().equals(resolvedKey)) {
+                return previous.toSafeJson();
+            }
             long nextVersion = Math.max(1L, (previous == null ? 0L : previous.version()) + 1L);
             LlmConfig updated = new LlmConfig(
                 enabled,

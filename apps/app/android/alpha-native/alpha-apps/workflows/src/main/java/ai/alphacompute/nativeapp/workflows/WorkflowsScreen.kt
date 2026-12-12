@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -83,6 +84,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
@@ -171,6 +174,7 @@ internal fun WorkflowsScreen(
     onSearchChange: (String) -> Unit,
     onRefresh: () -> Unit,
     onOpenRoutine: (String) -> Unit,
+    onRoutinePlaced: (Int, RoutineItem, LayoutCoordinates) -> Unit,
     onCloseRoutine: () -> Unit,
     onReviewRoutine: (RoutineAction) -> Unit,
     onConfirmRoutine: (RoutineReview) -> Unit,
@@ -256,6 +260,7 @@ internal fun WorkflowsScreen(
                 onOpenFilters = { onPanel(WorkflowsPanel.FILTERS) },
                 onSelectTab = onSelectTab,
                 onOpenRoutine = onOpenRoutine,
+                onRoutinePlaced = onRoutinePlaced,
                 onStopExecution = onStopExecution,
                 onReview = onReview,
             )
@@ -371,6 +376,7 @@ private fun OgWorkflowsHomeView(
     onOpenFilters: () -> Unit,
     onSelectTab: (WorkflowsTab) -> Unit,
     onOpenRoutine: (String) -> Unit,
+    onRoutinePlaced: (Int, RoutineItem, LayoutCoordinates) -> Unit,
     onStopExecution: (String, String) -> Unit,
     onReview: (PendingApprovalItem) -> Unit,
 ) {
@@ -435,7 +441,7 @@ private fun OgWorkflowsHomeView(
                         .weight(1f, fill = false)
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(onClick = onOpenFilters)
-                        .workflowControl(WorkflowLayer.LIST, "Filter workflows")
+                        .workflowControl(WorkflowLayer.LIST, WORKFLOWS_FILTER_LABEL)
                         .padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -563,12 +569,13 @@ private fun OgWorkflowsHomeView(
                                 bottom = WORKFLOWS_ASK_ALPHA_DOCK_CLEARANCE + 24.dp,
                             ),
                         ) {
-                            items(visibleRoutines, key = { "${it.kind.name}-${it.id}" }) { routine ->
+                            itemsIndexed(visibleRoutines, key = { _, routine -> "${routine.kind.name}-${routine.id}" }) { index, routine ->
                                 OgWorkflowListRow(
                                     routine = routine,
                                     waitingApproval = uiState.approvals.any { it.workflowId == routine.id },
                                     palette = palette,
                                     onClick = { onOpenRoutine(routine.id) },
+                                    modifier = Modifier.onGloballyPositioned { onRoutinePlaced(index + 1, routine, it) },
                                 )
                             }
                         }
@@ -654,6 +661,7 @@ private fun OgWorkflowListRow(
     waitingApproval: Boolean,
     palette: OgWorkflowsPalette,
     onClick: () -> Unit,
+    modifier: Modifier,
 ) {
     val icon: ImageVector = when (routine.kind) {
         AutomationKind.SCHEDULED_TASK -> Icons.Outlined.CalendarToday
@@ -664,7 +672,7 @@ private fun OgWorkflowListRow(
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier
+            modifier = modifier
                 .fillMaxWidth()
                 .heightIn(min = 76.dp)
                 .clickable(onClick = onClick)
@@ -775,10 +783,10 @@ private fun OgRoutineDetailView(
                     .padding(start = 8.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.workflowControl(WorkflowLayer.DETAIL, "Back").size(44.dp)) {
+                IconButton(onClick = onBack, modifier = Modifier.workflowControl(WorkflowLayer.DETAIL, WORKFLOWS_BACK_LABEL).size(44.dp)) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                        contentDescription = "Back",
+                        contentDescription = WORKFLOWS_BACK_LABEL,
                         tint = palette.foreground,
                         modifier = Modifier.size(28.dp),
                     )
@@ -1396,6 +1404,7 @@ private fun OgWorkflowsFilterSheetOverlay(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp)
+                .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(bottom = WORKFLOWS_ASK_ALPHA_DOCK_CLEARANCE - 16.dp)
@@ -1423,6 +1432,18 @@ private fun OgWorkflowsFilterSheetOverlay(
                         color = palette.foreground,
                         modifier = Modifier.weight(1f),
                     )
+                    IconButton(
+                        onClick = onRefresh,
+                        enabled = !isLoading,
+                        modifier = Modifier.workflowControl(WorkflowLayer.FILTERS, WORKFLOWS_REFRESH_LABEL, !isLoading),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = WORKFLOWS_REFRESH_LABEL,
+                            tint = palette.foreground,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                     IconButton(
                         onClick = onDismiss,
                         modifier = Modifier.workflowControl(
@@ -1530,31 +1551,18 @@ private fun OgWorkflowsFilterSheetOverlay(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                Button(
+                    onClick = onApply,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.foreground,
+                        contentColor = palette.background,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 28.dp, vertical = 0.dp),
+                    modifier = Modifier.align(Alignment.End)
+                        .workflowControl(WorkflowLayer.FILTERS, "Done").height(46.dp),
                 ) {
-                    IconButton(onClick = onRefresh, enabled = !isLoading) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh workflows",
-                            tint = palette.foreground,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    Button(
-                        onClick = onApply,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.foreground,
-                            contentColor = palette.background,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 28.dp, vertical = 0.dp),
-                        modifier = Modifier.workflowControl(WorkflowLayer.FILTERS, "Done").height(46.dp),
-                    ) {
-                        Text("Done", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    }
+                    Text("Done", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

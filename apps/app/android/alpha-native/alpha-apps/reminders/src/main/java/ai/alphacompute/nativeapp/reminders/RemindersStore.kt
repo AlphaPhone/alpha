@@ -196,6 +196,9 @@ class RemindersStore(
         _uiState.update { it.copy(statusNotice = null) }
     }
 
+    internal fun displayedItems(state: RemindersUiState) =
+        state.displayGroups(nowProvider(), zoneProvider()).flatMap { it.items }
+
     internal fun editorToday() = ReminderTimeMath.todayCivilDate(nowProvider(), zoneProvider())
 
     private var nextEditorVisit = 1L
@@ -942,19 +945,17 @@ object RemindersContextBuilder {
         }
         val draft = state.editorDraft
         if (draft != null) {
-            val label = draft.title.trim().ifEmpty { "New reminder" }
+            val creating = draft.editingItemId == null
             return ForegroundContextSnapshot(
                 view = "reminders",
-                route = if (draft.editingItemId == null) "/reminders/new" else "/reminders/item/${draft.editingItemId}",
+                route = if (creating) "/reminders/new" else "/reminders",
                 screen = "reminders-editor",
-                focusedEntityId = draft.editingItemId,
-                summary = AlphaContextContract.sanitizeSummary("Editing reminder: $label"),
-                metadata = buildMap {
-                    put("mode", if (draft.editingItemId == null) "create" else "edit")
-                    draft.dueDate?.let { put("dueDate", it) }
-                    put("priority", draft.priority.wire)
-                },
+                summary = if (creating) "New reminder" else "Edit reminder",
+                metadata = mapOf("mode" to if (creating) "create" else "edit"),
             )
+        }
+        if (state.searchQuery.isNotBlank()) {
+            return ForegroundContextSnapshot("reminders", "/reminders", "reminders-search", summary = REMINDERS_SEARCH_LABEL)
         }
         return ForegroundContextSnapshot(
             view = "reminders",

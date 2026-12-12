@@ -1,5 +1,7 @@
 package ai.alphacompute.nativeapp.calendar
 
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -38,6 +40,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -78,7 +81,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -107,14 +109,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.Instant
 import java.time.LocalDate
-import java.time.LocalTime
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.time.temporal.ChronoUnit
 import java.util.Locale
-import kotlinx.coroutines.delay
 
 internal val CALENDAR_ASK_ALPHA_DOCK_CLEARANCE: Dp = 112.dp
 
@@ -230,7 +230,7 @@ internal fun shouldCalendarHomeConsumeBack(searchOpen: Boolean): Boolean = searc
 @Composable
 fun CalendarScreen(
     uiState: CalendarUiState,
-    today: LocalDate,
+    nowMinutes: Int,
     onSelectViewMode: (CalendarViewMode) -> Unit,
     onSelectDate: (LocalDate) -> Unit,
     onJumpToToday: () -> Unit,
@@ -239,6 +239,7 @@ fun CalendarScreen(
     onOpenSearch: () -> Unit,
     onEditSearch: (String) -> Unit,
     onChooseMonthDay: (LocalDate) -> Unit,
+    navigation: ScreenPlacements<CalendarPanel>,
     onShiftMonth: (Int) -> Unit,
     onSyncNow: () -> Unit,
     onOpenEvent: (String) -> Unit,
@@ -260,10 +261,13 @@ fun CalendarScreen(
     onDismissStatusBanner: () -> Unit,
     onDraftControlPlaced: (CalendarDraftControl, LayoutCoordinates) -> Unit,
     onDraftViewportPlaced: (LayoutCoordinates) -> Unit,
+    onEventRowPlaced: (Int, CalendarEvent, LayoutCoordinates) -> Unit,
+    onEventDetailPlaced: (LayoutCoordinates) -> Unit,
     onScreenRendered: (Boolean) -> Unit,
     onJoinMeeting: (String) -> Unit = {},
 ) {
     val palette = rememberOgCalendarPalette()
+    val today = uiState.today
     val zone = ZoneId.systemDefault()
     val draft = uiState.draft
     val selectedEvent = uiState.selectedEvent
@@ -318,6 +322,7 @@ fun CalendarScreen(
             onDismissStatus = onDismissStatusBanner,
             zone = zone,
             onBack = onCloseEventDetail,
+            onDetailPlaced = onEventDetailPlaced,
             onEdit = { onEditEvent(selectedEvent.id) },
             onRequestDelete = { onRequestDelete(selectedEvent.id) },
             onJoinMeeting = onJoinMeeting,
@@ -425,6 +430,7 @@ fun CalendarScreen(
                     onPrevMonth = { onShiftMonth(-1) },
                     onNextMonth = { onShiftMonth(1) },
                     onSelectDate = onChooseMonthDay,
+                    navigation = navigation,
                 )
             }
 
@@ -435,7 +441,12 @@ fun CalendarScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(text = readNotice, color = palette.foreground, modifier = Modifier.weight(1f))
-                    TextButton(onClick = onSyncNow) { Text("Retry") }
+                    TextButton(
+                        onClick = onSyncNow,
+                        modifier = if (uiState.panel == CalendarPanel.Closed && activeView == CalendarViewMode.DAY) {
+                            Modifier.screenPlacement(navigation, CalendarPanel.Closed, RETRY_CALENDAR_LABEL)
+                        } else Modifier,
+                    ) { Text(RETRY_CALENDAR_LABEL) }
                 }
             }
 
@@ -462,11 +473,13 @@ fun CalendarScreen(
                     readNotice = readNotice,
                     zone = zone,
                     onOpenEvent = onOpenEvent,
+                    onRowPlaced = onEventRowPlaced,
                 )
             } else {
                 if (activeView == CalendarViewMode.DAY && !monthPanelOpen) {
                     OgCalendarWeekStrip(
                         palette = palette,
+                        navigation = navigation,
                         selectedDate = uiState.selectedDate,
                         today = today,
                         eventDates = eventDatesInMonth,
@@ -481,12 +494,14 @@ fun CalendarScreen(
                 when (activeView) {
                     CalendarViewMode.DAY -> OgCalendarTimelineView(
                         palette = palette,
+                        nowMinutes = nowMinutes,
                         selectedDate = uiState.selectedDate,
                         today = today,
                         events = selectedDayEvents,
                         readNotice = readNotice,
                         zone = zone,
                         onOpenEvent = onOpenEvent,
+                        onRowPlaced = onEventRowPlaced.takeUnless { monthPanelOpen },
                         onTapEmptyHour = { hour -> onNewEventAtHour(uiState.selectedDate, hour) },
                     )
                     CalendarViewMode.AGENDA -> OgCalendarScheduleView(
@@ -498,9 +513,14 @@ fun CalendarScreen(
                         zone = zone,
                         onOpenEvent = onOpenEvent,
                         onSwitchToDay = { onSelectViewMode(CalendarViewMode.DAY) },
+                        dayButtonModifier = if (monthPanelOpen) Modifier else Modifier.screenPlacement(
+                            navigation, CalendarPanel.Closed, CalendarViewMode.DAY.label,
+                        ),
+                        onRowPlaced = onEventRowPlaced.takeUnless { monthPanelOpen },
                     )
                     CalendarViewMode.MONTH -> OgCalendarTimelineView(
                         palette = palette,
+                        nowMinutes = nowMinutes,
                         selectedDate = uiState.selectedDate,
                         today = today,
                         events = selectedDayEvents,
@@ -781,6 +801,7 @@ private fun OgCalendarMonthPanel(
     onPrevMonth: () -> Unit,
     onNextMonth: () -> Unit,
     onSelectDate: (LocalDate) -> Unit,
+    navigation: ScreenPlacements<CalendarPanel>,
 ) {
     val grid = remember(visibleMonth) { CalendarDateMath.buildMonthGridMondayFirst(visibleMonth) }
     val weeks = remember(grid, visibleMonth) {
@@ -853,11 +874,12 @@ private fun OgCalendarMonthPanel(
                 IconButton(
                     onClick = onSyncNow,
                     enabled = !isSyncing,
-                    modifier = Modifier.size(36.dp),
+                    modifier = if (isSyncing) Modifier.size(36.dp) else Modifier.size(36.dp)
+                        .screenPlacement(navigation, CalendarPanel.Month, REFRESH_CALENDAR_LABEL),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Refresh,
-                        contentDescription = "Refresh",
+                        contentDescription = REFRESH_CALENDAR_LABEL,
                         tint = if (isSyncing) palette.foreground else palette.secondary,
                         modifier = Modifier.size(19.dp),
                     )
@@ -932,10 +954,14 @@ private fun OgCalendarMonthPanel(
                         val isSelected = date == selectedDate
                         val isToday = date == today
                         val hasEvents = date in eventDates
+                        val placement = if (inMonth && !isSelected && CalendarDateMath.supports(date)) {
+                            Modifier.screenPlacement(navigation, CalendarPanel.Month, date.toString())
+                        } else Modifier
 
                         Column(
                             modifier = Modifier
                                 .weight(1f)
+                                .then(placement)
                                 .clip(RoundedCornerShape(10.dp))
                                 .calendarDay(date, today, isSelected, onSelectDate, hasEvents)
                                 .padding(vertical = 3.dp),
@@ -994,6 +1020,7 @@ private fun OgCalendarMonthPanel(
 @Composable
 private fun OgCalendarWeekStrip(
     palette: OgCalendarPalette,
+    navigation: ScreenPlacements<CalendarPanel>,
     selectedDate: LocalDate,
     today: LocalDate,
     eventDates: Set<LocalDate>,
@@ -1032,6 +1059,7 @@ private fun OgCalendarWeekStrip(
             Column(
                 modifier = Modifier
                     .weight(1f)
+                    .screenPlacement(navigation, CalendarPanel.Closed, date.toString())
                     .calendarDay(date, today, isSelected, onSelectDate, hasEvents, onShiftWeek),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -1086,29 +1114,19 @@ private fun OgCalendarWeekStrip(
 private fun OgCalendarTimelineView(
     readNotice: String?,
     palette: OgCalendarPalette,
+    nowMinutes: Int,
     selectedDate: LocalDate,
     today: LocalDate,
     events: List<CalendarEvent>,
     zone: ZoneId,
     onOpenEvent: (String) -> Unit,
     onTapEmptyHour: (Int) -> Unit,
+    onRowPlaced: ((Int, CalendarEvent, LayoutCoordinates) -> Unit)? = null,
 ) {
     val allDayEvents = remember(events) { events.filter { it.isAllDay } }
     val timedEvents = remember(events) { events.filterNot { it.isAllDay } }
     val blocks = remember(timedEvents, selectedDate, zone) {
         CalendarTimelineLayout.assignLanes(timedEvents, selectedDate, zone)
-    }
-
-    var nowMinutes by remember {
-        val now = LocalTime.now(zone)
-        mutableIntStateOf(now.hour * 60 + now.minute)
-    }
-    LaunchedEffect(zone) {
-        while (true) {
-            val now = LocalTime.now(zone)
-            nowMinutes = now.hour * 60 + now.minute
-            delay(30_000L)
-        }
     }
 
     val scrollState = rememberScrollState()
@@ -1147,12 +1165,13 @@ private fun OgCalendarTimelineView(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                allDayEvents.forEach { ev ->
+                allDayEvents.forEachIndexed { index, ev ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .background(palette.surface)
+                            .calendarEventRow(index + 1, ev, onRowPlaced)
                             .clickable { onOpenEvent(ev.id) }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1257,7 +1276,7 @@ private fun OgCalendarTimelineView(
                         )
                     }
                 } else {
-                    blocks.forEach { block ->
+                    blocks.forEachIndexed { index, block ->
                         val topDp = TimelineTopOffset + TimelineHourHeight * block.startHours
                         val heightDp = (TimelineHourHeight * block.durationHours).coerceAtLeast(56.dp)
                         val laneGap = 6.dp
@@ -1272,7 +1291,8 @@ private fun OgCalendarTimelineView(
                             modifier = Modifier
                                 .offset(x = laneStart, y = topDp)
                                 .width(laneWidth)
-                                .height(heightDp),
+                                .height(heightDp)
+                                .calendarEventRow(allDayEvents.size + index + 1, block.event, onRowPlaced),
                         )
                     }
                 }
@@ -1381,9 +1401,14 @@ private fun OgCalendarScheduleView(
     zone: ZoneId,
     onOpenEvent: (String) -> Unit,
     onSwitchToDay: () -> Unit,
+    dayButtonModifier: Modifier,
+    onRowPlaced: ((Int, CalendarEvent, LayoutCoordinates) -> Unit)?,
 ) {
     val grouped = remember(events, selectedDate, zone) {
         CalendarDateMath.groupAgendaEvents(events, selectedDate, 30, zone)
+    }
+    val groupOffsets = remember(grouped) {
+        grouped.runningFold(0) { offset, (_, events) -> offset + events.size }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -1400,14 +1425,14 @@ private fun OgCalendarScheduleView(
                 color = palette.muted,
             )
             Box(
-                modifier = Modifier
+                modifier = dayButtonModifier
                     .clip(RoundedCornerShape(999.dp))
                     .background(palette.surface)
                     .clickable(onClick = onSwitchToDay)
                     .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
                 Text(
-                    text = "Day",
+                    text = CalendarViewMode.DAY.label,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = palette.foreground,
@@ -1452,7 +1477,7 @@ private fun OgCalendarScheduleView(
                 ),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                items(grouped, key = { it.first.toString() }) { (date, dayEvents) ->
+                itemsIndexed(grouped, key = { _, group -> group.first.toString() }) { groupIndex, (date, dayEvents) ->
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = CalendarDateMath.dayHeader(date, today),
@@ -1461,12 +1486,13 @@ private fun OgCalendarScheduleView(
                             color = if (date == today) palette.foreground else palette.muted,
                             modifier = Modifier.padding(horizontal = 4.dp),
                         )
-                        dayEvents.forEach { ev ->
+                        dayEvents.forEachIndexed { eventIndex, ev ->
                             OgCalendarAgendaRow(
                                 palette = palette,
                                 event = ev,
                                 zone = zone,
                                 onClick = { onOpenEvent(ev.id) },
+                                modifier = Modifier.calendarEventRow(groupOffsets[groupIndex] + eventIndex + 1, ev, onRowPlaced),
                             )
                         }
                     }
@@ -1482,9 +1508,10 @@ private fun OgCalendarAgendaRow(
     event: CalendarEvent,
     zone: ZoneId,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(palette.surface)
@@ -1537,6 +1564,7 @@ private fun OgCalendarSearchResults(
     results: List<CalendarEvent>,
     zone: ZoneId,
     onOpenEvent: (String) -> Unit,
+    onRowPlaced: (Int, CalendarEvent, LayoutCoordinates) -> Unit,
 ) {
     HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
     if (query.isBlank()) {
@@ -1580,17 +1608,24 @@ private fun OgCalendarSearchResults(
             ),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(results, key = { it.id }) { ev ->
+            itemsIndexed(results, key = { _, ev -> ev.id }) { index, ev ->
                 OgCalendarAgendaRow(
                     palette = palette,
                     event = ev,
                     zone = zone,
                     onClick = { onOpenEvent(ev.id) },
+                    modifier = Modifier.calendarEventRow(index + 1, ev, onRowPlaced),
                 )
             }
         }
     }
 }
+
+private fun Modifier.calendarEventRow(
+    position: Int,
+    event: CalendarEvent,
+    placed: ((Int, CalendarEvent, LayoutCoordinates) -> Unit)?,
+): Modifier = if (placed == null) this else onGloballyPositioned { placed(position, event, it) }
 
 @Composable
 private fun CalendarEventPage(
@@ -1600,13 +1635,12 @@ private fun CalendarEventPage(
     onDismissStatus: () -> Unit,
     zone: ZoneId,
     onBack: () -> Unit,
+    onDetailPlaced: (LayoutCoordinates) -> Unit,
     onEdit: () -> Unit,
     onRequestDelete: () -> Unit,
     onJoinMeeting: (String) -> Unit,
 ) {
-    val eventDate = remember(event, zone) {
-        Instant.ofEpochMilli(event.startEpochMs).atZone(zone).toLocalDate()
-    }
+    val eventDate = remember(event, zone) { CalendarDateMath.startDate(event, zone) }
     val meetingLink = remember(event.conferenceUrl, event.location, event.description) {
         CalendarMeetingLinkExtractor.extract(event)
     }
@@ -1631,7 +1665,7 @@ private fun CalendarEventPage(
             ) {
                 IconButton(
                     onClick = onBack,
-                    modifier = Modifier.size(44.dp),
+                    modifier = Modifier.size(44.dp).onGloballyPositioned(onDetailPlaced),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.ChevronLeft,

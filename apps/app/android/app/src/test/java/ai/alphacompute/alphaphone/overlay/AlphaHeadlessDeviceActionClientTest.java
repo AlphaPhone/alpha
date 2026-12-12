@@ -1673,6 +1673,50 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertFalse(searchReceipt.has("result"));
     }
 
+    @Test public void browserDirectAuthorityRequiresAnExactDeviceEnvelopeAndOperation() throws Exception {
+        for (String scenario : List.of("search", "navigate", "action", "missing", "version", "workflow", "id", "enrollment",
+            "extra", "extra-nav", "normalized")) {
+            var exec = new FakeDeviceActionExecutor();
+            var client = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, query -> null, exec, testExecutor, () -> false);
+            String id = "prop-browser-" + scenario;
+            JSONObject operation = scenario.equals("navigate") || scenario.equals("extra-nav")
+                ? new JSONObject().put("type", "browser_navigate").put("url", "https://example.com").put("newTab", true)
+                : new JSONObject().put("type", "browser_search").put("query", "fixture").put("site", "https://example.com/");
+            JSONObject proposal = proposalJson(id, TEST_DIGEST, TEST_ENROLLMENT_ID, "pending", "2026-12-09T19:00:00Z", operation);
+            JSONObject payload = proposal.getJSONObject("payload").put("requestMessageId", "browser-turn");
+            switch (scenario) {
+                case "action" -> payload.put("action", "other");
+                case "missing" -> payload.remove("version");
+                case "version" -> payload.put("version", "1");
+                case "workflow" -> payload.put("workflow", JSONObject.NULL);
+                case "id" -> proposal.put("id", " " + id);
+                case "enrollment" -> payload.put("enrollmentId", TEST_ENROLLMENT_ID + " ");
+                case "extra", "extra-nav" -> operation.put("unrecognized", true);
+                case "normalized" -> operation.put("type", " browser_search");
+            }
+            var reply = new AlphaFilesReply("browser-turn", Map.of(id, AlphaFilesReply.Authority.DIRECT));
+            var turn = new AlphaHeadlessDeviceActionClient.FilesTurn(reply, AlphaFilesReply.Mode.TYPED,
+                () -> true, () -> true, null, ignored -> {});
+            AtomicBoolean reviewed = new AtomicBoolean();
+            var outcome = client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(new ArrayList<>(), proposal), 1L,
+                (key, kind, title, detail, yes, no, choose) -> {
+                    reviewed.set(true);
+                    choose.accept(false);
+                }, turn).get(0).get(5, TimeUnit.SECONDS);
+            boolean direct = scenario.equals("search") || scenario.equals("navigate");
+            assertEquals(scenario, !direct, reviewed.get());
+            assertEquals(scenario, direct ? AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED
+                : AlphaHeadlessDeviceActionClient.ExecutionOutcome.REJECTED_BY_OWNER, outcome);
+            assertEquals(scenario, !direct, exec.events.isEmpty());
+        }
+        for (Object invalid : List.of(42, false, JSONObject.NULL, new JSONObject())) {
+            assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(
+                new JSONObject().put("type", "browser_search").put("query", invalid)));
+        }
+        assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(
+            new JSONObject().put("type", "browser_navigate").put("url", "https://example.com").put("newTab", "true")));
+    }
+
     // spec/app/calendar/editor.md, "Story: Write an event"
     @Test public void onlyTheCurrentOwnersDirectGuestFreeCalendarDraftCanSkipReview() throws Exception {
         for (String scenario : List.of("direct", "spoken", "ask-first", "midnight", "fall-back", "review-mode", "workflow", "guests",
@@ -1915,8 +1959,12 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertEquals(5, reviewCount.get());
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test public void pollAndReviewPendingProposalsOrdersDescResultsOldestToNewestWithTrackedIds() throws Exception {
         FakeDeviceActionExecutor exec = new FakeDeviceActionExecutor();
+        JSONObject oldFill = proposalJson("prop-fill", TEST_DIGEST, TEST_ENROLLMENT_ID, "pending",
+            "2026-12-09T19:04:00Z", new JSONObject().put("type", "screen_fill").put("label", "Title").put("value", "Draft"));
+        oldFill.getJSONObject("payload").put("requestMessageId", "earlier-turn");
         JSONArray descProposals = new JSONArray()
             .put(proposalJson(
                 "prop-newest",
@@ -1932,6 +1980,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
                         .put("end", "2026-12-10T19:00:00.000Z")
                         .put("timeZone", "America/Los_Angeles"))
             ))
+            .put(oldFill)
             .put(proposalJson(
                 "prop-middle",
                 TEST_DIGEST,
@@ -1944,6 +1993,8 @@ public final class AlphaHeadlessDeviceActionClientTest {
                     .put("end", "2026-12-10T21:00:00.000Z")
                     .put("timeZone", "America/Los_Angeles")
             ))
+            .put(proposalJson("prop-press", TEST_DIGEST, TEST_ENROLLMENT_ID, "pending",
+                "2026-12-09T19:02:00Z", new JSONObject().put("type", "screen_press").put("label", "Done")))
             .put(proposalJson(
                 "prop-oldest",
                 TEST_DIGEST,
@@ -1952,10 +2003,12 @@ public final class AlphaHeadlessDeviceActionClientTest {
                 "2026-12-09T19:01:00Z",
                 new JSONObject().put("type", "calendar_read_day").put("date", "2026-12-09").put("days", 1)
             ));
+        assertEquals(5, AlphaHeadlessDeviceActionClient.parsePendingProposals(descProposals, TEST_ENROLLMENT_ID, exec.now()).size());
         AlphaHeadlessDeviceActionClient.Rpc rpc = (method, path, body, headers) -> {
             try {
                 if (AlphaHeadlessDeviceActionClient.ROUTE_CAPABILITIES.equals(path)) {
                     return okJson(capabilitiesJson(
+                        "screen.control.v1",
                         "calendar.draft.v1",
                         "calendar.day-read.v1",
                         "calendar.availability-read.v1"
@@ -1967,7 +2020,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
                 if (AlphaHeadlessDeviceActionClient.ROUTE_PROPOSALS.equals(path)) {
                     return okJson(new JSONObject().put("proposals", descProposals));
                 }
-                return okJson(new JSONObject().put("digest", TEST_DIGEST));
+                throw new AssertionError("An unreviewed proposal cannot be decided or claimed: " + path);
             } catch (Exception failed) {
                 throw new RuntimeException(failed);
             }

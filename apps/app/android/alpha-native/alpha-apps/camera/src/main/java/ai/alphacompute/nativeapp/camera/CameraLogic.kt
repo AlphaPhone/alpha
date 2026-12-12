@@ -121,6 +121,10 @@ data class ScannedDocPage(
     val capturedAtMs: Long = 0L,
 )
 
+internal enum class CameraAccess {
+    ASK_CAMERA, ASK_MICROPHONE, CAMERA_SETTINGS, MICROPHONE_SETTINGS,
+}
+
 data class CameraUiState(
     val mode: CameraMode = CameraMode.PHOTO,
     val lens: CameraLens = CameraLens.BACK,
@@ -131,7 +135,8 @@ data class CameraUiState(
     val maxZoomRatio: Float = 8.0f,
     val hasCameraPermission: Boolean = false,
     val hasAudioPermission: Boolean = false,
-    val permissionPermanentlyDenied: Boolean = false,
+    val askedCamera: Boolean = false,
+    val askedMicrophone: Boolean = false,
     val hasBackCamera: Boolean = true,
     val hasFrontCamera: Boolean = true,
     val hasFlashUnit: Boolean = true,
@@ -156,6 +161,16 @@ data class CameraUiState(
     val statusMessage: String? = null,
     val errorMessage: String? = null,
 ) {
+    // spec/app/camera/index.md, "Story: Open the camera"
+    internal val access: CameraAccess?
+        get() = when {
+            launchMode.isSecure || isCapturingPhoto || isRecordingVideo || isSavingPdf || countdownRemainingSec != null -> null
+            !hasCameraPermission -> if (askedCamera) CameraAccess.CAMERA_SETTINGS else CameraAccess.ASK_CAMERA
+            mode != CameraMode.VIDEO || hasAudioPermission -> null
+            askedMicrophone -> CameraAccess.MICROPHONE_SETTINGS
+            else -> CameraAccess.ASK_MICROPHONE
+        }
+
     val canExportPdf: Boolean
         get() = mode == CameraMode.SCAN && !launchMode.isSecure && scannedPages.isNotEmpty() &&
             !isSavingPdf && !isCapturingPhoto && !isRecordingVideo && countdownRemainingSec == null
@@ -347,13 +362,15 @@ class CameraStore(
     fun updatePermissions(
         hasCamera: Boolean,
         hasAudio: Boolean,
-        permanentlyDenied: Boolean = false,
+        askedCamera: Boolean = false,
+        askedMicrophone: Boolean = false,
     ) {
         _uiState.update { state ->
             state.copy(
                 hasCameraPermission = hasCamera,
                 hasAudioPermission = hasAudio,
-                permissionPermanentlyDenied = if (hasCamera) false else permanentlyDenied,
+                askedCamera = askedCamera,
+                askedMicrophone = askedMicrophone,
                 errorMessage = if (hasCamera) null else state.errorMessage,
             )
         }

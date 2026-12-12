@@ -23,6 +23,82 @@ async function preview(file: string) {
   return { action, phone, page, scenario };
 }
 
+it('Distinguishes limited, denied and locked Photos from an empty library (spec/app/photos/index.md, "Story: Give Photos access"; spec/app/photos/index.md, "Story: Browse the library")', async () => {
+  const { action, phone, scenario, page } = await preview("index");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  await scenario("photos-locked");
+  await phone.getByText("Unlock to continue", { exact: true }).waitFor();
+  expect(await action("askAccess").count()).toBe(0);
+  expect(await action("openSettings").count()).toBe(0);
+  await scenario("photos-denied");
+  await phone.getByText("Photos access needed").waitFor();
+  expect(await phone.getByText("No photos", { exact: true }).count()).toBe(0);
+  expect(await action("askAccess").count()).toBe(0);
+  await action("openSettings").click();
+  await phone.locator('[data-proto-id="view-settings-top"]').waitFor();
+  await scenario("photos-limited");
+  await phone.getByText("Only selected items are visible").waitFor();
+  await action("pickItems").click();
+  await phone.locator('[data-act="ph-open-viewer"]').first().waitFor();
+  expect(await action("pickItems").count()).toBe(1);
+  expect(await action("openSettings").count()).toBe(1);
+  await scenario("photos-error");
+  await action("retry").click();
+  await phone.getByText("No photos", { exact: true }).waitFor();
+  await scenario("photos-ask");
+  await action("askAccess").click();
+  await phone.locator('[data-act="ph-open-viewer"]').first().waitFor();
+  expect(await action("askAccess").count()).toBe(0);
+  await phone.locator('[data-act="ph-set-tab"][data-tab="Albums"]').click();
+  await phone.getByRole("button", { name: "Photos tools" }).click();
+  await phone.locator('[data-act="ph-toggle-search"]').click();
+  await phone.getByRole("searchbox", { name: "Search photos and albums" }).fill("Nonexistent Album");
+  await phone.getByText("No matches", { exact: true }).waitFor();
+  expect(await phone.getByText("Recently deleted", { exact: true }).count()).toBe(0);
+  await phone.getByRole("button", { name: "Clear search" }).click();
+  await phone.getByText("Recently deleted", { exact: true }).waitFor();
+});
+
+it('Phone asks once, keeps denied history hidden, retries failed reads and respects carrier readiness (spec/app/phone/index.md, "Story: Give Alpha the call log"; spec/app/phone/index.md, "Story: See my recent calls")', async () => {
+  const { action, phone, scenario, page } = await preview("index");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  const history = phone.locator('[data-proto-id="phone-recents-list"]');
+  const prompt = phone.getByRole("dialog", { name: "Allow Phone to access your phone call logs?" });
+  await scenario("phone-log");
+  expect(await prompt.count()).toBe(0);
+  expect(await history.count()).toBe(0);
+  await action("allow").click();
+  await prompt.getByText("Don’t allow", { exact: true }).click();
+  expect(await action("allow").count()).toBe(0);
+  expect(await action("pickChip").count()).toBe(0);
+  expect(await history.count()).toBe(0);
+  await action("goToSettings").click();
+  await phone.locator('[data-proto-id="view-settings-top"]').waitFor();
+  await scenario("phone-denied");
+  expect(await action("goToSettings").count()).toBe(1);
+  expect(await phone.getByText("No recent calls", { exact: true }).count()).toBe(0);
+  await scenario("phone-log");
+  await action("allow").click();
+  await prompt.getByText("Allow", { exact: true }).click();
+  await history.waitFor();
+  const all = phone.getByRole("button", { name: "All calls", exact: true });
+  const missed = phone.getByRole("button", { name: "Missed", exact: true });
+  expect(await all.isDisabled()).toBe(true);
+  await missed.click();
+  expect(await missed.getAttribute("aria-pressed")).toBe("true");
+  expect(await all.isEnabled()).toBe(true);
+  await all.click();
+  await scenario("phone-error");
+  expect(await history.count()).toBe(0);
+  expect(await action("pickChip").count()).toBe(0);
+  await action("retry").click();
+  await history.waitFor();
+  expect(await phone.getByRole("tab", { name: "Voicemail" }).count()).toBe(1);
+  await scenario("phone-no-voicemail");
+  expect(await phone.getByRole("tab", { name: "Voicemail" }).count()).toBe(0);
+  await history.waitFor();
+});
+
 it('Opens Calendar from the agenda (spec/app/home/cards.md, "Story: Open my day from a card")', async () => {
   const { action, phone } = await preview("index");
   await action("openCard").click();
@@ -131,6 +207,27 @@ it.each(["index", "workflows"])('Reviews the newest missed morning digest and re
   expect(await results.innerText()).toBe(kept);
 });
 
+it('Keeps Read aloud out of Talk and dictation (spec/app/voice/output.md, "Story: Listen to a message, a note or a page"; spec/app/voice/index.md, "Story: Hold a spoken conversation")', async () => {
+  const { action, phone } = await preview("assistant");
+  const reply = phone.getByRole("button", { name: /Here is your morning snapshot/ });
+  const composer = phone.locator('[data-proto-id="asst-composer"]');
+  for (const name of ["Dictate message", "Talk to Alpha"]) {
+    await reply.click();
+    await action("read").click();
+    await phone.getByText("Reading aloud", { exact: true }).waitFor();
+    await composer.getByRole("button", { name, exact: true }).click();
+    expect(await phone.getByText("Reading aloud", { exact: true }).count()).toBe(0);
+    await reply.click();
+    expect(await action("read").isDisabled()).toBe(true);
+    await reply.click();
+    await phone.getByRole("button", { name: name === "Dictate message" ? "Switch to keyboard" : "Stop voice conversation", exact: true }).click();
+  }
+  await reply.click();
+  await action("read").click();
+  await action("stop").and(phone.getByRole("button", { name: "Stop", exact: true })).click();
+  expect(await phone.getByText("Reading aloud", { exact: true }).count()).toBe(0);
+});
+
 it('Offers to send only a nonblank draft (spec/app/assistant/composer.md, "Story: Keep what I am writing")', async () => {
   const { action, phone } = await preview("assistant");
   const field = action("edit").and(phone.getByRole("textbox", { name: "Ask Alpha" }));
@@ -210,6 +307,18 @@ it('Moves to the next request after each decision (spec/app/approvals/proposal.m
   expect(next).not.toBe(first);
   await approve.click();
   expect(new Set([first, next, await decline.getAttribute("data-req-id")]).size).toBe(3);
+});
+
+it('Keeps incompatible downloads removable and out of use (spec/app/account/provider.md, "Story: See where my requests go")', async () => {
+  const { phone, scenario } = await preview("index");
+  await scenario("model-memory");
+  const installed = phone.locator('[data-proto-id="ai-model-gemma-4-e2b-it-q4"]');
+  await installed.getByText("Needs more RAM").waitFor();
+  expect(await installed.getByText("Ready", { exact: true }).count()).toBe(0);
+  expect(await installed.getByRole("button", { name: "Activate" }).isDisabled()).toBe(true);
+  expect(await installed.getByRole("button", { name: /Delete/ }).isEnabled()).toBe(true);
+  const absent = phone.locator('[data-proto-id="ai-model-qwen3.5-4b-q4"]');
+  expect(await absent.getByRole("button", { name: "Download" }).isDisabled()).toBe(true);
 });
 
 it('Shows the installed model only while it is active on this phone (spec/app/account/provider.md, "Story: See where my requests go")', async () => {

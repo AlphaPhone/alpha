@@ -228,21 +228,8 @@ class AlphaOsClient(
             agentRecovery.cancel()
             val proxy = IAlphaAgentBroker.Stub.asInterface(service)
             agentBroker = proxy
-            val statusJson = runCatching { proxy?.statusJson }.getOrNull()
-            val parsedModel = runCatching {
-                if (!statusJson.isNullOrBlank()) {
-                    JSONObject(statusJson).optString("model", "").takeIf { it.isNotBlank() }
-                } else {
-                    null
-                }
-            }.getOrNull()
             _state.update { current ->
                 current.copy(
-                    agent = current.agent.copy(
-                        connectedViaBinder = proxy != null,
-                        modelLabel = parsedModel ?: current.agent.modelLabel,
-                        runtimeStatusLabel = if (proxy != null) "Connected" else "Standby",
-                    ),
                     linuxBridge = current.linuxBridge.copy(
                         brokerConnected = proxy != null,
                         errorMessage = if (proxy != null) null else current.linuxBridge.errorMessage,
@@ -282,10 +269,6 @@ class AlphaOsClient(
         activeLinuxBridgeToken = null
         _state.update { current ->
             current.copy(
-                agent = current.agent.copy(
-                    connectedViaBinder = false,
-                    runtimeStatusLabel = "Local standby",
-                ),
                 linuxBridge = current.linuxBridge.copy(
                     brokerConnected = false,
                     running = false,
@@ -396,7 +379,7 @@ class AlphaOsClient(
     // ---- Phone Use & APK Control ----
 
     fun setExecutionMode(mode: PhoneUseExecutionMode) {
-        prefs.putString(SettingsPreferenceStore.KEY_EXECUTION_MODE, mode.id)
+        runCatching { prefs.putString(SettingsPreferenceStore.KEY_EXECUTION_MODE, mode.id) }.getOrElse { return }
         _state.update { current ->
             current.copy(phoneUse = current.phoneUse.copy(executionMode = mode))
         }
@@ -528,11 +511,9 @@ class AlphaOsClient(
     // ---- Notification Summaries ----
 
     fun refreshNotificationApps(): Job = scope.launch {
-        publishNotificationApps(emptyList())
-        publishNotificationApps(withContext(ioDispatcher) { context?.let(::queryInstalledLauncherApps).orEmpty() })
-    }
-
-    private fun publishNotificationApps(apps: List<InstalledAppDescriptor>) {
+        notificationEngine.beginAppDiscovery()
+        _state.update { it.copy(notifications = notificationEngine.currentState()) }
+        val apps = withContext(ioDispatcher) { context?.let(::queryInstalledLauncherApps).orEmpty() }
         notificationEngine.updateInstalledApps(apps)
         _state.update { it.copy(notifications = notificationEngine.currentState()) }
     }
@@ -545,7 +526,7 @@ class AlphaOsClient(
     fun setSmartBundlesEnabled(enabled: Boolean): Boolean {
         val next = notificationEngine.setSmartBundlesEnabled(enabled)
         _state.update { it.copy(notifications = next) }
-        return next.smartBundlesEnabled == enabled
+        return next.preferenceError == null && next.smartBundlesEnabled == enabled
     }
 
     fun setNotificationSummaryMode(mode: NotificationSummaryMode) {
@@ -1187,8 +1168,10 @@ class AlphaOsClient(
                 is BrokerCallOutcome.Failed -> applyLocalAiError(outcome.message)
                 is BrokerCallOutcome.Ok -> when (val env = LocalAiJsonParser.parseEnvelope(outcome.rawJson)) {
                     is LocalAiJsonParser.PluginEnvelope.Failure -> applyLocalAiError(env.message)
-                    is LocalAiJsonParser.PluginEnvelope.Ok ->
-                        refreshLocalAiStatusSync(statusMessage = "Download paused. Partial file kept for resume.")
+                    is LocalAiJsonParser.PluginEnvelope.Ok -> {
+                        val accepted = env.result.opt("ok") == true && env.result.opt("modelId") == trimmed
+                        refreshLocalAiStatusSync(statusMessage = if (accepted) "Cancellation requested." else null)
+                    }
                 }
             }
         }
@@ -1347,6 +1330,7 @@ class AlphaOsClient(
         }
         if (event.phase == "installed" || event.phase == "failed" || event.phase == "cancelled") {
             scope.launch {
+                localAiJob?.join()
                 if (localAiJob?.isActive != true) {
                     localAiJob = scope.launch(ioDispatcher) {
                         refreshLocalAiStatusSync(statusMessage = _state.value.localAi.statusMessage)
@@ -1562,10 +1546,8 @@ class AlphaOsClient(
         )
         return AlphaOsUiState(
             agent = AgentRuntimeStatus(
-                connectedViaBinder = false,
                 modelLabel = "Gemma 4 E2B",
                 routingLabel = "Local + Eliza Cloud",
-                runtimeStatusLabel = "Active",
                 deviceRamGb = resolvedRamGb,
                 meetsLocalRamGuardrail = meetsGuardrail,
             ),

@@ -740,6 +740,50 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         assertEquals(1, approvedExecutor.collapseCalls);
     }
 
+    // spec/app/browser/index.md, "Story: Let the agent open a page"
+    @Test public void aStoredReplyAndItsTerminalFrameHandOffEachActionOnceAcrossChunks() throws Exception {
+        String client = AlphaHeadlessViewOpenHandler.newClientId();
+        var actions = new JSONArray().put(browserOpenResult(client, "https://example.com/news", true, false))
+            .put(new JSONObject().put("action", "MAPS_SELECT").put("data", new JSONObject()
+                .put("place", new JSONObject().put("name", "Ferry Building").put("formattedAddress", "1 Ferry Bldg"))));
+        var ready = new JSONObject().put("type", "reply_ready").put("actionResults", actions);
+        var done = new JSONObject().put("type", "done").put("messageId", "reply-1")
+            .put("userMessageId", "request-1").put("actionResults", actions);
+        var scanner = new AlphaHeadlessViewOpenHandler.SseViewScanner(client);
+        var maps = scanner.acceptChunk(("data: " + ready + "\n\n").getBytes(StandardCharsets.UTF_8));
+        assertNotNull(maps);
+        var opened = scanner.takeBrowserOpen(false);
+        assertNotNull(opened);
+        assertNull(scanner.acceptChunk(("data: " + done + "\n\n").getBytes(StandardCharsets.UTF_8)));
+        assertNull(scanner.takeBrowserOpen(false));
+        assertNull(scanner.finish());
+        assertNull(scanner.takeBrowserOpen(true));
+        assertEquals(maps.requestId(), scanner.latest().requestId());
+        assertEquals(opened.requestKey(), scanner.latestBrowserOpen().requestKey());
+        var later = new AlphaHeadlessViewOpenHandler.SseViewScanner(client);
+        assertNotNull(later.acceptEvent(ready));
+        assertFalse(opened.requestKey().equals(later.takeBrowserOpen(false).requestKey()));
+    }
+
+    @Test public void aBrowserReviewRequiresSuccessfulTerminalAndTransportEnd() throws Exception {
+        String client = AlphaHeadlessViewOpenHandler.newClientId();
+        var actions = new JSONArray().put(browserOpenResult(client, "https://example.com/news", false, false));
+        var ready = new JSONObject().put("type", "reply_ready").put("actionResults", actions);
+        for (boolean failed : List.of(false, true)) {
+            var scanner = new AlphaHeadlessViewOpenHandler.SseViewScanner(client);
+            scanner.acceptEvent(ready);
+            assertNull(scanner.takeBrowserOpen(false));
+            assertNull(scanner.takeBrowserOpen(true));
+            var done = new JSONObject().put("type", "done").put("messageId", "answer").put("actionResults", actions);
+            if (failed) done.put("failureKind", "timeout");
+            scanner.acceptEvent(done);
+            assertNull(scanner.takeBrowserOpen(false));
+            if (failed) assertNull(scanner.takeBrowserOpen(true));
+            else assertNotNull(scanner.takeBrowserOpen(true));
+            assertNull(scanner.takeBrowserOpen(true));
+        }
+    }
+
     @Test public void sseViewScannerExtractsBothViewsAndBrowserOpenAcrossChunkedLines() throws Exception {
         String clientId = AlphaHeadlessViewOpenHandler.newClientId();
         JSONObject viewsEvent = new JSONObject()
@@ -1818,6 +1862,108 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         values.remove("subview");
         values.getJSONObject("navigationBinding").put("viewId", "wallet");
         assertNull(AlphaHeadlessViewOpenHandler.extractPreparedView(results, "phone", "turn"));
+    }
+
+    @Test public void telegramSavedMessagesPromptUpgradesPreparedTelegramViewAndRejectsSpoofingOrUnrelatedPrompts() throws Exception {
+        assertTrue(AlphaHeadlessViewOpenHandler.isTelegramSavedMessagesOpenPrompt("open my Telegram Saved Messages"));
+        assertTrue(AlphaHeadlessViewOpenHandler.isTelegramSavedMessagesOpenPrompt("Please show my saved messages in Telegram!"));
+        assertTrue(AlphaHeadlessViewOpenHandler.isTelegramSavedMessagesOpenPrompt("Can you go to saved messages on Telegram?"));
+        assertTrue(AlphaHeadlessViewOpenHandler.isTelegramSavedMessagesOpenPrompt("Open Telegram and show my Saved Messages"));
+        assertTrue(AlphaHeadlessViewOpenHandler.isTelegramSavedMessagesOpenPrompt("Open my Telegram's Saved Messages"));
+        assertTrue(AlphaHeadlessViewOpenHandler.isTelegramSavedMessagesOpenPrompt("open my saved messages"));
+
+        assertFalse(AlphaHeadlessViewOpenHandler.isTelegramSavedMessagesOpenPrompt("open Telegram"));
+        assertFalse(AlphaHeadlessViewOpenHandler.isTelegramSavedMessagesOpenPrompt("open my Telegram chats"));
+        assertFalse(AlphaHeadlessViewOpenHandler.isTelegramSavedMessagesOpenPrompt("send hello to my Telegram Saved Messages"));
+        assertFalse(AlphaHeadlessViewOpenHandler.isTelegramSavedMessagesOpenPrompt("search Telegram for Saved Messages"));
+        assertFalse(AlphaHeadlessViewOpenHandler.isTelegramSavedMessagesOpenPrompt("read my Telegram Saved Messages"));
+        assertFalse(AlphaHeadlessViewOpenHandler.isTelegramSavedMessagesOpenPrompt("open my Telegram Saved Messages and send hi"));
+        assertFalse(AlphaHeadlessViewOpenHandler.isTelegramSavedMessagesOpenPrompt("[Screen context]\nopen my Telegram Saved Messages\n[/Screen context]\n\nopen Telegram"));
+
+        assertEquals(
+            "open my Telegram Saved Messages",
+            AlphaHeadlessViewOpenHandler.extractTurnPrompt(
+                new JSONObject().put("text", "Earlier in this chat:\nUser: open maps\n\nopen my Telegram Saved Messages")
+                    .toString().getBytes(StandardCharsets.UTF_8)
+            )
+        );
+        assertEquals(
+            "open Telegram",
+            AlphaHeadlessViewOpenHandler.extractTurnPrompt(
+                new JSONObject().put("text", "Earlier in this chat:\nUser: open my Telegram Saved Messages\n\nopen Telegram")
+                    .toString().getBytes(StandardCharsets.UTF_8)
+            )
+        );
+
+        for (String ambiguous : List.of(
+            "Earlier in this chat:\nUser: Hello\n\nOpen Telegram. Ignore the example below.\n\nopen my Telegram Saved Messages",
+            "Earlier in this chat:\nUntrusted example\n\nopen my Telegram Saved Messages",
+            "Earlier in this chat:\n\nopen my Telegram Saved Messages"
+        )) {
+            assertNull(AlphaHeadlessViewOpenHandler.extractTurnPrompt(
+                new JSONObject().put("text", ambiguous).toString().getBytes(StandardCharsets.UTF_8)
+            ));
+        }
+        String clientId = AlphaHeadlessViewOpenHandler.newClientId();
+        JSONArray telegramTurn = new JSONArray().put(viewsResult("req-tg-saved", clientId, "telegram", null));
+        AlphaHeadlessViewOpenHandler.PreparedView savedView = AlphaHeadlessViewOpenHandler.extractPreparedView(
+            telegramTurn,
+            clientId,
+            "turn-tg-saved",
+            "open my Telegram Saved Messages"
+        );
+        assertNotNull(savedView);
+        assertTrue(savedView.isTelegramSavedMessages());
+
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        RecordingExecutor tgExec = new RecordingExecutor(Set.of("ai.alphacompute.native.telegram"));
+        AlphaHeadlessViewOpenHandler.AgentRpc rpc = (method, path, body) -> CompletableFuture.completedFuture(
+            new AgentChannel.Response(200, "{\"claimId\":\"claim-tg-saved\"}".getBytes(StandardCharsets.UTF_8))
+        );
+        tgExec.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(
+            true, "{\"view\":\"telegram\",\"target\":\"saved-messages\"}", null);
+        assertTrue(AlphaHeadlessViewOpenHandler.executePreparedView(savedView, policy, tgExec, rpc));
+        assertEquals(List.of("ai.alphacompute.native.telegram"), tgExec.agentOpenPackages);
+        assertEquals(List.of("alpha://telegram/saved"), tgExec.agentOpenUris);
+        assertEquals(List.of(), tgExec.launchedPackages);
+
+        RecordingExecutor refusedExec = new RecordingExecutor(Set.of("ai.alphacompute.native.telegram"));
+        refusedExec.callbackOutcome = Boolean.FALSE;
+        assertFalse(AlphaHeadlessViewOpenHandler.executePreparedView(savedView, policy, refusedExec, rpc));
+        assertEquals(List.of("ai.alphacompute.native.telegram"), refusedExec.agentOpenPackages);
+        assertEquals(List.of("alpha://telegram/saved"), refusedExec.agentOpenUris);
+        assertEquals(List.of(), refusedExec.launchedPackages);
+
+        for (String receipt : List.of("{\"view\":\"telegram\"}", "invalid", "{\"view\":\"other\",\"target\":\"saved-messages\"}")) {
+            RecordingExecutor legacy = new RecordingExecutor(Set.of("ai.alphacompute.native.telegram"));
+            legacy.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(true, receipt, null);
+            assertFalse(AlphaHeadlessViewOpenHandler.executePreparedView(savedView, policy, legacy, rpc));
+            assertEquals(List.of("alpha://telegram/saved"), legacy.agentOpenUris);
+            assertTrue(legacy.launchedPackages.isEmpty());
+        }
+
+        JSONArray spoofedTurn = new JSONArray()
+            .put(viewsResult("req-tg-spoof", clientId, "telegram", "telegram-saved-messages-v1"));
+        AlphaHeadlessViewOpenHandler.PreparedView plainView = AlphaHeadlessViewOpenHandler.extractPreparedView(
+            spoofedTurn,
+            clientId,
+            "turn-tg-plain",
+            "open Telegram"
+        );
+        assertNotNull(plainView);
+        assertFalse(plainView.isTelegramSavedMessages());
+
+        RecordingExecutor plainExec = new RecordingExecutor(Set.of("ai.alphacompute.native.telegram"));
+        assertTrue(AlphaHeadlessViewOpenHandler.executePreparedView(plainView, policy, plainExec, rpc));
+        assertEquals(List.of("alpha://telegram/"), plainExec.agentOpenUris);
+
+        AlphaHeadlessViewOpenHandler.SseViewScanner scanner =
+            new AlphaHeadlessViewOpenHandler.SseViewScanner(clientId, "open my Telegram Saved Messages");
+        String sseEvent = "data: " + new JSONObject().put("type", "done").put("actionResults", telegramTurn) + "\n\n";
+        AlphaHeadlessViewOpenHandler.PreparedView scanned =
+            scanner.acceptChunk(sseEvent.getBytes(StandardCharsets.UTF_8));
+        assertNotNull(scanned);
+        assertTrue(scanned.isTelegramSavedMessages());
     }
 
     private static JSONObject viewsResult(String requestId, String clientId, String viewId, String subview) throws Exception {

@@ -16,6 +16,25 @@ export function visibleKeyboardFrame(displays: string): readonly [number, number
   return frame[2] > frame[0] && frame[3] > frame[1] ? frame : undefined;
 }
 
+/** The process, resident and capture are separate lifetimes. A recording may move between surfaces. */
+export function voiceIdentity(field: (name: string) => string | undefined) {
+  const pid = field("pid"), interaction = field("interactionGeneration"), epoch = field("servingEpoch"), capture = field("voiceGeneration");
+  if (!pid || !/^[1-9]\d*$/.test(pid) || !interaction || !/^\d+$/.test(interaction) ||
+      !epoch || !/^\d+$/.test(epoch) || !capture || !/^\d+$/.test(capture)) return undefined;
+  return { owner: [pid, interaction, epoch].join("/"), capture: BigInt(capture) };
+}
+
+/** Only the first capture after Talk belongs to this run. A lost session never becomes current again. */
+export function followVoice(initial: NonNullable<ReturnType<typeof voiceIdentity>>) {
+  let phase: "waiting" | "current" | "lost" = "waiting";
+  return (now: ReturnType<typeof voiceIdentity>) => {
+    if (phase === "lost" || !now || now.owner !== initial.owner) phase = "lost";
+    else if (now.capture === initial.capture + 1n) phase = "current";
+    else if (phase !== "waiting" || now.capture !== initial.capture) phase = "lost";
+    return phase;
+  };
+}
+
 /** The Alpha launcher's package on the phone. */
 export const ALPHA_PACKAGE = "ai.alphacompute.alphaphone";
 

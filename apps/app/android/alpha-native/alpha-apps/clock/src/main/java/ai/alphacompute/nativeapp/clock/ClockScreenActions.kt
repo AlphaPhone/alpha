@@ -16,6 +16,10 @@ internal const val BACK_TO_TIMERS_LABEL = "Back to timers"
 internal const val START_TIMER_LABEL = "Start timer"
 internal const val TIMER_LABEL_FIELD = "Timer label"
 internal const val RESUME_STOPWATCH_LABEL = "Resume"
+internal const val SNOOZE_DURATION_LABEL = "Snooze duration"
+internal const val CLOSE_SNOOZE_LABEL = "Close snooze duration"
+internal const val MUTE_SOUND_LABEL = "Mute alarm sound"
+internal const val SELECT_SOUND_LABEL = "Select sound"
 internal const val VIBRATE_LABEL = "Vibrate"
 internal const val START_STOPWATCH_LABEL = "Start"
 internal const val PAUSE_STOPWATCH_LABEL = "Pause"
@@ -24,6 +28,7 @@ internal const val RESET_STOPWATCH_LABEL = "Reset"
 internal const val ADD_CITY_LABEL = "Add city"
 internal const val CLOSE_CITY_PICKER_LABEL = "Close add city"
 internal const val SEARCH_CITY_LABEL = "Search cities"
+private const val CLOCK_CONTROL_LIMIT = 16
 
 internal val RepeatPresets: List<Pair<String, Int>> = listOf(
     "Weekdays" to AlarmScheduleCalculator.MASK_WEEKDAYS,
@@ -78,7 +83,7 @@ internal enum class AlarmDraftUnit(val label: String) {
 internal sealed interface ClockScreenPage {
     val layer: String
 
-    data class Overview(val tab: ClockTab, val stopwatch: StopwatchState?) : ClockScreenPage {
+    data class Overview(val tab: ClockTab, val stopwatch: StopwatchState?, val cities: List<WorldCityRecord>) : ClockScreenPage {
         override val layer: String = "clock-${tab.name.lowercase()}"
     }
 
@@ -86,26 +91,65 @@ internal sealed interface ClockScreenPage {
         override val layer: String = if (draft.isEditing) "clock-edit-alarm" else "clock-new-alarm"
     }
 
+    data class Snooze(val visit: Long, val minutes: Int) : ClockScreenPage {
+        override val layer: String = "clock-snooze"
+    }
+
     data class TimerDraft(val visit: Long, val hours: Int, val minutes: Int, val seconds: Int, val label: String) : ClockScreenPage {
         override val layer: String = "clock-new-timer"
     }
 
-    data class CityPicker(val visit: Long, val query: String, val pinnedIds: List<String>) : ClockScreenPage {
+    data class CityPicker(
+        val visit: Long,
+        val revision: Long,
+        val query: String,
+        val pinned: List<WorldCityRecord>,
+    ) : ClockScreenPage {
         override val layer: String = "clock-add-city"
+
+        fun results(): List<CityResult> = WorldClockCatalog.search(query).mapIndexed { index, city ->
+            CityResult(this, index + 1, city)
+        }
     }
 }
 
+// spec/app/clock/world.md, "Adding a city appends it once while under the limit"
+internal data class CityResult(val picker: ClockScreenPage.CityPicker, val position: Int, val city: WorldClockCatalog.CitySpec) {
+    val label: String get() = "Add city in result position $position"
+    val pinned: Boolean get() = picker.pinned.containsCity(city.city, city.timeZoneId)
+    val enabled: Boolean get() = !pinned && picker.pinned.size < MAX_WORLD_CITIES
+}
+
+internal val WorldCityRecord.cardKey: String get() = "world-card:$id"
+
+internal fun ClockStore.selectCity(result: CityResult): WorldCityRecord? {
+    if (uiState.value.screenPage() != result.picker || !result.enabled) return null
+    val city = WorldClockCatalog.search(result.picker.query).getOrNull(result.position - 1) ?: return null
+    if (city != result.city) return null
+    return addWorldCity(city.city, city.region, city.timeZoneId)
+}
+
+internal val ClockUiState.cityPicker: ClockScreenPage.CityPicker?
+    get() = cityPickerVisit?.takeIf { selectedTab == ClockTab.WORLD }?.let {
+        ClockScreenPage.CityPicker(it, screenRevision, citySearchQuery, worldCities)
+    }
+
 internal fun ClockUiState.screenPage(): ClockScreenPage? = when {
     ringingAlert != null -> null
-    alarmDraft != null -> if (alarmDraft.isEditing && alarms.none { it == alarmDraft.original }) null
-        else ClockScreenPage.Alarm(alarmDraft)
-    cityPickerVisit != null -> ClockScreenPage.CityPicker(cityPickerVisit, citySearchQuery, worldCities.map { it.id })
+    alarmDraft != null -> when {
+        alarmDraft.isEditing && alarms.none { it == alarmDraft.original } -> null
+        alarmDraft.snoozeVisit != null -> ClockScreenPage.Snooze(alarmDraft.snoozeVisit, alarmDraft.snoozeMinutes)
+        else -> ClockScreenPage.Alarm(alarmDraft)
+    }
+    cityPickerVisit != null -> cityPicker
     selectedTab == ClockTab.TIMER && timerCreatorVisit != null -> ClockScreenPage.TimerDraft(
         timerCreatorVisit, timerCreatorHours, timerCreatorMinutes, timerCreatorSeconds, timerCreatorLabel,
     )
-    else -> ClockScreenPage.Overview(selectedTab, stopwatch.takeIf { selectedTab == ClockTab.STOPWATCH }?.let {
-        if (it.isRunning) it.copy(currentElapsedMs = 0) else it
-    })
+    else -> ClockScreenPage.Overview(
+        selectedTab,
+        stopwatch.takeIf { selectedTab == ClockTab.STOPWATCH }?.let { if (it.isRunning) it.copy(currentElapsedMs = 0) else it },
+        if (selectedTab == ClockTab.WORLD) worldCities else emptyList(),
+    )
 }
 
 @ConsistentCopyVisibility
@@ -164,6 +208,18 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
         ScreenControl.Field(label, fill = action).takeIf { label in frame.mounts }
 
     val controls = when (val page = frame.page) {
+        is ClockScreenPage.Snooze -> buildList {
+            if (CLOSE_SNOOZE_LABEL !in frame.mounts) return null
+            fun choose(label: String, minutes: Int?) = ScreenControl.Button(label) {
+                changeAndConfirm(SNOOZE_DURATION_LABEL) { finishSnooze(page.visit, minutes) }
+            }
+            add(choose(CLOSE_SNOOZE_LABEL, null))
+            for (minutes in SnoozeChoices) {
+                val label = "${minutes}m"
+                if (label !in frame.mounts) continue
+                add(if (minutes == page.minutes) ScreenControl.SelectedOption(label) else choose(label, minutes))
+            }
+        }
         is ClockScreenPage.Alarm -> buildList {
             val draft = page.draft
             field(ALARM_LABEL_FIELD) { value ->
@@ -175,8 +231,25 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
             for ((label, days) in RepeatPresets) {
                 button(label) { changeAndConfirm(label) { setAlarmDraftDaysMask(draft.visit, days) } }?.let(::add)
             }
-            button(VIBRATE_LABEL) {
-                changeAndConfirm(VIBRATE_LABEL) { updateAlarmDraftVibrate(draft.visit, !draft.vibrate) }
+            for (day in AlarmScheduleCalculator.repeatDays) {
+                if (day.label !in frame.mounts) continue
+                add(ScreenControl.Toggle(day.label, (draft.daysMask and day.bit) != 0) {
+                    if (frames.current(uiState.value) !== frame || !toggleAlarmDraftDay(draft.visit, day.bit)) return@Toggle false
+                    val after = uiState.value
+                    if (after.alarmDraft != draft.copy(daysMask = draft.daysMask xor day.bit)) return@Toggle null
+                    frames.confirm(frame, after, day.label) { uiState.value }
+                })
+            }
+            if (VIBRATE_LABEL in frame.mounts) {
+                add(ScreenControl.Toggle(VIBRATE_LABEL, draft.vibrate) {
+                    changeAndConfirm(VIBRATE_LABEL) { updateAlarmDraftVibrate(draft.visit, !draft.vibrate) }
+                })
+            }
+            if (!draft.silent) button(MUTE_SOUND_LABEL) {
+                changeAndConfirm(SELECT_SOUND_LABEL) { silenceAlarmDraft(draft.visit) }
+            }?.let(::add)
+            button(SNOOZE_DURATION_LABEL) {
+                changeAndConfirm(CLOSE_SNOOZE_LABEL) { openSnooze(draft.visit) }
             }?.let(::add)
             val period = AlarmScheduleCalculator.formatAlarmTimeParts(draft.hour, draft.minute).second
             button(period) {
@@ -213,11 +286,28 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
                 }
             }
         }
-        is ClockScreenPage.CityPicker -> listOfNotNull(
-            field(SEARCH_CITY_LABEL) { value -> changeAndConfirm(SEARCH_CITY_LABEL) { updateCitySearch(value) } },
-            button(CLEAR_SEARCH_LABEL) { changeAndConfirm(SEARCH_CITY_LABEL) { updateCitySearch("") } }?.takeIf { page.query.isNotEmpty() },
-            button(CLOSE_CITY_PICKER_LABEL) { changeAndConfirm(uiState.value.selectedTab.label) { closeAddCitySheet() } },
-        )
+        is ClockScreenPage.CityPicker -> buildList {
+            field(SEARCH_CITY_LABEL) { value -> changeAndConfirm(SEARCH_CITY_LABEL) { updateCitySearch(value) } }?.let(::add)
+            button(CLEAR_SEARCH_LABEL) { changeAndConfirm(SEARCH_CITY_LABEL) { updateCitySearch("") } }?.takeIf { page.query.isNotEmpty() }?.let(::add)
+            button(CLOSE_CITY_PICKER_LABEL) { changeAndConfirm(ClockTab.WORLD.label) { closeAddCitySheet() } }?.let(::add)
+            if (SEARCH_CITY_LABEL !in frame.mounts) return@buildList
+            val world = frame.mounts[ClockTab.WORLD.label] ?: return@buildList
+            for (result in page.results()) {
+                if (size >= CLOCK_CONTROL_LIMIT) break
+                if (!result.enabled) continue
+                button(result.label) {
+                    if (frames.current(uiState.value) !== frame) return@button false
+                    val added = selectCity(result) ?: return@button false
+                    val after = uiState.value
+                    if (after.selectedTab != ClockTab.WORLD || after.showAddCitySheet || after.citySearchQuery.isNotEmpty() ||
+                        after.worldCities != page.pinned + added
+                    ) return@button null
+                    frames.confirm(frame, after, added.cardKey) { uiState.value }?.takeIf {
+                        frames.current(uiState.value)?.mounts?.get(ClockTab.WORLD.label) === world
+                    }
+                }?.let(::add)
+            }
+        }
         is ClockScreenPage.Overview -> buildList {
             for (tab in ClockTab.entries) {
                 button(tab.label) { changeAndConfirm(tab.label) { selectTab(tab) } }?.let(::add)

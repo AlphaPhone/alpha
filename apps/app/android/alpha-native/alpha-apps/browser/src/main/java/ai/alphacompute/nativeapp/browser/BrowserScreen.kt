@@ -2,8 +2,14 @@ package ai.alphacompute.nativeapp.browser
 
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import ai.alphacompute.nativeapp.common.ui.rememberOwnerIme
 import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
+import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
+import android.content.Context
+import android.graphics.Rect
+import android.view.View
 import android.widget.FrameLayout
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -23,8 +29,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -35,7 +40,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -170,10 +175,25 @@ private fun splitAddressParts(url: String): AddressParts {
     return AddressParts(host = host, path = suffix)
 }
 
+private class BrowserPageHost(context: Context) : FrameLayout(context) {
+    var onDrawn: ((View) -> Unit)? = null
+
+    override fun dispatchDraw(canvas: android.graphics.Canvas) {
+        super.dispatchDraw(canvas)
+        val receipt = onDrawn ?: return
+        val page = getChildAt(0) ?: return
+        if (childCount != 1 || !page.isAttachedToWindow || !page.isShown || !page.getGlobalVisibleRect(Rect())) return
+        onDrawn = null
+        receipt(page)
+    }
+}
+
 @Composable
 fun BrowserScreen(
     uiState: BrowserUiState,
     webViewPool: BrowserWebViewPool,
+    tabCards: ScreenPlacements<Unit>,
+    onPageDrawn: (BrowserUiState, View) -> Unit,
     onHomeQueryChange: (String, String) -> Unit,
     onHomePlaced: (String, MountedSearchPill, Boolean) -> Unit,
     onOmniboxChange: (String) -> Unit,
@@ -215,7 +235,8 @@ fun BrowserScreen(
     val palette = rememberBrowserOgPalette()
     val activeTab = uiState.activeTab
     val density = LocalDensity.current
-    val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
+    val ime = rememberOwnerIme(tabCards)
+    val imeVisible = ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
     val dockClearance = if (imeVisible) 0.dp else BROWSER_ASK_ALPHA_DOCK_CLEARANCE
 
     Box(
@@ -227,7 +248,7 @@ fun BrowserScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .imePadding(),
+                .windowInsetsPadding(ime),
         ) {
             if (uiState.isEditingOmnibox) {
                 BrowserAddressEditBar(
@@ -297,8 +318,11 @@ fun BrowserScreen(
                     }
                 } else {
                     AndroidView(
-                        factory = { ctx -> FrameLayout(ctx) },
-                        update = { container -> webViewPool.attachTabToContainer(container, activeTab, uiState.findState) },
+                        factory = { ctx -> BrowserPageHost(ctx) },
+                        update = { container ->
+                            webViewPool.attachTabToContainer(container, activeTab, uiState.findState)
+                            container.onDrawn = { onPageDrawn(uiState, it) }
+                        },
                         modifier = Modifier.fillMaxSize(),
                     )
 
@@ -396,6 +420,7 @@ fun BrowserScreen(
             BrowserTabsOverlay(
                 palette = palette,
                 uiState = uiState,
+                tabCards = tabCards,
                 dockClearance = dockClearance,
                 onBack = onDismissSheet,
                 onSelectTab = onSelectTab,
@@ -1290,6 +1315,7 @@ private fun GoogleWordmark(
 private fun BrowserTabsOverlay(
     palette: BrowserOgPalette,
     uiState: BrowserUiState,
+    tabCards: ScreenPlacements<Unit>,
     dockClearance: androidx.compose.ui.unit.Dp,
     onBack: () -> Unit,
     onSelectTab: (String) -> Unit,
@@ -1391,23 +1417,26 @@ private fun BrowserTabsOverlay(
             columns = GridCells.Fixed(2),
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .padding(bottom = dockClearance),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
                 top = 8.dp,
-                bottom = dockClearance + 20.dp,
+                bottom = 20.dp,
             ),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(uiState.tabs, key = { it.id }) { tab ->
+            itemsIndexed(uiState.tabs, key = { _, tab -> tab.id }) { index, tab ->
                 val isCurrent = tab.id == uiState.activeTabId
                 val title = tab.title.ifBlank { if (tab.isPrivate) "Private tab" else "New tab" }
                 val where = tab.displayHost.ifBlank { if (tab.isPrivate) "Private" else "Start page" }
 
                 Box(
                     modifier = Modifier
+                        .screenPlacement(tabCards, Unit, tab.id)
+                        .semantics { contentDescription = openTabLabel(index + 1) }
                         .clip(RoundedCornerShape(22.dp))
                         .background(palette.secondary)
                         .border(

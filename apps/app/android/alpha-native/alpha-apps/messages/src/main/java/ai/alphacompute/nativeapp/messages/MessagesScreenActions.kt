@@ -4,6 +4,7 @@ import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import ai.alphacompute.nativeapp.common.screen.DrawnSearchPill
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
+import ai.alphacompute.nativeapp.common.screen.screenRowPositions
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -21,7 +22,6 @@ internal const val MESSAGES_ATTACH_LABEL = "Attach"
 internal const val MESSAGES_ATTACHMENTS_TITLE = "Attachments"
 internal const val MESSAGES_CLOSE_ATTACHMENTS_LABEL = "Close attachments"
 private const val MESSAGES_CONTROL_LIMIT = 16
-internal const val MESSAGE_POSITION_LIMIT = 60
 
 internal val NewChatField.label: String
     get() = when (this) {
@@ -37,7 +37,7 @@ internal class MountedMessageRow(
     val list: MountedMessageList,
     val thread: MessageThread,
     val position: Int,
-    val stillDrawn: () -> Boolean,
+    val stillDrawn: (Float) -> Boolean,
 )
 internal class MountedReadThread(
     val visit: ReadConversationVisit,
@@ -92,7 +92,7 @@ internal data class MessageScreenAnchors(
     val search: DrawnSearchPill<MessagesUiState>? = null,
 )
 
-internal class MessagesScreenMounts {
+internal class MessagesScreenMounts(val rowViewportBottom: () -> Float) {
     val drawn = MutableStateFlow(MessageScreenAnchors())
     private var presented: MessagesScreenFrame? = null
     val searchPills = SearchPillFrames<MessagesUiState> { it.searchQuery }
@@ -100,7 +100,8 @@ internal class MessagesScreenMounts {
     fun frame(state: MessagesUiState?): MessagesScreenFrame? {
         val search = searchPills.capture(state?.takeIf { it.activeThreadId == null && it.newChatDraft == null })
         val placement = drawn.value
-        val rows = placement.rows.filterValues { it.list === placement.list?.mount && it.stillDrawn() }
+        val bottom = rowViewportBottom()
+        val rows = placement.rows.filterValues { it.list === placement.list?.mount && it.stillDrawn(bottom) }
         val anchors = placement.copy(search = search, rows = rows)
         return state?.let { visible ->
             presented?.takeIf { it.state === visible && it.anchors == anchors } ?: MessagesScreenFrame(visible, anchors)
@@ -241,7 +242,7 @@ internal fun MessagesStore.messagesScreenSurface(frame: MessagesScreenFrame, mou
         if (foreground != null && list != null && list.query == state.searchQuery && anchors.rows.isNotEmpty() && canReadConversationRows(state)) {
             val order = MessagesOrganizer.filterThreads(state.threads, list.query)
             val rows = anchors.rows.values.filter { row ->
-                row.position in 1..MESSAGE_POSITION_LIMIT && row.thread.canOpenReadConversation() &&
+                row.position in screenRowPositions && row.thread.canOpenReadConversation() &&
                     order.getOrNull(row.position - 1) == row.thread
             }.sortedBy { it.position }
             for (row in rows.take(MESSAGES_CONTROL_LIMIT - size)) {
@@ -298,7 +299,7 @@ private suspend fun MessagesStore.openDrawnReadThread(
         val drawn = mounts.drawn.value
         val list = drawn.list
         drawn.foreground === foreground && list != null && list.mount === row.list && list.query == before.searchQuery
-            && drawn.rows[row.position] === row && row.stillDrawn() && drawn.newChat == null && drawn.readThread == null
+            && drawn.rows[row.position] === row && row.stillDrawn(mounts.rowViewportBottom()) && drawn.newChat == null && drawn.readThread == null
     } ?: return false
     fun receipt(state: MessagesUiState, anchors: MessageScreenAnchors): Boolean? {
         if (state.readConversationVisit !== visit || state.activeThread !== visit.thread || state.searchQuery != visit.query

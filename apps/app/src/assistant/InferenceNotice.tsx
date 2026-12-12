@@ -23,9 +23,7 @@ const IosRecipient = lazy(() => import("../account/ProviderView.tsx").then(({ Io
 function describe(recipient: string) {
   return <span data-alpha-inference=""
     data-story='spec/app/assistant/context.md, "Story: Know when my words leave the phone"' data-quint="disclosed"
-    className="block rounded-panel bg-background px-2 py-0.5 text-center text-caption text-muted-foreground">
-    Prompts and the context you share go to {recipient}.
-  </span>;
+    className="block rounded-panel bg-background px-2 text-center text-caption text-muted-foreground">{recipient}</span>;
 }
 
 /** Name only the destination verified for this resident and the current sign-in. */
@@ -48,7 +46,7 @@ export function InferenceNotice({ runtime }: { runtime: Runtime }) {
     const saved = provider?.text && answersWith(false, provider) === "Cerebras" && shelf.hasTextKey
       && shelf.providerMode === "OwnKey" && shelf.providerRevision === provider.revision;
     const current = signIn === 0 || (bound?.signIn === signIn && !bound.cloud);
-    return saved && current && disclosed("OwnKey") ? describe("Cerebras using your key") : null;
+    return saved && current && disclosed("OwnKey") ? describe("Cerebras") : null;
   }
   const inference = shelf.aiMode === "cloud" && bound?.cloud && allowed && signIn > 0 && bound.signIn === signIn ? "Cloud" : "OnDevice";
   return disclosed(inference) ? describe("Alpha Cloud") : null;

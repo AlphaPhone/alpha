@@ -562,7 +562,7 @@ function renderAccountAi(S) {
           <span class="list-row-title">${esc(m.name)}</span>
           <span class="list-row-sub">${esc(m.size)} · ${esc(m.license)}</span>
           <div style="display:flex;flex-wrap:wrap;gap:0.25rem;margin-top:0.25rem">
-            ${m.status === "active" ? '<span class="sys-badge ok">Active</span>' : m.status === "ready" ? '<span class="sys-badge primary">Ready</span>' : ""}
+            ${m.status === "active" ? '<span class="sys-badge ok">Active</span>' : m.status === "ready" && !m.badges.includes("Needs more RAM") ? '<span class="sys-badge primary">Ready</span>' : ""}
             ${m.badges.map((b) => `<span class="sys-badge${b === "Needs more RAM" ? " err" : b === "Tight RAM" ? " warn" : ""}">${esc(b)}</span>`).join("")}
           </div>
           ${m.status === "downloading" ? `<div style="margin-top:0.375rem">${ui.progress({ value: m.progress, label: `Downloading ${m.name}` })}</div>` : ""}
@@ -1485,6 +1485,17 @@ P.registerDomain("settings-account", {
   },
 
   scenarios: {
+    "model-memory": (S) => {
+      S.view = "Settings";
+      S.sys.page = "Account";
+      S.account.tab = "ai";
+      const ai = S.account.ai;
+      ai.activeModelId = null;
+      ai.models = createAccountState().ai.models;
+      for (const m of ai.models) {
+        if (!m.badges.includes("Embeddings")) m.badges = ["Needs more RAM"];
+      }
+    },
     "field-updater": (S) => { S.sys.update.field = "eligible"; },
     update: (S, ctx) => {
       S.sys.update.status = "available";
@@ -1509,6 +1520,10 @@ P.registerDomain("settings-account", {
       S.sys.update.status = "upToDate";
     },
     "*": (S, name) => {
+      if (S.account.ai.models.some(m => m.badges.includes("Needs more RAM"))) {
+        S.account.ai.models = createAccountState().ai.models;
+        S.account.ai.activeModelId = null;
+      }
       if (name !== "update") {
         S.updateHolding = false;
         S.sys.update.status = "upToDate";

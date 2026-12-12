@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.files
 
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import ai.alphacompute.nativeapp.common.screen.screenRowPositions
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -34,10 +35,10 @@ internal const val FILES_LIST_LABEL = "List view"
 internal const val FILES_FOLDER_NAME_LABEL = "Folder name"
 internal const val FILES_CANCEL_LABEL = "Cancel"
 private const val FILES_CONTROL_LIMIT = 16
-private const val FILES_POSITION_LIMIT = 60
+internal const val FOLDER_PREFIX = "Open folder in position "
 
 internal fun FileEntry.folderLabel(index: Int): String? =
-    if (isDirectory && path != null && index in 0 until FILES_POSITION_LIMIT) "Open folder in position ${index + 1}" else null
+    if (isDirectory && path != null && index + 1 in screenRowPositions) "$FOLDER_PREFIX${index + 1}" else null
 
 internal class FilesControlGroup {
     companion object {
@@ -295,14 +296,20 @@ internal fun FilesStore.filesScreenSurface(
                     listingMatches(it.state, state.section, state.currentDirectoryPath)
                 }
                 if (state.section == FilesSection.BROWSE) {
-                    for ((index, entry) in state.visibleEntries.withIndex()) {
-                        if (index >= FILES_POSITION_LIMIT || controls.size >= FILES_CONTROL_LIMIT) break
-                        val label = entry.folderLabel(index) ?: continue
+                    val entries = state.visibleEntries
+                    val folders = frame.visible.mapNotNull { label ->
+                        val position = label.substringAfter(FOLDER_PREFIX, "").toIntOrNull() ?: return@mapNotNull null
+                        val entry = entries.getOrNull(position - 1) ?: return@mapNotNull null
+                        position.takeIf { entry.folderLabel(position - 1) == label }
+                    }
+                    for (position in folders.sorted()) {
+                        if (controls.size >= FILES_CONTROL_LIMIT) break
+                        val entry = entries[position - 1]
                         val path = entry.path ?: continue
                         if (FilesOrganizer.parentPath(state.rootPath, path) != state.currentDirectoryPath ||
                             FilesOrganizer.normalizePath(path) != path || path.substringAfterLast('/') in setOf(".", "..")
                         ) continue
-                        change(label, { handlers.openFolder(entry) }) {
+                        change("$FOLDER_PREFIX$position", { handlers.openFolder(entry) }) {
                             listingMatches(it.state, FilesSection.BROWSE, path) && !it.state.showsFilter
                         }
                     }

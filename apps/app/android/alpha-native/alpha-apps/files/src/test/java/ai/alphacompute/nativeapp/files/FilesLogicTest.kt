@@ -6,6 +6,8 @@ import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import java.io.File
+import java.nio.file.Files
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -264,6 +266,88 @@ class FilesLogicTest {
         assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, refusedErr)
     }
 
+    // spec/app/files/index.md, "The place showing is read again when asked, and only its newest answer is taken; a folder that no longer exists brings the owner back to the top and says so, never that the storage is unavailable"
+    @Test
+    fun aMissingFolderNeverConfirmsAsAnEmptyOneWhenEnteringOrRefreshing() {
+        val root = Files.createTempDirectory("files-listing").toFile()
+        try {
+            val child = File(root, "folder")
+            val store = FilesStore(FilesUiState(hasAllFilesAccess = true))
+            store.setRootPath(root.path)
+            fun read(): FilesUiState? {
+                store.setLoading(true)
+                return store.finishListing(store.uiState.value, runCatching { AndroidFilesRepository.listDirectory(child) })
+            }
+            store.navigateToDirectory(child.path)
+            assertNull(read())
+            assertTrue(store.uiState.value.atHome)
+            assertEquals("Folder no longer exists", store.uiState.value.statusMessage)
+            assertTrue(child.mkdir())
+            store.navigateToDirectory(child.path)
+            val empty = requireNotNull(read())
+            assertTrue(empty.entries.isEmpty())
+            assertEquals(FilesListing.READY, empty.listing)
+            assertNull(empty.statusMessage)
+            store.setNewFolderDialogOpen(true)
+            assertTrue(child.delete())
+            assertNull(read())
+            assertNull(store.uiState.value.newFolderDraft)
+            assertEquals(root.path, store.uiState.value.currentDirectoryPath)
+            assertTrue(store.uiState.value.atHome)
+            assertEquals("Folder no longer exists", store.uiState.value.statusMessage)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    // spec/app/files/index.md, "A place is called empty only after the phone read all of it; a reading cut short keeps what it read"
+    @Test
+    fun unavailableReadsClearStaleRowsButPreserveTheFolderAndItsRefreshAction() = runTest {
+        val root = Files.createTempDirectory("files-retry").toFile()
+        try {
+            val child = File(root, "private")
+            assertTrue(child.mkdir())
+            val unavailable = object : File(child.path) {
+                override fun listFiles(): Array<File>? = null
+            }
+            val store = FilesStore(FilesUiState(hasAllFilesAccess = true))
+            store.setRootPath(root.path)
+            store.navigateToDirectory(child.path)
+            store.updateSearch("notes")
+            store.replaceEntries(sampleEntries)
+            repeat(2) {
+                store.setLoading(true)
+                val result = runCatching { AndroidFilesRepository.listDirectory(unavailable) }
+                assertNull(store.finishListing(store.uiState.value, result))
+                val failed = store.uiState.value
+                assertEquals(FilesListing.UNAVAILABLE, failed.listing)
+                assertEquals(child.path, failed.currentDirectoryPath)
+                assertEquals("notes", failed.searchQuery)
+                assertTrue(failed.entries.isEmpty())
+                assertFalse(FilesContextBuilder.fromState(failed).metadata.containsKey("itemCount"))
+            }
+            val visible = setOf(FILES_REFRESH_LABEL)
+            fun frame() = FilesScreenFrame(store.uiState.value, visible)
+            val actions = ScreenActions<Any, FilesScreenFrame> { before ->
+                store.filesScreenSurface(before, store.screenHandlers()) { matches -> matches(frame()) }
+            }
+            val caller = Any()
+            val offered = frame()
+            val refresh = requireNotNull(actions.offer(caller, offered)).targets.single()
+            assertEquals(FILES_REFRESH_LABEL, refresh.label)
+            assertEquals(true, actions.perform(caller, offered, refresh.id, ScreenInput.Press))
+            assertEquals(FilesListing.READY, store.uiState.value.listing)
+            assertEquals(sampleEntries, store.uiState.value.entries)
+            store.setLoading(true)
+            val old = store.uiState.value
+            store.returnToHome()
+            assertNull(store.finishListing(old, Result.failure(NoSuchFileException(child))))
+            assertNull(store.uiState.value.statusMessage)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     private fun FilesStore.screenHandlers(scan: () -> Boolean = { false }) = FilesScreenHandlers(
         selectSection = ::selectSection,
         openAll = { navigateToDirectory(uiState.value.rootPath) },
@@ -382,6 +466,19 @@ class FilesLogicTest {
         assertNull(store.uiState.value.newFolderDraft)
         assertEquals(documents, store.uiState.value.currentDirectoryPath)
         assertEquals(sampleEntries, store.uiState.value.entries)
+
+        val folders = (1..80).map { n ->
+            sampleEntries.first().copy(id = "dir:$n", name = "Day $n", path = "$documents/Day $n", lastModifiedMs = 100L - n)
+        }
+        store.replaceEntries(folders)
+        val scrolled = frame((80 downTo 61).mapTo(mutableSetOf()) { "Open folder in position $it" })
+        val visible = requireNotNull(actions.offer(caller, scrolled)).targets
+        assertEquals(16, visible.size)
+        val day = visible.single { it.label == "Open folder in position 61" }
+        assertEquals(true, actions.perform(caller, scrolled, day.id, ScreenInput.Press))
+        assertEquals("$documents/Day 61", store.uiState.value.currentDirectoryPath)
+        assertEquals(true, act(FILES_UP_FOLDER_LABEL))
+        store.replaceEntries(sampleEntries)
 
         store.selectSection(FilesSection.TRASH)
         beforeDraw = {
@@ -686,7 +783,7 @@ class FilesLogicTest {
             assertFalse(turn.matches("ticket", session, changed, 101))
         }
         assertNull(FilesTurnFrame.bind("ticket", session, FilesScreenFrame(state.copy(hasAllFilesAccess = false), frame.visible), 100))
-        assertNull(FilesTurnFrame.bind("ticket", session, FilesScreenFrame(state.copy(isLoading = true), frame.visible), 100))
+        assertNull(FilesTurnFrame.bind("ticket", session, FilesScreenFrame(state.copy(listing = FilesListing.LOADING), frame.visible), 100))
         assertNull(FilesTurnFrame.bind("ticket", session, FilesScreenFrame(state.copy(isOpenDocumentMode = true), frame.visible), 100))
     }
 
@@ -738,7 +835,7 @@ class FilesLogicTest {
         for (parent in listOf(null, "", "Pictures", "..", "/etc", "Documents/..", "Documents/")) assertNull(folder(parent))
         for (name in listOf("", ".", "..", "../escape", "a\\b", "x\ny", sampleEntries.first().name)) assertNull(folder(name = name))
         for (blocked in listOf(
-            state.copy(isHomeScreen = true), state.copy(hasAllFilesAccess = false), state.copy(isLoading = true),
+            state.copy(isHomeScreen = true), state.copy(hasAllFilesAccess = false), state.copy(listing = FilesListing.LOADING),
             state.copy(newFolderDraft = NewFolderDraft()), state.copy(menu = FilesMenu.LIBRARY),
             state.copy(filterOpen = true), state.copy(isOpenDocumentMode = true), state.copy(section = FilesSection.DOCUMENTS),
         )) assertNull(folder(at = FilesScreenFrame(blocked, frame.visible)))

@@ -24,7 +24,7 @@ public final class AlphaSuitePolicy {
     private static final Set<String> READ_ONLY_SIGN_IN_METHODS = Set.of("status", "serviceInfo");
     private static final Set<String> MAIL_LEASE_SIGN_IN_METHODS = Set.of("upgradeMailLease", "cancelMailLeaseUpgrade");
     private static final Set<String> COMMUNICATIONS_BAR_APP_IDS = Set.of(
-        "phone", "messages", "contacts", "native_phone", "native_messages"
+        "phone", "messages", "contacts", "native_phone", "native_messages", "native_contacts"
     );
     private static final Set<String> PRIV_PREFERENCE_WRITERS = Set.of(
         AlphaIpcContract.CORE_PACKAGE,
@@ -466,7 +466,7 @@ public final class AlphaSuitePolicy {
             Set.of("/api/health", "/api/status", "/api/alpha/clock"), Set.of(), Set.of(), false);
         put(rules, "native_reminders", null, "native", "ai.alphacompute.native.reminders",
             Set.of("/api/health", "/api/status", "/api/alpha/reminders", "/api/scheduled-tasks"), Set.of(), Set.of(), false);
-        put(rules, "native_camera", null, "native", "ai.alphacompute.native.camera",
+        put(rules, "native_camera", null, "native", AlphaIpcContract.NATIVE_CAMERA_PACKAGE,
             Set.of("/api/health", "/api/status"), Set.of(), Set.of(), false);
         put(rules, "native_photos", null, "native", "ai.alphacompute.native.photos",
             Set.of("/api/health", "/api/status"), Set.of(), Set.of(), false);

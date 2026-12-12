@@ -1436,6 +1436,8 @@ public final class AlphaHeadlessDeviceActionClient {
         }
         List<CompletableFuture<ExecutionOutcome>> outcomes = new ArrayList<>();
         for (PendingDeviceProposal proposal : proposals) {
+            // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+            if (proposal.operation() instanceof ScreenPressOperation || proposal.operation() instanceof ScreenFillOperation) continue;
             if (isFilesOperation(proposal.operation()) && (turn == null || !turn.admits(proposal, state, actionExecutor.now()))) continue;
             if (!handledProposalIds.add(proposal.id())) {
                 continue;
@@ -1571,20 +1573,18 @@ public final class AlphaHeadlessDeviceActionClient {
                 && !enrollmentId.isEmpty() && !expectedEnrollmentId.equals(enrollmentId)) {
                 continue;
             }
-            DeviceOperation op = parseDeviceOperation(payload.optJSONObject("operation"));
+            JSONObject operation = payload.optJSONObject("operation");
+            DeviceOperation op = parseDeviceOperation(operation);
             if (op == null) continue;
             boolean workflow = payload.has("workflow") && !payload.isNull("workflow");
             String request = payload.opt("requestMessageId") instanceof String message ? message : "";
             String installation = payload.opt("installationId") instanceof String device ? device : "";
-            if (isFilesOperation(op) && (!"device_action".equals(payload.opt("action")) || !Integer.valueOf(1).equals(payload.opt("version"))
-                || !id.equals(entry.opt("id")) || !enrollmentId.equals(payload.opt("enrollmentId"))
-                || payload.has("workflow") || (payload.has("requestMessageId") && request.isBlank()))) continue;
-            if (op instanceof CalendarCreateLocalOperation && (!"device_action".equals(payload.opt("action"))
-                || !Integer.valueOf(1).equals(payload.opt("version")) || payload.has("workflow")
-                || !id.equals(entry.opt("id")) || !enrollmentId.equals(payload.opt("enrollmentId"))
-                || !plainCalendarDraft(payload.optJSONObject("operation")))) {
-                request = "";
-            }
+            boolean exactEnvelope = "device_action".equals(payload.opt("action")) && Integer.valueOf(1).equals(payload.opt("version"))
+                && id.equals(entry.opt("id")) && enrollmentId.equals(payload.opt("enrollmentId")) && !payload.has("workflow");
+            if (isFilesOperation(op) && (!exactEnvelope || (payload.has("requestMessageId") && request.isBlank()))) continue;
+            if (op instanceof CalendarCreateLocalOperation && (!exactEnvelope || !plainCalendarDraft(operation))) request = "";
+            if ((op instanceof BrowserNavigateOperation || op instanceof BrowserSearchOperation)
+                && (!exactEnvelope || !plainBrowserOpen(operation))) request = "";
             found.add(new PendingDeviceProposal(id, digest, enrollmentId, expiresAt, op, workflow, request, installation));
         }
         return found;
@@ -1840,7 +1840,15 @@ public final class AlphaHeadlessDeviceActionClient {
         return new CalendarAvailabilityOperation(start, end, timeZone);
     }
 
+    /** Unknown fields or a normalized type cannot grant permission to bypass Browser review. */
+    private static boolean plainBrowserOpen(JSONObject operation) {
+        if ("browser_navigate".equals(operation.opt("type"))) return operation.length() == (operation.has("newTab") ? 3 : 2);
+        return "browser_search".equals(operation.opt("type")) && operation.length() == (operation.has("site") ? 3 : 2);
+    }
+
     private static BrowserNavigateOperation parseBrowserNavigateOperation(JSONObject operation) {
+        if (!(operation.opt("url") instanceof String)
+            || (operation.has("newTab") && !(operation.opt("newTab") instanceof Boolean))) return null;
         String rawUrl = optTrimmedString(operation, "url");
         String safeUrl = AlphaHeadlessViewOpenHandler.sanitizeBrowserOpenUrl(rawUrl);
         if (safeUrl == null) return null;
@@ -1849,6 +1857,7 @@ public final class AlphaHeadlessDeviceActionClient {
     }
 
     private static BrowserSearchOperation parseBrowserSearchOperation(JSONObject operation) {
+        if (!(operation.opt("query") instanceof String)) return null;
         String query = optTrimmedString(operation, "query");
         if (query == null || query.length() > 512) return null;
         String site = optTrimmedString(operation, "site");

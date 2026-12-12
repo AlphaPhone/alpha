@@ -15,9 +15,11 @@ import {
   cancelLocalModelDownload,
   deleteLocalModel,
   downloadLocalModel,
+  insufficientLocalModelRam,
   iosOnDeviceEngine,
   isIOS,
   readLocalLlmCatalog,
+  registered,
   subscribeLocalLlmProgress,
   subscribeSharedPreferences,
   unloadLocalModel,
@@ -120,6 +122,10 @@ export function useAccountShelf(runtime: ResidentRuntime): AccountDetailsSnapsho
 
 /** Switches the persisted LLM execution mode (`local`, `cloud`, or `own-key`) via AccountShelf. */
 export function setAccountAiMode(runtime: AccountRuntime, mode: AiMode, localModel?: string): Promise<boolean> {
+  if (mode === "local" && !isIOS()) {
+    const { catalog } = localLlmStoreFor(runtime).snapshot();
+    if (insufficientLocalModelRam(catalog, localModel ?? catalog.status.activeModelId)) return Promise.resolve(false);
+  }
   return runtime.runPromise(AccountShelf.use((service) => service.setAiMode(mode, localModel))).catch(() => false);
 }
 
@@ -219,13 +225,14 @@ function localLlmStoreFor(runtime: AccountRuntime): LocalLlmStore {
   const listeners = new Set<() => void>();
   let state: LocalLlmStoreState = {
     catalog: defaultLocalLlmCatalog(),
-    loading: false,
+    loading: !isIOS() && registered("AlphaLocalLlm"),
     busyModelId: undefined,
     notice: undefined,
     meteredPromptModelId: undefined,
     deletePromptModelId: undefined,
   };
-  let hydrated = false;
+  const ramNotice = "This model needs more RAM than this phone has.";
+  let readTicket = 0;
   let stopProgress: (() => void) | undefined;
   let stopPrefs: (() => void) | undefined;
 
@@ -235,13 +242,23 @@ function localLlmStoreFor(runtime: AccountRuntime): LocalLlmStore {
   };
 
   const refresh = () => {
+    const ticket = ++readTicket;
     setState({ ...state, loading: true });
     void runtime.runPromise(readLocalLlmCatalog()).then(
       (catalog) => {
-        setState({ ...state, catalog, loading: false });
+        if (ticket !== readTicket) return;
+        const pending = state.meteredPromptModelId;
+        setState({
+          ...state,
+          catalog,
+          loading: false,
+          ...(pending && insufficientLocalModelRam(catalog, pending)
+            ? { meteredPromptModelId: undefined, notice: ramNotice }
+            : {}),
+        });
       },
       () => {
-        setState({ ...state, loading: false });
+        if (ticket === readTicket) setState({ ...state, loading: false });
       },
     );
   };
@@ -288,10 +305,7 @@ function localLlmStoreFor(runtime: AccountRuntime): LocalLlmStore {
       listeners.add(listener);
       if (listeners.size === 1) {
         startListeners();
-        if (!hydrated) {
-          hydrated = true;
-          refresh();
-        }
+        if (readTicket === 0 || (!isIOS() && registered("AlphaLocalLlm"))) refresh();
       }
       return () => {
         listeners.delete(listener);
@@ -304,10 +318,18 @@ function localLlmStoreFor(runtime: AccountRuntime): LocalLlmStore {
     refresh,
     dismissNotice: () => setState({ ...state, notice: undefined, meteredPromptModelId: undefined }),
     download: async (modelId, allowMetered = false) => {
+      if (insufficientLocalModelRam(state.catalog, modelId)) {
+        setState({ ...state, notice: ramNotice, meteredPromptModelId: undefined });
+        return { ok: false, meteredRequired: false, error: ramNotice };
+      }
       setState({ ...state, busyModelId: modelId, notice: undefined, meteredPromptModelId: undefined });
       const result = await runtime.runPromise(downloadLocalModel(modelId, allowMetered)).catch(
         (): LocalLlmDownloadResult => ({ ok: false, meteredRequired: false, error: "Download failed to start." }),
       );
+      if (result.meteredRequired && insufficientLocalModelRam(state.catalog, modelId)) {
+        setState({ ...state, busyModelId: undefined, meteredPromptModelId: undefined, notice: ramNotice });
+        return { ok: false, meteredRequired: false, error: ramNotice };
+      }
       if (result.meteredRequired) {
         setState({
           ...state,
@@ -330,11 +352,15 @@ function localLlmStoreFor(runtime: AccountRuntime): LocalLlmStore {
     cancelDownload: async (modelId) => {
       setState({ ...state, busyModelId: modelId });
       const ok = await runtime.runPromise(cancelLocalModelDownload(modelId)).catch(() => false);
-      setState({ ...state, busyModelId: undefined });
+      setState({ ...state, busyModelId: undefined, notice: ok ? undefined : "Couldn’t confirm cancellation. Check the download status." });
       refresh();
       return ok;
     },
     activate: async (modelId) => {
+      if (insufficientLocalModelRam(state.catalog, modelId)) {
+        setState({ ...state, notice: ramNotice });
+        return false;
+      }
       setState({ ...state, busyModelId: modelId, notice: undefined });
       const ok = await runtime.runPromise(activateLocalModel(modelId)).catch(() => false);
       setState({

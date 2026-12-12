@@ -14,6 +14,7 @@ import ai.alphacompute.nativeui.components.StatusTone
 import ai.alphacompute.os.settings.MountedSettingsHubLink
 import ai.alphacompute.os.settings.SettingsHubLink
 import ai.alphacompute.os.settings.account.AccountBillingUiState
+import ai.alphacompute.os.settings.account.AgentRecoveryStatus
 import ai.alphacompute.os.settings.byok.ProviderKeysUiState
 import ai.alphacompute.os.settings.device.DevicePrivacyUiState
 import ai.alphacompute.os.settings.updates.SystemUpdatesUiState
@@ -53,6 +54,17 @@ private fun Modifier.trackLink(
     return onGloballyPositioned { placed(mounted, it) }
 }
 
+internal fun residentAgentSummary(serving: Boolean, mode: LocalAiMode?, account: AccountBillingUiState): String = when {
+    mode == LocalAiMode.CLOUD && !account.loaded -> "Checking account…"
+    mode == LocalAiMode.CLOUD && !account.isSignedIn -> "Sign in under Account for Alpha Cloud"
+    account.agentRecoveryStatus == AgentRecoveryStatus.RECONNECTING -> "Reconnecting…"
+    serving -> "Connected"
+    mode == LocalAiMode.OWN_KEY -> "Check AI engine & API keys"
+    mode == LocalAiMode.LOCAL -> "Check Local AI"
+    account.isSignedIn && account.agentRecoveryStatus == AgentRecoveryStatus.NEEDS_RETRY -> "Reconnect in Account"
+    else -> "Waiting for Alpha Core"
+}
+
 /**
  * Screen 1: Alpha OS Hub - clean native Android 16 Settings homepage organized around Account,
  * AI & security, Device controls, and System shortcuts.
@@ -60,6 +72,7 @@ private fun Modifier.trackLink(
 @Composable
 internal fun HubScreen(
     state: AlphaOsUiState,
+    serving: Boolean,
     accountState: AccountBillingUiState = AccountBillingUiState(),
     updatesState: SystemUpdatesUiState = SystemUpdatesUiState(),
     vaultState: PasswordVaultUiState = PasswordVaultUiState(),
@@ -149,7 +162,7 @@ internal fun HubScreen(
                     SettingsActionRow(
                         title = SettingsHubLink.RESIDENT_AGENT.label,
                         modifier = Modifier.trackLink(SettingsHubLink.RESIDENT_AGENT, onLinkPlaced, onLinkRemoved),
-                        summary = if (state.agent.connectedViaBinder) state.agent.runtimeStatusLabel else "Not connected",
+                        summary = residentAgentSummary(serving, state.localAi.mode, accountState),
                         leadingIcon = Icons.Rounded.Settings,
                         showChevron = true,
                         onClick = { onNavigate(SettingsHubLink.RESIDENT_AGENT) },

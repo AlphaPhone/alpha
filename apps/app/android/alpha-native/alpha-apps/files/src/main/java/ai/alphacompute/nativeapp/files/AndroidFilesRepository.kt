@@ -19,7 +19,9 @@ import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -101,7 +103,7 @@ object AndroidFilesRepository {
             FilesSection.VIDEOS -> queryMediaCollection(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
             FilesSection.AUDIO -> queryMediaCollection(context, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI)
             FilesSection.DOCUMENTS -> loadDocuments(context)
-            FilesSection.BROWSE -> listDirectory(directoryPath)
+            FilesSection.BROWSE -> listDirectory(File(directoryPath))
             FilesSection.TRASH -> loadTrash(context)
         }
     }
@@ -502,10 +504,12 @@ object AndroidFilesRepository {
         return candidate.ifEmpty { trimmed }
     }
 
-    private fun listDirectory(directoryPath: String): List<FileEntry> {
-        val dir = File(directoryPath)
-        if (!dir.exists() || !dir.isDirectory) return emptyList()
-        val children = runCatching { dir.listFiles()?.toList().orEmpty() }.getOrDefault(emptyList())
+    // spec/app/files/index.md, "A place is called empty only after the phone read all of it; a reading cut short keeps what it read"
+    internal fun listDirectory(dir: File): List<FileEntry> {
+        val children = dir.listFiles() ?: run {
+            if (Files.notExists(dir.toPath()) || (dir.exists() && !dir.isDirectory)) throw NoSuchFileException(dir)
+            throw IOException("Unable to read folder")
+        }
         return children
             .filterNot { it.name.startsWith(".") }
             .map(::fileToEntry)

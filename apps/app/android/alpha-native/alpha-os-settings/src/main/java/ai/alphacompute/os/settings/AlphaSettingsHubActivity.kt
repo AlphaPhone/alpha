@@ -4,6 +4,7 @@ import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
+import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeui.theme.AlphaNativeTheme
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.resolveIsDarkTheme
@@ -244,8 +245,10 @@ private fun AlphaSettingsNavApp(
             fun reportHub() {
                 if (navController.currentBackStackEntry === entry) onRouteRendered(entry, visit::frame)
             }
+            val resident by viewModel.residentSession.collectAsStateWithLifecycle()
             HubScreen(
                 state = state,
+                serving = resident != null && resident === viewModel.residentSession.value,
                 accountState = accountState,
                 updatesState = updatesState,
                 vaultState = vaultState,
@@ -283,9 +286,9 @@ private fun AlphaSettingsNavApp(
                     onSendEmailCode = viewModel::sendEmailSignInCode,
                     onVerifyEmailCode = viewModel::verifyEmailSignInCode,
                     onSignOut = { viewModel.signOutAccount(reviewed.signIn) },
-                    onChoosePlan = viewModel::chooseBillingPlan,
-                    onOpenBillingPortal = viewModel::openBillingPortal,
-                    onOpenInvoice = viewModel::openBillingInvoice,
+                    onChoosePlan = { viewModel.chooseBillingPlan(it, reviewed) },
+                    onOpenBillingPortal = { viewModel.openBillingPortal(reviewed) },
+                    onOpenInvoice = { viewModel.openBillingInvoice(it, reviewed) },
                     onCancelSubscription = { viewModel.cancelSubscription(reviewed) },
                     onKeepSubscription = viewModel::keepSubscription,
                     onRedeemCode = viewModel::redeemSubscriptionCode,
@@ -421,7 +424,13 @@ private fun AlphaSettingsNavApp(
                     confirmation = confirmation,
                     onBack = back,
                     onRefresh = { viewModel.refreshLocalAiStatus() },
-                    onSelectMode = { mode -> viewModel.setLocalAiMode(mode) },
+                    onSelectMode = { mode ->
+                        if (mode == LocalAiMode.OWN_KEY) {
+                            navController.navigate(AlphaSettingsRoute.PROVIDER_KEYS) { launchSingleTop = true }
+                        } else {
+                            viewModel.setLocalAiMode(mode)
+                        }
+                    },
                     onDownloadModel = viewModel::downloadLocalAiModel,
                     onCancelDownload = viewModel::cancelLocalAiDownload,
                     onActivateModel = viewModel::activateLocalAiModel,
@@ -440,17 +449,25 @@ private fun AlphaSettingsNavApp(
             val choices = remember(entry, listState) { VisibleSettingsChoices(listState) }
             val previewChoices = remember(entry, listState) { VisibleSettingsChoices(listState) }
             val previewVisit = remember(entry) { SettingsProfilePreviewVisit() }
+            val reset = remember(entry, accountState.signIn.credentialId, accountState.signIn.signedIn) {
+                OverlayChatReset()
+            }
             val current = remember(entry, navController) { { navController.presents(entry) } }
             SettingsDetail(
                 SettingsHubSection.PHONE_USE, entry, navController, onRouteRendered,
-                covered = { viewModel.uiState.value.phoneUse.previewingProfile != null || previewVisit.heading != null },
+                covered = {
+                    reset.active || viewModel.uiState.value.phoneUse.previewingProfile != null || previewVisit.heading != null
+                },
                 readChoices = choices::read,
                 readCovered = {
-                    previewVisit.frame(viewModel.uiState.value.phoneUse.previewingProfile, previewChoices.read().singleOrNull()?.button)
+                    if (reset.active) null else previewVisit.frame(
+                        viewModel.uiState.value.phoneUse.previewingProfile, previewChoices.read().singleOrNull()?.button,
+                    )
                 },
             ) { back ->
                 PhoneUseScreen(
                     state = state.phoneUse,
+                    reset = reset,
                     seeScreenEnabled = seeScreenEnabled,
                     askBeforeActingEnabled = askBeforeActingEnabled,
                     onBack = back,

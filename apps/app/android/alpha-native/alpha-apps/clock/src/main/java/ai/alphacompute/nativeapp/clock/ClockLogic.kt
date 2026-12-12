@@ -64,6 +64,8 @@ data class AlarmRecord(
     val createdAtMs: Long = 0L,
 )
 
+internal val SnoozeChoices = listOf(5, 10, 15, 20, 30)
+
 data class AlarmDraft(
     val visit: Long,
     val editingAlarmId: String? = null,
@@ -76,9 +78,13 @@ data class AlarmDraft(
     val vibrate: Boolean = true,
     val snoozeMinutes: Int = 10,
     internal val original: AlarmRecord? = null,
+    internal val snoozeVisit: Long? = null,
 ) {
     val isEditing: Boolean
         get() = editingAlarmId != null
+
+    val silent: Boolean
+        get() = ringtoneUri == "silent" || ringtoneTitle.equals("Silent", ignoreCase = true)
 }
 
 data class TimerRecord(
@@ -121,6 +127,11 @@ data class WorldCityRecord(
     val timeZoneId: String,
     val sortOrder: Int = 0,
 )
+
+internal const val MAX_WORLD_CITIES = 24
+
+internal fun Collection<WorldCityRecord>.containsCity(city: String, timeZoneId: String): Boolean =
+    any { it.city.equals(city, ignoreCase = true) && it.timeZoneId == timeZoneId }
 
 data class RingingAlert(
     val kind: Kind,
@@ -207,17 +218,20 @@ object AlarmScheduleCalculator {
     const val MASK_WEEKENDS = MASK_SUN or MASK_SAT
     const val MASK_EVERY_DAY = 0x7F
 
-    val dayLabels: List<Pair<Int, String>> = listOf(
-        MASK_SUN to "S",
-        MASK_MON to "M",
-        MASK_TUE to "T",
-        MASK_WED to "W",
-        MASK_THU to "T",
-        MASK_FRI to "F",
-        MASK_SAT to "S",
+    internal data class RepeatDay(val bit: Int, val name: String) {
+        val label = "Repeat on $name"
+    }
+
+    internal val repeatDays = listOf(
+        RepeatDay(MASK_SUN, "Sunday"),
+        RepeatDay(MASK_MON, "Monday"),
+        RepeatDay(MASK_TUE, "Tuesday"),
+        RepeatDay(MASK_WED, "Wednesday"),
+        RepeatDay(MASK_THU, "Thursday"),
+        RepeatDay(MASK_FRI, "Friday"),
+        RepeatDay(MASK_SAT, "Saturday"),
     )
 
-    private val shortDayNames = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
     private val time12Formatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
     private val time12DigitsFormatter = DateTimeFormatter.ofPattern("h:mm", Locale.US)
     private val time12SecondsDigitsFormatter = DateTimeFormatter.ofPattern("h:mm:ss", Locale.US)
@@ -326,8 +340,7 @@ object AlarmScheduleCalculator {
             MASK_EVERY_DAY -> "Every day"
             MASK_WEEKDAYS -> "Weekdays"
             MASK_WEEKENDS -> "Weekends"
-            else -> shortDayNames.filterIndexed { index, _ -> (clean and (1 shl index)) != 0 }
-                .joinToString(", ")
+            else -> repeatDays.filter { (clean and it.bit) != 0 }.joinToString(", ") { it.name.take(3) }
         }
     }
 
@@ -676,6 +689,7 @@ class ClockStore(
     private val alarmRevisions = LinkedHashMap<String, Int>()
     private val timerRevisions = LinkedHashMap<String, Int>()
     private var dirtyWorld = false
+    private var worldSyncBlocked = false // Under syncMutex. Retry on the next snapshot.
     private var dirtyStopwatch = false
     private var stopwatchRevision = 0
     private var stopwatchUpdatedAtMs = 0L
@@ -837,6 +851,9 @@ class ClockStore(
         }
     }
 
+    private fun ClockUiState.revisionWithCities(cities: List<WorldCityRecord>): Long =
+        if (selectedTab == ClockTab.WORLD && worldCities != cities) screenRevision + 1 else screenRevision
+
     fun reloadFromPersistence() {
         val fresh = loadInitialState()
         _uiState.update { current ->
@@ -844,6 +861,7 @@ class ClockStore(
                 alarms = fresh.alarms,
                 timers = fresh.timers,
                 worldCities = fresh.worldCities,
+                screenRevision = current.revisionWithCities(fresh.worldCities),
                 canScheduleExactAlarms = fresh.canScheduleExactAlarms,
                 nowEpochMs = fresh.nowEpochMs,
             )
@@ -973,7 +991,7 @@ class ClockStore(
 
     fun updateAlarmDraftTime(visit: Long, hour: Int, minute: Int): Boolean {
         val draft = _uiState.value.alarmDraft ?: return false
-        if (draft.visit != visit) return false
+        if (draft.visit != visit || draft.snoozeVisit != null) return false
         changeScreen {
             it.copy(
                 alarmDraft = draft.copy(
@@ -987,7 +1005,7 @@ class ClockStore(
 
     fun toggleAlarmDraftDay(visit: Long, dayBit: Int): Boolean {
         val draft = _uiState.value.alarmDraft ?: return false
-        if (draft.visit != visit) return false
+        if (draft.visit != visit || draft.snoozeVisit != null) return false
         changeScreen {
             it.copy(alarmDraft = draft.copy(daysMask = draft.daysMask xor dayBit))
         }
@@ -996,7 +1014,7 @@ class ClockStore(
 
     fun setAlarmDraftDaysMask(visit: Long, daysMask: Int): Boolean {
         val draft = _uiState.value.alarmDraft ?: return false
-        if (draft.visit != visit) return false
+        if (draft.visit != visit || draft.snoozeVisit != null) return false
         val normalized = daysMask and AlarmScheduleCalculator.MASK_EVERY_DAY
         changeScreen {
             it.copy(alarmDraft = draft.copy(daysMask = normalized))
@@ -1006,32 +1024,42 @@ class ClockStore(
 
     fun updateAlarmDraftLabel(visit: Long, label: String): Boolean {
         val draft = _uiState.value.alarmDraft ?: return false
-        if (draft.visit != visit) return false
+        if (draft.visit != visit || draft.snoozeVisit != null) return false
         changeScreen { it.copy(alarmDraft = draft.copy(label = label)) }
         return true
     }
 
     fun updateAlarmDraftVibrate(visit: Long, vibrate: Boolean): Boolean {
         val draft = _uiState.value.alarmDraft ?: return false
-        if (draft.visit != visit) return false
+        if (draft.visit != visit || draft.snoozeVisit != null) return false
         changeScreen { it.copy(alarmDraft = draft.copy(vibrate = vibrate)) }
         return true
     }
 
     fun updateAlarmDraftRingtone(visit: Long, uri: String?, title: String): Boolean {
         val draft = _uiState.value.alarmDraft ?: return false
-        if (draft.visit != visit) return false
+        if (draft.visit != visit || draft.snoozeVisit != null) return false
         changeScreen {
             it.copy(alarmDraft = draft.copy(ringtoneUri = uri, ringtoneTitle = title))
         }
         return true
     }
 
-    fun updateAlarmDraftSnooze(visit: Long, minutes: Int): Boolean {
+    fun silenceAlarmDraft(visit: Long) = updateAlarmDraftRingtone(visit, "silent", "Silent")
+
+    fun openSnooze(visit: Long): Boolean {
         val draft = _uiState.value.alarmDraft ?: return false
-        if (draft.visit != visit) return false
+        if (draft.visit != visit || draft.snoozeVisit != null) return false
+        val picker = nextDraftVisit++
+        changeScreen { it.copy(alarmDraft = draft.copy(snoozeVisit = picker)) }
+        return true
+    }
+
+    fun finishSnooze(picker: Long, minutes: Int?): Boolean {
+        val draft = _uiState.value.alarmDraft ?: return false
+        if (draft.snoozeVisit != picker || (minutes != null && minutes !in SnoozeChoices)) return false
         changeScreen {
-            it.copy(alarmDraft = draft.copy(snoozeMinutes = minutes.coerceIn(1, 30)))
+            it.copy(alarmDraft = draft.copy(snoozeVisit = null, snoozeMinutes = minutes ?: draft.snoozeMinutes))
         }
         return true
     }
@@ -1045,7 +1073,7 @@ class ClockStore(
 
     fun saveAlarmDraft(visit: Long): AlarmRecord? {
         val draft = _uiState.value.alarmDraft ?: return null
-        if (draft.visit != visit) return null
+        if (draft.visit != visit || draft.snoozeVisit != null) return null
         val saved = upsertAlarmInternal(
             id = draft.editingAlarmId ?: "alarm-${UUID.randomUUID().toString().take(8)}",
             hour = draft.hour,
@@ -1535,10 +1563,7 @@ class ClockStore(
     fun addWorldCity(city: String, region: String, timeZoneId: String): WorldCityRecord? {
         val validZone = runCatching { ZoneId.of(timeZoneId) }.getOrNull() ?: return null
         val existing = _uiState.value.worldCities
-        if (existing.any { it.city.equals(city, ignoreCase = true) && it.timeZoneId == validZone.id }) {
-            _uiState.update { it.copy(cityPickerVisit = null, statusBanner = "$city already added") }
-            return null
-        }
+        if (existing.size >= MAX_WORLD_CITIES || existing.containsCity(city.trim(), validZone.id)) return null
         val record = WorldCityRecord(
             id = "city-${UUID.randomUUID().toString().take(8)}",
             city = city.trim(),
@@ -1552,7 +1577,7 @@ class ClockStore(
             pendingDeletedWorldIds.remove(record.id)
             persistSyncMetaLocked()
         }
-        _uiState.update { state ->
+        changeScreen { state ->
             state.copy(
                 worldCities = state.worldCities + record,
                 cityPickerVisit = null,
@@ -1576,7 +1601,7 @@ class ClockStore(
             persistSyncMetaLocked()
             isRemote
         }
-        _uiState.update { state ->
+        changeScreen { state ->
             state.copy(worldCities = state.worldCities.filterNot { it.id == cityId })
         }
         if (shouldSync) {
@@ -1780,7 +1805,7 @@ class ClockStore(
                     version = version,
                     alarms = mergedState.alarms,
                     timers = mergedState.timers,
-                    worldCities = mergedState.worldCities,
+                    worldCities = mergedState.worldCities.takeUnless { worldSyncBlocked },
                     deletedAlarmIds = delAlarms,
                     deletedTimerIds = delTimers,
                     alarmRevisions = almRevs,
@@ -1794,7 +1819,7 @@ class ClockStore(
                 }
             }
             _uiState.update { it.copy(isSyncing = false, agentLive = true) }
-            true
+            !worldSyncBlocked
         }
     }
 
@@ -1849,13 +1874,15 @@ class ClockStore(
                     }
                 }
             }
-            if (snapshot != null) {
+            if (snapshot == null) return@withLock false
+            val worldEvent = event is ClockSyncEvent.AddWorldCity || event is ClockSyncEvent.RemoveWorldCity
+            if (!worldEvent) clearEventDirtyFlagsLocked(event)
+            applyRemoteSnapshotLocked(snapshot, clearLocalDirty = false)
+            if (worldEvent) {
+                if (worldSyncBlocked) return@withLock false
                 clearEventDirtyFlagsLocked(event)
-                applyRemoteSnapshotLocked(snapshot, clearLocalDirty = false)
-                true
-            } else {
-                false
             }
+            true
         }
     }
 
@@ -1879,8 +1906,7 @@ class ClockStore(
                 dirtyTimerIds.isNotEmpty() ||
                 pendingDeletedAlarmIds.isNotEmpty() ||
                 pendingDeletedTimerIds.isNotEmpty() ||
-                pendingDeletedWorldIds.isNotEmpty() ||
-                dirtyWorld ||
+                (!worldSyncBlocked && (pendingDeletedWorldIds.isNotEmpty() || dirtyWorld)) ||
                 dirtyStopwatch ||
                 state.alarms.any { it.id !in remoteAlarmIds && it.id !in remoteDeletedAlarms && it.id !in syncedAlarmIds } ||
                 state.timers.any { it.id !in remoteTimerIds && it.id !in remoteDeletedTimers && it.id !in syncedTimerIds }
@@ -1935,6 +1961,29 @@ class ClockStore(
         }
     }
 
+    // spec/app/clock/world.md, "Syncing from the resident agent admits only valid, unique, bounded city lists"
+    private fun mergeWorldCities(
+        remote: List<ClockRemoteWorldCity>,
+        local: List<WorldCityRecord>,
+        meta: SyncMetaView,
+    ): List<WorldCityRecord>? {
+        if (remote.size > MAX_WORLD_CITIES) return null
+        val cities = LinkedHashMap<String, WorldCityRecord>()
+        for (city in remote.sortedBy { it.order }) {
+            if (city.id in meta.pendingDelWorld) continue
+            val zone = runCatching { ZoneId.of(city.timeZone) }.getOrNull() ?: return null
+            if (cities.values.containsCity(city.city, zone.id)) return null
+            cities[city.id] = WorldCityRecord(city.id, city.city, city.region, zone.id, cities.size)
+        }
+        for (city in local.sortedBy { it.sortOrder }) {
+            if (city.id in cities || (city.id in meta.knownWorld && !meta.isWorldDirty)) continue
+            if (cities.values.containsCity(city.city, city.timeZoneId)) continue
+            if (cities.size == MAX_WORLD_CITIES) return null
+            cities[city.id] = city.copy(sortOrder = cities.size)
+        }
+        return cities.values.toList()
+    }
+
     private fun applyRemoteSnapshotLocked(
         remote: ClockRemoteSnapshot,
         clearLocalDirty: Boolean,
@@ -1945,7 +1994,7 @@ class ClockStore(
         val currentState = _uiState.value
         val existingAlarmsById = currentState.alarms.associateBy { it.id }
         val existingTimersById = currentState.timers.associateBy { it.id }
-        val existingCitiesById = currentState.worldCities.associateBy { it.id }
+        val clearWorldDirty = clearLocalDirty && !worldSyncBlocked
         val remoteDeletedAlarms = remote.deletedAlarmIds.toSet()
         val remoteDeletedTimers = remote.deletedTimerIds.toSet()
 
@@ -1958,8 +2007,8 @@ class ClockStore(
                 dirtyTimers = if (clearLocalDirty) emptySet() else dirtyTimerIds.toSet(),
                 pendingDelTimers = if (clearLocalDirty) emptySet() else pendingDeletedTimerIds.toSet(),
                 knownWorld = syncedWorldCityIds.toSet(),
-                pendingDelWorld = if (clearLocalDirty) emptySet() else pendingDeletedWorldIds.toSet(),
-                isWorldDirty = !clearLocalDirty && dirtyWorld,
+                pendingDelWorld = if (clearWorldDirty) emptySet() else pendingDeletedWorldIds.toSet(),
+                isWorldDirty = !clearWorldDirty && dirtyWorld,
                 isStopwatchDirty = !clearLocalDirty && dirtyStopwatch,
                 localStopwatchRev = stopwatchRevision,
                 localStopwatchUpdatedAtMs = stopwatchUpdatedAtMs,
@@ -1973,8 +2022,6 @@ class ClockStore(
         val dirtyTimers = metaView.dirtyTimers
         val pendingDelTimers = metaView.pendingDelTimers
         val knownWorld = metaView.knownWorld
-        val pendingDelWorld = metaView.pendingDelWorld
-        val isWorldDirty = metaView.isWorldDirty
         val isStopwatchDirty = metaView.isStopwatchDirty
 
         val mergedAlarms = LinkedHashMap<String, AlarmRecord>()
@@ -2051,38 +2098,17 @@ class ClockStore(
             }
         }
 
-        val mergedCities = LinkedHashMap<String, WorldCityRecord>()
-        for (remoteCity in remote.world.sortedBy { it.order }) {
-            if (remoteCity.id in pendingDelWorld) continue
-            val validZone = runCatching { ZoneId.of(remoteCity.timeZone) }.getOrNull() ?: continue
-            val record = WorldCityRecord(
-                id = remoteCity.id,
-                city = remoteCity.city,
-                region = remoteCity.region,
-                timeZoneId = validZone.id,
-                sortOrder = mergedCities.size,
-            )
-            mergedCities[record.id] = record
-            persistence.upsertWorldCity(record)
-        }
-        for (localCity in existingCitiesById.values.sortedBy { it.sortOrder }) {
-            if (localCity.id in mergedCities) continue
-            val alreadyMatchZone = mergedCities.values.any {
-                it.city.equals(localCity.city, ignoreCase = true) && it.timeZoneId == localCity.timeZoneId
-            }
-            val keepLocal = !alreadyMatchZone && (localCity.id !in knownWorld || isWorldDirty)
-            if (keepLocal) {
-                val kept = localCity.copy(sortOrder = mergedCities.size)
-                mergedCities[kept.id] = kept
-                persistence.upsertWorldCity(kept)
-            } else {
-                persistence.deleteWorldCity(localCity.id)
-            }
+        val mergedCities = mergeWorldCities(remote.world, currentState.worldCities, metaView)
+        val reportConflict = mergedCities == null && !worldSyncBlocked
+        worldSyncBlocked = mergedCities == null
+        if (mergedCities != null && mergedCities != currentState.worldCities) {
+            val retained = mergedCities.mapTo(mutableSetOf()) { it.id }
+            currentState.worldCities.filterNot { it.id in retained }.forEach { persistence.deleteWorldCity(it.id) }
+            mergedCities.forEach(persistence::upsertWorldCity)
         }
 
         val sortedAlarms = mergedAlarms.values.sortedWith(compareBy<AlarmRecord> { it.hour }.thenBy { it.minute })
         val sortedTimers = mergedTimers.values.sortedByDescending { it.createdAtMs }
-        val sortedCities = mergedCities.values.sortedBy { it.sortOrder }
         val remoteStopwatch = remote.stopwatch
         val shouldApplyRemoteStopwatch = remoteStopwatch != null && !isStopwatchDirty && (
             clearLocalDirty ||
@@ -2112,8 +2138,10 @@ class ClockStore(
             syncedAlarmIds.addAll(remote.alarms.map { it.id })
             syncedTimerIds.clear()
             syncedTimerIds.addAll(remote.timers.map { it.id })
-            syncedWorldCityIds.clear()
-            syncedWorldCityIds.addAll(remote.world.map { it.id })
+            if (mergedCities != null) {
+                syncedWorldCityIds.clear()
+                syncedWorldCityIds.addAll(remote.world.map { it.id })
+            }
             remote.alarms.forEach { remoteAlarm ->
                 if (!clearLocalDirty && remoteAlarm.id in dirtyAlarmIds) {
                     val localRev = alarmRevisions[remoteAlarm.id] ?: 0
@@ -2148,9 +2176,11 @@ class ClockStore(
                 dirtyTimerIds.clear()
                 pendingDeletedAlarmIds.clear()
                 pendingDeletedTimerIds.clear()
+                dirtyStopwatch = false
+            }
+            if (clearWorldDirty && mergedCities != null) {
                 pendingDeletedWorldIds.clear()
                 dirtyWorld = false
-                dirtyStopwatch = false
             }
             if (changed || clearLocalDirty) persistSyncMetaLocked()
         }
@@ -2160,7 +2190,11 @@ class ClockStore(
                 alarms = sortedAlarms,
                 timers = sortedTimers,
                 stopwatch = mergedStopwatch,
-                worldCities = sortedCities,
+                worldCities = mergedCities ?: state.worldCities,
+                screenRevision = state.revisionWithCities(mergedCities ?: state.worldCities),
+                statusBanner = if (reportConflict) {
+                    "World Clock couldn't sync. Check for duplicate cities, invalid time zones or more than $MAX_WORLD_CITIES cities."
+                } else state.statusBanner,
                 nowEpochMs = now,
             )
         }

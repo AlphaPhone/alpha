@@ -1007,6 +1007,104 @@ class TelegramAppTest {
         assertNull(store.uiState.value.status?.qrUrl)
     }
 
+    private fun publicLink(uri: String) =
+        requireNotNull(TelegramIntentParser.parse("android.intent.action.VIEW", uri))
+
+    @Test
+    fun publicLinksPreserveExistingWorkAndDoNotAcknowledgeChatHistory() = runTest {
+        val probe = FakeTelegramProbe().apply { stage = "Authenticated" }
+        val store = TelegramStore(TelegramApiClient(BinderResidentAgentClient(probe, "tg-public")))
+        store.refreshStatusAndData()
+        val link = publicLink("tg://user?id=2&text=Replacement")
+        assertFalse(store.handleDeepLink(link) { false })
+        assertNull(store.uiState.value.activeChatId)
+        assertTrue(store.handleDeepLink(link) { true })
+        assertEquals("user:2", store.uiState.value.loadedChatId)
+        assertEquals("Replacement", store.uiState.value.composerText)
+        store.updateComposer("Owner edit")
+        assertFalse(store.handleDeepLink(link) { true })
+        assertEquals("Owner edit", store.uiState.value.composerText)
+        store.updateComposer("")
+        val media = TelegramPendingMedia(TelegramMediaKind.FILE, "text/plain", "sample.txt", byteArrayOf(1))
+        assertTrue(store.stageMedia(media))
+        assertFalse(store.handleDeepLink(link) { true })
+        assertFalse(store.handleDeepLink(publicLink("tg://resolve?domain=sam_alpha")) { true })
+        assertEquals(media, store.uiState.value.pendingMedia)
+        assertEquals("user:2", store.uiState.value.activeChatId)
+        store.clearPendingMedia()
+        store.refreshStatusAndData()
+        assertTrue(probe.readCalls.isEmpty())
+        assertTrue(probe.sentPayloads.isEmpty())
+        store.openChat("user:2")
+        assertEquals(listOf("user:2@20"), probe.readCalls)
+    }
+
+    @Test
+    fun delayedPublicLookupCannotReplaceOwnerEditsOrFollowAnObsoleteVisit() = runTest {
+        val probe = FakeTelegramProbe().apply { stage = "Authenticated" }
+        val store = TelegramStore(TelegramApiClient(BinderResidentAgentClient(probe, "tg-link-resolve")))
+        store.refreshStatusAndData()
+        store.openChat("user:2", markAsRead = false)
+        var current = true
+        suspend fun resolve(uri: String, during: suspend () -> Unit) {
+            val lookup = kotlinx.coroutines.CompletableDeferred<Unit>()
+            probe.resolveGate = lookup
+            val pending = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                store.handleDeepLink(publicLink(uri)) { current }
+            }
+            assertFalse(pending.isCompleted)
+            during()
+            lookup.complete(Unit)
+            assertFalse(pending.await())
+            assertEquals("user:2", store.uiState.value.activeChatId)
+        }
+        val named = "tg://resolve?domain=sam_alpha&text=For+Sam"
+        resolve(named) { store.updateComposer("Mine") }
+        assertEquals("Mine", store.uiState.value.composerText)
+        store.updateComposer("")
+        resolve(named) {
+            store.updateComposer("Changed my mind")
+            store.updateComposer("")
+        }
+        resolve("tg://resolve?phone=123456789&text=For+Sam") { current = false }
+        current = true
+        resolve(named) {
+            store.setResumed(false)
+            store.setResumed(true)
+            store.refreshStatusAndData()
+        }
+        probe.historyPage = """{"messages":[{"id":42,"chat":"user:55","text":"Fixture"}]}"""
+        assertTrue(store.handleDeepLink(publicLink(named)) { true })
+        assertEquals("user:55", store.uiState.value.loadedChatId)
+        assertEquals("For Sam", store.uiState.value.composerText)
+        assertTrue(probe.readCalls.isEmpty())
+        assertTrue(probe.sentPayloads.isEmpty())
+    }
+
+    @Test
+    fun publicDraftWaitsForLiveHistoryAndNeverReplacesAnEditDuringLoad() = runTest {
+        val probe = FakeTelegramProbe().apply { stage = "Authenticated" }
+        val store = TelegramStore(TelegramApiClient(BinderResidentAgentClient(probe, "tg-link-history")))
+        store.refreshStatusAndData()
+        val link = publicLink("tg://openmessage?user_id=2&text=Incoming")
+        for (edit in listOf(false, true)) {
+            var current = true
+            val history = kotlinx.coroutines.CompletableDeferred<Unit>()
+            probe.historyGate = history
+            val pending = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                store.handleDeepLink(link) { current }
+            }
+            assertTrue(store.uiState.value.loadingMessages)
+            assertEquals("", store.uiState.value.composerText)
+            if (edit) store.updateComposer("Keep") else current = false
+            history.complete(Unit)
+            assertFalse(pending.await())
+            assertEquals(if (edit) "Keep" else "", store.uiState.value.composerText)
+        }
+        assertTrue(probe.readCalls.isEmpty())
+        assertTrue(probe.sentPayloads.isEmpty())
+    }
+
     // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
     @Test
     fun agentNavigationPreservesDraftsAndChecksHistoryWithoutReadingOrSending() = runTest {
@@ -1109,6 +1207,42 @@ class TelegramAppTest {
         assertEquals("", store.uiState.value.searchQuery)
         assertTrue(probe.readCalls.isEmpty())
         assertTrue(probe.sentPayloads.isEmpty())
+    }
+
+    // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+    @Test
+    fun newChatOpensOnlyForTheSameDialogAndUsernameEdit() = runTest {
+        val probe = FakeTelegramProbe().apply { stage = "Authenticated" }
+        val store = TelegramStore(TelegramApiClient(BinderResidentAgentClient(probe, "tg-new-chat")))
+        store.refreshStatusAndData()
+        store.setNewChatDialogOpen(true)
+        store.updateNewChatUsername("@sam_alpha")
+        for (cancel in listOf(true, false)) {
+            val displayed = store.uiState.value
+            val lookup = kotlinx.coroutines.CompletableDeferred<Unit>()
+            probe.resolveGate = lookup
+            val opening = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                store.resolveNewChat(displayed) { true }
+            }
+            assertFalse(opening.isCompleted)
+            if (cancel) {
+                store.setNewChatDialogOpen(false)
+                store.setNewChatDialogOpen(true)
+            } else {
+                store.updateNewChatUsername("@another")
+            }
+            store.updateNewChatUsername("@sam_alpha")
+            lookup.complete(Unit)
+            assertFalse(opening.await())
+            assertFalse(store.resolveNewChat(displayed) { true })
+            assertNull(store.uiState.value.activeChatId)
+            assertTrue(store.uiState.value.newChatDialogOpen)
+            assertEquals("@sam_alpha", store.uiState.value.newChatUsername)
+        }
+        assertTrue(store.resolveNewChat(store.uiState.value) { true })
+        assertEquals("user:55", store.uiState.value.activeChatId)
+        assertFalse(store.uiState.value.newChatDialogOpen)
+        assertEquals("", store.uiState.value.newChatUsername)
     }
 
     @Test
@@ -1333,5 +1467,85 @@ class TelegramAppTest {
 
         unconfiguredStore.refreshStatusAndData(isBackgroundPoll = true)
         assertEquals("Telegram sign-in is not set up on this phone.", unconfiguredStore.uiState.value.errorBanner)
+    }
+
+    @Test
+    fun savedMessagesAgentOpenResolvesOwnerSelfPeerWithoutMarkingReadAndRespectsAuthAndDrafts() = runTest {
+        val probe = FakeTelegramProbe().apply {
+            stage = "Authenticated"
+            userId = 7
+            historyPage = """{"messages":[{"id":50,"chat":"user:7","date":1700000400,"text":"Saved reminder","out":true}]}"""
+        }
+        val client = BinderResidentAgentClient(probe, "tg-saved-open")
+        client.connect()
+        val store = TelegramStore(TelegramApiClient(client))
+        store.refreshStatusAndData()
+
+        val replies = mutableListOf<Triple<Boolean, String?, String?>>()
+        val savedOpen = VerifiedAgentOpen(
+            uri = "alpha://telegram/saved",
+            claimId = "tg-saved-1",
+            ticket = 1,
+            nonce = "n-saved-1",
+            payload = """{"view":"Telegram","target":"saved-messages"}""",
+            replySink = AgentOpenReplySink { _, switched, resultJson, err ->
+                replies.add(Triple(switched, resultJson, err))
+            },
+        )
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.historyGate = gate
+        var current = true
+        val pending = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            store.openSavedMessagesForAgent { current }
+        }
+        assertTrue(store.uiState.value.loadingMessages)
+        assertFalse(requireNotNull(store.uiState.value.activeChat).canPost)
+        current = false
+        gate.complete(Unit)
+        assertFalse(pending.await())
+        assertFalse(requireNotNull(store.uiState.value.activeChat).canPost)
+        assertTrue(TelegramAgentOpenHandler.apply(store, savedOpen))
+        assertEquals(Triple(true, """{"view":"telegram","target":"saved-messages"}""", null), replies.single())
+        assertEquals("user:7", store.uiState.value.activeChatId)
+        assertEquals("user:7", store.uiState.value.loadedChatId)
+        val active = requireNotNull(store.uiState.value.activeChat)
+        assertTrue(store.uiState.value.isSavedMessages(active))
+        assertEquals(TELEGRAM_SAVED_LABEL, active.title)
+        assertTrue(active.canPost)
+        assertTrue(probe.readCalls.isEmpty())
+
+        store.openChat("user:7", markAsRead = false)
+        assertFalse(requireNotNull(store.uiState.value.activeChat).canPost)
+        assertTrue(probe.sentPayloads.isEmpty())
+        store.updateComposer("Unsent personal note")
+        val draftReplies = mutableListOf<Pair<Boolean, String?>>()
+        val blockedOpen = VerifiedAgentOpen(
+            uri = "alpha://telegram/saved-messages",
+            claimId = "tg-saved-2",
+            ticket = 2,
+            nonce = "n-saved-2",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> draftReplies.add(switched to err) },
+        )
+        assertFalse(TelegramAgentOpenHandler.apply(store, blockedOpen))
+        assertEquals(false to ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract.FAIL_NOT_READY, draftReplies.single())
+        assertEquals("Unsent personal note", store.uiState.value.composerText)
+
+        val signedOutProbe = FakeTelegramProbe().apply { stage = "NeedsPhone" }
+        val signedOutClient = BinderResidentAgentClient(signedOutProbe, "tg-saved-out")
+        signedOutClient.connect()
+        val signedOutStore = TelegramStore(TelegramApiClient(signedOutClient))
+        signedOutStore.refreshStatusAndData()
+        val signedOutReplies = mutableListOf<Pair<Boolean, String?>>()
+        val signedOutOpen = VerifiedAgentOpen(
+            uri = "alpha://telegram/saved",
+            claimId = "tg-saved-3",
+            ticket = 3,
+            nonce = "n-saved-3",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> signedOutReplies.add(switched to err) },
+        )
+        assertFalse(TelegramAgentOpenHandler.apply(signedOutStore, signedOutOpen))
+        assertEquals(false to ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract.FAIL_NOT_READY, signedOutReplies.single())
     }
 }

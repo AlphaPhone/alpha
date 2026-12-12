@@ -13,6 +13,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderContextRegistryChannel
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
@@ -67,7 +68,14 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     private var privateReview: AlertDialog? = null
     private var reviewDialog: AlertDialog? = null
     private var displayedState: BrowserUiState? = null
-    private val screenFrames = BrowserScreenFrames()
+    private val tabCards = ScreenPlacements(Unit) { currentScreen() }
+    private val screenFrames = BrowserScreenFrames(
+        visibleTabs = {
+            val bottom = rowViewportBottom()
+            tabCards.visible(Unit) { _, bounds -> bounds.bottom <= bottom }
+        },
+        retainedPage = { if (pageSharing.permitsSelection(it)) webViewPool.retainedPage(it) else null },
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -125,6 +133,9 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             },
         )
 
+        lifecycleScope.launch {
+            transport.ownerSession.collect { store.revokeStaleSearches() }
+        }
         excerptReview = BrowserExcerptReview(webViewPool::readForReview)
         handleIncomingIntent(intent)
 
@@ -155,6 +166,8 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                 BrowserScreen(
                     uiState = uiState,
                     webViewPool = webViewPool,
+                    tabCards = tabCards,
+                    onPageDrawn = screenFrames::pageDrawn,
                     onHomeQueryChange = store::updateHomeQuery,
                     onHomePlaced = { tab, pill, visible ->
                         screenFrames.homePlaced(tab, pill, visible)
@@ -560,7 +573,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         pendingSearch?.cancel()
         if (intent == null) return
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
-            if (!verified.parseTarget()?.firstSegment().equals("search", ignoreCase = true)) {
+            if (verified.parseTarget()?.isBrowserSearch() != true) {
                 BrowserAgentOpenHandler.apply(store, verified)
                 return
             }

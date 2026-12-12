@@ -61,6 +61,7 @@ export function InboxDraftReview({ open, operation, from, to, cc = [], bcc = [],
     <Sheet open={open} onOpenChange={(next) => { if (!next && !confirming) onCancel(); }}>
       <SheetContent
         data-screen-asks=""
+        data-inbox-send-review={operation === "send" && !changed && !repeat && !confirming ? "" : undefined}
         title={title}
         actions={
           <>

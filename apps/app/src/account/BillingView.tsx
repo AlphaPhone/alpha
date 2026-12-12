@@ -2,7 +2,7 @@
 import { Banner, Button, Card, CardTitle, ConfirmDialog, Input, Label, ListGroup, ListRow, Progress, Spinner, StatusDot } from "@repo/ui";
 import { ExternalLink, RefreshCw } from "lucide-react";
 import { useState } from "react";
-import type { Notice as BillingNotice } from "../../gen/app__account__billing.ts";
+import { type Notice as BillingNotice, quiet as billingQuiet } from "../../gen/app__account__billing.ts";
 import { useMachine as useBilling } from "../../gen/app__account__billing.react.ts";
 import type { Notice as ChangeNotice } from "../../gen/app__account__change.ts";
 import { useMachine as useChange } from "../../gen/app__account__change.react.ts";
@@ -15,7 +15,7 @@ import { useMachine as useSession } from "../../gen/app__account__session.react.
 import { untimed } from "../runtime/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import type { PlanOffer } from "@elizaos/cloud";
-import type { InvoiceEntry } from "./bridge.vibe";
+import { authorityOf, type InvoiceEntry } from "./bridge.vibe";
 import { formatDate, planUsageDescription, formatUsdCents, formatUsdMicros } from "./phone.ts";
 import { billingSubscription } from "./profile.vibe";
 import { openInvoiceLink } from "./machines.vibe";
@@ -171,12 +171,14 @@ function OffersAndInvoices({
   runtime,
   offers,
   invoices,
+  signIn,
   offersTicket,
   billing,
 }: {
   readonly runtime: AccountRuntime;
   readonly offers: ReadonlyArray<PlanOffer>;
   readonly invoices: ReadonlyArray<InvoiceEntry>;
+  readonly signIn: number;
   readonly offersTicket: number;
   readonly billing: ReturnType<typeof useBilling>;
 }) {
@@ -223,10 +225,7 @@ function OffersAndInvoices({
                       size="sm"
                       variant="ghost"
                       aria-label={`Open invoice ${inv.number ?? inv.id}`}
-                      onClick={() => {
-                        const url = inv.hostedInvoiceUrl;
-                        if (url) runtime.runFork(openInvoiceLink(url));
-                      }}
+                      onClick={() => { runtime.runFork(openInvoiceLink(inv, offersTicket, signIn)); }}
                     >
                       <ExternalLink aria-hidden className="size-3.5" />
                     </Button>
@@ -309,7 +308,11 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
   const billingTier = managingSubscription?.planKey === "pro_monthly" ? "Pro" : "Plus";
   const localAiActive = shelf.aiMode === "local" && !aiOn(planState);
   const otherTier = billingTier === "Pro" ? "Plus" : "Pro";
-  const billingBusy = billState.visit.open || billState.unsettled || billState.confirm.outcome === "Sent";
+  const offersCurrent = signIn > 0 && sesState.work === "Resting" && sesState.store.status !== "Loading"
+    && billState.offers.status === "Loaded" && shelf.identity !== undefined && authorityOf(shelf.identity) === sesState.authority;
+  const billingBusy = !billingQuiet(billState);
+  // spec/app/account/billing.md, "Coming back to Alpha with a visit open confirms and checks once for that visit"
+  const checkPayment = { type: "checkPayment", now: untimed } as const;
   const changeBusy = chgState.step !== "Idle" || chgState.unsettled || chgState.leave.showing;
   const codesBusy = codeState.redeem.outcome === "Sent" || codeState.apply.outcome === "Sent" || codeState.unsettled;
   const review = billState.review.tag === "PurchaseReview" ? billState.review : undefined;
@@ -424,7 +427,8 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
           variant={billState.notice === "PlanActive" ? "info" : "warn"}
           action={<Button size="sm" variant="ghost" onClick={() => { void billing.send({ type: "dismissNotice" }); }}>Dismiss</Button>}
         >
-          {billingNotices[billState.notice]}
+          {billState.notice === "ConfirmUnknown" && !billState.unsettled && billState.checkout.session !== ""
+            ? "Payment status unconfirmed" : billingNotices[billState.notice]}
         </Banner>
       ) : null}
 
@@ -452,6 +456,15 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
           action={<Button size="sm" variant="secondary" onClick={() => { void billing.send({ type: "stopWaiting", now: untimed }); }}>Check status</Button>}
         >
           Waiting for Stripe…
+        </Banner>
+      ) : billState.confirm.outcome === "Sent" ? (
+        <p role="status" className="text-sm">Checking payment status…</p>
+      ) : billing.can(checkPayment) ? (
+        <Banner
+          variant="info"
+          action={<Button size="sm" variant="secondary" onClick={() => { void billing.send(checkPayment); }}>Check payment status</Button>}
+        >
+          Check the existing checkout without opening Stripe again.
         </Banner>
       ) : null}
 
@@ -482,8 +495,9 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
 
       <OffersAndInvoices
         runtime={runtime}
-        offers={meteredUsage ? shelf.offers : []}
-        invoices={shelf.invoices}
+        offers={meteredUsage && offersCurrent ? shelf.offers : []}
+        invoices={offersCurrent ? shelf.invoices : []}
+        signIn={signIn}
         offersTicket={billState.offers.ticket}
         billing={billing}
       />

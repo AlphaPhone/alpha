@@ -1,14 +1,14 @@
 import { ChevronLeft, ChevronRight, Crop, Ellipsis, FolderInput, Heart, Info, Mail, MessageCircle, Pause, Pencil, Play, RotateCw, Share2, Trash2, Undo2, X } from "lucide-react";
 import { Effect, Exit, type ManagedRuntime } from "effect";
 import { Fragment, useCallback, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode, type RefCallback, type RefObject } from "react";
-import { Button, Mark, Menu, MenuContent, MenuItem, MenuTrigger, Sheet, SheetContent, Slider, Spinner, cn, dockClearance, focusRing, usePortalContainer } from "@repo/ui";
+import { Button, Mark, Menu, MenuContent, MenuItem, MenuTrigger, Sheet, SheetContent, Slider, Spinner, cn, dockClearance, focusRing, usePortalContainer, type SliderProps } from "@repo/ui";
 import { useMachine } from "../../gen/app__photos__viewer.react.ts";
 import { canBeginCrop, canCancelCrop, canCancelEdit, canPlay, canTrim, cancelEdit, cropUnits, maxZoom, panUnits, type Event, type Look, type Pan, type Viewer as ViewerState } from "../../gen/app__photos__viewer.ts";
 import { Machine } from "../../gen/app__photos__viewer.effect.vibe";
 import { taken, type Row } from "./catalog.vibe";
 import { OpenedPhoto, photoEmailAllowed, photoLook, photoMessageType, type EditView, type MediaView } from "./viewer.vibe";
 import { photoLooks } from "../platform/index.vibe";
-import { ClipEditor, type ClipTrimRequest } from "./ClipEditor.tsx";
+import { ClipEditor, clipTenths, type ClipTrimRequest } from "./ClipEditor.tsx";
 import { CropFrame, CropHeader, editFrame, editHeader, editTool } from "./CropFrame.tsx";
 import { trashDaysLabel, trashDaysLeft } from "./Grid.tsx";
 import { headingOf, shallow, useStore } from "../runtime/ui.tsx";
@@ -19,7 +19,7 @@ import { available, type Shell } from "../../gen/app__shell.ts";
 import { fadeIn } from "../shell/ui.tsx";
 import { launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
 import { From } from "../runtime/index.vibe";
-import { bindScreenControlVisit, cameraCaptureDrawn, claimScreenPress, screenFullyVisible, screenMediaVisible, type OwnedScreenFill } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, bindScreenFill, cameraCaptureDrawn, claimScreenPress, screenControlVisit, screenFullyVisible, screenMediaVisible, type OwnedScreenFill } from "../assistant/screen-dom.ts";
 import { thinCameraReturn, thinScreenConfirmation, thinScreenDestination } from "../assistant/thin-web-screen.ts";
 
 const filters: readonly Look[] = ["Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir"];
@@ -270,7 +270,7 @@ type ViewerControlHandlers = {
   readonly control: (label: string, event: Event, icon: React.ReactNode, consequence?: "none") => React.ReactNode;
 };
 
-function ViewerActionBars({ runtime, state, showing, chrome, positionId, canSeekClip, seek, before, after, inTrash, allows, action, editAction, control, offersClipOpening, offersStillOpening, thinClip, clipOpening, stillPreview, keepInfoButton, infoLabel, openInfoLayer, videoSound }: ViewerControlHandlers & {
+function ViewerActionBars({ runtime, state, showing, chrome, positionId, canSeekClip, seek, positionThumb, before, after, inTrash, allows, action, editAction, control, offersClipOpening, offersStillOpening, thinClip, clipOpening, stillPreview, keepInfoButton, infoLabel, openInfoLayer, videoSound }: ViewerControlHandlers & {
   readonly runtime: Props["runtime"];
   readonly state: ViewerState;
   readonly showing: boolean;
@@ -278,6 +278,7 @@ function ViewerActionBars({ runtime, state, showing, chrome, positionId, canSeek
   readonly positionId: string;
   readonly canSeekClip: boolean;
   readonly seek: (position: number) => void;
+  readonly positionThumb: NonNullable<SliderProps["thumbProps"]>;
   readonly before: number | undefined;
   readonly after: number | undefined;
   readonly inTrash: boolean;
@@ -293,12 +294,13 @@ function ViewerActionBars({ runtime, state, showing, chrome, positionId, canSeek
 }) {
   return (
     <>
-      {!state.editing && showing && state.kind === "Clip" && <div className={cn("pointer-events-auto mx-4 mb-2 shrink-0 rounded-xl bg-background/80 p-3 text-sm motion-safe:transition-opacity", !chrome && hiddenChrome)}>
+      {!state.editing && showing && state.kind === "Clip" && <div data-screen-withheld={chrome ? undefined : ""}
+        className={cn("pointer-events-auto mx-4 mb-2 shrink-0 rounded-xl bg-background/80 p-3 text-sm motion-safe:transition-opacity", !chrome && hiddenChrome)}>
         <label htmlFor={positionId} className="sr-only">Video position</label>
         <AtPosition runtime={runtime}>{(position) => <>
-          <Slider id={positionId} aria-label="Video position" min={0} max={Math.max(1, state.duration)} step={1} value={position}
-            aria-valuetext={`${clipTime(position)} of ${clipTime(state.duration)}`} disabled={!canSeekClip}
-            onValueChange={(value) => seek(value)} />
+          <Slider id={positionId} thumbProps={positionThumb} aria-label="Video position" min={0} max={Math.max(1, state.duration)} step={1} value={position}
+            aria-valuetext={`${(position / 10).toFixed(1)} of ${(state.duration / 10).toFixed(1)} seconds`} disabled={!canSeekClip}
+            onValueChange={seek} />
           <div className="flex items-center gap-3">
             <span aria-live="off" className="flex-1 tabular-nums">{clipTime(position)} / {clipTime(state.duration)}</span>
             {allows(toggleMute) && <Button ref={videoSound.bind} variant="ghost" className="h-11 rounded-full bg-foreground/15 px-4 font-normal"
@@ -311,7 +313,8 @@ function ViewerActionBars({ runtime, state, showing, chrome, positionId, canSeek
           </div>
         </>}</AtPosition>
       </div>}
-      {!state.editing && showing && <div role="toolbar" aria-label="Photo controls" className={cn("pointer-events-auto relative flex shrink-0 justify-around gap-0.5 px-4 pt-2 pb-3 motion-safe:transition-opacity before:pointer-events-none before:absolute before:inset-x-0 before:-top-7 before:bottom-0 before:-z-10 before:bg-linear-to-t before:from-background/80 before:from-70% before:to-transparent", !chrome && hiddenChrome)}>
+      {!state.editing && showing && <div role="toolbar" aria-label="Photo controls" data-screen-withheld={chrome ? undefined : ""}
+        className={cn("pointer-events-auto relative flex shrink-0 justify-around gap-0.5 px-4 pt-2 pb-3 motion-safe:transition-opacity before:pointer-events-none before:absolute before:inset-x-0 before:-top-7 before:bottom-0 before:-z-10 before:bg-linear-to-t before:from-background/80 before:from-70% before:to-transparent", !chrome && hiddenChrome)}>
         {before !== undefined && allows({ type: "swipe", neighbour: before }) && <Button className="sr-only focus:not-sr-only" variant="ghost" size="icon" aria-label="Previous photo" onClick={() => action({ type: "swipe", neighbour: before })}><ChevronLeft /></Button>}
         {!inTrash && control(state.favourite ? "Remove from favorites" : "Favorite", { type: "toggleFavourite" }, <Heart className={state.favourite ? "fill-current" : undefined} />, "none")}
         {!inTrash && allows({ type: "startEdit" }) && <Button variant="ghost" size="icon" aria-label={state.kind === "Clip" ? "Edit video" : "Edit photo"}
@@ -349,7 +352,7 @@ function ViewerHeader({ state, clipEditor, showing, chrome, returnGrid, bindBorr
   readonly canEditClip: boolean;
 }) {
   return (
-    <div className={state.editing ? "contents" : cn(viewerTop, launcherTop, !chrome && "opacity-0 focus-within:opacity-100")}>
+    <div data-screen-withheld={chrome ? undefined : ""} className={state.editing ? "contents" : cn(viewerTop, launcherTop, !chrome && "opacity-0 focus-within:opacity-100")}>
       <header data-host-chrome="" className={cn("motion-safe:transition-opacity", clipEditor ? "flex shrink-0 items-center gap-2 bg-foreground/[0.066667] px-3 pt-3 pb-2" : state.editing ? editHeader : cn("pointer-events-auto flex min-h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:gap-1.5", launcherInnerHeader), !chrome && hiddenChrome)}>
         <Button ref={clipCancel ? bindClipCancel : bindBorrowedBack ?? returnGrid?.bind} variant="ghost" size="icon" className={clipEditor ? "size-11" : state.editing ? undefined : "size-13 rounded-tile in-data-[alpha-launcher]:size-11"} aria-label={backLabel}
           data-alpha-thin-control={clipCancel ? "photos-clip-viewer" : stillCancel ? "photos-still-viewer" : bindBorrowedBack ? "" : returnGrid?.layer}
@@ -448,6 +451,7 @@ function PlayClipButton({ state, chrome, replay, canPlayOrPause, originalPlaybac
 }) {
   return (
     <Button ref={originalPlaybackRef} data-alpha-thin-control={originalPlaybackRef === undefined ? undefined : ""}
+      data-screen-withheld={state.playing && !chrome ? "" : undefined}
       variant="ghost" size="icon" className={cn("absolute top-1/2 left-1/2 z-20 size-18 -translate-1/2 rounded-full bg-background/70 font-normal text-foreground hover:bg-background/80 motion-safe:transition-opacity", state.playing && !chrome && hiddenChrome)}
       disabled={!canPlayOrPause && !replay} aria-label={state.playing ? "Pause video" : replay ? "Replay video" : "Play video"} onClick={ownerPlayback}>
       {state.playing ? <Pause className="size-7" /> : <Play className="size-7 fill-current" />}
@@ -471,9 +475,58 @@ function bindViewerInfo(
   });
 }
 
+function clipSoundControl({ runtime, standalone, soundReady, soundVisit, mountedClip }: {
+  readonly runtime: Props["runtime"];
+  readonly standalone: boolean;
+  readonly soundReady: boolean;
+  readonly soundVisit: { readonly clipEditVisit: string; readonly muted: boolean };
+  readonly mountedClip: (control: HTMLElement) => ClipEditSource | undefined;
+}): VideoSoundControl {
+  const sendMute = (current?: (live: ViewerState) => boolean) =>
+    runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(toggleMute, From.owner, current)));
+  const prepareSound = (button: HTMLButtonElement) => {
+    const source = soundReady ? mountedClip(button) : undefined;
+    if (!source) return undefined;
+    const drawn = (live: ViewerState, muted: boolean) => source.currentClip(live) && live.openedBy === "Owner"
+      && !live.editing && !live.info && live.chrome && !live.unavailable && live.muted === muted && source.viewer.contains(button)
+      && screenFullyVisible(button) && source.player.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && source.player.muted === muted
+      && button.getAttribute("aria-pressed") === String(muted) && button.getAttribute("aria-label") === muteLabel(muted);
+    const current = (live: ViewerState) => drawn(live, soundVisit.muted);
+    const before = source.read();
+    if (!before || !current(before)) return undefined;
+    return {
+      run: async () => Exit.isSuccess(await sendMute(current)),
+      confirmed: () => {
+        const live = source.read();
+        return live !== undefined && drawn(live, !soundVisit.muted);
+      },
+    };
+  };
+  return {
+    ready: soundReady,
+    thin: standalone && soundReady,
+    bind: (button) => {
+      if (!button || !soundReady) return undefined;
+      if (!standalone) return bindScreenControlVisit(button, soundVisit);
+      return thinScreenConfirmation(button, JSON.stringify(soundVisit), async (press) => {
+        const plan = prepareSound(button);
+        const attempt: { done?: Promise<boolean> } = {};
+        if (!plan || !press(() => { attempt.done = plan.run(); })) return false;
+        return await attempt.done === true ? plan.confirmed : false;
+      });
+    },
+    press: (button) => {
+      if (!claimScreenPress(button, async () => {
+        const plan = prepareSound(button);
+        return plan !== undefined && await plan.run() ? plan.confirmed : false;
+      })) void sendMute();
+    },
+  };
+}
+
 function useClipThinBindings({
   runtime, state, current, mediaShelf, videoRef, viewerRef, showing, clipEditor, inTrash, backToCamera, borrowed,
-  canEditClip, preview, edited, standalone, stillScreenAllowed, chrome, decodingLoaded, allows, replay, toggle, scrub,
+  canEditClip, preview, edited, standalone, stillScreenAllowed, chrome, decodingLoaded, allows, replay, toggle, scrub, seek,
 }: {
   readonly runtime: Props["runtime"];
   readonly state: ViewerState;
@@ -497,6 +550,7 @@ function useClipThinBindings({
   readonly replay: boolean;
   readonly toggle: () => Promise<boolean> | undefined;
   readonly scrub: ReturnType<typeof useScrub>;
+  readonly seek: (position: number) => void;
 }) {
   const showingClip = showing && state.kind === "Clip" && !inTrash;
   const borrowedClip = showingClip && borrowed && decodingLoaded;
@@ -566,48 +620,43 @@ function useClipThinBindings({
       return (await finished) === true ? () => exact(!state.playing) : false;
     });
   };
+  const canSeekClip = state.duration > 0 && allows({ type: "seek", position: 0 });
+  const positionReady = canSeekClip && ownerLibraryClip && libraryClipLayer === "photos-clip-viewer"
+    && chrome && !state.info && decodingLoaded && !state.playing && !state.unavailable;
+  const positionVisit = useMemo(() => positionReady ? { clipEditVisit, duration: state.duration } : false,
+    [positionReady, clipEditVisit, state.duration]);
+  const bindPosition: RefCallback<HTMLSpanElement> = (thumb) => {
+    if (!thumb) return undefined;
+    const release = bindScreenControlVisit(thumb, positionVisit);
+    if (!positionVisit) return release;
+    const unbind = bindScreenFill(thumb, (text) => {
+      const position = clipTenths(text);
+      const source = mountedClip(thumb);
+      if (!source || position === undefined || !allows({ type: "seek", position })) return undefined;
+      const { player, viewer, read } = source;
+      const drawn = (expected: number) => {
+        const live = read();
+        return live !== undefined && live.chrome && !live.info && !live.editing && !live.unavailable && !live.playing
+          && live.duration === positionVisit.duration && live.position === expected && screenControlVisit(thumb) === positionVisit
+          && viewer.contains(thumb) && screenFullyVisible(thumb)
+          && thumb.getAttribute("aria-valuenow") === String(expected) && player.paused && !player.seeking
+          && player.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && player.currentSrc === player.src;
+      };
+      if (!drawn(state.position) || !Number.isFinite(player.duration) || position / 10 > player.duration) return undefined;
+      return {
+        apply: () => seek(position),
+        confirmed: () => drawn(position) && Math.abs(player.currentTime - position / 10) < 0.05,
+        waitForReadback: true,
+      };
+    });
+    return () => { unbind(); release(); };
+  };
+  const positionThumb = {
+    ref: bindPosition, "data-screen-fully-visible": "", "data-alpha-thin-control": standalone && positionReady ? "" : undefined,
+  } satisfies SliderProps["thumbProps"];
   const soundReady = (ownerLibraryClip || borrowedClip) && originalClip && chrome && !state.info && decodingLoaded && allows(toggleMute);
   const soundVisit = useMemo(() => ({ clipEditVisit, muted: state.muted }), [clipEditVisit, state.muted]);
-  const sendMute = (current?: (live: ViewerState) => boolean) =>
-    runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(toggleMute, From.owner, current)));
-  const prepareSound = (button: HTMLButtonElement) => {
-    const source = soundReady ? mountedClip(button) : undefined;
-    if (!source) return undefined;
-    const drawn = (live: ViewerState, muted: boolean) => source.currentClip(live) && live.openedBy === "Owner"
-      && !live.editing && !live.info && live.chrome && !live.unavailable && live.muted === muted && source.viewer.contains(button)
-      && screenFullyVisible(button) && source.player.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && source.player.muted === muted
-      && button.getAttribute("aria-pressed") === String(muted) && button.getAttribute("aria-label") === muteLabel(muted);
-    const current = (live: ViewerState) => drawn(live, soundVisit.muted);
-    const before = source.read();
-    if (!before || !current(before)) return undefined;
-    return {
-      run: async () => Exit.isSuccess(await sendMute(current)),
-      confirmed: () => {
-        const live = source.read();
-        return live !== undefined && drawn(live, !soundVisit.muted);
-      },
-    };
-  };
-  const videoSound: VideoSoundControl = {
-    ready: soundReady,
-    thin: standalone && soundReady,
-    bind: (button) => {
-      if (!button || !soundReady) return undefined;
-      if (!standalone) return bindScreenControlVisit(button, soundVisit);
-      return thinScreenConfirmation(button, JSON.stringify(soundVisit), async (press) => {
-        const plan = prepareSound(button);
-        const attempt: { done?: Promise<boolean> } = {};
-        if (!plan || !press(() => { attempt.done = plan.run(); })) return false;
-        return await attempt.done === true ? plan.confirmed : false;
-      });
-    },
-    press: (button) => {
-      if (!claimScreenPress(button, async () => {
-        const plan = prepareSound(button);
-        return plan !== undefined && await plan.run() ? plan.confirmed : false;
-      })) void sendMute();
-    },
-  };
+  const videoSound = clipSoundControl({ runtime, standalone, soundReady, soundVisit, mountedClip });
   const runEdit = (event: ClipEditEvent, currentDraft?: (live: ViewerState) => boolean) =>
     runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(event, From.owner, currentDraft)));
   const screenEdits = stillScreenAllowed && !state.secure && (!standalone || ordinaryOwnerClip && thinEditReady);
@@ -714,8 +763,8 @@ function useClipThinBindings({
     }, clipEditVisit);
   };
   return {
-    thinClip, thinEditReady, thinOpeningReady, canPlayOrPause, canPreview,
-    originalPlayback, playbackWitness, bindPlayback, clipCancel, bindClipCancel, videoSound,
+    thinClip, thinEditReady, thinOpeningReady, canPlayOrPause, canPreview, canSeekClip,
+    originalPlayback, playbackWitness, bindPlayback, clipCancel, bindClipCancel, videoSound, positionThumb,
     ownerCrop: ownerPress({ type: "crop" }), cropControl: bindEdit({ type: "crop" }),
     ownerRotate: ownerPress({ type: "rotate" }), rotateControl: bindEdit({ type: "rotate" }),
     ownerTrim, prepareTrim, pressReceipt: screenEdits,
@@ -906,12 +955,12 @@ function MediaViewerOpen({
     : decoding === undefined ? "Loading…" : state.unavailable ? "Preview failed" : state.save.outcome === "Refused" ? "Not saved" : undefined;
   const edited = preview !== undefined && preview.revision === state.preview.revision && state.editing && !state.unavailable ? preview : undefined;
   const {
-    thinClip, thinEditReady, thinOpeningReady, canPlayOrPause, canPreview,
-    originalPlayback, playbackWitness, bindPlayback, clipCancel, bindClipCancel, videoSound,
+    thinClip, thinEditReady, thinOpeningReady, canPlayOrPause, canPreview, canSeekClip,
+    originalPlayback, playbackWitness, bindPlayback, clipCancel, bindClipCancel, videoSound, positionThumb,
     ownerCrop, cropControl, ownerRotate, rotateControl, ownerTrim, prepareTrim, pressReceipt,
   } = useClipThinBindings({
     runtime, state, current, mediaShelf, videoRef, viewerRef, showing, clipEditor, inTrash, backToCamera, borrowed,
-    canEditClip, preview, edited, standalone, stillScreenAllowed, chrome, decodingLoaded: decoding?.loaded === true, allows, replay, toggle, scrub,
+    canEditClip, preview, edited, standalone, stillScreenAllowed, chrome, decodingLoaded: decoding?.loaded === true, allows, replay, toggle, scrub, seek,
   });
   const clipOpening = `${state.open}:${state.read.ticket}:${state.preview.revision + (clipEditor ? 0 : 1)}`;
   const offersClipOpening = thinClip === "photos-clip-viewer" && chrome && current.item?.kind === "video";
@@ -997,7 +1046,6 @@ function MediaViewerOpen({
   const originalPlaybackRef = originalPlayback && playbackWitness !== undefined ? bindPlayback : undefined;
   const playOverlay = showing && state.kind === "Clip" && !state.editing
     ? <PlayClipButton state={state} chrome={chrome} replay={replay} canPlayOrPause={canPlayOrPause} originalPlaybackRef={originalPlaybackRef} ownerPlayback={ownerPlayback} /> : undefined;
-  const canSeekClip = state.duration > 0 && allows({ type: "seek", position: 0 });
   return (
     <div ref={syncVideoPlaying} role={clipEditor ? "group" : undefined} aria-label={clipEditor ? "Edit video" : name} data-alpha-subview={clipEditor ? "photos-clip-editor" : state.editing ? "photos-editor" : "photos-viewer"}
       data-alpha-thin-layer={thinClip ?? thinStill ?? borrowedStill} data-alpha-thin-ready={thinOpeningReady ? clipOpening : stillReady}
@@ -1028,7 +1076,7 @@ function MediaViewerOpen({
         offersStillRotate={offersStillRotate} stillEditReady={stillEditReady} stillPreview={stillPreview} attachCrop={attachCrop}
         cropTarget={cropTarget} openCrop={openCrop} swatchSource={swatchSource} action={action} />}
       <ViewerActionBars runtime={runtime} state={state} showing={showing} chrome={chrome} positionId={positionId} canSeekClip={canSeekClip}
-        seek={seek} before={before} after={after} inTrash={inTrash} allows={allows} action={action} editAction={editAction} control={control}
+        seek={seek} positionThumb={positionThumb} before={before} after={after} inTrash={inTrash} allows={allows} action={action} editAction={editAction} control={control}
         offersClipOpening={offersClipOpening} offersStillOpening={offersStillOpening} thinClip={thinClip} clipOpening={clipOpening}
         stillPreview={stillPreview} keepInfoButton={keepInfoButton} infoLabel={infoLabel} openInfoLayer={openInfoLayer} videoSound={videoSound} />
       </div>

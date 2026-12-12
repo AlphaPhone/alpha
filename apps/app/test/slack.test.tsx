@@ -49,7 +49,7 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     world.slack.messages.set("T1/C1", [
       message("1700000003.000100", "Reply in the thread", { threadTs: "1700000002.000100" }),
       message("1700000002.000100", "Can you review the mockups?", { replyCount: 1, latestReply: "1700000003.000100" }),
-      message("1700000001.600000", "Thanks <@U2>, see <https://alpha.phone/specs|Specs>", { user: "U1", userName: "owner", own: true }),
+      message("1700000001.600000", "Thanks <@U2> and <@USLACKBOT>, see <https://alpha.phone/specs|Specs>", { user: "U1", userName: "owner", own: true }),
       message("1700000001.300000", "See <https://alpha.phone/specs|Specs> &amp; ping <!here>", {
         reactions: [
           { name: "white_check_mark", count: 2, mine: false },
@@ -135,8 +135,8 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     expect(shownText()).toContain("Specs (https://alpha.phone/specs) & ping @here");
     expect(world.slack.marked).toEqual(["C1@1700000002.000100"]);
     // spec/app/slack/index.md, "A mention reads as the person the workspace's directory names, as the label Slack gave it until then, and never as their member id; only a person the directory found opens a profile"
-    await vi.waitFor(() => expect([saying("Thanks"), saying("Morning")]).toEqual(["Thanks @Ana Lima, see Specs (https://alpha.phone/specs)", "Morning @Ben Ito and @unknown member"]));
-    expect({ asked: [...world.slack.userLookups].sort(), opensUnknown: button("@unknown member") }).toEqual({ asked: ["u2", "u3", "u8"], opensUnknown: undefined });
+    await vi.waitFor(() => expect([saying("Thanks"), saying("Morning")]).toEqual(["Thanks @Ana Lima and @Slackbot, see Specs (https://alpha.phone/specs)", "Morning @Ben Ito and @unknown member"]));
+    expect({ asked: [...world.slack.userLookups].sort(), opensUnknown: button("@unknown member") }).toEqual({ asked: ["u2", "u3", "u8", "uslackbot"], opensUnknown: undefined });
     await press("@Ben Ito");
     await vi.waitFor(() => expect(shownText()).toContain("@ben"));
     await pressOnTop("Message");
@@ -145,7 +145,7 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await press(/^#design/);
     // spec/app/slack/index.md, "The phone asks the agent's directory about each member a shown message mentions once per workspace, and keeps its answer"
     await vi.waitFor(() => expect(saying("Morning")).toBe("Morning @Ben Ito and @unknown member"));
-    expect(world.slack.userLookups).toHaveLength(3);
+    expect(world.slack.userLookups).toHaveLength(4);
     const slackScroller = document.querySelector<HTMLElement>('[role="region"][aria-label="#design messages"]');
     expect(slackScroller).not.toBeNull();
     if (slackScroller) {
@@ -182,10 +182,10 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await drawn(() => document.querySelector('article[aria-label^="owner at "] button[aria-label="Message actions"]')?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
     await drawn(() => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((one) => one.textContent === "Edit")?.click());
     const channelEditor = document.querySelector<HTMLTextAreaElement>('[data-alpha-slack-conversation] textarea[aria-label="Message #design"]');
-    expect(channelEditor?.value).toBe("Thanks @Ana Lima, see <https://alpha.phone/specs|Specs>");
-    await fill("Message #design", "Thanks again @Ana Lima, see <https://alpha.phone/specs|Specs>");
+    expect(channelEditor?.value).toBe("Thanks @Ana Lima and @Slackbot, see <https://alpha.phone/specs|Specs>");
+    await fill("Message #design", "Thanks again @Ana Lima and @Slackbot, see <https://alpha.phone/specs|Specs>");
     await press("Save edit");
-    await vi.waitFor(() => expect(world.slack.messages.get("T1/C1")?.find((one) => one.ts === "1700000001.600000")).toMatchObject({ text: "Thanks again <@U2>, see <https://alpha.phone/specs|Specs>", edited: true }));
+    await vi.waitFor(() => expect(world.slack.messages.get("T1/C1")?.find((one) => one.ts === "1700000001.600000")).toMatchObject({ text: "Thanks again <@U2> and <@USLACKBOT>, see <https://alpha.phone/specs|Specs>", edited: true }));
     await fill("Message #design", "Looking now");
     await sendSlack(composerSend);
     await vi.waitFor(() => expect(world.slack.posted).toEqual([{ channel: "C1", text: "Looking now" }]));
@@ -992,5 +992,29 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await vi.waitFor(() => expect(shownText()).toContain("Connect Slack"));
     expect(shownText()).not.toContain("Slack unreachable");
     expect(button(/^Back/)).toBeUndefined();
+  });
+
+  it("opens a Slack system DM by its peer and keeps similarly named people and channels separate", async () => {
+    const world = { ...scene(), phone: true };
+    world.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" }];
+    world.slack.conversations.set("T1", [
+      conversation("D1", { kind: "direct", title: "USLACK", peer: "USLACK" }),
+      conversation("D2", { kind: "direct", name: "USLACKBOT", title: "USLACKBOT", peer: "USLACKBOT", unread: 1 }),
+      conversation("D3", { kind: "direct", title: "USLACKBOT", peer: "U8" }),
+      conversation("D4", { kind: "direct", title: "constructor", peer: "U9" }),
+      conversation("C1", { name: "uslackbot", title: "uslackbot" }),
+    ]);
+    world.slack.messages.set("T1/D2", [message("1700000002.000100", "Welcome <@USLACK> and <@USLACKBOT|Helper>", {
+      user: "USLACKBOT", userName: "USLACKBOT",
+    })]);
+    const { alpha } = await openSlackOnPhone(world, () => expect(button(/^Slackbot/)).toBeDefined());
+    for (const label of [/^USLACKBOT/, /^constructor/, /^#uslackbot/]) expect(button(label)).toBeDefined();
+    await fill("Search Slack", "Welcome");
+    await later(alpha, 500);
+    await vi.waitFor(() => expect(button(/^Slackbot.*Welcome/)).toBeDefined());
+    await press(/^Slackbot.*Welcome/);
+    await vi.waitFor(() => expect(saying("Welcome")).toBe("Welcome @Slack and @Helper"));
+    await vi.waitFor(() => expect(world.slack.marked).toContain("D2@1700000002.000100"));
+    expect(button("@Helper")).toBeUndefined();
   });
 });

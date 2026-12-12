@@ -4,6 +4,9 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.alphaphone.AlphaAgentService;
+import ai.alphacompute.alphaphone.AlphaMapsNavigationRelay;
+import ai.alphacompute.alphaphone.BuildConfig;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentSocketClient;
 import ai.eliza.os.agent.ChannelPolicy;
@@ -381,6 +384,45 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
             assertEquals(List.of("/api/conversations/conv-2/messages/stream:Carry on"), resumed.replies);
             assertTrue(resumed.errors.isEmpty());
         }
+
+        if (!BuildConfig.ALPHA_CORE_HEADLESS) return;
+        var owner = new AlphaAgentService.Session(2L, "second");
+        assertTrue(AlphaOverlayReset.begin(app, owner, () -> true));
+        RecordingListener reset = new RecordingListener();
+        try (var client = new AlphaOverlayChatClient(app, reset, null, null, null, () -> owner)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            CountDownLatch fresh = reset.resetLatch();
+            client.sendPrompt("Start fresh after restart", null, false, false, null, null);
+            assertTrue(fresh.await(5, TimeUnit.SECONDS));
+
+            assertTrue(AlphaOverlayReset.begin(app, owner, () -> true));
+            client.startNewConversation();
+            client.activateConversation(new AlphaOverlayChatClient.ConversationSummary("conv-2", "room-2", "Earlier", 1L), 2L);
+            CountDownLatch history = reset.resetLatch();
+            client.sendPrompt("Reopened from history", null, false, false, null, null);
+            assertTrue(history.await(5, TimeUnit.SECONDS));
+
+            assertTrue(AlphaOverlayReset.begin(app, owner, () -> true));
+            client.startNewConversation();
+            client.adoptConversation("conv-2");
+            CountDownLatch handoff = reset.resetLatch();
+            client.sendPrompt("Continue the handoff", null, false, false, null, null);
+            assertTrue(handoff.await(5, TimeUnit.SECONDS));
+        }
+        try (var client = new AlphaOverlayChatClient(app, reset, null, null, null, () -> owner)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            CountDownLatch latest = reset.resetLatch();
+            client.sendPrompt("Resume latest", null, false, false, null, null);
+            assertTrue(latest.await(5, TimeUnit.SECONDS));
+        }
+        assertEquals(List.of(
+            "/api/conversations/conv-3/messages/stream:Start fresh after restart",
+            "/api/conversations/conv-2/messages/stream:Reopened from history",
+            "/api/conversations/conv-2/messages/stream:Continue the handoff",
+            "/api/conversations/conv-3/messages/stream:Resume latest"
+        ), reset.replies);
+        assertTrue(reset.errors.isEmpty());
+        assertEquals(3, createCount.get());
     }
 
     @Test
@@ -481,6 +523,7 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
     public void non404HttpErrorsDoNotResetConversationOrRetry() throws Exception {
         AtomicInteger createCount = new AtomicInteger();
         List<String> streamPaths = new CopyOnWriteArrayList<>();
+        var sent = new CopyOnWriteArrayList<JSONObject>();
         List<Integer> statuses = List.of(200, 401, 402, 429, 500, 200);
         AtomicInteger turnIndex = new AtomicInteger();
         AgentChannel channel = newMultiConversationChannel(
@@ -496,7 +539,7 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
                     );
                 }
                 return new StreamResponse(status, null, null);
-            }
+            }, sent
         );
         assertTrue(channel.open(1L, "non-404-token", Path.of("/tmp/non404.sock")));
         RecordingListener listener = new RecordingListener();
@@ -512,6 +555,8 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
 
             assertEquals(1, createCount.get());
             assertEquals(6, streamPaths.size());
+            assertEquals(prompts.size(), sent.stream().map(body -> body.optString("clientMessageId"))
+                .filter(key -> !key.isBlank()).distinct().count());
             for (String streamPath : streamPaths) {
                 assertEquals("/api/conversations/conv-1/messages/stream", streamPath);
             }
@@ -528,9 +573,11 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
         }
     }
 
+    // spec/app/assistant/index.md, "Story: Ask Alpha something"
+    // spec/app/assistant/reply.md, "Story: Know what my agent changed"
     @Test
-    public void transientProviderAndTransportFailuresRetryOnceSilentlyAndSucceed() throws Exception {
-        List<StreamResponse> transientFirstResponses = List.of(
+    public void admittedFailuresNeverResubmitEvenBeforeAnyTextOrVisibleActivity() throws Exception {
+        List<StreamResponse> admitted = List.of(
             new StreamResponse(
                 200,
                 "data: " + new JSONObject()
@@ -567,11 +614,16 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
                     .put("failureKind", "timeout")
                     + "\n\n",
                 null
-            )
+            ),
+            new StreamResponse(
+                200,
+                "data: " + new JSONObject().put("type", "done").put("fullText", "")
+                    .put("failureKind", "provider_issue").put("planAction", "retry")
+                    .put("cutOffEffect", "applied") + "\n\n", null)
         );
 
-        for (int i = 0; i < transientFirstResponses.size(); i++) {
-            StreamResponse firstFailure = transientFirstResponses.get(i);
+        for (int i = 0; i < admitted.size(); i++) {
+            StreamResponse firstFailure = admitted.get(i);
             AtomicInteger createCount = new AtomicInteger();
             List<String> streamPaths = new CopyOnWriteArrayList<>();
             AtomicInteger attempts = new AtomicInteger();
@@ -598,13 +650,134 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
                 CountDownLatch latch = listener.resetLatch();
                 client.sendPrompt("Check weather " + i, null, false, false, null, null);
                 assertTrue("case " + i, latch.await(5, TimeUnit.SECONDS));
-                assertEquals("case " + i, 2, attempts.get());
-                assertEquals("case " + i, List.of("Recovered-" + i), listener.replies);
-                assertTrue("case " + i, listener.errors.isEmpty());
-                for (String delta : listener.deltas) {
-                    assertFalse("case " + i, delta.contains("Bad Gateway"));
-                }
+                assertEquals("case " + i, 1, attempts.get());
+                assertTrue("case " + i, listener.replies.isEmpty());
+                assertEquals("case " + i, 1, listener.structuredErrors.size());
+                var error = listener.structuredErrors.get(0);
+                assertEquals("Only the provider refusal names manual draft recovery", i == 0, error.retryable());
+                assertEquals(switch (i) {
+                    case 0 -> AlphaOverlayChatClient.PROVIDER_ISSUE_ERROR;
+                    case 4 -> "Done · reply cut off";
+                    default -> "Alpha couldn’t confirm the result. Check the conversation before sending again.";
+                }, error.message());
             }
+        }
+    }
+
+    // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+    // spec/app/assistant/reply.md, "Story: Know what my agent changed"
+    @Test
+    public void interruptedStreamUsesOnlySettledWordsAndNeverReplaysOrCompletesAsSuccess() throws Exception {
+        String unknown = "Alpha couldn’t confirm the result. Check the conversation before sending again.";
+        String settled = "data: {\"type\":\"token\",\"fullText\":\"Already shown.\"}\n\n";
+        String draft = "data: {\"type\":\"token\",\"text\":\"Draft\",\"provisional\":true}\n\n";
+        String failed = "data: {\"type\":\"done\",\"failureKind\":\"timeout\",\"fullText\":\"Draft\"}\n\n";
+        String applied = "data: {\"type\":\"done\",\"failureKind\":\"provider_issue\","
+            + "\"cutOffEffect\":\"applied\",\"fullText\":\"Draft\"}\n\n";
+        String serverError = "data: {\"type\":\"error\",\"code\":\"SERVER_ERROR\",\"message\":\"The turn failed\"}\n\n";
+        String done = "data: {\"type\":\"done\",\"fullText\":\"Confirmed\"}\n\n";
+        record Interrupted(String stream, String expected) {}
+        for (var item : List.of(
+            new Interrupted("", unknown),
+            new Interrupted("data: {\"type\":\"done\",\"fullText\":\"Draft", unknown),
+            new Interrupted(draft + failed, unknown),
+            new Interrupted(draft + applied + done, "Done · reply cut off"),
+            new Interrupted(settled + failed, "Already shown.\n\n" + unknown),
+            new Interrupted(settled + serverError, "Already shown.\n\n" + unknown),
+            new Interrupted(settled, "Already shown.\n\n" + unknown)
+        )) {
+            var sent = new CopyOnWriteArrayList<String>();
+            var channel = newMultiConversationChannel(new AtomicInteger(), sent,
+                (path, prompt) -> new StreamResponse(200, item.stream(), null));
+            assertTrue(channel.open(1L, "interrupted", Path.of("/tmp/overlay-interrupted.sock")));
+            var listener = new RecordingListener();
+            try (var client = new AlphaOverlayChatClient(app, listener)) {
+                client.streamTurn(channel, "conv-1", "{}".getBytes(StandardCharsets.UTF_8), null, false,
+                    new AlphaOverlayChatClient.StreamedReply("Send"), 2_000L);
+                assertEquals(1, sent.size());
+                assertEquals(List.of(new AlphaOverlayChatClient.TurnError(item.expected(), false,
+                    AlphaOverlayChatClient.ErrorAction.NONE)), listener.structuredErrors);
+                assertTrue(listener.replies.isEmpty());
+                assertEquals(item.stream().startsWith(settled) ? List.of("Already shown.") : List.of(), listener.deltas);
+            } finally {
+                channel.retire(1L);
+            }
+        }
+    }
+
+    // spec/app/assistant/index.md, "A restart or a reload ends the turn in flight as losing the agent does, and posts nothing again"
+    @Test
+    public void replacementBeforeRetryCannotInheritAPreparedTurnOrItsAttachment() throws Exception {
+        for (boolean missing : List.of(false, true)) {
+            var listener = new RecordingListener();
+            var sent = new CopyOnWriteArrayList<JSONObject>();
+            var created = new AtomicInteger();
+            var channel = newMultiConversationChannel(created, new CopyOnWriteArrayList<>(), (path, text) -> missing
+                ? new StreamResponse(404, null, "{\"error\":\"not_found\"}")
+                : inferenceUnavailable(), sent);
+            assertTrue(channel.open(1L, "first", Path.of("/tmp/before-retry.sock")));
+            try (var client = new AlphaOverlayChatClient(app, listener)) {
+                client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+                client.setTransientRetryBackoffMsForTest(1L);
+                client.setMapsNavigationRelayOpenerForTest((resident, conversation, headers) -> new AlphaMapsNavigationRelay.Session() {
+                    @Override public boolean isActive() { return false; }
+                    @Override public String offerId() { return ""; }
+                    @Override public void close() {
+                        if (resident.retire(1L)) resident.open(2L, "next", Path.of("/tmp/after-retry.sock"));
+                    }
+                });
+                var chosen = new AlphaOverlayAttachments.AttachmentItem("chosen", "picked.png", "image/png", "YWJj", true);
+                client.sendPrompt("Describe this", null, false, false, null, null, List.of(chosen), "", () -> false, null);
+                assertTrue(listener.settled.get().await(5, TimeUnit.SECONDS));
+                assertEquals(2L, channel.policy().servingEpoch());
+                assertEquals(1, created.get());
+                assertEquals(1, sent.size());
+                assertEquals("YWJj", sent.get(0).getJSONArray("images").getJSONObject(0).getString("data"));
+                assertTrue(listener.replies.isEmpty());
+                assertEquals(List.of(AlphaOverlayChatClient.AGENT_STARTING_UP), listener.errors);
+            } finally {
+                channel.retire(2L);
+            }
+        }
+    }
+
+    @Test
+    public void explicitAppOpeningFromHomeKeepsTheOwnerTextAndExcludesLauncherContent() throws Exception {
+        var home = new AlphaOverlayChatClient.ScreenSnapshot("com.google.android.apps.nexuslauncher", "Home",
+            "https://example.com/private", false, false, "Private launcher text", 1, 42);
+        try (var client = new AlphaOverlayChatClient(app, new RecordingListener())) {
+            for (String prompt : List.of("Open Calendar", "show my Photos!", "OPEN Settings.")) {
+                var payload = client.existingTurnPayload(prompt, home, true, List.of(), "");
+                assertEquals(prompt, payload.getString("text"));
+                assertFalse(payload.has("images"));
+                var context = payload.getJSONObject("metadata").getJSONObject("overlayContext");
+                assertEquals(home.packageName, context.getString("packageName"));
+                assertFalse(context.has("webUri"));
+            }
+            for (String prompt : List.of("Open Calendar then Notes", "Open Back", "Show my itinerary", "Open the selected file")) {
+                assertTrue(client.existingTurnPayload(prompt, home, true, List.of(), "").getString("text")
+                    .contains("Private launcher text"));
+            }
+            assertTrue(client.existingTurnPayload("Open Calendar", externalWindow(), true, List.of(), "")
+                .getString("text").contains("Private summary"));
+        }
+    }
+
+    @Test
+    public void homeAppRequestStillCannotRetryAfterTheSourceIsWithdrawn() throws Exception {
+        var listener = new RecordingListener();
+        var sent = new CopyOnWriteArrayList<JSONObject>();
+        var channel = retryChannel(sent, () -> listener.seeScreen = false);
+        var home = new AlphaOverlayChatClient.ScreenSnapshot("com.android.launcher3", "Home", null,
+            false, false, "Private launcher text", 1, 42);
+        try (var client = new AlphaOverlayChatClient(app, listener)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            client.setTransientRetryBackoffMsForTest(1L);
+            client.sendPrompt("Open Calendar", home, true, false, null, null, () -> true, null);
+            assertTrue(listener.settled.get().await(5, TimeUnit.SECONDS));
+            assertEquals(1, sent.size());
+            assertEquals("Open Calendar", sent.get(0).getString("text"));
+            assertEquals(List.of("I couldn’t see the active app screen. Reopen Ask Alpha and try again."), listener.replies);
         }
     }
 
@@ -673,6 +846,9 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
                     attached ? List.of(chosen) : List.of(), "", () -> listener.seeScreen, null);
                 assertTrue(listener.settled.get().await(5, TimeUnit.SECONDS));
                 assertEquals(2, sent.size());
+                String key = sent.get(0).getString("clientMessageId");
+                assertFalse(key.isBlank());
+                assertEquals(key, sent.get(1).getString("clientMessageId"));
                 assertEquals(List.of("Recovered"), listener.replies);
                 assertTrue(listener.errors.isEmpty());
                 for (JSONObject payload : sent) {
@@ -694,11 +870,15 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
             false, false, "Private summary", 1, 42);
     }
 
+    private static StreamResponse inferenceUnavailable() {
+        return new StreamResponse(503, "{\"error\":\"INFERENCE_UNAVAILABLE\"}", null);
+    }
+
     private static AgentChannel retryChannel(List<JSONObject> sent, Runnable afterFirst) throws Exception {
         var channel = newMultiConversationChannel(new AtomicInteger(), new CopyOnWriteArrayList<>(), (path, text) -> {
             if (sent.size() == 1) {
                 afterFirst.run();
-                return new StreamResponse(200, "data: {\"type\":\"done\",\"fullText\":\"\",\"failureKind\":\"timeout\"}\n\n", null);
+                return inferenceUnavailable();
             }
             return new StreamResponse(200, "data: {\"type\":\"done\",\"fullText\":\"Recovered\"}\n\n", null);
         }, sent);
@@ -784,7 +964,7 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
     }
 
     @Test
-    public void consecutiveTransientFailuresStopAfterSingleRetryWithCleanMessage() throws Exception {
+    public void unavailableInferenceBeforeAdmissionStopsAfterOneRetry() throws Exception {
         AtomicInteger createCount = new AtomicInteger();
         List<String> streamPaths = new CopyOnWriteArrayList<>();
         AtomicInteger attempts = new AtomicInteger();
@@ -793,15 +973,7 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
             streamPaths,
             (reqPath, promptText) -> {
                 attempts.incrementAndGet();
-                return new StreamResponse(
-                    200,
-                    "data: " + new JSONObject()
-                        .put("type", "error")
-                        .put("code", "ECONNRESET")
-                        .put("message", "read ECONNRESET")
-                        + "\n\n",
-                    null
-                );
+                return inferenceUnavailable();
             }
         );
         assertTrue(channel.open(1L, "double-transient", Path.of("/tmp/double-transient.sock")));
@@ -824,6 +996,8 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
         List<StreamResponse> gatewayResponses = List.of(
             new StreamResponse(502, "<html>502 Bad Gateway</html>", null),
             new StreamResponse(503, null, null),
+            new StreamResponse(503, "{\"error\":\"INFERENCE_UNAVAILABLE\",\"actionResults\":[{}]}", null),
+            new StreamResponse(502, "{\"code\":\"ECONNRESET\"}", null),
             new StreamResponse(504, null, null)
         );
         List<String> unsafeStreams = List.of(
@@ -964,11 +1138,7 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
             (reqPath, promptText) -> {
                 attempts.incrementAndGet();
                 firstAttemptFinished.countDown();
-                return new StreamResponse(
-                    200,
-                    "data: " + new JSONObject().put("type", "error").put("code", "ECONNRESET") + "\n\n",
-                    null
-                );
+                return inferenceUnavailable();
             }
         );
         assertTrue(channel.open(1L, "cancel-backoff", Path.of("/tmp/cancel-backoff.sock")));
@@ -988,6 +1158,40 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
             assertTrue(listener.errors.isEmpty());
             assertTrue(listener.replies.isEmpty());
         }
+    }
+
+    // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+    @Test
+    public void historyUsesOnlyRecordedFailureFieldsAndNeverRevivesAnUnconfirmedDraft() throws Exception {
+        var rows = new JSONArray()
+            .put(new JSONObject().put("role", "user").put("text", "My request").put("failureKind", "timeout").put("timestamp", 77L))
+            .put(new JSONObject().put("role", "assistant").put("failureKind", "insufficient_credits")
+                .put("cloudCode", "allowance_exhausted").put("text", "").put("timestamp", 88L))
+            .put(new JSONObject().put("role", "assistant").put("failureKind", "aborted")
+                .put("abortCause", "client_left").put("text", "Private draft"))
+            .put(new JSONObject().put("role", "assistant").put("failureKind", "aborted")
+                .put("abortCause", "restart").put("text", "Settled."))
+            .put(new JSONObject().put("role", "assistant").put("failureKind", "timeout")
+                .put("text", "Private draft").put("cutOffEffect", "applied"))
+            .put(new JSONObject().put("role", "assistant").put("failureKind", "limit_reached")
+                .put("message", "Private diagnostic").put("retryAfterMs", 75_000L))
+            .put(new JSONObject().put("role", "assistant").put("text", "Confirmed.").put("createdAt", 99L));
+        var messages = AlphaOverlayChatClient.parseConversationMessages(new JSONObject().put("messages", rows));
+        assertEquals(7, messages.size());
+        assertEquals("My request", messages.get(0).text());
+        assertEquals(77L, messages.get(0).createdAtMs());
+        assertTrue(messages.get(0).failure() == null);
+        assertEquals("Alpha Cloud couldn’t authorize this reply.", messages.get(1).text());
+        assertEquals(88L, messages.get(1).createdAtMs());
+        assertEquals(AlphaOverlayChatClient.ErrorAction.OPEN_SETTINGS_ACCOUNT, messages.get(1).failure().action());
+        assertEquals(AlphaOverlayChatClient.TURN_ABORTED_ERROR, messages.get(2).text());
+        assertEquals("Settled.\n\n" + AlphaOverlayChatClient.TURN_ABORTED_ERROR, messages.get(3).text());
+        assertEquals("Alpha couldn’t confirm the result. Check the conversation before sending again.", messages.get(4).text());
+        assertEquals(AlphaOverlayChatClient.RATE_LIMIT_ERROR, messages.get(5).text());
+        for (var message : messages.subList(1, 6)) assertFalse(message.failure().retryable());
+        assertEquals("Confirmed.", messages.get(6).text());
+        assertEquals(99L, messages.get(6).createdAtMs());
+        assertTrue(messages.get(6).failure() == null);
     }
 
     @Test
@@ -1068,7 +1272,10 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
                         StandardCharsets.UTF_8
                     );
                     JSONObject body = new JSONObject(reqBodyJson);
-                    if (sent != null) sent.add(body);
+                    if (sent != null) {
+                        assertEquals("applied", payload.getJSONObject("headers").getString("x-eliza-device-cut-off-effect"));
+                        sent.add(body);
+                    }
                     StreamResponse resp = handler.handle(reqPath, body.optString("text", ""));
                     StringBuilder frames = new StringBuilder();
                     frames.append(new JSONObject().put("id", id).put("stream", "response").put("status", resp.status())).append('\n');
