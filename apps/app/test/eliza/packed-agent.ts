@@ -5,7 +5,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { Effect } from "effect";
-import { afterAll } from "vitest";
+import { afterAll, onTestFinished } from "vitest";
 
 interface UdsCallAnswer {
   readonly status: number;
@@ -71,25 +71,30 @@ export function startOfflineLocalAgent(stateDir: string, launchFile: string, pre
         HTTP_PROXY: "http://127.0.0.1:1",
         HTTPS_PROXY: "http://127.0.0.1:1",
       },
-      stdio: ["pipe", "pipe", "pipe"],
+      stdio: ["pipe", "ignore", "ignore"],
     },
   );
-  let stderr = "";
-  child.stderr?.setEncoding("utf8").on("data", (d: string) => { stderr += d; });
   const exited = new Promise<number | null>((done) => child.once("close", (code) => done(code)));
   child.stdin?.end(`${JSON.stringify({ version: 1, token, epoch: Date.now() })}\n`);
-  return {
-    socket,
-    token,
-    exited,
-    stop: async () => {
-      if (child.exitCode === null && child.signalCode === null) {
-        child.kill("SIGTERM");
+  let stopping: Promise<void> | undefined;
+  const terminate = async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGTERM");
+      const deadline = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      }, 3000);
+      try {
         await exited;
+      } finally {
+        clearTimeout(deadline);
       }
-      void stderr;
-    },
+    } else {
+      await exited;
+    }
   };
+  const stop = () => stopping ??= terminate();
+  onTestFinished(stop);
+  return { socket, token, exited, stop };
 }
 
 function exchangeSocket(socket: string, frame: object, onLine: (line: Record<string, unknown>) => boolean, signal?: AbortSignal): Promise<void> {

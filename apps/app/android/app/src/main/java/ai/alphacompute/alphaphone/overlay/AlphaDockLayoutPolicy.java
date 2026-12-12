@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.ipc.AlphaIpcContract;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.view.Gravity;
@@ -23,7 +24,7 @@ final class AlphaDockLayoutPolicy {
     static final int BOTTOM_NAV_CLEARANCE_DP = 64;
     static final int EDGE_MARGIN_DP = 12;
     static final int CAMERA_TOP_MARGIN_DP = 76;
-    static final int DEFAULT_BOTTOM_MARGIN_DP = 8;
+    static final int DEFAULT_BOTTOM_MARGIN_DP = AlphaIpcContract.DOCK_BOTTOM_MARGIN_DP;
     static final int SWIPE_UP_THRESHOLD_DP = 32;
     static final int SWIPE_DOWN_STOW_THRESHOLD_DP = 24;
     static final float SWIPE_UP_FLICK_DP_PER_SEC = 520f;

@@ -1021,8 +1021,9 @@ request still reads the controls from the current drawing.
 In Contacts, Phone, Messages, Files, Maps and Photos, the number in a row
 control counts from the start of the current ordered list, even after the
 owner scrolls past position 60. Only fully visible rows may be offered.
-The limit on controls in a single offer still applies. The owner app checks
-the same row and position again before acting. Core can describe public
+Rows behind the resting Ask Alpha bar or the owner's keyboard are
+unavailable. The limit on controls in a single offer still applies. The
+owner app checks the same row and position again before acting. Core can describe public
 selections such as the active Recents filter while keeping personal row
 contents and field values private.
 
@@ -1429,9 +1430,10 @@ which no other control is. A turn sent while a review card waits in Ask
 Alpha for the owner's yes, the cards that turn carries for the agent to
 decide, describes no answer: the question's buttons are then described as
 any consequential control is, so a yes decides the card it names and never
-also the question behind it. A control the native Notes list offers is
-never an answer, since that offer carries no consequence. The model below
-takes whether a control answers the question in front as the phone's
+also the question behind it. The native Notes list asks no question, so
+none of its controls is an answer. New note still needs review when it
+carries a consequence. The model below takes whether a control answers
+the question in front as the phone's
 reading of the view gives it, and states only what a waiting card does to
 it.
 

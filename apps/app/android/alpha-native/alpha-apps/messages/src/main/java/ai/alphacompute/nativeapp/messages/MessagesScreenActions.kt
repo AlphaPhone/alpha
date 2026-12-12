@@ -37,7 +37,7 @@ internal class MountedMessageRow(
     val list: MountedMessageList,
     val thread: MessageThread,
     val position: Int,
-    val stillDrawn: () -> Boolean,
+    val stillDrawn: (Float) -> Boolean,
 )
 internal class MountedReadThread(
     val visit: ReadConversationVisit,
@@ -92,7 +92,7 @@ internal data class MessageScreenAnchors(
     val search: DrawnSearchPill<MessagesUiState>? = null,
 )
 
-internal class MessagesScreenMounts {
+internal class MessagesScreenMounts(val rowViewportBottom: () -> Float) {
     val drawn = MutableStateFlow(MessageScreenAnchors())
     private var presented: MessagesScreenFrame? = null
     val searchPills = SearchPillFrames<MessagesUiState> { it.searchQuery }
@@ -100,7 +100,8 @@ internal class MessagesScreenMounts {
     fun frame(state: MessagesUiState?): MessagesScreenFrame? {
         val search = searchPills.capture(state?.takeIf { it.activeThreadId == null && it.newChatDraft == null })
         val placement = drawn.value
-        val rows = placement.rows.filterValues { it.list === placement.list?.mount && it.stillDrawn() }
+        val bottom = rowViewportBottom()
+        val rows = placement.rows.filterValues { it.list === placement.list?.mount && it.stillDrawn(bottom) }
         val anchors = placement.copy(search = search, rows = rows)
         return state?.let { visible ->
             presented?.takeIf { it.state === visible && it.anchors == anchors } ?: MessagesScreenFrame(visible, anchors)
@@ -298,7 +299,7 @@ private suspend fun MessagesStore.openDrawnReadThread(
         val drawn = mounts.drawn.value
         val list = drawn.list
         drawn.foreground === foreground && list != null && list.mount === row.list && list.query == before.searchQuery
-            && drawn.rows[row.position] === row && row.stillDrawn() && drawn.newChat == null && drawn.readThread == null
+            && drawn.rows[row.position] === row && row.stillDrawn(mounts.rowViewportBottom()) && drawn.newChat == null && drawn.readThread == null
     } ?: return false
     fun receipt(state: MessagesUiState, anchors: MessageScreenAnchors): Boolean? {
         if (state.readConversationVisit !== visit || state.activeThread !== visit.thread || state.searchQuery != visit.query

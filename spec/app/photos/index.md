@@ -119,7 +119,7 @@ answered; the tab, whether Memory is selected, the filter, search and album, and
 the grid's size; the items listed, those of them Alpha's camera took, those
 that are favourites, the albums listed and those of them the owner made, and
 the Camera capture admitted for the Viewer; the selection; the capture or
-selection whose album choices are being read, with that read's ticket;
+selection whose album choices are being read, with that read's ticket and status;
 whether the image chooser is open, with its ticket; the albums' dialog and
 change; and the run of changes. None of it is kept through a restart:
 the phone holds the library.
@@ -130,7 +130,8 @@ type Photos = {
   library: R::Read, locked: bool, paging: bool, more: bool, revision: int,
   tab: Tab, memory: bool, filter: Filter, query: str, album: int, density: Density,
   rows: Set[int], mine: Set[int], starred: Set[int], albums: Set[int], made: Set[int], cameraItem: int,
-  selecting: bool, selected: Set[int], cameraAlbum: int, cameraAlbumTicket: int, choosingImage: bool, imageChoice: int,
+  selecting: bool, selected: Set[int], cameraAlbum: int, cameraAlbumTicket: int, cameraAlbumStatus: R::Status,
+  choosingImage: bool, imageChoice: int,
   shelf: AL::Shelf, job: C::Run,
 }
 
@@ -152,7 +153,8 @@ pure val initial: Photos = {
   library: R::unread, locked: false, paging: false, more: false, revision: 0,
   tab: Library, memory: true, filter: Everything, query: "", album: 0, density: Regular,
   rows: Set(), mine: Set(), starred: Set(), albums: Set(), made: Set(), cameraItem: 0,
-  selecting: false, selected: Set(), cameraAlbum: 0, cameraAlbumTicket: 0, choosingImage: false, imageChoice: 0,
+  selecting: false, selected: Set(), cameraAlbum: 0, cameraAlbumTicket: 0, cameraAlbumStatus: R::Idle,
+  choosingImage: false, imageChoice: 0,
   shelf: AL::initial, job: C::initial,
 }
 
@@ -187,14 +189,14 @@ pure def albumItems(s: Photos): Set[int] = if (s.cameraAlbum == 0) s.selected el
 ### What the simulator tries
 
 ```quint
-pure val photoValues = Set(1, 2, 3)
+pure val photoValues = Set(0, 1, 2, 3)
 pure val cameraItemValues = Set(0, 1, 2, 3)
 pure val albumValues = Set(1, 2)
 pure val choicesValues = Set(Set(), Set(1), Set(1, 2))
 pure val choiceValues = Set(0, 1, 2, 3)
 pure val rowsValues = Set(Set(), Set(1), Set(1, 2), Set(2, 3))
 pure val ownedValues = Set(Set(), Set(1), Set(3))
-pure val madeValues = Set(Set(), Set(2))
+pure val madeValues = Set(Set(), Set(1), Set(2))
 pure val starredValues = Set(Set(), Set(1), Set(1, 2))
 pure val itemsValues = Set(Set(1), Set(1, 2), Set(3))
 pure val doneValues = Set(Set(), Set(1))
@@ -231,6 +233,7 @@ It opens only in the browser, while the owner is looking at the Library tab
 on an unlocked device with no selection, no dialog and no other chooser
 open. Each opening takes a new ticket, and only the owner closes the
 chooser, with the current ticket, so an earlier chooser's answer is refused.
+Leaving the Library for Albums or Memory dismisses it.
 Saving prepares a JPEG copy up to
 2048 pixels on its longest side. Scanning hands the original to the scan
 review and saves no photo. Neither changes anything until an owner chooses.
@@ -244,7 +247,7 @@ pure def openImageChoice(s: Photos, browser: bool, by: Actor): Photos =
   { ...s, choosingImage: true, imageChoice: s.imageChoice + 1 }
 
 pure def canCloseImageChoice(s: Photos, choice: int, by: Actor): bool =
-  by == Owner and s.visible and not(s.secure) and s.choosingImage and choice == s.imageChoice
+  by == Owner and s.visible and not(s.secure) and not(s.locked) and s.tab == Library and s.choosingImage and choice == s.imageChoice
 
 pure def closeImageChoice(s: Photos, choice: int, by: Actor): Photos = { ...s, choosingImage: false }
 ```
@@ -392,7 +395,7 @@ pure def sometimesNoVideos(s: Photos): bool = s.visible and s.access.grant == P:
 ### The owner can be sent to Settings
 
 ```quint
-pure def sometimesSettingsNeeded(s: Photos): bool = s.visible and P::needsSettings(s.access) and s.access.grant == P::Denied
+pure def sometimesSettingsNeeded(s: Photos): bool = canOpenSettings(s, Owner) and s.access.grant == P::Denied
 ```
 
 ## Story: See what Alpha took without library access
@@ -449,7 +452,8 @@ first's, or one holding anything not older, means the library moved, and
 the first page is read again. A selection keeps only the items still
 listed, and "Add to album" closes when none of its selection is left.
 A failed read clears the grid, its selection and its dialogs, and stops
-unsent changes. Retry starts from the first page of the same tab, album
+unsent changes. If the Albums list fails, its old cards are cleared too.
+Retry starts from the first page of the same tab, album
 and filter.
 
 When Camera opens its last capture, Photos can admit that exact phone item
@@ -484,7 +488,8 @@ pure def listed(s: Photos, ticket: int, ok: bool, rows: Set[int], owned: Set[int
   val kept = s.selected.intersect(whole)
   val capture = admittedCameraItem(s, cameraItem, owned)
   val expired = if (s.cameraItem == capture) List() else dropCamera(s)
-  if (not(ok)) emit(dropCamera(s), forgetting(false, answered))
+  val failed = forgetting(false, answered)
+  if (not(ok)) emit(dropCamera(s), if (items) failed else { ...failed, albums: Set(), made: Set() })
   else if (s.paging and (revision != s.revision or not(allOlder(rows, s.rows)))) listing(List(), answered)
   else emit(expired, {
     ...answered, rows: whole, mine: own, starred: stars, cameraItem: capture, albums: if (items) s.albums else shown,
@@ -499,7 +504,8 @@ pure def stepAPageKeepsWhatWasListed(before: Photos, via: str, after: Photos): b
 
 pure def stepFailedReadClearsTheGrid(before: Photos, via: str, after: Photos): bool =
   ((via == "listed" or via == "lockedOut") and after.library.status == R::Failed)
-    implies (after.rows.size() == 0 and not(after.selecting) and not(after.more) and after.shelf.dialog == AL::NoDialog)
+    implies (after.rows.size() == 0 and not(after.selecting) and not(after.more) and after.shelf.dialog == AL::NoDialog
+      and (not(showsItems(after)) implies (after.albums.size() == 0 and after.made.size() == 0)))
 ```
 
 The grid reads small previews separately for the rows near the viewport.
@@ -587,14 +593,14 @@ pure def canShowTab(s: Photos, tab: Tab, by: Actor): bool =
 
 pure def showTab(s: Photos, tab: Tab, by: Actor): Done =
   listing(List(), {
-    ...s, tab: tab, memory: false, album: 0, filter: Everything, query: "",
+    ...s, tab: tab, memory: false, choosingImage: false, album: 0, filter: Everything, query: "",
     rows: Set(), mine: Set(), starred: Set(), selecting: false, selected: Set(),
   })
 
 pure def canShowMemory(s: Photos, by: Actor): bool =
   by == Owner and s.visible and not(s.secure) and not(s.locked) and not(s.memory) and s.shelf.dialog == AL::NoDialog
 
-pure def showMemory(s: Photos, by: Actor): Photos = { ...s, memory: true }
+pure def showMemory(s: Photos, by: Actor): Photos = { ...s, memory: true, choosingImage: false }
 ```
 
 ### The owner, or the agent, narrows the Library to favourites, videos, or a search, without changing it
@@ -672,7 +678,8 @@ pure def alwaysTheOwnersAlbumsAreListed(s: Photos): bool = s.made.subseteq(s.alb
 Leaving Photos, the phone locking or Alpha going to the background hide it;
 the requests of a run not yet sent are stopped, and a read on its way is
 answered too late to be shown. The shell shows Photos from the lock screen
-only with the captures the camera took there.
+only with the captures the camera took there. The secure visit clears any
+previous album list.
 
 ```quint
 pure def canHideView(s: Photos, by: Actor): bool = by == Phone and s.visible
@@ -683,7 +690,8 @@ pure def canShowView(s: Photos, secure: bool, only: Set[int], by: Actor): bool =
 
 pure def showView(s: Photos, secure: bool, only: Set[int], by: Actor): Done =
   if (secure)
-    listing(List(), { ...s, visible: true, locked: false, secure: true, only: only, tab: Library, memory: false, album: 0, filter: Everything, query: "" })
+    listing(List(), { ...s, visible: true, locked: false, secure: true, only: only, tab: Library, memory: false,
+      album: 0, albums: Set(), made: Set(), filter: Everything, query: "" })
   else listing(List(), { ...s, visible: true, locked: false, secure: false, only: Set(), memory: true })
 
 pure def alwaysNothingShownWhileHidden(s: Photos): bool =
@@ -704,9 +712,29 @@ pure def libraryChanged(s: Photos, by: Actor): Done = listing(List(), s)
 ### The library can be empty, a search find nothing, and a read be loading or fail
 
 ```quint
-pure def sometimesEmpty(s: Photos): bool = s.visible and s.library.status == R::Loaded and P::allows(s.access) and s.rows.size() == 0
+pure def emptyLibraryGrid(s: Photos): bool =
+  unlocked(s) and not(s.memory) and s.tab == Library and s.library.status == R::Loaded and s.rows.size() == 0
 
-pure def sometimesNothingFound(s: Photos): bool = s.filter == Matching and s.library.status == R::Loaded and s.rows.size() == 0
+pure def sometimesEmpty(s: Photos): bool =
+  emptyLibraryGrid(s) and s.access.grant == P::Granted and s.filter == Everything
+
+pure def sometimesLimitedEmpty(s: Photos): bool =
+  emptyLibraryGrid(s) and s.access.grant == P::Limited and s.filter == Everything
+
+pure def sometimesNothingFound(s: Photos): bool = emptyLibraryGrid(s) and s.filter == Matching
+
+pure val eval_witness_sometimesEmpty = (
+  ("accessIs", P::Granted, true, Phone), ("showTab", Library, Owner),
+  ("listed", 2, true, Set(), Set(), Set(), 0, 1, false, Set(), Phone))
+
+pure val eval_witness_sometimesLimitedEmpty = (
+  ("accessIs", P::Limited, true, Phone), ("showTab", Library, Owner),
+  ("listed", 2, true, Set(), Set(), Set(), 0, 1, false, Set(), Phone))
+
+pure val eval_witness_sometimesNothingFound = (
+  ("accessIs", P::Granted, true, Phone), ("showTab", Library, Owner),
+  ("narrow", Matching, "beach", Owner),
+  ("listed", 3, true, Set(), Set(), Set(), 0, 1, false, Set(), Phone))
 
 pure def sometimesLoading(s: Photos): bool = s.visible and s.library.status == R::Loading and s.filter == Favorites
 
@@ -720,10 +748,9 @@ pure def sometimesPaged(s: Photos): bool = s.paging and s.library.status == R::L
 
 pure val eval_witness_sometimesPaged = (
   ("accessIs", P::Granted, false, Phone),
-  ("showView", false, Set(), Phone),
-  ("listed", 1, true, Set(1), Set(1), Set(), 0, 1, true, Set(), Phone),
+  ("listed", 1, true, Set(2, 3), Set(3), Set(), 0, 1, true, Set(), Phone),
   ("loadMore", Owner),
-  ("listed", 2, true, Set(2), Set(2), Set(), 0, 1, false, Set(), Phone),
+  ("listed", 2, true, Set(1), Set(1), Set(), 0, 1, false, Set(), Phone),
 )
 ```
 
@@ -740,7 +767,7 @@ Anything else needs the phone unlocked, which the shell asks for with
 
 ```quint
 pure def alwaysTheLockScreenListsOnlyItsSession(s: Photos): bool =
-  s.secure implies (s.rows.subseteq(s.only) and s.tab == Library and s.album == 0 and s.filter == Everything
+  s.secure implies (s.rows.subseteq(s.only) and s.tab == Library and s.album == 0 and s.albums.size() == 0 and s.filter == Everything
     and not(s.selecting) and s.shelf.dialog == AL::NoDialog and s.job.left.size() == 0)
 ```
 
@@ -748,6 +775,12 @@ pure def alwaysTheLockScreenListsOnlyItsSession(s: Photos): bool =
 
 ```quint
 pure def sometimesSecureListed(s: Photos): bool = s.secure and s.visible and s.rows.size() > 0 and not(P::allows(s.access))
+
+pure def sometimesSecureWithAccess(s: Photos): bool = s.secure and s.visible and s.rows.size() > 0 and P::allows(s.access)
+
+pure val eval_witness_sometimesSecureWithAccess = (
+  ("accessIs", P::Granted, true, Phone), ("hideView", Phone), ("showView", true, Set(1), Phone),
+  ("listed", 2, true, Set(1, 2), Set(1), Set(), 0, 1, false, Set(), Phone))
 ```
 
 ## Story: Select photos
@@ -870,13 +903,17 @@ pure def sendNext(s: Photos, items: Set[int], by: Actor): Done =
 
 ### A request ends as the phone answers it, item by item; when the run is over the grid is read again
 
+Only a confirmed move to Recently deleted retires a Camera capture.
+A declined Android confirmation leaves the capture in place even if the
+reply also names the item.
+
 ```quint
 pure def canChanged(s: Photos, attempt: int, done: Set[int], stale: Set[int], by: Actor): bool =
   by == Phone and C::canAnswered(s.job, attempt, done, stale)
 
 pure def changed(s: Photos, attempt: int, done: Set[int], stale: Set[int], declined: bool, known: bool, by: Actor): Done =
   val r = C::answered(s.job, attempt, done, stale, declined, known)
-  val result = if (known and s.job.change == C::Trash and done.contains(s.cameraItem)) clearCameraVisit(s) else s
+  val result = if (known and not(declined) and s.job.change == C::Trash and done.contains(s.cameraItem)) clearCameraVisit(s) else s
   if (C::running(r)) emit(List(), { ...result, job: r }) else listing(List(), { ...result, job: r })
 ```
 
@@ -977,19 +1014,22 @@ remains an owner action.
 
 In standalone Photos, Ask Alpha can press Add to album over the owner's
 nonempty grid selection, then press the chooser's Cancel to return to that
-same grid and selection. Opening only reads the available albums. The
+same grid and selection. Opening only reads the available albums. Until
+that read succeeds, Photos offers neither a cached album nor New album.
+If it fails, the owner can close the chooser and try again. The
 screen offer gives the fixed action labels and keeps the photos, album
 names and album choices with the owner.
 
 ```quint
 pure def canNewAlbum(s: Photos, by: Actor): bool =
-  by == Owner and unlocked(s) and fresh(s) and AL::canOpenDialog(s.shelf, AL::NewAlbum, 0)
-    and ((s.shelf.dialog == AL::NoDialog and s.tab == Albums and s.album == 0) or s.shelf.dialog == AL::ChooseAlbum)
+  by == Owner and unlocked(s) and s.library.status == R::Loaded and AL::canOpenDialog(s.shelf, AL::NewAlbum, 0)
+    and ((s.shelf.dialog == AL::NoDialog and s.tab == Albums and s.album == 0) or (s.shelf.dialog == AL::ChooseAlbum and s.cameraAlbumStatus == R::Loaded))
 
 pure def newAlbum(s: Photos, by: Actor): Photos = { ...s, shelf: AL::openDialog(s.shelf, AL::NewAlbum, 0) }
 
 pure def canRenameAlbum(s: Photos, by: Actor): bool =
-  by == Owner and unlocked(s) and fresh(s) and s.album != 0 and not(s.selecting) and AL::canOpenDialog(s.shelf, AL::RenameAlbum, s.album)
+  by == Owner and unlocked(s) and s.library.status == R::Loaded and s.album != 0 and s.made.contains(s.album)
+    and not(s.selecting) and AL::canOpenDialog(s.shelf, AL::RenameAlbum, s.album)
     and s.shelf.dialog == AL::NoDialog
 
 pure def renameAlbum(s: Photos, by: Actor): Photos = { ...s, shelf: AL::openDialog(s.shelf, AL::RenameAlbum, s.album) }
@@ -999,13 +1039,13 @@ pure def canDeleteAlbum(s: Photos, by: Actor): bool = canRenameAlbum(s, by)
 pure def deleteAlbum(s: Photos, by: Actor): Photos = { ...s, shelf: AL::openDialog(s.shelf, AL::DeleteAlbum, s.album) }
 
 pure def canChooseAlbum(s: Photos, by: Actor): bool =
-  by == Owner and unlocked(s) and fresh(s) and s.selecting and s.selected.size() > 0 and AL::canOpenDialog(s.shelf, AL::ChooseAlbum, 0)
+  by == Owner and unlocked(s) and s.library.status == R::Loaded and s.selecting and s.selected.size() > 0 and AL::canOpenDialog(s.shelf, AL::ChooseAlbum, 0)
     and s.shelf.dialog == AL::NoDialog
 
 pure def chooseAlbum(s: Photos, by: Actor): Done =
   val ticket = s.cameraAlbumTicket + 1
   emit(List(ReadCameraAlbums({ photo: 0, ticket: ticket })),
-    { ...s, cameraAlbumTicket: ticket, shelf: AL::openDialog(s.shelf, AL::ChooseAlbum, 0) })
+    { ...s, cameraAlbumTicket: ticket, cameraAlbumStatus: R::Loading, shelf: AL::openDialog(s.shelf, AL::ChooseAlbum, 0) })
 
 pure def canCloseDialog(s: Photos, by: Actor): bool = by == Owner and AL::canCloseDialog(s.shelf)
 
@@ -1016,7 +1056,8 @@ pure def closeDialog(s: Photos, by: Actor): Photos = { ...s, cameraAlbum: 0, she
 
 The owner opens the album chooser for the exact Camera capture in the
 Viewer. Photos closes Info first and reads its current album choices for
-that chooser's ticket. Closing the chooser or refreshing the library clears
+that chooser's ticket. Only the first answer for the current chooser counts.
+Closing the chooser or refreshing the library clears
 its capture subject.
 
 ```quint
@@ -1027,15 +1068,28 @@ pure def canChooseCameraAlbum(s: Photos, photo: int, revision: int, by: Actor): 
 pure def chooseCameraAlbum(s: Photos, photo: int, revision: int, by: Actor): Done =
   val ticket = s.cameraAlbumTicket + 1
   emit(List(ReadCameraAlbums({ photo: photo, ticket: ticket })),
-    { ...s, cameraAlbum: photo, cameraAlbumTicket: ticket, shelf: AL::openDialog(s.shelf, AL::ChooseAlbum, 0) })
+    { ...s, cameraAlbum: photo, cameraAlbumTicket: ticket, cameraAlbumStatus: R::Loading, shelf: AL::openDialog(s.shelf, AL::ChooseAlbum, 0) })
 
 pure def canCameraAlbumsLoaded(s: Photos, photo: int, ticket: int, by: Actor): bool =
   by == Phone and unlocked(s) and s.cameraAlbum == photo and s.cameraAlbumTicket == ticket
     and (photo > 0 or s.selecting)
-    and (s.shelf.dialog == AL::ChooseAlbum or s.shelf.dialog == AL::NewAlbum)
+    and s.shelf.dialog == AL::ChooseAlbum and s.cameraAlbumStatus == R::Loading
 
 pure def cameraAlbumsLoaded(s: Photos, photo: int, ticket: int, choices: Set[int], made: Set[int], by: Actor): Photos =
-  { ...s, albums: if (s.album == 0) choices else choices.union(Set(s.album)), made: made.intersect(choices) }
+  { ...s, cameraAlbumStatus: R::Loaded,
+    albums: if (s.album == 0) choices else choices.union(Set(s.album)), made: made.intersect(choices) }
+
+pure def canCameraAlbumsFailed(s: Photos, photo: int, ticket: int, by: Actor): bool =
+  canCameraAlbumsLoaded(s, photo, ticket, by)
+
+pure def cameraAlbumsFailed(s: Photos, photo: int, ticket: int, by: Actor): Photos =
+  { ...s, cameraAlbumStatus: R::Failed }
+
+pure val eval_witness_canCameraAlbumsFailed = (
+  ("accessIs", P::Granted, true, Phone),
+  ("listed", 1, true, Set(1), Set(1), Set(), 0, 1, false, Set(), Phone),
+  ("startSelect", Owner), ("toggle", 1, Owner), ("chooseAlbum", Owner),
+  ("cameraAlbumsFailed", 0, 1, Phone))
 
 pure def sometimesCameraAlbum(s: Photos): bool = s.cameraAlbum > 0 and s.shelf.dialog == AL::ChooseAlbum
 ```
@@ -1059,8 +1113,9 @@ pure def alwaysDialogNamesItsSubject(s: Photos): bool =
 Each names its album, the revision of the albums listed and who decided it;
 the phone refuses it if the album changed since. A new album made from "Add
 to album" takes that dialog's subject with it: the selection, or the Camera
-capture the chooser was opened over. The albums kept, against the limit
-on new ones, are those the owner made.
+capture the chooser was opened over. Only an album the owner made can be renamed, deleted, added to
+or removed from. Built-in albums never count against the limit on new ones.
+A change waits for the current listing to load.
 
 ```quint
 pure def writing(change: AL::AlbumChange, album: int, name: str, letters: int, items: Set[int], proposed: bool, by: Actor, s: Photos): Done =
@@ -1069,41 +1124,43 @@ pure def writing(change: AL::AlbumChange, album: int, name: str, letters: int, i
     { ...s, shelf: w })
 
 pure def canSaveAlbum(s: Photos, name: str, letters: int, by: Actor): bool =
-  by == Owner and unlocked(s) and fresh(s)
+  by == Owner and unlocked(s) and s.library.status == R::Loaded
     and ((s.shelf.dialog == AL::NewAlbum and AL::canWrite(s.shelf, AL::Create, 0, name, letters, albumItems(s).size() > 0, false, s.made.size()))
-      or (s.shelf.dialog == AL::RenameAlbum and AL::canWrite(s.shelf, AL::Rename, s.shelf.target, name, letters, false, false, s.made.size())))
+      or (s.shelf.dialog == AL::RenameAlbum and s.made.contains(s.shelf.target) and AL::canWrite(s.shelf, AL::Rename, s.shelf.target, name, letters, false, false, s.made.size())))
 
 pure def saveAlbum(s: Photos, name: str, letters: int, by: Actor): Done =
   if (s.shelf.dialog == AL::NewAlbum) writing(AL::Create, 0, name, letters, albumItems(s), false, by, s)
   else writing(AL::Rename, s.shelf.target, name, letters, Set(), false, by, s)
 
 pure def canAddTo(s: Photos, album: int, by: Actor): bool =
-  by == Owner and unlocked(s) and fresh(s) and (s.selecting or s.cameraAlbum != 0) and s.albums.contains(album)
+  by == Owner and unlocked(s) and s.library.status == R::Loaded and s.cameraAlbumStatus == R::Loaded
+    and (s.selecting or s.cameraAlbum != 0) and s.albums.contains(album) and s.made.contains(album)
     and AL::canWrite(s.shelf, AL::Add, album, "", 0, albumItems(s).size() > 0, false, s.made.size())
 
 pure def addTo(s: Photos, album: int, by: Actor): Done = writing(AL::Add, album, "", 0, albumItems(s), false, by, s)
 
 pure def canConfirmDelete(s: Photos, by: Actor): bool =
-  by == Owner and unlocked(s) and fresh(s) and AL::canWrite(s.shelf, AL::Delete, s.shelf.target, "", 0, false, false, s.made.size())
+  by == Owner and unlocked(s) and s.library.status == R::Loaded and s.made.contains(s.shelf.target)
+    and AL::canWrite(s.shelf, AL::Delete, s.shelf.target, "", 0, false, false, s.made.size())
 
 pure def confirmDelete(s: Photos, by: Actor): Done = writing(AL::Delete, s.shelf.target, "", 0, Set(), false, by, s)
 
 pure def canRemoveSelected(s: Photos, by: Actor): bool =
-  by == Owner and unlocked(s) and fresh(s) and s.album != 0 and s.selecting
+  by == Owner and unlocked(s) and s.library.status == R::Loaded and s.album != 0 and s.made.contains(s.album) and s.selecting
     and AL::canWrite(s.shelf, AL::Remove, s.album, "", 0, s.selected.size() > 0, false, s.made.size())
 
 pure def removeSelected(s: Photos, by: Actor): Done = writing(AL::Remove, s.album, "", 0, s.selected, false, by, s)
 
 pure val eval_witness_canRemoveSelected = (
   ("accessIs", P::Granted, true, Phone), ("showTab", Albums, Owner),
-  ("listed", 2, true, Set(1), Set(), Set(), 0, 1, false, Set(), Phone),
+  ("listed", 2, true, Set(1), Set(), Set(), 0, 1, false, Set(1), Phone),
   ("openAlbum", 1, Owner), ("listed", 3, true, Set(1), Set(1), Set(), 0, 1, false, Set(), Phone),
   ("startSelect", Owner), ("toggle", 1, Owner), ("removeSelected", Owner))
 ```
 
 ### An album change is the owner's, carries exactly the selection or the items confirmed, to an album listed or the album showing
 
-It is sent while Photos is unlocked and its listing fresh, at the revision
+It is sent while Photos is unlocked and its listing loaded, at the revision
 listed. An add, a removal or a new album from a dialog carries exactly the
 dialog's subject: the selection, or the one Camera capture when the chooser
 was opened over it in the Viewer, and then an add needs no selection. A new
@@ -1116,7 +1173,9 @@ dialog is open.
 pure def stepAlbumChangesCarryTheSelection(before: Photos, via: str, after: Photos, out: List[Effect]): bool =
   out.every(e => match e {
     | WriteAlbum(w) =>
-        w.by == Owner and w.basis == before.revision and fresh(before) and unlocked(before)
+        w.by == Owner and w.basis == before.revision and before.library.status == R::Loaded and unlocked(before)
+          and (w.change != AL::Create implies before.made.contains(w.album))
+          and (w.change == AL::Add implies before.cameraAlbumStatus == R::Loaded)
           and ((w.change == AL::Add or w.change == AL::Remove or (w.change == AL::Create and via != "confirmAlbum"))
             implies (w.items.subseteq(albumItems(before)) and albumItems(before).subseteq(w.items)))
           and (via == "confirmAlbum" implies (w.change == AL::Create and w.items.size() > 0 and w.items.subseteq(before.rows)))
@@ -1156,17 +1215,19 @@ pure def sometimesAddingToAlbum(s: Photos): bool = s.shelf.write.outcome == A::S
 
 pure val eval_witness_sometimesAddingToAlbum = (
   ("accessIs", P::Granted, true, Phone), ("showTab", Albums, Owner),
-  ("listed", 2, true, Set(1), Set(), Set(), 0, 1, false, Set(), Phone),
+  ("listed", 2, true, Set(1), Set(), Set(), 0, 1, false, Set(1), Phone),
   ("showTab", Library, Owner), ("listed", 3, true, Set(1), Set(1), Set(), 0, 1, false, Set(), Phone),
-  ("startSelect", Owner), ("toggle", 1, Owner), ("chooseAlbum", Owner), ("addTo", 1, Owner))
+  ("startSelect", Owner), ("toggle", 1, Owner), ("chooseAlbum", Owner),
+  ("cameraAlbumsLoaded", 0, 1, Set(1), Set(1), Phone), ("addTo", 1, Owner))
 
 pure def sometimesAlbumDeleted(s: Photos): bool =
   s.shelf.change == AL::Delete and s.shelf.write.outcome == A::Confirmed and s.tab == Albums and s.album == 0
 
 pure val eval_witness_sometimesAlbumDeleted = (
   ("accessIs", P::Granted, true, Phone), ("showTab", Albums, Owner),
-  ("listed", 2, true, Set(1), Set(), Set(), 0, 1, false, Set(), Phone),
-  ("openAlbum", 1, Owner), ("deleteAlbum", Owner), ("confirmDelete", Owner),
+  ("listed", 2, true, Set(1), Set(), Set(), 0, 1, false, Set(1), Phone),
+  ("openAlbum", 1, Owner), ("listed", 3, true, Set(), Set(), Set(), 0, 1, false, Set(), Phone),
+  ("deleteAlbum", Owner), ("confirmDelete", Owner),
   ("albumWritten", 1, true, true, Phone))
 ```
 
@@ -1193,7 +1254,7 @@ pure def confirmProposal(s: Photos, change: C::Change, items: Set[int], basis: i
 
 ```quint
 pure def canConfirmAlbum(s: Photos, name: str, letters: int, items: Set[int], basis: int, by: Actor): bool =
-  by == Owner and unlocked(s) and still(s) and items.size() > 0 and items.subseteq(s.rows) and basis == s.revision
+  by == Owner and unlocked(s) and still(s) and s.library.status == R::Loaded and items.size() > 0 and items.subseteq(s.rows) and basis == s.revision
     and AL::canWrite(s.shelf, AL::Create, 0, name, letters, true, true, s.made.size())
 
 pure def confirmAlbum(s: Photos, name: str, letters: int, items: Set[int], basis: int, by: Actor): Done =

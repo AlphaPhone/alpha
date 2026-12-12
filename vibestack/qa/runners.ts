@@ -1359,6 +1359,7 @@ export function buildQaPytestEnv(ownerDir: string, reportDir = cacheDirectory(ow
   return {
     PYTHONPATH: buildPytestPythonPath(ownerDir),
     PYTHONPYCACHEPREFIX: pycacheDir,
+    PYTHONOPTIMIZE: "0",
   };
 }
 

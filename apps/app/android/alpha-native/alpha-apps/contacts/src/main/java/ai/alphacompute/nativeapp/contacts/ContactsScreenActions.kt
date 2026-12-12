@@ -69,12 +69,13 @@ internal class ContactsPlacements(private val changed: () -> Unit) {
         changed()
     }
 
-    fun visibleTargets(): Set<ContactsPlacement.Target> =
+    fun visibleTargets(rowBottom: Float): Set<ContactsPlacement.Target> =
         placed.keys.filterIsInstance<ContactsPlacement.Target>().filterTo(mutableSetOf()) { target ->
             val coordinates = placed[target]?.coordinates?.takeIf { it.isAttached } ?: return@filterTo false
             val viewport = placed[ContactsPlacement.Viewport(target.region)]?.coordinates?.takeIf { it.isAttached }
                 ?: return@filterTo false
             val bounds = coordinates.boundsInWindow()
+            if (target is ContactsPlacement.Row && bounds.bottom > rowBottom) return@filterTo false
             val visible = viewport.boundsInWindow()
             !bounds.isEmpty && bounds.width + 1 >= coordinates.size.width && bounds.height + 1 >= coordinates.size.height &&
                 bounds.left >= visible.left && bounds.top >= visible.top && bounds.right <= visible.right && bounds.bottom <= visible.bottom

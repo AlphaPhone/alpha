@@ -33,8 +33,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
@@ -98,7 +96,6 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
     private val placements = ScreenPlacements(WorkflowLayer.LIST) { currentScreen() }
     private data class PlacedRoutine(val owner: WorkflowsUiState, val routine: RoutineItem, val coordinates: LayoutCoordinates)
     private val placedRoutines = mutableMapOf<Int, PlacedRoutine>()
-    private var keyboardBeforeFocusLoss = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -279,19 +276,14 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
     override fun onAppBarForegroundChanged(topResumed: Boolean) {
         this.topResumed = topResumed
         if (topResumed) screenFrames.pills.foregroundChanged(isActivityResumed) else {
-            keyboardBeforeFocusLoss = 0
             screenFrames.leave()
             if (::contextPublisher.isInitialized) contextPublisher.clear()
         }
         currentScreen()
     }
 
-    private fun keyboardInset() = ViewCompat.getRootWindowInsets(window.decorView)
-        ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
-
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        keyboardBeforeFocusLoss = if (hasFocus || !topResumed) 0 else keyboardInset()
         currentScreen()
     }
 
@@ -300,12 +292,9 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
         val state = displayedState?.takeIf {
             topResumed && isActivityResumed && it === account?.store?.uiState?.value
         }
-        val visible = state?.layer()?.let(placements::visible).orEmpty()
+        val visible = state?.layer()?.let { placements.visible(it) }.orEmpty()
         val rows = if (state?.offersRoutineRows() != true) emptyList() else {
-            val height = window.decorView.height
-            val keyboard = maxOf(keyboardBeforeFocusLoss, keyboardInset())
-            val dock = WORKFLOWS_ASK_ALPHA_DOCK_CLEARANCE.value * resources.displayMetrics.density
-            val bottom = minOf((height - keyboard).toFloat(), height - dock)
+            val bottom = rowViewportBottom()
             placedRoutines.mapNotNull { (position, placed) ->
                 if (placed.owner !== state) return@mapNotNull null
                 val bounds = placed.coordinates.boundsInWindow()

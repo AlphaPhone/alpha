@@ -249,6 +249,7 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    // spec/app/assistant/composer.md, "Story: Write in the conversation showing"
     @Test public void accessibilityDisconnectRehostsPlainDraftWithoutOldScreenOrAutoSend() {
         org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
@@ -268,6 +269,7 @@ public final class AlphaFloatingOverlayControllerTest {
             handler.idleFor(java.time.Duration.ofMillis(32));
             assertTrue(overlay.isSheetExpanded());
             EditText original = getField(overlay, "inputField");
+            View previousSend = getField(overlay, "sendButton");
             String text = "  review this exact draft  ";
             original.setText(text);
             original.setSelection(2, 8);
@@ -282,6 +284,9 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(text, replacement.getText().toString());
             assertEquals(2, replacement.getSelectionStart());
             assertEquals(8, replacement.getSelectionEnd());
+            original.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
+            previousSend.performClick();
+            assertEquals(text, replacement.getText().toString());
             assertFalse(overlay.hasPendingExpand());
             assertNull(getField(overlay, "capturedScreen"));
             assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));

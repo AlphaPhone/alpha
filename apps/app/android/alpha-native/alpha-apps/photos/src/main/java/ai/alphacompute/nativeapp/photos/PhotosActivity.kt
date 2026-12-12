@@ -242,7 +242,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
             isActivityResumed && visit != null && it === store.uiState.value && pendingDeleteUri == null &&
                 pendingConfirmLegacyDelete == null && pendingExternal == null && pendingOpen == null
         }
-        val frame = frames.capture(state, placements.visible())
+        val frame = frames.capture(state, placements.visible(rowViewportBottom()))
         screenRendered(frame)
         return frame
     }

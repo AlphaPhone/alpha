@@ -2278,6 +2278,37 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
     }
 
+    /** Repairs a reversed SessionBuilder self slot using only the authenticated local account key. */
+    private void repairMisaddressedSelfSessionLocked() {
+        if (account == null || !account.isLinked() || account.aciRegistrationId() <= 0) return;
+        String self = normalizeBareAci(account.aci());
+        if (self == null) return;
+        try {
+            String aci = UUID.fromString(self).toString();
+            if (!aci.equalsIgnoreCase(self) || identityTrustStates.containsKey(aci)
+                || !"unverified".equals(getSafetyState(aci))) return;
+            String slot = aci + "." + account.deviceId();
+            String encoded = sessions.get(slot);
+            String stored = remoteIdentities.get(aci);
+            if (encoded == null || stored == null) return;
+            String prefix = aci + ".";
+            for (String key : sessions.keySet()) {
+                if ((key.startsWith(prefix) && !key.equals(slot)) || key.startsWith(PNI_SESSION_PREFIX + prefix)) return;
+            }
+            IdentityKey own = new IdentityKeyPair(Base64.getDecoder().decode(account.aciIdentityKeyPairBase64())).getPublicKey();
+            SessionRecord session = new SessionRecord(Base64.getDecoder().decode(encoded));
+            IdentityKey peer = session.getRemoteIdentityKey();
+            if (peer == null || own.equals(peer) || !own.equals(session.getLocalIdentityKey())
+                || session.getLocalRegistrationId() != account.aciRegistrationId()
+                || !stored.equals(Base64.getEncoder().encodeToString(peer.serialize()))) return;
+
+            remoteIdentities.put(aci, Base64.getEncoder().encodeToString(own.serialize()));
+            sessions.remove(slot);
+        } catch (InvalidKeyException | NoSessionException | InvalidMessageException | IllegalArgumentException invalid) {
+            return;
+        }
+    }
+
     private void loadFromDisk() {
         synchronized (lock) {
             if (Files.notExists(storeFile)) return;
@@ -2300,6 +2331,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 readStringMap(root.optJSONObject("kyberUsedBaseKeys"), kyberUsedBaseKeys);
                 readStringMap(root.optJSONObject("senderKeys"), senderKeys);
                 readChats(root.optJSONArray("chats"));
+                repairMisaddressedSelfSessionLocked();
                 readMessages(root.optJSONObject("messagesByChat"));
                 int maxExisting = 0;
                 for (Integer id : preKeys.keySet()) maxExisting = Math.max(maxExisting, id);

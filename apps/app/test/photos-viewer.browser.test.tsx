@@ -899,6 +899,7 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
     const originalAlbums = world.photos.albumList;
     const originalChange = world.photos.changeAlbum;
     let beforeLateRead: Awaited<ReturnType<typeof privateAlbum>>;
+    let delivered = false;
     let albumWrites = 0;
     let albumReads = 0;
     world.photos.changeAlbum = () => { albumWrites += 1; return Promise.reject(new Error("The chooser never changes an album")); };
@@ -917,11 +918,16 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
       world.photos.albumList = async () => {
         albumReads += 1;
         await pendingAlbums.promise;
-        return { items: world.photos.albums };
+        return { get items() {
+          delivered = true;
+          return world.photos.albums.map((album) => album.id === "album-empty" ? { ...album, name: "Retired album result" } : album);
+        } };
       };
       await pressOffered("Add to album");
       await expect.element(chooser).toBeVisible();
       await expect.poll(() => albumReads).toBe(1);
+      await expect.element(chooser.getByText("Loading albums…", { exact: true })).toBeVisible();
+      await expect.element(chooser.getByRole("button", { name: "Private empty album", exact: true })).not.toBeInTheDocument();
       expect(bridge?.perform(oldCancel)).toBe("refused");
       await pressOffered("Cancel");
       await expect.element(chooser).not.toBeInTheDocument();
@@ -941,7 +947,9 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
       if (originalChange === undefined) delete world.photos.changeAlbum;
       else world.photos.changeAlbum = originalChange;
     }
-    await expect.poll(privateAlbum).not.toBe(beforeLateRead);
+    await expect.poll(() => delivered).toBe(true);
+    expect(beforeLateRead?.title).toBe("Private empty album");
+    expect(await privateAlbum()).toBe(beforeLateRead);
     const afterLeave = await runtime.runPromise(Effect.flatMap(Library, (machine) => machine.get()));
     expect([afterLeave.tab, afterLeave.album, afterLeave.library.ticket, afterLeave.rows, afterLeave.selected, afterLeave.selecting, albumWrites, world.photos.albums])
       .toEqual([current.tab, current.album, current.library.ticket, current.rows, [], false, 0, albums]);
@@ -950,6 +958,7 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
     await pressOffered("Select");
     await expect.element(emptySelection).toBeVisible();
     expect(bridge?.perform(retiredCancel)).toBe("refused");
+    expect(await privateAlbum()).toBe(beforeLateRead);
     const emptyCancel = id("Cancel selection");
     await itemButton.click();
     await expect.element(page.getByRole("heading", { name: "1 selected", exact: true })).toBeVisible();

@@ -72,7 +72,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var voicemailPlayer: VoicemailAudioPlayer
     private var renderedState: PhoneUiState? = null
-    private val mounts = PhoneScreenMounts { state, source -> store.canOpenContactDraft(state, source) }
+    private val mounts = PhoneScreenMounts(::rowViewportBottom) { state, source -> store.canOpenContactDraft(state, source) }
     private val recentsFilters = ScreenPlacements(Unit) { currentScreen() }
     private val voicemailObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) = requestRefresh()

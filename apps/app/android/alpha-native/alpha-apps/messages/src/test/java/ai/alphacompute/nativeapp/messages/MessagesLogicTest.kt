@@ -175,7 +175,8 @@ class MessagesLogicTest {
         store.refreshFromSystemTelephony()
         val originalThreads = store.uiState.value.threads
         val assistant = Any()
-        val mounts = MessagesScreenMounts()
+        var rowBottom = 800f
+        val mounts = MessagesScreenMounts { rowBottom }
         val actions = ScreenActions<Any, MessagesScreenFrame> { store.messagesScreenSurface(it, mounts) }
         fun frame() = mounts.frame(store.uiState.value)
         fun offer() = actions.offer(assistant, frame())
@@ -354,7 +355,7 @@ class MessagesLogicTest {
         drawList()
         var rowDrawn = true
         mounts.row(MountedMessageRow(listMount, unreadFixture, 60) { true }, true)
-        val readRow = MountedMessageRow(listMount, readFixture, 61) { rowDrawn }
+        val readRow = MountedMessageRow(listMount, readFixture, 61) { rowDrawn && 800f <= it }
         mounts.row(readRow, true)
         mounts.row(MountedMessageRow(listMount, otpFixture, 62) { true }, true)
         fun ScreenActions.Offer.conversationRows() = targets.filter { it.label.startsWith("Open conversation in position ") }
@@ -365,6 +366,11 @@ class MessagesLogicTest {
         assertFalse(perform(clippedConversation.id, ScreenInput.Press))
         assertTrue(requireNotNull(offer()).conversationRows().isEmpty())
         rowDrawn = true
+        val covered = requireNotNull(offer()).conversationRows().single()
+        rowBottom = 799f
+        assertFalse(perform(covered.id, ScreenInput.Press))
+        assertTrue(requireNotNull(offer()).conversationRows().isEmpty())
+        rowBottom = 800f
         val removedGrant = requireNotNull(offer()).conversationRows().single()
         val grants = provider.perms
         provider.perms = grants.copy(readSms = false)

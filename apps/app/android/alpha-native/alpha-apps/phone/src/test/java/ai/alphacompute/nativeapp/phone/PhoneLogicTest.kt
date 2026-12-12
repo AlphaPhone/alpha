@@ -249,14 +249,15 @@ class PhoneLogicTest {
         val store = createStore(provider)
         store.refreshFromSystemProviders()
         val assistant = Any()
-        val mounts = PhoneScreenMounts(store::canOpenContactDraft)
+        var rowBottom = 800f
+        val mounts = PhoneScreenMounts({ rowBottom }, store::canOpenContactDraft)
         mounts.foregroundChanged(true)
         val actions = ScreenActions<Any, PhoneScreenFrame> { store.phoneScreenSurface(it, mounts) }
         fun frame(filters: Set<String> = setOf("All calls", "Missed")) = store.uiState.value.let {
             mounts.frame(it, allowsRecentRows = store.canUseRecentRows(it), visibleFilters = filters)
         }
         fun offer() = requireNotNull(actions.offer(assistant, frame()))
-        val first = MountedRecentRow(rows.first().id, 1, { true }, { true })
+        val first = MountedRecentRow(rows.first().id, 1, { true }, { _, _ -> true })
         mounts.recentRow(first, DrawnRecentRow(first, true, RecentPanel.CLOSED, true))
         val expand = "Expand recent call in position 1"
         val old = offer().targets.single { it.label == expand }
@@ -269,7 +270,7 @@ class PhoneLogicTest {
         assertEquals(listOf(rows[1]), store.uiState.value.recents)
         assertEquals("1", PhoneContextBuilder.fromState(store.uiState.value).metadata["recentCount"])
         assertTrue(offer().targets.none { it.label == expand })
-        val moved = MountedRecentRow(rows[1].id, 1, { true }, { true })
+        val moved = MountedRecentRow(rows[1].id, 1, { true }, { _, _ -> true })
         mounts.recentRow(moved, DrawnRecentRow(moved, true, RecentPanel.CLOSED, true))
         assertTrue(offer().targets.any { it.label == expand })
         assertEquals(false, actions.perform(assistant, frame(), old.id, ScreenInput.Press))
@@ -279,8 +280,14 @@ class PhoneLogicTest {
         assertEquals(rows, store.uiState.value.recents)
         rows += List(58) { rows.first().copy(id = "earlier-$it") }
         store.refreshFromSystemProviders()
-        val last = MountedRecentRow(rows.last().id, 61, { true }, { true })
+        val last = MountedRecentRow(rows.last().id, 61, { 800f <= it }, { _, _ -> true })
         mounts.recentRow(last, DrawnRecentRow(last, true, RecentPanel.CLOSED, true))
+        val covered = offer().targets.single { it.label == "Expand recent call in position 61" }
+        rowBottom = 799f
+        assertEquals(false, actions.perform(assistant, frame(), covered.id, ScreenInput.Press))
+        assertNull(store.uiState.value.expandedRecentId)
+        assertTrue(offer().targets.none { it.label == covered.label })
+        rowBottom = 800f
         val target = offer().targets.single { it.label == "Expand recent call in position 61" }
         val opening = async(start = CoroutineStart.UNDISPATCHED) { actions.perform(assistant, frame(), target.id, ScreenInput.Press) }
         assertEquals(rows.last().id, store.uiState.value.expandedRecentId)
@@ -420,7 +427,8 @@ class PhoneLogicTest {
         val store = createStore(provider, onRecentLookup = { recentLookups += 1 })
         store.refreshFromSystemProviders()
         val assistant = Any()
-        val mounts = PhoneScreenMounts(store::canOpenContactDraft)
+        var rowBottom = 800f
+        val mounts = PhoneScreenMounts({ rowBottom }, store::canOpenContactDraft)
         mounts.foregroundChanged(true)
         val searchView = SearchPillView()
         mounts.searchPills.placed(searchView.mount, true)
@@ -449,8 +457,8 @@ class PhoneLogicTest {
             recents.targets.map { it.label to it.role }.toSet(),
         )
         var openPanelDrawn = false
-        val firstRow = MountedRecentRow(matchedCall.id, 1, { true }, { it == RecentPanel.CLOSED || openPanelDrawn })
-        val laterRow = MountedRecentRow(unmatchedCall.id, 3, { true }, { true })
+        val firstRow = MountedRecentRow(matchedCall.id, 1, { true }, { panel, _ -> panel == RecentPanel.CLOSED || openPanelDrawn })
+        val laterRow = MountedRecentRow(unmatchedCall.id, 3, { true }, { _, _ -> true })
         val firstClosed = DrawnRecentRow(firstRow, true, RecentPanel.CLOSED, true)
         val laterClosed = DrawnRecentRow(laterRow, true, RecentPanel.CLOSED, true)
         val expandFirst = "Expand recent call in position 1"
@@ -530,11 +538,16 @@ class PhoneLogicTest {
         assertEquals(0, recentLookups)
         assertTrue(provider.placedNumbers.isEmpty())
 
-        val mounted = MountedRecentContact(RecentContactTarget(matchedCall.id, existing.id))
+        val mounted = MountedRecentContact(RecentContactTarget(matchedCall.id, existing.id)) { 800f <= it }
         val matched = "Contact"
         store.toggleExpandedRecent(matchedCall.id)
         assertTrue(requireNotNull(offer()).targets.none { it.label == matched })
         mounts.recentContact(mounted, true)
+        val behindDock = requireNotNull(offer()).id(matched)
+        rowBottom = 799f
+        assertFalse(perform(behindDock, ScreenInput.Press))
+        assertNull(store.uiState.value.contactDetail)
+        rowBottom = 800f
         val clipped = requireNotNull(offer()).id(matched)
         mounts.recentContact(mounted, false)
         assertFalse(perform(clipped, ScreenInput.Press))
@@ -545,7 +558,7 @@ class PhoneLogicTest {
         assertFalse(perform(replaced, ScreenInput.Press))
         assertTrue(requireNotNull(offer()).targets.none { it.label == matched })
         store.toggleExpandedRecent(matchedCall.id)
-        val remounted = MountedRecentContact(mounted.target)
+        val remounted = MountedRecentContact(mounted.target) { true }
         mounts.recentContact(remounted, true)
         mounts.recentContact(mounted, false)
         val expanded = requireNotNull(offer())
@@ -739,8 +752,13 @@ class PhoneLogicTest {
         systemContacts += List(60) { existing.copy(id = "earlier-$it", name = "Adams $it") }
         store.selectTab(PhoneTab.CONTACTS)
         store.refreshFromSystemProviders()
-        val source = MountedContactRow(PositionedContact(existing, ContactRowPosition(ContactRowSection.CONTACTS, 61))) { true }
+        val source = MountedContactRow(PositionedContact(existing, ContactRowPosition(ContactRowSection.CONTACTS, 61))) { 800f <= it }
         mounts.contactRow(source, true)
+        val obscured = requireNotNull(offer()).id("Open contact in position 61")
+        rowBottom = 799f
+        assertFalse(perform(obscured, ScreenInput.Press))
+        assertNull(store.uiState.value.contactDetail)
+        rowBottom = 800f
         val target = requireNotNull(offer()).id("Open contact in position 61")
         val openingContact = async(start = CoroutineStart.UNDISPATCHED) { perform(target, ScreenInput.Press) }
         val detail = requireNotNull(store.uiState.value.contactDetail)
@@ -895,7 +913,8 @@ class PhoneLogicTest {
         val store = createStore(provider)
         store.refreshFromSystemProviders()
         val assistant = Any()
-        val mounts = PhoneScreenMounts(store::canOpenContactDraft)
+        var rowBottom = 800f
+        val mounts = PhoneScreenMounts({ rowBottom }, store::canOpenContactDraft)
         val actions = ScreenActions<Any, PhoneScreenFrame> { store.phoneScreenSurface(it, mounts) }
         fun frame() = mounts.frame(store.uiState.value)
         fun offer() = actions.offer(assistant, frame())
@@ -947,7 +966,7 @@ class PhoneLogicTest {
         }
 
         store.prefillDialFromIntent("4155550103")
-        val keypad = MountedContactDraftSource(ContactDraftSource.Keypad("4155550103"))
+        val keypad = MountedContactDraftSource(ContactDraftSource.Keypad("4155550103")) { true }
         assertTrue(requireNotNull(offer()).targets.none { it.label == "Add to contacts" })
         mounts.contactDraftSource(keypad, true)
         val clipped = id("Add to contacts")
@@ -959,7 +978,7 @@ class PhoneLogicTest {
         assertFalse(press(originalNumber))
         assertTrue(requireNotNull(offer()).targets.none { it.label == "Add to contacts" })
         assertNull(store.uiState.value.newContactDraft)
-        val currentKeypad = MountedContactDraftSource(ContactDraftSource.Keypad("4155550104"))
+        val currentKeypad = MountedContactDraftSource(ContactDraftSource.Keypad("4155550104")) { true }
         mounts.contactDraftSource(currentKeypad, true)
         confirmAndCancel("Add to contacts", currentKeypad, "(415) 555-0104")
 
@@ -967,16 +986,21 @@ class PhoneLogicTest {
         store.refreshFromSystemProviders(requireNotNull(store.uiState.value.providerRead))
         val recent = ContactDraftSource.Recent(unmatched.id, unmatched.phoneNumber)
         store.toggleExpandedRecent(unmatched.id)
-        val firstRow = MountedContactDraftSource(recent)
+        val firstRow = MountedContactDraftSource(recent) { true }
         mounts.contactDraftSource(firstRow, true)
         val firstSave = id("Save")
         store.toggleExpandedRecent(unmatched.id)
         mounts.contactDraftSource(firstRow, false)
         store.toggleExpandedRecent(unmatched.id)
-        val reopenedRow = MountedContactDraftSource(recent)
+        val reopenedRow = MountedContactDraftSource(recent) { 800f <= it }
         mounts.contactDraftSource(reopenedRow, true)
         mounts.contactDraftSource(firstRow, false)
         assertFalse(press(firstSave))
+        val covered = id("Save")
+        rowBottom = 799f
+        assertFalse(press(covered))
+        assertNull(store.uiState.value.newContactDraft)
+        rowBottom = 800f
         val beforeRevocation = id("Save")
         provider.perms = granted.copy(readCallLog = false)
         assertFalse(press(beforeRevocation))
@@ -990,7 +1014,7 @@ class PhoneLogicTest {
         store.refreshFromSystemProviders()
         assertNull(store.uiState.value.expandedRecentId)
         store.toggleExpandedRecent(unmatched.id)
-        val currentRow = MountedContactDraftSource(recent)
+        val currentRow = MountedContactDraftSource(recent) { true }
         mounts.contactDraftSource(currentRow, true)
         confirmAndCancel("Save", currentRow, "(415) 890-2410")
     }
@@ -1135,7 +1159,7 @@ class PhoneLogicTest {
         store.refreshFromSystemProviders()
         val initialCount = store.uiState.value.recents.size
         val caller = Any()
-        val mounts = PhoneScreenMounts(store::canOpenContactDraft)
+        val mounts = PhoneScreenMounts({ Float.POSITIVE_INFINITY }, store::canOpenContactDraft)
         val actions = ScreenActions<Any, PhoneScreenFrame> { store.phoneScreenSurface(it, mounts) }
         store.selectTab(PhoneTab.KEYPAD)
         val keypad = requireNotNull(actions.offer(caller, mounts.frame(store.uiState.value)))
