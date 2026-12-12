@@ -145,6 +145,7 @@ final class AlphaNativeScreen {
     private static final String CONTACTS_NEW = "contacts-new";
     private static final String CONTACTS_EDIT = "contacts-edit";
     private static final Set<String> CONTACT_PHONE_KINDS = Set.of("Phone Mobile", "Phone Home", "Phone Work", "Phone Other");
+    private static final Set<String> PHONE_FILTERS = Set.of("All calls", "Missed");
     private static final Set<String> CONTACT_EMAIL_KINDS = Set.of("Email Personal", "Email Work", "Email Other");
     private static final Set<Control> CONTACTS_DIRECTORY = Set.of(CLEAR_SEARCH, new Control("field", "Search contacts"),
         new Control("button", "All"), new Control("button", "Favorites"), new Control("button", "New contact"));
@@ -836,6 +837,9 @@ final class AlphaNativeScreen {
                 } else if (NATIVE_CONTACTS.equals(activity) && CONTACTS_NEW.equals(place)) {
                     if (CONTACT_PHONE_KINDS.contains(label)) group = CONTACT_PHONE_KINDS;
                     if (CONTACT_EMAIL_KINDS.contains(label)) group = CONTACT_EMAIL_KINDS;
+                } else if (NATIVE_PHONE.equals(activity.getPackageName()) && NATIVE_PHONE_RECENTS.equals(place)
+                        && PHONE_FILTERS.contains(label)) {
+                    group = PHONE_FILTERS;
                 }
                 boolean workflowChoice = NATIVE_WORKFLOWS.equals(activity) && WORKFLOWS_FILTERS.equals(place)
                     && (WORKFLOW_TYPES.contains(label) || WORKFLOW_TABS.contains(label) || WORKFLOW_STATUS.contains(label));
@@ -897,6 +901,11 @@ final class AlphaNativeScreen {
                 }
                 var described = state == null ? control : new Control("toggle", label);
                 byControl.put(described, new OfferedAction(action, null, null, consequence(app, place, control), false, state));
+            }
+            if (NATIVE_PHONE_RECENTS.equals(layer)) {
+                boolean all = byControl.containsKey(new Control("option", "All calls"));
+                boolean missed = byControl.containsKey(new Control("option", "Missed"));
+                if (all != missed || all != selectedGroups.contains(PHONE_FILTERS)) return null;
             }
             if (NATIVE_CLOCK.equals(activity)) {
                 if (!clockAlarmDraft(layer) && actions.size() > 16) return null;

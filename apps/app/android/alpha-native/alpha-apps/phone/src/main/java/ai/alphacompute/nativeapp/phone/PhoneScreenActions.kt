@@ -216,9 +216,8 @@ internal fun PhoneStore.phoneScreenSurface(frame: PhoneScreenFrame, mounts: Phon
                 uiState.value.selectedTab == tab
             })
         }
-        if (canUseRecentRows(state)) {
+        if (canUseRecentRows(state) && RecentsFilter.entries.all { it.label in frame.anchors.visibleFilters }) {
             for (filter in RecentsFilter.entries) {
-                if (filter.label !in frame.anchors.visibleFilters) continue
                 if (state.recentsFilter == filter) add(ScreenControl.SelectedOption(filter.label))
                 else add(ScreenControl.Button(filter.label) { selectRecentsFilter(filter, state) })
             }
