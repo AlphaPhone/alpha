@@ -574,6 +574,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return AlphaMapsNavigationRelay.open(appContext, null, origin, convId, headers);
     }
 
+    AlphaHeadlessDeviceActionClient deviceActionClient() {
+        return deviceActionClient;
+    }
+
     AlphaHeadlessReviewCoordinator reviewCoordinator() {
         return reviewCoordinator;
     }
