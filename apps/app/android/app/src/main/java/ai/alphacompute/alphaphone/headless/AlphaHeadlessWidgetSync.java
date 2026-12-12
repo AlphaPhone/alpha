@@ -1,3 +1,5 @@
+// spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+// spec/app/inbox/access.md, "Every deed needs reading, and sending or changing needs its own consent besides"
 package ai.alphacompute.alphaphone.headless;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
@@ -69,8 +71,7 @@ public final class AlphaHeadlessWidgetSync {
         "google.gmail.triage",
         "google.gmail.mailbox",
         "google.gmail.manage",
-        "google.gmail.drafts",
-        "google.gmail.send"
+        "google.gmail.drafts"
     );
     private static final int MAX_SLACK_ACCOUNTS = 5;
     private static final long SYNC_INTERVAL_MS = 5L * 60L * 1000L;
@@ -270,9 +271,6 @@ public final class AlphaHeadlessWidgetSync {
         JSONObject telegramJson = comms ? getJson("/api/telegram/account/chats?limit=20") : null;
         JSONObject signalJson = comms ? getJson("/api/signal/account/chats?limit=20") : null;
         MailSummary cloudMail = mail ? fetchCloudMailSummary() : null;
-        JSONObject notificationsJson = mail && cloudMail == null
-            ? getJson("/api/notifications?nativeTransport=true&limit=30")
-            : null;
 
         int smsUnread = comms ? Math.max(0, unreadSmsCounter.getAsInt()) : 0;
         if (!isServing.getAsBoolean()) return NO_UPDATES;
@@ -282,7 +280,7 @@ public final class AlphaHeadlessWidgetSync {
                 day && updateDayWidget(calendarJson, remindersJson),
                 brief && updateBriefWidget(notesJson, remindersJson),
                 comms && updateCommsWidget(slackSummary, telegramJson, signalJson, smsUnread),
-                mail && updateMailWidget(cloudMail, notificationsJson),
+                mail && updateMailWidget(cloudMail),
                 clock && updateClockWidget(clockJson)
             );
         }
@@ -389,52 +387,20 @@ public final class AlphaHeadlessWidgetSync {
         return true;
     }
 
-    private boolean updateMailWidget(MailSummary cloudMail, JSONObject notificationsJson) {
-        if (cloudMail != null) {
-            if (cloudMail.unreadCount() == 0 && cloudMail.latestSubject().isEmpty()) {
-                AlphaMailWidgetProvider.updateSummary(appContext, "Inbox clear", "No unread mail", 0, "Synced");
-                return true;
-            }
+    private boolean updateMailWidget(MailSummary cloudMail) {
+        if (cloudMail == null) {
+            AlphaMailWidgetProvider.showUnavailable(appContext);
+        } else if (cloudMail.unreadCount() == 0) {
+            AlphaMailWidgetProvider.updateSummary(appContext, "Inbox clear", "No unread mail", 0, "Synced");
+        } else {
             AlphaMailWidgetProvider.updateSummary(
                 appContext,
-                cloudMail.latestSubject().isEmpty() ? cloudMail.unreadCount() + " unread" : cloudMail.latestSubject(),
+                cloudMail.latestSubject(),
                 cloudMail.latestSender().isEmpty() ? "Tap to open Inbox" : cloudMail.latestSender(),
                 cloudMail.unreadCount(),
-                "Synced"
+                cloudMail.more() ? "More results" : "Synced"
             );
-            return true;
         }
-        if (notificationsJson == null) return false;
-        JSONArray list = extractArray(notificationsJson, "notifications", "items");
-        if (list == null) return false;
-
-        int unreadMail = 0;
-        String latestSubject = "";
-        String latestSender = "";
-        for (int i = 0; i < list.length(); i++) {
-            JSONObject row = list.optJSONObject(i);
-            if (row == null) continue;
-            if (!isMailNotification(row)) continue;
-            boolean read = row.optBoolean("read", false) || !row.optString("readAt", "").isEmpty();
-            if (!read) {
-                unreadMail++;
-            }
-            if (latestSubject.isEmpty()) {
-                latestSubject = firstNonBlank(row, "title", "subject", "summary");
-                latestSender = firstNonBlank(row, "body", "subtitle", "sender", "from");
-            }
-        }
-        if (unreadMail == 0 && latestSubject.isEmpty()) {
-            AlphaMailWidgetProvider.updateSummary(appContext, "Inbox clear", "No unread mail", 0, "Synced");
-            return true;
-        }
-        AlphaMailWidgetProvider.updateSummary(
-            appContext,
-            latestSubject.isEmpty() ? unreadMail + " unread" : latestSubject,
-            latestSender.isEmpty() ? "Tap to open Inbox" : latestSender,
-            unreadMail,
-            "Synced"
-        );
         return true;
     }
 
@@ -585,7 +551,7 @@ public final class AlphaHeadlessWidgetSync {
 
     private record ChannelSummary(boolean available, int unreadCount, String latestTitle) {}
 
-    private record MailSummary(int unreadCount, String latestSubject, String latestSender) {}
+    private record MailSummary(int unreadCount, String latestSubject, String latestSender, boolean more) {}
 
     private ChannelSummary fetchSlackSummary(JSONObject slackAccountsJson) {
         if (slackAccountsJson == null) return new ChannelSummary(false, 0, "");
@@ -674,9 +640,8 @@ public final class AlphaHeadlessWidgetSync {
     }
 
     private static String extractConnectedMailGrantId(JSONObject account) {
-        if (account == null || !account.optBoolean("connected", false)) return null;
-        String grantId = account.optString("connectionId", "").trim();
-        if (grantId.isEmpty() || !grantId.matches("[A-Za-z0-9._:@+-]{1,256}")) return null;
+        if (account == null || !Boolean.TRUE.equals(account.opt("connected"))) return null;
+        if (!(account.opt("connectionId") instanceof String grantId) || !grantId.matches("[A-Za-z0-9._:@+-]{1,256}")) return null;
         JSONArray caps = account.optJSONArray("grantedCapabilities");
         if (caps == null) return null;
         for (int i = 0; i < caps.length(); i++) {
@@ -692,42 +657,37 @@ public final class AlphaHeadlessWidgetSync {
         if (rawSearchJson == null || rawSearchJson.isBlank()) return null;
         try {
             JSONObject root = new JSONObject(rawSearchJson.trim());
-            JSONArray messages = extractArray(root, "messages", "items");
-            if (messages == null) return null;
+            JSONArray messages = root.getJSONArray("messages");
+            boolean more = !root.isNull("nextPageToken");
+            if (more && (!(root.opt("nextPageToken") instanceof String token) || token.isBlank())) return null;
             int unreadCount = 0;
             String latestSubject = "";
             String latestSender = "";
             for (int i = 0; i < messages.length(); i++) {
-                JSONObject msg = messages.optJSONObject(i);
-                if (msg == null) continue;
+                JSONObject msg = messages.getJSONObject(i);
+                if (!(msg.opt("id") instanceof String id) || id.isBlank()) return null;
                 if (!isUnreadCloudMessage(msg)) continue;
                 unreadCount++;
                 if (latestSubject.isEmpty()) {
-                    String subject = firstNonBlank(msg, "subject", "title");
+                    String subject = msg.opt("subject") instanceof String text ? text.trim() : "";
                     latestSubject = subject.isEmpty() ? "(No subject)" : subject;
-                    latestSender = formatSenderDisplay(firstNonBlank(msg, "from", "sender"));
+                    latestSender = formatSenderDisplay(msg.opt("from") instanceof String from ? from : "");
                 }
             }
-            return new MailSummary(unreadCount, latestSubject, latestSender);
+            if (unreadCount == 0 && more) return null;
+            return new MailSummary(unreadCount, latestSubject, latestSender, more);
         } catch (JSONException malformed) {
             return null;
         }
     }
 
-    private static boolean isUnreadCloudMessage(JSONObject msg) {
-        if (msg.has("isUnread")) {
-            return msg.optBoolean("isUnread", false);
+    private static boolean isUnreadCloudMessage(JSONObject msg) throws JSONException {
+        if (msg.opt("isUnread") instanceof Boolean unread) return unread;
+        JSONArray labels = msg.getJSONArray("labels");
+        for (int i = 0; i < labels.length(); i++) {
+            if ("UNREAD".equalsIgnoreCase(labels.optString(i, ""))) return true;
         }
-        JSONArray labels = msg.optJSONArray("labels");
-        if (labels != null) {
-            for (int i = 0; i < labels.length(); i++) {
-                if ("UNREAD".equalsIgnoreCase(labels.optString(i, ""))) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        return true;
+        return false;
     }
 
     static String formatSenderDisplay(String rawFrom) {
@@ -852,16 +812,6 @@ public final class AlphaHeadlessWidgetSync {
             }
         }
         return new ChannelSummary(true, Math.max(unread, computedUnread), latest);
-    }
-
-    private static boolean isMailNotification(JSONObject row) {
-        String combined = (
-            row.optString("source", "") + " "
-                + row.optString("category", "") + " "
-                + row.optString("kind", "") + " "
-                + row.optString("topic", "")
-        ).toLowerCase(Locale.ROOT);
-        return combined.contains("mail") || combined.contains("inbox") || combined.contains("gmail");
     }
 
     private static JSONArray extractArray(JSONObject obj, String... keys) {

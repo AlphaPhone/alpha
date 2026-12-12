@@ -7,6 +7,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.widget.AlphaClockWidgetProvider;
+import ai.alphacompute.alphaphone.widget.AlphaMailWidgetProvider;
 import ai.alphacompute.alphaphone.widget.AlphaWidgetTheme;
 import android.app.Application;
 import android.content.Context;
@@ -95,6 +96,7 @@ public final class AlphaHeadlessBridgeTest {
         assertEquals(List.of("/api/alpha/clock"), requested);
     }
 
+    // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
     @Test
     public void widgetSyncPopulatesAllFiveHomeWidgetsSupportsEndAtMsAndHandlesPartialOutages() {
         long now = Instant.parse("2026-12-08T18:00:00Z").toEpochMilli();
@@ -105,7 +107,6 @@ public final class AlphaHeadlessBridgeTest {
         String clockBody = "{\"timers\":[{\"label\":\"Tea\",\"state\":\"running\",\"endAtMs\":" + (now + 180_000L) + "}]}";
         String slackBody = "{\"accounts\":[{\"id\":\"T1\"}]}";
         String tgBody = "{\"totalUnread\":3,\"chats\":[{\"title\":\"Alpha Team\",\"unreadCount\":3}]}";
-        String notifBody = "{\"notifications\":[{\"source\":\"gmail\",\"title\":\"Invoice ready\",\"body\":\"Billing\",\"read\":false}]}";
 
         AlphaHeadlessWidgetSync sync = new AlphaHeadlessWidgetSync(
             app,
@@ -117,9 +118,15 @@ public final class AlphaHeadlessBridgeTest {
                 if (path.equals("/api/slack/accounts")) return ok(slackBody);
                 if (path.startsWith("/api/telegram/account/chats")) return ok(tgBody);
                 if (path.startsWith("/api/signal/account/chats")) return CompletableFuture.completedFuture(new AlphaHeadlessWidgetSync.HttpReply(404, ""));
-                if (path.startsWith("/api/notifications")) return ok(notifBody);
                 return CompletableFuture.completedFuture(new AlphaHeadlessWidgetSync.HttpReply(404, ""));
             },
+            path -> path.equals("/api/v1/eliza/google/accounts?side=owner")
+                ? new AlphaHeadlessWidgetSync.HttpReply(200, """
+                    [{"connectionId":"owner-mail","connected":true,"grantedCapabilities":["google.gmail.triage"]}]
+                    """)
+                : new AlphaHeadlessWidgetSync.HttpReply(200, """
+                    {"messages":[{"id":"m1","subject":"Invoice ready","from":"Billing","isUnread":true}],"nextPageToken":null}
+                    """),
             () -> true,
             () -> 2,
             () -> now
@@ -157,6 +164,11 @@ public final class AlphaHeadlessBridgeTest {
         assertTrue(second.clockUpdated());
         assertFalse(second.dayUpdated());
         assertNull(prefs.getString("clock_active_summary", null));
+        assertTrue(second.mailUpdated());
+        assertFalse(prefs.contains("mail_summary_subject"));
+        assertFalse(prefs.contains("mail_summary_sender"));
+        assertEquals(0, prefs.getInt("mail_unread_count", -1));
+        assertEquals("Mail unavailable", prefs.getString("mail_summary_status", ""));
         sync.custodyChanged();
         assertTrue(prefs.getAll().isEmpty());
     }
@@ -242,7 +254,7 @@ public final class AlphaHeadlessBridgeTest {
         assertEquals("Inbox clear", prefs.getString("mail_summary_subject", ""));
         assertEquals(0, prefs.getInt("mail_unread_count", -1));
 
-        AlphaHeadlessWidgetSync signedOutFallbackSync = new AlphaHeadlessWidgetSync(
+        AlphaHeadlessWidgetSync signedOutSync = new AlphaHeadlessWidgetSync(
             app,
             (method, path, body, headers) -> path.startsWith("/api/notifications")
                 ? ok("{\"notifications\":[{\"source\":\"gmail\",\"title\":\"Fallback notice\",\"body\":\"Fallback sender\",\"read\":false}]}")
@@ -252,12 +264,71 @@ public final class AlphaHeadlessBridgeTest {
             () -> 0,
             () -> now
         );
-        assertTrue(signedOutFallbackSync.syncOnce().mailUpdated());
-        assertEquals("Fallback notice", prefs.getString("mail_summary_subject", ""));
-        assertEquals(1, prefs.getInt("mail_unread_count", 0));
+        assertTrue(signedOutSync.syncOnce().mailUpdated());
+        assertFalse(prefs.contains("mail_summary_subject"));
+        assertFalse(prefs.contains("mail_summary_sender"));
+        assertEquals("Mail unavailable", prefs.getString("mail_summary_status", ""));
+        assertEquals(0, prefs.getInt("mail_unread_count", -1));
 
         assertEquals("Alice Smith", AlphaHeadlessWidgetSync.formatSenderDisplay("\"Alice Smith\" <alice@example.com>"));
         assertEquals("bob@example.com", AlphaHeadlessWidgetSync.formatSenderDisplay("<bob@example.com>"));
+    }
+
+    // spec/app/inbox/access.md, "Story: Do only what the grant allows"
+    @Test
+    public void mailWidgetRequiresReadAccessAndDistinguishesPartialMailFromAnEmptyInbox() {
+        var accounts = new AtomicReference<>("""
+            [{"connectionId":"mail","connected":true,"grantedCapabilities":["google.gmail.triage"]}]
+            """);
+        var search = new AtomicReference<>(new AlphaHeadlessWidgetSync.HttpReply(200, """
+            {"messages":[{"id":"m1","subject":"Private mail","from":"Sue","isUnread":true}],"nextPageToken":"later"}
+            """));
+        var sync = new AlphaHeadlessWidgetSync(
+            app,
+            (method, path, body, headers) -> {
+                throw new AssertionError("Mail must not read unrelated agent data");
+            },
+            path -> path.equals("/api/v1/eliza/google/accounts?side=owner")
+                ? new AlphaHeadlessWidgetSync.HttpReply(200, accounts.get())
+                : search.get(),
+            () -> true, () -> 0, System::currentTimeMillis
+        );
+        SharedPreferences prefs = app.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
+        assertTrue(sync.syncOnce(provider -> provider == AlphaMailWidgetProvider.class).mailUpdated());
+        assertEquals("Private mail", prefs.getString("mail_summary_subject", ""));
+        assertEquals("Sue", prefs.getString("mail_summary_sender", ""));
+        assertEquals(1, prefs.getInt("mail_unread_count", 0));
+        assertEquals("More results", prefs.getString("mail_summary_status", ""));
+
+        search.set(new AlphaHeadlessWidgetSync.HttpReply(403, ""));
+        assertTrue(sync.syncOnce(provider -> provider == AlphaMailWidgetProvider.class).mailUpdated());
+        assertFalse(prefs.contains("mail_summary_subject"));
+        assertFalse(prefs.contains("mail_summary_sender"));
+        assertEquals(0, prefs.getInt("mail_unread_count", -1));
+        assertEquals("Mail unavailable", prefs.getString("mail_summary_status", ""));
+
+        for (String body : List.of(
+            "{\"messages\":[],\"nextPageToken\":\"later\"}",
+            "{\"messages\":[{}]}",
+            "{\"messages\":[{\"id\":\"m2\",\"subject\":\"Unknown read state\"}]}"
+        )) {
+            search.set(new AlphaHeadlessWidgetSync.HttpReply(200, body));
+            assertTrue(sync.syncOnce(provider -> provider == AlphaMailWidgetProvider.class).mailUpdated());
+            assertFalse(prefs.contains("mail_summary_subject"));
+            assertEquals("Mail unavailable", prefs.getString("mail_summary_status", ""));
+        }
+
+        search.set(new AlphaHeadlessWidgetSync.HttpReply(200, """
+            {"messages":[{"id":"m3","subject":"Mailbox restored","isUnread":true}]}
+            """));
+        assertTrue(sync.syncOnce(provider -> provider == AlphaMailWidgetProvider.class).mailUpdated());
+        assertEquals("Mailbox restored", prefs.getString("mail_summary_subject", ""));
+        accounts.set("""
+            [{"connectionId":"mail","connected":true,"grantedCapabilities":["google.gmail.send"]}]
+            """);
+        assertTrue(sync.syncOnce(provider -> provider == AlphaMailWidgetProvider.class).mailUpdated());
+        assertFalse(prefs.contains("mail_summary_subject"));
+        assertEquals(0, prefs.getInt("mail_unread_count", -1));
     }
 
     private static CompletableFuture<AlphaHeadlessWidgetSync.HttpReply> ok(String body) {

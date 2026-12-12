@@ -29,6 +29,8 @@
     <string name="alpha_mail_widget_description">Unread mail from Inbox</string>
     <string name="alpha_mail_widget_eyebrow">Inbox</string>
     <string name="alpha_mail_widget_default_subject">Inbox clear</string>
+    <string name="alpha_mail_widget_open">Open Inbox</string>
+    <string name="alpha_mail_widget_unavailable">Mail unavailable</string>
 
     <string name="alpha_clock_widget_label">Alpha Clock</string>
     <string name="alpha_clock_widget_description">Live time, next alarm, and active timer</string>
