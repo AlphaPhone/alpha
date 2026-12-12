@@ -45,6 +45,8 @@ class SlackAppTest {
         var completeGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         val frontCalls = mutableListOf<String?>()
         var connectedWorkspace = false
+        var secondWorkspace = false
+        var historyPage: String? = null
         var userId = "U1"
         var sent = "sent"
         var markAccepted = true
@@ -79,11 +81,10 @@ class SlackAppTest {
             if (path == "/api/slack/oauth/start") startGate?.await()
             return when (path) {
                 "/api/slack/accounts" -> {
-                    val list = if (connectedWorkspace) {
-                        """[{"accountId":"T1","teamId":"T1","teamName":"Acme","userId":"$userId","userName":"nubs"}]"""
-                    } else {
-                        "[]"
-                    }
+                    val list = buildList {
+                        if (connectedWorkspace) add("""{"accountId":"T1","teamId":"T1","teamName":"Acme","userId":"$userId","userName":"nubs"}""")
+                        if (secondWorkspace) add("""{"accountId":"T2","teamId":"T2","teamName":"Second","userId":"U3","userName":"owner"}""")
+                    }.joinToString(prefix = "[", postfix = "]")
                     BrokerResponseFrame(frame.callId, 200, """{"accounts":$list,"signIn":"available"}""")
                 }
                 "/api/slack/oauth/start" -> BrokerResponseFrame(
@@ -125,7 +126,7 @@ class SlackAppTest {
                 "/api/slack/accounts/T1/conversations/C1/history" -> BrokerResponseFrame(
                     frame.callId,
                     200,
-                    """
+                    historyPage ?: """
                     {
                       "messages": [
                         {"ts":"1700000002.000100","user":"U2","userName":"ana","text":"Can you review <https://alpha.phone/specs|Specs> <@U1>?","replyCount":1,"latestReply":"1700000003.000100","reactions":[{"name":"fire","count":2,"mine":false}],"edited":false,"own":false},
@@ -214,6 +215,83 @@ class SlackAppTest {
             assertEquals("keep me", store.uiState.value.composerText)
             assertNotNull(store.uiState.value.errorBanner)
         }
+    }
+
+    private suspend fun notice(store: SlackStore, path: String): Boolean {
+        val replies = mutableListOf<Boolean>()
+        val verified = VerifiedAgentOpen(
+            uri = "alpha://slack/$path", claimId = "slack-notice", ticket = 1, nonce = "notice", payload = null,
+            replySink = AgentOpenReplySink { _, opened, _, _ -> replies += opened },
+        )
+        val result = SlackAgentOpenHandler.apply(store, verified)
+        assertEquals(result, replies.single())
+        return result
+    }
+
+    // spec/app/slack/index.md, "Story: Open Slack from its notice"
+    @Test
+    fun noticeSelectsTheExactWorkspaceBeforeReadingItsChannelAndThread() = runTest {
+        val probe = FakeSlackProbe().apply { connectedWorkspace = true; secondWorkspace = true }
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "notice")))
+        store.refreshAll()
+        store.selectWorkspace("T2")
+        assertTrue(notice(store, "conversations/T1/C1/1700000002.000100"))
+        assertEquals("T1", store.uiState.value.activeAccountId)
+        assertEquals("C1", store.uiState.value.activeChannelId)
+        assertEquals("1700000002.000100", store.uiState.value.activeThreadTs)
+        assertTrue(store.uiState.value.repliesLoaded)
+        assertEquals(listOf("C1@1700000002.000100"), probe.markedChannels)
+        assertTrue(probe.requestTimeouts.none { it.first.startsWith("/api/slack/accounts/T2/conversations/") })
+        assertTrue(notice(store, "list"))
+        assertNull(store.uiState.value.activeChannelId)
+        assertEquals("d1", store.uiState.value.openDrafts.single().id)
+        assertEquals(0, probe.approvedDrafts)
+    }
+
+    // spec/app/slack/index.md, "Story: Open Slack from its notice"
+    @Test
+    fun removedWorkspaceFallsBackToListAndNoticesNeverDiscardUnsentText() = runTest {
+        val probe = FakeSlackProbe().apply { connectedWorkspace = true }
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "removed")))
+        store.refreshAll()
+        assertTrue(notice(store, "conversations/T1/C1"))
+        store.updateComposer("keep my draft")
+        assertFalse(notice(store, "list"))
+        assertFalse(notice(store, "conversations/T2/C1"))
+        assertEquals("keep my draft", store.uiState.value.composerText)
+        store.updateComposer("")
+        assertTrue(notice(store, "conversations/T2/C1/1700000002.000100"))
+        assertNull(store.uiState.value.activeChannelId)
+        assertEquals("T1", store.uiState.value.activeAccountId)
+        assertEquals(1, probe.markedChannels.size)
+        assertTrue(probe.requestTimeouts.none { it.first.endsWith("/replies") })
+        assertTrue(probe.postedMessages.isEmpty())
+    }
+
+    // spec/app/slack/index.md, "Story: Open Slack from its notice"
+    @Test
+    fun failedOrStaleNoticeHistoryNeverOpensAThreadOnTheReplacementWorkspace() = runTest {
+        val probe = FakeSlackProbe().apply { connectedWorkspace = true; secondWorkspace = true }
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "retired")))
+        store.refreshAll()
+        val route = "conversations/T1/C1/1700000002.000100"
+        assertFalse(notice(store, "conversations/T1/C404/1700000002.000100"))
+        assertNull(store.uiState.value.activeChannelId)
+        probe.historyPage = "{}"
+        assertFalse(notice(store, route))
+        assertNull(store.uiState.value.activeChannelId)
+        probe.historyPage = null
+        val history = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.historyGate = history
+        val old = async(start = CoroutineStart.UNDISPATCHED) { notice(store, route) }
+        assertEquals("C1", store.uiState.value.activeChannelId)
+        store.selectWorkspace("T2")
+        history.complete(Unit)
+        assertFalse(old.await())
+        assertEquals("T2", store.uiState.value.activeAccountId)
+        assertNull(store.uiState.value.activeChannelId)
+        assertTrue(probe.markedChannels.isEmpty())
+        assertTrue(probe.requestTimeouts.none { it.first.endsWith("/replies") })
     }
 
     @Test

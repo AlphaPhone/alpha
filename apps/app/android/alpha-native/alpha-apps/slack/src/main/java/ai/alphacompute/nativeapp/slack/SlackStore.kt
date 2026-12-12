@@ -167,7 +167,7 @@ class SlackStore(
         )
     }
 
-    private fun switchWorkspace(accountId: String?, replacement: SlackAccount? = null) {
+    private fun switchWorkspace(accountId: String?, replacement: SlackAccount? = null, visit: Any = Any()) {
         if (_uiState.value.activeAccountId == accountId) {
             val current = _uiState.value.activeAccount
             if (current == null || replacement == null ||
@@ -180,7 +180,7 @@ class SlackStore(
         _uiState.update {
             it.copy(
                 activeAccountId = accountId,
-                panelVisit = Any(),
+                panelVisit = visit,
                 menuOpen = false,
                 historyLoaded = false,
                 repliesLoaded = false,
@@ -450,13 +450,13 @@ class SlackStore(
         return null
     }
 
-    suspend fun selectWorkspace(accountId: String) {
+    suspend fun selectWorkspace(accountId: String, visit: Any = Any()) {
         if (_uiState.value.activeAccountId == accountId) {
             _uiState.update { it.copy(workspaceSwitcherOpen = false) }
             return
         }
         if (_uiState.value.accounts.none { it.accountId == accountId }) return
-        switchWorkspace(accountId)
+        switchWorkspace(accountId, visit = visit)
         val account = accountRevision
         presence.clear()
         if (account != accountRevision) return
@@ -554,7 +554,7 @@ class SlackStore(
         }
     }
 
-    suspend fun openConversation(channelId: String, prefillDraft: String? = null) {
+    suspend fun openConversation(channelId: String, prefillDraft: String? = null, panelVisit: Any = Any()) {
         val state = _uiState.value
         val accountId = state.activeAccount?.accountId ?: return
         val existing = state.conversations.firstOrNull { it.id == channelId }
@@ -580,7 +580,7 @@ class SlackStore(
                 sendingMessage = false,
                 mutatingMessageTs = null,
                 uploadingFile = false,
-                panelVisit = Any(),
+                panelVisit = panelVisit,
                 activeChannelId = channelId,
                 openedFromConversation = existing.copy(),
                 activeThreadTs = null,
@@ -1195,6 +1195,46 @@ class SlackStore(
         }
     }
 
+    private fun canFollowNotice(): Boolean {
+        val state = _uiState.value
+        return foreground && presence.isResumed && !state.checkingIdentity && !state.loadingAccounts &&
+            !state.ownerSheetOpen && !state.signingOut && !state.draftBusy && !state.sendingMessage &&
+            !state.uploadingFile && !state.draftingReply && state.mutatingMessageTs == null &&
+            state.composerText.isEmpty() && state.editingMessage == null && state.pendingUpload == null
+    }
+
+    internal suspend fun openNotice(accountId: String?, channel: String?, thread: String?): Boolean {
+        if (!canFollowNotice()) return false
+        val workspace = _uiState.value.accounts.singleOrNull { it.accountId == accountId }
+        if (workspace == null || channel == null) {
+            val list = Any()
+            closeConversation(list)
+            return canFollowNotice() && _uiState.value.panelVisit === list
+        }
+        if (_uiState.value.activeAccountId != workspace.accountId) {
+            val selection = Any()
+            selectWorkspace(workspace.accountId, selection)
+            if (_uiState.value.panelVisit !== selection || !canFollowNotice()) return false
+        }
+        if (_uiState.value.activeAccount != workspace) return false
+        val chat = Any()
+        openConversation(channel, panelVisit = chat)
+        val opened = _uiState.value
+        if (opened.panelVisit !== chat || opened.activeAccount != workspace || opened.activeChannelId != channel ||
+            !canFollowNotice()
+        ) return false
+        if (!opened.historyLoaded) {
+            closeConversation()
+            return false
+        }
+        if (thread == null) return true
+        val replies = Any()
+        openThread(thread, replies, opened)
+        val current = _uiState.value
+        return current.panelVisit === replies && current.activeAccount == workspace && current.activeChannelId == channel &&
+            current.activeThreadTs == thread && current.repliesLoaded && canFollowNotice()
+    }
+
     suspend fun handleDeepLink(link: ParsedSlackIntent.DeepLink) {
         if (!link.teamId.isNullOrBlank()) {
             val matching = _uiState.value.accounts.firstOrNull {
@@ -1493,6 +1533,18 @@ object SlackAgentOpenHandler {
             return false
         }
         val firstLower = target.firstSegment()?.lowercase(Locale.ROOT)
+        val path = target.pathSegments
+        val listNotice = verified.uri == "alpha://slack/list"
+        if (listNotice || (firstLower == "conversations" && path.size >= 3)) {
+            if (verified.payload != null || path.size > 4 || verified.uri != "alpha://slack/${path.joinToString("/")}") {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                return false
+            }
+            val opened = store.openNotice(path.getOrNull(1), path.getOrNull(2), path.getOrNull(3))
+            if (opened) verified.reply(true, """{"view":"slack"}""", null)
+            else verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            return opened
+        }
         val channelId = when {
             firstLower == "channel" || firstLower == "conversations" -> target.secondSegment()
             else -> target.queryOrPayload("channel", "channelId", "id")

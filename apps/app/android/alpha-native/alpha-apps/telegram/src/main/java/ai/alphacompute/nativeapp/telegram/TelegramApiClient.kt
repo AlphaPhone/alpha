@@ -84,8 +84,12 @@ class TelegramApiClient(
         )
         return when (val res = agent.get(path)) {
             is AgentHttpResult.Success -> {
-                val json = res.json ?: return TelegramApiResult.Error("Malformed chats response.")
-                val chats = json.arrayOrNull("chats")?.objects()?.mapNotNull(::parseChat).orEmpty()
+                val malformed = TelegramApiResult.Error("Malformed chats response.")
+                val json = res.json ?: return malformed
+                val chats = json.arrayOrNull("chats")?.items?.map { row ->
+                    if (row !is JsonObject) return malformed
+                    parseChat(row) ?: return malformed
+                } ?: return malformed
                 val unread = json.intOrNull("unread") ?: chats.sumOf { it.unread }
                 val mentions = json.intOrNull("mentions") ?: chats.sumOf { it.mentions }
                 TelegramApiResult.Ok(TelegramChatsPage(chats, unread, mentions))
@@ -102,12 +106,14 @@ class TelegramApiClient(
         )
         return when (val res = agent.get(path)) {
             is AgentHttpResult.Success -> {
-                val json = res.json ?: return TelegramApiResult.Error("Malformed history response.")
-                val messages = json.arrayOrNull("messages")
-                    ?.objects()
-                    ?.mapNotNull(::parseMessage)
-                    .orEmpty()
-                    .sortedWith(compareBy<TelegramMessage> { it.dateSec }.thenBy { it.id })
+                val malformed = TelegramApiResult.Error("Malformed history response.")
+                val rows = res.json?.arrayOrNull("messages")?.items ?: return malformed
+                val messages = rows.map { row ->
+                    if (row !is JsonObject) return malformed
+                    val message = parseMessage(row) ?: return malformed
+                    if (message.chat != chat || message.id <= 0L) return malformed
+                    message
+                }.sortedWith(compareBy<TelegramMessage> { it.dateSec }.thenBy { it.id })
                 TelegramApiResult.Ok(messages)
             }
             is AgentHttpResult.HttpError -> TelegramApiResult.Error(res.message, res.code)

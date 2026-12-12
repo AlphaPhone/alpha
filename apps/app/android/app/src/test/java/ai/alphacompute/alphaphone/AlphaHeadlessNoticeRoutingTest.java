@@ -196,25 +196,32 @@ public final class AlphaHeadlessNoticeRoutingTest {
             AlphaHeadlessNoticeActivity.resolveNativeTarget("alphaphone://slack/conversations/T123/C456");
         assertNotNull(slackChannel);
         assertEquals("slack", slackChannel.view());
-        assertEquals("alpha://slack/channel/C456", slackChannel.alphaUri());
+        assertEquals("alpha://slack/conversations/T123/C456", slackChannel.alphaUri());
 
         AlphaHeadlessNoticeActivity.NativeNoticeTarget slackThread =
             AlphaHeadlessNoticeActivity.resolveNativeTarget("alphaphone://slack/conversations/T123/C456/1700000002.000100");
         assertNotNull(slackThread);
         assertEquals("slack", slackThread.view());
-        assertEquals("alpha://slack/channel/C456?thread=1700000002.000100", slackThread.alphaUri());
+        assertEquals("alpha://slack/conversations/T123/C456/1700000002.000100", slackThread.alphaUri());
 
         AlphaHeadlessNoticeActivity.NativeNoticeTarget slackDraft =
             AlphaHeadlessNoticeActivity.resolveNativeTarget("alphaphone://slack/drafts/slack-draft-00000000-0000-4000-8000-000000000001");
         assertNotNull(slackDraft);
         assertEquals("slack", slackDraft.view());
-        assertEquals("alpha://slack/", slackDraft.alphaUri());
+        assertEquals("alpha://slack/list", slackDraft.alphaUri());
 
         AlphaHeadlessNoticeActivity.NativeNoticeTarget telegramChat =
             AlphaHeadlessNoticeActivity.resolveNativeTarget("alphaphone://telegram/chats/user:42");
         assertNotNull(telegramChat);
         assertEquals("telegram", telegramChat.view());
-        assertEquals("alpha://telegram/chats/user:42", telegramChat.alphaUri());
+        assertEquals("alpha://telegram/notice/user:42", telegramChat.alphaUri());
+
+        AlphaHeadlessNoticeActivity.NativeNoticeTarget proposal =
+            AlphaHeadlessNoticeActivity.resolveNativeTarget("alphaphone://telegram/proposals/7");
+        assertNotNull(proposal);
+        assertEquals("alpha://telegram/notice", proposal.alphaUri());
+        assertNull(AlphaHeadlessNoticeActivity.resolveNativeTarget("alphaphone://telegram/chats/user:42?draft=text"));
+        assertNull(AlphaHeadlessNoticeActivity.resolveNativeTarget("alphaphone://telegram/chats/not-a-peer"));
 
         AlphaHeadlessNoticeActivity.NativeNoticeTarget signalChat =
             AlphaHeadlessNoticeActivity.resolveNativeTarget("alphaphone://signal/chats/alice-1");
@@ -256,6 +263,10 @@ public final class AlphaHeadlessNoticeRoutingTest {
 
         for (String unsafe : List.of(
             "",
+            "alphaphone://slack/channel/C1",
+            "alphaphone://slack/conversations/T1/C1?thread=other",
+            "alphaphone://slack/conversations/T1/C1/invalid",
+            "alphaphone://slack/conversations//C1",
             "https://slack.com/conversations/T1/C1",
             "http://example.com/inbox",
             "javascript:alert(1)",
