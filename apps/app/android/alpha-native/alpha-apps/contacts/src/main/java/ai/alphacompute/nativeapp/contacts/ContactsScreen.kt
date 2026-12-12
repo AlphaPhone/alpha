@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.contacts
 
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.ui.draftImePadding
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
@@ -1441,7 +1442,7 @@ private fun ContactEditorScreen(
                 .padding(innerPadding)
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .imePadding(),
+                .draftImePadding(draft.visit),
         ) {
             Row(
                 modifier = Modifier

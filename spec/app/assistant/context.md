@@ -1008,7 +1008,11 @@ the same unsaved draft and confirms the redrawn choice. It never schedules
 an alarm. Native Contacts distinguishes the visible phone and email type
 choices on a new contact, including **Phone Work** and **Email Work**.
 Each group reports its selected type. A press changes only its own group
-in that draft. The owner saves the contact.
+in that draft. The owner saves the contact. While Ask Alpha has focus,
+the alarm and contact forms keep the space their own keyboard occupied
+when the owner left the form. Typing a request cannot push another row
+out of view or uncover a row the owner's keyboard had hidden. Each
+request still reads the controls from the current drawing.
 
 Maps can edit Search, zoom, change map style,
 open a visible result by position and close results, directions, saved
