@@ -504,15 +504,33 @@ export function compactLocalPromptText(text: string, maxChars = MAX_LOCAL_PROMPT
   return `${text.slice(0, headChars)}${COMPACT_JOINER}${text.slice(-tailChars)}`;
 }
 
-/** Preserve the planner's answer and first-call cue protocol when its closing paragraph would be split. */
-function compactLocalSystem(text: string, budget: number): string {
+/** Keep the planner instruction and the runtime's trailing contact protection in their system role. */
+function compactLocalSystem(text: string, budget: number, maxTotalChars: number): string {
   if (text.length <= budget) return text;
-  const split = text.lastIndexOf("\n\n");
-  const rule = split < 0 ? text : text.slice(split + 2);
-  if (budget < LOCAL_PLANNER_CUE.length || !rule.startsWith("Begin all text with one tag the person never sees: [promise]")
-    || !rule.includes("or [answer] for your complete reply")) return compactLocalPromptText(text, budget);
-  const persona = split < 0 ? "" : compactLocalPromptText(text.slice(0, split), budget - LOCAL_PLANNER_CUE.length - 2);
-  return persona === "" ? LOCAL_PLANNER_CUE : `${persona}\n\n${LOCAL_PLANNER_CUE}`;
+  const marker = "Begin all text with one tag the person never sees: [promise]";
+  const split = text.lastIndexOf("\n\n" + marker);
+  if (split < 0 && !text.startsWith(marker)) return compactLocalPromptText(text, budget);
+  const start = split < 0 ? 0 : split + 2;
+  const end = text.indexOf("\n\n", start);
+  const rule = text.slice(start, end < 0 ? undefined : end);
+  const guidance = end < 0 ? "" : text.slice(end);
+  if (!rule.includes("or [answer] for your complete reply")
+    || (guidance && !guidance.startsWith("\n\nContact references beginning __ELIZA_CONTACT_"))) {
+    return compactLocalPromptText(text, budget);
+  }
+  const suffix = LOCAL_PLANNER_CUE + guidance;
+  const room = guidance ? Math.max(budget, Math.min(maxTotalChars - LOCAL_PROMPT_HEAD_CHARS, suffix.length + 160)) : budget;
+  if (suffix.length > room) return compactLocalPromptText(text, budget);
+  const persona = start === 0 ? "" : compactLocalPromptText(text.slice(0, start - 2), room - suffix.length - 2);
+  return persona === "" ? suffix : `${persona}\n\n${suffix}`;
+}
+
+/** During clarification, keep the request and the host boundary together before the assistant's draft. */
+function fitOwnerMessage(message: Record<string, unknown>, text: string, room: number): string {
+  const owner = ownerPrefix(message);
+  const prefix = owner + HOST_NOTE_SEPARATOR;
+  if (!owner || text.length <= room || prefix.length + COMPACT_JOINER.length >= room) return compactLocalPromptText(text, room);
+  return prefix + compactLocalPromptText(text.slice(prefix.length), room - prefix.length);
 }
 
 /** Compacts local UDS chat messages to stay within {@code maxTotalChars}, preserving system persona and latest turn tail. */
@@ -536,14 +554,14 @@ export function compactLocalUdsMessages(
     ? {
         ...messages[0],
         content: typeof messages[0].content === "string"
-          ? compactLocalSystem(messages[0].content, systemBudget)
+          ? compactLocalSystem(messages[0].content, systemBudget, maxTotalChars)
           : messages[0].content,
       }
     : undefined;
   const usedBySystem = compactedSystem !== undefined && typeof compactedSystem.content === "string"
     ? compactedSystem.content.length
     : 0;
-  const remaining = Math.max(200, maxTotalChars - usedBySystem);
+  const remaining = Math.max(0, maxTotalChars - usedBySystem);
   const rest = hasLeadingSystem ? messages.slice(1) : messages;
   const keptReversed: Record<string, unknown>[] = [];
   let tailUsed = 0;
@@ -551,7 +569,7 @@ export function compactLocalUdsMessages(
     const msg = rest[i];
     const text = typeof msg.content === "string" ? msg.content : "";
     if (keptReversed.length === 0) {
-      const fitted = compactLocalPromptText(text, remaining);
+      const fitted = fitOwnerMessage(msg, text, remaining);
       keptReversed.push({ ...msg, content: fitted });
       tailUsed += fitted.length;
       continue;
@@ -560,6 +578,13 @@ export function compactLocalUdsMessages(
       keptReversed.push(msg);
       tailUsed += text.length;
     } else {
+      const [note, draft] = keptReversed;
+      const room = remaining - tailUsed;
+      if (keptReversed.length === 2 && note.role === "user" && typeof note.content === "string"
+        && note.content.startsWith(HOST_CUE_PREFIX) && draft.role === "assistant" && !draft.tool_calls
+        && msg.role === "user" && ownerPrefix(msg) && room > 0) {
+        keptReversed.push({ ...msg, content: fitOwnerMessage(msg, text, room) });
+      }
       break;
     }
   }
@@ -1612,6 +1637,7 @@ function localUdsMessagesFor(
     return compactLocalUdsMessages(messages);
   }
   const reminder = `\n\nThe host note gives examples. Answer this owner's actual request. For a requested press or fill of a listed control, propose it with ${PROPOSE_DEVICE_ACTION}.\nCurrent owner request:\n${request}`;
+  if (reminder.length > LOCAL_PROMPT_HEAD_CHARS) return compactLocalUdsMessages(messages);
   const compacted = compactLocalUdsMessages(messages, MAX_LOCAL_PROMPT_CHARS - reminder.length);
   const latestCompacted = compacted.at(-1);
   if (typeof latestCompacted?.content !== "string") return compacted;
