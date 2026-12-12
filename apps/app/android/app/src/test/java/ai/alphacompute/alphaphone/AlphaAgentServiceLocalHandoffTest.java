@@ -4,9 +4,11 @@ package ai.alphacompute.alphaphone;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
+import ai.alphacompute.ipc.HostedInference;
 import ai.alphacompute.alphaphone.overlay.AlphaBootReceiver;
 import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import ai.alphacompute.alphaphone.contacts.AlphaContactsBridge;
@@ -817,25 +819,48 @@ public final class AlphaAgentServiceLocalHandoffTest {
     public void signalCapabilityRequiresTheExactServingOwnerAndLaunch() throws Exception {
         var active = new AlphaAgentService.Session(7, "a".repeat(64));
         var status = new JSONObject().put("state", "running").put("epoch", 7);
-        AlphaAgentService.describeSuiteSession(status, active, active);
+        AlphaAgentService.describeSuiteSession(status, active, active, HostedInference.CLOUD);
         assertEquals("android-loopback", status.getString("signalBackend"));
-        assertEquals(4, status.length());
-        AlphaAgentService.describeSuiteSession(status, active, new AlphaAgentService.Session(7, "b".repeat(64)));
+        assertEquals("cloud", status.getString("inferenceProvider"));
+        assertEquals(5, status.length());
+        AlphaAgentService.describeSuiteSession(status, active, new AlphaAgentService.Session(7, "b".repeat(64)), HostedInference.CLOUD);
         assertFalse(status.has("signalBackend"));
-        AlphaAgentService.describeSuiteSession(status, active, new AlphaAgentService.Session(6, active.ownerScope()));
+        AlphaAgentService.describeSuiteSession(status, active, new AlphaAgentService.Session(6, active.ownerScope()), HostedInference.CLOUD);
         assertFalse(status.has("signalBackend"));
-        AlphaAgentService.describeSuiteSession(status, active, null);
+        AlphaAgentService.describeSuiteSession(status, active, null, HostedInference.CLOUD);
         assertFalse(status.has("signalBackend"));
         assertEquals(active.ownerScope(), status.getString("ownerScope"));
-        AlphaAgentService.describeSuiteSession(status, null, active);
+        status.put("inferenceProvider", "cloud");
+        AlphaAgentService.describeSuiteSession(status, null, active, HostedInference.CLOUD);
+        assertFalse(status.has("inferenceProvider"));
         assertFalse(status.has("ownerScope"));
         assertFalse(status.has("signalBackend"));
-        AlphaAgentService.describeSuiteSession(status.put("state", "starting"), active, active);
+        AlphaAgentService.describeSuiteSession(status.put("state", "starting"), active, active, HostedInference.CLOUD);
         assertFalse(status.has("signalBackend"));
+        assertFalse(status.has("inferenceProvider"));
         status.put("state", "running").put("epoch", 8);
-        AlphaAgentService.describeSuiteSession(status, active, active);
+        AlphaAgentService.describeSuiteSession(status, active, active, HostedInference.CLOUD);
+        assertFalse(status.has("inferenceProvider"));
         assertFalse(status.has("signalBackend"));
         assertFalse(status.has("ownerScope"));
+    }
+
+    // spec/app/assistant/context.md, "Story: Know when my words leave the phone"
+    @Test
+    public void disclosureRequiresACurrentProviderAndNamesOnlyVerifiedDestinations() {
+        var served = new AlphaDirectConfigStore.LlmConfig(true, "user-entered", "https://api.cerebras.ai/v1/",
+            "sensitive-model", "test-only-private-key", 9, 1);
+        assertEquals("Prompts and the context you share go to Cerebras using your key.",
+            AlphaAgentService.directProvider(served, 9).disclosure());
+        assertNull(AlphaAgentService.directProvider(served, 8));
+        assertNull(AlphaAgentService.directProvider(null, 9));
+        var custom = new AlphaDirectConfigStore.LlmConfig(true, "openai", "https://api.openai.com.example/v1/private",
+            "sensitive-model", "test-only-private-key", 10, 1);
+        assertEquals(HostedInference.CUSTOM, AlphaAgentService.directProvider(custom, 10));
+        assertEquals("Prompts and the context you share go to your configured provider using your key.",
+            AlphaAgentService.directProvider(custom, 10).disclosure());
+        assertEquals("Prompts and the context you share go to Alpha Cloud.", HostedInference.CLOUD.disclosure());
+        assertNull(AlphaAgentService.inferenceDisclosure(null));
     }
 
     @Test

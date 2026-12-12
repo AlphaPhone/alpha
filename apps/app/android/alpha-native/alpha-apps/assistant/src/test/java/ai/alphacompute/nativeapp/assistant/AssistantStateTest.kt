@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.ipc.HostedInference
 import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
@@ -34,6 +35,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AssistantStateTest {
+    // spec/app/assistant/context.md, "Story: Know when my words leave the phone"
+    @Test
+    fun providerFollowsOnlyTheCurrentSessionWithoutChangingConversationIdentity() {
+        val original = session('a', 5)
+        fun report(provider: String, epoch: Int = 5, state: String = "running") = ResidentSession.read(
+            """{"state":"$state","ownerScope":"${original.ownerScope}","epoch":$epoch,"inferenceProvider":"$provider"}""",
+            original,
+        )
+        assertTrue(report("cloud") === original)
+        assertEquals("Prompts and the context you share go to Alpha Cloud.", original.inferenceProvider.value?.disclosure())
+        assertTrue(ResidentSession.read("""{"state":"running","ownerScope":"${original.ownerScope}","epoch":5}""", original) === original)
+        assertNull(original.inferenceProvider.value)
+        assertTrue(report("openai") === original)
+        assertEquals(HostedInference.OPENAI, original.inferenceProvider.value)
+        assertNull(report("private-model-or-key")?.inferenceProvider?.value)
+        assertNull(report("cloud", state = "stopped"))
+        assertTrue(report("cloud", epoch = 6) !== original)
+        assertNull(original.inferenceProvider.value)
+    }
+
 
     private class FakeVoiceBridge : AssistantVoiceBridge {
         private val captureHistory = VoiceCaptureHistory()
