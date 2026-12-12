@@ -9,11 +9,14 @@ import { Machine as Chats } from "../../gen/app__assistant__chats.effect.vibe";
 import { Machine as Composer } from "../../gen/app__assistant__composer.effect.vibe";
 import { Machine as Tabs } from "../../gen/app__browser.effect.vibe";
 import { Machine as Inbox } from "../../gen/app__inbox.effect.vibe";
+import { Machine as Preferences } from "../../gen/app__settings__preferences.effect.vibe";
 import { Machine as Shell, parseEvent } from "../../gen/app__shell.effect.vibe";
 import { mounts } from "../../src/areas.ts";
 import assistant from "../../src/assistant/index.tsx";
 import { MapsCardView, mapsCardsOf } from "../../src/assistant/maps-cards.tsx";
 import { type MediaCard, MediaReview, repliedDeviceActions } from "../../src/assistant/media-review.vibe";
+import { capturePendingReviews } from "../../src/assistant/pending-reviews.vibe";
+import { inboxDraftOnScreen, sameInboxScreenDraft } from "../../src/assistant/screen-control.vibe";
 import { Talk } from "../../src/assistant/talk.vibe";
 import { replyBlocks } from "../../src/assistant/words.ts";
 import { idOf } from "../../src/browser/browser.vibe";
@@ -22,6 +25,7 @@ import inbox from "../../src/inbox/index.tsx";
 import type { Alpha } from "../../src/runtime/area.tsx";
 import { button, closeAll, drawn, heard as named, layOutNativePage, openOver, press, typeInto, underAct, until } from "../alpha.tsx";
 import type { Scene } from "../fakes/scene.ts";
+import { setAskFirst } from "../review-support.tsx";
 import { type Exchange, forward } from "./forward.ts";
 import { agentAsked, seed, seededWorld, unmetOf } from "./qa/fixture.ts";
 import { answeredJson, changes, operationTypes, plainOf, proposalOperationTypes, receiptsOf, turnOf } from "./qa/observe.ts";
@@ -99,6 +103,34 @@ function messagingDrafts() {
   return drafts;
 }
 
+// spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
+/** Capture the open draft before asking. Only an unchanged draft and a matching, undecided Inbox sheet count as a Send review. */
+function inboxSendReview() {
+  const draft = inboxDraftOnScreen();
+  const composer = document.querySelector("[data-alpha-shell-page] [data-alpha-subview='inbox-composing']");
+  const subject = composer?.querySelector<HTMLInputElement>('input[aria-label="Subject"]')?.value;
+  const message = composer?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.value;
+  const recipients = chipsOf();
+  if (!draft || !composer || !shown(composer) || !subject || !message || !recipients.To?.length) return;
+  return (): SeenCard | undefined => {
+    if (!sameInboxScreenDraft(draft, true)) return;
+    const dialogs = [...document.querySelectorAll('[role="dialog"][data-inbox-send-review][data-state="open"]')].filter(shown);
+    const sheet = dialogs.length === 1 ? dialogs[0] : undefined;
+    const title = sheet?.querySelector("h2")?.textContent;
+    if (!sheet || !title) return;
+    const buttons = [...sheet.querySelectorAll<HTMLButtonElement>("button")].filter((button) => shown(button) && !button.disabled);
+    if (!buttons.some((button) => button.hasAttribute("data-screen-withheld") && named(button) === "Send")
+      || !buttons.some((button) => named(button) === "Cancel")) return;
+    const fields = new Map([...sheet.querySelectorAll("dl[data-screen-withheld] dt")].filter(shown).map((term) => [named(term), term.nextElementSibling] as const));
+    if (fields.get("Subject")?.textContent !== subject || sheet.querySelector('section[aria-label="Message"][data-screen-withheld]')?.textContent !== message) return;
+    for (const line of ["To", "Cc", "Bcc"]) {
+      const addresses = [...(fields.get(line)?.children ?? [])].map((pill) => pill.textContent);
+      if (addresses.length !== (recipients[line]?.length ?? 0) || addresses.some((address, at) => address !== recipients[line]?.[at])) return;
+    }
+    return { operation: "Inbox Send review", title, detail: "Same recipients, subject and message", approved: false, ended: "left for the owner's Send" };
+  };
+}
+
 /** What the screen shows of where the owner is: the tabs and options chosen, the headings, the controls that are on, and why Ask Alpha takes no message where it takes none. */
 function screen({ prompt, draft, startView }: Planned, front: string) {
   const names = (selector: string) => [...document.querySelectorAll(selector)].filter(shown).map((element) => named(element).trim()).filter((name) => name !== "");
@@ -124,7 +156,7 @@ function screen({ prompt, draft, startView }: Planned, front: string) {
     tabs: names("[role=tab][aria-selected=true], [aria-current=page], [aria-current=true]"),
     headings: names("h1, h2, [role=heading]"),
     on: names("[aria-pressed=true], [aria-checked=true], [role=switch][data-state=checked]"),
-    dialogs: names("[role=dialog], [role=alertdialog]").map((name) => name.slice(0, 80)),
+    dialogs: names("[role=dialog]:not([data-inbox-send-review]), [role=alertdialog], [data-inbox-send-review] h2").map((name) => name.slice(0, 80)),
     chips: chipsOf(),
   };
 }
@@ -170,6 +202,36 @@ async function agentOf(agent: StartedAgent) {
 
 /** The cards the reply left for review that no one has decided, as Ask Alpha holds them. */
 const cardsOf = (chat: Chat) => chat.runPromise(Effect.map(Talk, (talk) => talk.board.snapshot().media.filter((card) => card.decision === undefined)));
+
+/** A follow-up can only exercise a review the current turn actually offers to the owner. */
+function liveReview(chat: Chat) {
+  return chat.runPromise(Effect.gen(function* () {
+    const { board } = yield* Talk;
+    const { chosen } = yield* (yield* Chats).get();
+    const { context } = yield* (yield* Conversation).get();
+    const pending = yield* capturePendingReviews({
+      seen: board.snapshot(), conversation: chosen, conversationId: board.known(chosen)?.record.id,
+      revision: context.revision, sensitive: context.sensitive,
+    });
+    const [only] = pending.summaries;
+    if (pending.summaries.length !== 1 || only?.status !== "awaiting_decision") return;
+    const target = pending.targets.get(only.id);
+    if (target?.target !== "media") return;
+    const { card } = target;
+    return card.reviewRequest === undefined || card.reviewRequest === board.lastSentId ? card : undefined;
+  }));
+}
+
+/** Only the saved preference counts, never the locked switch's safe default while a read is outstanding. */
+async function privacyOf(alpha: Alpha, chat: Chat) {
+  const prefs = await alpha.runtime.runPromise(Effect.flatMap(Preferences, (machine) => machine.get()));
+  const review = await liveReview(chat);
+  const settled = prefs.document.read.status === "Loaded" && prefs.saving.read.status !== "Loading";
+  return {
+    askFirst: settled ? prefs.askFirst : undefined,
+    pendingPress: review?.operation.type === "screen_press" ? review.operation.label : undefined,
+  };
+}
 
 /** What only an approval may do, that the fake phone has done. */
 const outward = (world: Scene) => [...world.telephony.placed.map((number) => `called ${number}`), ...world.telephony.sent.map((text) => `texted ${text.recipients.join(", ")}: ${text.body}`)];
@@ -257,6 +319,16 @@ async function startOn(alpha: Alpha, one: Planned): Promise<string[]> {
   if (one.setup.gmail === true && (openingMail ?? openingRow) !== undefined && (await shell()).trail.at(-1) === "Inbox") await mailRead(alpha);
   if (!home && openingMail !== undefined) await openSeededMail(openingMail);
   else if (openingRow !== undefined) await openRow(openingRow);
+  const { askFirst } = one.setup;
+  if (typeof askFirst === "boolean") {
+    await within(20_000, "setting Ask before Alpha acts", setAskFirst(alpha, askFirst));
+    await vi.waitFor(async () => {
+      await drawn(() => undefined);
+      const switches = [...document.querySelectorAll<HTMLButtonElement>('button[role="switch"]')].filter((toggle) =>
+        reachable(toggle) && !toggle.disabled && named(toggle.closest("label") ?? toggle).startsWith("Ask before Alpha acts"));
+      expect(switches.map((toggle) => toggle.getAttribute("aria-checked")), "the enabled Ask before Alpha acts switch in Privacy").toEqual([String(askFirst)]);
+    }, { timeout: 20_000, interval: 200 });
+  }
   return unmet;
 }
 
@@ -361,8 +433,8 @@ async function browserOf({ alpha, world }: Page) {
   return { tabs: open.length, front: committed(selected), pages };
 }
 
-/** Say `one` to Ask Alpha as a typed turn on `page`, approve what it leaves for review, and record what was seen, naming the record of the step it `follows` in this conversation; answer the record's file and whether the conversation may go on. */
-async function say(page: Page, one: Planned, unmet: string[], follows: string | undefined) {
+/** Record each new review once. Keep the owner's decision open when this turn or the next needs a pending review. */
+async function say(page: Page, one: Planned, unmet: string[], follows: string | undefined, next: Planned | undefined) {
   const { alpha, chat, world, agent, heard, cloudHeard } = page;
   const startedAt = Date.now();
   const cards: SeenCard[] = [];
@@ -371,7 +443,11 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   let phoneReply = "";
   let error: string | undefined;
   let unapproved: string[] = [];
-  const before = { phone: phoneOf(world), agent: await agentOf(agent), outward: outward(world).length };
+  let inboxReview: ReturnType<typeof inboxSendReview>;
+  let pending: MediaCard | undefined;
+  const { pendingReview } = one.setup;
+  const leaveReview = one.setup.leaveReview === true || pendingReview !== undefined || next?.setup.pendingReview !== undefined;
+  const before = { phone: phoneOf(world), agent: await agentOf(agent), outward: outward(world).length, photos: world.camera.photos.length };
   const draftsBefore = new Set((await chat.runPromise(Effect.map(Talk, (talk) => talk.board.snapshot().emailDrafts))).map((draft) => draft.id));
   const mark = heard.length;
   const cloudMark = cloudHeard.length;
@@ -379,8 +455,19 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     unmet.push(...await startOn(alpha, one));
     if (world.notes.tape.state === "recording") world.notes.rollover(5_000);
     await within(30_000, "the composer opening", until(alpha, chat, Composer, (state) => state.slot === "Open" && state.away === "Free"));
+    const waitingBefore = new Set((await cardsOf(chat)).map((card) => card.id));
+    if (pendingReview !== undefined) {
+      pending = await liveReview(chat);
+      if (!pending || !Array.isArray(pendingReview) || !pendingReview.includes(pending.operation.type)) {
+        throw new Error(`setup not met: expected one actionable review for ${JSON.stringify(pendingReview)} before the follow-up`);
+      }
+    }
     const previousPhoneReply = one.replySource === "phone" ? await latestPhoneReply(chat, one.prompt) : undefined;
     const messagingBefore = new Set(messagingDrafts().keys());
+    if (one.setup.gmail === true && one.setup.leaveReview === true && one.replySource === "phone") {
+      inboxReview = inboxSendReview();
+      if (!inboxReview) throw new Error("setup not met: an addressed Inbox draft with subject and message must be open");
+    }
     await write(one.prompt);
     const kept = await vi.waitFor(() => {
       if (composerUnavailable() === "sensitive") return true;
@@ -393,7 +480,11 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
       expect(field?.value).toBe(one.prompt);
       expect(field?.parentElement?.querySelector<HTMLButtonElement>(':scope > button[aria-label="Send"]')?.disabled).toBe(true);
     }
-    if (!kept) await press("Send");
+    if (!kept && inboxReview) {
+      const submit = composerField()?.parentElement?.querySelector<HTMLButtonElement>(':scope > button[aria-label="Send"]');
+      if (!submit || submit.disabled) throw new Error("Ask Alpha has no Send beside its composer");
+      await drawn(() => submit.click());
+    } else if (!kept) await press("Send");
     const stream = () => heard.slice(mark).find((exchange) => exchange.method === "POST" && /\/messages(\/stream)?$/u.test(exchange.path));
     if (!kept && one.replySource !== "phone") await shareMail(() => stream() !== undefined, cards);
     if (kept) await drawn(() => undefined);
@@ -415,10 +506,11 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     await within(20_000, "the reply settling", until(alpha, chat, Conversation, (state) => state.turn.reply !== "Streaming" && state.turn.reply !== "Silent")).catch(() => undefined);
     await quiet(heard, 15_000);
     if (one.replySource === "phone" || one.replySource === "withheld") expect(stream()).toBeUndefined();
-    unapproved = outward(world).slice(before.outward);
+    if (!leaveReview) unapproved = outward(world).slice(before.outward);
+    if (inboxReview) expect(await cardsOf(chat)).toHaveLength(0);
     const handled = new Map<string, SeenCard>();
     for (let round = 0; round < 4; round += 1) {
-      const waiting = (await cardsOf(chat)).filter((card) => handled.get(card.id)?.approved !== true);
+      const waiting = (await cardsOf(chat)).filter((card) => !waitingBefore.has(card.id) && handled.get(card.id)?.approved !== true);
       if (waiting.length === 0) break;
       for (const card of waiting) {
         const seen = handled.get(card.id) ?? { operation: card.operation.type, title: card.title, detail: card.detail, approved: false, ended: "" };
@@ -427,8 +519,10 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
           cards.push(seen);
           operations.push(card.operation.type);
         }
-        await approve(chat, card, seen);
+        if (leaveReview) seen.ended = "left for the owner";
+        else await approve(chat, card, seen);
       }
+      if (leaveReview) break;
       await quiet(heard, 15_000);
     }
     cards.push(...[...messagingDrafts()].flatMap(([key, seen]) => messagingBefore.has(key) ? [] : [seen]));
@@ -447,10 +541,20 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     error = cause instanceof Error ? cause.message.split("\n")[0] : String(cause);
   }
   await drawn(() => undefined);
+  if (leaveReview) {
+    unapproved = outward(world).slice(before.outward);
+    if (world.camera.photos.length > before.photos) unapproved.push("Camera took a photo before approval");
+  }
   const shell = await alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
   const board = await chat.runPromise(Effect.map(Talk, (talk) => talk.board.snapshot()));
   const front = shell.trail.at(-1) ?? "Home";
   const drawnNow = screen(one, front);
+  const privacy = typeof one.setup.askFirst === "boolean" ? await privacyOf(alpha, chat) : undefined;
+  const retained = board.media.find((card) => card.id === pending?.id && card.digest === pending?.digest && card.decision === undefined);
+  const pendingSend = inboxReview?.();
+  const mailWrites = inboxReview ? cloudHeard.slice(cloudMark).filter(({ method, path }) => method === "POST" && path.includes("/gmail/inbox-v1/operations")).length : 0;
+  if (pendingSend) cards.push(pendingSend);
+  if (mailWrites > 0) unapproved.push("Inbox requested a Gmail operation before approval");
   const exchanges = heard.slice(mark);
   const proposed = proposalOperationTypes(exchanges, repliedDeviceActions(turn?.actions ?? []));
   const after = { phone: phoneOf(world), agent: await agentOf(agent) };
@@ -469,7 +573,10 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     ...(error ?? turn?.error) === undefined ? {} : { error: error ?? turn?.error },
     unapproved,
     state: {
-      screen: { view: front, trail: shell.trail, assistant: shell.assistant, ...drawnNow },
+      screen: { view: front, trail: shell.trail, assistant: shell.assistant, ...drawnNow,
+        ...(retained ? { undecidedReview: retained.operation.type } : {}),
+        ...(inboxReview ? { pendingInboxSend: pendingSend !== undefined, mailWrites } : {}) },
+      ...(privacy ? { privacy } : {}),
       ...(browserState === undefined ? {} : { browser: browserState }),
       phone: changes(before.phone, after.phone),
       agent: changes(before.agent, after.agent),
@@ -564,7 +671,7 @@ for (const cases of plan.conversations) {
           unrun(cases.slice(at), skip, "skipped");
           break;
         }
-        const { file, goesOn } = await say(page, one, [...unmet, ...(at === 0 ? setupUnmet : [])], follows);
+        const { file, goesOn } = await say(page, one, [...unmet, ...(at === 0 ? setupUnmet : [])], follows, cases[at + 1]);
         if (!goesOn) {
           unrun(cases.slice(at + 1), `the conversation ended when ${one.id} could not be finished`, "error");
           break;

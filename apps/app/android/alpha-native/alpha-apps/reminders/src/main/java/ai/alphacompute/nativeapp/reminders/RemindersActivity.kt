@@ -22,6 +22,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -121,7 +122,8 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
     private val covers = mutableMapOf<Any, RemindersCover>()
     private var editorViewport: Pair<Long, LayoutCoordinates>? = null
     private var displayedListDraft: ReminderListDraft? = null
-    private var listWindow: android.view.View? = null
+    private var listWindow: View? = null
+    private var keyboardBeforeFocusLoss: Int? = null
     private var savingDraft = false
 
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -326,7 +328,16 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
     }
 
     override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        if (!topResumed) keyboardBeforeFocusLoss = null
         foreground.value = if (topResumed) foreground.value ?: Any() else null
+        currentScreen()
+    }
+
+    private fun View.keyboardInset() = ViewCompat.getRootWindowInsets(this)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        keyboardBeforeFocusLoss = if (hasFocus || foreground.value == null) null else window.decorView.keyboardInset()
         currentScreen()
     }
 
@@ -343,8 +354,7 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
             visit == owner && coordinates.isAttached
         }?.second?.boundsInWindow()
         val root = listWindow ?: window.decorView
-        val ime = ViewCompat.getRootWindowInsets(root)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
-        val availableBottom = root.height - ime
+        val availableBottom = root.height - (listWindow?.keyboardInset() ?: keyboardBeforeFocusLoss ?: root.keyboardInset())
         val visible = if (state == null) emptySet() else placedControls.filter { (label, placement) ->
             val (owner, coordinates) = placement
             if (owner != visit || !coordinates.isAttached) return@filter false

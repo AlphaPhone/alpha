@@ -7,7 +7,7 @@ import { sleepMs } from "../lib/sleep.ts";
 import type { CommandResult } from "../runner.ts";
 import { resolveAndroidSdkRoot } from "./alpha-next-validate.ts";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "./pixel-native-suite.ts";
-import { ALPHA_PACKAGE as CORE } from "./qa/device-adb.ts";
+import { ALPHA_PACKAGE as CORE, visibleKeyboardFrame } from "./qa/device-adb.ts";
 
 const SETTINGS = "ai.alphacompute.os.settings";
 const ASSISTANT = "ai.alphacompute.native.assistant";
@@ -25,6 +25,7 @@ interface HostEvidence { packageName: string; openMs: number[]; restored: number
 
 class LabFailure extends Error {}
 class MissingPrerequisite extends LabFailure {}
+class OwnerChanged extends LabFailure {}
 
 function requireEvidence(ok: boolean, message: string): void {
   if (!ok) throw new LabFailure(message);
@@ -42,6 +43,9 @@ function fields(raw: string): Readout {
   const state = Object.fromEntries(Array.from(raw.matchAll(/(?:^|\s)(\w+)=(\S+)/g), match => [match[1], match[2]]));
   if (!["true", "false"].includes(state.seeScreen) || !state.mode || !state.composerBusy) {
     throw new MissingPrerequisite("Install the debug Core overlay and verify its foreground service");
+  }
+  if (![state.interactionGeneration, state.servingEpoch, state.composerRevision].every(value => /^\d+$/.test(value))) {
+    throw new MissingPrerequisite("Update debug Core to verify the resident and draft before changing screen consent");
   }
   return state;
 }
@@ -76,16 +80,19 @@ function recording(state: Readout) {
   return state.voiceListening === "true" && state.recorderStarted === "true" && state.recorderReleased === "false";
 }
 
-function labHosts(all: boolean) {
-  const hosts = new Set([CLOCK, NOTES]);
+function labHosts(all: boolean, launchers = "") {
+  const installed = new Set(launchers.split(/\r?\n/).map(row => row.trim().split("/")[0]));
+  const host = (stock: string, google: string) => !installed.has(stock) && installed.has(google) ? google : stock;
+  const clock = host(CLOCK, "com.google.android.deskclock");
+  const hosts = new Set([clock, NOTES]);
   if (all) {
     for (const app of PIXEL_NATIVE_SUITE_ENTRIES) {
       if (app.launcherActivity) hosts.add(app.applicationId);
     }
-    hosts.add("com.android.calendar");
-    hosts.add("com.android.gallery3d");
+    hosts.add(host("com.android.calendar", "com.google.android.calendar"));
+    hosts.add(host("com.android.gallery3d", "com.google.android.apps.photos"));
   }
-  return hosts;
+  return { clock, hosts };
 }
 
 function verifyEmulator(adb: Adb, shell: Adb, avd: string) {
@@ -105,29 +112,32 @@ function findLaunchers(dump: string, hosts: Set<string>, components: Map<string,
     const component = row.trim();
     const pkg = /^([\w.]+)\/[\w.]+$/.exec(component)?.[1];
     if (!pkg || !(hosts.has(pkg) || pkg === SETTINGS || pkg === ASSISTANT)) continue;
+    const declared = PIXEL_NATIVE_SUITE_ENTRIES.find(app => app.applicationId === pkg)?.launcherActivity;
+    const name = component.slice(pkg.length + 1);
+    if (declared && (name.startsWith(".") ? pkg + name : name) !== declared) continue;
     requireEvidence(!components.has(pkg) || components.get(pkg) === component, "Ambiguous launcher for " + pkg);
     components.set(pkg, component);
   }
 }
 
-export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<CommandResult> {
-  const { serial, avd } = flags;
-  if (!serial || !/^emulator-\d{4,5}$/.test(serial) || !avd || !/^[\w.-]+$/.test(avd)) {
-    return { ok: false, exitCode: 2, message: "Supply the disposable --avd name and exact --serial emulator-PORT" };
-  }
-  if (flags.target !== undefined && flags.target !== "all") {
-    return { ok: false, exitCode: 2, message: "Use --target all or omit --target for Clock and Notes" };
-  }
-  const hosts = labHosts(flags.target === "all");
-  const plan = { serial, avd, subcommand: "emulator-e2e", overlayLab: true, hosts: [...hosts] };
-  if (flags.dryRun) return { ok: true, data: { ...plan, stages: STEPS }, lines: STEPS.map(step => "[planned] " + step) };
-
-  const adb = execute ?? ((...args) => execFileSync(path.join(resolveAndroidSdkRoot(), "platform-tools/adb"),
-    ["-s", serial, ...args], { encoding: "utf8", timeout: 20_000, maxBuffer: 4_194_304, stdio: ["ignore", "pipe", "pipe"] }));
+function labDevice(adb: Adb, avd: string) {
   const shell = (...args: string[]) => adb("shell", ...args).trim();
   const key = (code: string) => shell("input", "keyevent", "KEYCODE_" + code);
-  const focus = () => shell("dumpsys", "window", "displays").match(/mCurrentFocus=Window\{\S+ u0 ([^}]+)\}/)?.[1] ?? "";
-  const live = () => fields(shell("dumpsys", "activity", "service", CORE + "/.overlay.AlphaFloatingOverlayService"));
+  const verifyDevice = () => verifyEmulator(adb, shell, avd);
+  const displays = () => shell("dumpsys", "window", "displays");
+  const focusedWindow = (dump = displays()) => dump.match(/mCurrentFocus=Window\{\S+ u0 ([^}]+)\}/);
+  const focus = () => focusedWindow()?.[1] ?? "";
+  let owner: string | OwnerChanged | undefined;
+  const live = () => {
+    const state = fields(shell("dumpsys", "activity", "service", CORE + "/.overlay.AlphaFloatingOverlayService"));
+    const current = [state.pid, state.interactionGeneration, state.servingEpoch].join("/");
+    owner ??= current;
+    if (owner !== current) {
+      owner = new OwnerChanged("Core or the resident changed. No further controls will be pressed");
+      throw owner;
+    }
+    return state;
+  };
   const on = (window: string, host: string) => host === SHEET ? window === SHEET : window.startsWith(host + "/");
   async function focused(host: string) {
     let last = "";
@@ -138,7 +148,7 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
       }, "Focus timeout", 10_000);
     } catch (error) {
       if (!(error instanceof LabFailure)) throw error;
-      const known = [...hosts, SETTINGS, ASSISTANT, SHEET, "ai.alphacompute.os.overlay"].find(pkg => on(last, pkg));
+      const known = [...components.keys(), SETTINGS, ASSISTANT, SHEET, "ai.alphacompute.os.overlay"].find(pkg => on(last, pkg));
       const observed = known ?? (last.includes("VoiceInteractionSession") ? "system voice session"
         : last.includes("permissioncontroller") ? "permission prompt" : last ? "another window" : "no focused window");
       throw new LabFailure("Focus did not reach " + host + ". Last focused surface was " + observed);
@@ -154,29 +164,83 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
     await sleepMs(400);
     return focused(host);
   }
-  function tap(host: string, bounds: string) {
+  function tap(host: string, bounds: string, expectedWindow?: string) {
     const [x, y] = center(bounds);
-    requireEvidence(on(focus(), host), "Window changed before tap");
+    const dump = displays();
+    const window = focusedWindow(dump);
+    const ime = visibleKeyboardFrame(dump);
+    if (ime && x >= ime[0] && x < ime[2] && y >= ime[1] && y < ime[3]) {
+      throw new LabFailure("The keyboard covers the control. No tap was sent");
+    }
+    if (!window || !on(window[1], host) || (expectedWindow && window[0] !== expectedWindow)) {
+      throw new LabFailure("Window changed before tap");
+    }
     shell("input", "tap", String(x), String(y));
+    return window[0];
   }
   function control(host: string, label: string) {
     const xml = shell('f=$(mktemp /data/local/tmp/alpha-overlay.XXXXXX) || exit 1; trap \'rm -f "$f"\' EXIT; uiautomator dump "$f" >/dev/null && cat "$f"');
     return findControl(xml, host, label);
   }
+  return { shell, key, verifyDevice, focus, live, on, focused, launcher, components, launch, tap, control };
+}
+
+export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<CommandResult> {
+  const { serial, avd } = flags;
+  if (!serial || !/^emulator-\d{4,5}$/.test(serial) || !avd || !/^[\w.-]+$/.test(avd)) {
+    return { ok: false, exitCode: 2, message: "Supply the disposable --avd name and exact --serial emulator-PORT" };
+  }
+  if (flags.target !== undefined && flags.target !== "all") {
+    return { ok: false, exitCode: 2, message: "Use --target all or omit --target for Clock and Notes" };
+  }
+  let { clock, hosts } = labHosts(flags.target === "all");
+  const plan = { serial, avd, subcommand: "emulator-e2e", overlayLab: true, hosts: [...hosts] };
+  if (flags.dryRun) return { ok: true, data: { ...plan, stages: STEPS }, lines: STEPS.map(step => "[planned] " + step) };
+
+  const adb = execute ?? ((...args) => execFileSync(path.join(resolveAndroidSdkRoot(), "platform-tools/adb"),
+    ["-s", serial, ...args], { encoding: "utf8", timeout: 20_000, maxBuffer: 4_194_304, stdio: ["ignore", "pipe", "pipe"] }));
+  const { shell, key, verifyDevice, focus, live, on, focused, launcher, components, launch, tap, control } = labDevice(adb, avd);
+  let staged: { window: string; revision: string } | undefined;
   async function tapOverlay(key: "attach" | "capture" | "remove" | "stop", host = SHEET) {
+    if (key === "capture" || key === "remove") verifyDevice();
     let previous = "";
+    let since = 0;
     const settled = await waitFor(live, state => {
       const bounds = state[key];
-      const ready = previous === bounds && bounds?.startsWith("[") && !bounds.endsWith("[0,0]");
-      previous = bounds;
-      return ready;
+      if (previous !== bounds) {
+        since = Date.now();
+        previous = bounds;
+      }
+      return Date.now() - since >= 650 && bounds?.startsWith("[") && !bounds.endsWith("[0,0]");
     }, "Overlay control did not settle (" + key + ")");
     if (key === "stop") requireEvidence(settled.voiceListening === "true", "Microphone ended before Stop");
-    if (key === "capture") requireEvidence(settled.captureEnabled === "true" && settled.screenCurrent === "true", "Screen changed before capture");
-    tap(host, settled[key]);
+    if (key === "capture" || key === "remove") {
+      const top = shell("dumpsys", "activity", "activities").match(/topResumedActivity=[^\n]* u0 ([\w.]+)\//)?.[1];
+      requireEvidence(top === clock && settled.mode === "SHEET" && settled.turnInFlight === "false"
+        && settled.voiceListening === "false" && settled.voiceSpeaking === "false", "Clock or the idle sheet changed");
+    }
+    if (key === "capture") {
+      requireEvidence(settled.seeScreen === "true" && settled.captureEnabled === "true" && settled.screenCurrent === "true"
+        && settled.composerBusy === "false" && settled.attachments === "0", "Screen or draft changed before capture");
+      const window = tap(host, settled.capture);
+      staged = { window, revision: String(BigInt(settled.composerRevision) + 1n) };
+    } else if (key === "remove") {
+      if (!staged || settled.attachments !== "1" || settled.composerRevision !== staged.revision) {
+        throw new LabFailure("The staged screenshot changed. The current draft was left untouched");
+      }
+      tap(host, settled.remove, staged.window);
+    } else tap(host, settled[key]);
+  }
+  async function removeScreenshot() {
+    await tapOverlay("remove");
+    await waitFor(live, state => state.attachments === "0" && state.composerBusy === "false", "Attachment remained after removal");
+    staged = undefined;
   }
   async function open(host: string) {
-    await launch(host);
+    const activity = await launch(host);
+    await sleepMs(1700);
+    requireEvidence(focus() === activity, "The screen changed before asking for its contents");
+    live();
     key("ASSIST");
     await focused(SHEET);
   }
@@ -215,8 +279,12 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
   }
 
   const preflight = await check("preflight", async () => {
-    verifyEmulator(adb, shell, avd);
-    findLaunchers(shell("cmd", "package", "query-activities", "--brief", ...launcher), hosts, components);
+    verifyDevice();
+    live();
+    const dump = shell("cmd", "package", "query-activities", "--brief", ...launcher);
+    ({ clock, hosts } = labHosts(flags.target === "all", dump));
+    plan.hosts = [...hosts];
+    findLaunchers(dump, hosts, components);
     await closeIdleSheet();
     return "Verified named emulator, primary user and assistant role";
   });
@@ -229,7 +297,7 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
       entries.push(entry);
       try {
         const activity = await launch(host);
-        const cycles = host === CLOCK || host === NOTES ? 2 : 1;
+        const cycles = host === clock || host === NOTES ? 2 : 1;
         for (let cycle = 0; cycle < cycles; cycle++) {
           const start = Date.now();
           key("ASSIST");
@@ -244,7 +312,7 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
         }
       } catch (error) {
         entry.failure = error instanceof LabFailure ? error.message : "ADB command failed or timed out";
-        if (error instanceof MissingPrerequisite || on(focus(), SHEET)) throw error;
+        if (error instanceof MissingPrerequisite || error instanceof OwnerChanged || on(focus(), SHEET)) throw error;
       }
     }
     const failed = entries.filter(entry => entry.failure !== undefined);
@@ -255,11 +323,14 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
 
   let changed = false;
   async function consent(enabled: boolean) {
+    verifyDevice();
+    live();
     await launch(SETTINGS, true);
     const row = control(SETTINGS, "See screen");
     requireEvidence(["true", "false"].includes(row.checked), "See screen must expose its checked state");
     if (!changed) requireEvidence(row.checked === String(original), "Settings and the overlay disagree on initial consent");
     if (row.checked !== String(enabled)) {
+      live();
       changed = true;
       tap(SETTINGS, row.bounds);
       await sleepMs(250);
@@ -272,19 +343,18 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
     requireEvidence(sheet.composerBusy === "false" && sheet.attachments === "0", "Unexpected existing draft");
     if (enabled && sheet.accessibility !== "true") throw new MissingPrerequisite("Enable Core accessibility in the lab");
     if (enabled) {
-      await waitFor(live, state => state.screenCurrent === "true" && state.screenOwned === String(host === NOTES), "Underlying app window did not match the live screen");
+      await waitFor(live, state => state.screenCurrent === "true" && state.screenOwned === String(host === NOTES), "Underlying app window did not match the live screen over " + host);
     } else {
       requireEvidence(sheet.screenReady === "false" && sheet.screenCurrent === "false", "Screen retained after consent was disabled");
     }
     await tapOverlay("attach");
     const tray = await waitFor(live, state => state.capture !== "none", "Screen tile unavailable");
     requireEvidence(tray.captureEnabled === String(enabled), "Screen tile disagrees with consent");
-    if (enabled && host === CLOCK) {
+    if (enabled && host === clock) {
       await tapOverlay("capture");
       const attachment = await waitFor(live, state => state.attachments === "1" && state.remove !== "none", "Explicit screenshot missing");
       requireEvidence(attachment.turnInFlight === "false", "Attachment started an unexpected turn");
-      await tapOverlay("remove");
-      await waitFor(live, state => state.attachments === "0" && state.composerBusy === "false", "Attachment remained after removal");
+      await removeScreenshot();
     } else {
       await tapOverlay("attach");
     }
@@ -295,18 +365,21 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
     try {
       const denied = await check("screen-denied", async () => {
         await consent(false);
-        await verifyScreen(CLOCK, false);
+        await verifyScreen(clock, false);
         return "Disabled consent blocked screen context and the Screen tile";
       });
       if (denied) await check("screen-handoff", async () => {
         await consent(true);
         await verifyScreen(NOTES, true);
-        await verifyScreen(CLOCK, true);
+        await verifyScreen(clock, true);
         return "Owned and external windows matched, explicit attachment staged and removed without sending";
       });
     } finally {
       const restore = original;
       await check("restore-consent", async () => {
+        verifyDevice();
+        const sheet = live();
+        if (staged && sheet.attachments !== "0") await removeScreenshot();
         await closeIdleSheet();
         if (changed) await consent(restore);
         return "Original See screen choice restored";
@@ -323,10 +396,11 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
       await launch(ASSISTANT);
       const talk = control(ASSISTANT, "Talk");
       let stopped = false;
+      live();
       tap(ASSISTANT, talk.bounds);
       try {
         await sleepMs(300);
-        await launch(CLOCK);
+        await launch(clock);
         await waitFor(live, recording, "Core did not confirm microphone acquisition");
         await waitFor(live, state => recording(state) && state.handoffConfirmed === "true",
           "The previous recognizer did not confirm the handoff", 20_500);
@@ -338,7 +412,7 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
       } finally {
         const state = live();
         if (state.voiceListening === "true") {
-          const host = on(focus(), SHEET) ? SHEET : on(focus(), NOTES) ? NOTES : CLOCK;
+          const host = on(focus(), SHEET) ? SHEET : on(focus(), NOTES) ? NOTES : clock;
           await tapOverlay("stop", host);
           await waitFor(live, value => value.voiceListening === "false" && value.voiceSpeaking === "false"
             && value.recorderStarted === "false" && value.recorderReleased === "true", "Stop did not release microphone");

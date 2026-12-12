@@ -2,9 +2,12 @@ import { readTurnContext } from "@elizaos/agent";
 import { afterEach, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
+import { Machine as Writing, flushed } from "../gen/app__inbox__drafts.effect.vibe";
+import { Machine as Changes } from "../gen/app__inbox__sending.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
-import { closeAll, coverLifted, only, open, until } from "./alpha.tsx";
+import inbox from "../src/inbox/index.tsx";
+import { closeAll, coverLifted, later, only, open, until } from "./alpha.tsx";
 import { countClockSheets } from "./bombadil/clock-sheets.ts";
 import { scene } from "./fakes/scene.ts";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
@@ -105,6 +108,35 @@ it('Keep a Files hand-off with its owner (spec/app/inbox/adding.md, "Story: Add 
   await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "fill-inbox-body", outcome: "applied" }) as unknown]) as unknown);
   await expect.element(draft.getByRole("textbox", { name: "Message", exact: true })).toHaveValue(body);
   expect([world.inbox.changes, world.inbox.attached]).toEqual([[], []]);
+
+  // spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
+  const mail = inbox.runtime(alpha);
+  const confirmation = page.getByRole("dialog", { name: "Send this email?", exact: true });
+  const requests = world.ask.metadata.length;
+  await later(alpha, 2000);
+  await until(alpha, mail, Writing, (state) => state.stored && flushed(state));
+  await send("Press Send", () => []);
+  await expect.element(confirmation).not.toBeInTheDocument();
+  const address = "reader@example.test";
+  const to = draft.getByRole("textbox", { name: "To", exact: true });
+  await to.fill(address);
+  await userEvent.keyboard("{Enter}");
+  await later(alpha, 2000);
+  await until(alpha, mail, Writing, (state) => state.letter.recipients === 1 && state.stored && flushed(state));
+  await dock.getByRole("textbox", { name: "Message Alpha" }).fill("Press Send");
+  await dock.getByRole("button", { name: "Send", exact: true }).click();
+  await expect.element(confirmation).toBeVisible();
+  await later(alpha, 1500);
+  await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
+  await expect.element(confirmation.getByText(address, { exact: true })).toBeVisible();
+  await expect.element(confirmation.getByText(title, { exact: true })).toBeVisible();
+  expect(confirmation.getByRole("region", { name: "Message" }).element().textContent).toBe(body);
+  await expect.element(confirmation.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+  expect(seeScreen(document)?.controls.some(({ control }) => control.label === "Send")).toBe(false);
+  await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
+  await until(alpha, mail, Changes, (state) => !state.review.showing && state.confirmations === 0 && state.requests === 0);
+  await expect.element(subject).toHaveValue(title);
+  expect([world.ask.metadata.length, world.inbox.changes, world.inbox.drafts.size]).toEqual([requests, [], 0]);
 }, 30_000);
 
 // spec/app/shell/keyboard.md, "Story: Read everything at the text size I chose"; spec/app/inbox/message.md, "Story: Read a message"

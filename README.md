@@ -280,6 +280,40 @@ that a control worked.
 ALPHA_DEV_MODEL='http://127.0.0.1:18461/v1#qwen2.5-7b-instruct' pnpm cli qa run --only screen.open-clock,screen.see-clock,screen.press-add-city,screen.see-city-sheet,screen.fill-city-search --jobs 1 --no-cache
 ```
 
+For a split Android debug build, use the same checkout for Core and the
+native suite. Both commands create or reuse the debug key in
+`apps/app/android/.android-user`, in either order. The example leaves out
+Telegram credentials. For direct Gradle diagnostics in the generated
+Core project, set `ANDROID_USER_HOME` to that same absolute directory.
+A different signer prevents signature-protected communication with Core.
+
+```sh
+pnpm --filter @repo/app android build --without-telegram --flavor core
+(cd apps/app/android/alpha-native && ./gradlew assembleDebug)
+```
+
+Use an empty disposable emulator for the following checks. They switch
+apps, take screenshots, and exercise the microphone. Start with no draft
+or active chat turn. Select Core as the assistant and enable its
+accessibility service. Finish the welcome screens, grant microphone access
+to Core and Assistant, and wait for the resident agent to start. Replace
+both example identifiers with the AVD name and serial for that emulator.
+
+```sh
+pnpm cli qa native --only floats-native-apps,stowed-over-app-bar-apps,calendar-dock-and-back,hidden-on-lock-screen --serial emulator-5632
+pnpm cli alpha-next emulator-e2e --overlay-lab --target all --avd AlphaReview --serial emulator-5632
+```
+
+The first command checks all 20 native launchers. Camera and the full
+Assistant screen keep the resting dock hidden. Phone, Messages and Contacts
+reserve a small pill above their controls. A missing app or unavailable
+lock screen leaves the run incomplete. The second command also opens Ask
+Alpha over Android Clock, Calendar and Photos or Gallery. It toggles See
+screen, stages and removes an unsent screenshot, restores consent and
+checks the microphone handoff. After any interruption, check the reported
+consent and recording state before continuing. A changed account, window
+or draft can prevent safe cleanup.
+
 On a disposable API 36 emulator, install Core, Alpha OS Settings and Clock
 from the same Android foundation Core run, signed with one lab key.
 Use the `android-core-lab-apks`, `alpha-native-settings-debug` and
@@ -311,6 +345,11 @@ a completed fill. Each turn needs two consecutive observations of the
 same matching reply while Core is idle. The draft stays open. The checks
 never press Save, Continue or Allow.
 
+Messages can restore a draft when Start chat opens, even with Messages
+access off. If any field already contains text, the check stops before
+asking Alpha to fill Recipient. It leaves the draft intact and keeps its
+contents out of the report.
+
 Calendar, Reminders and Contacts require the owner's decision. Wait until
 the driver reports that it sees the expected review on the emulator.
 Check the field, proposed value and app before deciding. The driver never
@@ -327,12 +366,13 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-browser-library` | Empty new tab with no saved pages | Menu opens, then Library shows the empty bookmarks page |
 | `live-calendar-draft` | Today with an empty visible timeline, including when both the banner and timeline warn of missing events | New event with Title set to Planning after review |
 | `live-reminders-draft` | Overview with zero counts | New reminder with Title set to Check calendar after review |
+| `live-reminders-list-draft` | Overview with zero counts and New list visible | List name set to Weekend after review, with the list left uncreated |
 | `live-contacts-draft` | No contacts yet, read and write access granted | New contact with Name set to Kelly after review |
-| `live-messages-draft` | Messages access off | New conversation with Recipient set to Alex, both other fields empty and Continue disabled |
+| `live-messages-draft` | Messages access off and no saved New conversation draft | New conversation with Recipient set to Alex, both other fields empty and Continue disabled |
 | `live-photos-albums` | Empty Library | Albums shows No albums |
 | `live-workflows-filters` | All workflows with no search | Filters opens, Search routines receives Morning and Clear search removes it |
 | `live-notes-folder` | Empty Notes list | Notes options opens New folder, and Ask Alpha identifies Folder name and Cancel without creating a folder |
-| `live-files-tools` | Files categories | Ask Alpha opens and describes Files tools without opening a document |
+| `live-files-tools` | Files categories on an empty test device with all-files access | Ask Alpha opens and describes Files tools without opening a document |
 | `live-inbox-signed-out` | Signed-out Inbox with the sign-in card visible | Ask Alpha returns only the sign-in heading and leaves the card untouched |
 | `live-wallet-sections` | Empty Wallet with sign-in required or wallet unavailable, Crypto selected | Ask Alpha names the two tabs and the selection without opening a wallet |
 | `live-signal-unlinked` | Initial choice of Signal setup methods | Ask Alpha withholds setup controls and leaves all three choices untouched |

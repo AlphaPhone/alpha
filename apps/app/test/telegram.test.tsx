@@ -41,9 +41,14 @@ const signedInWorld = (now: number) => {
   return world;
 };
 
+async function enterTelegram(alpha: Awaited<ReturnType<typeof open>>["alpha"]) {
+  await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
+  await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Telegram");
+}
+
 const openTelegramView = async (world: ReturnType<typeof signedInWorld>, visible: string) => {
   const opened = await open(world, only("home", "view:Telegram"));
-  await drawn(() => opened.alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
+  await enterTelegram(opened.alpha);
   await vi.waitFor(() => expect(shownText()).toContain(visible));
   return opened;
 };
@@ -62,7 +67,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     // spec/app/telegram/index.md, "The phone erases the Telegram session it kept itself, and Telegram asks the owner to sign in through the agent"
     await vi.waitFor(() => expect(world.secrets.has("messaging-sessions:telegram:v2")).toBe(false));
 
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
+    await enterTelegram(alpha);
     // spec/app/telegram/index.md, "Telegram says it is not on the phone while the agent answers that it has no Telegram, instead of waiting for a sign-in"
     await vi.waitFor(() => expect(shownText()).toContain("Telegram isn’t on this phone yet"));
     world.telegram.served = true;
@@ -172,7 +177,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
   it("uses the right country code and lets the owner retry when a QR code expires", async () => {
     const world = { ...scene(), phone: true, now: 1_700_000_200_000 };
     const { alpha } = await open(world, only("home", "view:Telegram"));
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
+    await enterTelegram(alpha);
     await vi.waitFor(() => expect(shownText()).toContain("Sign in to Telegram"));
     expect(button("Send code")?.disabled).toBe(true);
     for (const typed of ["---", "+"]) {
@@ -220,7 +225,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
   it("clears the New chat input when dismissed without submitting", async () => {
     const world = signedInWorld(1_700_000_300_000);
     const { alpha } = await open(world, only("home", "view:Telegram"));
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
+    await enterTelegram(alpha);
     await vi.waitFor(() => expect(shownText()).toContain("No chats"));
 
     await choose("Telegram options", "New chat");
@@ -243,7 +248,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     world.telegram.messages.set("user:2", [message(1, "user:2", "Hi!")]);
     const { alpha } = await open(world, only("home", "view:Telegram"));
     const desk = <A,>(work: (one: TelegramDesk.Shape) => Effect.Effect<A>) => drawn(() => alpha.runtime.runPromise(Effect.flatMap(TelegramDesk, work)));
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
+    await enterTelegram(alpha);
     await vi.waitFor(() => expect(shownText()).toContain("Alex"));
 
     await press(/Alex/);
@@ -371,7 +376,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     world.telegram.media.set("user:2:14@505", heldPhoto.promise);
 
     const { alpha } = await open(world, only("home", "view:Telegram"));
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
+    await enterTelegram(alpha);
     await vi.waitFor(() => expect(shownText()).toContain("Photo"));
     const card = alpha.runtime.runSync(Effect.map(MessagingBridge, (bridge) => bridge.snapshot().cards.Telegram));
     expect(card?.rows).toEqual([{ title: "Alex", detail: "Photo" }]);
@@ -434,7 +439,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     world.telegram.photos.set("user:2@201", samplePhoto);
 
     const { alpha } = await open(world, only("home", "view:Telegram"));
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
+    await enterTelegram(alpha);
     await vi.waitFor(() => expect(shownText()).toContain("Launch Group"));
 
     expect(shownText()).toContain("You: Ping");
@@ -551,7 +556,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     });
 
     const { alpha } = await open(world, only("home", "view:Telegram"));
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
+    await enterTelegram(alpha);
     await vi.waitFor(() => expect(shownText()).toContain("Launch Crew"));
 
     await press("Edit profile");
@@ -697,7 +702,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     const { alpha } = await open(world, only("home", "view:Telegram"));
     const desk = <A,>(work: (one: TelegramDesk.Shape) => Effect.Effect<A>) =>
       drawn(() => alpha.runtime.runPromise(Effect.flatMap(TelegramDesk, work)));
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
+    await enterTelegram(alpha);
     await vi.waitFor(() => expect(shownText()).toContain("Top dialog"));
     await later(alpha, 50);
     expect(shownText()).not.toContain("Nub Catch Bot");
@@ -786,7 +791,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
       drawn(() => alpha.runtime.runPromise(Effect.flatMap(TelegramDesk, work)));
     const mediaStatus = (msgId: number) =>
       alpha.runtime.runSync(Effect.map(TelegramDesk, (d) => d.media.get().get(`channel:2143108337:${msgId}`)?.status));
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
+    await enterTelegram(alpha);
     await vi.waitFor(() => expect(shownText()).toContain("Nub Catch Bot"));
 
     await press(/^Nub Catch Bot/);

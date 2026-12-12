@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.alphaphone.AlphaMapsNavigationRelay;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentSocketClient;
 import ai.eliza.os.agent.ChannelPolicy;
@@ -604,6 +605,42 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
                 for (String delta : listener.deltas) {
                     assertFalse("case " + i, delta.contains("Bad Gateway"));
                 }
+            }
+        }
+    }
+
+    // spec/app/assistant/index.md, "A restart or a reload ends the turn in flight as losing the agent does, and posts nothing again"
+    @Test
+    public void replacementBeforeRetryCannotInheritAPreparedTurnOrItsAttachment() throws Exception {
+        for (boolean missing : List.of(false, true)) {
+            var listener = new RecordingListener();
+            var sent = new CopyOnWriteArrayList<JSONObject>();
+            var created = new AtomicInteger();
+            var channel = newMultiConversationChannel(created, new CopyOnWriteArrayList<>(), (path, text) -> missing
+                ? new StreamResponse(404, null, "{\"error\":\"not_found\"}")
+                : new StreamResponse(200, "data: {\"type\":\"done\",\"fullText\":\"\",\"failureKind\":\"timeout\"}\n\n", null), sent);
+            assertTrue(channel.open(1L, "first", Path.of("/tmp/before-retry.sock")));
+            try (var client = new AlphaOverlayChatClient(app, listener)) {
+                client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+                client.setTransientRetryBackoffMsForTest(1L);
+                client.setMapsNavigationRelayOpenerForTest((resident, conversation, headers) -> new AlphaMapsNavigationRelay.Session() {
+                    @Override public boolean isActive() { return false; }
+                    @Override public String offerId() { return ""; }
+                    @Override public void close() {
+                        if (resident.retire(1L)) resident.open(2L, "next", Path.of("/tmp/after-retry.sock"));
+                    }
+                });
+                var chosen = new AlphaOverlayAttachments.AttachmentItem("chosen", "picked.png", "image/png", "YWJj", true);
+                client.sendPrompt("Describe this", null, false, false, null, null, List.of(chosen), "", () -> false, null);
+                assertTrue(listener.settled.get().await(5, TimeUnit.SECONDS));
+                assertEquals(2L, channel.policy().servingEpoch());
+                assertEquals(1, created.get());
+                assertEquals(1, sent.size());
+                assertEquals("YWJj", sent.get(0).getJSONArray("images").getJSONObject(0).getString("data"));
+                assertTrue(listener.replies.isEmpty());
+                assertEquals(List.of(AlphaOverlayChatClient.AGENT_STARTING_UP), listener.errors);
+            } finally {
+                channel.retire(2L);
             }
         }
     }

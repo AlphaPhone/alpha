@@ -1888,7 +1888,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     let planner: Hook | undefined;
     const runtime = {
       registerPipelineHook: (hook: Hook) => { if (hook.phase === "pre_model") planner = hook; },
-      getService: (key: string) => key === viewHostServiceKey.key ? { views: { ask: () => undefined }, declaredNames: () => ["clock", "notes"] } : null,
+      getService: (key: string) => key === viewHostServiceKey.key ? { views: { ask: () => undefined }, declaredNames: () => ["home", "clock", "notes"] } : null,
       agentId, character: { name: "Alpha" }, adapter: {},
       getMemoryById: (id: string) => Promise.resolve(stored.get(id) ?? null),
     } as unknown as AgentRuntime;
@@ -2313,6 +2313,25 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           } } }],
         });
         expect(await ask(typeCity, { ...city, hosted: true })).toMatchObject(hostedFill("Search cities", "Tokyo"));
+        const maps = { view: "maps", displayed: [{ role: "field", label: "Search Maps" }] } as const;
+        const tapAndType = "Tap the search bar and type coffee";
+        expect(await ask(tapAndType, maps)).toMatchObject(proposal({ type: "screen_fill", label: "Search Maps", value: "coffee" }));
+        expect(await ask(tapAndType, { ...maps, hosted: true })).toMatchObject(hostedFill("Search Maps", "coffee"));
+        for (const result of [
+          await ask(tapAndType, { ...maps, hosted: true, displayed: [...maps.displayed, { role: "field", label: "Search routes" }] }),
+          await ask(tapAndType, { ...maps, hosted: true, reading: { layer: "Places", text: "Places", truncated: true } }),
+          await ask(tapAndType + " and press Go", { ...maps, hosted: true }),
+        ]) {
+          expect(result).toMatchObject({ toolChoice: "none", tools: [] });
+          expect(JSON.stringify(result)).not.toContain("coffee");
+        }
+        const home = { view: "home", displayed: [{ role: "button", label: "Camera" }] } as const;
+        for (const words of ["Put Wallet on my Home screen", "Move the Camera tile to the first spot on my Home screen", "Remove Notes from Home"]) {
+          expect(await ask(words, home)).toMatchObject({ text: expect.stringMatching(/long press.*Add to Home.*drag.*Remove.*Done/u), toolCalls: [] });
+          expect(await ask(words, { ...home, hosted: true })).toMatchObject({ tools: [], toolChoice: "none" });
+        }
+        expect(await ask("Put Wallet on my Home screen", maps)).toMatchObject(inference);
+        expect(await ask("Tap Camera", home)).toMatchObject(proposal({ type: "screen_press", label: "Camera" }));
         const reviewedField = { role: "field", label: "Message", consequence: "destructive" } as const;
         const reviewedDone = { role: "button", label: "Done", consequence: "destructive" } as const;
         const draftWords = "Bring a jacket, then meet at the station";
@@ -2431,6 +2450,46 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Open Clock", { ...linked, renderer: false })).toMatchObject(inference);
         expect(await ask("Open Clock", { ...linked, displayed: [{ role: "button", label: "Clock" }] })).toMatchObject(inference);
         expect(await ask("Open Calendar", linked)).toMatchObject(inference);
+        const timers = {
+          ...linked, view: "clock", reading: { layer: "Clock", text: "Clock", tab: "Timers" },
+          displayed: [{ role: "button", label: "Back" }, { role: "tab", label: "Timers", value: "selected" }],
+        } as const;
+        expect(await ask("Go home", timers)).toMatchObject({
+          toolCalls: [{ name: "VIEWS", arguments: { cue: "", view: "home" } }],
+        });
+        expect(await ask("Go home.", { ...timers, hosted: true })).toMatchObject({
+          toolChoice: "required", tools: [{ name: "VIEWS", parameters: { properties: { view: { enum: ["home"] } } } }],
+        });
+        expect(await ask("Go home", { ...timers, renderer: false })).toMatchObject(inference);
+        expect(await ask("Go home", { ...timers, displayed: [{ role: "button", label: "Home" }] })).toMatchObject(inference);
+        expect(await ask("Go home and start a timer", timers)).toMatchObject(inference);
+        expect(await ask("Open my Clock", linked)).toMatchObject({
+          toolCalls: [{ name: "VIEWS", arguments: { cue: "", view: "clock" } }],
+        });
+        const draftTool = { name: "INBOX_COMPOSE_EMAIL", parameters: {
+          type: "object", required: ["cue"], additionalProperties: false,
+          properties: { cue: { type: "string" }, to: { type: "array", items: { type: "string" } }, body: { type: "string" } },
+        } };
+        const inbox = { view: "inbox", renderer: true, secretSwapSession, tools: [proposalTool, draftTool],
+          displayed: [{ role: "button", label: "Compose" }] } as const;
+        const newMail = "Create a new email to " + email;
+        configurePlannerProfile(runtime, { coreTools: ["VIEWS", proposalTool.name, draftTool.name] });
+        expect(await ask(newMail, inbox)).toMatchObject({ toolCalls: [{ name: draftTool.name, arguments: { cue: "", to: [emailReference] } }] });
+        const prepared = await ask(newMail, { ...inbox, hosted: true });
+        expect(prepared).toMatchObject({ toolChoice: "required", tools: [{ name: draftTool.name, parameters: {
+          required: ["cue", "to"], properties: { to: { minItems: 1, maxItems: 1, items: { enum: [emailReference] } } },
+        } }] });
+        expect(JSON.stringify(prepared)).not.toContain(email);
+        for (const unsafe of [{ signed: false }, { sensitive: true }, { displayed: [] }, { shownPrefix: newMail },
+          { shownPrefix: "Create a new email to " + phoneReference }, { reading: { layer: "Compose", text: "Draft" } }]) {
+          expect(await ask(newMail, { ...inbox, hosted: true, ...unsafe })).toMatchObject({ toolChoice: "auto" });
+        }
+        const composing = { view: "inbox", displayed: [{ role: "field", label: "Subject" }, { role: "field", label: "Message" }] } as const;
+        expect(await ask('Edit the email title to be "Site visit"', composing)).toMatchObject(proposal({ type: "screen_fill", label: "Subject", value: "Site visit" }));
+        expect(await ask('Draft email text "Tuesday works"', { ...composing, hosted: true })).toMatchObject(hostedFill("Message", "Tuesday works"));
+        expect(await ask('Draft email text "Tuesday works" and press Send', composing)).toMatchObject(inference);
+        configurePlannerProfile(runtime, { coreTools: ["VIEWS", proposalTool.name] });
+        expect(await ask("Take me home", timers)).toMatchObject(inference);
         const fields = "Which panel is open and which fields are on it?";
         const before = emitted.length;
         selection = () => ({ text: "1,2" });

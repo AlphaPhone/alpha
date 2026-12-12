@@ -134,6 +134,10 @@ public final class AlphaFloatingOverlayController implements
     private static final int STOWED_PILL_TOUCH_HEIGHT_DP = 40;
     private static final int STOWED_PILL_BORDER = 0x26000000;
     private static final int STOWED_CENTER_KIND = 6;
+    private static final int DOCK_WINDOW_FLAGS = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        | WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
     private static final int CAMERA_BUBBLE_WIDTH_DP = 48;
     static final String NATIVE_OVERLAY_PACKAGE = AlphaIpcContract.OS_OVERLAY_PACKAGE;
     public static final String NATIVE_ASSISTANT_PACKAGE = "ai.alphacompute.native.assistant";
@@ -1001,8 +1005,11 @@ public final class AlphaFloatingOverlayController implements
             out.println("composerBusy=" + composerBusy() + " attachments=" + pendingAttachments.size()
                 + " attach=" + screenBounds(attachButton) + " capture=" + screenBounds(attachScreenshotTile)
                 + " captureEnabled=" + capturing + " remove=" + screenBounds(remove));
-            out.println("talk=" + screenBounds(sendButton != null && "Talk".equals(sendButton.getContentDescription())
-                ? sendButton : null) + " stop=" + screenBounds(isVoiceSessionActive() && !controlActive
+            out.println("interactionGeneration=" + interactionGeneration.get() + " composerRevision=" + composerRevision
+                + " servingEpoch=" + ai.eliza.os.agent.AgentService.channel().policy().servingEpoch());
+            View talk = mode == Mode.SHEET ? sendButton : pillMicButton;
+            out.println("talk=" + screenBounds(talk != null && talk.isEnabled() && "Talk".equals(talk.getContentDescription())
+                ? talk : null) + " stop=" + screenBounds(isVoiceSessionActive() && !controlActive
                 ? (mode == Mode.SHEET ? sheetVoiceStopButton : pillCancelButton) : null));
         }
     }
@@ -2487,12 +2494,7 @@ public final class AlphaFloatingOverlayController implements
 
     private void updateDockPassThroughFlagsOnly(boolean passThrough) {
         if (activeWindowManager == null || rootView == null || layoutParams == null || mode == Mode.SHEET) return;
-        int dockFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
-        if (passThrough) {
-            dockFlags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-        }
+        int dockFlags = DOCK_WINDOW_FLAGS | (passThrough ? WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE : 0);
         if (layoutParams.flags == dockFlags) return;
         layoutParams.flags = dockFlags;
         try {
@@ -9669,9 +9671,7 @@ public final class AlphaFloatingOverlayController implements
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
             windowType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            DOCK_WINDOW_FLAGS,
             PixelFormat.TRANSLUCENT
         );
         applyPlacementToLayoutParams(params, activePlacement);
@@ -10005,13 +10005,7 @@ public final class AlphaFloatingOverlayController implements
             int y = preserveCurrentDockY
                 ? layoutParams.y
                 : computeTargetWindowY(activePlacement);
-            int dockFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
-            if (hiddenPassThrough) {
-                dockFlags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                    | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
-            }
+            int dockFlags = DOCK_WINDOW_FLAGS | (hiddenPassThrough ? WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE : 0);
             boolean dockChanged = layoutParams.width != ViewGroup.LayoutParams.WRAP_CONTENT
                 || layoutParams.height != ViewGroup.LayoutParams.WRAP_CONTENT
                 || layoutParams.gravity != gravity
@@ -10092,9 +10086,7 @@ public final class AlphaFloatingOverlayController implements
             flags = mode == Mode.SHEET
                 ? (WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
                     | (screenFocusYield != null ? WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE : 0))
-                : (WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                    | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN);
+                : DOCK_WINDOW_FLAGS;
             if (hiddenPassThrough) {
                 flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
             }

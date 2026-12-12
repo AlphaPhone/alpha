@@ -91,8 +91,6 @@ const deferredTool = (action: string, args: Record<string, unknown>, description
   { kind: "tool", name: "tool_search", input: { query: action, kind: "actions", limit: 3 } },
   { kind: "tool", name: "run_action", input: { action, args }, descriptionIncludes },
 ]
-const inboxTool = (name: "INBOX_READ" | "INBOX_COMPOSE_EMAIL", input: Record<string, string | number | string[]>, descriptionIncludes: string): readonly Reply[] =>
-  deferredTool(name, input, descriptionIncludes)
 schema Interacted { success: boolean; result: { state?: { notes: { title: string; body: string }[] } } }
 schema Approvals { approvals: Schema.Unknown[] }
 schema WorkflowStatus { status: string; hostedNativeSourceProtocol?: number }
@@ -661,8 +659,8 @@ it.live(`Read queried Gmail and hand blank unsent drafts to the phone (spec/agen
     for (const reply of [...tools, text]) try tryPromise(() => said<unknown>(`${run.cloud.provider}/operator/model`, { body: { ...(keyed ? { prompt } : {}), system, reply } }))
     return try promise(() => controller.send({ text: prompt, metadata }, { stream: { onPreview: () => {} } }))
   }
-  const today = try ask("Who did I get emails from today?", inboxTool("INBOX_READ", { purpose: "today", limit: 25 }, "use purpose today"), "Camilla emailed you today.")
-  const important = try ask("Do I need to respond to any important emails?", inboxTool("INBOX_READ", { purpose: "reply-needed", limit: 25 }, "use purpose reply-needed"), "Camilla asked you to confirm the agenda by tomorrow.")
+  const today = try ask("Who did I get emails from today?", deferredTool("INBOX_READ", { purpose: "today", limit: 25 }, "use purpose today"), "Camilla emailed you today.")
+  const important = try ask("Do I need to respond to any important emails?", deferredTool("INBOX_READ", { purpose: "reply-needed", limit: 25 }, "use purpose reply-needed"), "Camilla asked you to confirm the agenda by tomorrow.")
   const read = try tryPromise(() => said<unknown>(`${run.cloud.provider}/operator/asked?system=${encodeURIComponent(system)}`))
   const evidence = JSON.stringify(read)
   try Effect.try(() => {
@@ -674,7 +672,7 @@ it.live(`Read queried Gmail and hand blank unsent drafts to the phone (spec/agen
     expect(today.kind === "Replied" ? today.reply.text : today.kind).toContain("Camilla emailed you today.")
     expect(important.kind === "Replied" ? important.reply.text : important.kind).toContain("confirm the agenda by tomorrow")
   })
-  const recap = try ask("Summarize today's sent and received email", inboxTool("INBOX_READ", {
+  const recap = try ask("Summarize today's sent and received email", deferredTool("INBOX_READ", {
     purpose: "today", limit: 25, startAt: broker.recap.startAt, endAt: broker.recap.endAt,
   }, "give the UTC startAt and endAt"), "Camilla requested an agenda confirmation, and you sent one email.")
   try Effect.try(() => {
@@ -689,7 +687,9 @@ it.live(`Read queried Gmail and hand blank unsent drafts to the phone (spec/agen
     { prompt: "Create a new email to my contact Shaw Walters", input: { toContacts: ["Shaw Walters"] }, values: { mode: "local-compose", emailDraft: { version: 1, to: [], contacts: ["Shaw Walters"], subject: "", body: "" } } },
   ]
   for (const { prompt, input, values } of drafts) {
-    const prepared = try ask(prompt, inboxTool("INBOX_COMPOSE_EMAIL", input, "Call at once with what was said"), "Your draft is ready to review.", input.to === undefined)
+    const prepared = try ask(prompt, [{
+      kind: "tool", name: "INBOX_COMPOSE_EMAIL", input: { cue: "", ...input }, descriptionIncludes: "Call at once with what was said",
+    }], "Your draft is ready to review.", input.to === undefined)
     if (prepared.kind !== "Replied") throw new InboxTurnRefused({ prompt, kind: prepared.kind })
     const receipt = prepared.reply.actionResults.find(({ action }) => action === "INBOX_COMPOSE_EMAIL")
     if (receipt === undefined) {

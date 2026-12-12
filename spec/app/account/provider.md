@@ -1,14 +1,13 @@
 # AI provider
 
-Where the agent's requests for AI go: to Alpha Cloud, under the owner's
-[plan](./plan.md), or straight to Cerebras with a key the owner saved on
-the phone; and the owner's own voice key, which the voice area uses. The
-phone's secure store keeps the keys and checks them; this page only
-knows which keys are saved, which provider is selected, and the revision
-of that choice the phone last reported. A change to what the agent runs
-on waits for a reply in flight to finish, holds the [agent](./index.md)
-stopped first and lets it go after; the assistant says whether a turn is
-in flight.
+In Account, the owner can choose Alpha Cloud under their [plan](./plan.md)
+or Cerebras with a key saved on the phone. Android Settings offers other
+text providers too. Voice uses a separate key. The phone's secure store
+keeps and checks the keys. This page knows only which keys are saved, which
+provider is selected and the revision of that choice the phone last reported.
+Before switching providers, the phone waits for the assistant to finish
+any reply in progress. It stops the [agent](./index.md) for the change and
+then lets it restart.
 
 The phone's own model, local mode, is the agent's choice and not this
 page's: it needs no sign-in, and while it is chosen no text turn reaches
@@ -80,9 +79,8 @@ type Effect =
 type Moved = { state: Provider, out: List[Effect] }
 ```
 
-### A request sends the message, the conversation it continues and the context the owner allowed, to Alpha Cloud or to Cerebras, and only Cerebras ever receives the owner's key
+### For providers chosen in Account, a request sends the message, conversation and allowed context to Alpha Cloud or Cerebras, and only Cerebras receives the owner's text key
 
-The Account picker offers Cerebras for the owner's text key.
 With no provider chosen, nothing is sent. A voice key goes only to the
 voice provider, with the audio of what is said. A key saved beside Cloud
 is shown with what it will send once it is chosen.
@@ -114,30 +112,57 @@ whether the owner's own key is in use.
 
 On split Android, Settings can also select OpenAI, OpenRouter, Anthropic
 or a custom HTTPS endpoint. The selected host is the only destination
-for its key. Immediately before sending text, the phone checks the owner and
-running agent again. With the owner's key selected it must also read the
-same saved key that started that agent. A matching revision alone cannot
-establish this. An unreadable, removed or replaced key sends nothing,
+for its key. Immediately before sending text, asking the agent to warm its
+planner or running a trigger on demand, the phone checks the owner and
+running agent again. With the owner's key selected it must also read
+the same saved key that started that agent. A matching revision or masked
+display cannot establish this. Confirming the identical key, model, host,
+provider and enabled setting preserves the active conversation.
+An unreadable, removed or replaced key sends nothing,
 even with a paid Cloud plan. A recovery read can make a later request
 possible. It never replays the refused one.
+
+While an Android inference request using the owner's key is awaiting
+an answer, split Android refuses a change to that key. A status check or
+subscription does not hold up a change. While saving the change the phone
+admits no new inference request or second edit. If Core is busy,
+Settings keeps the key on the phone and asks the owner to retry after
+the request finishes.
+Saving on the phone alone cannot select a new key in Core. A repeated
+selection during startup keeps the same launch only when the owner,
+permissions, settings and credentials still match. An explicit restart
+always requests a fresh launch.
 
 ```quint
 pure def answersWith(planAllows: bool, s: Provider): Recipient =
   if (s.mode == OwnKey) Cerebras else if (s.mode == CloudAi and planAllows) AlphaCloud else NoOne
 
 type NativeTextRecipient = NoDispatch | SelectedHost | PlanCloud
+type NativeCalls = Quiet | WatchingOnly | AwaitingAnswer
 
-pure def nativeTextRecipient(planAllows: bool, mode: Mode, currentLaunch: bool, sameKey: bool): NativeTextRecipient =
-  if (not(currentLaunch)) NoDispatch
+pure def mayEditNativeKey(mode: Mode, calls: NativeCalls, editing: bool): bool =
+  not(editing) and (mode != OwnKey or calls != AwaitingAnswer)
+
+pure def lawAnAnswerKeepsItsKeyAndAWatchAllowsAnEdit(editing: bool, mode: Mode): bool =
+  not(mayEditNativeKey(OwnKey, AwaitingAnswer, editing))
+    and mayEditNativeKey(mode, WatchingOnly, editing) == mayEditNativeKey(mode, Quiet, editing)
+    and mayEditNativeKey(mode, Quiet, editing) == not(editing)
+
+pure def nativeTextRecipient(planAllows: bool, mode: Mode, currentLaunch: bool, sameKey: bool, editing: bool): NativeTextRecipient =
+  if (editing or not(currentLaunch)) NoDispatch
   else if (mode == OwnKey and sameKey) SelectedHost
   else if (mode == CloudAi and planAllows) PlanCloud
   else NoDispatch
 
 pure def lawAReplacedLaunchSendsNothing(planAllows: bool, mode: Mode, sameKey: bool): bool =
-  nativeTextRecipient(planAllows, mode, false, sameKey) == NoDispatch
+  nativeTextRecipient(planAllows, mode, false, sameKey, false) == NoDispatch
+
+pure def lawNoDispatchOrSecondEditWhileSaving(planAllows: bool, mode: Mode, sameKey: bool, calls: NativeCalls): bool =
+  nativeTextRecipient(planAllows, mode, true, sameKey, true) == NoDispatch
+    and not(mayEditNativeKey(mode, calls, true))
 
 pure def lawDirectTurnsNeverFallBackToCloud(planAllows: bool, sameKey: bool): bool =
-  nativeTextRecipient(planAllows, OwnKey, true, sameKey) == (if (sameKey) SelectedHost else NoDispatch)
+  nativeTextRecipient(planAllows, OwnKey, true, sameKey, false) == (if (sameKey) SelectedHost else NoDispatch)
 
 pure def ownKeyInUse(s: Provider): bool = s.mode == OwnKey
 
