@@ -43,6 +43,64 @@ import org.robolectric.annotation.Config;
 @Config(sdk = 35)
 public final class AlphaOverlayReviewQueueTest {
 
+    @Test public void losingAnOverlayHostRetiresEveryDecisionAndDoesNotStrandTheReply() {
+        for (boolean success : List.of(true, false)) {
+            try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+                Activity host = activity.get();
+                var overlay = mountedSheetOverlay(host);
+                setField(overlay, "activeWindowType", android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY);
+                var session = new AlphaVoiceInteractionSession(host, new AlphaVoiceInteractionSessionService.WarmOverlayWebViewPool(host));
+                setField(overlay, "coreAssistVisit", session.new CoreAssistVisit());
+                overlay.setSeeScreenEnabledForTest(true);
+                overlay.beginAssistantTurnForTest();
+                List<Boolean> proposal = new ArrayList<>();
+                List<Boolean> screen = new ArrayList<>();
+                overlay.onProposalReview("Send?", "Draft", "Send", "Cancel", proposal::add);
+                overlay.onScreenReview("Press?", "Button", screen::add);
+                shadowOf(Looper.getMainLooper()).idle();
+                View oldApproval = findTextView(getField(overlay, "screenReviewRow"), "Approve");
+                assertNotNull(oldApproval);
+
+                overlay.onAccessibilityDisconnected();
+                if (success) overlay.onAssistantDone("Done", false);
+                else overlay.onAssistantError("Unavailable");
+                shadowOf(Looper.getMainLooper()).idle();
+                assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+                assertNull(getField(overlay, "screenReviewRow"));
+                assertNull(getField(overlay, "pendingScreenReview"));
+                assertEquals(List.of(false), screen);
+                assertEquals(java.util.Collections.singletonList(null), proposal);
+
+                reopenSheetOverlay(overlay, host);
+                List<Boolean> next = new ArrayList<>();
+                overlay.onProposalReview("New?", "New action", "Continue", "Cancel", next::add);
+                shadowOf(Looper.getMainLooper()).idle();
+                oldApproval.performClick();
+                assertEquals(List.of(false), screen);
+                assertTrue(next.isEmpty());
+                assertTrue(findTextView(getField(overlay, "screenReviewRow"), "Continue").performClick());
+                assertEquals(List.of(true), next);
+                AlphaOverlayChatClient client = getField(overlay, "chatClient");
+                client.close();
+            }
+        }
+    }
+
+    @Test public void losingTheOriginatingSheetBeforeAReviewIsPostedRetiresTheDecision() {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var overlay = mountedSheetOverlay(activity.get());
+            List<Boolean> choices = new ArrayList<>();
+            overlay.onProposalReview("Review", "Earlier visit", "Approve", "Cancel", choices::add);
+            callInstanceMethod(overlay, "detachWindow");
+            reopenSheetOverlay(overlay, activity.get());
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(java.util.Collections.singletonList(null), choices);
+            assertNull(getField(overlay, "screenReviewRow"));
+            AlphaOverlayChatClient client = getField(overlay, "chatClient");
+            client.close();
+        }
+    }
+
     @Test public void newestReviewCardPromotesImmediatelyAheadOfIgnoredOlderCardsAndCancelsCleanly() {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
             AlphaFloatingOverlayController overlay = mountedSheetOverlay(activity.get());
