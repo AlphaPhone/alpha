@@ -216,7 +216,12 @@ final class AlphaNativeScreen {
     }
 
     private static final String ASSISTANT_CHAT = "assistant-chat";
+    private static final String ASSISTANT_THREADS = "assistant-threads";
+    private static final String ASSISTANT_RUNTIME = "assistant-runtime";
     private static final String ASSISTANT_VOICE_FALLBACK = "assistant-voice-fallback";
+    private static final String ASSISTANT_UNSEEN = "I couldn’t see the Assistant app’s current controls.";
+    private static final Pattern ASSISTANT_PANEL_QUERY = Pattern.compile(
+        "(?i)(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?[?.!]?");
 
     private enum AssistantDraftField {
         COMPOSER(ASSISTANT_CHAT, "Message Alpha"),
@@ -245,6 +250,7 @@ final class AlphaNativeScreen {
             }
             String command = request.trim();
             if (AlphaIpcContract.isExplicitScreenRead(command)
+                || ASSISTANT_PANEL_QUERY.matcher(command).matches()
                 || "What controls are on the Assistant app?".equalsIgnoreCase(command)) return AssistantNavigation.READ;
             for (AssistantNavigation navigation : AssistantNavigation.values()) {
                 if (navigation.control != null && ("Press " + navigation.control.label()).equalsIgnoreCase(command)) return navigation;
@@ -263,10 +269,10 @@ final class AlphaNativeScreen {
     private enum AssistantNavigation implements AssistantCommand {
         READ("", null),
         THREADS(ASSISTANT_CHAT, "Threads"),
-        CLOSE_THREADS("assistant-threads", "Close threads"),
-        NEW_THREAD("assistant-threads", "New"),
+        CLOSE_THREADS(ASSISTANT_THREADS, "Close threads"),
+        NEW_THREAD(ASSISTANT_THREADS, "New"),
         RUNTIME(ASSISTANT_CHAT, "Runtime status"),
-        CLOSE_RUNTIME("assistant-runtime", "Close runtime status"),
+        CLOSE_RUNTIME(ASSISTANT_RUNTIME, "Close runtime status"),
         CLOSE_VOICE_INPUT(ASSISTANT_VOICE_FALLBACK, "Close voice input");
 
         private final String layer;
@@ -669,6 +675,18 @@ final class AlphaNativeScreen {
     }
 
     record Offer(String view, String layer, long revision, Map<Control, OfferedAction> actions, String text) {
+        String localAssistantSummary() {
+            String panel = switch (layer) {
+                case ASSISTANT_CHAT -> "Chat";
+                case ASSISTANT_THREADS -> "Threads";
+                case ASSISTANT_RUNTIME -> "Runtime status";
+                case ASSISTANT_VOICE_FALLBACK -> "Voice input";
+                default -> null;
+            };
+            if (panel == null || !"assistant".equals(view) || actions.isEmpty() || !text.isBlank()) return ASSISTANT_UNSEEN;
+            return "The Assistant app is showing " + panel + ". " + summary();
+        }
+
         String summary() {
             String visibleText = text.strip();
             if (actions.isEmpty()) return visibleText;
@@ -1419,22 +1437,20 @@ final class AlphaNativeScreen {
 
     void localAssistantControl(AssistantCommand command, BooleanSupplier live, Consumer<String> reply) {
         Target target = foreground;
-        String unseen = "I couldn’t see the Assistant app’s current controls.";
         if (!live.getAsBoolean() || !current(target) || !target.app().localAssistant()
             || cancelRead != null || cancelAction != null) {
-            reply.accept(unseen);
+            reply.accept(ASSISTANT_UNSEEN);
             return;
         }
         invalidateOffer();
         requestOffer(target, offer -> {
             if (!live.getAsBoolean()) return;
             if (offer == null || !current(target)) {
-                reply.accept(unseen);
+                reply.accept(ASSISTANT_UNSEEN);
                 return;
             }
             if (command == AssistantNavigation.READ) {
-                var controls = offer.actions().keySet().stream().map(Control::label).toList();
-                reply.accept("The Assistant app shows " + String.join(", ", controls) + ".");
+                reply.accept(offer.localAssistantSummary());
                 return;
             }
             OfferedAction action = command.layer().equals(offer.layer()) ? offer.actions().get(command.control()) : null;

@@ -236,11 +236,18 @@ describe("Settings", () => {
     await hardware("back");
     // spec/app/settings/index.md, "Each page links to what another area owns there": the Account row and sheet read the signed-in account and Back returns to Settings.
     await vi.waitFor(() => expect(titled("Account")?.textContent).toContain(account.email));
+    const settingsScreen = seeScreen(document);
+    expect(settingsScreen?.controls.map(({ control }) => control.label)).toContain("Account");
+    expect(settingsScreen?.text).not.toContain(account.email);
     await tap("Account");
     await until(alpha, alpha.runtime, Layers.Machine, (state) => Layers.listed(state, "account"));
     const shownBalance = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" }).format(12.5);
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain(account.email));
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Cloud plan"]')?.textContent).toContain(shownBalance));
+    const accountScreen = seeScreen(document);
+    const shared = JSON.stringify([accountScreen?.text, accountScreen?.controls.map(({ control }) => control)]);
+    expect(shared).not.toContain(account.email);
+    expect(shared).not.toContain(shownBalance);
     await drawn(() => document.querySelector<HTMLElement>('[role="dialog"] summary')?.click());
     const offerPrice = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" }).format(19.5);
     const roundUsd = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 0 });

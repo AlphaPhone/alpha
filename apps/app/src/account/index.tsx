@@ -70,7 +70,7 @@ function AccountDetails({ profile }: { profile: Profile }) {
   if (profile.tag === "SignInRequired") return <p role="status" className="text-sm text-muted-foreground">Sign-in required</p>;
   if (profile.tag === "Unavailable") return <p role="status" className="text-sm text-muted-foreground">Couldn’t read your account</p>;
   return (
-    <div className="min-w-0 wrap-anywhere">
+    <div data-screen-withheld="" className="min-w-0 wrap-anywhere">
       <p className="text-sm text-muted-foreground">{profile.contact || profile.name || "Signed in"}</p>
       {profile.contact && profile.name && profile.contact !== profile.name ? <p className="text-sm text-muted-foreground">{profile.name}</p> : null}
       {profile.plan ? <AccountPlan plan={profile.plan} /> : null}
@@ -261,16 +261,16 @@ export function AccountStatus({ alpha }: { alpha: Alpha }) {
 
   if (onIOS) {
     if (current.tag === "Read") {
-      return <StatusDot status="ok" label={current.contact || "Signed in"} showLabel
+      return <StatusDot data-screen-withheld="" status="ok" label={current.contact || "Signed in"} showLabel
         className="flex gap-3 text-caption leading-normal text-muted-foreground [&_circle]:fill-current [&_circle]:stroke-none [&_svg]:size-2 [&_svg]:text-status-ok" />;
     }
     if (iosSummary !== undefined) {
-      return <StatusDot status="ok" label={iosSummary.shortLabel} showLabel
+      return <StatusDot data-screen-withheld="" status="ok" label={iosSummary.shortLabel} showLabel
         className="flex gap-3 text-caption leading-normal text-muted-foreground [&_circle]:fill-current [&_circle]:stroke-none [&_svg]:size-2 [&_svg]:text-status-ok" />;
     }
     if (current.tag === "Reading") return null;
     const label = current.tag === "SignInRequired" ? "Signed out" : "Account unavailable";
-    return <StatusDot status="off" label={label} showLabel
+    return <StatusDot data-screen-withheld="" status="off" label={label} showLabel
       className="flex gap-3 text-caption leading-normal text-muted-foreground [&_circle]:fill-current [&_circle]:stroke-none [&_svg]:size-2 [&_svg]:text-current" />;
   }
   if (current.tag === "Reading") return null;
@@ -280,7 +280,7 @@ export function AccountStatus({ alpha }: { alpha: Alpha }) {
     : current.tag === "SignInRequired"
       ? "Signed out"
       : "Account unavailable";
-  return <StatusDot status={ok ? "ok" : "off"} label={label} showLabel
+  return <StatusDot data-screen-withheld="" status={ok ? "ok" : "off"} label={label} showLabel
     className={cn("flex gap-3 text-caption leading-normal text-muted-foreground [&_circle]:fill-current [&_circle]:stroke-none [&_svg]:size-2 [&_svg]:text-current", ok && "[&_svg]:text-status-ok")} />;
 }
 

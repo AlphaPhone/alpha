@@ -6,6 +6,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 import static org.robolectric.util.ReflectionHelpers.ClassParameter.from;
@@ -1394,6 +1395,11 @@ public final class AlphaFloatingOverlayControllerTest {
         assertEquals("", AlphaNativeScreen.AssistantCommand.parse("What controls are visible right now?").layer());
         assertEquals("", AlphaNativeScreen.AssistantCommand.parse("What do you see?").layer());
         assertEquals("", AlphaNativeScreen.AssistantCommand.parse("Look at my screen").layer());
+        var read = AlphaNativeScreen.AssistantCommand.parse("Describe the screen");
+        assertSame(read, AlphaNativeScreen.AssistantCommand.parse("Which panel is open"));
+        assertSame(read, AlphaNativeScreen.AssistantCommand.parse("What view is visible right now?"));
+        assertSame(read, AlphaNativeScreen.AssistantCommand.parse("Which panel is open and which fields are on it?"));
+        assertNull(AlphaNativeScreen.AssistantCommand.parse("Which panel is open and press New"));
         assertNull(AlphaNativeScreen.AssistantCommand.parse("Describe the screen door"));
         assertNull(AlphaNativeScreen.AssistantCommand.parse("What do you see on screen and where am I?"));
         assertNull(AlphaNativeScreen.AssistantCommand.parse("Press Stop listening"));
@@ -1421,6 +1427,7 @@ public final class AlphaFloatingOverlayControllerTest {
         assertTrue(offer.actions().containsKey(command.control()));
         assertTrue(offer.actions().containsKey(fill.control()));
         assertEquals("Visible controls include Close voice input, Voice prompt.", offer.summary());
+        assertEquals("The Assistant app is showing Voice input. Visible controls include Close voice input, Voice prompt.", offer.localAssistantSummary());
         assertEquals("Visible controls include Voice prompt.", AlphaNativeScreen.Offer.parse(assistant, List.of(prompt), 1).summary());
         assertNull(AlphaNativeScreen.Offer.parse(wrong, List.of(close, prompt), 1));
         assertNull(AlphaNativeScreen.Offer.parse(assistant, List.of(nativeAction("assistant", "assistant-chat", "field", "Voice prompt")), 1));
@@ -1445,6 +1452,7 @@ public final class AlphaFloatingOverlayControllerTest {
         var offer = AlphaNativeScreen.Offer.parse(assistant, List.of(close, create), 1);
         assertTrue(offer.actions().containsKey(command.control()));
         assertEquals("Visible controls include Close threads, New.", offer.summary());
+        assertEquals("The Assistant app is showing Threads. Visible controls include Close threads, New.", offer.localAssistantSummary());
         assertFalse(AlphaNativeScreen.Offer.parse(assistant, List.of(close), 1).actions().containsKey(command.control()));
         assertNull(AlphaNativeScreen.Offer.parse(wrong, List.of(close, create), 1));
         assertNull(AlphaNativeScreen.Offer.parse(assistant, List.of(nativeAction("assistant", "assistant-chat", "button", "New")), 1));

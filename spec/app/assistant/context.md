@@ -988,6 +988,7 @@ their own Close button. The screen description leaves out account
 information, file names, document text, fields and filter values.
 Searching, reading files and making changes still require the phone's
 [Drive approval](../drive/agent.md), even under Direct.
+The Settings row offers **Account** without its status or address.
 The account profile and linked Google accounts stay private. Only the
 owner can connect, disconnect or change the agent's permissions.
 
@@ -1098,6 +1099,11 @@ checks that the selected page, owner and See screen consent still match.
 If any changed, the request stops.
 When the signed standalone Assistant is in front and See screen is on, an
 explicit request can name its current public navigation controls locally.
+Asking which panel is open names **Chat**, **Threads**, **Runtime status**
+or **Voice input** and lists only the controls offered on that visit.
+The phone keeps conversation titles, message text and runtime details
+out of the answer. It never treats a combined question and command as
+a request to perform the command.
 **Press Threads** opens its actual drawer and **Press Close threads**
 returns to the same conversation. In that drawer, **Press New** starts
 one empty local conversation only while there is no composer draft,

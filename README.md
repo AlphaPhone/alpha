@@ -304,6 +304,9 @@ the fill. The draft stays open. The checks never press Save, Start or Allow.
 
 | Journey | Starting screen | Expected change |
 | --- | --- | --- |
+| `live-assistant-threads` | Standalone Assistant with no conversations or drafts | Threads opens, Ask Alpha identifies the drawer, then returns to chat |
+| `live-phone-keypad` | Empty Recents | Keypad opens with no number entered |
+| `live-browser-library` | Empty new tab with no saved pages | Menu opens, then Library shows the empty bookmarks page |
 | `live-calendar-draft` | Empty day | New event with Title set to Planning |
 | `live-reminders-draft` | Overview with zero counts | New reminder with Title set to Check calendar |
 | `live-contacts-draft` | No contacts yet | New contact with Name set to Kelly |

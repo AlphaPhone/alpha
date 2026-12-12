@@ -572,7 +572,8 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
   },
 ];
 
-type LiveApp = "Clock" | "Calendar" | "Contacts" | "Messages" | "Reminders" | "Photos";
+type DraftApp = "Calendar" | "Contacts" | "Messages" | "Reminders";
+type LiveApp = DraftApp | "Assistant" | "Browser" | "Clock" | "Phone" | "Photos";
 
 const nativePackage = (app: LiveApp) => "ai.alphacompute.native." + app.toLowerCase();
 
@@ -698,7 +699,7 @@ async function walkLive(phone: NativePhone, { app, steps, initial, criterion }: 
   return pass(criterion);
 }
 
-function draftJourney(app: Exclude<LiveApp, "Clock" | "Photos">, initial: Matches, open: string, form: readonly string[],
+function draftJourney(app: DraftApp, initial: Matches, open: string, form: readonly string[],
   count: number, label: string, value: string): LiveJourney {
   const draft = (expected: string): Matches => ({ has, fields }) => form.every(has) && fields.length === count
     && fields.every((field, index) => field.text === (index === 0 ? expected : "") && field.attrs.includes('enabled="true"'))
@@ -714,7 +715,35 @@ function draftJourney(app: Exclude<LiveApp, "Clock" | "Photos">, initial: Matche
   };
 }
 
+const assistantChat: Matches = ({ has, field }) => has("Threads") && has("Runtime status") && has("Talk")
+  && !has("Close threads") && (field?.text === "" || field?.text === "Message Alpha");
+const threads: Matches = ({ has }) => has("Close threads") && has("New") && has("No conversations yet");
+
 const liveJourneys: readonly LiveJourney[] = [
+  {
+    id: "live-assistant-threads", app: "Assistant", criterion: "Ask Alpha opens and identifies Threads, then returns to the empty composer",
+    initial: assistantChat,
+    steps: [
+      { prompt: "Press Threads", reply: /^Done\.$/, after: threads },
+      { prompt: "Which panel is open", reply: /^The Assistant app is showing Threads\. Visible controls include (?=.*Close threads)(?=.*New)/u, after: threads },
+      { prompt: "Press Close threads", reply: /^Done\.$/, after: assistantChat },
+    ],
+  },
+  {
+    id: "live-phone-keypad", app: "Phone", criterion: "Ask Alpha opens the keypad from empty Recents without dialing",
+    initial: ({ has }) => has("No recent calls") && has("Keypad") && !has("Place call"),
+    steps: [{ prompt: "Press Keypad", reply: /^Done\.$/, after: ({ has, fields }) =>
+      has("Place call") && has("*") && has("#") && !has("No recent calls") && fields.every(({ text }) => text === "") }],
+  },
+  {
+    id: "live-browser-library", app: "Browser", criterion: "Ask Alpha opens the browser menu and enters the empty Library",
+    initial: ({ has }) => has("Search Google or type a URL") && has("Menu") && !has("Back to page") && !has("Close menu"),
+    steps: [
+      { prompt: "Press Menu", reply: /^Done\.$/, after: ({ has }) => has("Close menu") && has("Library") },
+      { prompt: "Press Library", reply: /^Done\.$/, after: ({ has }) =>
+        has("Back to page") && has("Bookmarks") && has("History") && has("Downloads") && has("Empty") && !has("Close menu") },
+    ],
+  },
   { id: "live-clock-city", app: "Clock", initial: alarms, steps: clockSteps,
     criterion: "Ask Alpha reads Clock, opens World and Add city, identifies the panel and field, and fills Search cities with London without adding a city" },
   draftJourney("Calendar", ({ has }) => has("Open month picker") && has("New event") && has("Nothing scheduled today") && !has("Save"),
