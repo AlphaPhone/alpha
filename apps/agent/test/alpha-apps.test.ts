@@ -2213,7 +2213,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(prompt).toContain(fields);
         expect(prompt).toContain("Search cities");
         expect(prompt).not.toMatch(/London|Unlisted|PROPOSE_DEVICE_ACTION/u);
-        selection = () => ({ text: "2,3" });
+        selection = () => ({ text: "3,4" });
         expect(await ask("List the visible fields", { ...clockDraft, maxTokens: 4096 })).toMatchObject({
           text: "[answer] Field “Alarm time”. Field “Alarm label”.", toolCalls: [],
         });
