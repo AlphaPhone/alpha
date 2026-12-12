@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.PublicWebLink
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -84,6 +85,33 @@ internal val MapsUiState.canTryNetwork: Boolean
     get() = locationPermissionGranted && isLocatingUser && userFix == null &&
         statusMessage == MapsStore.WAITING_FOR_GPS_MESSAGE && !isNavigating
 
+/** Account changes retire the map even when the resident stops. A custody marker cannot authorize a request. */
+internal class MapsVisits(
+    private val resident: () -> ResidentSession?,
+    private val custody: () -> String?,
+) {
+    class Visit(val session: ResidentSession?, val owner: String?)
+
+    private fun read(): Visit {
+        val session = resident()
+        return Visit(session, session?.ownerScope ?: custody())
+    }
+
+    private val active = MutableStateFlow(read())
+    val current = active.asStateFlow()
+
+    fun accepts(visit: Visit): Boolean = visit === active.value && visit.session === resident() &&
+        visit.owner == (visit.session?.ownerScope ?: custody())
+
+    fun refresh(store: MapsStore, leaving: Boolean = false, beforeReset: () -> Unit): Boolean {
+        if (accepts(active.value) && !(leaving && active.value.owner == null)) return false
+        beforeReset()
+        store.forgetVisit()
+        active.value = read()
+        return true
+    }
+}
+
 class MapsStore(
     private val remoteService: MapsRemoteService,
     private val persistence: SavedPlacesPersistence = InMemorySavedPlacesPersistence(),
@@ -111,6 +139,11 @@ class MapsStore(
         requestId++
         _uiState.update { if (it.isSearching || it.isLoadingRoute) it.copy(isSearching = false, isLoadingRoute = false) else it }
         return requestId
+    }
+
+    internal fun forgetVisit() {
+        requestId++
+        _uiState.update { MapsUiState(savedPlaces = it.savedPlaces, mapStyle = it.mapStyle) }
     }
 
     fun updateSearchQuery(query: String) {

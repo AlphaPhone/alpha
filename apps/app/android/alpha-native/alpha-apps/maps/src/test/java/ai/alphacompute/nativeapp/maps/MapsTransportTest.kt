@@ -60,6 +60,43 @@ class MapsTransportTest {
     }
 
     @Test
+    fun ownerInvalidationStopsDispatchAndPreventsTheOldQueryFromEscapingThroughFallback() = runTest {
+        val fallback = Fallback()
+        var current = false
+        var calls = 0
+        val service = HybridMapsRemoteService(Probe {
+            calls++
+            current = false
+            null
+        }, fallback, isCurrent = { current })
+        assertTrue(runCatching { service.fetchRoute(origin, target, TravelMode.WALK) }.exceptionOrNull() is CancellationException)
+        assertEquals(0, calls)
+        current = true
+        assertTrue(runCatching { service.searchPlaces("pier", origin) }.exceptionOrNull() is CancellationException)
+        assertEquals(1, calls)
+        assertEquals(0, fallback.calls)
+    }
+
+    @Test
+    fun retiringAVisitWhileFallbackIsInFlightCannotReturnItsRoute() = runTest {
+        val sent = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<String?>()
+        val fallback = object : MapsHttpGateway {
+            override suspend fun getText(url: String): String? {
+                sent.complete(Unit)
+                return answer.await()
+            }
+        }
+        val service = HybridMapsRemoteService(Probe { null }, fallback)
+        val result = async { service.fetchRoute(origin, target, TravelMode.DRIVE) }
+        sent.await()
+        service.disconnect()
+        service.connect()
+        answer.complete(null)
+        assertTrue(runCatching { result.await() }.exceptionOrNull() is CancellationException)
+    }
+
+    @Test
     fun providerRejectsUnknownOriginsAndRedirectsBeforeReadingBody() = runTest {
         val opened = mutableListOf<Reply>()
         val gateway = AndroidMapsHttpGateway { url -> Reply(url, code = 302).also(opened::add) }

@@ -72,6 +72,7 @@ class MapsScreenFrame internal constructor(
     internal val style: MapTileStyle,
     internal val search: DrawnSearchPill<MapsUiState>?,
     internal val targets: Map<MapsPlacement.Target, Any>,
+    internal val visit: MapsVisits.Visit?,
 )
 
 internal class MapsScreenFrames {
@@ -82,10 +83,12 @@ internal class MapsScreenFrames {
         style: MapTileStyle?,
         search: DrawnSearchPill<MapsUiState>?,
         targets: Map<MapsPlacement.Target, Any>,
+        visit: MapsVisits.Visit? = null,
     ): MapsScreenFrame? {
         current = if (state == null || style == null) null else {
-            current?.takeIf { it.state === state && it.style == style && it.search === search && it.targets == targets }
-                ?: MapsScreenFrame(state, style, search, targets)
+            current?.takeIf {
+                it.visit === visit && it.state === state && it.style == style && it.search === search && it.targets == targets
+            } ?: MapsScreenFrame(state, style, search, targets, visit)
         }
         return current
     }
