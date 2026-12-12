@@ -106,9 +106,11 @@ const telegramModuleName = "@elizaos/plugin-telegram"
 const signalModuleName = "@elizaos/plugin-signal"
 /** The bundled plugin whose `init` the entry wraps with `startedLater`. */
 const workflowPluginName = "@elizaos/plugin-workflow"
-/** The bundled plugin whose Inbox read the entry configures for this phone. */
+/** The bundled Calendar plugin whose review gates the entry wraps for this phone. */
 const calendarPluginName = "@elizaos/plugin-calendar"
+/** The bundled Drive plugin whose review gates the entry wraps for this phone. */
 const drivePluginName = "@elizaos/plugin-drive"
+/** The bundled plugin whose Inbox read the entry configures for this phone. */
 const inboxPluginName = "@elizaos/plugin-inbox"
 /** The bundled plugin loaded before `@elizaos/agent/views` that registers Alpha's GUI `"back"` view. */
 const filesPluginName = "@elizaos/plugin-files"

@@ -62,7 +62,8 @@ public final class AlphaAgentService extends AgentService {
   private static final String STORE = "alpha-agent";
   private static final String LIFECYCLE_PREFS = "alpha_agent_lifecycle";
   private static final String KEY_OWNER_STOPPED = "owner_stopped";
-  private static final String KEY_STOPPED_ID = "stopped_owner_id";
+  private static final String STOPPED_SCOPE = "stopped_scope";
+  private static final String STOPPED_GENERATION = "stopped_generation";
   static final long AUTO_START_DEBOUNCE_MS = 3_000L;
   private static volatile Boolean ownerStop;
   private static final AtomicLong LAST_AUTO_START_ATTEMPT_MS = new AtomicLong(0L);
@@ -316,8 +317,8 @@ public final class AlphaAgentService extends AgentService {
     if (context == null) return;
     synchronized (AI_MODE_LOCK) {
       stoppedOwner = AlphaAgentCredentials.owner(context);
-      cancelPendingStartModeSyncLocked();
       ownerStop = true;
+      cancelPendingStartModeSyncLocked();
       persistOwnerStopped(context, true);
       stopRuntime(context);
     }
@@ -338,41 +339,34 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
-  private static String stopIdentity(AlphaAgentCredentials.Owner owner) {
-    return owner.scope() + ":" + owner.generation();
-  }
-
-  /** A stopped owner survives passive reconnects. Unknown custody never releases an outstanding stop. */
+  /** An explicit stop follows the same owner and sign-in across process restarts. */
   public static boolean isOwnerStopped(Context context) {
-    if (Boolean.FALSE.equals(ownerStop)) return false;
     if (context == null) return true;
+    if (Boolean.FALSE.equals(ownerStop)) return false;
     synchronized (AI_MODE_LOCK) {
       if (Boolean.FALSE.equals(ownerStop)) return false;
-      String saved = null;
-      if (ownerStop == null) {
-        try {
-          var prefs = context.getApplicationContext().getSharedPreferences(LIFECYCLE_PREFS, Context.MODE_PRIVATE);
-          if (!prefs.getBoolean(KEY_OWNER_STOPPED, false)) {
-            ownerStop = false;
-            return false;
-          }
-          saved = prefs.getString(KEY_STOPPED_ID, null);
-        } catch (RuntimeException unavailable) {
-          return true;
+      try {
+        SharedPreferences saved = ownerStop == null
+          ? context.getApplicationContext().getSharedPreferences(LIFECYCLE_PREFS, Context.MODE_PRIVATE) : null;
+        if (saved != null && !saved.getBoolean(KEY_OWNER_STOPPED, false)) {
+          ownerStop = false;
+          return false;
         }
-      }
-      var current = AlphaAgentCredentials.owner(context);
-      if (current == null) return true;
-      if (stoppedOwner != null ? stoppedOwner.equals(current) : saved == null || saved.equals(stopIdentity(current))) {
-        if (stoppedOwner == null) {
-          stoppedOwner = current;
-          ownerStop = true;
-          if (saved == null) persistOwnerStopped(context, true);
+        var current = AlphaAgentCredentials.owner(context);
+        if (current == null || current.equals(stoppedOwner)) return true;
+        boolean scoped = saved != null && saved.contains(STOPPED_SCOPE) && saved.contains(STOPPED_GENERATION);
+        if (stoppedOwner != null || (scoped && (!current.scope().equals(saved.getString(STOPPED_SCOPE, null))
+            || current.generation() != saved.getInt(STOPPED_GENERATION, -1)))) {
+          clearOwnerStopped(context);
+          return false;
         }
+        stoppedOwner = current;
+        ownerStop = true;
+        if (!scoped) persistOwnerStopped(context, true);
+        return true;
+      } catch (RuntimeException unavailable) {
         return true;
       }
-      clearOwnerStopped(context);
-      return false;
     }
   }
 
@@ -388,12 +382,13 @@ public final class AlphaAgentService extends AgentService {
   private static void persistOwnerStopped(Context context, boolean stopped) {
     if (context == null) return;
     try {
-      context.getApplicationContext()
+      var edit = context.getApplicationContext()
         .getSharedPreferences(LIFECYCLE_PREFS, Context.MODE_PRIVATE)
         .edit()
-        .putBoolean(KEY_OWNER_STOPPED, stopped)
-        .putString(KEY_STOPPED_ID, stopped && stoppedOwner != null ? stopIdentity(stoppedOwner) : null)
-        .apply();
+        .putBoolean(KEY_OWNER_STOPPED, stopped);
+      if (stoppedOwner == null) edit.remove(STOPPED_SCOPE).remove(STOPPED_GENERATION);
+      else edit.putString(STOPPED_SCOPE, stoppedOwner.scope()).putInt(STOPPED_GENERATION, stoppedOwner.generation());
+      edit.apply();
     } catch (RuntimeException ignored) {
     }
   }

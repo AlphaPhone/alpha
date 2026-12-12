@@ -272,20 +272,16 @@ object MapsIntentParser {
         val zoom = params["z"]?.toDoubleOrNull()?.let { MapsProjection.clampZoom(it) }
 
         val basePoint = parseLatLngPair(coordPart)
+        if (coordPart.isNotEmpty() && basePoint == null) return null
         val qRaw = params["q"]?.trim().orEmpty()
         if (qRaw.isNotEmpty()) {
             val labeled = LABELED_COORD_REGEX.matchEntire(qRaw)
             if (labeled != null) {
-                val lat = labeled.groupValues[1].toDoubleOrNull()
-                val lng = labeled.groupValues[2].toDoubleOrNull()
-                val label = labeled.groupValues[3].trim().takeIf { it.isNotEmpty() }
-                if (lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0) {
-                    return ParsedMapsIntent(
-                        targetPoint = GeoPoint(MapsProjection.clampLatitude(lat), MapsProjection.normalizeLongitude(lng)),
-                        label = label,
-                        zoom = zoom,
-                    )
-                }
+                return ParsedMapsIntent(
+                    targetPoint = parseLatLngPair(qRaw.substringBefore('(')) ?: return null,
+                    label = labeled.groupValues[3].trim().takeIf { it.isNotEmpty() },
+                    zoom = zoom,
+                )
             }
             return ParsedMapsIntent(
                 targetPoint = basePoint?.takeUnless { it.latitude == 0.0 && it.longitude == 0.0 },
@@ -305,17 +301,12 @@ object MapsIntentParser {
         val mode = TravelMode.fromWire(params["mode"])
         val labeled = LABELED_COORD_REGEX.matchEntire(qRaw)
         if (labeled != null) {
-            val lat = labeled.groupValues[1].toDoubleOrNull()
-            val lng = labeled.groupValues[2].toDoubleOrNull()
-            val label = labeled.groupValues[3].trim().takeIf { it.isNotEmpty() }
-            if (lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0) {
-                return ParsedMapsIntent(
-                    targetPoint = GeoPoint(MapsProjection.clampLatitude(lat), MapsProjection.normalizeLongitude(lng)),
-                    label = label,
-                    startNavigation = true,
-                    travelMode = mode,
-                )
-            }
+            return ParsedMapsIntent(
+                targetPoint = parseLatLngPair(qRaw.substringBefore('(')) ?: return null,
+                label = labeled.groupValues[3].trim().takeIf { it.isNotEmpty() },
+                startNavigation = true,
+                travelMode = mode,
+            )
         }
         return ParsedMapsIntent(
             query = qRaw,
@@ -325,8 +316,8 @@ object MapsIntentParser {
     }
 
     private fun parseLatLngPair(raw: String): GeoPoint? {
-        val parts = raw.split(',')
-        if (parts.size < 2) return null
+        val parts = raw.substringBefore(';').split(',')
+        if (parts.size !in 2..3 || (parts.size == 3 && parts[2].trim().toDoubleOrNull()?.isFinite() != true)) return null
         val lat = parts[0].trim().toDoubleOrNull() ?: return null
         val lng = parts[1].trim().toDoubleOrNull() ?: return null
         if (lat !in -90.0..90.0 || lng !in -180.0..180.0) return null

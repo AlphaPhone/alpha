@@ -127,17 +127,22 @@ class InboxStore(
         val previous = _uiState.value
         val draft = previous.composeDraft
         val unassigned = draft != null && previous.composeSender == null
-        val retain = draft != null && !previous.isSending && status != InboxConnectionStatus.REAUTH_REQUIRED &&
-            draft.mode == ComposeMode.COMPOSE && draft.draftId == null && draft.replyMessageId == null &&
-            draft.forwardAttachments == null && (unassigned || refreshing && chosen != null &&
-                previous.composeSender?.email?.contains('@') == true && previous.composeAccountId != chosen.connectionId)
-        _uiState.value = InboxUiState(
+        val next = InboxUiState(
             accounts = accounts,
             activeAccountId = chosen?.connectionId,
             connectionStatus = status,
             folder = previous.folder,
             messages = chosen?.let { cache.loadFolderMessages(it.connectionId, previous.folder) }.orEmpty(),
             loadRemoteImages = previous.loadRemoteImages,
+            composeSender = previous.composeSender,
+        )
+        val missingSender = chosen != null && previous.composeSender?.email?.contains('@') == true &&
+            previous.composeAccountId != chosen.connectionId
+        val retain = draft != null && !previous.isSending && status != InboxConnectionStatus.REAUTH_REQUIRED &&
+            (refreshing && next.composeAccount != null ||
+                draft.mode == ComposeMode.COMPOSE && draft.draftId == null && draft.replyMessageId == null &&
+                draft.forwardAttachments == null && (unassigned || refreshing && missingSender))
+        _uiState.value = next.copy(
             composeDraft = draft.takeIf { retain },
             pendingComposeDraft = previous.pendingComposeDraft.takeIf { retain },
             composeSender = when {
@@ -167,7 +172,10 @@ class InboxStore(
             is CloudCallResult.Ok -> {
                 val accounts = result.value.filter { it.canRead }
                 val previous = _uiState.value
-                val chosen = accounts.firstOrNull { it.connectionId == previous.activeAccountId } ?: accounts.firstOrNull()
+                val sender = previous.composeSender?.let {
+                    previous.copy(accounts = accounts, activeAccountId = it.connectionId).composeAccount
+                }
+                val chosen = sender ?: accounts.firstOrNull { it.connectionId == previous.activeAccountId } ?: accounts.firstOrNull()
                 if (previous.accounts.any { it !in accounts }) cache.clearAll()
                 cache.saveAccounts(accounts)
                 if (chosen == null) {
@@ -1052,8 +1060,8 @@ class InboxStore(
             _uiState.update { it.copy(statusNotice = "Enter at least one valid recipient email") }
             return false
         }
+        if (!_uiState.compareAndSet(state, state.copy(isSending = true))) return false
         val attempt = ++sendAttempt
-        _uiState.update { it.copy(isSending = true) }
         val res = try {
             cloudClient.sendMessage(
                 grantId = account.connectionId,
@@ -1068,8 +1076,9 @@ class InboxStore(
                 expectedDigest = draft.expectedDigest,
                 forwardAttachments = draft.forwardAttachments,
             ) { attempt == sendAttempt && _uiState.value.composeDraft === draft && _uiState.value.composeAccount == account }
-        } finally {
+        } catch (error: Throwable) {
             if (attempt == sendAttempt) _uiState.update { it.copy(isSending = false) }
+            throw error
         }
         if (attempt != sendAttempt) return res is CloudCallResult.Ok
         if (res is CloudCallResult.ReauthRequired) return revokeAccess()

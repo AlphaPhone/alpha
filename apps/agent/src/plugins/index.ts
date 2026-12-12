@@ -247,11 +247,13 @@ export { makeNativeNotesCleanup } from "./notes-cleanup.vibe";
 /** @public Used by the generated host entry with the local inference engine. */
 export { notesTranscriptionRoutes } from "./notes-transcription.ts";
 
-/** @public Configures the bundled Inbox read for Alpha's phone. */
+/** @public Wraps the bundled Calendar plugin with Alpha's phone review gates. */
 export { withCalendarReviews } from "./calendar-review.vibe";
+
+/** @public Wraps the bundled Drive plugin with Alpha's phone review gates. */
 export { withDriveReviews } from "./drive-review.vibe";
 
-/** @public main.vibe imports it by name in the generated host entry. */
+/** @public Configures the bundled Inbox read for Alpha's phone. */
 export { withInboxReads } from "./inbox.vibe";
 
 /** @public Used by the generated host entry with the resident Slack module. */

@@ -410,8 +410,9 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
       if (request.method !== "POST") return;
       if (url.pathname === `${executionPath}/cancel`) {
         world.stops.push(receipt.id);
+        if (!world.run || world.stage === "Done" || world.stage === "Stopped") return Response.json({}, { status: 409 });
         if (world.stopReply !== undefined) return world.stopReply;
-        if (!world.run || world.refuseStop || world.stage === "Done" || world.stage === "Stopped") return Response.json({}, { status: 409 });
+        if (world.refuseStop) return Response.json({}, { status: 409 });
         world.stage = "Stopped";
         return Response.json({ execution: { ...execution(world), cancellationRequested: true } }, { status: 202 });
       }

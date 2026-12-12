@@ -194,7 +194,10 @@ data class InboxUiState(
         ?: messages.firstOrNull { it.id == selectedMessageId }
 
     val activeAccount: GoogleMailAccount?
-        get() = accounts.firstOrNull { it.connectionId == activeAccountId && it.canRead }
+        get() = accounts.singleOrNull { it.connectionId == activeAccountId && it.canRead }
+
+    val senderChoices: List<GoogleMailAccount>
+        get() = if (composeSender == null) accounts else emptyList()
 
     val composeAccountId: String?
         get() = composeSender?.connectionId

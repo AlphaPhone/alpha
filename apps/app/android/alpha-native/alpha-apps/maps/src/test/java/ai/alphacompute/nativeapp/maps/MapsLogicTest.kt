@@ -157,6 +157,17 @@ class MapsLogicTest {
         val geoQuery = requireNotNull(MapsIntentParser.parseUri("geo:0,0?q=coffee+shops"))
         assertEquals("coffee shops", geoQuery.query)
         assertNull(geoQuery.targetPoint)
+        assertEquals("Seattle, WA", MapsIntentParser.parseUri("geo:?q=Seattle,+WA")?.query)
+        assertEquals("Seattle, WA", MapsIntentParser.parseUri("google.navigation:q=Seattle,+WA")?.query)
+        for (uri in listOf(
+            "geo:bad,bad?q=coffee",
+            "geo:37?q=coffee",
+            "geo:91,0?q=coffee",
+            "geo:0,0?q=37,181(Shop)",
+            "google.navigation:q=91,10",
+        )) {
+            assertNull(uri, MapsIntentParser.parseUri(uri))
+        }
 
         val navIntent = requireNotNull(MapsIntentParser.parseUri("google.navigation:q=43.7312,7.4211&mode=w"))
         assertTrue(navIntent.startNavigation)
@@ -1103,12 +1114,23 @@ class MapsLogicTest {
             claimId = "m-search-landmark",
             ticket = 4,
             nonce = "nm-4",
-            payload = null,
+            payload = """{"view":"Maps","action":"search","query":"coffee","lat":37.7955,"lng":-122.3937}""",
         )
         assertTrue(MapsAgentOpenHandler.apply(store, anchored) { error("No phone fix needed") })
         assertEquals("coffee", observedQueries.last())
         assertEquals(ferryBuilding, observedNear.last())
         assertEquals(seattle, store.uiState.value.userLocation)
+
+        val payloadOnly = VerifiedAgentOpen(
+            uri = "alpha://maps/search?q=bakery",
+            claimId = "m-search-payload",
+            ticket = 5,
+            nonce = "nm-5",
+            payload = """{"latitude":37.7955,"longitude":-122.3937}""",
+        )
+        assertTrue(MapsAgentOpenHandler.apply(store, payloadOnly) { error("No phone fix needed") })
+        assertEquals("bakery", observedQueries.last())
+        assertEquals(ferryBuilding, observedNear.last())
 
         val tapped = requireNotNull(MapsIntentParser.parseUri("geo:37.795500,-122.393700?q=coffee%20%26%20tea"))
         store.handleParsedIntent(tapped)
@@ -1196,6 +1218,32 @@ class MapsLogicTest {
         }
         val store = MapsStore(remoteService = remote)
         store.setLocationPermissionGranted(true)
+        suspend fun assertRefused(path: String, payload: String? = null) {
+            val before = store.uiState.value
+            var malformedError: String? = null
+            val malformedUri = VerifiedAgentOpen(
+                uri = "alpha://maps/$path",
+                claimId = "m-bad-1",
+                ticket = 2,
+                nonce = "nm-bad-1",
+                payload = payload,
+                replySink = AgentOpenReplySink { _, _, _, err -> malformedError = err },
+            )
+            assertFalse(path, MapsAgentOpenHandler.apply(store, malformedUri) { error("must not fall back to device location") })
+            assertEquals(path, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, malformedError)
+            assertEquals(path, before, store.uiState.value)
+        }
+        assertRefused("search?q=coffee&lat=&lng=")
+        assertRefused("search?q=coffee&latitude=%20&longitude")
+        assertRefused("directions?name=Shop&lat=91&lng=0")
+        assertRefused("navigate?address=Main&lat=37")
+        assertRefused("place?name=Shop&lat=NaN&lon=10")
+        assertRefused("?q=coffee&latitude=30&longitude=181")
+        assertRefused("search?q=coffee", """{"lat":"","lng":""}""")
+        assertRefused("place?name=Shop", """{"lat":null,"lng":0}""")
+        assertRefused("search?q=coffee&lat=10&lng=20", """{"lat":10,"lng":21}""")
+        assertTrue(observedNear.isEmpty())
+
         val indoorSearchUri = VerifiedAgentOpen(
             uri = "alpha://maps/search?q=coffee",
             claimId = "m-indoor-1",
@@ -1207,17 +1255,7 @@ class MapsLogicTest {
         assertEquals(austinIndoorFix, observedNear.single())
         assertEquals(austinIndoorFix, store.uiState.value.userLocation)
         assertEquals("Houndstooth Coffee", store.uiState.value.searchResults.single().name)
-
-        var malformedError: String? = null
-        val malformedUri = VerifiedAgentOpen(
-            uri = "alpha://maps/search?q=coffee&lat=abc&lng=def",
-            claimId = "m-bad-1",
-            ticket = 2,
-            nonce = "nm-bad-1",
-            payload = null,
-            replySink = AgentOpenReplySink { _, _, _, err -> malformedError = err },
-        )
-        assertFalse(MapsAgentOpenHandler.apply(store, malformedUri) { error("must not fall back to device location") })
-        assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, malformedError)
+        assertRefused("search?q=coffee&lat=abc&lng=def")
+        assertEquals(listOf(austinIndoorFix), observedNear)
     }
 }

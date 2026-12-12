@@ -212,7 +212,7 @@ internal fun InboxScreen(
                 pendingReplacement = uiState.pendingComposeDraft,
                 canReplace = uiState.composeSender == null || uiState.composeAccount != null,
                 fromEmail = uiState.composeAccount?.email,
-                senderChoices = if (uiState.composeAccountId == null && uiState.accounts.size > 1) uiState.accounts else emptyList(),
+                senderChoices = uiState.senderChoices,
                 isSending = uiState.isSending,
                 canSend = uiState.composeAccount?.canSend == true && uiState.connectionStatus == InboxConnectionStatus.CONNECTED,
                 snackbarHostState = snackbarHostState,

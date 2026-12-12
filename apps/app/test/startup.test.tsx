@@ -199,7 +199,8 @@ describe("startup", () => {
     const world = { ...scene(), phone: true, image: true };
     world.launcher.assistant = true;
     const { alpha } = await open(world, startupMounts());
-    await until(alpha, alpha.runtime, Startup, (s) => s.assistant && s.connection !== "Pending");
+    await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Full");
+    await until(alpha, alpha.runtime, Startup, (s) => s.assistant && !s.call.called && s.connection !== "Pending");
     const call = { type: "summon", origin: "WakeWord", trusted: true, locked: false, cold: false, at: 0, account: 7 } as const;
     const take = { type: "take", over: false, account: 7, now: 0 } as const;
     const receive = (event: unknown) => alpha.runtime.runPromise(Effect.flatMap(Startup, (machine) => machine.receive(event)));
