@@ -1,6 +1,6 @@
 // spec/app/image/index.md, "Story: Stage Alpha into an image"
 import { useInitialKeyboard } from "../gen/app__image.ts";
-import { assistantClearOfOverlays, visibleKeyboardFrame } from "@repo/cli";
+import { nativeHostAtRest, visibleKeyboardFrame } from "@repo/cli";
 import { deflateSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -430,6 +430,7 @@ describe('Cuttlefish Alpha NEXT E2E runner helpers (spec/app/image/index.md, "St
       "  Window #1 Window{aaaa u0 AskAlphaOverlay}:",
       "    mViewVisibility=0x4 mHasSurface=true isOnScreen=false isVisible=false",
     ].join("\n");
+    const assistantClearOfOverlays = (dump: string) => nativeHostAtRest(dump, "ai.alphacompute.native.assistant");
     expect(assistantClearOfOverlays(assistant)).toBe(true);
     expect(assistantClearOfOverlays([hiddenDock, assistant].join("\n"))).toBe(true);
     expect(assistantClearOfOverlays([assistant, hiddenDock + " isVisible=true"].join("\n"))).toBe(false);

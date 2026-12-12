@@ -81,32 +81,43 @@ const STOWED_MAX_HEIGHT_DP = 72;
 const STOWED_MAX_WIDTH_DP = 140;
 const APP_BAR_CLEARANCE_DP = 64;
 
-function windowBlocks(dump: string) {
-  return dump.split(/\r?\n(?=[ \t]*Window #\d+ )/).flatMap((block) => {
+interface NativeWindow {
+  readonly title: string;
+  readonly visibility: "visible" | "hidden" | "unknown";
+  readonly frame: Frame | undefined;
+}
+
+function windowBlocks(dump: string): readonly NativeWindow[] {
+  return dump.split(/\r?\n(?=[ \t]*Window #\d+ )/).flatMap<NativeWindow>((block) => {
     const title = /^[ \t]*Window #\d+ Window\{\S+ \S+ ([^}\s]+)/.exec(block)?.[1];
     if (!title) return [];
     const shown = /\bisOnScreen=true\b/.test(block) && /\bisVisible=true\b/.test(block) && /\bmViewVisibility=0x0\b/.test(block);
     const hidden = /\bisOnScreen=false\b/.test(block) && /\bisVisible=false\b/.test(block);
-    const visible = shown && !/\b(?:isOnScreen|isVisible)=false\b/.test(block);
-    const absent = hidden && !/\b(?:isOnScreen|isVisible)=true\b/.test(block);
-    return [{ title, block, visible, absent }];
+    const visibility = shown && !/\b(?:isOnScreen|isVisible)=false\b/.test(block) ? "visible"
+      : hidden && !/\b(?:isOnScreen|isVisible)=true\b/.test(block) ? "hidden" : "unknown";
+    const frame = visibility === "visible" ? frameNamed(block, "frame") : undefined;
+    return [{ title, visibility, frame }];
   });
 }
 
-/** The frame of the named window while it is on screen, from dumpsys window windows. */
-export function windowFrame(dump: string, title: string): Frame | undefined {
-  for (const entry of windowBlocks(dump)) {
-    if (entry.title !== title || !entry.visible) continue;
-    const frame = frameNamed(entry.block, "frame");
-    if (frame) return frame;
-  }
-  return undefined;
+function visibleFrame(blocks: readonly NativeWindow[], name: string): Frame | undefined {
+  return blocks.find(({ title, frame }) => title === name && frame && frame.right > frame.left && frame.bottom > frame.top)?.frame;
 }
 
-export function assistantClearOfOverlays(dump: string): boolean {
+function overlayNotHidden({ title, visibility }: NativeWindow): boolean {
+  return (title === DOCK_WINDOW || title === SHEET_WINDOW) && visibility !== "hidden";
+}
+
+function restingDock(blocks: readonly NativeWindow[]): Frame | undefined {
+  if (blocks.some(({ title, visibility }) => title === SHEET_WINDOW && visibility !== "hidden")) return undefined;
+  return visibleFrame(blocks, DOCK_WINDOW);
+}
+
+export function nativeHostAtRest(dump: string, pkg: string): boolean {
   const blocks = windowBlocks(dump);
-  return blocks.some(({ title, visible }) => visible && title.startsWith(nativePackage("Assistant") + "/"))
-    && blocks.every(({ title, absent }) => (title !== DOCK_WINDOW && title !== SHEET_WINDOW) || absent);
+  if (!blocks.some(({ title, visibility }) => visibility === "visible" && title.startsWith(pkg + "/"))) return false;
+  if (!HIDDEN_AT_REST.includes(pkg)) return restingDock(blocks) !== undefined;
+  return !blocks.some(overlayNotHidden);
 }
 
 /** The rectangle printed as `name=[left,top][right,bottom]` in `text`. */
@@ -146,11 +157,11 @@ async function windows(phone: NativePhone): Promise<string> {
 }
 
 async function dock(phone: NativePhone): Promise<Frame | undefined> {
-  return windowFrame(await windows(phone), DOCK_WINDOW);
+  return visibleFrame(windowBlocks(await windows(phone)), DOCK_WINDOW);
 }
 
 async function sheet(phone: NativePhone): Promise<Frame | undefined> {
-  return windowFrame(await windows(phone), SHEET_WINDOW);
+  return visibleFrame(windowBlocks(await windows(phone)), SHEET_WINDOW);
 }
 
 async function shot(phone: NativePhone, name: string): Promise<string> {
@@ -358,15 +369,10 @@ const setup = (evidence: string): NativeOutcome => ({ verdict: "needs-setup", ev
 /** Check the keyguard and both overlay surfaces in the same window manager snapshot. */
 export function lockedOverlayResult(dump: string): NativeOutcome {
   if (!/\bisKeyguardShowing=true\b/.test(dump)) return setup("The phone did not show a lock screen");
-  const windows = dump.split(/\n(?=\s*Window #\d+ )/).filter(block => /^\s*Window #\d+ Window\{/.test(block));
-  if (windows.length === 0) return fail("No window inventory while locked");
-  for (const block of windows) {
-    const title = /Window\{\S+ \S+ ([^}]+)\}:/.exec(block)?.[1];
-    if (title !== DOCK_WINDOW && title !== SHEET_WINDOW) continue;
-    if (!/\bisOnScreen=false\b|\bisVisible=false\b|\bmViewVisibility=0x[48]\b/.test(block)) {
-      return fail(title + " was not confirmed hidden on the lock screen");
-    }
-  }
+  const blocks = windowBlocks(dump);
+  if (blocks.length === 0) return fail("No window inventory while locked");
+  const overlay = blocks.find(overlayNotHidden);
+  if (overlay) return fail(overlay.title + " was not confirmed hidden on the lock screen");
   return pass("Both the sheet and dock were hidden on the lock screen");
 }
 
@@ -405,11 +411,7 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
         }
         await sleepMs(1200);
         const hidden = HIDDEN_AT_REST.includes(pkg);
-        const observed = await waitFor(async () => {
-          const dump = await windows(phone);
-          if (!/Window #\d+ Window\{/.test(dump) || windowFrame(dump, SHEET_WINDOW)) return undefined;
-          return (windowFrame(dump, DOCK_WINDOW) === undefined) === hidden ? true : undefined;
-        }, 6000);
+        const observed = await waitFor(async () => nativeHostAtRest(await windows(phone), pkg) ? true : undefined, 6000);
         if (!(await focusedWindow(phone.adb)).startsWith(pkg + "/")) problems.push(`${pkg} lost focus`);
         else if (!observed) problems.push(`expected ${hidden ? "no dock" : "a dock"} over ${pkg}`);
         file = await shot(phone, `floats-native-${pkg.split(".").at(-1)}`);
@@ -528,10 +530,10 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
       const pill = await dock(phone);
       if (!stowed(phone, pill) || pill === undefined) return setup("Ask Alpha was not stowed");
       await tapAt(phone, centre(pill));
-      const at = await dock(phone);
+      const at = restingDock(windowBlocks(await windows(phone)));
       const file = await shot(phone, "tap-unstows");
-      const opened = (await sheet(phone)) !== undefined;
-      return at !== undefined && !stowed(phone, at) && !opened ? pass(describe(phone, at), file) : fail(`${describe(phone, at)}${opened ? ", and the sheet opened" : ""}`, file);
+      if (!at) return fail("No visible dock with the sheet closed", file);
+      return stowed(phone, at) ? fail(describe(phone, at), file) : pass(describe(phone, at), file);
     },
   },
   {
@@ -575,7 +577,7 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
       const problems = [
         ...(full?.sheetDetent === "FULL" ? [] : [`Expand chat left the sheet ${full?.sheetDetent ?? "gone"}`]),
         ...(afterBack?.mode === "SHEET" && afterBack.sheetDetent === "HALF" ? [] : [`Back from the full screen left ${afterBack?.mode ?? "nothing"} ${afterBack?.sheetDetent ?? ""}`]),
-        ...(closed?.mode !== "SHEET" ? [] : ["a second Back left the sheet open"]),
+        ...(closed?.mode === "PILL" && restingDock(windowBlocks(await windows(phone))) ? [] : ["a second Back did not restore the dock"]),
       ];
       return problems.length === 0 ? pass(`half ${half}, full ${fullShot}`, backShot) : fail(problems.join("; "), backShot);
     },
@@ -606,7 +608,7 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
         await sleepMs(600);
       }
       const restored = await waitFor(async () => {
-        if ((await state(phone))?.mode !== "PILL" || await sheet(phone) || !await dock(phone)) return undefined;
+        if ((await state(phone))?.mode !== "PILL" || !nativeHostAtRest(await windows(phone), pkg)) return undefined;
         return await inFront(phone.adb, "Calendar") && (await focusedWindow(phone.adb)).startsWith(pkg + "/") ? true : undefined;
       }, 5000);
       return restored ? pass("Core opened over Calendar and Back restored its dock", file) : fail("Back did not restore Calendar and its dock", file);
@@ -977,7 +979,7 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     if (!minimize || !await inFront(adb, app)) return fail("No stable matching Core response for " + id);
     await tap(adb, minimize);
     await confirmWindow(phone, app, step.after, "after " + prompt);
-    if (app === "Assistant" && !assistantClearOfOverlays(await windows(phone))) {
+    if (app === "Assistant" && !nativeHostAtRest(await windows(phone), nativePackage(app))) {
       return fail("Could not verify the standalone Assistant is clear of the floating bar and sheet.");
     }
     before = step.after;
