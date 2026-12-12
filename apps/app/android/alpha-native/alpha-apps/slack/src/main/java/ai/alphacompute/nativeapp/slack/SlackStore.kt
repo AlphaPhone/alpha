@@ -554,12 +554,12 @@ class SlackStore(
         api.setFront(null, null)
     }
 
-    suspend fun openThread(threadTs: String) {
+    suspend fun openThread(threadTs: String, visit: Any = Any()) {
         val accountId = _uiState.value.activeAccount?.accountId ?: return
         val channelId = _uiState.value.activeChannelId ?: return
         _uiState.update {
             it.copy(
-                panelVisit = Any(),
+                panelVisit = visit,
                 activeThreadTs = threadTs,
                 threadReplies = emptyList(),
                 repliesLoaded = false,
@@ -1205,13 +1205,17 @@ class SlackStore(
     }
 
     private suspend fun loadThreadReplies(accountId: String, channelId: String, threadTs: String) {
+        val visit = _uiState.value.panelVisit
         val res = api.getReplies(accountId, channelId, threadTs)
-        val current = _uiState.value
-        if (current.activeAccount?.accountId != accountId || current.activeChannelId != channelId || current.activeThreadTs != threadTs) return
-        when (res) {
-            is SlackApiResult.Ok -> _uiState.update { it.copy(threadReplies = res.value, repliesLoaded = true) }
-            is SlackApiResult.Error -> _uiState.update { it.copy(repliesLoaded = false, errorBanner = res.message) }
-            is SlackApiResult.Unreachable -> _uiState.update { it.copy(repliesLoaded = false, unreachable = true, errorBanner = res.message) }
+        _uiState.update { current ->
+            if (current.panelVisit !== visit || current.activeAccount?.accountId != accountId ||
+                current.activeChannelId != channelId || current.activeThreadTs != threadTs
+            ) return@update current
+            when (res) {
+                is SlackApiResult.Ok -> current.copy(threadReplies = res.value, repliesLoaded = true)
+                is SlackApiResult.Error -> current.copy(repliesLoaded = false, errorBanner = res.message)
+                is SlackApiResult.Unreachable -> current.copy(repliesLoaded = false, unreachable = true, errorBanner = res.message)
+            }
         }
     }
 

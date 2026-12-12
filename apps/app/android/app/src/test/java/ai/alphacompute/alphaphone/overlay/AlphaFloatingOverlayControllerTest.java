@@ -529,6 +529,19 @@ public final class AlphaFloatingOverlayControllerTest {
 
         var reminders = new ComponentName("ai.alphacompute.native.reminders", "ai.alphacompute.nativeapp.reminders.RemindersActivity");
         var overview = nativeAction("reminders", "reminders-overview", "field", "Search reminders");
+        assertNotNull(AlphaNativeScreen.Offer.parse(reminders, List.of(overview,
+            nativeAction("reminders", "reminders-overview", "button", "New list")), 1));
+        var listName = nativeAction("reminders", "reminders-new-list", "field", "List name");
+        var newList = AlphaNativeScreen.Offer.parse(reminders, List.of(listName,
+            nativeAction("reminders", "reminders-new-list", "button", "Close list editor")), 2);
+        assertNotNull(newList);
+        JSONObject listMetadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, newList));
+        var listControls = listMetadata.getJSONObject("screen").getJSONArray("controls");
+        assertFalse(listControls.getJSONObject(0).has("consequence"));
+        assertEquals("destructive", listControls.getJSONObject(1).getString("consequence"));
+        assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(listName, overview), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(listName,
+            nativeAction("reminders", "reminders-new-list", "button", "Save")), 3));
         assertNotNull(AlphaNativeScreen.Offer.parse(reminders, List.of(overview), 1));
         assertNotNull(AlphaNativeScreen.Offer.parse(reminders, List.of(overview,
             nativeAction("reminders", "reminders-overview", "button", "Clear")), 1));
@@ -695,6 +708,8 @@ public final class AlphaFloatingOverlayControllerTest {
         var slack = new ComponentName("ai.alphacompute.native.slack", "ai.alphacompute.nativeapp.slack.SlackActivity");
         var person = nativeAction("slack", "slack-new-dm", "field", "Find a person");
         assertNotNull(AlphaNativeScreen.Offer.parse(slack, List.of(person), 1));
+        assertNotNull(AlphaNativeScreen.Offer.parse(slack, List.of(nativeAction("slack", "slack-conversation", "button", "Open thread")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(slack, List.of(nativeAction("slack", "slack-thread", "button", "Open thread")), 1));
         for (String layer : List.of("slack-conversation", "slack-thread")) {
             var draft = nativeAction("slack", layer, "field", "Message");
             var offer = AlphaNativeScreen.Offer.parse(slack, List.of(draft), 2);
@@ -788,10 +803,14 @@ public final class AlphaFloatingOverlayControllerTest {
         }
         assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(nativeAction("workflows", "workflows-list", "button", "Active")), 1));
         var instructions = nativeAction("workflows", "workflows-editor", "field", "Instructions");
-        var draft = AlphaNativeScreen.Offer.parse(workflows, List.of(instructions), 2);
+        var draft = AlphaNativeScreen.Offer.parse(workflows, List.of(instructions,
+            nativeAction("workflows", "workflows-editor", "field", "Date (YYYY-MM-DD)"),
+            nativeAction("workflows", "workflows-editor", "field", "Time (e.g. 09:00 or 8:30 AM)")), 2);
         assertNotNull(draft);
         JSONObject metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, draft));
-        assertEquals("destructive", metadata.getJSONObject("screen").getJSONArray("controls").getJSONObject(0).getString("consequence"));
+        for (int i = 0; i < 3; i++) {
+            assertEquals("destructive", metadata.getJSONObject("screen").getJSONArray("controls").getJSONObject(i).getString("consequence"));
+        }
         assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(instructions, search), 3));
         for (String label : List.of("Save", "Schedule", "Run now")) {
             assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(instructions,

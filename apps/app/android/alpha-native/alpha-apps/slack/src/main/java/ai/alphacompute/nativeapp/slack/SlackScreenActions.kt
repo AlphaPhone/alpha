@@ -14,15 +14,32 @@ internal const val SLACK_SEARCH_LABEL = "Search Slack"
 internal const val SLACK_NEW_DM_LABEL = "New message"
 internal const val SLACK_BACK_LABEL = "Back to channels"
 internal const val SLACK_BACK_CHANNEL_LABEL = "Back to channel"
+internal const val SLACK_OPEN_THREAD_LABEL = "Open thread"
 internal const val SLACK_MESSAGE_FIELD_LABEL = "Message"
 internal const val SLACK_MENU_LABEL = "More Slack options"
 internal const val SLACK_PERSON_LABEL = "Find a person"
 internal const val SLACK_REFRESH_LABEL = "Refresh"
 
-internal enum class SlackPanel { CHANNELS, MENU, DM }
+internal sealed interface SlackPanel {
+    data object CHANNELS : SlackPanel
+    data object MENU : SlackPanel
+    data object DM : SlackPanel
+    data class Conversation(val visit: Any) : SlackPanel
+}
+
+private const val THREAD_ANCHOR = "thread:"
+
+internal val SlackMessage.threadAnchor: String get() = THREAD_ANCHOR + ts
+
+private fun SlackScreenFrame.visibleThreadParent(): SlackMessage? {
+    val anchor = visible.singleOrNull { it.startsWith(THREAD_ANCHOR) } ?: return null
+    return state.messages.singleOrNull { it.threadAnchor == anchor }?.takeIf {
+        it.ts.isNotBlank() && it.replyCount > 0 && (it.threadTs.isNullOrBlank() || it.threadTs == it.ts)
+    }
+}
 
 internal class SlackMounts(private val changed: () -> Unit) {
-    val controls = ScreenPlacements(SlackPanel.CHANNELS, changed)
+    val controls = ScreenPlacements<SlackPanel>(SlackPanel.CHANNELS, changed)
     val frames = SlackScreenFrameCache()
 
     fun placeSearch(pill: MountedSearchPill, visible: Boolean) {
@@ -34,6 +51,7 @@ internal class SlackMounts(private val changed: () -> Unit) {
         val panel = when {
             state?.newDmDialogOpen == true -> SlackPanel.DM
             state?.menuOpen == true -> SlackPanel.MENU
+            state?.activeChannelId != null -> SlackPanel.Conversation(state.panelVisit)
             else -> SlackPanel.CHANNELS
         }
         return frames.frame(state, controls.visible(panel))
@@ -150,13 +168,26 @@ internal fun SlackStore.slackScreenSurface(
                 add(ScreenControl.Button(if (thread != null) SLACK_BACK_CHANNEL_LABEL else SLACK_BACK_LABEL) {
                     if (thread != null) {
                         closeThread()
-                        drawn { it.activeChannelId == conversation.id && it.activeThreadTs == null && it.historyLoaded }
+                        drawn(SLACK_BACK_LABEL) { it.activeChannelId == conversation.id && it.activeThreadTs == null && it.historyLoaded }
                     } else {
                         val visit = Any()
                         closeConversation(visit)
                         drawn(SLACK_MENU_LABEL, visit) { it.activeChannelId == null && it.section == state.section && it.searchQuery == state.searchQuery }
                     }
                 })
+            }
+            if (thread == null && state.composerText.isEmpty() && SLACK_BACK_LABEL in frame.visible) {
+                frame.visibleThreadParent()?.let { parent ->
+                    add(ScreenControl.Button(SLACK_OPEN_THREAD_LABEL) {
+                        if (uiState.value !== state) return@Button false
+                        val visit = Any()
+                        openThread(parent.ts, visit)
+                        drawn(SLACK_BACK_CHANNEL_LABEL, visit) {
+                            it.activeChannelId == conversation.id && it.activeThreadTs == parent.ts &&
+                                it.repliesLoaded && it.composerText.isEmpty()
+                        }
+                    })
+                }
             }
             add(ScreenControl.Field(SLACK_MESSAGE_FIELD_LABEL, multiline = true) { value ->
                 updateComposer(value)
