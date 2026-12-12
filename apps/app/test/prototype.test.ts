@@ -51,7 +51,7 @@ it('Restores each default app separately (spec/app/phone/details.md, "Story: Kee
   expect(await action("roleAsked").count()).toBe(0);
 });
 
-it('Keeps my draft when declining or answering a ring (spec/app/phone/comms.md, "Story: Answer or decline a call while I talk to Alpha")', async () => {
+it('Keeps my draft when declining, answering and hanging up (spec/app/phone/comms.md, "Story: Answer or decline a call while I talk to Alpha"; spec/app/phone/comms.md, "Story: Never lose End")', async () => {
   const { action, phone, scenario } = await preview("index");
   const draft = phone.getByRole("textbox", { name: "Ask Alpha" });
   const ongoing = phone.getByRole("region", { name: "Ongoing call" });
@@ -62,6 +62,12 @@ it('Keeps my draft when declining or answering a ring (spec/app/phone/comms.md, 
     expect(await action("ringChosen").count()).toBe(0);
     expect(await ongoing.count()).toBe(response === "Answer" ? 1 : 0);
     expect(await draft.inputValue()).toBe("Remind me to call back");
+    if (response === "Answer") {
+      const end = ongoing.getByRole("button", { name: "End call" });
+      await end.click();
+      expect(await end.count()).toBe(0);
+      expect(await draft.inputValue()).toBe("Remind me to call back");
+    }
   }
 });
 
