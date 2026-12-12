@@ -7,11 +7,14 @@ import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import java.util.Base64
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -501,6 +504,140 @@ class SignalAppTest {
         assertTrue(store.startDeviceLinking())
         assertTrue(probe.legacyRouteHit)
         assertTrue(store.uiState.value.activeProvisioningUri!!.startsWith("sgnl://linkdevice?"))
+    }
+
+    @Test
+    fun resumeWaitsForProviderIdentityBeforeSuppressingNoticesOrRevealingThePreviousChat() = runTest {
+        val fake = FakeSignalProbe().apply { state = "connected" }
+        val client = BinderResidentAgentClient(fake, "signal-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.refreshStatusAndData()
+        store.openChat("aci:maya")
+        store.updateComposer("Private draft")
+        store.setResumed(false)
+        store.setResumed(true)
+        assertTrue(store.uiState.value.checkingIdentity)
+        assertEquals(listOf("aci:maya", ""), fake.frontChats)
+        fake.state = "disconnected"
+        store.refreshStatusAndData()
+        assertFalse(store.uiState.value.checkingIdentity)
+        assertNull(store.uiState.value.activeChatId)
+        assertTrue(store.uiState.value.composerText.isEmpty())
+        assertEquals(listOf("aci:maya", ""), fake.frontChats)
+    }
+
+    @Test
+    fun retainedConversationAndPendingSendSurvivePauseButReconnectDropsPickerAndDraft() = runTest {
+        val fake = FakeSignalProbe().apply { state = "connected" }
+        val identity = MutableStateFlow(fake.ownerSession.value)
+        val probe = object : BinderBrokerProbe by fake {
+            override val ownerSession = identity
+        }
+        val sessions = SignalSessions(backgroundScope, probe)
+        sessions.client.connect()
+        sessions.setResumed(true)
+        testScheduler.runCurrent()
+        val original = requireNotNull(sessions.binding.value)
+        val store = original.store
+        store.refreshStatusAndData()
+        store.openChat("aci:maya")
+        store.updateComposer("First draft")
+        fake.sendGate = CompletableDeferred()
+        sessions.submit(store) { sendMessage() }
+        testScheduler.runCurrent()
+        assertTrue(store.uiState.value.sendingMessage)
+        store.updateComposer("Next draft")
+        sessions.setResumed(false)
+        sessions.setResumed(true)
+        fake.sendGate!!.complete(Unit)
+        testScheduler.runCurrent()
+        assertTrue(original === sessions.binding.value)
+        assertEquals(listOf("aci:maya:First draft"), fake.sentMessages)
+        assertEquals("Next draft", store.uiState.value.composerText)
+        assertFalse(store.uiState.value.sendingMessage)
+
+        sessions.pendingImportVisit = store.chatVisit
+        identity.value = null
+        assertFalse(sessions.isCurrent(store))
+        sessions.submit(store) { sendMessage() }
+        testScheduler.runCurrent()
+        assertNull(sessions.binding.value)
+        assertNull(sessions.pendingImportVisit)
+        identity.value = fake.ownerSession.value
+        testScheduler.runCurrent()
+        val rebound = requireNotNull(sessions.binding.value).store
+        assertFalse(rebound === store)
+        assertNull(rebound.uiState.value.activeChatId)
+        assertTrue(rebound.uiState.value.composerText.isEmpty())
+        assertEquals(1, fake.sentMessages.size)
+    }
+
+    @Test
+    fun replacementOwnerCancelsQueuedActionsEvenBeforeTheActivityIsRecreated() = runTest {
+        val fake = FakeSignalProbe().apply { state = "connected" }
+        val identity = MutableStateFlow(fake.ownerSession.value)
+        val sessions = SignalSessions(backgroundScope, object : BinderBrokerProbe by fake {
+            override val ownerSession = identity
+        })
+        testScheduler.runCurrent()
+        val previous = requireNotNull(sessions.binding.value)
+        val wait = CompletableDeferred<Unit>()
+        val stopped = CompletableDeferred<Unit>()
+        sessions.submit(previous.store) {
+            try {
+                wait.await()
+            } finally {
+                stopped.complete(Unit)
+            }
+        }
+        testScheduler.runCurrent()
+        assertFalse(stopped.isCompleted)
+        identity.value = ResidentSession.read(
+            """{"state":"running","epoch":2,"ownerScope":"${"b".repeat(64)}"}""", null,
+        )
+        testScheduler.runCurrent()
+        assertTrue(stopped.isCompleted)
+        assertFalse(previous.jobs.coroutineContext[kotlinx.coroutines.Job]!!.isActive)
+        assertFalse(sessions.isCurrent(previous.store))
+        assertTrue(sessions.isCurrent(requireNotNull(sessions.binding.value).store))
+    }
+
+    @Test
+    fun handoffsAndStaleMessageActionsCannotReplaceUserEditsOrTargetAnotherChat() = runTest {
+        val fake = FakeSignalProbe().apply { state = "connected" }
+        val client = BinderResidentAgentClient(fake, "signal-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.refreshStatusAndData()
+        store.openChat("aci:maya", prefillDraft = "Initial")
+        store.updateComposer("User edit")
+        val own = store.uiState.value.messages.first { it.isOutbound }
+        store.startEdit(own)
+        assertNull(store.uiState.value.editingMessage)
+        for (target in listOf("chat/aci:other", "list", "inbox?search=another")) {
+            val verified = VerifiedAgentOpen(
+                uri = "alpha://signal/$target",
+                claimId = "signal",
+                ticket = 1,
+                nonce = "draft",
+                payload = null,
+                replySink = AgentOpenReplySink { _, switched, _, _ -> assertFalse(switched) },
+            )
+            assertFalse(SignalAgentOpenHandler.apply(store, verified))
+            assertEquals("aci:maya", store.uiState.value.activeChatId)
+            assertEquals("User edit", store.uiState.value.composerText)
+        }
+        store.updateComposer("")
+        val foreign = own.copy(chatId = "aci:other")
+        store.startReply(foreign)
+        store.startEdit(foreign)
+        store.requestDeleteMessage(foreign)
+        assertFalse(store.reactToMessage("999", "👍"))
+        assertNull(store.uiState.value.replyingToMessage)
+        assertNull(store.uiState.value.editingMessage)
+        assertNull(store.uiState.value.pendingDeleteMessage)
+        assertTrue(fake.sentMessages.isEmpty())
     }
 
     @Test

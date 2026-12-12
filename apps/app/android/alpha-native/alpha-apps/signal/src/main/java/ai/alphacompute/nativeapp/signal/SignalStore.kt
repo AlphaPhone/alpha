@@ -20,6 +20,7 @@ data class SignalUiState(
     val notOffered: Boolean = false,
     val unreachable: Boolean = false,
     val loadingStatus: Boolean = false,
+    val checkingIdentity: Boolean = false,
     val deviceNameInput: String = SignalApiClient.DEFAULT_DEVICE_NAME,
     val linkingBusy: Boolean = false,
     val activeLink: SignalLinkStart? = null,
@@ -119,15 +120,21 @@ class SignalStore(
     private var listRequest = 0L
     private var historyRequest = 0L
     private var composerRevision = 0L
+    private var initialComposerRevision = 0L
+    @Volatile
     internal var chatVisit = 0L
         private set
 
+    private var foreground = initiallyResumed
+
     suspend fun setResumed(resumed: Boolean) {
+        foreground = resumed
         if (!resumed) {
+            statusRequest++
             historyRequest++
-            _uiState.update { it.copy(loadingMessages = false) }
+            _uiState.update { it.copy(loadingMessages = false, checkingIdentity = it.isLinked) }
+            presence.setResumed(false)
         }
-        presence.setResumed(resumed)
     }
 
     private suspend fun clearAccount(): Boolean {
@@ -168,6 +175,7 @@ class SignalStore(
                     }
                     current.copy(
                         status = status,
+                        checkingIdentity = !foreground && status.isLinked,
                         activeLink = nextLink,
                         linkDismissed = stillDismissed,
                         notOffered = false,
@@ -177,6 +185,9 @@ class SignalStore(
                     )
                 }
                 val status = _uiState.value.status ?: res.value
+                val verified = accountRevision
+                if (foreground) presence.setResumed(true)
+                if (verified != accountRevision) return
                 if (status.isLinked) {
                     refreshChats(isBackgroundPoll = isBackgroundPoll)
                     refreshProposal()
@@ -446,6 +457,7 @@ class SignalStore(
                 title = chatId,
             )
         val visit = ++chatVisit
+        initialComposerRevision = composerRevision
         _uiState.update {
             it.copy(
                 draftingReply = false,
@@ -508,9 +520,22 @@ class SignalStore(
         _uiState.update { it.copy(composerText = text, errorBanner = null) }
     }
 
+    private fun currentMessage(message: SignalMessage): SignalMessage? {
+        val state = _uiState.value
+        if (state.activeChatId != message.chatId || message.deletedForEveryone) return null
+        return state.messages.singleOrNull {
+            it.id == message.id && it.chatId == message.chatId && !it.deletedForEveryone &&
+                it.isOutbound == message.isOutbound && it.senderId == message.senderId
+        }
+    }
+
     fun startReply(message: SignalMessage) {
+        if (currentMessage(message) == null) return
+        if (_uiState.value.pendingAttachments.isNotEmpty()) {
+            reportError("Remove the selected attachments before replying.")
+            return
+        }
         composerRevision++
-        if (message.deletedForEveryone) return
         _uiState.update {
             it.copy(
                 replyingToMessage = message,
@@ -527,8 +552,13 @@ class SignalStore(
     }
 
     fun startEdit(message: SignalMessage) {
+        if (!message.isOutbound || currentMessage(message)?.text != message.text) return
+        val state = _uiState.value
+        if (state.pendingAttachments.isNotEmpty() || state.composerText.isNotBlank() || state.replyingToMessage != null) {
+            reportError("Finish or clear your current draft before editing a message.")
+            return
+        }
         composerRevision++
-        if (!message.isOutbound || message.deletedForEveryone) return
         _uiState.update {
             it.copy(
                 editingMessage = message,
@@ -553,8 +583,8 @@ class SignalStore(
     }
 
     fun requestDeleteMessage(message: SignalMessage) {
-        if (message.deletedForEveryone) return
-        _uiState.update { it.copy(pendingDeleteMessage = message, errorBanner = null) }
+        val current = currentMessage(message) ?: return
+        _uiState.update { it.copy(pendingDeleteMessage = current, errorBanner = null) }
     }
 
     fun dismissDeleteMessage() {
@@ -563,8 +593,8 @@ class SignalStore(
 
     fun addPendingAttachment(attachment: PendingSignalAttachment): Boolean {
         composerRevision++
-        if (_uiState.value.replyingToMessage != null) {
-            _uiState.update { it.copy(errorBanner = "Attachments cannot be sent with a Signal reply.") }
+        if (_uiState.value.replyingToMessage != null || _uiState.value.editingMessage != null) {
+            _uiState.update { it.copy(errorBanner = "Attachments cannot be added to a reply or edit.") }
             return false
         }
         val current = _uiState.value.pendingAttachments
@@ -764,6 +794,10 @@ class SignalStore(
         val state = _uiState.value
         val chatId = state.activeChatId ?: return false
         val target = state.editingMessage ?: return false
+        if (currentMessage(target)?.text != target.text) {
+            reportError("Message changed. Cancel this edit and review it again.")
+            return false
+        }
         val numericId = target.numericId ?: run {
             _uiState.update { it.copy(errorBanner = "Cannot edit this message on the current Signal bridge.") }
             return false
@@ -825,7 +859,11 @@ class SignalStore(
     }
 
     suspend fun reactToMessage(messageId: String, emoji: String): Boolean {
-        val chatId = _uiState.value.activeChatId ?: return false
+        val state = _uiState.value
+        val chatId = state.activeChatId ?: return false
+        if (state.messages.singleOrNull { it.id == messageId && it.chatId == chatId && !it.deletedForEveryone } == null) {
+            return false
+        }
         val numericId = messageId.trim().toLongOrNull()?.takeIf { it > 0L } ?: run {
             _uiState.update { it.copy(errorBanner = "Cannot react to this message on the current Signal bridge.") }
             return false
@@ -869,6 +907,10 @@ class SignalStore(
         val state = _uiState.value
         val chatId = state.activeChatId ?: return false
         val target = state.pendingDeleteMessage ?: return false
+        if (currentMessage(target)?.text != target.text) {
+            _uiState.update { it.copy(pendingDeleteMessage = null, errorBanner = "Message changed. Review it again.") }
+            return false
+        }
         val numericId = target.numericId ?: run {
             _uiState.update {
                 it.copy(
@@ -1055,6 +1097,14 @@ class SignalStore(
         }
     }
 
+    internal fun canReplaceConversation(allowUntouchedPrefill: Boolean): Boolean {
+        val state = _uiState.value
+        return !state.reviewingAction && !state.sendingMessage && !state.draftingReply &&
+            state.mutatingMessageId == null && state.editingMessage == null && state.replyingToMessage == null &&
+            state.pendingAttachments.isEmpty() && (state.composerText.isBlank() ||
+                (allowUntouchedPrefill && composerRevision == initialComposerRevision))
+    }
+
     suspend fun handleDeepLink(parsed: ParsedSignalIntent) {
         val state = _uiState.value
         if (!state.isLinked) return
@@ -1071,7 +1121,7 @@ class SignalStore(
             reportError("Could not identify a unique Signal conversation. Choose the contact in Signal.")
             return
         }
-        if (state.composerText.isNotBlank() || state.pendingAttachments.isNotEmpty()) {
+        if (!canReplaceConversation(allowUntouchedPrefill = false)) {
             reportError("Finish or discard your current Signal draft before opening this link.")
             return
         }
@@ -1244,6 +1294,14 @@ object SignalAgentOpenHandler {
             else -> target.queryOrPayload("chat", "chatId", "id")
         }
         val draft = target.queryOrPayload("draft", "text", "body")
+        val search = target.queryOrPayload("search", "q", "query")
+        val toList = firstLower == "list" || firstLower == "inbox"
+        if ((!chatId.isNullOrBlank() || !search.isNullOrBlank() || toList) &&
+            !store.canReplaceConversation(allowUntouchedPrefill = true)
+        ) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            return false
+        }
         if (!chatId.isNullOrBlank()) {
             if (!store.uiState.value.isLinked) {
                 verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
@@ -1253,7 +1311,6 @@ object SignalAgentOpenHandler {
             verified.reply(true, """{"view":"signal","chat":"${BinderJsonCodec.escape(chatId)}"}""", null)
             return true
         }
-        val search = target.queryOrPayload("search", "q", "query")
         if (!search.isNullOrBlank()) {
             if (!store.uiState.value.isLinked) {
                 verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
@@ -1262,7 +1319,7 @@ object SignalAgentOpenHandler {
             store.closeChat()
             store.updateSearchQuery(search)
             store.runSearch()
-        } else if (store.uiState.value.isLinked && (firstLower == "list" || firstLower == "inbox")) {
+        } else if (store.uiState.value.isLinked && toList) {
             store.closeChat()
         }
         verified.reply(true, """{"view":"signal"}""", null)
