@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -513,14 +514,102 @@ public final class AlphaLocalLlmTest {
         assertTrue(manager.isOptionalArtifactInstalled(gemma, vision));
         assertTrue(manager.isInstalled(bge));
         assertEquals(gemma.id(), manager.activeModelId());
-        assertEquals("ready", manager.activeStatus());
+        assertEquals("idle", manager.activeStatus());
 
         JSONObject status = manager.statusJson(true, "/tmp/local-llm.sock");
-        assertEquals("ready", status.getString("activeStatus"));
+        assertEquals("idle", status.getString("activeStatus"));
         JSONObject gemmaStatus = status.getJSONArray("models").getJSONObject(0);
         assertTrue(gemmaStatus.getBoolean("installed"));
-        assertTrue(gemmaStatus.getBoolean("active"));
+        assertFalse(gemmaStatus.getBoolean("verified"));
+        assertFalse(gemmaStatus.getBoolean("active"));
         assertEquals(2, gemmaStatus.getJSONArray("installedOptionalArtifacts").length());
+        Files.write(modelsDir.resolve("state.json"), new JSONObject().put("mode", "local")
+            .put("activeModelId", gemma.id()).put("activeStatus", "ready").toString().getBytes(StandardCharsets.UTF_8));
+        var restarted = offlineManager(modelsDir);
+        assertEquals(gemma.id(), restarted.activeModelId());
+        assertEquals("local", restarted.mode());
+        assertEquals("idle", restarted.activeStatus());
+    }
+
+    private static AlphaLocalModelManager offlineManager(Path root) {
+        return new AlphaLocalModelManager(root.toFile(), () -> false, new AlphaLocalModelManager.DeviceMetricsProvider() {
+            @Override public long totalRamMb() { return 8192; }
+            @Override public long freeDiskMb() { return 10000; }
+        }, (url, resumeFrom) -> { throw new AssertionError("Unexpected download"); });
+    }
+
+    private static AlphaLocalLlmCatalog.ModelEntry stageModel(AlphaLocalModelManager manager, String id) throws Exception {
+        byte[] bytes = ("model:" + id).getBytes(StandardCharsets.UTF_8);
+        var entry = new AlphaLocalLlmCatalog.ModelEntry(id, id, "gemma4", "chat", "Apache-2.0", "offline",
+            "model.gguf", "https://example.invalid/model", bytes.length, sha256(bytes), 512, 4096, true, List.of(), "");
+        Path path = manager.modelFile(entry).toPath();
+        Files.createDirectories(path.getParent());
+        Files.write(path, bytes);
+        return entry;
+    }
+
+    private static JSONObject opened(String id) throws org.json.JSONException {
+        return new JSONObject().put("ok", true).put("loaded", true).put("modelId", id);
+    }
+
+    @Test public void activationKeepsTheLastWorkingSelectionUntilTheRequestedModelLoads() throws Exception {
+        Path root = Files.createTempDirectory("alpha-model-activation-");
+        var manager = offlineManager(root);
+        var first = stageModel(manager, "first");
+        var next = stageModel(manager, "second");
+        var receipt = manager.activate(first, AlphaLocalLlmTest::opened);
+        assertTrue(receipt.getBoolean("loaded"));
+        assertEquals(first.id(), receipt.getString("activeModelId"));
+        String saved = new String(Files.readAllBytes(root.resolve("state.json")), StandardCharsets.UTF_8);
+        for (AlphaLocalModelManager.ModelLoader loader : List.<AlphaLocalModelManager.ModelLoader>of(
+            id -> null, id -> opened(id).put("loaded", false), id -> opened(id).put("loaded", "true"),
+            id -> opened(id).put("ok", false), id -> opened(first.id()),
+            id -> { throw new IllegalStateException("native unavailable"); }
+        )) {
+            var refused = assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () -> manager.activate(next, loader));
+            assertEquals("LOAD_FAILED", refused.code);
+            assertEquals(first.id(), manager.activeModelId());
+            assertEquals("ready", manager.activeStatus());
+            assertEquals(saved, new String(Files.readAllBytes(root.resolve("state.json")), StandardCharsets.UTF_8));
+        }
+        var lowRam = assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () -> manager.activate(next, id ->
+            new JSONObject().put("ok", false).put("code", "INSUFFICIENT_MEMORY").put("error", "Low RAM")));
+        assertEquals("INSUFFICIENT_MEMORY", lowRam.code);
+        assertEquals(first.id(), manager.activeModelId());
+        assertTrue(manager.activate(next, AlphaLocalLlmTest::opened).getBoolean("loaded"));
+        assertEquals(next.id(), manager.activeModelId());
+    }
+
+    @Test public void stagedFileRequiresMatchingDigestOnFirstOpenAndOnReplacement() throws Exception {
+        Path root = Files.createTempDirectory("alpha-model-digest-");
+        var manager = offlineManager(root);
+        var entry = stageModel(manager, "candidate");
+        assertTrue(manager.verifiedForOpen(entry));
+        var restart = offlineManager(root);
+        assertTrue(restart.verifiedForOpen(entry));
+        File file = restart.modelFile(entry);
+        Path replacement = root.resolve("replacement");
+        Files.write(replacement, new byte[(int) entry.sizeBytes()]);
+        Files.move(replacement, file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        assertTrue(restart.isInstalled(entry));
+        assertFalse(restart.verifiedForOpen(entry));
+        var bad = assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () -> restart.activate(entry, id -> {
+            throw new AssertionError("Unverified file reached the engine");
+        }));
+        assertEquals("MODEL_NOT_INSTALLED", bad.code);
+        assertEquals("idle", restart.activeStatus());
+    }
+
+    @Test public void unloadingDuringActivationRetiresThePendingSelection() throws Exception {
+        var manager = offlineManager(Files.createTempDirectory("alpha-model-retire-"));
+        var entry = stageModel(manager, "candidate");
+        var refused = assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () -> manager.activate(entry, id -> {
+            manager.unload();
+            return opened(id);
+        }));
+        assertEquals("MODEL_CHANGED", refused.code);
+        assertEquals(AlphaLocalLlmCatalog.DEFAULT_MODEL_ID, manager.activeModelId());
+        assertEquals("idle", manager.activeStatus());
     }
 
     @Test public void inferenceHostReusesPersistentStreamAcrossTurnsAndClosesOnUnloadOrSwitch() throws Exception {

@@ -30,7 +30,7 @@ import { normalizePhoneNumber } from "../src/account/phone.ts";
 import { accountLayer, accountProfile, openAccount, profileLive, profileShelf } from "../src/account/profile.vibe";
 import { shownSection } from "../src/account/sections.vibe";
 import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
-import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_CHOSEN_KEY, LLM_MODE_KEY, LOCAL_MODEL_KEY, PINNED_LOCAL_MODELS, VOICE_MODE_CHOSEN_KEY, VOICE_MODE_KEY, saveIosAgentHostConfig, saveIosPairedMacName } from "../src/platform/index.vibe";
+import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_CHOSEN_KEY, LLM_MODE_KEY, LOCAL_MODEL_KEY, PINNED_LOCAL_MODELS, VOICE_MODE_CHOSEN_KEY, VOICE_MODE_KEY, activateLocalModel, readStoredLlmMode, readStoredLocalModel, saveIosAgentHostConfig, saveIosPairedMacName } from "../src/platform/index.vibe";
 import type { Platform } from "../src/platform/platform.vibe";
 import type { Alpha, Resident as RootResident } from "../src/runtime/area.tsx";
 import { From, rooted, storeKey, together, untimed, whole } from "../src/runtime/index.vibe";
@@ -1157,6 +1157,25 @@ describe("Account", () => {
       const afterBack = await startupRoot.runtime.runPromise(SignIn.Machine.use((m) => m.get()));
       expect([afterBack.step, afterBack.prefill, afterBack.address]).toEqual(["Choose", true, "owner@alpha.test"]);
     });
+  });
+
+  it("changes routing only after the native engine loads the requested model (spec/app/account/provider.md, \"Story: See where my requests go\")", async () => {
+    const modelId = "qwen3.5-4b-q4";
+    const ready = { ok: true, loaded: true, activeModelId: modelId, activeStatus: "ready" };
+    let response: unknown;
+    const { runtime } = await bootFreeAccount({
+      localLlm: () => ({ activate: async () => response }),
+    });
+    const selection = async () => [await runtime.runPromise(readStoredLlmMode()), await runtime.runPromise(readStoredLocalModel())];
+    const original = await selection();
+    for (response of [undefined, { ...ready, ok: false }, { ...ready, activeModelId: DEFAULT_LOCAL_MODEL_ID },
+      { ...ready, activeStatus: "failed" }, { ...ready, loaded: false }, { ...ready, loaded: undefined }]) {
+      expect(await runtime.runPromise(activateLocalModel(modelId))).toBe(false);
+      expect(await selection()).toEqual(original);
+    }
+    response = ready;
+    expect(await runtime.runPromise(activateLocalModel(modelId))).toBe(true);
+    expect(await selection()).toEqual(["local", modelId]);
   });
 
   it("exposes 3-way AI mode switcher, Gemma 4 catalog, and Billing review-to-Stripe checkout inside AccountPanel (spec/app/account/billing.md, \"Story: Pay in the browser\")", async () => {

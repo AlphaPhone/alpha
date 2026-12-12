@@ -611,21 +611,20 @@ export effect function cancelLocalModelDownload(modelId: string): boolean!! {
 
 /** Activates a downloaded local model and selects it in `AlphaPreferences`, `AlphaLocalLlm`, and the resident agent. */
 export effect function activateLocalModel(modelId: string): boolean!!(KeyValueStore.KeyValueStore | Agent) {
-  try ignore(writeStoredLocalModel(modelId))
-  try ignore(writeStoredAiMode("local"))
-  let ok = false
-  if (registered(pluginName)) {
-    ok = effect {
-      try timeout(tryPromise(() => localLlmPlugin().activate({ modelId })), "15 seconds")
-      return true
-    } catch () => false
-  }
+  const native = registered(pluginName)
   const agent = try Agent
-  const agentOk = effect {
-    try timeout(tryPromise(() => agent.runtime.request("/api/alpha/local-llm/activate", { modelId })), "10 seconds")
-    return true
-  } catch () => false
-  return ok || agentOk
+  const result = native
+    ? (timeout(tryPromise(() => localLlmPlugin().activate({ modelId })), "15 seconds") catch () => undefined)
+    : (timeout(tryPromise(() => agent.runtime.request("/api/alpha/local-llm/activate", { modelId })), "10 seconds") catch () => undefined)
+  const receipt = asRecord(result)
+  if (receipt?.ok !== true || receipt.activeModelId !== modelId || receipt.activeStatus !== "ready") return false
+  if (native && receipt.loaded !== true) return false
+  if (!(try writeStoredLocalModel(modelId))) return false
+  if (!(try writeStoredAiMode("local"))) return false
+  if (native) {
+    try ignore(timeout(tryPromise(() => agent.runtime.request("/api/alpha/local-llm/activate", { modelId })), "10 seconds"))
+  }
+  return true
 }
 
 /** Unloads the active on-device model from RAM without deleting its GGUF weights. */

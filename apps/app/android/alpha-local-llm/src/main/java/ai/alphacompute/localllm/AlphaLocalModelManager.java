@@ -16,6 +16,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Locale;
@@ -141,6 +142,9 @@ public final class AlphaLocalModelManager {
     private String mode = "cloud";
     private String activeModelId = AlphaLocalLlmCatalog.DEFAULT_MODEL_ID;
     private String activeStatus = "idle";
+    private String activatedStamp;
+    private long selectionRevision;
+    private final Map<String, String> verifiedFiles = new ConcurrentHashMap<>();
 
     private static final class ActiveDownload {
         final AtomicBoolean cancelled = new AtomicBoolean(false);
@@ -227,7 +231,7 @@ public final class AlphaLocalModelManager {
     /**
      * Scans {@code modelsRoot} for pre-staged GGUF bundles (or flat GGUF files placed directly
      * in {@code modelsRoot}), normalizes them into canonical {@code <id>/text|mtp|vision/} paths,
-     * and marks the active chat model ready on first boot when already present on disk.
+     * and discovers candidate chat files without hashing multi-gigabyte files on the startup thread.
      */
     public int adoptPreStagedModels() {
         int installedCount = 0;
@@ -250,14 +254,11 @@ public final class AlphaLocalModelManager {
         }
         synchronized (stateLock) {
             AlphaLocalLlmCatalog.ModelEntry active = AlphaLocalLlmCatalog.byId(activeModelId);
-            if (active != null && isInstalled(active)) {
-                if ("idle".equals(activeStatus)) {
-                    activeStatus = "ready";
-                    persistStateLocked();
-                }
-            } else if (firstInstalledChatId != null && "idle".equals(activeStatus)) {
+            if ((active == null || !isInstalled(active)) && firstInstalledChatId != null) {
                 activeModelId = firstInstalledChatId;
-                activeStatus = "ready";
+                selectionRevision++;
+                activeStatus = "idle";
+                activatedStamp = null;
                 persistStateLocked();
             }
         }
@@ -323,8 +324,13 @@ public final class AlphaLocalModelManager {
                 if (entry == null) {
                     throw new ModelRefusedException("UNKNOWN_MODEL", "Unknown local model: " + optionalModelId);
                 }
-                activeModelId = entry.id();
+                if (!entry.id().equals(activeModelId)) {
+                    activeModelId = entry.id();
+                    activeStatus = "idle";
+                    activatedStamp = null;
+                }
             }
+            selectionRevision++;
             mode = normalizedMode;
             if (!"local".equals(mode)) {
                 activeStatus = "idle";
@@ -348,9 +354,50 @@ public final class AlphaLocalModelManager {
 
     /** Verifies {@code entry}'s installed GGUF against its pinned byte length and SHA-256 digest. */
     public boolean verifyInstalledDigest(AlphaLocalLlmCatalog.ModelEntry entry) throws IOException {
-        File file = modelFile(entry);
-        if (!file.isFile() || file.length() != entry.sizeBytes()) return false;
-        return entry.sha256().equalsIgnoreCase(sha256Hex(file));
+        String stamp = fileStamp(entry);
+        if (stamp == null || !entry.sha256().equalsIgnoreCase(sha256Hex(modelFile(entry)))
+            || !stamp.equals(fileStamp(entry))) {
+            verifiedFiles.remove(entry.id());
+            return false;
+        }
+        verifiedFiles.put(entry.id(), stamp);
+        return true;
+    }
+
+    private String fileStamp(AlphaLocalLlmCatalog.ModelEntry entry) {
+        try {
+            var file = Files.readAttributes(modelFile(entry).toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!file.isRegularFile() || file.size() != entry.sizeBytes()) return null;
+            return entry.id() + ":" + entry.sha256() + ":" + file.fileKey() + ":" + file.size() + ":" + file.lastModifiedTime();
+        } catch (IOException | SecurityException unavailable) {
+            return null;
+        }
+    }
+
+    private boolean verifiedOnDisk(AlphaLocalLlmCatalog.ModelEntry entry) {
+        String stamp = verifiedFiles.get(entry.id());
+        return stamp != null && stamp.equals(fileStamp(entry));
+    }
+
+    boolean verifiedForOpen(AlphaLocalLlmCatalog.ModelEntry entry) {
+        if (entry == null) return false;
+        try {
+            return verifiedOnDisk(entry) || verifyInstalledDigest(entry);
+        } catch (IOException | SecurityException unavailable) {
+            return false;
+        }
+    }
+
+    void noteLoaded(AlphaLocalLlmCatalog.ModelEntry entry) {
+        if (entry == null || !verifiedOnDisk(entry)) return;
+        synchronized (stateLock) {
+            if (!"local".equals(mode) || !entry.id().equals(activeModelId) || !"chat".equals(entry.role())) return;
+            String stamp = verifiedFiles.get(entry.id());
+            if (stamp == null || (stamp.equals(activatedStamp) && "ready".equals(activeStatus))) return;
+            activatedStamp = stamp;
+            activeStatus = "ready";
+            persistStateLocked();
+        }
     }
 
     /** Starts an asynchronous resumable download for {@code modelId}. */
@@ -573,6 +620,10 @@ public final class AlphaLocalModelManager {
                 ));
             }
             Files.move(partial.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            if (entry.sha256().equalsIgnoreCase(actualDigest)) {
+                String stamp = fileStamp(entry);
+                if (stamp != null) verifiedFiles.put(entry.id(), stamp);
+            }
             return recordProgress(listener, new DownloadProgress(entry.id(), "installed", expectedBytes, expectedBytes, 100, null));
         } catch (IOException ioError) {
             long got = partial.isFile() ? partial.length() : 0L;
@@ -607,21 +658,61 @@ public final class AlphaLocalModelManager {
         return true;
     }
 
-    /** Marks an installed, verified model as active and ready. */
-    public JSONObject activate(String modelId) throws ModelRefusedException, IOException, JSONException {
-        AlphaLocalLlmCatalog.ModelEntry entry = requireEntry(modelId);
+    @FunctionalInterface
+    interface ModelLoader {
+        JSONObject load(String modelId) throws JSONException;
+    }
+
+    JSONObject activate(String modelId, ModelLoader loader) throws ModelRefusedException, IOException, JSONException {
+        return activate(requireEntry(modelId), loader);
+    }
+
+    JSONObject activate(AlphaLocalLlmCatalog.ModelEntry entry, ModelLoader loader)
+        throws ModelRefusedException, IOException, JSONException {
+        if (!"chat".equals(entry.role())) throw new ModelRefusedException("INVALID_MODEL", "Select a chat model");
+        long attempt;
+        synchronized (stateLock) {
+            attempt = ++selectionRevision;
+        }
         if (!verifyInstalledDigest(entry)) {
             throw new ModelRefusedException("MODEL_NOT_INSTALLED", "Model is missing or failed SHA-256 verification: " + entry.id());
         }
+        String stamp = verifiedFiles.get(entry.id());
+        JSONObject loaded;
+        try {
+            loaded = loader.load(entry.id());
+        } catch (RuntimeException | LinkageError unavailable) {
+            throw new ModelRefusedException("LOAD_FAILED", "Could not load the selected model");
+        }
+        if (loaded == null || !Boolean.TRUE.equals(loaded.opt("ok")) || !Boolean.TRUE.equals(loaded.opt("loaded"))
+            || !entry.id().equals(loaded.opt("modelId"))) {
+            if (loaded != null && !loaded.optBoolean("ok") && loaded.has("code")) {
+                throw new ModelRefusedException(loaded.optString("code"), loaded.optString("error", "Could not load the selected model"));
+            }
+            throw new ModelRefusedException("LOAD_FAILED", "Could not confirm the selected model loaded");
+        }
         synchronized (stateLock) {
+            if (selectionRevision != attempt || stamp == null || !stamp.equals(fileStamp(entry))) {
+                throw new ModelRefusedException("MODEL_CHANGED", "The selected model changed. Try again.");
+            }
+            String previousId = activeModelId;
+            String previousStatus = activeStatus;
+            String previousStamp = activatedStamp;
             activeModelId = entry.id();
             activeStatus = "ready";
-            persistStateLocked();
+            activatedStamp = stamp;
+            if (!persistStateLocked()) {
+                activeModelId = previousId;
+                activeStatus = previousStatus;
+                activatedStamp = previousStamp;
+                throw new ModelRefusedException("STORAGE", "Could not save the selected model");
+            }
         }
         return new JSONObject()
             .put("ok", true)
             .put("activeModelId", entry.id())
             .put("activeStatus", "ready")
+            .put("loaded", true)
             .put("bundleDir", modelBundleDir(entry.id()).getAbsolutePath());
     }
 
@@ -629,6 +720,7 @@ public final class AlphaLocalModelManager {
     public JSONObject unload() throws JSONException {
         triggerMemoryRelease();
         synchronized (stateLock) {
+            selectionRevision++;
             activeStatus = "idle";
             persistStateLocked();
         }
@@ -643,8 +735,11 @@ public final class AlphaLocalModelManager {
         }
         boolean wasActive;
         synchronized (stateLock) {
+            selectionRevision++;
+            verifiedFiles.remove(entry.id());
             wasActive = entry.id().equals(activeModelId);
             if (wasActive) {
+                activatedStamp = null;
                 activeStatus = "idle";
                 persistStateLocked();
             }
@@ -747,6 +842,7 @@ public final class AlphaLocalModelManager {
         lastEvictionReason = reason;
         lastEvictionAtMs = System.currentTimeMillis();
         synchronized (stateLock) {
+            selectionRevision++;
             if ("ready".equals(activeStatus)) {
                 activeStatus = "idle";
             }
@@ -761,8 +857,18 @@ public final class AlphaLocalModelManager {
         boolean lowMemory = metricsProvider.isLowMemory();
         long freeDiskMb = metricsProvider.freeDiskMb();
         JSONArray models = new JSONArray();
-        String currentActiveId = activeModelId();
-        String currentActiveStatus = activeStatus();
+        String currentActiveId;
+        String currentActiveStatus;
+        String currentMode;
+        String stamp;
+        synchronized (stateLock) {
+            currentActiveId = activeModelId;
+            currentActiveStatus = activeStatus;
+            currentMode = mode;
+            stamp = activatedStamp;
+        }
+        var selected = AlphaLocalLlmCatalog.byId(currentActiveId);
+        if (selected == null || stamp == null || !stamp.equals(fileStamp(selected))) currentActiveStatus = "idle";
         for (AlphaLocalLlmCatalog.ModelEntry entry : AlphaLocalLlmCatalog.all()) {
             AlphaLocalLlmCatalog.DeviceFit fit = AlphaLocalLlmCatalog.deviceFit(entry, totalRamMb, availableRamMb, freeDiskMb);
             JSONObject item = AlphaLocalLlmCatalog.toJson(entry, fit);
@@ -781,9 +887,11 @@ public final class AlphaLocalModelManager {
                     installedOptional.put(artifact.role());
                 }
             }
+            boolean active = installed && entry.id().equals(currentActiveId) && "ready".equals(currentActiveStatus);
             item.put("installPhase", installPhase)
+                .put("verified", active || (installed && verifiedOnDisk(entry)))
                 .put("installed", installed)
-                .put("active", entry.id().equals(currentActiveId) && "ready".equals(currentActiveStatus))
+                .put("active", active)
                 .put("downloadedBytes", partialBytes)
                 .put("percent", installed ? 100 : percentOf(partialBytes, entry.sizeBytes()))
                 .put("installedOptionalArtifacts", installedOptional);
@@ -793,7 +901,7 @@ public final class AlphaLocalModelManager {
             models.put(item);
         }
         JSONObject out = new JSONObject()
-            .put("mode", mode())
+            .put("mode", currentMode)
             .put("activeModelId", currentActiveId)
             .put("activeStatus", currentActiveStatus)
             .put("engineAvailable", engineAvailable)
@@ -891,23 +999,34 @@ public final class AlphaLocalModelManager {
             String savedModel = obj.optString("activeModelId", AlphaLocalLlmCatalog.DEFAULT_MODEL_ID);
             synchronized (stateLock) {
                 if (VALID_MODES.contains(savedMode)) mode = savedMode;
-                if (AlphaLocalLlmCatalog.byId(savedModel) != null) activeModelId = savedModel;
+                var selected = AlphaLocalLlmCatalog.byId(savedModel);
+                if (selected != null) {
+                    activeModelId = selected.id();
+                    String stamp = obj.optString("activationStamp", "");
+                    if ("ready".equals(obj.optString("activeStatus")) && stamp.equals(fileStamp(selected))) {
+                        activatedStamp = stamp;
+                        activeStatus = "ready";
+                    }
+                }
             }
         } catch (IOException | JSONException ignored) {
         }
     }
 
-    private void persistStateLocked() {
+    private boolean persistStateLocked() {
         try {
             if (!modelsRoot.isDirectory()) modelsRoot.mkdirs();
             JSONObject obj = new JSONObject()
                 .put("mode", mode)
                 .put("activeModelId", activeModelId)
-                .put("activeStatus", activeStatus);
+                .put("activeStatus", activeStatus)
+                .put("activationStamp", activatedStamp);
             File temp = new File(modelsRoot, "state.json.tmp");
             Files.write(temp.toPath(), (obj.toString(2) + "\n").getBytes(StandardCharsets.UTF_8));
             Files.move(temp.toPath(), stateFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException | JSONException ignored) {
+            return true;
+        } catch (IOException | JSONException | SecurityException unavailable) {
+            return false;
         }
     }
 
