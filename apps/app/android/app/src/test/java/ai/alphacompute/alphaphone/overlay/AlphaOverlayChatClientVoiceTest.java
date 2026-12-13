@@ -147,6 +147,8 @@ public final class AlphaOverlayChatClientVoiceTest {
             assistantErrors.add(message);
             assistantSettled.countDown();
         }
+        int spokenInterruptions;
+        @Override public void onSpokenTurnInterrupted() { spokenInterruptions++; }
         Runnable onListening = () -> {};
         @Override public void onVoiceState(boolean listening, String statusText) {
             listeningStates.add(listening);
@@ -1495,6 +1497,86 @@ public final class AlphaOverlayChatClientVoiceTest {
                 assertEquals("overlap".equals(outcome) ? 2 : 1, releases.get());
                 assertFalse(client.isVoiceActivityActive());
                 assertTrue(client.recorderReleased());
+            }
+        }
+    }
+
+    // spec/app/voice/index.md, "A phone call ends Talk quietly, and only the owner starts it again"
+    @Test
+    @Config(shadows = FrameworkResultReceiver.class)
+    public void anIncomingCallDropsBothPendingAndConfirmedHandoffWordsAcrossCollapse() throws Exception {
+        for (String phase : List.of("refused", "listening", "confirmed", "stopping")) {
+            var listener = new RecordingListener();
+            var releases = new AtomicInteger();
+            var prefix = new AlphaVoiceContinuation.Sender(releases::incrementAndGet, listener.drafts::add);
+            var drain = new AtomicReference<Consumer<JSONObject>>();
+            var stop = new AtomicReference<Consumer<JSONObject>>();
+            var starts = new AtomicInteger();
+            try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                switch (method) {
+                    case "startRecording" -> {
+                        starts.incrementAndGet();
+                        if ("refused".equals(phase)) reject.accept("call-active", "Voice is paused");
+                        else resolve.accept(new JSONObject(java.util.Map.of("recordingId", "mic", "status", "recording")));
+                    }
+                    case "stopRecording" -> stop.set(resolve);
+                    case "cancelRecording" -> drain.set(resolve);
+                    default -> throw new AssertionError(method);
+                }
+                return true;
+            })) {
+                client.continueHandedOffVoice("", "First part", listener.transcripts::add, prefix.transport(), () -> true);
+                ShadowLooper.shadowMainLooper().idle();
+                if (!"refused".equals(phase)) {
+                    client.onSheetCollapsed(true);
+                    var call = new JSONObject().put("status", "failed").put("interrupted", "call-active");
+                    client.handleSpeechEvent("recordingStopped", call.put("recordingId", "old"), 1);
+                    assertTrue(client.recorderStarted());
+                    if ("confirmed".equals(phase)) {
+                        prefix.complete("Full sentence");
+                        ShadowLooper.shadowMainLooper().idle();
+                        assertTrue(client.handoffConfirmed());
+                    }
+                    if ("stopping".equals(phase)) assertTrue(client.finishCurrentRecording());
+                    client.handleSpeechEvent("recordingStopped", call.put("recordingId", "mic"), 2);
+                }
+                assertFalse(client.isVoiceActivityActive());
+                assertFalse(client.recorderReleased());
+                drain.get().accept(new JSONObject());
+                if (stop.get() != null) stop.get().accept(new JSONObject());
+                prefix.complete("Late words");
+                ShadowLooper.shadowMainLooper().idle();
+                client.resumeVoiceCapture();
+                assertEquals(1, starts.get());
+                assertEquals(1, releases.get());
+                assertTrue(client.recorderReleased());
+                assertEquals("", listener.statusTexts.get(listener.statusTexts.size() - 1));
+                assertTrue(listener.drafts.isEmpty());
+                assertTrue(listener.transcripts.isEmpty());
+            }
+        }
+    }
+
+    @Test
+    public void aCallRetiresOnlyTheSpokenTurnAndLeavesTypedWorkAlone() throws Exception {
+        for (boolean spoken : List.of(false, true)) {
+            var listener = new RecordingListener();
+            var channel = voiceChannel();
+            try (var client = continuingClient(listener)) {
+                client.configureAgentForTest(() -> channel, () -> {}, ready -> () -> {}, 30_000L, 20L);
+                client.sendPrompt("Show my day", null, false, spoken, null, null);
+                var turn = client.draftRoute().turn();
+                client.toggleAmbientVoiceInput(listener.transcripts::add);
+                client.onSheetCollapsed(true);
+                assertTrue(client.recorderStarted());
+                client.handleSpeechEvent("recordingStopped", new JSONObject().put("recordingId", "second-part")
+                    .put("status", "failed").put("interrupted", "call-active"), 1);
+                assertEquals(spoken, turn != client.draftRoute().turn());
+                assertEquals(spoken ? 1 : 0, listener.spokenInterruptions);
+                assertFalse(client.isVoiceActivityActive());
+                assertEquals("", listener.statusTexts.get(listener.statusTexts.size() - 1));
+                assertTrue(listener.drafts.isEmpty());
+                assertTrue(listener.transcripts.isEmpty());
             }
         }
     }
@@ -3572,7 +3654,8 @@ public final class AlphaOverlayChatClientVoiceTest {
     @Test
     public void localRecognitionKeepsOnlyAnOwnedFinalAfterConfirmedClose() throws Exception {
         for (String test : List.of("auto", "manual", "cancel", "stale", "replaced", "failed-close", "fallback", "barge", "resume",
-            "empty-then-speech", "empty-on-finish", "released-locally", "wrong-close-id", "zero-duration", "bad-duration")) {
+            "empty-then-speech", "empty-on-finish", "released-locally", "wrong-close-id", "zero-duration", "bad-duration",
+            "call-on-start", "call-active")) {
             var channel = voiceChannel();
             assertTrue(channel.open(1, "fixture-token", Path.of("/tmp/voice-fixture.sock")));
             var session = new AtomicReference<>(new ai.alphacompute.alphaphone.AlphaAgentService.Session(1L, "fixture"));
@@ -3591,7 +3674,8 @@ public final class AlphaOverlayChatClientVoiceTest {
                         token.set(options.optString("captureId"));
                         assertTrue(options.optBoolean("nativeAsr"));
                         assertEquals("1", options.optString("ownerId"));
-                        resolve.accept(new JSONObject(java.util.Map.of("captureId", token.get(), "nativeAsr", true)));
+                        if (test.equals("call-on-start")) reject.accept("call-active", "Voice is paused");
+                        else resolve.accept(new JSONObject(java.util.Map.of("captureId", token.get(), "nativeAsr", true)));
                     }
                     case "stopLiveCapture" -> {
                         assertEquals(token.get(), options.optString("captureId"));
@@ -3608,6 +3692,15 @@ public final class AlphaOverlayChatClientVoiceTest {
                 client.configureAgentForTest(() -> channel, null, null, 500L, 20L);
                 client.toggleVoiceInput(listener.transcripts::add);
                 assertEquals("Starting microphone...", listener.statusTexts.get(0));
+                if (test.equals("call-on-start")) {
+                    assertEquals(List.of("Starting microphone...", ""), listener.statusTexts);
+                    assertEquals(List.of("liveCaptureStatus", "startLiveCapture", "stopLiveCapture"), events);
+                    assertTrue(discard.get());
+                    finish.get().accept(new JSONObject().put("captureId", token.get()).put("serverClosed", true));
+                    assertTrue(client.recorderReleased());
+                    assertFalse(client.isVoiceActivityActive());
+                    continue;
+                }
                 assertEquals("Listening...", listener.statusTexts.get(1));
                 assertTrue(client.recorderStarted());
                 assertFalse(client.readMessageAloud("Do not play while capturing"));
@@ -3662,6 +3755,14 @@ public final class AlphaOverlayChatClientVoiceTest {
                     client.handleSpeechEvent("liveCaptureBargeIn", new JSONObject().put("captureId", id), 5);
                     assertTrue(events.contains("stopPlayback"));
                 }
+                if (test.equals("call-active")) {
+                    var call = new JSONObject().put("error", "call-active");
+                    client.handleSpeechEvent("liveCaptureEnded", call.put("captureId", "old"), 5);
+                    assertTrue(client.recorderStarted());
+                    client.handleSpeechEvent("liveCaptureEnded", call.put("captureId", id), 5);
+                    assertEquals("", listener.statusTexts.get(listener.statusTexts.size() - 1));
+                    assertFalse(client.recorderReleased());
+                }
                 if (test.equals("manual")) assertTrue(client.finishCurrentRecording());
                 if (test.equals("cancel") || test.equals("barge")) client.stopActiveVoiceSession();
                 if (test.equals("stale")) session.set(null);
@@ -3671,7 +3772,7 @@ public final class AlphaOverlayChatClientVoiceTest {
                 client.handleSpeechEvent("liveCaptureTranscript", answer, 7);
                 assertTrue(listener.transcripts.isEmpty());
                 assertEquals(1, java.util.Collections.frequency(events, "stopLiveCapture"));
-                assertEquals(Set.of("cancel", "stale", "replaced", "barge").contains(test), discard.get());
+                assertEquals(Set.of("cancel", "stale", "replaced", "barge", "call-active").contains(test), discard.get());
                 boolean closed = !Set.of("failed-close", "released-locally", "wrong-close-id", "zero-duration", "bad-duration").contains(test);
                 var stopped = new JSONObject().put("captureId", test.equals("wrong-close-id") ? "other" : id)
                     .put("serverClosed", closed);
