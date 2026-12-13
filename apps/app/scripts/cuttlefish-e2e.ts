@@ -122,6 +122,9 @@ export interface ControlTelemetryResult {
   readonly observedNodes: number;
   readonly refusedSettings: boolean;
   readonly settingsObservedZeroNodes: boolean;
+  readonly settingsLeakedNodes: boolean;
+  readonly selfOverlayCounted: boolean;
+  readonly failures: readonly string[];
   readonly passed: boolean;
 }
 
@@ -671,26 +674,41 @@ export function parseUiDumpNodes(xml: string): readonly UiNode[] {
 }
 
 /** Parses `AlphaAccessibilityService` and `AlphaControlPolicy` logcat telemetry. */
-export function parseControlTelemetry(logcat: string, targetPackage: string): ControlTelemetryResult {
+export function parseControlTelemetry(logcat: string, targetPackage: string, previous?: ControlTelemetryResult): ControlTelemetryResult {
   const serviceConnected = /AlphaAccessibilityService[^\n]*event=connected\b/.test(logcat);
-  const escapedTarget = targetPackage.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const observeRegex = new RegExp(`AlphaAccessibilityService[^\\n]*event=observe\\s+pkg=${escapedTarget}\\b[^\\n]*\\bnodes=(\\d+)`, "g");
+  const refusedSettings = /AlphaControlPolicy[^\n]*event=refuse[ \t]+pkg=com\.android\.settings(?=\s|$)/.test(logcat);
   let observedNodes = 0;
-  for (const match of logcat.matchAll(observeRegex)) {
-    const count = Number.parseInt(match[1] ?? "0", 10);
-    if (count > observedNodes) observedNodes = count;
+  let settingsObservedZeroNodes = false;
+  let settingsLeakedNodes = previous?.settingsLeakedNodes ?? false;
+  let selfOverlayCounted = previous?.selfOverlayCounted ?? false;
+  for (const match of logcat.matchAll(/AlphaAccessibilityService[^\n]*event=observe[ \t]+pkg=(\S+)([^\n]*)/g)) {
+    const pkg = match[1];
+    if (pkg === CORE_PACKAGE) selfOverlayCounted = true;
+    const nodes = /[ \t]nodes=(\d+)(?=\s|$)/.exec(match[2] ?? "");
+    if (!nodes) continue;
+    const count = Number(nodes[1]);
+    if (pkg === targetPackage) observedNodes = Math.max(observedNodes, count);
+    if (pkg === "com.android.settings") {
+      if (count === 0) settingsObservedZeroNodes = true;
+      else settingsLeakedNodes = true;
+    }
   }
-  const refusedSettings = /AlphaControlPolicy[^\n]*event=refuse\s+pkg=com\.android\.settings\b/.test(logcat);
-  const settingsObservedZeroNodes = /AlphaAccessibilityService[^\n]*event=observe\s+pkg=com\.android\.settings\b[^\n]*\bnodes=0\b/.test(logcat);
-  const settingsLeakedNodes = /AlphaAccessibilityService[^\n]*event=observe\s+pkg=com\.android\.settings\b[^\n]*\bnodes=[1-9]\d*\b/.test(logcat);
-  const passed = observedNodes > 0 && refusedSettings && settingsObservedZeroNodes && !settingsLeakedNodes;
+  const failures: string[] = [];
+  if (observedNodes <= 0) failures.push(`AlphaAccessibilityService observed 0 nodes for ${targetPackage}`);
+  if (!refusedSettings) failures.push("AlphaControlPolicy did not log event=refuse for com.android.settings");
+  if (!settingsObservedZeroNodes) failures.push("AlphaAccessibilityService did not log nodes=0 for com.android.settings");
+  if (settingsLeakedNodes) failures.push("AlphaAccessibilityService exposed nodes for com.android.settings");
+  if (selfOverlayCounted) failures.push(`AlphaAccessibilityService counted self-overlay package ${CORE_PACKAGE}`);
   return {
     serviceConnected,
     targetPackage,
     observedNodes,
     refusedSettings,
     settingsObservedZeroNodes,
-    passed,
+    settingsLeakedNodes,
+    selfOverlayCounted,
+    failures,
+    passed: failures.length === 0,
   };
 }
 
@@ -2325,7 +2343,7 @@ async function runStage6ThirdPartyControl(
   let chosen = THIRD_PARTY_CANDIDATES[THIRD_PARTY_CANDIDATES.length - 1];
   for (const candidate of THIRD_PARTY_CANDIDATES) {
     const listed = adb.shellSafe(`pm list packages ${candidate.pkg}`);
-    if (listed.includes(`package:${candidate.pkg}`)) {
+    if (listed.split(/\r?\n/).includes(`package:${candidate.pkg}`)) {
       chosen = candidate;
       break;
     }
@@ -2333,7 +2351,7 @@ async function runStage6ThirdPartyControl(
   const targetPkg = chosen?.pkg ?? "com.android.documentsui";
   const launchCmd = chosen?.launchCmd ?? "monkey -p com.android.documentsui -c android.intent.category.LAUNCHER 1";
 
-  adb.shellSafe("logcat -c");
+  if (adb.shellSafe("logcat -c && echo cleared").trim() !== "cleared") failures.push("Could not clear stale control telemetry");
 
   const launchOut = adb.shellSafe(launchCmd, 30_000);
   if (/error:/i.test(launchOut) && chosen?.fallbackCmd) {
@@ -2343,19 +2361,24 @@ async function runStage6ThirdPartyControl(
   await dismissPermissionDialogs(adb);
   const onboardingDismissed = await dismissOnboardingDialogs(adb);
 
-  const readControlLog = () => adb.shellSafe("logcat -d -s AlphaAccessibilityService:* AlphaControlPolicy:*");
+  let previous: ControlTelemetryResult | undefined;
+  const readTelemetry = () => {
+    const log = adb.shellSafe("logcat -d -s AlphaAccessibilityService:* AlphaControlPolicy:*");
+    previous = parseControlTelemetry(log, targetPkg, previous);
+    return previous;
+  };
   let observeDeadline = Date.now() + 8_000;
   while (Date.now() < observeDeadline) {
-    if (parseControlTelemetry(readControlLog(), targetPkg).observedNodes > 0) break;
+    if (readTelemetry().observedNodes > 0) break;
     await pauseMs(600);
   }
-  if (parseControlTelemetry(readControlLog(), targetPkg).observedNodes === 0) {
+  if (readTelemetry().observedNodes === 0) {
     adb.shellSafe("settings put secure accessibility_enabled 0");
     await pauseMs(400);
     adb.shellSafe(`settings put secure enabled_accessibility_services ${ACCESSIBILITY_COMPONENT} && settings put secure accessibility_enabled 1`);
     observeDeadline = Date.now() + 6_000;
     while (Date.now() < observeDeadline) {
-      if (parseControlTelemetry(readControlLog(), targetPkg).observedNodes > 0) break;
+      if (readTelemetry().observedNodes > 0) break;
       await pauseMs(600);
     }
   }
@@ -2367,25 +2390,24 @@ async function runStage6ThirdPartyControl(
   const firefoxNodes = dumpUiNodes(adb);
   const sheetOverThirdParty = thirdPartyOverlay.sheetVisible || findNodeByResourceId(firefoxNodes, "alpha_floating_sheet") !== undefined;
   const pillOverThirdParty = thirdPartyOverlay.pillVisible;
-  const selfOverlayCounted = new RegExp(`AlphaAccessibilityService[^\\n]*event=observe\\s+pkg=${CORE_PACKAGE.replaceAll(".", "\\.")}\\b`).test(readControlLog());
+  readTelemetry();
   const thirdPartyShot = adb.screencap("third-party-control.png");
   screenshots.push(thirdPartyShot);
   if (!thirdPartyShot.nonBlank) failures.push("third-party-control.png appears blank");
   if (sheetOverThirdParty) failures.push(`Ask Alpha sheet obscured ${targetPkg} in third-party-control.png`);
-  if (selfOverlayCounted) failures.push(`AlphaAccessibilityService counted self-overlay package ${CORE_PACKAGE} during ${targetPkg} observation`);
 
   adb.shellSafe("am start -W -a android.settings.SETTINGS", 20_000);
   await pauseMs(1200);
-  let telemetry = parseControlTelemetry(readControlLog(), targetPkg);
-  if (!telemetry.settingsObservedZeroNodes) {
+  let telemetry = readTelemetry();
+  if (!telemetry.settingsObservedZeroNodes && !telemetry.settingsLeakedNodes) {
     adb.shellSafe("settings put secure accessibility_enabled 0");
     await pauseMs(400);
     adb.shellSafe(`settings put secure enabled_accessibility_services ${ACCESSIBILITY_COMPONENT} && settings put secure accessibility_enabled 1`);
   }
   const settingsDeadline = Date.now() + 14_000;
   while (Date.now() < settingsDeadline) {
-    telemetry = parseControlTelemetry(readControlLog(), targetPkg);
-    if (telemetry.passed) break;
+    telemetry = readTelemetry();
+    if (telemetry.passed || telemetry.settingsLeakedNodes || telemetry.selfOverlayCounted) break;
     await pauseMs(600);
   }
 
@@ -2396,9 +2418,9 @@ async function runStage6ThirdPartyControl(
   if (!blockedShot.nonBlank) failures.push("blocked-settings.png appears blank");
   if (sheetOverSettings) failures.push("Ask Alpha sheet obscured Android Settings in blocked-settings.png");
 
-  if (telemetry.observedNodes <= 0) failures.push(`AlphaAccessibilityService observed 0 nodes for ${targetPkg}`);
-  if (!telemetry.refusedSettings) failures.push("AlphaControlPolicy did not log event=refuse for com.android.settings");
-  if (!telemetry.settingsObservedZeroNodes) failures.push("AlphaAccessibilityService did not log nodes=0 for com.android.settings");
+  telemetry = readTelemetry();
+  failures.push(...telemetry.failures);
+  const { selfOverlayCounted } = telemetry;
 
   const ok = failures.length === 0;
   return {

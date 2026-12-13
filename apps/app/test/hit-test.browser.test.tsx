@@ -4825,7 +4825,8 @@ describe("Browser hit-test", () => {
     const caller = "Private voicemail caller";
     const transcript = "Private fixture transcript";
     phone.telephony.playableVoicemail = true;
-    phone.telephony.voicemails = [{ id: 11, number: "+14155550123", date: phone.now, heard: false, deleted: false, name: caller, transcript }];
+    const seconds = 6;
+    phone.telephony.voicemails = [{ id: 11, number: "+14155550123", date: phone.now, seconds, heard: false, deleted: false, name: caller, transcript }];
     const phoneView = await openOver(fakeWorld(phone), only("view:Phone", "notice"), { world: phone, surface: { mode: "app", view: "Phone" } });
     await until(phoneView.alpha, phoneView.alpha.runtime, Phone, (state) => state.front && state.voicemail && state.telecom === "NoCall");
     await page.getByRole("tab", { name: /^Voicemail(?: Unheard voicemail)?$/u }).click();
@@ -4838,8 +4839,13 @@ describe("Browser hit-test", () => {
     expect(thinOffer()?.controls.some(({ label }) => label === "Play" || label === "Pause")).toBe(false);
     expect(phone.telephony.voicemailHeardWrites).toEqual([]);
     const player = phoneView.alpha.runtime.runSync(Effect.flatMap(Player, (service) => service.element()));
+    const expectPlayback = async (after: number) => {
+      await expect.poll(() => player.currentTime, { timeout: 3_500 }).toBeGreaterThan(after);
+      expect([player.duration, player.paused, player.error]).toEqual([seconds, false, null]);
+    };
     await play.click();
-    await expect.poll(() => player.currentTime).toBeGreaterThan(0);
+    await expect.element(pause).toBeEnabled();
+    await expectPlayback(0);
     await expect.poll(() => phone.telephony.voicemailHeardWrites).toEqual(["11"]);
     const playbackOffer = () => thinOffer()?.controls.map(({ role, label }) => ({ role, label }));
     await expect.poll(playbackOffer).toEqual([{ role: "button", label: "Pause" }]);
@@ -4853,8 +4859,7 @@ describe("Browser hit-test", () => {
     expect(heardPosition).toBeGreaterThan(0);
     await actThin("Play");
     await expect.element(pause).toBeEnabled();
-    expect(player.paused).toBe(false);
-    await expect.poll(() => player.currentTime).toBeGreaterThan(heardPosition);
+    await expectPlayback(heardPosition);
 
     const stalePause = thinOffer()?.controls.find(({ label }) => label === "Pause")?.id ?? "";
     expect(stalePause).not.toBe("");
