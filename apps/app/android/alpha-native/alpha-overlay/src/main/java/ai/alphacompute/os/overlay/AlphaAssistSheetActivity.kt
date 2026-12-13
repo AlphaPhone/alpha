@@ -555,6 +555,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        agentClient.retireChatTurn()
         ownerComposer.leaveForeground(isCurrentOwner())
         sheetState = AssistSheetReducer.leaveForeground(sheetState)
         retireEmail()
@@ -605,6 +606,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     private fun cancelInFlightTurn(pendingTurn: AssistTurn?) {
         val stopped = AssistSheetReducer.stopSubmission(sheetState, pendingTurn)
         if (stopped === sheetState) return
+        agentClient.retireChatTurn()
         activeChatJob?.cancel()
         activeChatJob = null
         sheetState = stopped
@@ -615,7 +617,10 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         topResumed = isTopResumedActivity
         syncVoiceScreen()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) window.setHideOverlayWindows(isTopResumedActivity)
-        if (!topResumed) ownerComposer.leaveForeground(isCurrentOwner())
+        if (!topResumed) {
+            agentClient.retireChatTurn()
+            ownerComposer.leaveForeground(isCurrentOwner())
+        }
     }
 
     private fun handoffVoiceToPersistentOverlay(source: String, heard: String): Boolean {

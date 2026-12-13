@@ -430,6 +430,7 @@ class AssistantStore(
             activeSession == null && session != null && it.session == null && it.destination === previous
         }
         discardShare()
+        transport.retireChatTurn()
         activeSession = session
         activeSend = null
         handedOffReply = null
@@ -679,6 +680,7 @@ class AssistantStore(
         persistence.saveThreadHeader(forkedThread, epochClock)
         persistence.replaceThreadTurns(newThreadId, forkedTurns)
         persistence.selectedThreadId = newThreadId
+        transport.retireChatTurn()
         _uiState.update { state ->
             state.copy(
                 threads = listOf(forkedThread) + state.threads,
@@ -788,6 +790,7 @@ class AssistantStore(
             return false
         }
         if (!current()) return false
+        if (expected.activeThreadId != thread.id) transport.retireChatTurn()
         if (insertAt != null) epochClock = insertAt
         _uiState.value = expected.copy(
             threads = if (matches.isEmpty()) listOf(thread) + expected.threads else expected.threads,
@@ -802,6 +805,7 @@ class AssistantStore(
     fun selectThread(threadId: String) {
         if (_uiState.value.canChangeThread && _uiState.value.threads.any { it.id == threadId }) {
             persistence.selectedThreadId = threadId
+            if (_uiState.value.activeThreadId != threadId) transport.retireChatTurn()
             stopReadAloud()
             _uiState.update {
                 it.copy(
@@ -838,6 +842,7 @@ class AssistantStore(
         )
         persistence.saveThreadHeader(fresh, epochClock)
         persistence.selectedThreadId = newId
+        transport.retireChatTurn()
         _uiState.update { state ->
             state.copy(
                 threads = listOf(fresh) + state.threads,
@@ -1066,6 +1071,7 @@ class AssistantStore(
 
     fun cancelSending() {
         if (!_uiState.value.isSending) return
+        transport.retireChatTurn()
         activeSend = null
         handedOffReply = null
         _uiState.update { state ->
@@ -1152,6 +1158,7 @@ class AssistantStore(
             )
             persistence.saveThreadHeader(created, epochClock)
             persistence.selectedThreadId = createdId
+            transport.retireChatTurn()
             _uiState.update { state ->
                 state.copy(
                     threads = listOf(created) + state.threads,
@@ -1495,6 +1502,7 @@ class AssistantStore(
     }
 
     fun release() {
+        transport.retireChatTurn()
         released = true
         activeSend = null
         retireWaitingDraft()
