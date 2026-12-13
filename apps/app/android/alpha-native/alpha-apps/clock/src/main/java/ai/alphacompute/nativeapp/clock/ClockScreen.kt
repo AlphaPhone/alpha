@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -599,23 +600,12 @@ private fun ClockMainShell(
                     )
                 }
             }
-            if (onOpenAccount != null) {
-                TextButton(onClick = onOpenAccount, modifier = Modifier.fillMaxWidth()) {
-                    Text(when (uiState.selectedTab) {
-                        ClockTab.ALARMS -> "Alarms from Alpha"
-                        ClockTab.TIMER -> "Timers from Alpha"
-                        ClockTab.WORLD -> "Cities from Alpha"
-                        ClockTab.STOPWATCH -> "Alpha stopwatch"
-                    })
-                }
-            }
-
             Spacer(modifier = Modifier.height(12.dp))
 
             when (uiState.selectedTab) {
                 ClockTab.WORLD -> WorldClockTabContent(
                     uiState = uiState,
-                    hasAccountItems = onOpenAccount != null,
+                    onOpenAccount = onOpenAccount,
                     palette = palette,
                     onOpenAddCity = onOpenAddCity,
                     onRemoveCity = onRemoveCity,
@@ -623,7 +613,7 @@ private fun ClockMainShell(
                 )
                 ClockTab.ALARMS -> AlarmsTabContent(
                     uiState = uiState,
-                    hasAccountItems = onOpenAccount != null,
+                    onOpenAccount = onOpenAccount,
                     palette = palette,
                     onEditAlarm = onEditAlarm,
                     onToggleAlarm = onToggleAlarm,
@@ -634,7 +624,7 @@ private fun ClockMainShell(
                 )
                 ClockTab.TIMER -> TimerTabContent(
                     uiState = uiState,
-                    hasAccountItems = onOpenAccount != null,
+                    onOpenAccount = onOpenAccount,
                     palette = palette,
                     onOpenNewTimerPage = onOpenNewTimerPage,
                     onStartPreset = onStartPresetTimer,
@@ -646,6 +636,7 @@ private fun ClockMainShell(
                     modifier = Modifier.weight(1f),
                 )
                 ClockTab.STOPWATCH -> StopwatchTabContent(
+                    onOpenAccount = onOpenAccount,
                     stopwatch = uiState.stopwatch,
                     palette = palette,
                     onToggle = onToggleStopwatch,
@@ -783,10 +774,17 @@ private fun OgEmptyState(
     }
 }
 
+private fun LazyListScope.accountItems(label: String, open: (() -> Unit)?) {
+    if (open == null) return
+    item(key = "account-items") {
+        TextButton(onClick = open, modifier = Modifier.fillMaxWidth()) { Text(label) }
+    }
+}
+
 @Composable
 private fun WorldClockTabContent(
     uiState: ClockUiState,
-    hasAccountItems: Boolean,
+    onOpenAccount: (() -> Unit)?,
     palette: OgClockPalette,
     onOpenAddCity: () -> Unit,
     onRemoveCity: (String) -> Unit,
@@ -863,7 +861,7 @@ private fun WorldClockTabContent(
             }
         }
 
-        if (uiState.worldCities.isEmpty() && !hasAccountItems) {
+        if (uiState.worldCities.isEmpty() && onOpenAccount == null) {
             item(key = "world-empty") {
                 OgEmptyState(
                     icon = Icons.Outlined.Public,
@@ -916,6 +914,7 @@ private fun WorldClockTabContent(
                 )
             }
         }
+        accountItems("Cities from Alpha", onOpenAccount)
     }
 }
 
@@ -1037,7 +1036,7 @@ private fun WorldCityCard(
 @Composable
 private fun AlarmsTabContent(
     uiState: ClockUiState,
-    hasAccountItems: Boolean,
+    onOpenAccount: (() -> Unit)?,
     palette: OgClockPalette,
     onEditAlarm: (String) -> Unit,
     onToggleAlarm: (String) -> Unit,
@@ -1060,7 +1059,7 @@ private fun AlarmsTabContent(
             .fillMaxWidth()
             .navigationBarsPadding(),
     ) {
-        if (uiState.alarms.isEmpty() && !hasAccountItems) {
+        if (uiState.alarms.isEmpty() && onOpenAccount == null) {
             item(key = "alarms-empty") {
                 OgEmptyState(
                     icon = Icons.Outlined.Alarm,
@@ -1148,6 +1147,7 @@ private fun AlarmsTabContent(
                 )
             }
         }
+        accountItems("Alarms from Alpha", onOpenAccount)
     }
 }
 
@@ -1292,7 +1292,7 @@ private fun OgAlarmCard(
 @Composable
 private fun TimerTabContent(
     uiState: ClockUiState,
-    hasAccountItems: Boolean,
+    onOpenAccount: (() -> Unit)?,
     palette: OgClockPalette,
     onOpenNewTimerPage: () -> Unit,
     onStartPreset: (Long, String) -> Unit,
@@ -1344,7 +1344,7 @@ private fun TimerTabContent(
                         }
                     }
                 }
-                if (uiState.timers.isNotEmpty() || hasAccountItems) {
+                if (uiState.timers.isNotEmpty() || onOpenAccount != null) {
                     Surface(
                         onClick = onOpenNewTimerPage,
                         shape = CircleShape,
@@ -1367,7 +1367,7 @@ private fun TimerTabContent(
             }
         }
 
-        if (uiState.timers.isEmpty() && !hasAccountItems) {
+        if (uiState.timers.isEmpty() && onOpenAccount == null) {
             item(key = "timers-empty") {
                 OgEmptyState(
                     icon = Icons.Outlined.Timer,
@@ -1391,6 +1391,7 @@ private fun TimerTabContent(
                 )
             }
         }
+        accountItems("Timers from Alpha", onOpenAccount)
     }
 }
 
@@ -1819,6 +1820,7 @@ private fun TimerStepperColumn(
 
 @Composable
 private fun StopwatchTabContent(
+    onOpenAccount: (() -> Unit)?,
     stopwatch: StopwatchState,
     palette: OgClockPalette,
     onToggle: () -> Unit,
@@ -2063,6 +2065,7 @@ private fun StopwatchTabContent(
                 }
             }
         }
+        accountItems("Alpha stopwatch", onOpenAccount)
     }
 }
 

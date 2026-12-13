@@ -629,7 +629,7 @@ private fun RecentsTab(
             }
             items(entries, key = { it.entry.id }) { (entry, position) ->
                 val isExpanded = entry.id == expandedRecentId
-                val title = entry.displayName ?: entry.agentInsight?.label ?: entry.phoneNumber
+                val title = entry.recentTitle
                 val matchedContact = entry.contactId?.let { id -> contacts.firstOrNull { it.id == id } }
                 val isBlocked = PhoneBlockingUtils.isBlocked(entry.phoneNumber, blockedNumbers)
                 val geometry = remember(entry.id, position) { RecentRowGeometry() }
@@ -736,23 +736,8 @@ private fun RecentsTab(
                                     },
                                     modifier = Modifier.size(15.dp),
                                 )
-                                val subtitle = buildString {
-                                    if (entry.direction == CallDirection.VOICEMAIL) {
-                                        append("Voicemail")
-                                    } else if (entry.displayName == null) {
-                                        append(entry.phoneNumber)
-                                    } else {
-                                        append(matchedContact?.phoneLabel ?: "Mobile")
-                                    }
-                                    append(" · ")
-                                    append(entry.timeLabel)
-                                    if (entry.durationLabel != null && entry.direction != CallDirection.VOICEMAIL) {
-                                        append(" · ")
-                                        append(entry.durationLabel)
-                                    }
-                                }
                                 Text(
-                                    text = subtitle,
+                                    text = entry.recentSubtitle(matchedContact?.phoneLabel),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -811,16 +796,6 @@ private fun RecentsTab(
                                 .padding(top = 10.dp, start = 58.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            item(key = "act-call") {
-                                FilledTonalButton(
-                                    onClick = { onCall(entry.phoneNumber, entry.displayName) },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                ) {
-                                    Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Call", style = MaterialTheme.typography.labelLarge)
-                                }
-                            }
                             item(key = "act-msg") {
                                 FilledTonalButton(
                                     onClick = { openSmsComposer(context, entry.phoneNumber) },

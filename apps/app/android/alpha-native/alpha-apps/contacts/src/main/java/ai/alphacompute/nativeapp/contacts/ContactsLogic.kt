@@ -86,6 +86,12 @@ data class ContactRecord(
     val primaryEmail: String?
         get() = emails.firstOrNull { it.address.isNotBlank() }?.address
 
+    internal val singlePhone: String?
+        get() = phones.singleOrNull()?.number?.takeIf { it == primaryPhone }
+
+    internal val singleEmail: String?
+        get() = emails.singleOrNull()?.address?.takeIf { it == primaryEmail }
+
     val subtitle: String
         get() = when {
             jobTitle.isNotBlank() && company.isNotBlank() -> "$jobTitle at $company"

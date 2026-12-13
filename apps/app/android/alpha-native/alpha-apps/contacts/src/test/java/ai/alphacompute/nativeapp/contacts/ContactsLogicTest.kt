@@ -21,6 +21,32 @@ import org.junit.Test
 
 class ContactsLogicTest {
 
+    // spec/app/contacts/index.md, "Call and Message open Phone or Messages with the number filled in, and do nothing else"
+    @Test
+    fun detailSharesActionsOnlyForOneUnambiguousDestinationOfThatKind() {
+        val phone = ContactPhone("5550101")
+        val email = ContactEmail("one@example.invalid")
+        val card = ContactRecord("one", displayName = "Ada", phones = listOf(phone), emails = listOf(email))
+        assertEquals(phone.number, card.singlePhone)
+        assertEquals(email.address, card.singleEmail)
+
+        val numbers = card.copy(phones = listOf(phone, ContactPhone("5550102")))
+        assertNull(numbers.singlePhone)
+        assertEquals(phone.number, numbers.primaryPhone)
+        assertEquals(email.address, numbers.singleEmail)
+        val addresses = card.copy(emails = listOf(email, ContactEmail("two@example.invalid")))
+        assertNull(addresses.singleEmail)
+        assertEquals(email.address, addresses.primaryEmail)
+        assertEquals(phone.number, addresses.singlePhone)
+
+        assertNull(card.copy(phones = listOf(phone, phone)).singlePhone)
+        assertNull(card.copy(emails = listOf(email, email)).singleEmail)
+        assertNull(card.copy(phones = listOf(ContactPhone(" "))).singlePhone)
+        assertNull(card.copy(emails = listOf(ContactEmail(" "))).singleEmail)
+        assertNull(card.copy(phones = emptyList()).singlePhone)
+        assertNull(card.copy(emails = emptyList()).singleEmail)
+    }
+
     private class FakeContactsProvider(
         var perms: ContactsPermissionsSnapshot = ContactsPermissionsSnapshot(
             readContacts = true,

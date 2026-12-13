@@ -33,6 +33,29 @@ import org.junit.Test
 
 class PhoneLogicTest {
 
+    // spec/app/phone/index.md, "Only the newest read of the log is shown, with what Android says about access"
+    @Test
+    fun recentSubtitleOmitsTheNumberOnlyWhenAlreadyShownInTheTitle() {
+        val unknown = CallLogEntry(
+            id = "recent", contactId = null, displayName = null, phoneNumber = "5550101",
+            direction = CallDirection.INCOMING, groupLabel = "Today", timeLabel = "10:00", durationLabel = "2 min",
+        )
+        assertEquals("5550101", unknown.recentTitle)
+        assertEquals("10:00 · 2 min", unknown.recentSubtitle(null))
+        assertEquals("10:00", unknown.copy(direction = CallDirection.MISSED, durationLabel = null).recentSubtitle(null))
+        val insight = unknown.copy(agentInsight = CallAgentInsight("Delivery", "Package", false))
+        assertEquals("Delivery", insight.recentTitle)
+        assertEquals("5550101 · 10:00 · 2 min", insight.recentSubtitle(null))
+        assertEquals("10:00 · 2 min", unknown.copy(
+            agentInsight = CallAgentInsight(unknown.phoneNumber, "Package", false),
+        ).recentSubtitle(null))
+        val named = insight.copy(displayName = "Ada")
+        assertEquals("Ada", named.recentTitle)
+        assertEquals("Work · 10:00 · 2 min", named.recentSubtitle("Work"))
+        assertEquals("Mobile · 10:00 · 2 min", named.recentSubtitle(null))
+        assertEquals("Voicemail · 10:00", named.copy(direction = CallDirection.VOICEMAIL).recentSubtitle("Work"))
+    }
+
     private class SearchPillView {
         var drawing: SearchPillDrawing? = SearchPillDrawing("", emptyHintVisible = true)
         val mount = MountedSearchPill { drawing }
