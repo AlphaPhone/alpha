@@ -977,9 +977,12 @@ test('Phone requires a successful read of empty Recents before testing the keypa
 test('live journeys distinguish missing Files access and the opposite map style from failed actions (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
   const files = (nodes: string) => liveUi("ai.alphacompute.native.files", nodes);
   const access = liveNode("Choose what Files can open");
+  const tools = liveJourneys.find((entry) => entry.id === "live-files-tools");
+  expect(tools?.initial(files(liveNode("Files tools") + liveNode("All files") + liveNode("Downloads")))).toBe(true);
+  expect(tools?.initial(files(liveNode("Files tools") + liveNode("Downloads")))).toBe(false);
   expect(initialBlocker("Files", files(access))).toBeUndefined();
   expect(initialBlocker("Files", files(access + liveNode("Allow all files access")))).toContain("access screen");
-  expect(initialBlocker("Files", files(liveNode("Files tools") + liveNode("Internal storage")))).toBeUndefined();
+  expect(initialBlocker("Files", files(liveNode("Files tools") + liveNode("All files")))).toBeUndefined();
   const map = (next: string, search = "") => liveUi("ai.alphacompute.native.maps",
     liveField("Search", search) + liveNode("Zoom in") + liveNode("Zoom out") + liveNode(next));
   expect(initialBlocker("Maps", map("Dark map"))).toContain("light style");

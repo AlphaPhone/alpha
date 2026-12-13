@@ -202,7 +202,7 @@ final class AlphaNativeScreen {
         "Timer: Off", "Timer: 3s", "Timer: 10s");
     private static final ComponentName NATIVE_FILES = new ComponentName("ai.alphacompute.native.files",
         "ai.alphacompute.nativeapp.files.FilesActivity");
-    private static final Set<Control> FILES_CATEGORIES = withButtons(Set.of(), "Files tools", "All files", "Internal storage",
+    private static final Set<Control> FILES_CATEGORIES = withButtons(Set.of(), "Files tools", "All files",
         "Downloads", "Images", "Videos", "Audio", "Documents", "Trash");
     private static final Set<Control> FILES_LIBRARY = withButtons(Set.of(), "Files options", "Parent folder", "Refresh");
     private static final Pattern FILES_FOLDER_POSITION = Pattern.compile("Open folder in position " + ROW_ORDINAL);
@@ -513,7 +513,8 @@ final class AlphaNativeScreen {
             "files-filter", filterControls(),
             FILES_FOLDER_DRAFT, FOLDER_DRAFT,
             "files-tools", withButtons(Set.of(), "Filter files", "Grid view", "List view", "Date", "Name", "Size",
-                "Scan document", "New folder", "Browse storage"),
+                "Scan document", "New folder", "Browse storage", "Select"),
+            "files-selection", withButtons(Set.of(), "Cancel selection", "Select all"),
             "files-preview", withButtons(Set.of(), "Close preview", "File actions", "Previous page", "Next page"),
             "files-preview-actions", withButtons(Set.of(), "Details", "Rename", "Delete"),
             "files-info", withButtons(Set.of(), "Close", "Preview", "Rename", "Delete"))),
@@ -941,6 +942,7 @@ final class AlphaNativeScreen {
                 if (CLOCK_SNOOZE.equals(layer) && !byControl.containsKey(CLOSE_SNOOZE)) return null;
                 if (cityResult && !byControl.containsKey(SEARCH_CITIES)) return null;
             }
+            if ("files-selection".equals(layer) && !byControl.containsKey(new Control("button", "Cancel selection"))) return null;
             if (NATIVE_PHOTOS.equals(activity) && byControl.containsKey(VIDEO_POSITION)
                 && (!byControl.containsKey(new Control("button", "Play")) || byControl.containsKey(new Control("button", "Pause")))) return null;
             if (reminderRow && !byControl.containsKey(REMINDERS_SEARCH.equals(layer) ? SEARCH_REMINDERS : REMINDERS_BACK)) return null;
@@ -1041,6 +1043,7 @@ final class AlphaNativeScreen {
                 case "files-home", "files-library" -> "Files";
                 case "files-filter" -> "Filter files";
                 case "files-tools" -> "Files tools";
+                case "files-selection" -> "File selection";
                 case "files-preview" -> "File preview";
                 case "files-preview-actions" -> "File actions";
                 case "files-info" -> "File details";

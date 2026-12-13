@@ -175,6 +175,7 @@ data class FilesUiState(
     val menu: FilesMenu? = null,
     val sortField: FileSortField = FileSortField.DATE,
     val sortDirection: SortDirection = SortDirection.DESC,
+    val selection: Set<FileEntry>? = null,
     val selectedInfoEntry: FileEntry? = null,
     val renameTarget: FileEntry? = null,
     val deleteTarget: FileEntry? = null,
@@ -218,11 +219,25 @@ data class FilesUiState(
             sortDirection = sortDirection,
         )
 
+    val selectionEntries: List<FileEntry>
+        get() = if (atHome) recentFiles else visibleEntries
+
+    internal val canChooseFiles: Boolean
+        get() = !needsPermissionGate && !isOpenDocumentMode && !hasOwnerDialog && selectedInfoEntry == null &&
+            previewState == null && section != FilesSection.TRASH && listing == FilesListing.READY
+
+    internal val canStartSelection: Boolean
+        get() = canChooseFiles && selection == null && selectionEntries.isNotEmpty()
+
+    internal val canSelectAll: Boolean
+        get() = selection != null && canChooseFiles && menu == null && !atHome && section == FilesSection.BROWSE &&
+            !showsFilter && kindFilter == null && entries.isNotEmpty() && selection.size < entries.size
+
     val breadcrumbs: List<BreadcrumbItem>
         get() = FilesOrganizer.buildBreadcrumbs(rootPath, currentDirectoryPath)
 
     internal val canBrowseStorage: Boolean
-        get() = hasAllFilesAccess && !isOpenDocumentMode && !isHomeScreen && section == FilesSection.BROWSE &&
+        get() = hasAllFilesAccess && !isOpenDocumentMode && !isHomeScreen && selection == null && section == FilesSection.BROWSE &&
             menu == FilesMenu.LIBRARY && !hasOwnerDialog && previewState == null && selectedInfoEntry == null &&
             !showsFilter && kindFilter == null && listing == FilesListing.READY && storageSummary != null &&
             FilesOrganizer.parentPath(rootPath, currentDirectoryPath) != null
@@ -445,6 +460,7 @@ class FilesStore(
             val keepCurrent = state.currentDirectoryPath.startsWith(clean)
             state.copy(
                 rootPath = clean,
+                selection = state.selection.takeIf { clean == state.rootPath },
                 currentDirectoryPath = if (keepCurrent) state.currentDirectoryPath else clean,
             )
         }
@@ -472,13 +488,47 @@ class FilesStore(
         _uiState.update { it.copy(storageSummary = summary) }
     }
 
+    fun beginSelection(): Boolean {
+        val state = _uiState.value
+        if (state.menu != FilesMenu.LIBRARY || !state.canStartSelection) return false
+        return _uiState.compareAndSet(state, state.copy(menu = null, selection = emptySet()))
+    }
+
+    fun toggleSelection(entry: FileEntry): Boolean {
+        val state = _uiState.value
+        if (!state.canChooseFiles || state.menu != null || state.selectionEntries.none { it === entry }) return false
+        val selected = state.selection.orEmpty()
+        val next = if (entry in selected) selected - entry else selected + entry
+        return _uiState.compareAndSet(state, state.copy(selection = next))
+    }
+
+    fun selectAll(): Boolean {
+        val state = _uiState.value
+        if (!state.canSelectAll) return false
+        return _uiState.compareAndSet(state, state.copy(selection = state.entries.toSet()))
+    }
+
+    fun cancelSelection(): Boolean {
+        val state = _uiState.value
+        if (state.selection == null || state.hasOwnerDialog || state.selectedInfoEntry != null) return false
+        return _uiState.compareAndSet(state, state.copy(selection = null))
+    }
+
+    fun leaveSelection() {
+        _uiState.update { state ->
+            if (state.selection == null) state
+            else state.copy(selection = null, selectedInfoEntry = null, renameTarget = null, deleteTarget = null)
+        }
+    }
+
     fun setLoading(loading: Boolean) {
-        _uiState.update { it.copy(listing = if (loading) FilesListing.LOADING else FilesListing.READY) }
+        _uiState.update { it.copy(listing = if (loading) FilesListing.LOADING else FilesListing.READY, selection = null) }
     }
 
     fun setOpenDocumentMode(enabled: Boolean) {
         _uiState.update {
             it.copy(
+                selection = null,
                 isOpenDocumentMode = enabled,
                 isHomeScreen = if (enabled) false else it.isHomeScreen,
                 menu = null,
@@ -492,11 +542,13 @@ class FilesStore(
                 categoryCounts = overview.categoryCounts,
                 trashCount = overview.trashCount,
                 recentFiles = overview.recentFiles,
+                selection = if (it.atHome && it.recentFiles !== overview.recentFiles) null else it.selection,
             )
         }
     }
 
     private fun FilesUiState.home() = copy(
+        selection = null,
         isHomeScreen = true,
         section = FilesSection.RECENTS,
         currentDirectoryPath = rootPath,
@@ -529,6 +581,7 @@ class FilesStore(
                 searchQuery = "",
                 filterOpen = false,
                 kindFilter = null,
+                selection = null,
                 menu = null,
                 selectedInfoEntry = null,
                 newFolderDraft = NewFolderDraft(),
@@ -543,6 +596,7 @@ class FilesStore(
                 isHomeScreen = false,
                 filterOpen = state.searchQuery.isNotEmpty(),
                 kindFilter = null,
+                selection = null,
                 menu = null,
                 selectedInfoEntry = null,
                 statusMessage = null,
@@ -560,6 +614,7 @@ class FilesStore(
                 searchQuery = "",
                 filterOpen = false,
                 kindFilter = null,
+                selection = null,
                 menu = null,
                 selectedInfoEntry = null,
                 statusMessage = null,
@@ -576,7 +631,7 @@ class FilesStore(
     }
 
     fun replaceEntries(entries: List<FileEntry>) {
-        _uiState.update { it.copy(entries = entries, listing = FilesListing.READY) }
+        _uiState.update { it.copy(entries = entries, listing = FilesListing.READY, selection = null) }
     }
 
     // spec/app/files/index.md, "The place showing is read again when asked, and only its newest answer is taken; a folder that no longer exists brings the owner back to the top and says so, never that the storage is unavailable"
@@ -612,11 +667,11 @@ class FilesStore(
     }
 
     fun updateSearch(query: String) {
-        _uiState.update { it.copy(searchQuery = query) }
+        _uiState.update { it.copy(searchQuery = query, selection = null) }
     }
 
     fun openFilter() {
-        _uiState.update { it.copy(filterOpen = true, menu = null) }
+        _uiState.update { it.copy(filterOpen = true, menu = null, selection = null) }
     }
 
     internal fun applyFilter(filter: FilesRequestedAction.Filter) {
@@ -631,7 +686,7 @@ class FilesStore(
     }
 
     fun closeFilter() {
-        _uiState.update { it.copy(searchQuery = "", filterOpen = false, kindFilter = null) }
+        _uiState.update { it.copy(searchQuery = "", filterOpen = false, kindFilter = null, selection = null) }
     }
 
     fun setMenu(menu: FilesMenu?) {
@@ -720,7 +775,7 @@ class FilesStore(
     }
 
     internal fun setPreviewState(preview: QuickPreviewState) {
-        _uiState.update { it.copy(previewState = preview, selectedInfoEntry = null, menu = null) }
+        _uiState.update { it.copy(previewState = preview, selectedInfoEntry = null, menu = null, selection = null) }
     }
 
     fun closePreview() {
@@ -734,6 +789,7 @@ class FilesStore(
         if (_uiState.value.previewState?.entry?.id == entryId) closePreview()
         _uiState.update { state ->
             state.copy(
+                selection = null,
                 entries = state.entries.filterNot { it.id == entryId },
                 deleteTarget = null,
                 selectedInfoEntry = state.selectedInfoEntry?.takeUnless { it.id == entryId },
@@ -746,6 +802,7 @@ class FilesStore(
         if (_uiState.value.previewState?.entry?.id == oldId) closePreview()
         _uiState.update { state ->
             state.copy(
+                selection = null,
                 entries = state.entries.map { if (it.id == oldId) updated else it },
                 renameTarget = null,
                 selectedInfoEntry = if (state.selectedInfoEntry?.id == oldId) updated else state.selectedInfoEntry,
@@ -764,6 +821,7 @@ object FilesContextBuilder {
         val screen = when {
             !state.hasAllFilesAccess || state.isOpenDocumentMode || state.hasOwnerDialog -> "protected"
             state.selectedInfoEntry != null -> "info"
+            state.selection != null -> "selection"
             state.menu != null -> "tools"
             state.previewState != null -> "preview"
             state.atHome -> "home"
@@ -791,6 +849,10 @@ object FilesAgentOpenHandler {
         verified: VerifiedAgentOpen,
         onLaunchDocumentScan: () -> Boolean = { false },
     ): Boolean {
+        if (store.uiState.value.selection != null) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            return false
+        }
         val target = verified.parseTarget()
         if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "files")) {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)

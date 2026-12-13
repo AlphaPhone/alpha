@@ -186,6 +186,25 @@ object AndroidFilesRepository {
         }.getOrNull()
     }
 
+    internal suspend fun checkedShareUri(context: Context, entry: FileEntry): Uri? = withContext(Dispatchers.IO) {
+        if (entry.isDirectory) return@withContext null
+        val uri = shareableUri(context, entry) ?: return@withContext null
+        if (entry.uriString == null) {
+            val path = entry.path ?: return@withContext null
+            if (requestedEntry(path) != entry) return@withContext null
+        } else if (entry.isMediaStore) {
+            val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED)
+            val matches = context.contentResolver.query(uri, columns, null, null, null)?.use { cursor ->
+                cursor.moveToFirst() && cursor.getString(0) == entry.name && cursor.getLong(1) == entry.sizeBytes &&
+                    cursor.getLong(2) * 1000L == entry.lastModifiedMs
+            }
+            if (matches != true) return@withContext null
+        }
+        context.contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
+            uri.takeIf { descriptor.statSize < 0L || entry.sizeBytes == 0L || descriptor.statSize == entry.sizeBytes }
+        }
+    }
+
     suspend fun readTextPreview(context: Context, entry: FileEntry): TextPreviewLoaded? =
         withContext(Dispatchers.IO) {
             runCatching {

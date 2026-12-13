@@ -81,7 +81,7 @@ internal class FilesReviewedEntry(val path: String, val entry: FileEntry, privat
 
 private fun FilesScreenFrame.idleForAction(): Boolean = visible.isNotEmpty() && with(state) {
     hasAllFilesAccess && !isHomeScreen && section != FilesSection.TRASH && !isLoading && !hasOwnerDialog &&
-        !isOpenDocumentMode && previewState == null && selectedInfoEntry == null && menu == null && statusMessage == null
+        !isOpenDocumentMode && selection == null && previewState == null && selectedInfoEntry == null && menu == null && statusMessage == null
 }
 
 /** An opaque challenge stays inside the signed Binder pair. Re-rendering the same public counts cannot revive it. */

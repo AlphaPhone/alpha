@@ -62,6 +62,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     private lateinit var transport: AlphaAgentTransport
     private val actions = FilesActionSource(this)
     private var requestedAction: Job? = null
+    private var shareJob: Job? = null
     private lateinit var thumbnailLoader: FilesThumbnailLoader
     private val store = FilesStore { previewBitmap = null }
 
@@ -196,7 +197,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                 }
 
                 BackHandler(
-                    enabled = uiState.previewState != null ||
+                    enabled = uiState.selection != null || uiState.previewState != null ||
                         uiState.selectedInfoEntry != null ||
                         uiState.canNavigateUp ||
                         (!uiState.isHomeScreen && !uiState.isOpenDocumentMode),
@@ -204,6 +205,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                     when {
                         uiState.selectedInfoEntry != null -> store.closeInfo()
                         uiState.previewState != null -> closePreview()
+                        uiState.selection != null -> store.cancelSelection()
                         uiState.canNavigateUp -> {
                             if (store.navigateUp()) refreshActiveListing()
                         }
@@ -235,15 +237,26 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                         onSelectSort = store::selectSort,
                         onToggleLayout = store::toggleLayoutMode,
                         onRefresh = handlers.refresh,
-                        onClickEntry = { entry -> handleEntryClick(entry) },
-                        onOpenInfo = store::openInfo,
+                        onClickEntry = { entry ->
+                            if (uiState === store.uiState.value && uiState.selection == null) handleEntryClick(entry)
+                        },
+                        onBeginSelection = { if (uiState === store.uiState.value) store.beginSelection() },
+                        onCancelSelection = { if (uiState === store.uiState.value) store.cancelSelection() },
+                        onSelectAll = { if (uiState === store.uiState.value) store.selectAll() },
+                        onToggleSelection = { entry ->
+                            if (uiState === store.uiState.value && isActivityResumed) store.toggleSelection(entry)
+                        },
+                        onShareSelection = { shareFiles(uiState) },
+                        onOpenInfo = { entry ->
+                            if (uiState === store.uiState.value && isActivityResumed) store.openInfo(entry)
+                        },
                         onCloseInfo = store::closeInfo,
                         onPreviewEntry = { entry -> openBuiltInPreview(entry) },
                         onClosePreview = { closePreview() },
                         onStepPdfPage = { delta -> stepPdfPage(delta) },
                         onCopyPreviewText = { text -> copyToClipboard(text) },
                         onOpenExternal = { entry -> openWithSystemViewer(entry) },
-                        onShare = { entry -> shareEntry(entry) },
+                        onShare = { entry -> shareFiles(uiState, entry) },
                         onRequestRename = store::openRenameDialog,
                         onConfirmRename = { entry, newName -> performRename(entry, newName) },
                         onDismissRename = store::closeRenameDialog,
@@ -296,6 +309,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     }
 
     override fun onPause() {
+        shareJob?.cancel()
         isActivityResumed = false
         requestedAction?.cancel()
         actions.retire()
@@ -306,6 +320,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     }
 
     override fun onStop() {
+        store.leaveSelection()
         contextPublisher.disconnect()
         transport.disconnect()
         super.onStop()
@@ -451,7 +466,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                     fun current() = owner === filesOwner() && active === visit.value && isActivityResumed &&
                         verified.matchesSession(owner) && AlphaCrossAppIntents.isUnlocked(this@FilesActivity) && storageGranted()
                     val state = store.uiState.value
-                    if (!current() || state.hasOwnerDialog || state.isOpenDocumentMode || state.menu != null ||
+                    if (!current() || state.selection != null || state.hasOwnerDialog || state.isOpenDocumentMode || state.menu != null ||
                         state.previewState != null || state.selectedInfoEntry != null || (!state.atHome && state.section == FilesSection.TRASH)
                     ) {
                         return@withTimeoutOrNull false
@@ -625,21 +640,45 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         return started
     }
 
-    private fun shareEntry(entry: FileEntry): Boolean {
-        val uri = AndroidFilesRepository.shareableUri(this, entry)
-        if (uri == null) {
-            store.setStatusMessage("Unable to share ${entry.name}")
-            return false
+    private fun shareFiles(shown: FilesUiState, one: FileEntry? = null) {
+        if (shown !== store.uiState.value || !isActivityResumed || shareJob?.isActive == true) return
+        val picked = if (one == null) {
+            val selection = shown.selection ?: return
+            if (!shown.canChooseFiles || shown.menu != null || selection.size !in 1..AlphaIntentUriGrants.MAX_SHARE_URIS) return
+            val rows = shown.selectionEntries
+            if (selection.any { target -> rows.none { row -> row === target } }) return
+            selection.toList()
+        } else {
+            if (shown.selectedInfoEntry !== one && shown.previewState?.entry !== one) return
+            if (shown.menu == FilesMenu.PREVIEW) store.setMenu(null)
+            listOf(one)
         }
-        val send = AlphaIntentUriGrants.buildShareSingleIntent(
-            uri = uri,
-            mimeType = entry.mimeType,
-            label = entry.name,
-        )
-        return runCatching {
-            startActivity(Intent.createChooser(send, "Share ${entry.name}"))
-            true
-        }.getOrDefault(false)
+        if (picked.any { it.isDirectory }) return
+        val state = store.uiState.value
+        val visitAtTap = visit.value
+        fun current() = isActivityResumed && visitAtTap === visit.value && store.uiState.value === state &&
+            AlphaCrossAppIntents.isUnlocked(this)
+        if (!current()) return
+        shareJob = lifecycleScope.launch {
+            try {
+                val uris = picked.map { entry ->
+                    AndroidFilesRepository.checkedShareUri(applicationContext, entry)
+                        ?: throw java.io.FileNotFoundException()
+                }
+                if (!current()) return@launch
+                val single = picked.singleOrNull()
+                val title = if (single == null) "Share files" else "Share ${single.name}"
+                val intent = if (single == null) {
+                    val mime = picked.map { it.mimeType }.distinct().singleOrNull() ?: "*/*"
+                    AlphaIntentUriGrants.buildShareMultipleIntent(uris, mime, "Selected files")
+                } else AlphaIntentUriGrants.buildShareSingleIntent(uris.single(), single.mimeType, single.name)
+                startActivity(Intent.createChooser(intent, title))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (current()) store.setStatusMessage("Unable to share. Refresh Files and try again.")
+            }
+        }
     }
 
     private fun performRename(entry: FileEntry, newName: String) {

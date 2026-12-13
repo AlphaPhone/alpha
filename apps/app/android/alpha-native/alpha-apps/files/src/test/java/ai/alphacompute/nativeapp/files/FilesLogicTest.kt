@@ -366,6 +366,123 @@ class FilesLogicTest {
         newFolder = { if (uiState.value.atHome) openNewFolderFromHome() else setNewFolderDialogOpen(true) },
     )
 
+    // spec/app/files/index.md, "Story: Change my files"
+    @Test
+    fun selectAllAndCancelStayOnTheOriginalMountedFolderWithoutOfferingItsNamesOrActions() = runTest {
+        val folder = FilesUiState(
+            section = FilesSection.BROWSE, currentDirectoryPath = "/storage/emulated/0/Documents",
+            isHomeScreen = false, hasAllFilesAccess = true, entries = sampleEntries, menu = FilesMenu.LIBRARY,
+        )
+        val caller = Any()
+        val toolbar = setOf(FILES_CANCEL_SELECTION_LABEL, FILES_SELECT_ALL_LABEL)
+        for (layout in FilesLayoutMode.entries) {
+            val store = FilesStore(folder.copy(layoutMode = layout))
+            val visit = MutableStateFlow<FilesVisit?>(FilesVisit())
+            fun frame(state: FilesUiState = store.uiState.value): FilesScreenFrame {
+                val shown = when {
+                    state.menu == FilesMenu.LIBRARY -> setOf(FILES_SELECT_LABEL)
+                    state.selection == null -> setOf(FILES_OPTIONS_LABEL)
+                    else -> toolbar + setOf(FILES_DELETE_LABEL, FILES_SHARE_LABEL, FILES_RENAME_LABEL, "Open folder in position 1")
+                }
+                return FilesScreenFrame(state, shown, visit = requireNotNull(visit.value))
+            }
+            var replaceBeforeDraw = false
+            val actions = ScreenActions<Any, FilesScreenFrame> { from ->
+                store.filesScreenSurface(from, store.screenHandlers()) { confirm ->
+                    val expected = store.uiState.value
+                    val shown = frame()
+                    assertTrue(confirm(shown))
+                    assertFalse(confirm(FilesScreenFrame(expected, shown.visible, visit = FilesVisit())))
+                    assertFalse(confirm(FilesScreenFrame(expected, emptySet(), visit = from.visit)))
+                    assertFalse(confirm(frame(expected.copy(entries = sampleEntries.reversed()))))
+                    assertFalse(confirm(frame(expected.copy(currentDirectoryPath = folder.rootPath))))
+                    if (replaceBeforeDraw) store.replaceEntries(sampleEntries.reversed())
+                    store.confirmFilesFrame(from.visit, visit, expected, MutableStateFlow(shown), { shown }, confirm)
+                }
+            }
+            suspend fun press(label: String, from: FilesScreenFrame = frame()): Boolean? {
+                val offer = requireNotNull(actions.offer(caller, from))
+                val target = offer.targets.single { it.label == label }
+                return actions.perform(caller, from, target.id, ScreenInput.Press)
+            }
+            assertEquals(true, press(FILES_SELECT_LABEL))
+            val choosing = frame()
+            assertTrue(choosing.state.controlGroup === FilesControlGroup.SELECTION)
+            assertEquals(emptySet<FileEntry>(), choosing.state.selection)
+            val offer = requireNotNull(actions.offer(caller, choosing))
+            assertEquals("files-selection", offer.layer)
+            assertEquals(toolbar, offer.targets.map { it.label }.toSet())
+            assertNull(FilesTurnFrame.bind("ticket", owner(), choosing, 100))
+            assertNull(FilesActionReview.prepare("ticket", owner(), choosing, null, null, 1, 100))
+            assertEquals(true, press(FILES_CANCEL_SELECTION_LABEL, choosing))
+            assertNull(store.uiState.value.selection)
+            assertTrue(store.toggleSelection(sampleEntries.first()))
+            assertEquals(setOf(sampleEntries.first()), store.uiState.value.selection)
+            assertFalse(store.toggleSelection(sampleEntries.first().copy()))
+            val single = frame()
+            assertTrue(store.toggleSelection(sampleEntries[1]))
+            assertEquals(false, press(FILES_SELECT_ALL_LABEL, single))
+            assertEquals(true, press(FILES_SELECT_ALL_LABEL))
+            val all = frame()
+            assertEquals(sampleEntries.toSet(), all.state.selection)
+            assertEquals(FilesContextBuilder.fromState(choosing.state), FilesContextBuilder.fromState(all.state))
+            assertEquals(listOf(FILES_CANCEL_SELECTION_LABEL), requireNotNull(actions.offer(caller, all)).targets.map { it.label })
+            assertFalse(store.selectAll())
+            assertEquals(true, press(FILES_CANCEL_SELECTION_LABEL, all))
+            assertEquals(folder.copy(menu = null, layoutMode = layout), store.uiState.value)
+            assertTrue(store.uiState.value.entries === sampleEntries)
+            store.setMenu(FilesMenu.LIBRARY)
+            replaceBeforeDraw = true
+            assertNull(press(FILES_SELECT_LABEL))
+            assertNull(store.uiState.value.selection)
+        }
+    }
+
+    // spec/app/files/index.md, "Story: Change my files"
+    @Test
+    fun onlyReadyNestedListingsOfferSelectionAndChangesRetirePickedRows() {
+        val folder = FilesUiState(
+            section = FilesSection.BROWSE, currentDirectoryPath = "/storage/emulated/0/Documents",
+            isHomeScreen = false, hasAllFilesAccess = true, entries = sampleEntries,
+        )
+        val targets = setOf(FILES_SELECT_LABEL, FILES_SELECT_ALL_LABEL, FILES_CANCEL_SELECTION_LABEL)
+        fun unavailable(state: FilesUiState) {
+            val store = FilesStore(state)
+            assertNull(store.filesScreenSurface(FilesScreenFrame(state, targets), store.screenHandlers()) { null })
+        }
+        for (blocked in listOf(
+            folder.copy(currentDirectoryPath = folder.rootPath), folder.copy(isOpenDocumentMode = true),
+            folder.copy(hasAllFilesAccess = false), folder.copy(entries = emptyList()), folder.copy(filterOpen = true),
+            folder.copy(kindFilter = FileKind.IMAGE), folder.copy(section = FilesSection.DOWNLOADS),
+            folder.copy(section = FilesSection.TRASH), folder.copy(selectedInfoEntry = sampleEntries.first()),
+            folder.copy(listing = FilesListing.LOADING), folder.copy(listing = FilesListing.UNAVAILABLE),
+        )) {
+            unavailable(blocked.copy(menu = FilesMenu.LIBRARY))
+            unavailable(blocked.copy(selection = emptySet()))
+        }
+        val store = FilesStore(folder)
+        assertFalse(store.beginSelection())
+        for (change in listOf<() -> Unit>(
+            { store.replaceEntries(sampleEntries.map { it.copy() }) },
+            { store.navigateUp() },
+            { store.selectSection(FilesSection.DOWNLOADS) },
+            { store.setOpenDocumentMode(true) },
+        )) {
+            store.navigateToDirectory(folder.currentDirectoryPath)
+            store.replaceEntries(sampleEntries)
+            val row = store.uiState.value.entries.first()
+            assertTrue(store.toggleSelection(row))
+            store.openInfo(row)
+            assertFalse(store.cancelSelection())
+            store.closeInfo()
+            assertEquals(setOf(row), store.uiState.value.selection)
+            change()
+            assertNull(store.uiState.value.selection)
+        }
+        assertFalse(store.toggleSelection(sampleEntries.first()))
+        assertFalse(store.selectAll())
+    }
+
     // spec/app/files/index.md, "Story: Browse my storage"
     @Test
     fun browseStorageRequiresTheLiveNestedFolderAndTheSameMountedStorageRead() = runTest {

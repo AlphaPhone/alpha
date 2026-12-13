@@ -1580,7 +1580,7 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   {
     id: "live-files-tools", app: "Files", criterion: "Ask Alpha opens Files tools and identifies the menu without selecting a file",
-    initial: ({ has }) => has("Files tools") && has("All files") && has("Internal storage") && !has("Filter files"),
+    initial: ({ has }) => has("Files tools") && has("All files") && has("Downloads") && !has("Filter files"),
     steps: [
       { prompt: "Press Files tools", reply: /^Done\.$/, after: fileTools },
       { prompt: "What controls are visible", reply: /^Files tools\s+Visible controls include (?=.*Filter files)(?=.*New folder)/u, after: fileTools },
