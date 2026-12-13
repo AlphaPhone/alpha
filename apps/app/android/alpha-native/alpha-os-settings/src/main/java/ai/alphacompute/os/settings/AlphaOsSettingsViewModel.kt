@@ -455,7 +455,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun openUpdateInstallPermission() = updatesController.openInstallPermissionSettings()
 
-    fun openAndroidSystemUpdate() = updatesController.openAndroidSystemUpdate()
+    fun openAndroidSystemUpdate(shown: SystemUpdatesUiState, current: () -> Boolean) =
+        updatesController.openAndroidSystemUpdate(shown, current)
 
     fun requestRebootConfirmation() = updatesController.requestRebootConfirmation()
 

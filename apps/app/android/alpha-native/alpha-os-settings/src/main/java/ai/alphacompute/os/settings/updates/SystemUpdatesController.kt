@@ -35,6 +35,13 @@ import kotlinx.coroutines.launch
 
 private const val UPDATE_READ_FAILED = "Cannot read the current Alpha Core update. Reconnect to check its progress."
 
+// spec/app/settings/android.md, "Home and General offer to enable system updates only on a phone with a qualified updater"
+private fun CorePluginReply.offersAndroidUpdater(): Boolean {
+    val facts = result ?: return false
+    return ok && !disconnected && facts.bool("systemUpdaterAvailable") == true &&
+        (facts.get("fieldUpdaterEligible") == null || facts.bool("fieldUpdaterEligible") == false)
+}
+
 data class LocalDeviceBuildInfo(
     val settingsVersionName: String,
     val settingsVersionCode: Long,
@@ -114,7 +121,7 @@ enum class UpdateCheckStatus {
 
 interface SystemUpdatesDeviceAdapter {
     fun readLocalBuildInfo(): LocalDeviceBuildInfo
-    fun openAndroidSystemUpdateSettings(): Boolean
+    fun openRestartSettings(): Boolean
 }
 
 class AndroidSystemUpdatesDeviceAdapter(
@@ -138,16 +145,13 @@ class AndroidSystemUpdatesDeviceAdapter(
         )
     }
 
-    override fun openAndroidSystemUpdateSettings(): Boolean {
-        val primary = Intent("android.settings.SYSTEM_UPDATE_SETTINGS")
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (runCatching { appContext.startActivity(primary); true }.getOrDefault(false)) {
-            return true
-        }
-        val fallback = Intent(Settings.ACTION_DEVICE_INFO_SETTINGS)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return runCatching { appContext.startActivity(fallback); true }.getOrDefault(false)
-    }
+    override fun openRestartSettings(): Boolean = runCatching {
+        val intent = Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val target = appContext.packageManager.resolveActivity(intent, android.content.pm.PackageManager.MATCH_SYSTEM_ONLY)
+            ?.activityInfo ?: return@runCatching false
+        appContext.startActivity(intent.setClassName(target.packageName, target.name))
+        true
+    }.getOrDefault(false)
 }
 
 data class SystemUpdatesUiState(
@@ -178,6 +182,9 @@ data class SystemUpdatesUiState(
 ) {
     val busy: Boolean
         get() = loading || checkStatus == UpdateCheckStatus.CHECKING || installing || coordinatorState.pending
+
+    val showAndroidUpdater: Boolean
+        get() = loaded && brokerConnected && coreDiagnostics.systemUpdaterAvailable
 
     val installedCoreVersionCode: Long
         get() = coreDiagnostics.versionCode
@@ -394,7 +401,7 @@ class SystemUpdatesController(
             val coordState = readCoordinator()
 
             val diagObj = diagPlugin.result ?: SettingsJson.parseObject(diagRaw)
-            val factsObj = settingsFacts.result
+            val factsObj = settingsFacts.result?.takeIf { settingsFacts.ok && !settingsFacts.disconnected }
 
             val diagnostics = CoreDiagnosticsInfo(
                 appVersion = diagObj?.str("appVersion").orEmpty(),
@@ -405,7 +412,7 @@ class SystemUpdatesController(
                 sdkInt = diagObj?.int("sdkInt") ?: localBuild.sdkInt,
                 securityPatch = diagObj?.str("securityPatch").orEmpty(),
                 upstreamPin = diagObj?.str("upstreamPin").orEmpty(),
-                systemUpdaterAvailable = factsObj?.bool("systemUpdaterAvailable") == true,
+                systemUpdaterAvailable = settingsFacts.offersAndroidUpdater(),
                 bootCount = factsObj?.int("bootCount"),
             )
 
@@ -589,25 +596,38 @@ class SystemUpdatesController(
         }
     }
 
-    fun openAndroidSystemUpdate() {
-        if (actionJob?.isActive == true) return
+    // spec/app/settings/android.md, "Story: Change what only Android can change"
+    fun openAndroidSystemUpdate(shown: SystemUpdatesUiState, current: () -> Boolean) {
+        if (actionJob?.isActive == true || !shown.showAndroidUpdater || shown.busy ||
+            shown.rebootDialogVisible || shown.confirmingActivation != null || state.value !== shown || !current()
+        ) return
+        val owner = bridge.residentSession.value
         actionJob = scope.launch {
-            val reply = bridge.corePluginCall(
-                pluginName = "AlphaDevice",
-                method = "openSettings",
-                argsJson = SettingsJson.obj("page" to SettingsJson.quote("system-update")),
-            )
-            if (reply.ok || deviceAdapter.openAndroidSystemUpdateSettings()) {
-                _state.update {
-                    it.copy(
-                        statusMessage = "Opened Android System Update.",
-                        errorMessage = null,
-                    )
-                }
-            } else {
-                _state.update {
-                    it.copy(errorMessage = "Android System Update settings page is unavailable on this build.")
-                }
+            fun stillHere() = isActive && state.value === shown && bridge.residentSession.value === owner && current()
+            if (!stillHere()) return@launch
+            val reply = try {
+                val available = bridge.isPlatformConnected && bridge.corePluginCall("AlphaDevice", "settingsFacts").offersAndroidUpdater()
+                if (!stillHere()) return@launch
+                if (!available || !bridge.isPlatformConnected) null else bridge.corePluginCall(
+                    "AlphaDevice", "openSettings", SettingsJson.obj("page" to SettingsJson.quote("system-update")),
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            if (!isActive || bridge.residentSession.value !== owner) return@launch
+            val result = reply?.result?.takeIf { reply.ok && !reply.disconnected }
+            val opened = result?.str("status") == "opened" && result.str("page") == "system-update" && result.bool("specific") == true
+            _state.update {
+                if (it !== shown) it
+                else if (opened) it.copy(statusMessage = "Opened Android System Update.", errorMessage = null)
+                else it.copy(
+                    brokerConnected = bridge.isPlatformConnected && reply?.disconnected != true,
+                    coreDiagnostics = it.coreDiagnostics.copy(systemUpdaterAvailable = false),
+                    statusMessage = null,
+                    errorMessage = "Couldn’t open Android System Update.",
+                )
             }
         }
     }
@@ -623,7 +643,7 @@ class SystemUpdatesController(
     fun confirmReboot() {
         if (!_state.value.rebootDialogVisible) return
         _state.update { it.copy(rebootDialogVisible = false) }
-        val message = if (deviceAdapter.openAndroidSystemUpdateSettings()) {
+        val message = if (deviceAdapter.openRestartSettings()) {
             "Opened Android settings. Choose Restart there if an update is ready."
         } else {
             "Hold Power + Volume Up and choose Restart to finish applying updates."

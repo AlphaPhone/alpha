@@ -375,7 +375,14 @@ private fun AlphaSettingsNavApp(
                         }
                     },
                     onOpenInstallPermission = viewModel::openUpdateInstallPermission,
-                    onOpenAndroidSystemUpdate = viewModel::openAndroidSystemUpdate,
+                    onOpenAndroidSystemUpdate = {
+                        val visit = foregroundVisit()
+                        if (visit != null && navController.presents(entry)) {
+                            viewModel.openAndroidSystemUpdate(drawnUpdates) {
+                                foregroundVisit() === visit && navController.presents(entry)
+                            }
+                        }
+                    },
                     onRequestReboot = viewModel::requestRebootConfirmation,
                     onDismissReboot = viewModel::dismissRebootConfirmation,
                     onConfirmReboot = viewModel::confirmReboot,
