@@ -19,6 +19,7 @@ runs:
         sparse-checkout: |
           /packages/os/android/calendar/src/main/java/ai/eliza/plugins/calendar/CalendarEventGuard.java
           /packages/os/android/calendar/src/main/java/ai/eliza/plugins/calendar/read/CalendarSourceIdentity.java
+          /packages/os/android/calendar/src/main/java/ai/eliza/plugins/calendar/read/SelectedCalendarReader.java
           /packages/os/android/messages/src/main/java/ai/eliza/plugins/messages/MmsPdu.java
           /packages/os/android/messages/src/main/java/ai/eliza/plugins/messages/ReviewedSmsSendCore.java
           /packages/os/android/messages/src/main/java/ai/eliza/plugins/messages/SmsSendJournal.java
