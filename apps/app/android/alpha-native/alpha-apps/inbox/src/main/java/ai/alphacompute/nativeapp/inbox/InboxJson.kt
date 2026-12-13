@@ -2,7 +2,6 @@ package ai.alphacompute.nativeapp.inbox
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaGoogleConnect
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
-import java.util.UUID
 
 internal sealed interface MailJson {
     data class Obj(val map: Map<String, MailJson>) : MailJson
@@ -322,9 +321,8 @@ object InboxJsonCodec {
         "google.gmail.send",
     )
 
-    fun encodeConnectInitiateBody(returnState: String = UUID.randomUUID().toString()): String {
-        val safeState = returnState.trim().ifEmpty { UUID.randomUUID().toString() }
-        val redirectUrl = "${AlphaGoogleConnect.RETURN_BASE}?state=$safeState"
+    fun encodeConnectInitiateBody(): String {
+        val redirectUrl = AlphaGoogleConnect.newReturnUrl()
         val capsJson = DEFAULT_GOOGLE_CAPABILITIES.joinToString(",") { "\"$it\"" }
         return """{"capabilities":[$capsJson],"redirectUrl":"${BinderJsonCodec.escape(redirectUrl)}"}"""
     }

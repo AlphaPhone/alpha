@@ -23,6 +23,7 @@ public final class AlphaDayWidgetProvider extends AppWidgetProvider {
 
     private static final String KEY_SUMMARY_TITLE = "day_summary_title";
     private static final String KEY_SUMMARY_SUBTITLE = "day_summary_subtitle";
+    private static final String KEY_VISIBLE_META = "day_visible_meta";
 
     @Override public void onUpdate(Context context, AppWidgetManager manager, int[] appWidgetIds) {
         var views = buildViews(context);
@@ -54,12 +55,17 @@ public final class AlphaDayWidgetProvider extends AppWidgetProvider {
 
     /** Persists a bounded day-summary card headline and refreshes all active Alpha Day widgets. */
     public static void updateSummary(Context context, String title, String subtitle) {
+        updateSummary(context, title, subtitle, subtitle);
+    }
+
+    public static void updateSummary(Context context, String title, String subtitle, String displayMeta) {
         if (context == null) return;
         SharedPreferences.Editor editor = context
             .getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE)
             .edit();
         AlphaWidgetTheme.writeBoundedPref(editor, KEY_SUMMARY_TITLE, title, AlphaWidgetTheme.MAX_HEADLINE_CHARS);
         AlphaWidgetTheme.writeBoundedPref(editor, KEY_SUMMARY_SUBTITLE, subtitle, AlphaWidgetTheme.MAX_DETAIL_CHARS);
+        AlphaWidgetTheme.writeBoundedPref(editor, KEY_VISIBLE_META, displayMeta, AlphaWidgetTheme.MAX_DETAIL_CHARS);
         editor.apply();
         refreshAll(context);
     }
@@ -103,7 +109,7 @@ public final class AlphaDayWidgetProvider extends AppWidgetProvider {
                     : AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_day_widget_default_summary, "Nothing scheduled")
             )
         );
-        String meta = cache.getString(KEY_SUMMARY_SUBTITLE, null);
+        String meta = cache.getString(KEY_VISIBLE_META, null);
         views.setViewVisibility(R.id.alpha_day_weekday, View.GONE);
         views.setViewVisibility(R.id.alpha_day_date, View.GONE);
         if (meta != null && !meta.isBlank()) {

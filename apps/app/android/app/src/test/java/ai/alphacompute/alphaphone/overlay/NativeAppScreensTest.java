@@ -241,7 +241,7 @@ public final class NativeAppScreensTest {
             checkReview(layer, button("Date"));
             checkReview(layer, button("Time"));
         }
-        for (String name : List.of("To", "Cc", "Subject", "Write your message")) checkReview("inbox-compose", field(name));
+        for (String name : List.of("To", "Cc", "Subject", "Message")) checkReview("inbox-compose", field(name));
         for (String name : List.of("Name", "Instructions")) checkReview("workflows-editor", field(name));
         for (String name : List.of("Pass title", "Issuer", "Subtitle")) checkReview("wallet-add-pass", field(name));
         checkReview("signal-conversation", field("Signal message"));

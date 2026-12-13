@@ -530,13 +530,18 @@ public final class AlphaPlatformBrokerService extends Service {
             cb.asBinder().linkToDeath(died, 0);
             try {
                 if (!scope.current()) throw new SecurityException("Cloud account changed");
+                Runnable confirmGoogleReturn = null;
                 if (target.startsWith("/api/v1/subscriptions/checkout") || target.startsWith("/api/v1/subscriptions/portal")) {
                     BillingReturn.recordCheckoutCaller(caller);
-                } else if ("POST".equals(method) && "/api/v1/eliza/google/connect/initiate".equals(target)) {
-                    AlphaGoogleReturnActivity.recordConnectCaller(caller);
+                } else if ("POST".equals(method) && "/api/v1/eliza/google/connect/initiate".equals(target)
+                    && scope.owner instanceof CredentialPolicy.Custody.Active active) {
+                    confirmGoogleReturn = AlphaGoogleReturnActivity.begin(this, caller, active.ownerGeneration(), body);
                 }
-                return cloudRequests.sendOpened(call, origin, scope.custody, method, target, headers, body,
+                var outcome = cloudRequests.sendOpened(call, origin, scope.custody, method, target, headers, body,
                     binding.credentialId(), binding.billingSession());
+                if (confirmGoogleReturn != null && outcome instanceof CloudRequests.Answered answer
+                    && answer.status() == 200 && scope.current()) confirmGoogleReturn.run();
+                return outcome;
             } finally {
                 cb.asBinder().unlinkToDeath(died, 0);
             }
@@ -875,7 +880,7 @@ public final class AlphaPlatformBrokerService extends Service {
             JSONObject plugins = root.optJSONObject("plugins");
             JSONObject cloud = plugins == null ? null : plugins.optJSONObject("ElizaCloud");
             JSONArray routes = cloud == null ? null : cloud.optJSONArray("routes");
-            return routes == null ? null : routes.toString();
+            return routes == null ? null : DriveCloudRequest.brokerRoutes(routes, plugins.optJSONObject("AlphaDriveBroker"));
         } catch (IOException | JSONException unavailable) {
             return null;
         }

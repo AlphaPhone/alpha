@@ -35,7 +35,6 @@ public final class AlphaReturnRoutingTest {
     @Before
     public void setUp() {
         app = RuntimeEnvironment.getApplication();
-        AlphaGoogleReturnActivity.consumeConnectCaller();
     }
 
     @Test
@@ -110,10 +109,84 @@ public final class AlphaReturnRoutingTest {
             core,
             AlphaGoogleReturnActivity.resolveReturnPackage(null, false, false, false, false, false, false, core)
         );
+    }
 
-        AlphaGoogleReturnActivity.recordConnectCaller(nativeSettings);
-        assertEquals(nativeSettings, AlphaGoogleReturnActivity.consumeConnectCaller());
-        assertNull(AlphaGoogleReturnActivity.consumeConnectCaller());
+    private static final String LINK = "https://" + BuildConfig.CLOUD_APP_LINK_HOST + "/alphaphone/connect/return";
+
+    private static Uri request(String state) {
+        return Uri.parse(LINK + "?state=" + state);
+    }
+
+    private static Intent returned(String state) {
+        return new Intent(Intent.ACTION_VIEW, Uri.parse(LINK + "#state=" + state + "&result=connected&connectionId=fixture"));
+    }
+
+    @Test public void aManagedBrowserReturnRequiresTheSameOriginAndConfirmedVisit() throws Exception {
+        String inbox = AlphaBillingReturnActivity.NATIVE_INBOX_PACKAGE;
+        String state = "0123456789_abcdefghijklmnopqrstuvwxyz-ABCDE";
+        android.provider.Settings.Global.putInt(app.getContentResolver(), android.provider.Settings.Global.BOOT_COUNT, 11);
+        byte[] body = new org.json.JSONObject().put("redirectUrl", request(state).toString()).toString()
+            .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        Runnable confirm = AlphaGoogleReturnActivity.begin(app, inbox, 9, body);
+        assertNotNull(confirm);
+        long now = android.os.SystemClock.elapsedRealtime();
+        assertNull(AlphaGoogleReturnActivity.consume(app, returned(state), 9, 11, now));
+        confirm.run();
+        var stored = app.getSharedPreferences("google-return-visits", Application.MODE_PRIVATE).getString(inbox, "");
+        assertFalse(stored.isEmpty());
+        assertFalse(stored.contains(state));
+        assertFalse(stored.contains("https"));
+        for (String wrong : new String[] {
+            "https://other.example/alphaphone/connect/return",
+            LINK.replace("https:", "http:"), LINK + "/extra", LINK + "?state=" + state
+        }) {
+            var foreign = new Intent(Intent.ACTION_VIEW, Uri.parse(wrong + "#state=" + state + "&result=failed"));
+            assertNull(AlphaGoogleReturnActivity.consume(app, foreign, 9, 11, now));
+        }
+        var failed = new Intent(Intent.ACTION_VIEW, Uri.parse(LINK + "#state=" + state + "&result=failed"));
+        assertEquals(inbox, AlphaGoogleReturnActivity.consume(app, failed, 9, 11, now));
+        assertNull(AlphaGoogleReturnActivity.consume(app, returned(state), 9, 11, now));
+    }
+
+    @Test public void independentGoogleReturnsReopenTheirOwnAppOnceAndPreserveSetup() {
+        String settings = AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE;
+        String inbox = AlphaBillingReturnActivity.NATIVE_INBOX_PACKAGE;
+        String first = "A".repeat(43), second = "B".repeat(43);
+        AlphaGoogleReturnActivity.reserve(app, settings, 3, request(first), 5, 100).run();
+        AlphaGoogleReturnActivity.reserve(app, inbox, 3, request(second), 5, 101).run();
+        var resumed = new android.content.ContextWrapper(app);
+        assertEquals(settings, AlphaGoogleReturnActivity.consume(resumed, returned(first), 3, 5, 102));
+        assertNull(AlphaGoogleReturnActivity.consume(resumed, returned(first), 3, 5, 103));
+        var denied = new Intent(Intent.ACTION_VIEW, Uri.parse(LINK + "#state=" + second + "&result=denied"));
+        assertEquals(inbox, AlphaGoogleReturnActivity.consume(resumed, denied, 3, 5, 104));
+        assertNull(AlphaGoogleReturnActivity.consume(resumed, denied, 3, 5, 105));
+        assertEquals("account", AlphaGoogleReturnActivity.returnIntent(app, settings, false).getStringExtra(settings + ".EXTRA_ROUTE"));
+        assertEquals(AlphaBillingReturnActivity.ACTION_WELCOME_SETUP,
+            AlphaGoogleReturnActivity.returnIntent(app, settings, true).getAction());
+        assertFalse(AlphaGoogleReturnActivity.returnIntent(app, inbox, false).hasExtra(settings + ".EXTRA_ROUTE"));
+    }
+
+    @Test public void aSupersededOrUnconfirmedGoogleVisitNeverSelectsTheNewerCaller() {
+        String settings = AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE;
+        String first = "C".repeat(43), second = "D".repeat(43);
+        Runnable old = AlphaGoogleReturnActivity.reserve(app, settings, 3, request(first), 5, 100);
+        Runnable latest = AlphaGoogleReturnActivity.reserve(app, settings, 3, request(second), 5, 101);
+        assertNull(AlphaGoogleReturnActivity.consume(app, returned(second), 3, 5, 102));
+        latest.run();
+        old.run();
+        assertNull(AlphaGoogleReturnActivity.consume(app, returned(first), 3, 5, 103));
+        assertNull(AlphaGoogleReturnActivity.consume(app, returned(second), 4, 5, 104));
+        assertNull(AlphaGoogleReturnActivity.consume(app, returned(second), 3, 6, 105));
+        assertNull(AlphaGoogleReturnActivity.consume(app, returned(second).addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY), 3, 5, 106));
+        var repeated = new Intent(Intent.ACTION_VIEW, Uri.parse(LINK + "#state=" + second + "&result=failed&state=" + second));
+        assertNull(AlphaGoogleReturnActivity.consume(app, repeated, 3, 5, 107));
+        assertEquals(settings, AlphaGoogleReturnActivity.consume(app, returned(second), 3, 5, 108));
+        latest.run();
+        assertNull(AlphaGoogleReturnActivity.consume(app, returned(second), 3, 5, 109));
+        assertNull(AlphaGoogleReturnActivity.reserve(app, "other", 3, request(first), 5, 110));
+        assertNull(AlphaGoogleReturnActivity.reserve(app, settings, 3, Uri.parse(LINK), 5, 111));
+        AlphaGoogleReturnActivity.reserve(app, settings, 3, request(first), 5, 112).run();
+        assertNull(AlphaGoogleReturnActivity.consume(app, returned(first), 3, 5, 600_112));
     }
 
     @Test

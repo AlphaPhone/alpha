@@ -90,6 +90,7 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
 
         internal fun shortcutRoute(page: String?, theme: String?): String? = when {
             DevicePrivacyRoute.matches(page) -> DevicePrivacyRoute.ROUTE
+            page == "google" -> AlphaSettingsRoute.ACCOUNT
             !page.isNullOrBlank() -> AlphaSettingsRoute.normalize(page)
             AlphaThemeMode.fromId(theme) != null -> AlphaSettingsRoute.THEMES
             else -> null
@@ -100,6 +101,7 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
     private lateinit var devicePrivacyController: DevicePrivacyController
     private var requestedRoute by mutableStateOf<String?>(null)
     private var routeRequestNonce by mutableIntStateOf(0)
+    private var driveFocusRequest by mutableStateOf<Int?>(null)
     private val routeFrames = SettingsRouteFrames<NavBackStackEntry>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -142,6 +144,8 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
                     foregroundVisit = { foregroundVisitToken },
                     requestedRoute = requestedRoute,
                     routeRequestNonce = routeRequestNonce,
+                    driveFocusRequest = driveFocusRequest,
+                    onDriveFocusHandled = { if (driveFocusRequest == it) driveFocusRequest = null },
                     routeFrames = routeFrames,
                     onRouteRendered = ::routeRendered,
                     onRouteChanged = {
@@ -187,12 +191,15 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
     }
 
     private fun applyLaunchIntent(launchIntent: Intent?) {
-        shortcutRoute(
-            launchIntent?.getStringExtra(EXTRA_ROUTE),
-            launchIntent?.getStringExtra(EXTRA_THEME),
-        )?.let { route ->
+        val page = launchIntent?.getStringExtra(EXTRA_ROUTE)
+        shortcutRoute(page, launchIntent?.getStringExtra(EXTRA_THEME))?.let { route ->
             requestedRoute = route
             routeRequestNonce += 1
+        }
+        // Navigation only. The owner still chooses the level of access and confirms in Google.
+        driveFocusRequest = routeRequestNonce.takeIf {
+            page == "google" || (page == AlphaSettingsRoute.ACCOUNT &&
+                launchIntent?.getBooleanExtra("ai.alphacompute.os.settings.FOCUS_GOOGLE_DRIVE", false) == true)
         }
     }
 }
@@ -204,6 +211,8 @@ private fun AlphaSettingsNavApp(
     foregroundVisit: () -> Any?,
     requestedRoute: String?,
     routeRequestNonce: Int,
+    driveFocusRequest: Int?,
+    onDriveFocusHandled: (Int) -> Unit,
     routeFrames: SettingsRouteFrames<NavBackStackEntry>,
     onRouteRendered: (NavBackStackEntry, () -> SettingsScreenFrame?) -> Unit,
     onRouteChanged: () -> Unit,
@@ -297,6 +306,8 @@ private fun AlphaSettingsNavApp(
                 PlanSwitchDialog(reviewed.planSwitch, viewModel::decidePlanSwitch, viewModel::leaveBilling)
                 AccountBillingScreen(
                     state = reviewed,
+                    driveFocusRequest = driveFocusRequest,
+                    onDriveFocusHandled = onDriveFocusHandled,
                     onBack = back,
                     onRefresh = viewModel::refreshAccountBilling,
                     onOpenSignIn = viewModel::openAccountSignIn,

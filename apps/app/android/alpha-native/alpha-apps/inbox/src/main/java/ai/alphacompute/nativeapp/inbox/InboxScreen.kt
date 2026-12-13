@@ -735,10 +735,11 @@ private fun InboxSenderAvatar(
     val resolved = remember(from, displayName) {
         InboxSenderAvatarPalette.resolve(rawFrom = from, displayName = displayName)
     }
-    var loadedAvatar by remember(from, allowRemoteLogos) {
+    val revision = avatarLoader.contactRevision
+    var loadedAvatar by remember(avatarLoader, revision, from, allowRemoteLogos) {
         mutableStateOf(avatarLoader.peek(from, allowRemoteLogos))
     }
-    LaunchedEffect(from, allowRemoteLogos) {
+    LaunchedEffect(avatarLoader, revision, from, allowRemoteLogos) {
         loadedAvatar = avatarLoader.load(from, allowRemoteLogos)
     }
 
@@ -2204,7 +2205,7 @@ private fun InboxComposeView(
             ) {
                 if (draft.bodyText.isEmpty()) {
                     Text(
-                        text = INBOX_BODY,
+                        text = "Write your message",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

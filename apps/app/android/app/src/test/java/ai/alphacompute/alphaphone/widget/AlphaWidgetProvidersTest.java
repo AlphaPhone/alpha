@@ -255,6 +255,49 @@ public final class AlphaWidgetProvidersTest {
     }
 
     @Test
+    public void homeKeepsRealSummariesAndDoesNotPresentSyncErrorsAsContent() {
+        FrameLayout parent = new FrameLayout(app);
+        AlphaMailWidgetProvider.updateSummary(app, "Team review", "Riley", 10, "More results");
+        var mail = AlphaMailWidgetProvider.buildViews(app).apply(app, parent);
+        assertEquals("10+", ((TextView) mail.findViewById(R.id.alpha_mail_badge)).getText().toString());
+        assertEquals(View.VISIBLE, mail.findViewById(R.id.alpha_mail_sender).getVisibility());
+        assertEquals(View.GONE, mail.findViewById(R.id.alpha_mail_status).getVisibility());
+        AlphaMailWidgetProvider.showUnavailable(app);
+        AlphaMailWidgetProvider.buildViews(app).reapply(app, mail);
+        assertEquals("Open Inbox", ((TextView) mail.findViewById(R.id.alpha_mail_subject)).getText().toString());
+        assertEquals(View.GONE, mail.findViewById(R.id.alpha_mail_badge).getVisibility());
+        assertEquals(View.GONE, mail.findViewById(R.id.alpha_mail_sender).getVisibility());
+        assertEquals(View.GONE, mail.findViewById(R.id.alpha_mail_status).getVisibility());
+        AlphaMailWidgetProvider.updateSummary(app, "Inbox clear", "No unread mail", 0, "Synced");
+        AlphaMailWidgetProvider.buildViews(app).reapply(app, mail);
+        assertEquals("Inbox clear", ((TextView) mail.findViewById(R.id.alpha_mail_subject)).getText().toString());
+        assertEquals(View.GONE, mail.findViewById(R.id.alpha_mail_sender).getVisibility());
+        assertEquals(View.GONE, mail.findViewById(R.id.alpha_mail_status).getVisibility());
+
+        AlphaDayWidgetProvider.updateSummary(app, null, "Schedule incomplete", null);
+        var day = AlphaDayWidgetProvider.buildViews(app).apply(app, parent);
+        assertEquals(View.GONE, day.findViewById(R.id.alpha_day_meta).getVisibility());
+        AlphaDayWidgetProvider.updateSummary(app, "Lunch", "12:30 PM - Reminders unavailable", "12:30 PM");
+        AlphaDayWidgetProvider.buildViews(app).reapply(app, day);
+        assertEquals("12:30 PM", ((TextView) day.findViewById(R.id.alpha_day_meta)).getText().toString());
+        assertEquals(View.VISIBLE, day.findViewById(R.id.alpha_day_meta).getVisibility());
+        AlphaCommsWidgetProvider.updateSummary(app, "Family", "Messages, Telegram, Signal", 3, "Partial");
+        var comms = AlphaCommsWidgetProvider.buildViews(app).apply(app, parent);
+        assertEquals("3+", ((TextView) comms.findViewById(R.id.alpha_comms_badge)).getText().toString());
+        assertEquals(View.GONE, comms.findViewById(R.id.alpha_comms_status).getVisibility());
+        assertEquals(View.GONE, comms.findViewById(R.id.alpha_comms_detail).getVisibility());
+        AlphaCommsWidgetProvider.updateSummary(app, "Messages", "Messages (1)", 1, "Live");
+        AlphaCommsWidgetProvider.buildViews(app).reapply(app, comms);
+        assertEquals("Messages", ((TextView) comms.findViewById(R.id.alpha_comms_headline)).getText().toString());
+        assertEquals("1", ((TextView) comms.findViewById(R.id.alpha_comms_badge)).getText().toString());
+        assertEquals(View.GONE, comms.findViewById(R.id.alpha_comms_detail).getVisibility());
+        assertEquals(AlphaWidgetTheme.NATIVE_MESSAGES_PACKAGE,
+            AlphaCommsWidgetProvider.resolveTarget(cache, pkg -> true, activity -> true).packageName());
+        assertEquals("99+", AlphaWidgetTheme.formatUnreadBadge(121, true));
+        assertEquals("", AlphaWidgetTheme.formatUnreadBadge(0, true));
+    }
+
+    @Test
     public void allSixMinimalWidgetsInflateCleanlyThroughRemoteViewsAndBindStructuredFields() {
         FrameLayout parent = new FrameLayout(app);
 

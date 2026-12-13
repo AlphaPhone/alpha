@@ -58,6 +58,76 @@ class InboxLogicTest {
         }
     }
 
+    private fun readWithLabelRefusal(
+        refusal: CloudResponseFrame,
+        onDispatch: Boolean = false,
+    ): FakeCloudProbe = FakeCloudProbe { frame ->
+        val card = """{"id":"m1","threadId":"t1","subject":"google_reauth_required",
+            "labels":["INBOX","UNREAD"],"metadata":{"historyId":"123"}}"""
+        val body = when {
+            frame.path == AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS ->
+                """[{"connected":true,"connectionId":"fixture","grantedCapabilities":["google.gmail.manage"]}]"""
+            frame.path == AlphaCloudBrokerContract.PATH_GMAIL_SEARCH -> """{"messages":[$card]}"""
+            frame.path == AlphaCloudBrokerContract.PATH_GMAIL_THREAD ->
+                """{"messages":[{"message":$card,"bodyText":"A sample with google_reauth_required"}]}"""
+            onDispatch && frame.path == AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS ->
+                mailReceipt(frame.mailOperationId(), "mark-read", "prepared")
+            else -> return@FakeCloudProbe refusal.copy(callId = frame.callId)
+        }
+        CloudResponseFrame(frame.callId, 200, body)
+    }
+
+    @Test
+    fun readingDoesNotDependOnALabelWriteSessionAndMailCannotImpersonateAnAuthError() = runTest {
+        for (refusal in listOf(
+            CloudResponseFrame("fixture", 0, "", "reauth-required"),
+            CloudResponseFrame("fixture", 403, """{"error":"access_denied","reason":"capability_missing"}"""),
+        )) for (dispatch in listOf(false, true)) {
+            val probe = readWithLabelRefusal(refusal, dispatch)
+            val store = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence())
+            assertTrue(store.refreshAll())
+            assertTrue(store.openMessage("m1"))
+            val shown = store.uiState.value
+            assertEquals("fixture", shown.activeAccountId)
+            assertEquals("m1", shown.selectedMessageId)
+            assertEquals("A sample with google_reauth_required", shown.threadMessages.single().bodyText)
+            assertTrue(shown.messages.single().isUnread)
+            assertEquals(InboxConnectionStatus.CONNECTED, shown.connectionStatus)
+            val writes = probe.requests.filter { it.method == "POST" }
+            assertEquals(if (dispatch) 2 else 1, writes.size)
+            assertEquals(AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS, writes.first().path)
+            if (dispatch) {
+                assertEquals(AlphaCloudBrokerContract.dispatchOperationPath(writes.first().mailOperationId()), writes.last().path)
+            }
+        }
+    }
+
+    @Test
+    fun actualRevocationOrChangedOwnerStillRetiresTheReadWithoutRetryOrCacheFallback() = runTest {
+        for (refusal in listOf(
+            CloudResponseFrame("fixture", 409, """{"error":"google_reauth_required"}"""),
+            CloudResponseFrame("fixture", 403, """{"error":"access_denied","reason":"google_account_changed"}"""),
+            CloudResponseFrame("fixture", 403, "{}"),
+            CloudResponseFrame("fixture", 401, "{}"),
+            CloudResponseFrame("fixture", 0, "", "sign-in-required"),
+            CloudResponseFrame("fixture", 0, "", "mail-lease-upgrade-required"),
+        )) {
+            val cache = InMemoryInboxCachePersistence()
+            val probe = readWithLabelRefusal(refusal)
+            val store = InboxStore(InboxCloudClient(probe), cache)
+            assertTrue(store.refreshAll())
+            assertFalse(store.openMessage("m1"))
+            assertEquals(InboxConnectionStatus.REAUTH_REQUIRED, store.uiState.value.connectionStatus)
+            assertTrue(store.uiState.value.threadMessages.isEmpty())
+            assertTrue(cache.loadAccounts().isEmpty())
+            assertNull(cache.loadMessageBody("fixture", "m1"))
+            assertEquals(1, probe.requests.count { it.method == "POST" })
+            val get = FakeCloudProbe { refusal.copy(callId = it.callId) }
+            assertEquals(CloudCallResult.ReauthRequired, InboxCloudClient(get).readThreadOrMessage("fixture", "m1", "t1"))
+            assertEquals(listOf(AlphaCloudBrokerContract.PATH_GMAIL_THREAD), get.requests.map { it.path })
+        }
+    }
+
     @Test
     fun mailtoIntentParserDecodesRecipientsSubjectCcAndBody() {
         val draft = MailtoIntentParser.parse(
@@ -241,7 +311,11 @@ class InboxLogicTest {
     fun aMessageQuotingAGoogleErrorIsNotARevokedGrant() {
         val message = CloudResponseFrame("read", 200, """{"bodyText":"google_reauth_required"}""")
         assertFalse(message.isReauthError)
-        assertTrue(message.copy(bodyJson = """{"error":"google_reauth_required"}""").isReauthError)
+        assertFalse(message.copy(bodyJson = """{"messages":[{"error":"google_reauth_required"}]}""").isReauthError)
+        assertFalse(message.copy(status = 503).isReauthError)
+        val denied = message.copy(bodyJson = """{"error":"google_reauth_required"}""")
+        assertTrue(denied.isReauthError)
+        assertEquals(CloudCallResult.ReauthRequired, denied.labelFailure())
         assertTrue(message.copy(status = 403).isReauthError)
     }
 
@@ -1015,6 +1089,12 @@ class InboxLogicTest {
         assertEquals(true, act(compose, "To", ScreenInput.Fill("owner@example.org")))
         assertEquals(false, actions.perform(assistant, frame(compose), field.id, ScreenInput.Fill("stale")))
         assertEquals(true, act(compose, "Cc", ScreenInput.Fill("team@example.org")))
+        val addressed = requireNotNull(store.uiState.value.composeDraft)
+        assertEquals(true, act(compose, "Subject", ScreenInput.Fill("test input")))
+        assertEquals(addressed.copy(subject = "test input"), store.uiState.value.composeDraft)
+        assertEquals(true, act(compose, "Message", ScreenInput.Fill("Hey this is a test email")))
+        assertEquals(addressed.copy(subject = "test input", bodyText = "Hey this is a test email"), store.uiState.value.composeDraft)
+        assertNull(store.uiState.value.pendingComposeDraft)
         assertEquals(true, act(compose, "Subject", ScreenInput.Fill("Invoice")))
         assertEquals(true, act(compose, INBOX_BODY, ScreenInput.Fill("Hello\nTeam")))
         assertEquals(
@@ -1185,7 +1265,7 @@ class InboxLogicTest {
 
     @Test
     fun googleConnectInitiateRequestsAllGmailAndCalendarCapabilitiesWithReturnRedirect() {
-        val body = InboxJsonCodec.encodeConnectInitiateBody("state-42")
+        val body = InboxJsonCodec.encodeConnectInitiateBody()
         for (capability in listOf(
             "google.basic_identity",
             "google.calendar.read",
@@ -1198,7 +1278,12 @@ class InboxLogicTest {
         )) {
             assertTrue(body.contains("\"$capability\""))
         }
-        assertTrue(body.contains("\"redirectUrl\":\"https://cloud.alphaphone.dev/alphaphone/connect/return?state=state-42\""))
+        val base = "https://cloud.alphaphone.dev/alphaphone/connect/return?state="
+        val redirect = Regex(Regex.escape(base) + "[A-Za-z0-9_-]{43}" + '"')
+        assertTrue(redirect.containsMatchIn(body))
+        val next = InboxJsonCodec.encodeConnectInitiateBody()
+        assertTrue(redirect.containsMatchIn(next))
+        assertFalse(body == next)
         assertEquals("ai.alphacompute.os.settings", InboxActivity.OS_SETTINGS_PACKAGE)
         assertEquals("ai.alphacompute.os.settings.OPEN", InboxActivity.ACTION_OS_SETTINGS_OPEN)
         assertEquals("account", InboxActivity.OS_SETTINGS_ROUTE_ACCOUNT)

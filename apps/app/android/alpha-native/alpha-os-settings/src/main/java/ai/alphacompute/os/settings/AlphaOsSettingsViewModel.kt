@@ -372,6 +372,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     fun refreshAccountBilling() = accountController.refresh(force = true)
 
     fun onSettingsResumed() {
+        client.refreshAppearance()
         _seeScreenEnabled.value = AlphaThemeProvider.resolvePersistedSeeScreenEnabled(settingsPrefs)
         viewModelScope.launch(Dispatchers.IO) {
             _askBeforeActingEnabled.value = AlphaAskFirstChoice.resolve(choicesStore)

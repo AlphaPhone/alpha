@@ -370,9 +370,13 @@ into `to` and names without addresses into `toContacts` for lookup on
 the phone. On the Inbox page with Compose available, an explicit new
 draft for one address can select only that draft action for the same
 address. A masked reference stays masked until the host resolves it.
-A quoted email title or body names the Subject or
-Message field only when both are present in the open draft. Sending
-still requires the owner's review in Inbox.
+An email title or subject names Subject, and email text or body names
+Message. The open draft must show exactly one enabled field of each
+name. The owner can give one literal value in straight or curly double
+quotes or as simple unquoted text. Ambiguous or combined instructions
+select no edit. A native field change still needs the owner's review
+and replaces only that field. Sending stays a separate action in Inbox
+that requires the owner's review.
 
 Nearby searches use the phone's current location and leave the results in
 the conversation. The nearest place is the first match in distance order.

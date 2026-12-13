@@ -8,8 +8,6 @@ import ai.alphacompute.nativeui.components.SettingsCardGroup
 import ai.alphacompute.nativeui.components.SettingsInfoBanner
 import ai.alphacompute.nativeui.components.SettingsRadioRow
 import ai.alphacompute.nativeui.components.SettingsSectionHeader
-import ai.alphacompute.nativeui.components.StatusPill
-import ai.alphacompute.nativeui.components.StatusTone
 import ai.alphacompute.nativeui.theme.AlphaTheme
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.AlphaThemePalette
@@ -17,11 +15,10 @@ import ai.alphacompute.nativeui.theme.AlphaThemeRegistry
 import ai.alphacompute.nativeui.theme.hexColor
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,7 +26,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -44,7 +40,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 private const val MATERIAL_ROW = "dynamic_group"
@@ -61,13 +60,6 @@ internal fun ThemesAndNavState.overlaySummary(): String {
     else "Android could not confirm this theme for ${missing.joinToString { it.displayName }}."
 }
 
-/**
- * Screen 5: Themes & Navigation - Android Wallpaper & Style inspired selector offering
- * Material You Dynamic Color + all 6 curated full-OS OKLCH theme packs (switching live!),
- * RRO overlay target chips (`SystemUI`, `Launcher3`, `Settings`, `framework-res`), and
- * Stock Android Gestures vs Focused Home & Back selector.
- */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ThemesScreen(
     state: ThemesAndNavState,
@@ -89,10 +81,6 @@ internal fun ThemesScreen(
         onNavigateBack = onBack,
         listState = choices.listState,
     ) {
-        item(key = "dynamic_header") {
-            SettingsSectionHeader(title = "System dynamic color")
-        }
-
         item(key = MATERIAL_ROW) {
             SettingsCardGroup {
                 item {
@@ -146,56 +134,15 @@ internal fun ThemesScreen(
             }
         }
 
-        item(key = "rro_header") {
-            SettingsSectionHeader(title = "System overlays")
-        }
-
-        item(key = "rro_group") {
-            SettingsCardGroup {
-                item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = "System appearance",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            if (state.rroTargets.isNotEmpty()) {
-                                StatusPill(
-                                    label = "${state.activeSystemOverlayCount}/${state.rroTargets.size} active",
-                                    tone = if (state.rroTargets.all { it.activeOnSystem }) StatusTone.Ok else StatusTone.Warn,
-                                )
-                            }
-                        }
-                        if (state.rroTargets.isNotEmpty()) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                state.rroTargets.forEach { target ->
-                                    StatusPill(
-                                        label = target.displayName,
-                                        tone = if (target.activeOnSystem) StatusTone.Active else StatusTone.Neutral,
-                                    )
-                                }
-                            }
-                        }
-                        Text(
-                            text = state.overlaySummary(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
+        state.appearanceNotice?.let { notice ->
+            item(key = "theme_status") {
+                SettingsInfoBanner(
+                    icon = Icons.Rounded.Info,
+                    text = if (state.failedTheme == null && state.rroTargets.any { !it.activeOnSystem }) {
+                        state.overlaySummary()
+                    } else notice,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
             }
         }
 
@@ -217,13 +164,6 @@ internal fun ThemesScreen(
                     }
                 }
             }
-        }
-
-        item(key = "themes_footer") {
-            SettingsInfoBanner(
-                icon = Icons.Rounded.Info,
-                text = "System appearance and navigation changes depend on Android support.",
-            )
         }
 
         item(key = "themes_bottom") {
@@ -280,19 +220,12 @@ private fun ThemePackCard(
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = palette.mode.displayName,
-                    modifier = titleModifier,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = if (palette.isDark) "Dark · OKLCH" else "Light · OKLCH",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            Text(
+                text = palette.mode.displayName,
+                modifier = titleModifier,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
         }
     }
 }

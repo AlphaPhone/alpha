@@ -1,5 +1,9 @@
 package ai.alphacompute.nativeapp.files.drive
 
+import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
+import ai.alphacompute.nativeapp.common.ui.rememberAppBarOwnerInsets
+import ai.alphacompute.nativeapp.files.FilesOrganizer
+import ai.alphacompute.nativeapp.files.R
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -15,6 +19,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -36,6 +42,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -60,16 +67,82 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import android.text.format.Formatter
+import java.time.Instant
 import java.time.ZonedDateTime
 import kotlinx.coroutines.delay
+
+// spec/app/drive/index.md, "Story: Browse my Google Drive"
+internal data class DriveAccessPrompt(
+    val text: String,
+    val loading: Boolean,
+    val action: String = "Account settings",
+    val retryOnly: Boolean = false,
+)
+
+internal fun driveAccessPrompt(state: DriveState?, connecting: Boolean): DriveAccessPrompt? = when {
+    state == null && connecting -> DriveAccessPrompt("Connecting to Alpha…", true)
+    state == null -> DriveAccessPrompt("Alpha isn’t ready", false, "Account settings")
+    state.account != null -> null
+    state.busy -> DriveAccessPrompt("Checking Drive access…", true)
+    state.accounts.isNotEmpty() -> null
+    state.retryAccounts -> DriveAccessPrompt("Couldn’t reach Drive.", false, "Try again", retryOnly = true)
+    state.message != null -> DriveAccessPrompt(state.message, false)
+    state.linkedEmails.isNotEmpty() -> DriveAccessPrompt(
+        state.linkedEmails.singleOrNull() ?: "Choose a linked Google account in Settings.",
+        false, "Allow Drive access",
+    )
+    else -> DriveAccessPrompt("Connect a Google account to see your files.", false, "Connect Google")
+}
+
+@Composable
+private fun DriveAccessPanel(prompt: DriveAccessPrompt, retry: () -> Unit, settings: () -> Unit) {
+    Column(Modifier.fillMaxSize().windowInsetsPadding(rememberAppBarOwnerInsets(Unit))) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+            AlphaEditorialTitle("Drive", Modifier.weight(1f))
+            if (!prompt.loading && !prompt.retryOnly) {
+                IconButton(onClick = retry) { Icon(Icons.Rounded.Refresh, contentDescription = "Refresh") }
+            }
+        }
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+        ) {
+            if (prompt.loading) {
+                CircularProgressIndicator(Modifier.size(28.dp))
+            } else {
+                Icon(
+                    painterResource(R.drawable.ic_drive_foreground),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(84.dp),
+                )
+            }
+            Text(
+                prompt.text,
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyLarge,
+                textAlign = TextAlign.Center,
+            )
+            if (!prompt.loading) {
+                Button(onClick = if (prompt.retryOnly) retry else settings, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(prompt.action)
+                }
+            }
+        }
+    }
+}
 
 @Composable
 internal fun DriveScreen(store: DriveStore?, connecting: Boolean, retry: () -> Unit, settings: () -> Unit) {
@@ -78,36 +151,26 @@ internal fun DriveScreen(store: DriveStore?, connecting: Boolean, retry: () -> U
             Modifier.safeDrawingPadding().imePadding().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (store == null) {
-                Text("Drive", style = MaterialTheme.typography.headlineMedium)
-                if (connecting) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text("Checking your Alpha account…")
-                } else {
-                    Text("Connect to Alpha to access Drive.")
-                    Button(onClick = retry) { Text("Retry") }
-                    TextButton(onClick = settings) { Text("Account settings") }
-                }
+            val shown = store?.state?.collectAsState()?.value
+            if (store != null && shown != null) {
+                BackHandler(shown.canGoBack || shown.writing) { store.back(shown) }
+            }
+            val prompt = driveAccessPrompt(shown, connecting)
+            if (prompt != null) {
+                DriveAccessPanel(prompt, { if (store == null) retry() else store.connect() }, settings)
                 return@Column
             }
-            val state by store.state.collectAsState()
-            val shown = state
+            if (store == null || shown == null) return@Column
             val account = shown.account
-            BackHandler(shown.canGoBack || shown.writing) { store.back(shown) }
             if (account == null) {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Drive", style = MaterialTheme.typography.headlineMedium)
-                    if (shown.busy) {
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                    } else {
-                        Text(shown.message ?: if (shown.accounts.isEmpty()) "Connect a Google account with Drive read access in Settings."
-                        else "Choose a Google account")
-                        shown.accounts.forEach { item ->
-                            Button(onClick = { store.choose(shown, item) }) { Text(item.email) }
-                        }
-                        TextButton(onClick = store::connect) { Text("Refresh") }
-                        TextButton(onClick = settings) { Text("Account settings") }
+                    Text(shown.message ?: "Choose a Google account")
+                    shown.accounts.forEach { item ->
+                        Button(onClick = { store.choose(shown, item) }) { Text(item.email) }
                     }
+                    TextButton(onClick = store::connect) { Text("Refresh") }
+                    TextButton(onClick = settings) { Text("Account settings") }
                 }
                 return@Column
             }
@@ -163,11 +226,14 @@ private fun DriveHeader(state: DriveState, store: DriveStore, settings: () -> Un
                     .clickable(enabled = !state.writing && !state.undo) { menu = true },
                 verticalArrangement = Arrangement.Center,
             ) {
-                Text(state.selected?.name ?: "Drive", style = MaterialTheme.typography.titleLarge,
+                Text(if (state.preview != null) state.selected?.name ?: "Drive" else "Drive", style = MaterialTheme.typography.titleLarge,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val tier = if (account.writable) "" else " · Read only"
-                Text(account.email + tier + "  ▾", style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(account.email, modifier = Modifier.weight(1f, fill = false),
+                        style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (account.writable) "  ▾" else " · Read only  ▾",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 state.accounts.forEach { item ->
@@ -333,12 +399,13 @@ private fun DriveBrowser(state: DriveState, store: DriveStore) {
                     Column(Modifier.weight(1f).padding(8.dp)) {
                         Text((if (item.starred) "★ " else "") + item.name, maxLines = if (grid) 3 else 2,
                             overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                        Text(if (item.folder) "Folder" else item.size?.let { displaySize(it) } ?: item.mime.substringAfterLast('.'),
-                            style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (item.folder) item.fileType() else item.size?.let { displaySize(it) } ?: item.fileType(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (state.selection.isNotEmpty()) {
                         Text(if (chosen) "✓" else "○", Modifier.padding(end = 12.dp))
-                    } else if (!location.drives) {
+                    } else if (item.folder && !item.trashed && !location.drives) {
                         IconButton(onClick = { store.open(state, item, details = true) }, enabled = !state.busy) {
                             Icon(Icons.Rounded.Info, "Details for " + item.name)
                         }
@@ -357,14 +424,39 @@ private fun DriveBrowser(state: DriveState, store: DriveStore) {
 @Composable
 private fun displaySize(bytes: Long) = Formatter.formatShortFileSize(LocalContext.current, bytes)
 
+internal fun DriveEntry.fileType(): String = when {
+    folder -> "Folder"
+    mime == "application/vnd.google-apps.document" -> "Google Docs"
+    mime == "application/vnd.google-apps.spreadsheet" -> "Google Sheets"
+    mime == "application/vnd.google-apps.presentation" -> "Google Slides"
+    mime == "application/vnd.google-apps.drawing" -> "Google Drawings"
+    mime == "application/pdf" -> "PDF"
+    mime == "text/plain" -> "Plain text"
+    mime == "text/csv" -> "CSV"
+    mime == "text/html" || mime == "application/xhtml+xml" -> "HTML"
+    mime == "application/json" -> "JSON"
+    mime.startsWith("image/") -> "Image"
+    mime.startsWith("audio/") -> "Audio"
+    mime.startsWith("video/") -> "Video"
+    mime.startsWith("text/") -> "Text"
+    else -> "File"
+}
+
+internal fun DriveEntry.modifiedLabel(): String? {
+    val raw = modified ?: return null
+    val time = runCatching { Instant.parse(raw).toEpochMilli() }.getOrNull() ?: return null
+    return time.takeIf { it > 0 }?.let(FilesOrganizer::formatDateTime)
+}
+
 @Composable
 private fun DriveDetails(state: DriveState, item: DriveEntry, store: DriveStore) {
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(item.name, style = MaterialTheme.typography.titleLarge)
-        Text(if (item.folder) "Folder" else item.mime)
-        item.size?.let { Text(displaySize(it)) }
+        val size = if (item.folder) null else item.size?.let { displaySize(it) }
+        Text(listOfNotNull(item.fileType(), size).joinToString(" · "),
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
         item.owner?.let { Text("Owner · $it") }
-        item.modified?.let { Text("Modified · $it") }
+        item.modifiedLabel()?.let { Text("Modified · $it") }
         if (item.trashed) Text("In trash")
         if (!state.undo) {
             if (item.format() != null) {

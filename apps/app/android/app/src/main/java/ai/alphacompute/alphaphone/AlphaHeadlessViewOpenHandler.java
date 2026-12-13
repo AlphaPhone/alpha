@@ -680,7 +680,7 @@ public final class AlphaHeadlessViewOpenHandler {
         register(map, new ViewTarget("settings", "settings", "/", "hub", false), "alpha settings", "os_settings");
         register(map, new ViewTarget("account", "settings", "/", "account", false), "account settings", "alpha account");
         register(map, new ViewTarget("billing", "settings", "/", "account", false), "billing settings", "plan");
-        register(map, new ViewTarget("google", "settings", "/", "account", false), "google settings", "google account");
+        register(map, new ViewTarget("google", "settings", "/", "google", false), "google settings", "google account");
         register(map, new ViewTarget("ai", "settings", "/", "local-ai", false),
             "ai settings", "ai provider", "language model", "ai voice", "local ai");
         register(map, new ViewTarget("updates", "settings", "/", "updates", false),

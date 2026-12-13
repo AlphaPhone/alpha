@@ -39,8 +39,31 @@ module node {
     const response = await fetch(url, { redirect: "manual" })
     return response.status
   }
+
+  export async function phoneGrant(origin: string, provider: string, headers: Record<string, string>, email: string,
+    returnTo: string, capability: "google.gmail.triage" | "google.drive.read") {
+    const state = randomToken()
+    const started = await jsonCall(origin + "/api/v1/eliza/google/connect/initiate", {
+      method: "POST", headers,
+      body: JSON.stringify({ capabilities: ["google.basic_identity", capability], redirectUrl: returnTo + "?state=" + state }),
+    })
+    if (started.status !== 200 || typeof started.body.authUrl !== "string") throw new Error(`consent refused: ${started.status}`)
+    const auth = new URL(started.body.authUrl)
+    if (auth.origin !== provider) throw new Error("consent left the Google emulator")
+    const redirect = new URL(await consentRedirect(auth.href, email))
+    const returned = await fetch(origin + redirect.pathname + redirect.search, { redirect: "manual" })
+    const location = returned.headers.get("location")
+    if (returned.status !== 302 || !location) throw new Error(`missing phone return: ${returned.status}`)
+    const [base, fragment] = location.split("#")
+    const fields = new URLSearchParams(fragment)
+    const grantId = fields.get("connectionId")
+    if (base !== returnTo || fields.get("state") !== state || fields.get("result") !== "connected" || !grantId) {
+      throw new Error("Google did not return to the initiating phone visit with a connection")
+    }
+    return { grantId, scopes: (auth.searchParams.get("scope") ?? "").split(" ") }
+  }
 }
-import { callbackStatus, challengeOf, consentRedirect, jsonCall, randomToken } from node
+import { callbackStatus, challengeOf, consentRedirect, jsonCall, phoneGrant, randomToken } from node
 
 const ownerEmail = "owner@alpha.test"
 const alphaClient = stagingSeed.clients[0]
@@ -99,7 +122,7 @@ describe("Alpha Cloud managed Google Drive, Docs, Sheets, and Slides wiring", ()
     })
   })
 
-  it.live("serves managed Drive, Docs, Sheets, and Slides routes through Alpha's local staging cloud against the loopback Google Drive emulator", () => effect {
+  const signedCloud = effect {
     const { files, cloud, profile, settings, prices } = try stagingCloudContext()
     const google = try acquireRelease(
       tryPromise(() => startGoogleProvider({ seed: qaGmail(Date.now(), ownerEmail), clientSecret: "qa-google-secret" })),
@@ -145,7 +168,56 @@ describe("Alpha Cloud managed Google Drive, Docs, Sheets, and Slides wiring", ()
     }))
     const token = String(verified.body.accessToken ?? "")
     const authHeaders = { authorization: `Bearer ${token}`, "content-type": "application/json" }
+    return { origin, provider: google.origin, verified, token, authHeaders }
+  }
 
+  // spec/cloud/index.md, "Each return is on the environment's web origin, at the paths Alpha's App Links open, and a Google connection returns to Alpha's own connect return"
+  it.live("returns a read-only Drive connection to the same phone visit and keeps the existing Gmail grant", () => effect {
+    const { origin, provider, authHeaders } = try signedCloud
+    const google = origin + "/api/v1/eliza/google"
+    const headers = { authorization: authHeaders.authorization }
+    const returnTo = alphaClient.connectReturn
+    const gmail = try tryPromise(() => phoneGrant(origin, provider, authHeaders, ownerEmail, returnTo, "google.gmail.triage"))
+    const account = new URLSearchParams({ side: "owner", grantId: gmail.grantId })
+    const message = `${google}/gmail/read?${account}&messageId=qa-msg-contract`
+    const files = `${google}/drive/files?${account}&expectedAccountId=qa-google-owner&pageSize=50&trashed=false&orderBy=recency%20desc`
+    const before = try tryPromise(() => jsonCall(message, { headers }))
+    const denied = try tryPromise(() => jsonCall(files, { headers }))
+    const obsolete = try tryPromise(() => jsonCall(google + "/connect/initiate", {
+      method: "POST", headers: authHeaders,
+      body: JSON.stringify({
+        capabilities: ["google.basic_identity", "google.drive.read"],
+        redirectUrl: returnTo + "?state=00000000-0000-4000-8000-000000000000",
+      }),
+    }))
+    try Effect.try(() => {
+      assert.strictEqual(before.status, 200)
+      assert.include(String(before.body.bodyText), "updated contract")
+      assert.strictEqual(denied.status, 403)
+      assert.strictEqual(obsolete.status, 400)
+      assert.strictEqual(obsolete.body.error, "invalid_request")
+      assert.strictEqual(obsolete.body.authUrl, undefined)
+    })
+    const drive = try tryPromise(() => phoneGrant(origin, provider, authHeaders, ownerEmail, returnTo, "google.drive.read"))
+    const status = try tryPromise(() => jsonCall(`${google}/status?${account}`, { headers }))
+    const listed = try tryPromise(() => jsonCall(files, { headers }))
+    const after = try tryPromise(() => jsonCall(message, { headers }))
+    try Effect.try(() => {
+      assert.strictEqual(drive.grantId, gmail.grantId)
+      assert.include(drive.scopes, "https://www.googleapis.com/auth/drive.readonly")
+      assert.notInclude(drive.scopes, "https://www.googleapis.com/auth/drive")
+      assert.strictEqual(status.status, 200)
+      assert.strictEqual(status.body.connected, true)
+      assert.deepStrictEqual(status.body.grantedCapabilities, ["google.basic_identity", "google.gmail.triage", "google.drive.read"])
+      assert.strictEqual(listed.status, 200)
+      assert.include(JSON.stringify(listed.body.files), "Launch Plan")
+      assert.strictEqual(after.status, 200)
+      assert.strictEqual(after.body.bodyText, before.body.bodyText)
+    })
+  } |> scoped(%) |> Effect.provide(%, NodeServices.layer), 600_000)
+
+  it.live("serves managed Drive, Docs, Sheets, and Slides routes through Alpha's local staging cloud against the loopback Google Drive emulator", () => effect {
+    const { origin, verified, token, authHeaders } = try signedCloud
     const initiated = try tryPromise(() => jsonCall(`${origin}/api/v1/eliza/google/connect/initiate`, {
       method: "POST",
       headers: authHeaders,

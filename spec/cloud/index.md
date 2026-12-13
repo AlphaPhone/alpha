@@ -207,7 +207,7 @@ pure def chatModelFits(endpoint: str, model: str, upstream: str, defaultCap: int
 ## Story: Reach my account's services from the app
 
 > As the owner, I want every screen that reads my account, plan, billing,
-> referrals, maps, Google connection, mail and calendar to reach the cloud
+> referrals, maps, Google connection, mail, calendar and Drive to reach the cloud
 > through my phone, so that none of them is refused because the phone
 > could not load Alpha's list of cloud routes.
 
@@ -222,7 +222,7 @@ eliza's sign-in plugin.
 
 The phone attaches what each route's class asks for, and the page never
 holds it (`spec/os/signIn/cloudRequests.md`): the device key; for Google
-status and accounts and the Gmail and calendar reads (`Mail`), the device
+status and accounts and the Gmail, calendar and Drive reads (`Mail`), the device
 lease, never the key; and for connecting or disconnecting Google and the
 managed Gmail client's operations (`Session`), the account session the
 phone holds after the owner signs in again. A request the phone holds back
@@ -248,7 +248,11 @@ pure def pageRoute(listing: Listing, underSignIn: bool): bool =
 
 Path parameters are written `{name}`. The Gmail and inbox routes, with
 their keys, are the ones eliza's managed Gmail client
-(`@elizaos/plugin-inbox`) builds.
+(`@elizaos/plugin-inbox`) builds. The Drive browser sends the owner side,
+the selected grant and the expected Google account on each read.
+Settings manages connections. Only the native Files broker can submit
+reviewed folder creation and metadata changes with the owner's session
+and a write grant. The shared web table includes only reads for Drive.
 
 ```quint
 type TableRoute = { verb: Verb, path: str, query: List[str] }
@@ -277,6 +281,12 @@ pure val cloudTable: List[TableRoute] = List(
   { verb: Get, path: "/api/v1/eliza/google/accounts", query: List("side") },
   { verb: Post, path: "/api/v1/eliza/google/connect/initiate", query: List() },
   { verb: Post, path: "/api/v1/eliza/google/disconnect", query: List() },
+  { verb: Get, path: "/api/v1/eliza/google/drive/about", query: List("side", "grantId", "expectedAccountId") },
+  { verb: Get, path: "/api/v1/eliza/google/drive/drives", query: List("side", "grantId", "expectedAccountId", "pageSize", "pageToken") },
+  { verb: Get, path: "/api/v1/eliza/google/drive/files", query: List("side", "grantId", "expectedAccountId", "pageSize", "pageToken", "parentId", "corpora", "driveId", "orderBy", "trashed", "excludeFolders", "starred", "sharedWithMe", "fullTextContains", "mimeType", "ownerEmail", "modifiedAfter", "modifiedBefore") },
+  { verb: Get, path: "/api/v1/eliza/google/drive/files/{fileId}", query: List("side", "grantId", "expectedAccountId") },
+  { verb: Get, path: "/api/v1/eliza/google/drive/files/{fileId}/content", query: List("side", "grantId", "expectedAccountId", "previewKind") },
+  { verb: Get, path: "/api/v1/eliza/google/drive/files/{fileId}/export", query: List("side", "grantId", "expectedAccountId", "mimeType", "sourceMimeType") },
   { verb: Get, path: "/api/v1/eliza/google/gmail/search", query: List("side", "grantId", "query", "maxResults", "pageToken") },
   { verb: Get, path: "/api/v1/eliza/google/gmail/read", query: List("side", "grantId", "messageId") },
   { verb: Get, path: "/api/v1/eliza/google/gmail/inbox-v1/capabilities", query: List("grantId") },
@@ -290,6 +300,11 @@ pure val cloudTable: List[TableRoute] = List(
   { verb: Get, path: "/api/v1/eliza/google/calendar/calendars", query: List("grantId", "side") },
   { verb: Get, path: "/api/v1/eliza/google/calendar/feed", query: List("grantId", "side", "calendarId", "timeMin", "timeMax", "timeZone") },
   { verb: Get, path: "/api/v1/eliza/google/calendar/events/{eventId}", query: List("grantId", "calendarId") }
+)
+
+pure val nativeDriveEdits: List[TableRoute] = List(
+  { verb: Post, path: "/api/v1/eliza/google/drive/files", query: List() },
+  { verb: Patch, path: "/api/v1/eliza/google/drive/files/{fileId}", query: List() }
 )
 ```
 
