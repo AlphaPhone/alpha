@@ -1413,6 +1413,20 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
+    List<String> supportedControlAdditions(Set<String> offered) {
+        List<String> supported = new ArrayList<>();
+        if (offered.contains(CAP_NOTES_ORGANIZE_V1) && actionExecutor.isAppInstalled("notes")) supported.add(CAP_NOTES_ORGANIZE_V1);
+        if (offered.contains(CAP_SYSTEM_CONTROLS_V1) && actionExecutor.supportsSystemControls()) supported.add(CAP_SYSTEM_CONTROLS_V1);
+        return List.copyOf(supported);
+    }
+
+    void controlsVerified(long epoch, String enrollmentId) {
+        synchronized (enrollmentLock) {
+            if (cachedEnrollment != null && cachedEnrollment.servingEpoch() == epoch
+                && enrollmentId.equals(cachedEnrollment.enrollmentId())) cachedEnrollment = null;
+        }
+    }
+
     /** Returns enrolled {@code x-eliza-device-*} headers for a live Headless Core turn, or an empty map if unavailable. */
     public Map<String, Object> prepareTurnHeaders(AgentChannel channel) {
         if (!BuildConfig.ALPHA_CORE_HEADLESS || channel == null) {
@@ -1530,12 +1544,7 @@ public final class AlphaHeadlessDeviceActionClient {
             addIfOffered(negotiated, offered, CAP_PHOTOS_VIEW_V1);
             addIfOffered(negotiated, offered, CAP_PHOTOS_VIEW_NEWEST_V1);
         }
-        if (actionExecutor.isAppInstalled("notes")) {
-            addIfOffered(negotiated, offered, CAP_NOTES_ORGANIZE_V1);
-        }
-        if (actionExecutor.supportsSystemControls()) {
-            addIfOffered(negotiated, offered, CAP_SYSTEM_CONTROLS_V1);
-        }
+        negotiated.addAll(supportedControlAdditions(offered));
         return List.copyOf(negotiated);
     }
 

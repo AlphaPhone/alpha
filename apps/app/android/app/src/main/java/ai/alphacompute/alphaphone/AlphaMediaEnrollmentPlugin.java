@@ -39,6 +39,17 @@ public final class AlphaMediaEnrollmentPlugin extends Plugin {
   private EnrollmentLimit() { super("Too many enrolled devices on this phone."); }
  }
 
+ /** An owner review must never enroll a new installation or change the tracked slots. */
+ public static String existingKeyForSlot(Context context, String slot) throws Exception {
+  if (!validSlot(slot)) return null;
+  synchronized (LOCK) {
+   String kept = AlphaSecureSlots.of(context).read(slot);
+   if (kept == null) return null;
+   Object key = new JSObject(kept).opt("key");
+   return key instanceof String value && KEY.matcher(value).matches() ? value : null;
+  }
+ }
+
  /** Reads or creates the installation key in the store shared by Alpha's admitted surfaces. */
  public static String keyForSlot(Context context, String slot) throws Exception {
   if (!validSlot(slot)) throw new IllegalArgumentException("Invalid device identity.");
