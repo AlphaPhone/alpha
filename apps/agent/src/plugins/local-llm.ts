@@ -905,10 +905,11 @@ async function screenTarget(
   if (observation?.sensitive === true && /^fill /iu.test(request) && /^fill /iu.test(turn.ownerText)) return withheldFill;
   if (observation?.sensitive !== false) return undefined;
   if (systemCheck) {
+    const metadata = asRecord(turn.message.content.metadata);
     if (message.content.source !== "device" || turn.ownerText !== request || turn.message.content.text !== request
       || message.content.text !== request || message.agentId !== runtime.agentId || message.entityId !== turn.message.entityId
-      || browserPage || reviewedEmail || useSelectedVoiceNoteTranscript || message.content.metadata?.quote !== undefined
-      || message.content.metadata?.pendingReviews !== undefined || message.content.metadata?.replyToMessageId !== undefined) return undefined;
+      || browserPage || reviewedEmail || useSelectedVoiceNoteTranscript || metadata.quote !== undefined
+      || metadata.pendingReviews !== undefined || metadata.replyToMessageId !== undefined) return undefined;
     return {
       type: "instructions",
       instructions: "I can’t check Android updates from chat. In Settings, look for Android System Update if available. The Alpha app check is separate.",
