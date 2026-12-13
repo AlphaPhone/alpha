@@ -607,12 +607,17 @@ describe("Clock journeys", () => {
     expect((await runtime.runPromise(activeClockRecords())).snapshot().dirty).toBe(false);
   });
 
-  it('Reads the latest agent list before a move and retains agent ids and unlisted cities across a reset (spec/app/clock/world.md, "Moving a city places it immediately before or after another pinned city without changing the set of cities")', async () => {
+  async function mountLondonAndTokyo() {
     const startMs = new Date(2026, 10, 24, 9).getTime();
     const remote = emptyRemote(startMs);
     remote.snapshot = { ...remote.snapshot, version: 1, world: ordered(london, tokyo) };
     const { runtime, waitFor } = await mountClock(startMs, remote);
     await waitFor(World.Machine, (s) => s.cities.length === 2);
+    return { startMs, remote, runtime };
+  }
+
+  it('Reads the latest agent list before a move and retains agent ids and unlisted cities across a reset (spec/app/clock/world.md, "Moving a city places it immediately before or after another pinned city without changing the set of cities")', async () => {
+    const { startMs, remote, runtime } = await mountLondonAndTokyo();
     remote.snapshot = { ...remote.snapshot, version: 2, world: ordered(london, oxford, tokyo) };
     const sent = remote.waitForPut();
     await choose("Tokyo options", "Move up");
@@ -627,11 +632,7 @@ describe("Clock journeys", () => {
   });
 
   it('Retains a removal when the agent adds a city between read and write (spec/app/clock/world.md, "Removing a city drops it from the list")', async () => {
-    const startMs = new Date(2026, 10, 24, 9).getTime();
-    const remote = emptyRemote(startMs);
-    remote.snapshot = { ...remote.snapshot, version: 1, world: ordered(london, tokyo) };
-    const { runtime, waitFor } = await mountClock(startMs, remote);
-    await waitFor(World.Machine, (s) => s.cities.length === 2);
+    const { remote, runtime } = await mountLondonAndTokyo();
     remote.beforeWorldPut = () => {
       delete remote.beforeWorldPut;
       remote.snapshot = { ...remote.snapshot, version: 2, world: ordered(london, oxford, tokyo) };
