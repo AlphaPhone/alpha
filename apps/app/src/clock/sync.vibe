@@ -213,18 +213,28 @@ effect function takeStopwatch(records: ClockRecordsStore, remote: StopwatchRecor
   return true
 }
 
-function fromWireAlarm(record: AlarmRecordSchema, localId: number, now: number, kept: Alarm | undefined): Alarm | undefined {
-  if (!Number.isFinite(record.hour) || !Number.isFinite(record.minute) || !Number.isFinite(record.daysMask) || !Number.isFinite(record.snoozeMinutes)) {
-    return undefined
+function validAlarmSnapshot(snapshot: ClockSnapshotSchema): boolean {
+  const deleted = new Set(snapshot.deletedAlarmIds)
+  const live = new Set<string>()
+  for (const record of snapshot.alarms) {
+    if (deleted.has(record.id)) continue
+    if (record.id.trim() === "" || live.has(record.id) || live.size >= Alarms.maxAlarms) return false
+    const { hour, minute, daysMask, snoozeMinutes } = record
+    const fields = [hour, minute, daysMask, snoozeMinutes, record.revision, record.updatedAtMs,
+      record.fireAtMs ?? 0, record.snoozeUntilMs ?? 0]
+    if (fields.some((value) => !Number.isSafeInteger(value) || value < 0)
+      || !Alarms.validWall(hour, minute, daysMask, snoozeMinutes)
+      || (!record.enabled && record.phase !== "idle")
+      || (record.phase === "snoozed" && (record.snoozeUntilMs ?? 0) === 0)) return false
+    live.add(record.id)
   }
-  const hour = Math.min(23, Math.max(0, Math.floor(record.hour)))
-  const minute = Math.min(59, Math.max(0, Math.floor(record.minute)))
-  const daysMask = Math.min(127, Math.max(0, Math.floor(record.daysMask)))
-  const snoozeMinutes = Math.min(Alarms.maxSnooze, Math.max(Alarms.minSnooze, Math.floor(record.snoozeMinutes)))
-  const enabled = record.enabled
-  const phase: Alarm["phase"] = !enabled ? "Idle" : record.phase === "ringing" ? "Ringing" : record.phase === "snoozed" ? "Snoozed" : "Idle"
-  const rawFireAt = finiteNonNegative(record.fireAtMs, 0)
-  const revision = finiteNonNegative(record.revision, 0)
+  return true
+}
+
+function fromWireAlarm(record: AlarmRecordSchema, localId: number, now: number, kept: Alarm | undefined): Alarm {
+  const { hour, minute, daysMask, snoozeMinutes, enabled, revision } = record
+  const phase: Alarm["phase"] = record.phase === "ringing" ? "Ringing" : record.phase === "snoozed" ? "Snoozed" : "Idle"
+  const rawFireAt = record.fireAtMs ?? 0
   const keptAt = kept?.enabled && kept.phase === "Idle" && kept.revision === revision
     && kept.hour === hour && kept.minute === minute && kept.daysMask === daysMask ? kept.fireAt : undefined
   let fireAt = enabled ? rawFireAt : 0
@@ -233,8 +243,7 @@ function fromWireAlarm(record: AlarmRecordSchema, localId: number, now: number, 
     if (keptAt !== undefined && keptAt > now) fireAt = keptAt
     else if (rawFireAt > now) fireAt = nextAlarmFireAt(hour, minute, daysMask, now)
   }
-  const rawSnooze = finiteNonNegative(record.snoozeUntilMs, 0)
-  const snoozeUntil = phase === "Snoozed" ? (rawSnooze > 0 ? rawSnooze : now + snoozeMinutes * 60_000) : 0
+  const snoozeUntil = phase === "Snoozed" ? record.snoozeUntilMs ?? 0 : 0
   return {
     id: localId,
     hour,
@@ -306,7 +315,8 @@ effect function pushClockSnapshotLocked(
   const { payload, seqBefore, held, fingerprint } = captured
   const request = HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.put("/api/alpha/clock"), payload)
   const answered = ask(Agent, request, ClockSnapshotSchema) catch () => undefined
-  if (answered === undefined || !Number.isSafeInteger(answered.version) || answered.version < payload.version) return false
+  if (answered === undefined || !Number.isSafeInteger(answered.version) || answered.version < payload.version
+    || !validAlarmSnapshot(answered)) return false
   const sentWorld = payload.world
   if (sentWorld !== undefined && (sentWorld.length !== answered.world.length || sentWorld.some((row, index) => {
     const saved = answered.world[index]
@@ -350,6 +360,7 @@ function mergeAlarms(
   const existingAlarmByRemote = new Map<string, number>()
   for (const item of currentAlarms.items) existingAlarmByRemote.set(alarmMetaOf(metaSnap, item.id).remoteId, item.id)
   for (const [id, meta] of metaSnap.alarms) existingAlarmByRemote.set(meta.remoteId, id)
+  const reservedAlarmIds = new Set(currentAlarms.items.map((item) => item.id))
   let nextAlarmIssued = currentAlarms.issued
   const nextAlarms: Alarm[] = []
   const usedAlarmIds = new Set<number>()
@@ -364,51 +375,36 @@ function mergeAlarms(
     const existingLocalId = existingAlarmByRemote.get(record.id)
     const localItem = existingLocalId !== undefined ? currentAlarms.items.find((item) => item.id === existingLocalId) : undefined
     const localMeta = existingLocalId !== undefined ? alarmMetaOf(metaSnap, existingLocalId) : undefined
-    const remoteUpdated = finiteNonNegative(record.updatedAtMs, 0)
+    const candidate = existingLocalId ?? parseNumericSuffix(record.id, nextAlarmIssued + 1)
+    const localId = existingLocalId === undefined && (reservedAlarmIds.has(candidate) || usedAlarmIds.has(candidate)
+      || !Number.isSafeInteger(candidate + Alarms.maxAlarms)) ? nextAlarmIssued + 1 : candidate
+    if (!Number.isSafeInteger(localId) || localId <= 0 || usedAlarmIds.has(localId)) return undefined
+    nextAlarmIssued = Math.max(nextAlarmIssued, localId)
+    usedAlarmIds.add(localId)
 
-    let localId = existingLocalId ?? parseNumericSuffix(record.id, nextAlarmIssued + 1)
-    while (usedAlarmIds.has(localId) || localId <= 0) {
-      nextAlarmIssued += 1
-      localId = nextAlarmIssued
-    }
-    if (localId > nextAlarmIssued) nextAlarmIssued = localId
-
-    if (metaSnap.dirty && nextAlarms.length >= Alarms.maxAlarms) return undefined
     if (metaSnap.dirty && localItem !== undefined && localMeta !== undefined
       && !newerStamp(record, { revision: localItem.revision, updatedAtMs: localMeta.updatedAtMs })) {
-      usedAlarmIds.add(localId)
-      nextAlarms.push({ ...localItem, id: localId })
+      nextAlarms.push(localItem)
       nextAlarmMeta.set(localId, localMeta)
       continue
     }
 
-    const parsed = fromWireAlarm(record, localId, now, localItem)
-    if (parsed !== undefined && nextAlarms.length < Alarms.maxAlarms) {
-      usedAlarmIds.add(localId)
-      nextAlarms.push(parsed)
-      nextAlarmMeta.set(localId, {
-        label: record.label,
-        sound: normalizeSound(record.sound),
-        remoteId: record.id,
-        updatedAtMs: remoteUpdated,
-      })
-    }
+    nextAlarms.push(fromWireAlarm(record, localId, now, localItem))
+    nextAlarmMeta.set(localId, {
+      label: record.label,
+      sound: normalizeSound(record.sound),
+      remoteId: record.id,
+      updatedAtMs: record.updatedAtMs,
+    })
   }
 
   if (metaSnap.dirty) {
     for (const item of currentAlarms.items) {
       const localMeta = alarmMetaOf(metaSnap, item.id)
       if (seenRemoteIds.has(localMeta.remoteId) || remoteDeleted.has(localMeta.remoteId) || localDeleted.has(localMeta.remoteId)) continue
-      if (nextAlarms.length >= Alarms.maxAlarms) return undefined
-      let localId = item.id
-      while (usedAlarmIds.has(localId) || localId <= 0) {
-        nextAlarmIssued += 1
-        localId = nextAlarmIssued
-      }
-      if (localId > nextAlarmIssued) nextAlarmIssued = localId
-      usedAlarmIds.add(localId)
-      nextAlarms.push({ ...item, id: localId })
-      nextAlarmMeta.set(localId, localMeta)
+      if (nextAlarms.length >= Alarms.maxAlarms || usedAlarmIds.has(item.id)) return undefined
+      nextAlarms.push(item)
+      nextAlarmMeta.set(item.id, localMeta)
     }
   }
 
@@ -585,7 +581,7 @@ export effect function syncClockNow(): boolean!!(Agent | Alarms.Machine | Timers
   }
   return try Semaphore.withPermit(coordinator.lock, effect {
     const remote = ask(Agent, HttpClientRequest.get("/api/alpha/clock"), ClockSnapshotSchema) catch () => undefined
-    if (remote === undefined) return false
+    if (remote === undefined || !validAlarmSnapshot(remote)) return false
     const reconciliation = try Semaphore.withPermit(coordinator.alarmStateLock, reconcile(remote))
     if (reconciliation === "Restore" || reconciliation === "Push") return try pushClockSnapshotLocked(coordinator, records, { version: remote.version, restore: reconciliation === "Restore" })
     return reconciliation === "Synced"

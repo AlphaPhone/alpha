@@ -782,6 +782,13 @@ On restart the agent checks each saved record and applies remembered
 deletions before showing the remaining records. A failed disk write
 leaves the last saved snapshot in use.
 
+Older records that omit a snooze length use ten minutes. An explicit
+length, including nine minutes, survives a restart. A disabled alarm must
+be idle. A snoozed alarm needs a positive deadline and a running timer
+must end after it starts. The agent refuses a sync containing a malformed
+alarm or timer before applying any accompanying deletions. On disk it
+skips malformed records and keeps the valid ones.
+
 A Clock sync may send just changed alarms and timers. The response
 contains the merged snapshot. An omitted World Clock list keeps all
 cities. A phone replacing the list sends the version it read in
