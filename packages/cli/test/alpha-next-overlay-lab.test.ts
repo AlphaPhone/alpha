@@ -4,7 +4,7 @@
 import { expect, test, vi } from "vitest";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "../src/commands/pixel-native-suite.ts";
 import { isSerial } from "../src/commands/qa/device-adb.ts";
-import { hostResult, initialBlocker, liveJourneys, liveWindow, lockedOverlayResult, nativeHostAtRest, NATIVE_CRITERIA, NATIVE_DOCK_HOSTS, overlayState, parseLiveWindow, replyAfterPrompt, stableReply, transcriptFrame, voiceControl } from "../src/commands/qa/native.ts";
+import { hostResult, initialBlocker, liveDraft, liveJourneys, liveWindow, lockedOverlayResult, nativeHostAtRest, NATIVE_CRITERIA, NATIVE_DOCK_HOSTS, overlayState, parseLiveWindow, replyAfterPrompt, stableReply, transcriptFrame, voiceControl } from "../src/commands/qa/native.ts";
 import { runOverlayLab } from "../src/commands/alpha-next-overlay-lab.ts";
 
 const flags = { serial: "emulator-5630", avd: "alpha_disposable_36", dryRun: false };
@@ -1378,6 +1378,24 @@ test('live drafts wait for the owner and the exact new receipt (spec/app/assista
     expect(answer.observe(receipt, idleSheet)).toMatchObject({ description: "Minimize chat" });
     expect(() => answer.observe(review, active)).toThrow("Unexpected review");
   }
+});
+
+test('the Assistant journey types Runtime consistently and still requires an exact focused draft (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+  const close = liveStep("assistant-draft", 2);
+  const draft = (text: string, focused = true) => liveUi(core, liveNode("Ask Alpha sheet")
+    + liveNode(text, 'content-desc="Message Alpha" enabled="true" focused="' + focused + '"', "EditText")
+    + liveNode("", 'content-desc="Send" enabled="true" clickable="true" resource-id="' + core + ':id/alpha_overlay_send"', "ImageButton"));
+  expect(close.prompt).toBe("Press Close Runtime status");
+  const typed = draft(close.prompt);
+  expect(liveDraft(typed, close.prompt, close.prompt)).toBe(typed);
+  expect(liveDraft(draft("Press Close runtime status"), close.prompt, close.prompt)).toBeUndefined();
+  expect(liveDraft(draft(close.prompt, false), close.prompt, close.prompt)).toBeUndefined();
+  const fill = liveStep("assistant-draft", 3);
+  expect(liveDraft(draft(fill.prompt.replace("Morning", "morning")), fill.prompt, fill.prompt)).toBeUndefined();
+  const reply = stableReply(close);
+  const done = liveAnswer(liveNode(close.prompt) + liveNode("Done."));
+  expect(reply.observe(done, idleSheet)).toBeUndefined();
+  expect(reply.observe(done, idleSheet)).toBeDefined();
 });
 
 test('live replies settle only on repeated idle answers and keep private drafts withheld (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
