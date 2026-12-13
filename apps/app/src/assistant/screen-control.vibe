@@ -119,7 +119,7 @@ function controlsForPress(seen: SeenScreen, press: string | undefined): readonly
   if (field === undefined || duplicate !== undefined || !field.near || field.control.disabled || field.control.role !== "field") return seen.controls
   const choice = closedChoice(field.element)
   if (choice === undefined) return seen.controls
-  const { value, ...control } = field.control
+  const { value: _value, ...control } = field.control
   return seen.controls.map((one) => one === field ? { ...one, choice, control: { ...control, role: "button" as const } } : one)
 }
 
