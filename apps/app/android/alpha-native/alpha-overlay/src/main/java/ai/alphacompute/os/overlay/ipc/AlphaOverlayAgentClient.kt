@@ -146,10 +146,28 @@ class AlphaOverlayAgentClient internal constructor(
 
     private inner class BrokerConnection : ServiceConnection {
         var ready = CompletableDeferred<IBinder?>()
+        private var callbackDeadline: Job? = null
+
+        fun awaitCallbackLocked() {
+            callbackDeadline = recoveryScope.launch {
+                waitForRebind(REBIND_WAIT_TIMEOUT_MS)
+                synchronized(bindLock) {
+                    if (isActive && wantsBinding && connection === this@BrokerConnection && remoteBroker == null) {
+                        failedBindingLocked()
+                    }
+                }
+            }
+        }
+
+        fun cancelCallbackDeadlineLocked() {
+            callbackDeadline?.cancel()
+            callbackDeadline = null
+        }
 
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             synchronized(bindLock) {
                 if (connection !== this) return
+                cancelCallbackDeadlineLocked()
                 if (service == null) {
                     failedBindingLocked()
                     return
@@ -165,6 +183,7 @@ class AlphaOverlayAgentClient internal constructor(
         override fun onServiceDisconnected(name: ComponentName?) {
             synchronized(bindLock) {
                 if (connection !== this) return
+                cancelCallbackDeadlineLocked()
                 if (!wantsBinding) {
                     releaseBindingLocked()
                     return
@@ -201,6 +220,7 @@ class AlphaOverlayAgentClient internal constructor(
         connection = null
         clearBrokerLocked()
         if (retired == null) return
+        retired.cancelCallbackDeadlineLocked()
         retired.ready.complete(null)
         try {
             binderTransport.unbindService(retired)
@@ -258,7 +278,7 @@ class AlphaOverlayAgentClient internal constructor(
                 releaseBindingLocked()
             }
             if (!wantsBinding) return null
-            if (connection == null && (retryJob != null || !bindLocked())) return null
+            if (connection == null && (_canReconnect.value || retryJob != null || !bindLocked())) return null
             connection?.ready ?: return null
         }
         val broker = withTimeoutOrNull(waitTimeoutMs) { pending.await() } ?: return null
@@ -276,7 +296,10 @@ class AlphaOverlayAgentClient internal constructor(
         } catch (_: RuntimeException) {
             false
         }
-        if (!accepted && connection === attempt) failedBindingLocked()
+        if (connection === attempt) {
+            if (!accepted) failedBindingLocked()
+            else if (wantsBinding && remoteBroker == null && retryJob == null) attempt.awaitCallbackLocked()
+        }
         return accepted && connection != null
     }
 
@@ -285,7 +308,7 @@ class AlphaOverlayAgentClient internal constructor(
         synchronized(bindLock) {
             wantsBinding = true
             if (remoteBroker?.isBinderAlive == false) releaseBindingLocked()
-            if (connection != null || retryJob != null) return _connected.value
+            if (connection != null || retryJob != null || _canReconnect.value) return _connected.value
             return bindLocked()
         }
     }
