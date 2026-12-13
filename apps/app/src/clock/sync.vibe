@@ -25,7 +25,9 @@ import {
   type ClockRecordsStore,
   type StopwatchStamp,
   type TimerMeta,
+  alarmMetaOf,
   normalizeSound,
+  timerMetaOf,
 } from "./records.ts"
 import { ClockRecords, ClockSyncState, ClockTicks, type SyncCoordinator, activeClockRecords, activeSyncCoordinator, confirmClockSnapshot, clockRecordsLayer, clockSyncStateLayer, clockTicksLayer } from "./shelf.vibe"
 import { stopwatch } from "./stopwatch.vibe"
@@ -254,11 +256,12 @@ function fromWireTimer(record: TimerRecordSchema, localId: number, now: number):
     record.startedAtMs ?? 0, record.endAtMs ?? 0, record.ringStartedAtMs ?? 0]
   if (fields.some((value) => !Number.isSafeInteger(value) || value < 0)) return undefined
   const timer: Timer = {
-    id: localId, durationMs: record.durationMs, remainingMs: record.remainingMs, revision: record.revision,
+    id: localId, durationMs: record.durationMs, remainingMs: record.remainingMs,
     status: record.status === "running" ? "Running" : record.status === "paused" ? "Paused" : record.status === "ringing" ? "Ringing" : "Ready",
     startedAt: record.status === "running" ? record.startedAtMs ?? 0 : 0,
     endAt: record.status === "running" ? record.endAtMs ?? 0 : 0,
     ringStartedAt: record.status === "ringing" ? record.ringStartedAtMs ?? now : 0,
+    revision: record.revision,
   }
   if (!Timers.validTimer(timer)) return undefined
   if (timer.status === "Paused" && !Number.isSafeInteger(now + timer.remainingMs)) return undefined
@@ -345,6 +348,7 @@ function mergeAlarms(
   now: number,
 ): { readonly nextAlarms: Alarm[]; readonly nextAlarmIssued: number; readonly nextAlarmMeta: Map<number, AlarmMeta>; readonly nextDeletedAlarms: string[]; readonly pendingAlarmIds: string[] } | undefined {
   const existingAlarmByRemote = new Map<string, number>()
+  for (const item of currentAlarms.items) existingAlarmByRemote.set(alarmMetaOf(metaSnap, item.id).remoteId, item.id)
   for (const [id, meta] of metaSnap.alarms) existingAlarmByRemote.set(meta.remoteId, id)
   let nextAlarmIssued = currentAlarms.issued
   const nextAlarms: Alarm[] = []
@@ -359,7 +363,7 @@ function mergeAlarms(
 
     const existingLocalId = existingAlarmByRemote.get(record.id)
     const localItem = existingLocalId !== undefined ? currentAlarms.items.find((item) => item.id === existingLocalId) : undefined
-    const localMeta = existingLocalId !== undefined ? metaSnap.alarms.get(existingLocalId) : undefined
+    const localMeta = existingLocalId !== undefined ? alarmMetaOf(metaSnap, existingLocalId) : undefined
     const remoteUpdated = finiteNonNegative(record.updatedAtMs, 0)
 
     let localId = existingLocalId ?? parseNumericSuffix(record.id, nextAlarmIssued + 1)
@@ -393,7 +397,7 @@ function mergeAlarms(
 
   if (metaSnap.dirty) {
     for (const item of currentAlarms.items) {
-      const localMeta = metaSnap.alarms.get(item.id) ?? { label: "", sound: "radar", remoteId: `alarm-${item.id}`, updatedAtMs: 0 }
+      const localMeta = alarmMetaOf(metaSnap, item.id)
       if (seenRemoteIds.has(localMeta.remoteId) || remoteDeleted.has(localMeta.remoteId) || localDeleted.has(localMeta.remoteId)) continue
       if (nextAlarms.length >= Alarms.maxAlarms) return undefined
       let localId = item.id
@@ -421,6 +425,7 @@ function mergeTimers(
   now: number,
 ): { readonly nextTimers: Timer[]; readonly nextTimerIssued: number; readonly nextTimerMeta: Map<number, TimerMeta>; readonly nextDeletedTimers: string[]; readonly pendingTimerIds: string[] } | undefined {
   const existingTimerByRemote = new Map<string, number>()
+  for (const item of currentTimers.items) existingTimerByRemote.set(timerMetaOf(metaSnap, item.id).remoteId, item.id)
   for (const [id, meta] of metaSnap.timers) existingTimerByRemote.set(meta.remoteId, id)
   let nextTimerIssued = currentTimers.issued
   const nextTimers: Timer[] = []
@@ -435,7 +440,7 @@ function mergeTimers(
 
     const existingLocalId = existingTimerByRemote.get(record.id)
     const localItem = existingLocalId !== undefined ? currentTimers.items.find((item) => item.id === existingLocalId) : undefined
-    const localMeta = existingLocalId !== undefined ? metaSnap.timers.get(existingLocalId) : undefined
+    const localMeta = existingLocalId !== undefined ? timerMetaOf(metaSnap, existingLocalId) : undefined
     let localId = existingLocalId ?? parseNumericSuffix(record.id, nextTimerIssued + 1)
     if (existingLocalId === undefined && (metaSnap.timers.has(localId) || !Number.isSafeInteger(localId + Timers.maxTimers))) {
       localId = nextTimerIssued + 1
@@ -464,7 +469,7 @@ function mergeTimers(
 
   if (metaSnap.dirty) {
     for (const item of currentTimers.items) {
-      const localMeta = metaSnap.timers.get(item.id) ?? { label: "", remoteId: `timer-${item.id}`, updatedAtMs: 0 }
+      const localMeta = timerMetaOf(metaSnap, item.id)
       if (seenRemoteIds.has(localMeta.remoteId) || remoteDeleted.has(localMeta.remoteId) || localDeleted.has(localMeta.remoteId)) continue
       if (nextTimers.length >= Timers.maxTimers) return undefined
       let localId = item.id
@@ -507,16 +512,17 @@ export effect function syncClockNow(): boolean!!(Agent | Alarms.Machine | Timers
       && remote.world.length === 0
       && (remote.stopwatch === undefined || (remote.stopwatch.status === "reset" && remote.stopwatch.revision === 0))
 
-    if (remoteVersion < metaSnap.version && remoteEmpty) return "Restore"
-    const pushFirst = remoteVersion < metaSnap.version || (metaSnap.dirty && remoteVersion === metaSnap.version)
     const editedWorld = worldChanged(metaSnap.syncedWorld, currentWorld.cities)
-    if (pushFirst && !editedWorld) return "Push"
-    if (remoteEmpty && metaSnap.version === 0 && !metaSnap.dirty && !editedWorld) {
+    if (remoteEmpty) {
+      if (metaSnap.version > 0) return "Restore"
+      if (metaSnap.dirty || editedWorld) return "Push"
       coordinator.setLastSynced(syncFingerprint(currentAlarms, currentTimers, currentWorld, try stopwatchMachine.get(), metaSnap))
       try confirmClockSnapshot()
       return "Synced"
     }
 
+    const pushFirst = remoteVersion < metaSnap.version || (metaSnap.dirty && remoteVersion === metaSnap.version)
+    if (pushFirst && !editedWorld) return "Push"
     const sortedWorld = [...remote.world].sort((a, b) => a.order - b.order)
     const nextCities = mergedCities(metaSnap.syncedWorld, currentWorld.cities, sortedWorld)
     if (nextCities === undefined) return "Unapplied"
