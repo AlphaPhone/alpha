@@ -169,10 +169,8 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                     if (isActivityResumed) refreshRemote()
                 }
 
-                LaunchedEffect(isActivityResumed, contextSnapshot) {
-                    if (isActivityResumed) {
-                        if (contextSnapshot == null || !task.isCurrent()) contextPublisher.clear() else contextPublisher.publish(contextSnapshot)
-                    }
+                PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot) {
+                    task.isCurrent()
                 }
 
                 BackHandler(enabled = uiState.draft != null || uiState.selectedEventId != null) {

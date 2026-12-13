@@ -85,6 +85,38 @@ class DriveTest {
         assertEquals("""{"source":"native","screen":"protected"}""", driveContext.toBoundedSnapshotJson())
     }
 
+    @Test fun protectedDriveLeaseCannotDisplaceAnotherPaneOrResumeForARetiredOwner() {
+        var ownerCurrent = true
+        var published = 0
+        var visible = false
+        val lease = DriveContextLease(publish = {
+            published++
+            visible = true
+        }, clear = { visible = false })
+        lease.bind { ownerCurrent }
+        assertFalse(visible)
+        lease.setTopResumed(true)
+        lease.setTopResumed(true)
+        assertTrue(visible)
+        assertEquals(1, published)
+        lease.setTopResumed(false)
+        assertFalse(visible)
+        lease.renew()
+        assertEquals(1, published)
+        lease.setTopResumed(true)
+        assertEquals(2, published)
+        ownerCurrent = false
+        lease.renew()
+        assertFalse(visible)
+        lease.setTopResumed(false)
+        lease.setTopResumed(true)
+        assertEquals(2, published)
+        lease.bind(null)
+        ownerCurrent = true
+        lease.renew()
+        assertFalse(visible)
+    }
+
     @Test fun onlyTheExactPrivateDriveHandoffIsEligible() {
         val uri = "alpha://drive/"
         val payload = """{"view":"Drive"}"""

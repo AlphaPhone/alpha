@@ -324,16 +324,21 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
             val visit by task.visits.current.collectAsState()
             val themeMode = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
             AlphaAppTheme(themeMode = themeMode) {
-                if (!task.visits.accepts(visit)) return@AlphaAppTheme
+                if (!task.visits.accepts(visit)) {
+                    PublishScreenContext(contextPublisher, isActivityResumed, null)
+                    return@AlphaAppTheme
+                }
                 fun active() = isActivityResumed && task.visits.accepts(visit)
                 val uiState by key(visit) { store.uiState.collectAsState() }
                 val contextSnapshot = remember(uiState) { MapsContextBuilder.fromState(uiState) }
 
-                LaunchedEffect(visit, isActivityResumed, contextSnapshot, disclosure) {
+                LaunchedEffect(visit, disclosure) {
                     if (disclosure?.visit !== visit) disclosure = null
-                    if (active() && disclosure == null) contextPublisher.publish(contextSnapshot)
-                    else contextPublisher.clear()
                 }
+                PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot.takeIf { disclosure == null }, visit) {
+                    active() && disclosure == null
+                }
+
                 val shown = uiState
                 disclosure?.takeIf { it.visit === visit }?.let { dialog ->
                     val network = dialog.network != null

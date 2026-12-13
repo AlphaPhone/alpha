@@ -174,10 +174,8 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
             val uiState = store.uiState.collectAsState().value
             val contextSnapshot = remember(uiState) { RemindersContextBuilder.fromState(uiState) }
 
-            LaunchedEffect(isActivityResumed, contextSnapshot) {
-                if (isActivityResumed && source?.resident != null && source == brokerProbe.alertSession.value) {
-                    contextPublisher.publish(contextSnapshot)
-                }
+            PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot) {
+                source?.resident != null && source == brokerProbe.alertSession.value
             }
 
             val needsNotifications = uiState.items.any {

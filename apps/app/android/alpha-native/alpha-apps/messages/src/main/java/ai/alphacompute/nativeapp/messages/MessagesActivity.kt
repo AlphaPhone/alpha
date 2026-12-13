@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -210,11 +209,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                     val ready = !task.launches.waitingForOwner && access.accepts(visit, owner, liveSession)
                     val contextSnapshot = remember(uiState) { MessagesContextBuilder.fromState(uiState) }
 
-                    LaunchedEffect(isActivityResumed, ready, visit, contextSnapshot) {
-                        if (current()) {
-                            contextPublisher.publish(contextSnapshot)
-                        }
-                    }
+                    PublishScreenContext(contextPublisher, isActivityResumed && ready, contextSnapshot, visit) { current() }
 
                     BackHandler(enabled = ready && uiState.handlesBack) {
                         if (current()) store.back(uiState)

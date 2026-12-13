@@ -2,6 +2,8 @@ package ai.alphacompute.nativeapp.common.screen
 
 import android.app.DirectAction
 import ai.alphacompute.ipc.AlphaIpcContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import android.app.VoiceInteractor
 import android.content.LocusId
 import android.content.res.Configuration
@@ -12,6 +14,11 @@ import android.os.Bundle
 import android.os.CancellationSignal
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
@@ -23,9 +30,37 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+internal class TopResumedContext {
+    var visit by mutableStateOf<Any?>(null)
+        private set
+    private var published: AlphaContextPublisher? = null
+
+    fun setTopResumed(top: Boolean) {
+        if (top == (visit != null)) return
+        visit = if (top) Any() else null
+        if (!top) release()
+    }
+
+    fun publish(from: Any, publisher: AlphaContextPublisher, snapshot: ForegroundContextSnapshot?) {
+        if (from !== visit) return
+        if (snapshot == null || publisher !== published) release()
+        if (snapshot != null) {
+            published = publisher
+            publisher.publish(snapshot)
+        }
+    }
+
+    private fun release() {
+        published?.clear()
+        published = null
+    }
+}
+
+// spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
 abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     private val screenActions = ScreenActions<VoiceInteractor, State>(::describeScreen)
-    private var topResumed = false
+    private val screenContext = TopResumedContext()
+    private val topResumed get() = screenContext.visit != null
     private var ownerImeAtBlur: Int? = null
     private var rendered: State? = null
 
@@ -33,6 +68,20 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     protected abstract fun describeScreen(state: State): ScreenSurface?
     protected open fun screenDescription(state: State): Bundle? = null
     protected open fun onAppBarForegroundChanged(topResumed: Boolean) = Unit
+
+    @Composable
+    protected fun PublishScreenContext(
+        publisher: AlphaContextPublisher,
+        resumed: Boolean,
+        snapshot: ForegroundContextSnapshot?,
+        source: Any? = null,
+        current: () -> Boolean = { true },
+    ) {
+        val visit = screenContext.visit ?: return
+        LaunchedEffect(visit, publisher, resumed, snapshot, source) {
+            screenContext.publish(visit, publisher, snapshot?.takeIf { resumed && current() })
+        }
+    }
 
     private fun keyboardInset() = ViewCompat.getRootWindowInsets(window.decorView)
         ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
@@ -63,7 +112,7 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
 
     final override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
         super.onTopResumedActivityChanged(isTopResumedActivity)
-        topResumed = isTopResumedActivity
+        screenContext.setTopResumed(isTopResumedActivity)
         if (!isTopResumedActivity) {
             ownerImeAtBlur = null
             retireScreenOffer()
@@ -77,7 +126,7 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     }
 
     override fun onStop() {
-        topResumed = false
+        screenContext.setTopResumed(false)
         ownerImeAtBlur = null
         retireScreenOffer()
         onAppBarForegroundChanged(false)
@@ -85,6 +134,7 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        screenContext.setTopResumed(false)
         onAppBarForegroundChanged(false)
         super.onDestroy()
     }

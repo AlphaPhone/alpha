@@ -126,11 +126,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
                     }
                 }
 
-                LaunchedEffect(isActivityResumed, contextSnapshot) {
-                    if (isActivityResumed) {
-                        contextPublisher.publish(contextSnapshot)
-                    }
-                }
+                PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot)
 
                 BackHandler(enabled = uiState.activeViewerUri != null || uiState.selectedAlbumId != null) {
                     when {

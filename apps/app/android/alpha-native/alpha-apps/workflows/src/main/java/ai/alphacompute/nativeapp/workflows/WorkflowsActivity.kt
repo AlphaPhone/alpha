@@ -146,10 +146,8 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
                 store.expireApprovals()
             }
 
-            LaunchedEffect(isActivityResumed, topResumed, contextSnapshot) {
-                if (isActivityResumed && topResumed && account?.store === store) {
-                    contextPublisher.publish(contextSnapshot)
-                }
+            PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot) {
+                topResumed && account?.store === store
             }
 
             BackHandler(enabled = uiState.editorDraft != null || uiState.selectedRoutineId != null) {
