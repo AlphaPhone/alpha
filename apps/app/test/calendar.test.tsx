@@ -112,6 +112,13 @@ async function chooseEventAction(name: string) {
   await drawn(() => item.click());
 }
 
+async function openStandupEditor(alpha: Alpha, runtime: ReturnType<typeof calendar.runtime>) {
+  await tap("Standup");
+  await until(alpha, runtime, View, (s) => s.open !== 0);
+  await chooseEventAction("Edit event");
+  await until(alpha, runtime, Editor, (e) => e.shown && e.form === "EditEvent");
+}
+
 /** Open the month dialog under the title and choose `pill` there: a layout, or the Calendars sheet. */
 async function fromMonth(pill: string) {
   await chooseDate();
@@ -1927,15 +1934,20 @@ describe("on a phone", () => {
     expect(world.calendar.writes).toEqual([]);
   });
 
-  // spec/app/calendar/editor.md, "Another owner signing in closes the editor; the old owner's slot keeps its edits"
-  it("isolates the next signed-in calendar when its owner index is unreadable without adopting a prior draft", async () => {
-    const { alpha, world, runtime } = await onBrowserCalendar();
+  // spec/app/calendar/editor.md, "Another owner signing in closes the editor; the old owner's slot keeps its edits"; spec/app/calendar/editor.md, "The returning owner's kept form is offered once, only over the fields it belongs to"
+  it("isolates the next signed-in calendar when its owner index is unreadable and lets the returning owner resume their edit", async () => {
+    const { alpha, close, world, runtime } = await onBrowserCalendar();
+    await openStandupEditor(alpha, runtime);
+    await fill("Title", "Private appointment");
+    await until(alpha, runtime, Editor, (state) => state.kept && state.draft.edits > 0);
     await hardware("home");
+    await until(alpha, runtime, Editor, (state) => !state.shown && state.banner === "Available");
     const original = account.id;
     onTestFinished(() => void Object.assign(account, { id: original }));
     const store = runtime.runSync(KeyValueStore.KeyValueStore);
-    const draft = JSON.stringify({ ...blank(world.today, world.now), title: "Private appointment" });
-    await runtime.runPromise(store.set("alpha.calendar.form.1", draft));
+    const draft = await runtime.runPromise(store.get("alpha.calendar.form.1"));
+    const index = await runtime.runPromise(store.get("alpha.calendar.owners"));
+    if (draft === undefined || index === undefined) throw new Error("Calendar did not keep the owner's draft and index");
     await runtime.runPromise(store.set("alpha.calendar.hidden.1", "[73]"));
     await runtime.runPromise(store.set("alpha.calendar.owners", "{unreadable"));
     Object.assign(account, { id: "another-owner" });
@@ -1946,12 +1958,40 @@ describe("on a phone", () => {
     expect(view.googleRows).toBe(0);
     expect(view.hidden).toEqual([]);
     await until(alpha, runtime, Editor, (state) => state.owner === view.owner && state.unreadable);
+    expect(Boolean(button("Resume event draft"))).toBe(false);
     await runtime.runPromise(store.set("alpha.calendar.form." + view.owner, draft));
     expect((await runtime.runPromise(readKept(view.owner)))._tag).toBe("None");
     expect(await runtime.runPromise(store.get("alpha.calendar.owners"))).toBe("{unreadable");
     expect(await runtime.runPromise(store.get("alpha.calendar.form.1"))).toBe(draft);
     expect(await runtime.runPromise(store.get("alpha.calendar.hidden.1"))).toBe("[73]");
     expect(await runtime.runPromise(store.get("alpha.calendar.hidden." + view.owner))).toBeUndefined();
+    await hardware("home");
+    await until(alpha, runtime, View, (state) => !state.front);
+    await runtime.runPromise(store.set("alpha.calendar.owners", index));
+    await openCalendar(alpha);
+    await until(alpha, runtime, Editor, (state) => state.owner === 2);
+    expect(Boolean(button("Resume event draft"))).toBe(false);
+
+    await hardware("home");
+    await until(alpha, runtime, View, (state) => !state.front);
+    await close();
+    const next = await onCalendar(world, (state) => state.owner === 2);
+    await until(next.alpha, next.runtime, Editor, (state) => state.owner === 2);
+    expect(Boolean(button("Resume event draft"))).toBe(false);
+    await hardware("home");
+    await until(next.alpha, next.runtime, View, (state) => !state.front);
+    Object.assign(account, { id: original });
+    await openCalendar(next.alpha);
+    await until(next.alpha, next.runtime, View, (state) => state.front && state.owner === 1 && state.googleRows === 2);
+    await until(next.alpha, next.runtime, Editor, (state) => state.owner === 1);
+    await vi.waitFor(() => expect(Boolean(button("Resume event draft"))).toBe(true));
+    await press("Resume event draft");
+    await until(next.alpha, next.runtime, Editor, (state) => state.shown && state.form === "EditEvent");
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Title"]')?.value).toBe("Private appointment");
+    await press("Save event");
+    await until(next.alpha, next.runtime, Editor, (state) => state.write.outcome === "Confirmed");
+    expect(world.calendar.writes).toEqual(["update ev-standup"]);
+    expect(world.calendar.events.find((event) => event.id === "ev-standup")?.title).toBe("Private appointment");
   });
 
   // spec/app/calendar/link.md, "A result shows only for the owner it ran for; another owner signing in ends setup and refuses its late answers"
@@ -2780,13 +2820,6 @@ describe("in a browser", () => {
     await openCalendar(alpha);
     await until(alpha, runtime, View, (s) => s.googleRows === 2 + extra.filter((ev) => civilDay(Date.parse(ev.startAt)) === world.today).length);
     return { world, alpha, runtime };
-  }
-
-  async function openStandupEditor(alpha: Alpha, runtime: ReturnType<typeof calendar.runtime>) {
-    await tap("Standup");
-    await until(alpha, runtime, View, (s) => s.open !== 0);
-    await chooseEventAction("Edit event");
-    await until(alpha, runtime, Editor, (e) => e.shown && e.form === "EditEvent");
   }
 
   it('Opens a search match on the currently anchored day (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
