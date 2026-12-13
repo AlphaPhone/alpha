@@ -26,6 +26,7 @@ import android.provider.DocumentsContract
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.view.View
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -60,6 +61,7 @@ import ai.alphacompute.os.overlay.storage.OverlayReceiptStore
 import ai.alphacompute.os.overlay.ui.assist.AssistSheetScreen
 import ai.alphacompute.os.overlay.ui.theme.AlphaOverlayTheme
 import ai.alphacompute.os.overlay.voice.OverlayVoiceController
+import ai.alphacompute.os.overlay.voice.VoiceCapturePhase
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
@@ -68,6 +70,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+// spec/app/voice/index.md, "Starting asks for the microphone the first time, opens it once it is allowed, and holds the speech engine while talking"
+internal fun View.syncVoiceCaptureHold(phase: VoiceCapturePhase, ownerInFront: Boolean) {
+    val hold = ownerInFront && when (phase) {
+        VoiceCapturePhase.LISTENING_SYSTEM, VoiceCapturePhase.PROCESSING, VoiceCapturePhase.PAUSED -> true
+        VoiceCapturePhase.IDLE, VoiceCapturePhase.UNAVAILABLE -> false
+    }
+    if (keepScreenOn != hold) keepScreenOn = hold
+}
 
 // spec/app/voice/index.md, "The floating pill respects the sheet's draft and the active reading"
 internal class SheetVoiceFallback(
@@ -270,6 +281,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 )
                 updated = AssistSheetReducer.setVoiceLevel(updated, voiceState.voiceLevel)
                 sheetState = updated
+                syncVoiceScreen()
             },
             onFinalTranscript = { words ->
                 if (voiceAccess.allowed() && voiceController.hasRecordAudioPermission()) {
@@ -536,17 +548,25 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         voiceEntry.retire()
     }
 
+    private fun syncVoiceScreen() {
+        window.decorView.syncVoiceCaptureHold(
+            voiceController.capturePhase, resumed && topResumed && !isFinishing && !isDestroyed && isCurrentOwner(),
+        )
+    }
+
     override fun onPause() {
         ownerComposer.leaveForeground(isCurrentOwner())
         sheetState = AssistSheetReducer.leaveForeground(sheetState)
         retireEmail()
         resumed = false
+        syncVoiceScreen()
         super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
         resumed = true
+        syncVoiceScreen()
         sheetState = AssistSheetReducer.setSeeScreenEnabled(
             sheetState,
             SeeScreenPreferenceSync.readSeeScreenEnabled(this),
@@ -593,6 +613,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
         super.onTopResumedActivityChanged(isTopResumedActivity)
         topResumed = isTopResumedActivity
+        syncVoiceScreen()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) window.setHideOverlayWindows(isTopResumedActivity)
         if (!topResumed) ownerComposer.leaveForeground(isCurrentOwner())
     }
@@ -644,6 +665,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        window.decorView.keepScreenOn = false
         if (::voiceAccess.isInitialized) voiceAccess.close()
         screenOff?.close()
         if (isFinishing) camera.finish(false)
