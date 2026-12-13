@@ -70,11 +70,8 @@ class InboxLogicTest {
             frame.path == AlphaCloudBrokerContract.PATH_GMAIL_SEARCH -> """{"messages":[$card]}"""
             frame.path == AlphaCloudBrokerContract.PATH_GMAIL_THREAD ->
                 """{"messages":[{"message":$card,"bodyText":"A sample with google_reauth_required"}]}"""
-            onDispatch && frame.path == AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS -> {
-                val parsed = MailJsonParser.parse(frame.bodyJson) as MailJson.Obj
-                val id = (parsed.map.getValue("requestId") as MailJson.Str).value
-                """{"receipt":{"requestId":"$id","kind":"mark-read","state":"prepared","reviewDigest":"fixture"}}"""
-            }
+            onDispatch && frame.path == AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS ->
+                mailReceipt(frame.mailOperationId(), "mark-read", "prepared")
             else -> return@FakeCloudProbe refusal.copy(callId = frame.callId)
         }
         CloudResponseFrame(frame.callId, 200, body)
@@ -99,7 +96,9 @@ class InboxLogicTest {
             val writes = probe.requests.filter { it.method == "POST" }
             assertEquals(if (dispatch) 2 else 1, writes.size)
             assertEquals(AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS, writes.first().path)
-            assertEquals(dispatch, writes.last().path.endsWith("/dispatch"))
+            if (dispatch) {
+                assertEquals(AlphaCloudBrokerContract.dispatchOperationPath(writes.first().mailOperationId()), writes.last().path)
+            }
         }
     }
 
