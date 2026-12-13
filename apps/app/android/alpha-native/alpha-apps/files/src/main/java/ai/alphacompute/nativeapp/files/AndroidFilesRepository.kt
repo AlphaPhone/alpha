@@ -72,7 +72,6 @@ object AndroidFilesRepository {
             queryMediaCollection(context, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, limit = 500)
         }.getOrDefault(emptyList())
         val documents = runCatching { loadDocuments(context) }.getOrDefault(emptyList())
-        val trash = runCatching { loadTrash(context) }.getOrDefault(emptyList())
         val recents = runCatching { loadRecents(context).take(8) }.getOrDefault(emptyList())
         FilesHomeOverview(
             categoryCounts = mapOf(
@@ -82,7 +81,6 @@ object AndroidFilesRepository {
                 FilesSection.AUDIO to audio.size,
                 FilesSection.DOCUMENTS to documents.size,
             ),
-            trashCount = trash.size,
             recentFiles = recents,
         )
     }
@@ -91,6 +89,7 @@ object AndroidFilesRepository {
         context: Context,
         section: FilesSection,
         directoryPath: String,
+        current: () -> Boolean = { false },
     ): List<FileEntry> = withContext(Dispatchers.IO) {
         when (section) {
             FilesSection.RECENTS -> loadRecents(context)
@@ -100,7 +99,10 @@ object AndroidFilesRepository {
             FilesSection.AUDIO -> queryMediaCollection(context, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI)
             FilesSection.DOCUMENTS -> loadDocuments(context)
             FilesSection.BROWSE -> listDirectory(File(directoryPath))
-            FilesSection.TRASH -> loadTrash(context)
+            FilesSection.TRASH -> FilesTrash.access(context, current) {
+                val files = list(System.currentTimeMillis())
+                files + queryTrashedFiles(context).filter(FilesTrashActions::canManage)
+            }
         }
     }
 
@@ -414,29 +416,6 @@ object AndroidFilesRepository {
         return merged.values.sortedByDescending { it.lastModifiedMs }
     }
 
-    private fun loadTrash(context: Context): List<FileEntry> {
-        val merged = LinkedHashMap<String, FileEntry>()
-        for (entry in queryTrashedFiles(context)) {
-            merged[entry.uriString ?: entry.path ?: entry.id] = entry
-        }
-        val externalRoot = runCatching { Environment.getExternalStorageDirectory() }.getOrNull()
-        if (externalRoot != null) {
-            for (folderName in listOf(".Trash", "Trash")) {
-                val trashDir = File(externalRoot, folderName)
-                if (trashDir.exists() && trashDir.isDirectory) {
-                    val children = runCatching { trashDir.listFiles()?.toList().orEmpty() }.getOrDefault(emptyList())
-                    for (file in children) {
-                        if (file.isFile) {
-                            val entry = fileToEntry(file)
-                            merged.putIfAbsent(entry.path ?: entry.id, entry)
-                        }
-                    }
-                }
-            }
-        }
-        return merged.values.sortedByDescending { it.lastModifiedMs }
-    }
-
     @Suppress("DEPRECATION")
     private fun queryTrashedFiles(context: Context): List<FileEntry> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptyList()
@@ -594,6 +573,9 @@ object AndroidFilesRepository {
                     val modSec = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
                     val rawPath = if (dataIdx >= 0) cursor.getString(dataIdx) else null
                     val relPath = if (relIdx >= 0) cursor.getString(relIdx) else null
+                    if (rawPath?.contains("/.Trash-alpha/", ignoreCase = true) == true ||
+                        relPath?.startsWith(".Trash-alpha/", ignoreCase = true) == true
+                    ) continue
                     val rawMime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
                     val mime = FilesOrganizer.inferMimeType(name, rawMime)
                     val contentUri = ContentUris.withAppendedId(collection, id)

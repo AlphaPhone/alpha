@@ -13,6 +13,7 @@ import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
 import ai.alphacompute.os.settings.bridge.SettingsJson
 import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
 import androidx.compose.runtime.snapshots.Snapshot
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -123,13 +124,56 @@ class SystemUpdatesControllerTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
+    fun cancelledAndFailedRefreshReleaseTheButtonWithoutConfirmingOrReplayingAnAction() = runTest {
+        val bridge = FakeUpdatesBridge()
+        val controller = SystemUpdatesController(bridge, FakeDeviceAdapter(), StandardTestDispatcher(testScheduler))
+        val cancelled = requireNotNull(controller.refresh())
+        assertTrue(controller.state.value.loading)
+        assertNull(controller.refresh())
+        controller.checkForUpdates()
+        cancelled.cancelAndJoin()
+        assertFalse(controller.state.value.busy)
+        assertTrue(bridge.calls.isEmpty())
+        val owner = Any()
+        val visit = UpdateRefreshVisit({ owner }, { controller.state.value }, controller::refresh)
+        visit.placed { true }
+        visit.rendered(controller.state.value)
+        bridge.pluginHandler = { _, _, _ -> error("Unavailable") }
+        assertNull(visit.buttons().single().press())
+        assertFalse(controller.state.value.busy)
+        assertFalse(controller.state.value.brokerConnected)
+        assertNotNull(controller.state.value.errorMessage)
+
+        val pending = CompletableDeferred<SystemUpdatesUiState?>()
+        val retired = UpdateRefreshVisit({ owner }, { controller.state.value }, { pending })
+        retired.placed { true }
+        retired.rendered(controller.state.value)
+        val press = async(start = CoroutineStart.UNDISPATCHED) { retired.buttons().single().press() }
+        pending.cancel()
+        assertNull(press.await())
+
+        bridge.pluginHandler = { _, method, _ ->
+            val result = if (method == "updateState") """{"pending":false}""" else "{}"
+            CorePluginReply(ok = true, result = SettingsJson.parseObject(result))
+        }
+        assertNotNull(requireNotNull(controller.refresh()).await())
+        assertNull(controller.state.value.errorMessage)
+        assertTrue(controller.state.value.brokerConnected)
+        assertTrue(bridge.calls.none { it.second == "checkForUpdate" || it.second == "installUpdate" })
+        controller.close()
+        assertNull(controller.refresh())
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
     fun checkInstallPermissionAndRebootFlowTalkToCoreUpdateCoordinator() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val releaseManifest = """{"schema":"alpha-update/v1","versionCode":240,"versionName":"1.4.0","notes":"Faster local inference","variant":"core","signerSha256":"$validSigner","apkUrl":"https://updates.alphaphone.dev/alpha-240.apk","sha256":"$validSha","sizeBytes":62914560}"""
         val launcherOffer = releaseManifest.replace("core", "launcher").replace("240", "999")
         val mixedManifest = """{"schema":"alpha-update/index-v1","releases":[$launcherOffer,$releaseManifest]}"""
         var compatible = false
-        var installResponse = """{"status":"permission-required"}"""
+        fun installStatus(status: String) = CorePluginReply(ok = true, result = SettingsJson.parseObject("""{"status":"$status"}"""))
+        var installReply = installStatus("permission-required")
         var updateState = """{"bridgeId":"headless","pending":false,"idle":true,"outcome":"installed"}"""
 
         val bridge = FakeUpdatesBridge().apply {
@@ -164,10 +208,7 @@ class SystemUpdatesControllerTest {
                                 ),
                             ),
                         )
-                        "installUpdate" -> CorePluginReply(
-                            ok = true,
-                            result = SettingsJson.parseObject(installResponse),
-                        )
+                        "installUpdate" -> installReply
                         "openUpdatePermissionSettings" -> CorePluginReply(
                             ok = true,
                             result = SettingsJson.parseObject("""{"status":"opened"}"""),
@@ -272,13 +313,13 @@ class SystemUpdatesControllerTest {
         advanceUntilIdle()
         assertFalse(controller.state.value.installPermissionRequired)
 
-        installResponse = """{"status":"unsupported"}"""
+        installReply = installStatus("unsupported")
         controller.installAvailableUpdate()
         advanceUntilIdle()
         assertTrue(controller.state.value.errorMessage.orEmpty().contains("does not support"))
         assertNull(controller.state.value.statusMessage)
 
-        installResponse = """{"status":"in-progress"}"""
+        installReply = installStatus("in-progress")
         updateState = """{"pending":true,"phase":"downloading"}"""
         controller.installAvailableUpdate()
         runCurrent()
@@ -290,10 +331,64 @@ class SystemUpdatesControllerTest {
 
         val observing = backgroundScope.launch(dispatcher) { controller.observeWhileVisible() }
         runCurrent()
-        installResponse = """{"status":"started"}"""
-        updateState = """{"pending":true,"phase":"downloading"}"""
+        updateState = "{}"
+        for (rejection in listOf(
+            CorePluginReply(ok = false, errorCode = "DISCONNECTED", disconnected = true),
+            CorePluginReply(ok = false, errorCode = "UNAUTHORIZED"),
+        )) {
+            installReply = rejection
+            controller.installAvailableUpdate()
+            runCurrent()
+            assertFalse(controller.state.value.busy)
+            assertNotNull(controller.state.value.errorMessage)
+        }
+        for (missingAck in listOf(
+            CorePluginReply(ok = false, errorCode = "TIMEOUT"),
+            CorePluginReply(ok = false, errorCode = "BROKER_ERROR"),
+            CorePluginReply(ok = true, result = SettingsJson.parseObject("{}")),
+        )) {
+            installReply = missingAck
+            updateState = "{}"
+            val before = bridge.calls.count { it.second == "installUpdate" }
+            controller.installAvailableUpdate()
+            runCurrent()
+            assertTrue(controller.state.value.busy)
+            controller.installAvailableUpdate()
+            runCurrent()
+            updateState = """{"pending":true,"phase":"downloading"}"""
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertTrue(controller.state.value.coordinatorState.pending)
+            controller.installAvailableUpdate()
+            runCurrent()
+            updateState = """{"pending":false,"idle":true}"""
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertFalse(controller.state.value.busy)
+            assertEquals(before + 1, bridge.calls.count { it.second == "installUpdate" })
+        }
+        installReply = installStatus("started")
+        updateState = "{}"
+        controller.installAvailableUpdate()
+        assertNull(controller.refresh())
+        runCurrent()
+        assertTrue(controller.state.value.installing)
+        assertFalse(controller.state.value.brokerConnected)
+        val starts = bridge.calls.count { it.second == "installUpdate" }
         controller.installAvailableUpdate()
         runCurrent()
+        assertEquals(starts, bridge.calls.count { it.second == "installUpdate" })
+        updateState = """{"pending":true,"phase":"downloading"}"""
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertFalse(controller.state.value.installing)
+        assertEquals("downloading", controller.state.value.coordinatorState.phase)
+        updateState = """{"pending":"false"}"""
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertTrue(controller.state.value.busy)
+        assertFalse(controller.state.value.brokerConnected)
+        assertNotNull(controller.state.value.errorMessage)
         assertEquals("downloading", controller.state.value.coordinatorState.phase)
         assertNull(controller.state.value.confirmationId)
         val launches = mutableListOf<String>()
@@ -303,6 +398,12 @@ class SystemUpdatesControllerTest {
         runCurrent()
         assertNull(controller.state.value.confirmationId)
         advanceTimeBy(1)
+        runCurrent()
+        assertEquals("session-b", controller.state.value.confirmationId)
+        assertNull(controller.state.value.errorMessage)
+        controller.refresh()
+        assertNull(controller.state.value.confirmationId)
+        controller.continueInAndroid("session-b") { launches.add(it) }
         runCurrent()
         assertEquals("session-b", controller.state.value.confirmationId)
         assertFalse(controller.state.value.rebootRecommended)

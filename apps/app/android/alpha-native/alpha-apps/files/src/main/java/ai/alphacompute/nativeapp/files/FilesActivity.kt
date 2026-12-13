@@ -93,6 +93,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
             refreshActiveListing()
         },
         openFolder = ::handleEntryClick,
+        reviewDelete = ::reviewDelete,
         browseStorage = { from ->
             isActivityResumed && visit.value != null && AlphaCrossAppIntents.isUnlocked(this) &&
                 storageGranted() && store.browseStorage(from)
@@ -172,8 +173,8 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                     return@launch
                 }
                 val verified = if (review.action == FilesTrashAction.TRASH) {
-                    FilesTrash.verified(applicationContext, review)
-                } else FilesTrash.finishConsent(applicationContext, review, ::authorized)
+                    FilesTrashActions.verified(applicationContext, review)
+                } else FilesTrashActions.finishConsent(applicationContext, review, ::authorized)
                 if (authorized()) finishTrash(review, verified)
                 else store.dismissTrash(review.shown)
             } finally {
@@ -229,9 +230,13 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                 LaunchedEffect(uiState, top, isActivityResumed) {
                     trashReview = null
                     if (!uiState.reviewingTrash || top == null || !isActivityResumed || pendingTrash != null) return@LaunchedEffect
-                    val review = FilesTrash.prepare(applicationContext, uiState, uiState.trashAction)
+                    val review = FilesTrashActions.prepare(applicationContext, uiState, uiState.trashAction) {
+                        store.uiState.value === uiState && top === visit.value && isActivityResumed &&
+                            storageGranted() && AlphaCrossAppIntents.isUnlocked(this@FilesActivity)
+                    }
                     if (store.uiState.value !== uiState || top !== visit.value) return@LaunchedEffect
-                    if (review == null) {
+                    if (review == null || (uiState.deleteTarget != null && review.journal.isNotEmpty() &&
+                        review.journal.singleOrNull() != binReview)) {
                         val message = when (uiState.trashAction) {
                             FilesTrashAction.RESTORE -> "Can't restore this item. Check its original folder."
                             FilesTrashAction.ERASE -> "This item is no longer available in Trash"
@@ -324,15 +329,25 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                         onConfirmRename = { entry, newName -> performRename(entry, newName) },
                         onDismissRename = store::closeRenameDialog,
                         onRequestDelete = { entry ->
-                            if (store.uiState.value === uiState && isActivityResumed && !operationBusy) store.openDeleteDialog(entry)
+                            if (store.uiState.value === uiState && isActivityResumed && !operationBusy) {
+                                if (uiState.section == FilesSection.TRASH) {
+                                    if (uiState.selectedInfoEntry === entry && FilesTrashActions.canManage(entry)) store.openDeleteDialog(entry)
+                                } else lifecycleScope.launch { reviewDelete(entry) }
+                            }
                         },
+                        onMarkTrash = { marks -> store.markTrash(uiState, marks) },
+                        onReviewErase = { open -> store.reviewErase(uiState, open) },
+                        onFinishTrash = { listing, marks, erase ->
+                            if (store.uiState.value === uiState) finishTrash(listing, marks, erase)
+                        },
+
                         onRequestRestore = { entry ->
                             if (store.uiState.value === uiState && isActivityResumed && !operationBusy) store.openRestoreDialog(entry)
                         },
                         onConfirmDelete = { entry ->
                             if (uiState.deleteTarget === entry && uiState.reviewingTrash) confirmOperation(uiState, null)
                         },
-                        onDismissDelete = { if (!operationBusy && store.uiState.value === uiState) store.closeDeleteDialog() },
+                        onDismissDelete = { if (!operationBusy && store.uiState.value === uiState) dismissDelete() },
                         onOpenNewFolder = handlers.newFolder,
                         onFolderNameChange = store::updateFolderName,
                         onConfirmNewFolder = { name -> performCreateFolder(name) },
@@ -382,6 +397,13 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     override fun onPause() {
         shareJob?.cancel()
         isActivityResumed = false
+        if (pendingTrash == null) {
+            binReview = null
+            store.dismissTrash(store.uiState.value)
+        }
+        if (store.uiState.value.reviewingErase) store.reviewErase(store.uiState.value, false)
+        if (store.uiState.value.undoTrashId != null) store.setStatusMessage(null)
+        listingJob?.cancel()
         requestedAction?.cancel()
         actions.retire()
         visit.value = null
@@ -501,6 +523,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     }
 
     private suspend fun openRequestedEntry(entry: FileEntry): Boolean {
+        if (entry.trashOrigin != null) return false
         val active = visit.value ?: return false
         when {
             entry.isDirectory -> {
@@ -635,10 +658,11 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     }
 
     private fun handleEntryClick(entry: FileEntry) {
+        if (entry.trashOrigin != null) return
         val current = store.uiState.value
         if (current.section == FilesSection.TRASH && !current.atHome) {
-            if (current.isOpenDocumentMode || current.hasOwnerDialog || current.isLoading) return
-            val displayed = current.visibleEntries.singleOrNull { it == entry } ?: return
+            if (current.isOpenDocumentMode || current.hasOwnerDialog || current.isLoading || current.trashMarked.isNotEmpty()) return
+            val displayed = current.visibleEntries.singleOrNull { it === entry } ?: return
             store.openInfo(displayed)
             return
         }
@@ -748,16 +772,19 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                 if (operation == FilesSelectionOperation.DELETE) {
                     val review = trashReview?.takeIf { it.action == shown.trashAction && it.matches(shown) } ?: return@launch
                     fun authorized() = current() && storageGranted() && AlphaCrossAppIntents.isUnlocked(this@FilesActivity)
-                    val result = FilesTrash.submit(applicationContext, review, ::authorized)
+                    val result = FilesTrashActions.submit(applicationContext, review, ::authorized)
                     if (!authorized()) return@launch
                     when (result) {
-                        is FilesTrash.Submission.Consent -> {
+                        is FilesTrashActions.Submission.Consent -> {
                             pendingTrash = review
                             trashReview = null
                             trashConsent.launch(IntentSenderRequest.Builder(result.prompt.intentSender).build())
                         }
-                        FilesTrash.Submission.CheckTrash -> {
-                            val confirmed = FilesTrash.verified(applicationContext, review)
+                        is FilesTrashActions.Submission.Journal -> {
+                            finishTrash(review, confirmed = true, undo = result.marks.singleOrNull())
+                        }
+                        FilesTrashActions.Submission.CheckTrash -> {
+                            val confirmed = FilesTrashActions.verified(applicationContext, review)
                             if (!authorized()) return@launch
                             finishTrash(review, confirmed)
                         }
@@ -854,7 +881,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         }
     }
 
-    private fun finishTrash(review: FilesTrashReview, confirmed: Boolean) {
+    private fun finishTrash(review: FilesTrashReview, confirmed: Boolean, undo: String? = null) {
         if (!review.matches(store.uiState.value)) return
         store.dismissTrash(review.shown)
         store.leaveSelection()
@@ -867,7 +894,91 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
             review.action == FilesTrashAction.RESTORE -> "Restored"
             else -> "Moved to Trash"
         }
-        store.setStatusMessage(message)
+        binReview = null
+        store.setStatusMessage(message, undo)
+    }
+
+    private var binReview: BinReview? = null
+    private var trashJob: Job? = null
+
+    // spec/app/files/trash.md, "Story: Delete into the Trash"
+    private suspend fun reviewDelete(entry: FileEntry) {
+        val active = visit.value ?: return
+        val shown = store.uiState.value
+        if (trashJob?.isActive == true || operationBusy || pendingTrash != null || !isActivityResumed ||
+            !AlphaCrossAppIntents.isUnlocked(this) || !storageGranted() || !entry.canWrite ||
+            (shown.selectedInfoEntry !== entry && shown.previewState?.entry !== entry)
+        ) return
+        val prepared = try {
+            FilesTrash.access(applicationContext, { visit.value === active && storageGranted() }) { review(entry) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (visit.value !== active || shown !== store.uiState.value) return
+        if (prepared == null) {
+            store.closeInfo()
+            store.closePreview()
+            store.setStatusMessage("Can’t move this item to Trash. Check the file and storage access.")
+            return
+        }
+        binReview = prepared
+        store.openDeleteDialog(entry)
+    }
+
+    private fun dismissDelete() {
+        binReview = null
+        store.closeDeleteDialog()
+    }
+
+    // spec/app/files/trash.md, "Story: Bring something back"
+    // spec/app/files/trash.md, "Story: Erase for good"
+    private fun finishTrash(listing: List<FileEntry>?, ids: Set<String>, erase: Boolean) {
+        val state = store.uiState.value
+        if (listing == null) {
+            if (erase || ids.singleOrNull() != state.undoTrashId || state.undoTrashId == null) return
+        } else if (state.section != FilesSection.TRASH || state.listing != FilesListing.READY ||
+            listing !== state.entries || ids != state.trashMarked || erase != state.reviewingErase
+        ) return
+        val reviewed = listing?.filter { it.trashOrigin != null }
+        if (reviewed != null && reviewed.count { it.id in ids } != ids.size) return
+        store.setStatusMessage(null)
+        runTrashJob({ finish(reviewed, ids, erase, System.currentTimeMillis()) }) { result ->
+            store.setStatusMessage(when {
+                erase -> "Erased ${result.erased} of ${ids.size}"
+                result.restored.size == 1 && ids.size == 1 -> "Restored ${result.restored.single()}"
+                else -> "Restored ${result.restored.size} of ${ids.size}"
+            })
+        }
+    }
+
+    private fun <T> runTrashJob(work: FilesTrash.() -> T, done: (T) -> Unit) {
+        val active = visit.value ?: return
+        if (trashJob?.isActive == true || operationBusy || pendingTrash != null || !isActivityResumed || !storageGranted() ||
+            !AlphaCrossAppIntents.isUnlocked(this) || store.uiState.value.isOpenDocumentMode
+        ) return
+        listingJob?.cancel()
+        store.setLoading(true)
+        val loading = store.uiState.value
+        trashJob = lifecycleScope.launch {
+            try {
+                val result = FilesTrash.access(applicationContext, {
+                    visit.value === active && store.uiState.value === loading && isActivityResumed &&
+                        storageGranted() && AlphaCrossAppIntents.isUnlocked(applicationContext)
+                }, work)
+                if (visit.value === active) done(result)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (visit.value === active) store.setStatusMessage("Can’t confirm this change. Check Trash again.")
+            } finally {
+                if (isActivityResumed) {
+                    refreshHomeOverview()
+                    refreshActiveListing()
+                }
+            }
+        }
     }
 
     private fun performCreateFolder(name: String) {
@@ -969,6 +1080,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
             previewJob = null
             pendingTrash = null
             trashReview = null
+            binReview = null
             thumbnailLoader.clear()
         }
         store.setStorageSummary(AndroidFilesRepository.loadStorageSummary())
@@ -998,6 +1110,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                     context = applicationContext,
                     section = state.section,
                     directoryPath = state.currentDirectoryPath,
+                    current = { isActivityResumed && storageGranted() && store.uiState.value.section == FilesSection.TRASH },
                 )
                 Result.success(entries)
             } catch (e: CancellationException) {

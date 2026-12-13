@@ -50,6 +50,7 @@ enum class VoiceUiPhase {
 }
 
 interface AssistantVoiceBridge {
+    val hasPendingCapture: Boolean get() = false
     fun hasMicPermission(): Boolean
     fun isRecognizerAvailable(): Boolean
     fun beginCapture(
@@ -121,6 +122,8 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
     private var recognizer: SpeechRecognizer? = null
     private var finalizer: VoiceFinalizer? = null
     private var outgoing: VoiceFinalizer.Ticket? = null
+
+    override val hasPendingCapture: Boolean get() = recognizer != null && finalizer != null
 
     override fun hasMicPermission(): Boolean {
         return ContextCompat.checkSelfPermission(

@@ -562,6 +562,14 @@ left from the time the shell passes it, and opens itself at its timers or
 its alarms when one is pressed. Stopping a ringing timer stays in Clock's
 alert.
 
+On a Home screen with the native Clock widget, each refresh shows the
+first running or ringing timer in Clock's order. The time left or
+“Time's up” comes before its name so a long name cannot hide the status.
+The widget shows the next alarm only when no timer is running or ringing.
+Saving a timer from Clock refreshes the placed widget without waiting for
+the next regular update or rereading unrelated apps. Tapping the native
+widget opens Clock normally, preserving its choice of tab and storage.
+
 ```quint
 type ClockNote = NoClockNote | ActiveTimer | NextAlarm
 
@@ -589,6 +597,15 @@ so Home opens neither. A tap on the agenda card asks the phone's calendar
 again only when its last read failed, could not reach it or ran out, and
 no read is under way; not when access is off or it has not answered. A
 tap never asks the agent's calendar again.
+
+On split Home the Comms widget combines unread counts. When one named
+Telegram, Signal or Slack source accounts for the whole displayed count,
+a tap opens that signed app. Neither the preview nor a chat address goes
+with the tap. A partial count stays marked partial. Mixing sources,
+showing a count without a name or losing the signed destination keeps
+the usual fallback to Messages, then Phone, then Ask Alpha if available.
+The next refresh replaces the destination along with the summary.
+The Day widget opens Calendar even when a reminder leads.
 
 ```quint
 pure def opens(kind: Kind): S::View =

@@ -1,12 +1,19 @@
 package ai.alphacompute.nativeapp.files
 
 import android.provider.MediaStore.Files.FileColumns
+import java.io.File
+import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class FilesTrashTest {
     private val root = "/storage/emulated/0"
     private fun file(name: String) = FileEntry(
@@ -229,13 +236,13 @@ class FilesTrashTest {
         assertFalse(receipt.verifiedRows("v1", listOf(one, two.copy(trashed = false))))
         assertFalse(receipt.verifiedRows("v1", listOf(one, two.copy(generation = 3))))
         assertFalse(receipt.verifiedRows("v2", both))
-        val ids = FilesTrash.requestedIds(listOf(1L, 2L))!!.toList()
+        val ids = FilesTrashActions.requestedIds(listOf(1L, 2L))!!.toList()
         val unrelated = (3L..1003L).map { one.copy(id = it) }
         assertTrue(receipt.verifiedRows("v1", (unrelated + both).filter { it.id.toString() in ids }))
-        assertNull(FilesTrash.requestedIds(emptyList()))
-        assertNull(FilesTrash.requestedIds(listOf(0L)))
-        assertNull(FilesTrash.requestedIds(listOf(1L, 1L)))
-        assertNull(FilesTrash.requestedIds((1L..201L).toList()))
+        assertNull(FilesTrashActions.requestedIds(emptyList()))
+        assertNull(FilesTrashActions.requestedIds(listOf(0L)))
+        assertNull(FilesTrashActions.requestedIds(listOf(1L, 1L)))
+        assertNull(FilesTrashActions.requestedIds((1L..201L).toList()))
     }
 
     // spec/app/files/trash.md, "Confirming erases exactly the entries shown"
@@ -253,10 +260,10 @@ class FilesTrashTest {
         assertFalse(row.matchesTrash(item, "/storage/emulated/10"))
         for (uri in listOf("content://media/external/file/1", "content://media/external_primary/file/1?extra=1",
             "content://other/external_primary/file/1", "content://media/external_primary/downloads/1")) {
-            assertFalse(FilesTrash.canManage(item.copy(id = "ms-trash:$uri@1:4", uriString = uri)))
+            assertFalse(FilesTrashActions.canManage(item.copy(id = "ms-trash:$uri@1:4", uriString = uri)))
         }
-        assertFalse(FilesTrash.canManage(first))
-        assertFalse(FilesTrash.canManage(item.copy(isDirectory = true)))
+        assertFalse(FilesTrashActions.canManage(first))
+        assertFalse(FilesTrashActions.canManage(item.copy(isDirectory = true)))
         assertFalse(confirmed.claim(manage(FilesTrashAction.RESTORE, state = confirmed.shown)))
         assertFalse(confirmed.claim(manage(FilesTrashAction.ERASE, state = confirmed.shown.copy())))
         assertFalse(confirmed.recordWrite(1))
@@ -302,13 +309,182 @@ class FilesTrashTest {
         val directory = java.nio.file.Files.createTempDirectory("files-trash").toRealPath().toFile()
         val occupied = directory.resolve("first.txt")
         try {
-            assertTrue(FilesTrash.vacant(occupied))
+            assertTrue(FilesTrashActions.vacant(occupied))
             occupied.writeText("existing fixture")
-            assertFalse(FilesTrash.vacant(occupied))
+            assertFalse(FilesTrashActions.vacant(occupied))
             assertEquals("existing fixture", occupied.readText())
         } finally {
             occupied.delete()
             directory.delete()
         }
+    }
+
+    // spec/app/files/trash.md, "Story: Delete into the Trash"; spec/app/files/trash.md, "Story: Bring something back"
+    @Test
+    fun movedSelectionReturnsOnceToItsVerifiedDestinationAcrossReopen() = withTestVolume { root ->
+        val destination = root.resolve("Documents").apply { mkdir() }
+        val files = listOf("Map.txt", "List.txt").map { name -> root.resolve(name).apply { writeText(name) } }
+        val moved = FilesTransfer.execute(
+            root.path, files.map(AndroidFilesRepository::fileToEntry), destination.path, move = true,
+            current = { true }, sameVolume = { true }, mediaMatches = { false },
+        )
+        val expected = files.map { destination.resolve(it.name) }
+        assertEquals(expected.map { it.path }.toSet(), moved.pendingIndex)
+        assertTrue(files.none { it.exists() })
+        val bin = FilesTrash(listOf(root))
+        val entries = AndroidFilesRepository.listDirectory(destination)
+        val approved = entries.map(bin::review)
+        assertTrue(runCatching { bin.moveReviewed(entries, approved, 100) { false } }.isFailure)
+        assertTrue(expected.all { it.exists() })
+        val marks = bin.moveReviewed(entries, approved, 101) { true }.toSet()
+        assertEquals(2, marks.size)
+        assertTrue(expected.none { it.exists() })
+        val reopened = FilesTrash(listOf(root))
+        val listing = reopened.list(102)
+        assertEquals(marks, listing.map { it.id }.toSet())
+        assertEquals(2, reopened.finish(listing, marks, false, 103).restored.size)
+        assertTrue(runCatching { reopened.finish(listing, marks, false, 104) }.isFailure)
+        assertTrue(reopened.list(105).isEmpty())
+        assertEquals(expected.map { it.name }, expected.map { it.readText() })
+    }
+
+    // spec/app/files/index.md, "Deleting shows what goes to the Trash, and only a confirmation of the selection as shown hands it over"
+    @Test
+    fun oneChangedItemRejectsTheEntireReviewedSelectionBeforeAnyMove() = withTestVolume { root ->
+        val bin = FilesTrash(listOf(root))
+        for (name in listOf("one", "two")) root.resolve(name).writeText(name)
+        val entries = AndroidFilesRepository.listDirectory(root)
+        val reviewed = entries.map(bin::review)
+        root.resolve(entries.last().name).writeText("replacement")
+        assertTrue(runCatching { bin.moveReviewed(entries, reviewed, 100) { true } }.isFailure)
+        assertTrue(entries.all { root.resolve(it.name).exists() })
+        assertTrue(bin.list(101).isEmpty())
+    }
+
+    // spec/app/files/trash.md, "Confirming erases exactly the entries shown"
+    @Test
+    fun androidTrashNeverJoinsJournalErasureOrReusesItsConfirmation() = withTestVolume { root ->
+        root.resolve("receipt").writeText("keep")
+        val bin = FilesTrash(listOf(root))
+        val mark = bin.move(bin.review(AndroidFilesRepository.listDirectory(root).single()), 100)
+        val media = trashEntry(trashed(target(first, 1).row))
+        val listing = bin.list(101)
+        val store = FilesStore(FilesUiState(
+            hasAllFilesAccess = true, isHomeScreen = false, section = FilesSection.TRASH,
+            entries = listing + media,
+        ))
+        store.markTrash(store.uiState.value, setOf(mark, media.id))
+        assertTrue(store.uiState.value.trashMarked.isEmpty())
+        store.markTrash(store.uiState.value, setOf(mark))
+        store.reviewErase(store.uiState.value, true)
+        val prompt = store.uiState.value
+        assertTrue(prompt.reviewingErase && prompt.hasOwnerDialog)
+        store.replaceEntries(listing + media)
+        store.reviewErase(prompt, true)
+        assertFalse(store.uiState.value.reviewingErase)
+        assertTrue(store.uiState.value.trashMarked.isEmpty())
+        assertTrue(runCatching { bin.finish(listing, setOf(media.id), true, 102) }.isFailure)
+        assertEquals(mark, bin.list(103).single().id)
+    }
+
+    private inline fun withTestVolume(block: (File) -> Unit) {
+        val root = Files.createTempDirectory("files-trash").toFile()
+        try {
+            block(root)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    // spec/app/files/trash.md, "Story: Delete into the Trash"
+    // spec/app/files/trash.md, "Story: Bring something back"
+    @Test
+    fun trashUsesTheSameJournalAfterReopeningAndRestoresBothNames() = withTestVolume { root ->
+        val ordinary = root.resolve("Trash").apply { mkdir() }
+        val original = ordinary.resolve("letter.txt").apply { writeText("original") }
+        val trash = FilesTrash(listOf(root))
+        assertTrue(trash.list(100).isEmpty())
+        assertFalse(root.resolve(".Trash-alpha").exists())
+        val review = trash.review(AndroidFilesRepository.listDirectory(ordinary).single())
+        val mark = trash.move(review, 100)
+        assertFalse(original.exists())
+        original.writeText("new")
+        val reopened = FilesTrash(listOf(root))
+        val listed = reopened.list(101)
+        assertEquals(mark, listed.single().id)
+        assertNull(listed.single().path)
+        assertEquals("letter.txt", listed.single().name)
+        assertEquals(ordinary.path, listed.single().trashOrigin)
+        val restored = reopened.finish(null, setOf(mark), erase = false, now = 102)
+        assertEquals(listOf("letter (1).txt"), restored.restored)
+        assertEquals("original", ordinary.resolve("letter (1).txt").readText())
+        assertEquals("new", original.readText())
+        assertTrue(reopened.list(103).isEmpty())
+    }
+
+    // spec/app/files/trash.md, "Story: Erase for good"
+    @Test
+    fun changedListingVoidsEraseAndOnlyTheNamedVolumeAndMarkAreErased() = withTestVolume { root ->
+        val volumes = listOf("primary", "card").map { root.resolve(it).apply { mkdir() } }
+        val trash = FilesTrash(volumes)
+        fun put(volume: File): String {
+            val folder = volume.resolve("archive").apply { mkdir() }
+            folder.resolve("receipt").writeText(volume.name)
+            return trash.move(trash.review(AndroidFilesRepository.listDirectory(volume).single()), 200)
+        }
+        val first = put(volumes.first())
+        val stale = trash.list(201)
+        val second = put(volumes.last())
+        assertTrue(runCatching { trash.finish(stale, setOf(first), true, 202) }.isFailure)
+        val shown = trash.list(202)
+        assertEquals(2, shown.size)
+        assertEquals(1, trash.finish(shown, setOf(second), true, 203).erased)
+        val left = trash.list(204)
+        assertEquals(first, left.single().id)
+        assertEquals(listOf("archive"), trash.finish(left, setOf(first), false, 205).restored)
+        assertEquals("primary", volumes.first().resolve("archive/receipt").readText())
+        assertFalse(volumes.last().resolve("archive").exists())
+    }
+
+    // spec/app/files/trash.md, "Story: Delete into the Trash"
+    @Test
+    fun changedFileAndOutsidePathCannotBeBinnedAndExpiryStartsAtDeletion() = withTestVolume { root ->
+        val file = root.resolve("note").apply { writeText("first") }
+        val trash = FilesTrash(listOf(root))
+        fun row() = AndroidFilesRepository.listDirectory(root).single()
+        val review = trash.review(row())
+        file.writeText("changed")
+        assertTrue(runCatching { trash.move(review, 100) }.isFailure)
+        assertEquals("changed", file.readText())
+        assertTrue(runCatching { trash.review(row().copy(path = root.resolve("../note").path)) }.isFailure)
+        trash.move(trash.review(row()), 100)
+        assertEquals(1, trash.list(100 + 30 * DAY_MS - 1).size)
+        assertTrue(trash.list(100 + 30 * DAY_MS).isEmpty())
+    }
+
+    // spec/app/files/trash.md, "Story: Erase for good"
+    @Test
+    fun refreshFilterAndRestartCancelPendingEraseAndAnOldConfirmationCannotReopenIt() {
+        val item = FileEntry("mark", "note.txt", null, null, false, 1, 100, "text/plain", canWrite = false, trashOrigin = "Documents")
+        val listing = FilesUiState(
+            hasAllFilesAccess = true, isHomeScreen = false, section = FilesSection.TRASH, entries = listOf(item),
+        )
+        val store = FilesStore(listing)
+        fun markAndReview(): FilesUiState {
+            store.markTrash(store.uiState.value, setOf(item.id))
+            store.reviewErase(store.uiState.value, true)
+            return store.uiState.value.also { assertTrue(it.reviewingErase && it.hasOwnerDialog) }
+        }
+        val old = markAndReview()
+        assertFalse(requireNotNull(old.browsingPlace()).reviewingErase)
+        store.setLoading(true)
+        store.replaceEntries(listOf(item))
+        store.reviewErase(old, true)
+        assertFalse(store.uiState.value.reviewingErase)
+        assertTrue(store.uiState.value.trashMarked.isEmpty())
+        markAndReview()
+        store.updateSearch("different")
+        assertFalse(store.uiState.value.reviewingErase)
+        assertTrue(store.uiState.value.trashMarked.isEmpty())
     }
 }

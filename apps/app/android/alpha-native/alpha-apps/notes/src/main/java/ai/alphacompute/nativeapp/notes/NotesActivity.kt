@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.notes
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
@@ -37,6 +38,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -55,14 +57,15 @@ internal class NotesTask : ViewModel() {
         val epoch: Long?,
         val noteId: String,
         val publishesDetails: Boolean,
+        val pendingAudio: PendingVoiceSave?,
     )
 
     private var bookmark: Bookmark? = null
     var preferAccount: Boolean? = null
 
-    fun rememberEditor(editor: NotesEditor?, session: ResidentSession?) {
+    fun rememberEditor(editor: NotesEditor?, session: ResidentSession?, pendingAudio: PendingVoiceSave? = null) {
         if (session == null && editor == null && bookmark?.owner != null) return
-        bookmark = editor?.let { Bookmark(session?.ownerScope, session?.epoch, it.noteId, it.visit.publishesDetails) }
+        bookmark = editor?.let { Bookmark(session?.ownerScope, session?.epoch, it.noteId, it.visit.publishesDetails, pendingAudio) }
     }
 
     fun restoreEditor(store: NotesStore, session: ResidentSession?) {
@@ -71,6 +74,7 @@ internal class NotesTask : ViewModel() {
         bookmark = null
         if (pending.owner != session?.ownerScope || pending.epoch != session?.epoch) return
         store.reopenEditor(pending.noteId, pending.publishesDetails)
+        pending.pendingAudio?.let(store::restoreVoiceSave)
     }
 
     fun forgetEditor() {
@@ -95,7 +99,8 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     private val pendingUpsertJobs = mutableMapOf<String, Job>()
     private var isActivityResumed by mutableStateOf(false)
     private var displayedNotes: NotesUiState? = null
-    private var pendingRecordNoteId: String? = null
+    private var pendingRecordVisit: NotesEditorVisit? = null
+    private var waitingForRecordGrant = false
     private var activeRecordingClipId: String? = null
     private val drawnScreen = MutableStateFlow<NotesScreenFrame?>(null)
     private val placedControls = mutableMapOf<NotesScreenControl, Placement>()
@@ -116,12 +121,15 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     private val recordAudioPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             store.setRecordAudioPermission(granted)
-            val targetNoteId = pendingRecordNoteId
-            pendingRecordNoteId = null
-            if (granted && targetNoteId != null) {
-                startVoiceRecording(targetNoteId)
-            } else if (!granted && targetNoteId != null) {
-                store.cancelVoiceRecording("Microphone permission is required to record voice notes.")
+            waitingForRecordGrant = false
+            val visit = pendingRecordVisit ?: return@registerForActivityResult
+            if (granted) {
+                startPendingRecording()
+            } else {
+                pendingRecordVisit = null
+                if (store.uiState.value.editor?.visit === visit) {
+                    store.cancelVoiceRecording("Microphone permission is required to record voice notes.")
+                }
             }
         }
 
@@ -179,7 +187,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
 
     private fun closeStorage() {
         stopActiveRecordingIfAny()
-        pendingRecordNoteId = null
+        pendingRecordVisit = null
         sessionScope.cancel()
         pendingUpsertJobs.clear()
         displayedNotes = null
@@ -333,6 +341,8 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        pendingRecordVisit = null
+        stopActiveRecordingIfAny()
         setIntent(intent)
         task.forgetEditor()
         handleIncomingIntent(intent)
@@ -348,6 +358,8 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         super.onResume()
         store.setRecordAudioPermission(hasRecordAudioPermission())
         isActivityResumed = true
+        if (activeSession == null || activeSession === transport.ownerSession.value) store.retryVoiceSaves()
+        startPendingRecording()
         if (activeSession != null) sessionScope.launch { store.syncWithAgent() }
     }
 
@@ -355,7 +367,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         isActivityResumed = false
         stopActiveRecordingIfAny()
         if (activeSession != null) flushPendingUpserts()
-        if (store.uiState.value.voicePlayback.isPlaying) {
+        if (store.uiState.value.voicePlayback.clipId != null) {
             voicePlayer.stop()
             store.updateVoicePlayback(VoicePlaybackUiState())
         }
@@ -364,6 +376,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     }
 
     override fun onStop() {
+        pendingRecordVisit = null
         contextPublisher.disconnect()
         super.onStop()
     }
@@ -372,7 +385,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         if (isChangingConfigurations) {
             task.preferAccount = preferAccount
             if (activeSession == null || activeSession === transport.ownerSession.value) {
-                task.rememberEditor(store.uiState.value.editor, activeSession)
+                task.rememberEditor(store.uiState.value.editor, activeSession, store.pendingVoiceSave())
             } else {
                 task.forgetEditor()
             }
@@ -386,6 +399,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     protected override fun onAppBarForegroundChanged(topResumed: Boolean) {
         foregroundVisit.value = if (topResumed) foregroundVisit.value ?: Any() else null
         screenFrames.searchPills.foregroundChanged(topResumed)
+        if (topResumed) startPendingRecording()
         currentScreen()
     }
 
@@ -436,23 +450,30 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     }
 
     private fun toggleVoiceRecording(noteId: String) {
-        val active = store.uiState.value.voiceRecording
-        if (active?.isRecording == true || voiceRecorder.isRecording) {
-            stopActiveRecordingIfAny(fallbackNoteId = noteId)
+        val state = store.uiState.value
+        val editor = state.editor?.takeIf { it.noteId == noteId } ?: return
+        if (state.voiceRecording?.isRecording == true || voiceRecorder.isRecording) {
+            stopActiveRecordingIfAny()
             return
         }
-        if (!hasRecordAudioPermission()) {
-            pendingRecordNoteId = noteId
-            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            return
-        }
-        startVoiceRecording(noteId)
+        if (!isActivityResumed || pendingRecordVisit != null) return
+        pendingRecordVisit = editor.visit
+        waitingForRecordGrant = !hasRecordAudioPermission()
+        if (waitingForRecordGrant) recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        else startPendingRecording()
     }
 
-    private fun startVoiceRecording(noteId: String) {
+    private fun startPendingRecording() {
+        val visit = pendingRecordVisit ?: return
+        if (waitingForRecordGrant || !isActivityResumed || foregroundVisit.value == null) return
+        pendingRecordVisit = null
+        if (!hasRecordAudioPermission() || isFinishing || isDestroyed || !AlphaCrossAppIntents.isUnlocked(this) || voiceRecorder.isRecording ||
+            (activeSession != null && activeSession !== transport.ownerSession.value)
+        ) return
+        val noteId = store.uiState.value.recordingTarget(visit) ?: return
         voicePlayer.stop()
         store.updateVoicePlayback(VoicePlaybackUiState())
-        val clipId = "voice-${System.currentTimeMillis()}"
+        val clipId = "voice-${UUID.randomUUID()}"
         if (voiceRecorder.start(clipId)) {
             activeRecordingClipId = clipId
             store.beginVoiceRecording(noteId)
@@ -462,8 +483,8 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         }
     }
 
-    private fun stopActiveRecordingIfAny(fallbackNoteId: String? = null) {
-        val activeNoteId = store.uiState.value.voiceRecording?.noteId ?: fallbackNoteId
+    private fun stopActiveRecordingIfAny() {
+        val activeNoteId = store.uiState.value.voiceRecording?.noteId
         if (!voiceRecorder.isRecording && activeNoteId == null) return
         val saved = voiceRecorder.stopAndSave()
         val clipId = activeRecordingClipId
@@ -476,7 +497,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 clipId = clipId,
             )
         } else if (store.uiState.value.voiceRecording?.isRecording == true) {
-            store.cancelVoiceRecording("Recording was too short to save.")
+            store.cancelVoiceRecording("Could not finish recording. Check the recording length and free storage.")
         }
     }
 
@@ -513,13 +534,13 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         if (store.uiState.value.voicePlayback.clipId == clipId) {
             voicePlayer.stop()
         }
-        store.removeVoiceClip(noteId, clipId)
-        if (clip != null && clip.filePath.isNotBlank()) {
+        if (clip != null && clip.filePath.isNotBlank() && store.removeVoiceClip(noteId, clipId)) {
             runCatching { File(clip.filePath).delete() }
         }
     }
 
     private fun closeEditorSafely() {
+        pendingRecordVisit = null
         stopActiveRecordingIfAny()
         voicePlayer.stop()
         store.updateVoicePlayback(VoicePlaybackUiState())

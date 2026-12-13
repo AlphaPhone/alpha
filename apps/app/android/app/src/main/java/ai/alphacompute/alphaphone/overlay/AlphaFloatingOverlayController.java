@@ -5,6 +5,7 @@ import ai.alphacompute.alphaphone.overlay.AlphaOverlayDraftStore.Slot;
 import android.os.ResultReceiver;
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaApplication;
+import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
 import ai.alphacompute.alphaphone.ipc.AlphaAgentBrokerService;
@@ -98,8 +99,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
+import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 import java.util.function.Consumer;
 
@@ -664,6 +667,7 @@ public final class AlphaFloatingOverlayController implements
     private static final class MessageEntry {
         final String id;
         final boolean user;
+        final long turn;
         String text;
         final ViewGroup container;
         final AlphaShimmerLabelView bubble;
@@ -676,7 +680,8 @@ public final class AlphaFloatingOverlayController implements
         TextView readAloudAction;
         ImageView readAloudIcon;
 
-        MessageEntry(String id, boolean user, String text, ViewGroup container, AlphaShimmerLabelView bubble) {
+        MessageEntry(String id, boolean user, String text, ViewGroup container, AlphaShimmerLabelView bubble, long turn) {
+            this.turn = turn;
             this.id = id;
             this.user = user;
             this.text = text;
@@ -1553,6 +1558,82 @@ public final class AlphaFloatingOverlayController implements
         }
         long capturedVisit = brokerForegroundVisit.get();
         return () -> isBrokerDirectOpenForegroundLive() && brokerForegroundVisit.get() == capturedVisit;
+    }
+
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    AlphaHeadlessDeviceActionClient.CalendarReadSource captureBrokerCalendarRead(String caller) {
+        if (NATIVE_ASSISTANT_PACKAGE.equals(caller)) {
+            return new AlphaHeadlessDeviceActionClient.CalendarReadSource(captureBrokerDirectOpenSource(), () -> false);
+        }
+        if (!NATIVE_OVERLAY_PACKAGE.equals(caller)) return null;
+        var service = AlphaAccessibilityService.live();
+        String underlay = service == null ? null : service.currentForegroundPackage();
+        BooleanSupplier sheet = service == null ? () -> AlphaAccessibilityService.live() == null
+            : captureBrokerCalendarSheet(() -> service.clearAskSheetWindow(underlay));
+        return calendarReadVisit(() -> mode != Mode.SHEET && sheet.getAsBoolean(), service, underlay);
+    }
+
+    @Override public AlphaHeadlessDeviceActionClient.CalendarReadSource captureCalendarRead() {
+        var presentation = sheetPresentation;
+        if (presentation == null || mode != Mode.SHEET) return null;
+        var service = AlphaAccessibilityService.live();
+        String underlay = service == null ? null : service.currentForegroundPackage();
+        return calendarReadVisit(() -> visibleCalendarSheet(presentation), service, underlay);
+    }
+
+    private boolean visibleCalendarSheet(Object presentation) {
+        var answer = new CompletableFuture<Boolean>();
+        runOnMain(() -> answer.complete(sheetPresentation == presentation && mode == Mode.SHEET &&
+            !sheetDismissing && !systemOverlayHidden && !pickerHidden && !screenConsentHidden && isRootVisible()));
+        try {
+            return answer.get(300L, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException unavailable) {
+            return false;
+        }
+        return false;
+    }
+
+    private AlphaHeadlessDeviceActionClient.CalendarReadSource calendarReadVisit(
+        BooleanSupplier visible, AlphaAccessibilityService service, String underlay
+    ) {
+        long visit = brokerForegroundVisit.get();
+        String activity = service == null ? null : service.currentForegroundActivity();
+        BooleanSupplier current = () -> brokerForegroundVisit.get() == visit && !keyguardHidden && !protectedForeground &&
+            !isSensitiveHidden() && AlphaIpcContract.isInteractiveAndUnlocked(appContext) &&
+            !AlphaHeadlessViewOpenHandler.isTurnSensitive(appContext, null) && AlphaAccessibilityService.live() == service &&
+            (service == null || (underlay != null && underlay.equals(service.currentForegroundPackage())));
+        if (!current.getAsBoolean()) return null;
+        return new AlphaHeadlessDeviceActionClient.CalendarReadSource(
+            () -> current.getAsBoolean() && visible.getAsBoolean() && current.getAsBoolean(),
+            () -> service != null && foregroundConfirmed && underlay.equals(service.currentForegroundPackage()) &&
+                java.util.Objects.equals(activity, service.currentForegroundActivity()) &&
+                !AlphaAccessibilityService.isRecentsOrSystemUiActivity(underlay, activity) &&
+                AlphaHeadlessViewOpenHandler.isAvailabilitySurface(appContext, underlay, activity));
+    }
+
+    // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
+    BooleanSupplier captureBrokerCalendarSheet() {
+        AlphaAccessibilityService service = AlphaAccessibilityService.live();
+        if (service == null) return () -> false;
+        String underlay = service.currentForegroundPackage();
+        return captureBrokerCalendarSheet(() -> service.clearAskSheetWindow(underlay));
+    }
+
+    BooleanSupplier captureBrokerCalendarSheet(IntSupplier window) {
+        long visit = brokerForegroundVisit.get();
+        BooleanSupplier current = () -> brokerForegroundVisit.get() == visit && foregroundConfirmed &&
+            !isDeviceLocked() && !keyguardHidden && !isSensitiveHidden() && !protectedForeground && mode != Mode.SHEET;
+        if (!current.getAsBoolean()) return () -> false;
+        var selected = new AtomicInteger(-1);
+        return () -> {
+            if (!current.getAsBoolean()) return false;
+            int id = window.getAsInt();
+            if (id <= 0) return false;
+            selected.compareAndSet(-1, id);
+            return selected.get() == id && current.getAsBoolean();
+        };
     }
 
     int activeDangerColorForTest() {
@@ -2937,7 +3018,6 @@ public final class AlphaFloatingOverlayController implements
         long epoch = uiTurnEpoch.get();
         mainHandler.post(() -> {
             if (epoch != uiTurnEpoch.get() || (!turnInFlight && activeAssistantBubble == null)) return;
-            uiTurnEpoch.incrementAndGet();
             finishCoreScreenReview();
             turnInFlight = false;
             clearAssistantProgress(activeAssistantEntry);
@@ -2964,6 +3044,7 @@ public final class AlphaFloatingOverlayController implements
                     messagesList.removeView(row);
                 }
             }
+            uiTurnEpoch.incrementAndGet();
             activeAssistantBubble = null;
             activeAssistantEntry = null;
             activeTurnDraft = null;
@@ -3205,6 +3286,10 @@ public final class AlphaFloatingOverlayController implements
         showReviewCard(null, title, detail, safeApprove, safeCancel, false, choose);
     }
 
+    @Override public long reviewOfferTurn() {
+        return uiTurnEpoch.get();
+    }
+
     @Override public void onTrackedProposalReview(
         String reviewId,
         String kind,
@@ -3249,7 +3334,8 @@ public final class AlphaFloatingOverlayController implements
         long generation = interactionGeneration.get();
         Object presentation = sheetPresentation;
         mainHandler.post(() -> {
-            if (generation != interactionGeneration.get() || presentation != sheetPresentation) {
+            if (generation != interactionGeneration.get() || presentation != sheetPresentation
+                || !AlphaBrokerTurnBridge.reviewCurrent(choose)) {
                 if (choose != null) choose.accept(requireCoreVisit ? Boolean.FALSE : null);
                 return;
             }
@@ -3374,6 +3460,19 @@ public final class AlphaFloatingOverlayController implements
         return button;
     }
 
+    // spec/app/assistant/cards.md, "A pending phone-step review card stays anchored to the turn that offered it"
+    private int reviewPosition(ReviewRequest request) {
+        long offer = AlphaBrokerTurnBridge.reviewOfferTurn(request.choose());
+        if (offer == 0L) return -1;
+        for (int i = messageEntries.size() - 1; i >= 0; i--) {
+            var entry = messageEntries.get(i);
+            if (entry.turn != offer) continue;
+            int index = messagesList.indexOfChild(entry.container);
+            if (index >= 0) return index + 1;
+        }
+        return -1;
+    }
+
     private void presentReviewCard(ReviewRequest request) {
         String title = request.title();
         String detail = request.detail();
@@ -3479,11 +3578,12 @@ public final class AlphaFloatingOverlayController implements
 
         card.addView(choices, choicesLp);
         screenReviewRow = card;
-        messagesList.addView(card, cardLp);
+        int position = reviewPosition(request);
+        messagesList.addView(card, position, cardLp);
         if (imeBottomInsetPx > 0) {
             syncSettledSheetGeometry(computeSheetBounds());
         }
-        scrollToLatestMessage();
+        if (position < 0) scrollToLatestMessage();
     }
 
     private void updateReviewQueueBadge() {
@@ -8716,7 +8816,7 @@ public final class AlphaFloatingOverlayController implements
             wrapper.addView(row, rowLp);
         }
 
-        MessageEntry entry = new MessageEntry(id, user, safeText, wrapper, bubble);
+        MessageEntry entry = new MessageEntry(id, user, safeText, wrapper, bubble, uiTurnEpoch.get());
         if (!user) {
             entry.hasReplyText = !thinking && !safeText.isEmpty();
             LinearLayout progressContainer = new LinearLayout(ctx);

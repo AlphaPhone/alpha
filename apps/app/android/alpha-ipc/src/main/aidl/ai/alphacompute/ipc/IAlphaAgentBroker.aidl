@@ -29,4 +29,6 @@ interface IAlphaAgentBroker {
     boolean abort(String callId);
     void subscribeEvents(String subId, String topic, String clientId, IAlphaEventCallback cb);
     void unsubscribeEvents(String subId);
+    void retireChatTurn(String callId, boolean leavePage);
+    void pullCalendarCompletion(String callId, String requestJson, IAlphaRequestCallback cb);
 }

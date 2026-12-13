@@ -1581,6 +1581,26 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         }
     }
 
+    // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
+    public int clearAskSheetWindow(String underlyingPackage) {
+        if (Looper.myLooper() == Looper.getMainLooper() || LIVE.get() != this || !interactiveOwner(this)
+            || !AlphaControlPolicy.isValidPackageName(underlyingPackage) || !underlyingPackage.equals(activePackage)) return -1;
+        List<AccessibilityWindowInfo> windows = getWindows();
+        if (windows == null) return -1;
+        for (AccessibilityWindowInfo sheet : windows) {
+            if (sheet.getType() != AccessibilityWindowInfo.TYPE_APPLICATION || !sheet.isFocused()) continue;
+            if (sheet.getId() <= 0 || Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && sheet.getDisplayId() != Display.DEFAULT_DISPLAY) return -1;
+            var root = sheet.getRoot();
+            if (root == null || root.getWindowId() != sheet.getId() || !SHEET_PACKAGE.equals(nodeText(root.getPackageName()))) return -1;
+            var underlay = findPrimaryAppWindow(windows);
+            var app = underlay == null ? null : underlay.getRoot();
+            if (app == null || !underlyingPackage.equals(nodeText(app.getPackageName()))
+                || isProtectedOrBlocked(windows, underlay, app)) return -1;
+            return LIVE.get() == this && underlyingPackage.equals(activePackage) ? sheet.getId() : -1;
+        }
+        return -1;
+    }
+
     boolean isForegroundProtectedOrBlockedForCapture() {
         List<AccessibilityWindowInfo> windows = getWindows();
         AccessibilityWindowInfo primary = findPrimaryAppWindow(windows);

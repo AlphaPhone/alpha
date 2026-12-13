@@ -8,6 +8,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.dp
+
+val ExpandedComposerMinHeight = 240.dp
 
 // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
 internal fun TextFieldValue.displaying(text: String): TextFieldValue =

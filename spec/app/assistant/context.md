@@ -796,7 +796,9 @@ Passwords & autofill and Device & privacy report only their fixed heading
 and Back. They share no account details, credentials or privacy settings.
 System updates offers Back and the fully visible, enabled **Refresh update status**
 button. Refresh reads local and Core status. It confirms only when that read
-succeeds and the same visit draws its result. No update details, update check,
+succeeds and the same visit draws its result. Both the opening status read
+and a requested refresh publish the controls of the resulting screen.
+No update details, update check,
 installation or restart controls are shared. A reboot dialog covers the page.
 The Local AI and Linux Terminal pages report their headings. With the
 Local AI status connection ready, Ask Alpha can press the fully visible

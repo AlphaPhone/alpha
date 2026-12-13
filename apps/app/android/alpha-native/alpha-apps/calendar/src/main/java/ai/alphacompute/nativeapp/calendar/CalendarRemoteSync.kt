@@ -48,6 +48,7 @@ data class CalendarRemoteSnapshot(
     val cloudConnected: Boolean = false,
     val cloudAccountEmail: String? = null,
     val incomplete: Boolean = false,
+    val sourcesChecked: Boolean = true,
 )
 
 data class CloudRequestFrame(
@@ -188,6 +189,10 @@ class AndroidCloudBrokerProbe(context: Context, private val isCurrent: () -> Boo
         connectedListener = null
         disconnectedListener = null
         readySignal.complete(false)
+    }
+
+    internal fun connectIfNeeded() {
+        if (!bound) connect()
     }
 
     override suspend fun awaitReady(timeoutMs: Long): Boolean {
@@ -361,7 +366,8 @@ class BinderCalendarRemoteSyncClient(
             }
         }
 
-        if (cloudProbe.isConnected || cloudProbe.awaitReady()) {
+        val cloudReady = cloudProbe.isConnected || cloudProbe.awaitReady()
+        if (cloudReady) {
             val accountsResp = brokerCall {
                 cloudProbe.request(
                     CloudRequestFrame(
@@ -457,6 +463,7 @@ class BinderCalendarRemoteSyncClient(
             cloudConnected = cloudConnected,
             cloudAccountEmail = cloudEmail,
             incomplete = incomplete,
+            sourcesChecked = agentConnected && cloudReady,
         )
     }
 

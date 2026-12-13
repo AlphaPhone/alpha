@@ -458,7 +458,7 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     const directory = scratch();
     const held = staged(directory);
     const out = join(directory, "out");
-    const resourceApk = (to: string, manifest: string, values: Readonly<Record<string, string>>) => {
+    const resourceApk = (to: string, manifest: string, values: Readonly<Record<string, string>>, versionCode?: number) => {
       const work = mkdtempSync(join(directory, "resources-"));
       mkdirSync(join(work, "res/values"), { recursive: true });
       writeFileSync(join(work, "AndroidManifest.xml"), manifest);
@@ -469,7 +469,8 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       writeFileSync(join(work, "res/values/values.xml"), ["<resources>", ...entries, "</resources>"].join("\n"));
       execFileSync(tools.aapt2, ["compile", "--dir", join(work, "res"), "-o", join(work, "res.zip")], { stdio: "pipe" });
       mkdirSync(dirname(join(out, to)), { recursive: true });
-      execFileSync(tools.aapt2, ["link", "--manifest", join(work, "AndroidManifest.xml"), "-I", tools.androidJar, "-o", join(out, to), join(work, "res.zip")], { stdio: "pipe" });
+      const version = versionCode === undefined ? [] : ["--version-code", String(versionCode)];
+      execFileSync(tools.aapt2, ["link", ...version, "--manifest", join(work, "AndroidManifest.xml"), "-I", tools.androidJar, "-o", join(out, to), join(work, "res.zip")], { stdio: "pipe" });
     };
     const overlay = (name: string, target: string, priority: number) => `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="example.${name}">\n    <overlay android:targetPackage="${target}" android:isStatic="true" android:priority="${priority}" />\n</manifest>\n`;
     const alpha = { config_defaultAssistant: ALPHA, config_defaultDialer: ALPHA, config_defaultSms: ALPHA, config_defaultAutofillService: `${ALPHA}/ai.eliza.plugins.passwords.ElizaPasswordAutofillService`, config_defaultListenerAccessPackages: ALPHA, config_defaultDndAccessPackages: `com.android.camera2:${ALPHA}` };
@@ -497,13 +498,14 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     writeProductProp("ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural\n");
     writeLatinIme("4", "#101010");
     const pilot = JSON.parse(readFileSync(place("aosp/pilot-system-update-enrollment.json"), "utf8")) as { product: string; device: string; manifestUrl: string; hosts: string[]; otaCertificateSha256: string };
+    const updaterManifest = readFileSync(new URL(import.meta.resolve("@elizaos/os/aosp/system-updater/AndroidManifest.xml")), "utf8");
     const pilotUpdater = (enabled: boolean, versionCode = 219148658) => resourceApk("product/priv-app/ElizaSystemUpdater/ElizaSystemUpdater.apk",
-      `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ai.eliza.systemupdater" android:versionCode="${versionCode}"/>`, {
-        "bool/os_update_enabled": String(enabled), os_update_product: pilot.product, os_update_device: pilot.device,
+      updaterManifest, {
+        os_update_name: "Updater", "bool/os_update_enabled": String(enabled), os_update_product: pilot.product, os_update_device: pilot.device,
         os_update_manifest: pilot.manifestUrl, os_update_ota_certificate: pilot.otaCertificateSha256,
         os_update_owner_certificate: new X509Certificate(readFileSync(place("aosp/signing/public/releasekey.x509.pem"))).raw.toString("base64"),
         "string-array/os_update_hosts": pilot.hosts.map(host => "<item>" + host + "</item>").join(""),
-      });
+      }, versionCode);
     pilotUpdater(true);
     const pilotTargets = join(directory, "pilot-target-files.zip");
     const checkPilot = async () => {
@@ -519,6 +521,18 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       ].join("\n"), out, pilotTargets]);
       return run("pilot-input-check", "--target-files", pilotTargets, "--aapt2", tools.aapt2);
     };
+    const keyboardOverride = "product/overlay/LightKeyboard.apk";
+    resourceApk(keyboardOverride, overlay("light", "com.android.inputmethod.latin", 99), { "integer/config_default_keyboard_theme": "3" });
+    const lightTheme = { ok: false, problems: [expect.stringContaining("config_default_keyboard_theme is 3")] };
+    const overriddenPilot = await checkPilot();
+    rmSync(join(out, keyboardOverride));
+    expect(await run("sign-input-check", "--target-files", pilotTargets)).toMatchObject(lightTheme);
+    expect(overriddenPilot).toMatchObject(lightTheme);
+    gestureMode("0");
+    const threeButtons = { ok: false, problems: [expect.stringContaining("must select Android navigation mode 2")] };
+    expect(await checkPilot()).toMatchObject(threeButtons);
+    expect(await run("sign-input-check", "--target-files", pilotTargets)).toMatchObject(threeButtons);
+    gestureMode("2");
     const admittedPilot = await checkPilot();
     expect(admittedPilot, admittedPilot.ok ? undefined : admittedPilot.said).toMatchObject({ ok: true, value: { verified: true } });
     pilotUpdater(true, 37);
@@ -2259,11 +2273,22 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     buildTimestamp: 2, sizeBytes: 1900, sha256: digest("update.zip"),
   });
   const report = evidenceFile("drill-report", { result: "test receipt" });
+  const inputOn = (fingerprint: string, bootIdSha256: string) => ({
+    schemaVersion: 1, stage: "public-launcher-ask-input", ok: true, fingerprint, bootIdSha256,
+    home: "ai.alphacompute.alphaphone/.MainActivity", conversationSheet: true, activeIme: "com.android.inputmethod.latin/.LatinIME",
+    frame: [0, 1526, 1080, 2424], densityDpi: 420, keyboardHeightDp: 898 * 160 / 420, button: [916, 1354, 1034, 1475],
+    keyboard: { theme: 4, width: 1080, height: 667 }, configuredTheme: 4, contactsNotice: false,
+    navigation: "2", promptSubmitted: true, buttonAboveKeyboard: true,
+  });
+  const signedUpdate = evidenceFile("public-update", { bootIdSha256: digest("production boot"), input: inputOn(fingerprint(2), digest("production boot")) });
   const approval = {
     schema: 1, ledger: ledgerRef, knownGood, manifest, sourceLockSha256, productMakefileSha256: digest("makefile"),
     publication: { run: "42", attempt: "1", commit: "a".repeat(40) },
-    evidence: Object.fromEntries([...Object.keys(drills), ...Object.keys(gates)].map((name) => [name, report])),
+    evidence: Object.fromEntries([...Object.keys(drills), ...Object.keys(gates)].map((name) => [name, name === "signed-update" ? signedUpdate : report])),
   };
+  const stale = evidenceFile("stale-input", { bootIdSha256: digest("another boot"), input: inputOn(fingerprint(2), digest("production boot")) });
+  write(directory, "aosp/pixel10a-enrollment.json", { ...approval, evidence: { ...approval.evidence, "signed-update": stale } });
+  expect(() => reviewedPixelEnrollment(directory)).toThrow("observed production boot");
   const approvalFile = write(directory, "aosp/pixel10a-enrollment.json", approval);
   expect(reviewedPixelEnrollment(directory)).toEqual({
     qualificationSha256: digestOf(readFileSync(approvalFile)), productMakefileSha256: approval.productMakefileSha256,
@@ -2280,12 +2305,24 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   const fieldSource = { fingerprint: "Alpha/alpha_stallion_phone/stallion:17/cp2a/alpha.41.1:user/release-keys", versionCode: 37, sha256: digest("original updater") };
   const fieldObservation = { schema: 1, source: fieldSource, previousInput: { keyboard: { theme: 3 }, navigation: "0" }, installedUpdaterSha256: updater.sha256, confirmation: "OwnerConfirmed", osInstall: "NativeUnattended",
     targetFingerprint: fieldTarget, appliedOtaSha256: digest("field target"), markerBefore: digest("marker"), markerAfter: digest("marker"),
-    input: { stage: "public-launcher-ask-input", ok: true, fingerprint: fieldTarget, activeIme: "com.android.inputmethod.latin/.LatinIME",
-      keyboard: { theme: 4 }, navigation: "2", promptSubmitted: true, buttonAboveKeyboard: true } };
+    bootIdSha256: digest("field boot"), input: inputOn(fieldTarget, digest("field boot")) };
   const stageField = (result: typeof fieldObservation) => write(directory, "aosp/pixel10a-field-update.json",
     { schema: 1, tag: "alpha-v1400", publication: fieldPublication, evidence: [evidenceFile("physical-input", result)] });
   stageField(fieldObservation);
   expect(reviewedFieldUpdater(directory)?.offer).toEqual({ schema: 1, ...updater, sources: [fieldSource] });
+  const another = { ...fieldObservation, source: { ...fieldSource, fingerprint: fieldSource.fingerprint.replace("41.1", "40.1") } };
+  write(directory, "aosp/pixel10a-field-update.json", { schema: 1, tag: "alpha-v1400", publication: fieldPublication,
+    evidence: [evidenceFile("physical-input", fieldObservation), evidenceFile("second-input", another)] });
+  expect(() => reviewedFieldUpdater(directory)).toThrow("Field evidence");
+  for (const change of [
+    { bootIdSha256: digest("unrelated boot") },
+    { frame: [0, 1525, 1080, 2424], keyboardHeightDp: 899 * 160 / 420 },
+    { frame: [0, 1480, 1080, 2424] }, { densityDpi: 0 }, { button: [916, 1406, 1034, 1527] },
+    { configuredTheme: 3 }, { contactsNotice: true }, { keyboard: { ...fieldObservation.input.keyboard, height: 0 } },
+  ]) {
+    stageField({ ...fieldObservation, input: { ...fieldObservation.input, ...change } });
+    expect(() => reviewedFieldUpdater(directory)).toThrow();
+  }
   for (const previousInput of [{ ...fieldObservation.previousInput, keyboard: { theme: 4 } }, { ...fieldObservation.previousInput, navigation: "2" }]) {
     stageField({ ...fieldObservation, previousInput });
     expect(() => reviewedFieldUpdater(directory)).toThrow();
@@ -2546,8 +2583,8 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   };
   const corrected = complete("200","1800000000"), successor = complete("201","1800000100");
   const ci = identity(corrected.pkg), next = identity(successor.pkg);
-  const origin = (at: number) => observe(at,ci.fingerprint,"SlotA");
-  const destination = (at: number) => observe(at,next.fingerprint,"SlotB");
+  const origin = (at: number) => ({ ...observe(at,ci.fingerprint,"SlotA"), bootIdSha256: digest("source " + at) });
+  const destination = (at: number) => ({ ...observe(at,next.fingerprint,"SlotB"), bootIdSha256: digest("target " + at) });
   const fullBoot = { before:origin(10000),after:destination(16000) };
   const native = { ...journal, state:{phase:"Verified",start:{installedBuild:ci.fingerprint,candidateBuild:next.fingerprint,originalSlot:"SlotA"}},
     binding:{ ...journal.binding, channel:sdkChannel.sha256, installedRecord:ci.recordSha256,candidateRecord:next.recordSha256,ota:next.otaSha256 },
@@ -2567,9 +2604,13 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     codeReferences:[{symbol:"PostinstallRunnerAction::PerformAction",pc:"0x1104",instruction:"ADRP+ADD"}],
     compilerObjects:{symbols:capture(compiler.recoveryEvidence.symbols),postinstallSource:capture(compiler.recoveryEvidence.postinstallSource)},
     archives:{ factory:capture(f.image),ota:capture(f.ota),signedTargetFiles:capture(f.targetFiles),compilerTargetFiles:capture(compiler.targetFiles)} });
-  const cable = evidenceFile("cable-full",{ mechanism:"recovery-sideload-full",from:corrected.link,to:successor.link,device:fullBoot,
+  const sourceInput = inputOn(ci.fingerprint, fullBoot.before.bootIdSha256);
+  const input = inputOn(next.fingerprint, fullBoot.after.bootIdSha256);
+  const cable = evidenceFile("cable-full",{ mechanism:"recovery-sideload-full",from:corrected.link,to:successor.link,device:fullBoot,sourceInput,input,
     journal:journalFile("corrected-sideload",native),channel:sdkChannel,recoveryAttestationSha256:recovery.sha256 });
-  const scheduled = { mechanism:"android-scheduled-update-engine-full",from:corrected.link,to:successor.link,device:{before:origin(20000),after:destination(30000)},
+  const scheduledBoot = { before:origin(20000),after:destination(30000) };
+  const scheduled = { mechanism:"android-scheduled-update-engine-full",from:corrected.link,to:successor.link,device:scheduledBoot,
+    sourceInput:inputOn(ci.fingerprint, scheduledBoot.before.bootIdSha256),input:inputOn(next.fingerprint, scheduledBoot.after.bootIdSha256),
     enrollment:written,systemJob:{component:"ai.eliza.systemupdater/.SystemUpdateJob",jobId:20851,schedulerStartedAt:"22000",engineCompletedAt:"28000",
       archiveSha256:next.otaSha256,manifestUrl,schedulerHistorySha256:digest("scheduler"),originTransferLogSha256:digest("transfer"),engineStatusEvidenceSha256:digest("engine"),
       enteredRecovery:false,manuallyRequested:false,engineStatus:"UPDATED_NEED_REBOOT"} };
@@ -2583,6 +2624,12 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     return reviewedPixelEnrollment(directory);
   };
   expect(admit(scheduled).historical?.signers.map(s => s.run)).toEqual(["100","200","201"]);
+  expect(() => admit({ ...scheduled, input: { ...scheduled.input, fingerprint: ci.fingerprint } })).toThrow("scheduled keyboard");
+  expect(() => admit({ ...scheduled, input })).toThrow("scheduled keyboard");
+  expect(() => admit({ ...scheduled, sourceInput })).toThrow("scheduled keyboard");
+  expect(() => admit({ ...scheduled, input, device: { ...scheduledBoot, after: { ...scheduledBoot.after, bootIdSha256: input.bootIdSha256 } } })).toThrow("scheduled keyboard");
+  expect(() => admit({ ...scheduled, input: { ...scheduled.input, navigation: "0" } })).toThrow();
+  expect(() => admit({ ...scheduled, sourceInput: { ...scheduled.sourceInput, promptSubmitted: false } })).toThrow();
   expect(() => admit({...scheduled,systemJob:{...scheduled.systemJob,manuallyRequested:true}})).toThrow();
   expect(() => admit({...scheduled,enrollment:{...written,sha256:digest("unrelated enablement")}})).toThrow("protected enrollment receipt");
   expect(() => admit({...scheduled,systemJob:{...scheduled.systemJob,archiveSha256:incremental.otaSha256}})).toThrow("separate complete full update");
