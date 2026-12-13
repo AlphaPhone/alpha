@@ -11,6 +11,11 @@ import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import kotlinx.coroutines.flow.MutableStateFlow
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.InspectableValue
+import androidx.compose.ui.platform.isDebugInspectorInfoEnabled
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -1097,5 +1102,29 @@ class WalletLogicTest {
         assertEquals(WalletFamily.SOLANA, WalletStore.resolveSelectedSendHolding(store.uiState.value)?.family)
         assertEquals("1", store.uiState.value.sendDraft.amount)
         assertTrue(probe.recordedCalls.all { it.first == "GET" })
+    }
+
+    @Test
+    fun sendAndAddPassSheetModifiersScrollVerticallyWithoutRedundantImePadding() {
+        val previousInspector = isDebugInspectorInfoEnabled
+        isDebugInspectorInfoEnabled = true
+        try {
+            fun inspect(modifier: Modifier): List<String> =
+                modifier.foldIn(mutableListOf()) { acc, element ->
+                    val name = (element as? InspectableValue)?.nameFallback
+                    acc.apply { add("${element::class.java.name}:${name.orEmpty()}:$element") }
+                }
+            assertTrue(inspect(Modifier.imePadding()).any { it.contains(":imePadding:") })
+
+            val sendElements = inspect(walletSendSheetContentModifier(ScrollState(0)))
+            assertTrue(sendElements.any { it.contains("Scroll", ignoreCase = true) })
+            assertFalse(sendElements.any { it.contains(":imePadding:") })
+
+            val addPassElements = inspect(walletAddPassSheetContentModifier(ScrollState(0)))
+            assertTrue(addPassElements.any { it.contains("Scroll", ignoreCase = true) })
+            assertFalse(addPassElements.any { it.contains(":imePadding:") })
+        } finally {
+            isDebugInspectorInfoEnabled = previousInspector
+        }
     }
 }

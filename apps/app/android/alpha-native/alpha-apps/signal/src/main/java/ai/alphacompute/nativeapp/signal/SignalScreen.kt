@@ -26,6 +26,7 @@ import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.ui.ContactPhotoAvatar
 import ai.alphacompute.nativeapp.common.ui.ContactPhotoQuery
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
+import ai.alphacompute.nativeapp.common.ui.alphaSheetInsets
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -111,6 +112,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -2118,12 +2120,15 @@ private fun SignalConversationScreen(
             "\uD83D\uDC40",
         )
         ModalBottomSheet(
+            contentWindowInsets = { alphaSheetInsets() },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             onDismissRequest = { onActionTarget(null) },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
                     .padding(bottom = 16.dp),
             ) {

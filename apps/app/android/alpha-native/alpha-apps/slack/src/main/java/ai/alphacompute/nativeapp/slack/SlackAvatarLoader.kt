@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.slack
 import ai.alphacompute.nativeapp.chatkit.CancellationSafeImageCache
 import ai.alphacompute.nativeapp.chatkit.SafeHttpsImageFetcher
 import ai.alphacompute.nativeapp.chatkit.decodeBoundedImageBitmap
+import ai.alphacompute.nativeapp.chatkit.loadAvatarUntilReady
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -10,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -45,7 +47,7 @@ class SlackAvatarLoader<T : Any>(
 
     suspend fun load(rawUrl: String?): T? {
         val safeUrl = SlackAvatarResolver.safeAvatarUrl(rawUrl) ?: return null
-        return cache.getOrLoad(safeUrl) {
+        return cache.getOrLoad(safeUrl, rememberMiss = false) {
             try {
                 withContext(ioDispatcher) {
                     val bytes = fetchBytes(safeUrl) ?: return@withContext null
@@ -90,17 +92,19 @@ internal fun rememberSlackAvatar(
     var bitmap by remember(avatarLoader, safeUrl) {
         mutableStateOf(if (safeUrl != null) avatarLoader?.peek(safeUrl) else null)
     }
-    LaunchedEffect(avatarLoader, safeUrl) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(avatarLoader, safeUrl, lifecycle) {
         if (avatarLoader == null || safeUrl == null) {
             bitmap = null
             return@LaunchedEffect
         }
-        val cached = avatarLoader.peek(safeUrl)
-        if (cached != null) {
-            bitmap = cached
-            return@LaunchedEffect
-        }
-        bitmap = avatarLoader.load(safeUrl)
+        loadAvatarUntilReady(
+            lifecycle = lifecycle,
+            current = { bitmap },
+            peek = { avatarLoader.peek(safeUrl) },
+            load = { avatarLoader.load(safeUrl) },
+            onLoaded = { bitmap = it },
+        )
     }
     return bitmap
 }

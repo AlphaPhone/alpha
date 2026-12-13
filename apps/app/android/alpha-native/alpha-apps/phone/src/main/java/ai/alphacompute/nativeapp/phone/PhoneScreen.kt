@@ -14,6 +14,7 @@ import ai.alphacompute.nativeapp.common.ui.AlphaSectionLabel
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
 import ai.alphacompute.nativeapp.common.ui.ContactPhotoAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
+import ai.alphacompute.nativeapp.common.ui.alphaSheetInsets
 import ai.alphacompute.nativeapp.common.ui.rememberAppBarOwnerInsets
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.content.Context
@@ -55,11 +56,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1438,6 +1441,8 @@ private fun ContactDetailBottomSheet(
         ))
     }
     ModalBottomSheet(
+        contentWindowInsets = { alphaSheetInsets() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
@@ -1893,6 +1898,13 @@ private fun VoicemailTab(
     }
 }
 
+internal fun phoneBlockedNumbersSheetContentModifier(scrollState: ScrollState): Modifier =
+    Modifier
+        .fillMaxWidth()
+        .verticalScroll(scrollState)
+        .navigationBarsPadding()
+        .padding(horizontal = 20.dp, vertical = 8.dp)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BlockedNumbersBottomSheet(
@@ -1905,14 +1917,13 @@ private fun BlockedNumbersBottomSheet(
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(
+        contentWindowInsets = { alphaSheetInsets() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+            modifier = phoneBlockedNumbersSheetContentModifier(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(

@@ -9,6 +9,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.ToolCallReceipt
 import ai.alphacompute.nativeapp.common.ipc.ToolReceiptCategory
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
+import ai.alphacompute.nativeapp.common.ui.alphaSheetInsets
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -766,6 +767,7 @@ internal fun AssistantScreen(
 
     if (attachSheetState != null) {
         ModalBottomSheet(
+            contentWindowInsets = { alphaSheetInsets() },
             onDismissRequest = { onAttachSheetOpenChange(false) },
             sheetState = attachSheetState,
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1883,6 +1885,7 @@ private fun VoiceCaptureBottomSheet(
     }
     val isListening = voiceMode == VoiceCaptureMode.LISTENING_SPEECH_API
     ModalBottomSheet(
+        contentWindowInsets = { alphaSheetInsets() },
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -2198,6 +2201,7 @@ private fun RuntimeInfoBottomSheet(
         onDispose { navigation.removed(close) }
     }
     ModalBottomSheet(
+        contentWindowInsets = { alphaSheetInsets() },
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
