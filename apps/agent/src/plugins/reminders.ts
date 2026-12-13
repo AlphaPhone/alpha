@@ -1,7 +1,11 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 import type { ReminderItemRecord, ReminderSubtaskRecord } from "@repo/launcher-records";
 import { createHash, randomUUID } from "node:crypto";
-import { reminderAttemptPattern, reminderBinding, reminderDueToday, statedReminderMinute, taskSteps } from "../../gen/agent.ts";
+import { Schema } from "effect";
+import {
+  calendarReminderBytes, calendarReminderDatePattern, calendarReminderIncluded, calendarReminderLimit, calendarReminderPath, calendarReminderWindow,
+  reminderAttemptPattern, reminderBinding, reminderDueToday, statedReminderMinute, taskSteps,
+} from "../../gen/agent.ts";
 import { type ScheduledTasksApi, type VerbRequest, readTurnContext, scheduledTasksServiceType, showsApp } from "@elizaos/agent-host";
 import { extractUserText, incomingMessagePersistenceSnapshot, unwrapUserMessageText, type Memory } from "@elizaos/core";
 import { windowWordsOf, wordsGiveAClock, zoneNamedIn } from "@elizaos/plugin-calendar-client";
@@ -913,10 +917,77 @@ function completeReminderRoute(store: AlphaAppsStore, runtime: AgentRuntimeLike 
   };
 }
 
+// spec/agent/index.md, "Calendar reads only this owner's reminders dated inside its window"
+const calendarInstant = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 253402300799999 }));
+const calendarCompletion = Schema.Struct({
+  dueAtMs: calendarInstant, completedAtMs: calendarInstant,
+  skippedDates: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 39999 }))),
+});
+const validCalendarReminder = Schema.is(Schema.Struct({
+  id: Schema.Trimmed.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u)),
+  title: Schema.Trimmed.check(Schema.isNonEmpty(), Schema.isMaxLength(240)),
+  dueMinute: Schema.NullOr(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1439 }))),
+  alertMinutes: Schema.NullOr(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1440 }))),
+  recurrence: Schema.declare((value): value is ReminderItemRecord["recurrence"] => parseRecurrence(value) !== undefined),
+  history: Schema.optionalKey(Schema.Array(calendarCompletion).check(Schema.isMaxLength(32))),
+  completed: Schema.Boolean,
+  completedAtMs: Schema.NullOr(calendarInstant),
+  snoozedUntilMs: Schema.NullOr(calendarInstant),
+  revision: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
+}));
+
+function calendarDay(value: unknown): number | undefined {
+  if (typeof value !== "string" || value.length !== 10) return undefined;
+  const date = parseCivilDate(value);
+  return date === undefined ? undefined : Date.UTC(date.year, date.month - 1, date.day) / 86_400_000;
+}
+
+function calendarReminder(item: ReminderItemRecord, dueDate: string) {
+  const { id, title, dueMinute, completedAtMs, alertMinutes, recurrence, revision, snoozedUntilMs } = item;
+  const history = (item.history ?? []).map(({ dueAtMs, completedAtMs, skippedDates = 0 }) => ({ dueAtMs, completedAtMs, skippedDates }));
+  return { id, title, dueDate, dueMinute, completedAtMs, alertMinutes, recurrence, history, revision, snoozedUntilMs };
+}
+
+// spec/agent/index.md, "Calendar reads only this owner's reminders dated inside its window"
+function calendarReminderRoute(store: AlphaAppsStore): AgentRoute {
+  const accepts = { kind: "pattern", pattern: calendarReminderDatePattern } as const;
+  return {
+    method: "GET", path: calendarReminderPath,
+    query: [{ key: "from", accepts }, { key: "until", accepts }],
+    handler: ({ query, body }) => {
+      const from = query.get("from");
+      const until = query.get("until");
+      const first = calendarDay(from);
+      const after = calendarDay(until);
+      if (body !== undefined || query.size !== 2 || first === undefined || after === undefined || !calendarReminderWindow(first, after)) {
+        return { status: 400, body: { error: "invalid_reminder_window" } };
+      }
+      const invalid = { status: 500, body: { error: "invalid_calendar_reminders" } };
+      const overflow = { status: 413, body: { error: "calendar_reminders_too_large" } };
+      const items: ReturnType<typeof calendarReminder>[] = [];
+      const ids = new Set<string>();
+      for (const item of store.getReminders().items) {
+        if (item?.dueDate === null) continue;
+        const due = calendarDay(item?.dueDate);
+        if (due === undefined) return invalid;
+        if (!calendarReminderIncluded(first, after, due)) continue;
+        if (items.length >= calendarReminderLimit) return overflow;
+        if (!validCalendarReminder(item) || item.title.includes("\0") || ids.has(item.id) ||
+            item.completed !== (item.completedAtMs !== null)) return invalid;
+        ids.add(item.id);
+        items.push(calendarReminder(item, item.dueDate));
+      }
+      const result = { version: 1, from, until, items };
+      return Buffer.byteLength(JSON.stringify(result)) > calendarReminderBytes ? overflow : { status: 200, body: result };
+    },
+  };
+}
+
 /** HTTP routes under `/api/alpha/reminders` for bidirectional sync between Alpha Reminders UI and the resident agent. */
 export function remindersRoutes(store: AlphaAppsStore, runtime: AgentRuntimeLike | undefined, timeZone: string): AgentRoute[] {
   const deleteAttempt = { key: "idempotencyKey", accepts: { kind: "pattern", pattern: reminderAttemptPattern } } as const;
   return [
+    calendarReminderRoute(store),
     {
       method: "GET",
       path: "/api/alpha/reminders",

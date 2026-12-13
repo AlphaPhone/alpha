@@ -1440,6 +1440,99 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     ] });
   });
 
+  const calendarPath = "/api/alpha/calendar/reminder-days";
+
+  // spec/agent/index.md, "Calendar reads only this owner's reminders dated inside its window"
+  it("projects only current due dates for this Calendar owner without consulting or changing the scheduler", async () => {
+    const now = Date.UTC(2028, 1, 28, 12);
+    const { store, routes, replies } = createRemindersTestHarness(now, [{
+      taskId: "outside", kind: "personal-assistant.reminder", ownerVisible: true, promptInstructions: "Not imported",
+      status: "Scheduled", trigger: { kind: "once", atIso: "2028-02-29T16:00:00.000Z" }, metadata: {},
+    }]);
+    let lists = 0;
+    replies.beforeListAnswer = () => { lists += 1; };
+    const query = { from: "2028-02-29", until: "2028-03-02" };
+    const repeating = store.createItem({
+      id: "rem_first", title: "Stretch", dueDate: "2028-02-28", dueMinute: 660, alertMinutes: 0, recurrence: "daily",
+      notes: "Private", agentTaskId: "secret", flagged: true, subtasks: [{ id: "sub", title: "Private step", done: false }],
+    });
+    store.completeItem(repeating.id, "UTC");
+    const later = now + 86_400_000;
+    store.updateItem(repeating.id, { snoozedUntilMs: later });
+    const done = store.createItem({ id: "rem-task-2", title: "Read", dueDate: "2028-03-01" });
+    store.completeItem(done.id, "UTC");
+    store.createItem({ title: "Earlier", dueDate: "2028-02-28", recurrence: "daily" });
+    store.createItem({ title: "Undated" });
+    const outside = store.createItem({ title: "Later", dueDate: query.until });
+    store.updateItem(outside.id, { history: [{ dueAtMs: later, completedAtMs: later, revision: 1 }] });
+    const before = store.getReminders();
+    const answer = await callRoute(routes, "GET", calendarPath, { query });
+    expect(answer).toEqual({ status: 200, body: { version: 1, ...query, items: [
+      { id: repeating.id, title: "Stretch", dueDate: query.from, dueMinute: 660, alertMinutes: 0, recurrence: "daily",
+        revision: 3, completedAtMs: null, snoozedUntilMs: later,
+        history: [{ dueAtMs: Date.UTC(2028, 1, 28, 11), completedAtMs: now, skippedDates: 0 }] },
+      { id: done.id, title: "Read", dueDate: "2028-03-01", dueMinute: null, alertMinutes: null, recurrence: "none",
+        revision: 2, completedAtMs: now, snoozedUntilMs: null,
+        history: [{ dueAtMs: Date.UTC(2028, 2, 1, 9), completedAtMs: now, skippedDates: 0 }] },
+    ] } });
+    expect(lists).toBe(0);
+    expect(store.getReminders()).toBe(before);
+    const other = createRemindersTestHarness(now, []);
+    expect(await callRoute(other.routes, "GET", calendarPath, { query })).toEqual({ status: 200, body: { version: 1, ...query, items: [] } });
+  });
+
+  // spec/agent/index.md, "Calendar reads only this owner's reminders dated inside its window"
+  it("admits only a whole one to 92 day Calendar reminder window without caller-selected owners", async () => {
+    const { routes } = createRemindersTestHarness(Date.UTC(2028, 2, 1), []);
+    const query = { from: "2028-03-01", until: "2028-06-01" };
+    const read = (values: Record<string, string>) => callRoute(routes, "GET", calendarPath, { query: values });
+    expect((await read(query)).status).toBe(200);
+    expect((await read({ ...query, until: "2028-03-02" })).status).toBe(200);
+    const invalidWindows: Record<string, string>[] = [
+      { from: query.from }, { until: query.until }, { ...query, until: query.from }, { ...query, until: "2028-02-29" },
+      { ...query, until: "2028-06-02" }, { ...query, from: "2028-03-00" }, { ...query, from: "2028-04-31" },
+      { ...query, from: "2028-3-01" }, { ...query, from: " 2028-03-01" }, { ...query, owner: "other" },
+    ];
+    for (const invalid of invalidWindows) expect((await read(invalid)).status).toBe(400);
+    expect((await callRoute(routes, "GET", calendarPath, { query, body: {} })).status).toBe(400);
+    const gate = defineRoutes(routes.map(({ method, path, query }) => query === undefined ? { method, path } : { method, path, query }));
+    const target = `${calendarPath}?from=2028-03-01&until=2028-06-01`;
+    const admit = (target: string, method = "GET") => gate.admit({ method, target, streamed: false, body: undefined }).tag;
+    expect(admit(target)).toBe("Admitted");
+    expect(admit(target, "POST")).toBe("RouteRefused");
+    expect(admit(`${target}&from=2028-02-01`)).toBe("RouteRefused");
+    expect(admit(`${target}&owner=other`)).toBe("RouteRefused");
+    expect(admit(target.replace("03-01", "3-01"))).toBe("RouteRefused");
+  });
+
+  // spec/agent/index.md, "Calendar reads only this owner's reminders dated inside its window"
+  it("fails the whole Calendar read for malformed persisted data, duplicate ids or an oversized response", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-calendar-reminders-"));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const store = new AlphaAppsStore({ stateDirectory: dir });
+    const query = { from: "2028-02-29", until: "2028-03-01" };
+    const first = store.createItem({ id: "r1", title: "Read", dueDate: query.from });
+    const read = (items: readonly unknown[]) => {
+      const file = path.join(dir, "alpha-apps", "reminders.json");
+      fs.writeFileSync(file, JSON.stringify({ ...store.getReminders(), items }));
+      const { plugin } = createAlphaAppsPlugin({ stateDirectory: dir, timeZone: "UTC" });
+      return callRoute(plugin.routes!, "GET", calendarPath, { query });
+    };
+    const completion = { dueAtMs: 1000, completedAtMs: 2000, revision: 1 };
+    for (const malformed of [
+      { id: first.id }, { revision: 0 }, { title: " " }, { dueMinute: 1440 }, { alertMinutes: -1 }, { recurrence: "never" },
+      { completed: true }, { snoozedUntilMs: 253402300800000 }, { history: [{ ...completion, skippedDates: -1 }] },
+      { history: Array.from({ length: 33 }, () => completion) },
+    ]) {
+      expect(await read([first, { ...first, id: "r2", ...malformed }])).toEqual({ status: 500, body: { error: "invalid_calendar_reminders" } });
+    }
+    const full = Array.from({ length: 256 }, (_, i) => ({ ...first, id: `r-${i}` }));
+    expect((await read(full)).status).toBe(200);
+    const overflow = { status: 413, body: { error: "calendar_reminders_too_large" } };
+    expect(await read([...full, first])).toEqual(overflow);
+    expect(await read(full.map((row) => ({ ...row, title: "松".repeat(240) })))).toEqual(overflow);
+  });
+
   // spec/agent/index.md, "The page reaches exactly the routes its platform services call, and nothing else"
   // spec/agent/index.md, "The page names the query values each gated route can receive"
   it("admits every page route and query parameter the phone app calls on the resident agent", () => {
@@ -1458,6 +1551,7 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     });
     const gate = defineRoutes(routes);
     const required = [
+      { method: "GET" as const, target: "/api/alpha/calendar/reminder-days?from=2028-02-29&until=2028-03-01" },
       { method: "DELETE" as const, target: "/api/alpha/reminders/items/rem-1" },
       { method: "DELETE" as const, target: "/api/alpha/reminders/lists/list-1?mode=cascade" },
       { method: "DELETE" as const, target: `/api/alpha/reminders/items/rem-1?idempotencyKey=${reminderAttempt}` },

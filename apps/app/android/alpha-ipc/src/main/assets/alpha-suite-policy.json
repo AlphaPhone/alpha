@@ -563,7 +563,8 @@
         "/api/health",
         "/api/status",
         "/api/auth/me",
-        "/api/lifeops/calendar"
+        "/api/lifeops/calendar",
+        "/api/alpha/calendar/reminder-days"
       ],
       "allowedCloudRoutePrefixes": [
         "/api/v1/user",

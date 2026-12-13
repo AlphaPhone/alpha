@@ -4745,6 +4745,28 @@ public final class AlphaSuitePolicyTest {
         assertTrue(policy.isAgentUnaryRequestAllowed(AlphaIpcContract.CORE_PACKAGE, "POST", lease, grant, false));
     }
 
+    // spec/app/calendar/index.md, "Calendar shows the reminders it is told of for the day it shows, among that day's events"
+    @Test public void datedReminderRowsAreForOneCalendarReadOnly() {
+        var policy = AlphaSuitePolicy.defaults();
+        String app = "ai.alphacompute.native.calendar";
+        String base = "/api/alpha/calendar/reminder-days";
+        String days = base + "?from=2026-06-01&until=2026-09-01";
+        assertTrue(policy.isAgentUnaryRequestAllowed(app, "GET", days, null, false));
+        assertFalse(policy.isAgentRouteAllowed(app, days));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "POST", days, null, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "GET", days, new byte[1], false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "GET", days, null, true));
+        for (String other : java.util.List.of("ai.alphacompute.native.reminders", "ai.alphacompute.os.overlay",
+            "ai.alphacompute.calendar", "other.app")) {
+            assertFalse(policy.isAgentUnaryRequestAllowed(other, "GET", days, null, false));
+        }
+        for (String target : java.util.List.of(base, base + "/extra", days + "&owner=another", days + "&from=2026-06-01",
+            days.replace("09-01", "09-02"), days.replace("06-01", "06-31"), days.replace("09-01", "06-01"),
+            days.replace("09-01", "05-01"), "/api/alpha/reminders")) {
+            assertFalse(policy.isAgentUnaryRequestAllowed(app, "GET", target, null, false));
+        }
+    }
+
     @Test public void nativeOverlayCanReadNotificationsFeedWithoutMarkingRead() {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
         String overlay = "ai.alphacompute.os.overlay";

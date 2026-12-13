@@ -848,6 +848,49 @@ in the Reminders app's Today smart view.
 pure def reminderDueToday(dueDate: str, today: str): bool = dueDate != "" and dueDate == today
 ```
 
+### Calendar reads only this owner's reminders dated inside its window
+
+For the signed Calendar app, the broker checks the package and current
+owner. `GET /api/alpha/calendar/reminder-days` reads that launch's
+Reminders store once. It accepts only `from` and `until` as canonical
+`YYYY-MM-DD` civil dates, from 1970 through 9999. The window begins
+on `from`, excludes `until` and spans one through 92 days. A read
+does not reconcile scheduled tasks, change the store or select another
+account. A reminder belongs only to its current due day. An earlier
+completion or a possible future occurrence does not add a row.
+
+The reply has `version` 1, the same `from` and `until` and an `items`
+array. Each item gives only its unique `id`, `title`, `dueDate`,
+`dueMinute`, `completedAtMs`, `alertMinutes`, `recurrence`, `history`,
+positive `revision` and `snoozedUntilMs`. Missing times and an absent
+alert are null. A due minute is 0 through 1439 and an alert lead is
+0 through 1440 minutes. Each timestamp is a whole millisecond from
+0 through 253402300799999. A row has a completion time exactly when
+it is complete. Recurrence uses Reminders' wire names, including `none`.
+History is an array of up to 32 completed occurrences, each giving only
+`dueAtMs`, `completedAtMs` and `skippedDates`, zero when none were
+skipped. Notes, lists, subtasks and scheduler identifiers stay private.
+An invalid window, malformed result, more than 256 rows or more than
+192 KiB of UTF-8 JSON fails the whole read. Only a successful read with
+no matches reports an empty array.
+
+```quint
+pure val calendarReminderPath = "/api/alpha/calendar/reminder-days"
+pure val calendarReminderDatePattern = "[0-9]{4}-[0-9]{2}-[0-9]{2}"
+pure val calendarReminderLimit = 256
+pure val calendarReminderBytes = 196608
+pure def calendarReminderWindow(firstDay: int, afterDay: int): bool =
+  firstDay >= 0 and firstDay < afterDay and afterDay - firstDay <= 92
+pure def calendarReminderIncluded(firstDay: int, afterDay: int, dueDay: int): bool =
+  calendarReminderWindow(firstDay, afterDay) and firstDay <= dueDay and dueDay < afterDay
+pure def lawCalendarReminderWindowsAreHalfOpen(firstDay: int, afterDay: int): bool =
+  (calendarReminderIncluded(firstDay, afterDay, firstDay) == calendarReminderWindow(firstDay, afterDay))
+    and not(calendarReminderIncluded(firstDay, afterDay, afterDay))
+pure def lawCalendarRemindersStayInsideTheRequestedDays(firstDay: int, afterDay: int, dueDay: int): bool =
+  calendarReminderIncluded(firstDay, afterDay, dueDay) implies
+    (firstDay <= dueDay and dueDay < afterDay and dueDay - firstDay < 92)
+```
+
 ### A timed reminder uses the single clock time the owner said
 
 When creating a timed reminder, Alpha uses the owner's words if eliza can
@@ -1152,7 +1195,8 @@ notifications and marks one read. Home and Calendar
 `apps/app/src/calendar/link.vibe`) read the
 calendar feed and the calendars, create, change, answer and delete
 events, and read and update linked calendar sync control, destinations and
-event links through the calendar plugin. Clock reads and replaces its
+event links through the calendar plugin. Standalone Calendar reads dated
+reminders for its visible days. Clock reads and replaces its
 state, creates, changes and deletes alarms and timers, snoozes and
 dismisses alarms, and adds and deletes world clocks. Reminders reads its
 state, creates, changes and deletes lists, and creates, changes, deletes,
@@ -1280,6 +1324,7 @@ pure val pageRoutesApps: List[Route] = List(
   { method: Delete, path: "/api/alpha/clock/timers/{id}", stream: false },
   { method: Post, path: "/api/alpha/clock/world", stream: false },
   { method: Delete, path: "/api/alpha/clock/world/{id}", stream: false },
+  { method: Get, path: calendarReminderPath, stream: false },
   { method: Get, path: "/api/alpha/reminders", stream: false },
   { method: Post, path: "/api/alpha/reminders/lists", stream: false },
   { method: Patch, path: "/api/alpha/reminders/lists/{id}", stream: false },
@@ -1877,6 +1922,8 @@ visible tasks, pages the agent's native notification inbox (`nativeTransport=tru
 with optional UUID `nativeEpoch` and nonnegative decimal `limit`, `afterSequence`
 and `throughSequence`), reads a result page for its
 client, and supplies the exact reviewed revision when removing a trigger.
+Calendar names the first day and the day after the last with `from`
+and `until` when requesting dated reminders.
 Reminders can name a reminder or custom list deletion attempt in the query
 with the app's lowercase version 5 UUID. When deleting a custom list, it
 also says whether the reminders move to the default list or go with it. Slack names a section of
@@ -1935,6 +1982,8 @@ pure val pageQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/scheduled-tasks", key: "ownerVisibleOnly", kind: FixedQuery, value: "1", example: "1" },
   { method: Get, path: "/api/workflow/hosted/results", key: "clientId", kind: PatternQuery, value: "[A-Za-z0-9][A-Za-z0-9_-]{0,127}", example: "build-probe" },
   { method: Delete, path: "/api/triggers/{id}", key: "expectedRevision", kind: PatternQuery, value: "[1-9][0-9]{0,15}", example: "1" },
+  { method: Get, path: calendarReminderPath, key: "from", kind: PatternQuery, value: calendarReminderDatePattern, example: "2026-11-24" },
+  { method: Get, path: calendarReminderPath, key: "until", kind: PatternQuery, value: calendarReminderDatePattern, example: "2026-11-25" },
   { method: Delete, path: "/api/alpha/reminders/lists/{id}", key: "mode", kind: PatternQuery, value: "reassign|cascade", example: "reassign" },
   { method: Delete, path: "/api/alpha/reminders/lists/{id}", key: "idempotencyKey", kind: PatternQuery, value: reminderAttemptPattern, example: "e2dc83a0-8008-5ca8-9ec7-547afb635780" },
   { method: Delete, path: "/api/alpha/reminders/items/{id}", key: "idempotencyKey", kind: PatternQuery, value: reminderAttemptPattern, example: "e2dc83a0-8008-5ca8-9ec7-547afb635780" },
