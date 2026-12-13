@@ -300,7 +300,7 @@ public final class AlphaBrokerTurnBridge {
         return observation != null && observation.optBoolean("sensitive", false);
     }
 
-    private record ScopedChoice(BooleanSupplier current, Consumer<Boolean> choose) implements Consumer<Boolean> {
+    private record ScopedChoice(BooleanSupplier current, Consumer<Boolean> choose, long offerTurn) implements Consumer<Boolean> {
         @Override public void accept(Boolean answer) {
             choose.accept(answer != null && !current.getAsBoolean() ? null : answer);
         }
@@ -310,7 +310,19 @@ public final class AlphaBrokerTurnBridge {
         return !(choose instanceof ScopedChoice scoped) || scoped.current().getAsBoolean();
     }
 
+    static long reviewOfferTurn(Consumer<Boolean> choose) {
+        return choose instanceof ScopedChoice scoped ? scoped.offerTurn() : 0L;
+    }
+
     private AlphaHeadlessReviewCoordinator.ReviewPresenter scopedReviewPresenter(BooleanSupplier stillCurrent) {
+        return scopedReviewPresenter(reviewPresenter, stillCurrent, 0L);
+    }
+
+    static AlphaHeadlessReviewCoordinator.ReviewPresenter scopedReviewPresenter(
+        AlphaHeadlessReviewCoordinator.ReviewPresenter reviewPresenter,
+        BooleanSupplier stillCurrent,
+        long offerTurn
+    ) {
         if (reviewPresenter == null) return null;
         return new AlphaHeadlessReviewCoordinator.ReviewPresenter() {
             @Override public boolean isCurrent() {
@@ -331,7 +343,7 @@ public final class AlphaBrokerTurnBridge {
                     return;
                 }
                 reviewPresenter.showReview(reviewId, kind, title, detail, approveLabel, cancelLabel,
-                    choose == null ? null : new ScopedChoice(stillCurrent, choose));
+                    choose == null ? null : new ScopedChoice(stillCurrent, choose, "email".equals(kind) ? offerTurn : 0L));
             }
 
             @Override public void dismissReview(String reviewId) {

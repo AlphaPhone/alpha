@@ -95,6 +95,72 @@ public final class AlphaOverlayReviewQueueTest {
         }
     }
 
+    // spec/app/assistant/cards.md, "A pending phone-step review card stays anchored to the turn that offered it"
+    @Test public void delayedEmailReviewStaysAfterItsOwnReplyOrRequestWhenTheReplyWasEmpty() {
+        for (String reply : List.of("Email prepared", "")) {
+            try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+                var overlay = mountedSheetOverlay(activity.get());
+                AlphaOverlayChatClient client = getField(overlay, "chatClient");
+                client.activateConversation(chat("one", "room"), 5);
+                var coordinator = new AlphaHeadlessReviewCoordinator(true, null, null, null);
+                client.setReviewCoordinatorForTest(coordinator);
+                try {
+                    overlay.beginAssistantTurnForTest();
+                    ViewGroup rows = getField(overlay, "messagesList");
+                    if (reply.isEmpty()) {
+                        callInstanceMethod(overlay, "appendMessageBubble", from(boolean.class, true), from(String.class, "Write an email"));
+                    }
+                    var offered = client.conversationReviews(() -> true);
+                    overlay.onAssistantDone(reply, false);
+                    shadowOf(Looper.getMainLooper()).idle();
+                    View anchor = rows.getChildAt(rows.getChildCount() - 1);
+                    assertNotNull(anchor);
+                    overlay.beginAssistantTurnForTest();
+                    overlay.onAssistantDone("Unrelated reply", false);
+                    shadowOf(Looper.getMainLooper()).idle();
+                    View later = rows.getChildAt(rows.getChildCount() - 1);
+                    var draft = new AlphaHeadlessReviewCoordinator.EmailDraft("request", List.of("a@example.com"),
+                        List.of(), "Lunch", "Noon");
+                    assertTrue(coordinator.presentEmailDraft(draft, offered));
+                    shadowOf(Looper.getMainLooper()).idle();
+                    View card = getField(overlay, "screenReviewRow");
+                    assertNotNull(card);
+                    assertEquals(rows.indexOfChild(anchor) + 1, rows.indexOfChild(card));
+                    assertTrue(rows.indexOfChild(card) < rows.indexOfChild(later));
+                } finally {
+                    client.close();
+                }
+            }
+        }
+    }
+
+    @Test public void contactLookupCannotCarryAnEmailAcrossAReturnToTheSameChatOrResidentChange() {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var overlay = mountedSheetOverlay(activity.get());
+            AlphaOverlayChatClient client = getField(overlay, "chatClient");
+            client.activateConversation(chat("one", "room"), 5);
+            var coordinator = new AlphaHeadlessReviewCoordinator(true, query -> {
+                client.adoptConversation("other");
+                client.activateConversation(chat("one", "room"), 5);
+                return null;
+            }, null, null);
+            client.setReviewCoordinatorForTest(coordinator);
+            try {
+                var draft = new AlphaHeadlessReviewCoordinator.EmailDraft("request", List.of(),
+                    List.of("Jordan"), "Lunch", "Noon");
+                assertFalse(coordinator.presentEmailDraft(draft, client.conversationReviews(() -> true)));
+                var retired = client.conversationReviews(() -> true);
+                client.invalidateResident();
+                assertFalse(retired.isCurrent());
+                assertTrue(coordinator.captureSnapshot(false).summaries().isEmpty());
+                shadowOf(Looper.getMainLooper()).idle();
+                assertNull(getField(overlay, "screenReviewRow"));
+            } finally {
+                client.close();
+            }
+        }
+    }
+
     @Test public void onlyAnExplicitCurrentDiscardMayDropTheMessageAndAttachment() {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
             var overlay = mountedSheetOverlay(activity.get());

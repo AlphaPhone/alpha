@@ -1259,6 +1259,8 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["calendar-event-detail", "Event details"],
     ["calendar-month", "Month picker"],
     ["calendar-search", "Search events"],
+    ["calendar-reminder-draft", "Calendar reminder draft"],
+    ["calendar-reminder-discard", "Discard calendar draft?"],
   ])],
   ["camera", new Map([
     ["camera-permission", "Allow camera access"],
@@ -1273,9 +1275,11 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["clock-snooze", "Snooze duration"],
     ["clock-stopwatch", "Stopwatch"],
     ["clock-timer", "Timers"],
+    ["clock-timers", "Timers"],
     ["clock-world", "World Clock"],
   ])],
   ["contacts", new Map([
+    ["contacts-access", "Contacts access"],
     ["contacts-favorites", "Contacts"],
     ["contacts-list", "Contacts"],
     ["contacts-permission", "Contacts off"],
@@ -1287,6 +1291,10 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["files-library", "Files"],
     ["files-preview", "File preview"],
     ["files-preview-actions", "File actions"],
+    ["files-preview-audio", "Audio preview"],
+    ["files-preview-video", "Video preview"],
+    ["files-scan-links", "Scanned links"],
+    ["files-share", "Share"],
     ["files-tools", "Files tools"],
   ])],
   ["inbox", new Map([
@@ -1305,6 +1313,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ["messages", new Map([
     ["messages-list", "Messages"],
     ["messages-new-conversation", "New conversation"],
+    ["messages-search", "Search conversations"],
     ["messages-thread", "Conversation"],
   ])],
   ["notes", new Map([
@@ -1315,6 +1324,11 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["notes-folder-draft", "New folder"],
     ["notes-list", "Notes"],
     ["notes-list-options", "Notes options"],
+    ["notes-link-remove-review", "Remove web source?"],
+    ["notes-previous-failed", "Couldn't load previous notes"],
+    ["notes-recording-active", "Voice recording"],
+    ["notes-recording-discard-review", "Discard this recording?"],
+    ["notes-trash-empty-review", "Delete all?"],
   ])],
   ["phone", new Map([
     ["phone-contacts", "Phone contacts"],
@@ -1332,7 +1346,12 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["photos-album", "Album"],
     ["photos-albums", "Albums"],
     ["photos-all", "Photo library"],
+    ["photos-camera-photo", "Camera photo"],
+    ["photos-camera-video", "Camera video"],
     ["photos-info", "Photo info"],
+    ["photos-scan-return", "Photos"],
+    ["photos-scan-searchable-review", "Review text"],
+    ["photos-scan-text", "Scan text"],
     ["photos-tools", "Photos tools"],
     ["photos-videos", "Videos"],
     ["photos-viewer", "Photo viewer"],
@@ -1383,6 +1402,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ])],
   ["workflows", new Map([
     ["workflows-add", "Add to Workflows"],
+    ["workflows-add-more", "Add to Workflows"],
     ["workflows-detail", "Workflow details"],
     ["workflows-editor", "New workflow"],
     ["workflows-filters", "Workflow filters"],
@@ -1400,7 +1420,14 @@ function screenTitles(screen: ScreenDescription) {
     return { view, panel: screen.tab };
   }
   const native = screen.layer === undefined ? undefined : nativePanelTitles.get(screen.view)?.get(screen.layer);
-  if (native === screen.text) return { view, panel: native };
+  if (native === screen.text) {
+    const quote = native.endsWith("?") || native === "Couldn't load previous notes";
+    return { view, panel: quote ? `“${native}”` : native };
+  }
+  if (screen.view === "reminders" && screen.layer === "Sort and filter" && screen.text === ""
+    && screen.controls.some(({ role, label }) => role === "option" && label === "Sort by Due date")) {
+    return { view, panel: screen.layer };
+  }
   const panels = screenPanelTitles.get(screen.view);
   const title = screen.layer === undefined ? undefined : panels?.get(screen.layer);
   const drawn = screen.layer && panels && [...panels.values()].includes(screen.layer) && screen.text.split("\n").includes(screen.layer);
@@ -1409,7 +1436,7 @@ function screenTitles(screen: ScreenDescription) {
 
 const menuTitles = new Set([
   "Home menu", "Browser menu", "Photos tools", "Chat options", "Notes options", "Note actions", "Files tools", "File actions",
-  "Mail options", "Note options", "Telegram options", "Slack options", "City options",
+  "Mail options", "Note options", "Telegram options", "Slack options", "City options", "Sort and filter",
 ]);
 
 function publicControlState(screen: ScreenDescription, panel: string | undefined, { role, label, value, disabled, consequence }: ScreenControl) {
@@ -1486,6 +1513,7 @@ function screenReadKind(request: string) {
 
 // spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all"
 function screenFacts(screen: ScreenDescription, read: NonNullable<ReturnType<typeof screenReadKind>>, shared?: string) {
+  if (read === "menu") return { facts: [sharedScreenText(screen, true)], partial: screen.truncated };
   const { view, panel } = screenTitles(screen);
   const requested = screen.controls.flatMap((control) => {
     const { role, label, disabled } = control;

@@ -25,6 +25,21 @@ public final class AlphaAgentBrokerHeadersTest {
     private static final String VALID_ENROLLMENT_KEY =
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
+    // spec/app/home/cards.md, "Story: See my running timer first"
+    @Test
+    public void timerRefreshFollowsClockWritesAndIgnoresReadsAndOtherResources() {
+        String clock = "/api/alpha/clock";
+        assertTrue(AlphaAgentBrokerService.changesTimers("PUT", clock));
+        assertTrue(AlphaAgentBrokerService.changesTimers("POST", clock + "/timers/"));
+        assertTrue(AlphaAgentBrokerService.changesTimers("PATCH", clock + "/timers/tea?from=clock"));
+        assertTrue(AlphaAgentBrokerService.changesTimers("DELETE", clock + "/timers/tea"));
+        assertFalse(AlphaAgentBrokerService.changesTimers("GET", clock));
+        assertFalse(AlphaAgentBrokerService.changesTimers("GET", clock + "/timers/tea"));
+        assertFalse(AlphaAgentBrokerService.changesTimers("PATCH", clock + "/alarms/tea"));
+        assertFalse(AlphaAgentBrokerService.changesTimers("PATCH", clock + "/timers/tea/other"));
+        assertFalse(AlphaAgentBrokerService.changesTimers("POST", clock + "/timers-old"));
+    }
+
     @Test
     public void signalSignOutWithholdsUnconfirmedSuccessAndLeavesOtherProvidersAndFailuresAlone() throws Exception {
         String path = "/api/signal/account/sign-out";
