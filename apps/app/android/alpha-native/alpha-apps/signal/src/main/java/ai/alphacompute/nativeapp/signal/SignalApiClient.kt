@@ -253,7 +253,9 @@ class SignalApiClient(
                 var imageBudget = 32 * 1024
                 val chats = rows.items.map { row ->
                     val item = row as? JsonObject ?: return invalid
-                    val chat = parseChat(item) ?: return invalid
+                    val chat = parseChat(item)?.copy(
+                        nativeUniqueDirectName = item.boolOrNull("nativeUniqueDirectName") == true,
+                    ) ?: return invalid
                     val picture = SignalThumbnail.fromList(item.stringOrNull("nativeContactThumbnail"))
                     if (picture != null && picture.encoded.length <= imageBudget) {
                         imageBudget -= picture.encoded.length

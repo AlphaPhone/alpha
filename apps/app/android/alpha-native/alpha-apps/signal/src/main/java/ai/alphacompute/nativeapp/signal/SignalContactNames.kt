@@ -24,6 +24,30 @@ private val e164 = Regex("""[+][1-9][0-9]{6,14}""")
 internal fun signalPersonLabel(text: String, fallback: String = "Signal contact"): String =
     text.trim().takeUnless { it.isBlank() || serviceId.matches(it) } ?: fallback
 
+private fun directAci(raw: String?): String? = raw?.trim()?.lowercase()?.removePrefix("aci:")?.takeIf {
+    it.length == 36 && serviceId.matches(it) && it != "00000000-0000-0000-0000-000000000000"
+}
+
+internal fun SignalUiState.groupSenderLabel(message: SignalMessage): String {
+    val fallback = signalPersonLabel(message.senderName)
+    if (!listCurrent || !isLinked || checkingIdentity || linkingBusy || unreachable || notOffered ||
+        loadingChats || loadingStatus || status?.aci.isNullOrBlank() || (status?.deviceId ?: 0) <= 0 ||
+        activeChatId != message.chatId || loadedHistoryChatId != message.chatId ||
+        !message.direction.equals("inbound", ignoreCase = true) || message.isDeleted ||
+        chats.none { it.id == message.chatId && it.isGroup && it.isMember && it.accepted }
+    ) return fallback
+    val sender = directAci(message.senderId) ?: return fallback
+    val peer = chats.singleOrNull { directAci(it.id) == sender || directAci(it.aci) == sender } ?: return fallback
+    if (!peer.nativeUniqueDirectName || !peer.accepted || peer.archived || peer.type != "direct" ||
+        peer.safetyState.equals("Changed", ignoreCase = true) || peer.containsCredentials ||
+        directAci(peer.id) != sender || (peer.aci != null && directAci(peer.aci) != sender)
+    ) return fallback
+    val label = message.senderName.trim()
+    if (label.isNotBlank() && directAci(label) != sender && !(e164.matches(label) && label == peer.number)) return fallback
+    return peer.title.takeUnless { it.length > 128 || it.any(Char::isISOControl) || e164.matches(it) }
+        ?.let { signalPersonLabel(it, fallback) } ?: fallback
+}
+
 // Do not derive a lookup key from the display name, partial digits or an account identifier.
 internal fun SignalChat.contactNumber(): String? {
     if (isGroup || isNoteToSelf) return null

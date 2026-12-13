@@ -2106,7 +2106,7 @@ private fun SignalConversationScreen(
                     SignalMessageBubble(
                         message = msg,
                         quote = resolvedQuote,
-                        senderName = if (!msg.isOutbound && chat.isGroup) signalPersonLabel(msg.senderName) else null,
+                        senderName = if (!msg.isOutbound && chat.isGroup) uiState.groupSenderLabel(msg) else null,
                         timeLabel = ChatTimeFormatter.formatBubbleTime(msg.timestamp),
                         groupedWithPrev = groupedPrev,
                         groupedWithNext = groupedNext,

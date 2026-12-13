@@ -126,6 +126,42 @@ public class SignalThumbnailTest {
             .getJSONArray("chats").getJSONObject(0);
     }
 
+    @Test public void onlyOneCurrentDirectAciMayConfirmAnExistingNativeTitleWithoutAnImage() throws Exception {
+        var file = temp.getRoot().toPath().resolve("labels.enc");
+        var cipher = SignalEncryptedStore.aesGcmCipher(new byte[32]);
+        var store = new SignalEncryptedStore(file, cipher);
+        String owner = UUID.randomUUID().toString();
+        var account = new SignalEncryptedStore.AccountState(
+            owner, null, null, 2, "Fixture", "test", null, 123, 123, "YWJj", null, 1L);
+        store.saveAccount(account);
+        String peer = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb";
+        var contact = new SignalProtoWire.ContactDetails(peer, null, "Mina", 0, false, 1, false);
+        assertEquals(1, store.upsertSyncedContacts(account, List.of(contact), 1));
+        var row = new JSONObject().put("chat", "ACI:" + peer).put("title", "Mina").put("kind", "DirectChat");
+        String flag = "nativeUniqueDirectName";
+        var confirmed = nativeRow(store, account, row);
+        assertTrue(confirmed.getBoolean(flag));
+        assertFalse(row.has(flag));
+        assertFalse(store.findChat(peer).toJson().has(flag));
+        var stale = new SignalEncryptedStore.AccountState(
+            owner, null, null, 3, "Fixture", "other", null, 234, 234, "YWJj", null, 1L);
+        var retired = nativeRow(store, stale, new JSONObject(confirmed.toString()).put("nativeContactThumbnail", "unused"));
+        assertFalse(retired.has(flag));
+        assertFalse(retired.has("nativeContactThumbnail"));
+        String input = new JSONObject(row.toString()).put(flag, true).toString();
+        for (var mismatch : List.of(
+            new JSONObject(input).put("title", "Former name"),
+            new JSONObject(input).put("aci", UUID.randomUUID().toString()),
+            new JSONObject(input).put("chat", "pni:" + peer),
+            new JSONObject(input).put("chat", "+14155550101"),
+            new JSONObject(input).put("kind", "GroupV2"))) {
+            assertFalse(nativeRow(store, account, mismatch).has(flag));
+        }
+        store.updateChatSettings(peer.toUpperCase(java.util.Locale.ROOT), true, null, null, null, null);
+        assertEquals(2, store.listChats(2).size());
+        assertFalse(nativeRow(store, account, row).has(flag));
+    }
+
     @Test public void legacyDirectPictureRequiresOneUnambiguousThreadAndNeverChangesItsRoute() throws Exception {
         var file = temp.getRoot().toPath().resolve("legacy.enc");
         var cipher = SignalEncryptedStore.aesGcmCipher(new byte[32]);

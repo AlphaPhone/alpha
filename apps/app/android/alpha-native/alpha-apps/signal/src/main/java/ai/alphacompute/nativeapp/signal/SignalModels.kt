@@ -163,6 +163,7 @@ data class SignalChat(
     val typing: Boolean = false,
     val listedMessageId: Long? = null,
     val thumbnail: SignalThumbnail? = null,
+    internal val nativeUniqueDirectName: Boolean = false,
 ) {
     val accepted: Boolean get() = !blocked && requestState == "Accepted"
 
