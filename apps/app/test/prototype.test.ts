@@ -132,6 +132,80 @@ it.each(accountBuilds)('Keeps one %s subscription reserved until Cloud confirms 
   expect(await action("reviewPlan").count()).toBe(0);
 });
 
+it('Keeps offline native redaction choices with their owner (spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model")', async () => {
+  const { phone, page, scenario, action } = await preview("index");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  const settings = async (state: string) => {
+    await scenario(state);
+    await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Settings");
+    const privacy = phone.locator('[data-page="DevicePrivacy"]');
+    if (await privacy.count()) await privacy.click();
+  };
+  const toggle = phone.getByRole("switch", { name: "Local PII redaction" });
+  await settings("offline");
+  expect(await toggle.count()).toBe(0);
+  await action("setEnabled").and(phone.getByRole("button", { name: "Turn on local redaction" })).click();
+  await toggle.click();
+  expect(await toggle.getAttribute("aria-checked")).toBe("false");
+  await settings("loading");
+  expect(await action("setEnabled").count()).toBe(0);
+  await settings("happy");
+  expect(await toggle.getAttribute("aria-checked")).toBe("false");
+  await settings("signed-out");
+  expect(await toggle.count()).toBe(0);
+  await phone.getByRole("button", { name: "Leave local redaction off" }).click();
+  await toggle.click();
+  expect(await toggle.getAttribute("aria-checked")).toBe("true");
+  await settings("offline");
+  expect(await toggle.getAttribute("aria-checked")).toBe("false");
+  await settings("happy");
+  await phone.getByText("Local scanning is off. Secret protection stays on.").waitFor();
+});
+
+it('Offers retry without claiming protection after a failed load (spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model")', async () => {
+  const { phone, page, scenario } = await preview("index");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  await scenario("pii-retry");
+  const ready = phone.getByText("Hides personal details on this phone before cloud requests.");
+  expect(await ready.count()).toBe(0);
+  await phone.getByText("Local protection hasn’t been confirmed.").waitFor();
+  const retry = phone.getByRole("button", { name: "Retry loading the model" });
+  await retry.click();
+  await ready.waitFor();
+  expect(await retry.count()).toBe(0);
+});
+
+it('Keeps See screen with the owner and withholds native Ask Alpha reads and presses while off (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease")', async () => {
+  const { phone, page, scenario } = await preview("index");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Settings");
+  await phone.locator('[data-page="PhoneUse"]').click();
+  const sharing = phone.getByRole("switch", { name: "See screen" });
+  const ask = async (text: string) => {
+    await page.locator('[data-proto-id="proto-ask-alpha"]').click();
+    const prompt = phone.getByRole("textbox", { name: "Ask Alpha" });
+    await prompt.fill(text);
+    await prompt.press("Enter");
+    const answer = await phone.locator("[data-screen-reply]").last().innerText();
+    await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
+    return answer;
+  };
+  expect(await ask("Press See screen")).toContain("couldn’t find");
+  expect(await sharing.getAttribute("aria-checked")).toBe("true");
+  await sharing.click();
+  expect(await ask("What controls are visible")).toContain("Turn on See screen");
+  expect(await ask("Press Back")).toContain("Turn on See screen");
+  expect(await sharing.getAttribute("aria-checked")).toBe("false");
+  await scenario("control-lease");
+  const stop = phone.locator('[data-proto-id="ctrl-stop-btn"]');
+  await stop.click();
+  expect(await stop.count()).toBe(0);
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Settings");
+  expect(await sharing.getAttribute("aria-checked")).toBe("false");
+  await sharing.click();
+  expect(await ask("Describe this screen")).toContain("Phone Use");
+});
+
 it('Lets Ask Alpha return from a nested native Files folder to storage (spec/app/files/index.md, "Story: Browse my storage")', async () => {
   const { phone, page } = await preview("index");
   await page.locator('[data-proto-id="proto-build"]').click();

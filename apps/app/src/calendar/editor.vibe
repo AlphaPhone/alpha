@@ -24,7 +24,7 @@ import { civilDateAt, formatCivilDate } from "../reminders/recurrence.ts"
 import { type DatedReminderFields, createReminderItem, editDatedReminder, needsReschedule } from "../reminders/reminders.vibe"
 import { DEFAULT_LIST_ID } from "../reminders/store.ts"
 import { RemindersShelf } from "../reminders/shelf.vibe"
-import { answer, contained, filledStore, hearing, reacting, run, started, stream, together } from "../runtime/index.vibe"
+import { answer, contained, hearing, migratedStore, reacting, run, started, stream, together } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { calendarInFront } from "./calendar.vibe"
 import { type Target, eventKey, originOwner, storeOrigin } from "./noteOrigin.vibe"
@@ -32,7 +32,7 @@ import { OwnerReady } from "./owner.vibe"
 import { type EventEdit, candidates, civilOf, namedExactly, pointedAt, retimed, sharedEvent } from "./pointed.ts"
 import { type CalendarSubject, calendarSubjects } from "./selection.ts"
 import { type Row, androidWindowOf, deletionScope, pickOf } from "./shown.ts"
-import { Shown } from "./stores.vibe"
+import { Shown, isolatedOwner } from "./stores.vibe"
 import { civilDay, feedParams, readHolds, utcStart, wallDateTime, zone } from "./time.ts"
 
 /** What the owner typed into the form, kept on the phone as it is typed: the spec counts the edits, this holds them. */
@@ -91,14 +91,15 @@ const savedCreation = "saved:"
 const decodeFields = Schema.decodeUnknownEffect(Schema.fromJsonString(Fields))
 
 /** What `owner`'s slot holds that the phone cannot read as a form, as it was read; none where it holds nothing or a form. */
-effect function unreadableText(owner: number): (string | undefined)!!KeyValueStore.KeyValueStore {
-  const text = (try KeyValueStore.KeyValueStore).get(formKey(owner)) catch () => undefined
+effect function unreadableText(store: KeyValueStore.KeyValueStore, owner: number): (string | undefined)!KeyValueStore.KeyValueStoreError {
+  const text = try store.get(formKey(owner))
   if (text === undefined) return undefined
   return (effect { try decodeFields(text); return undefined } catch () => text)
 }
 
 /** The fields kept on the phone for `owner`, or none where no valid draft is stored. */
 export effect function readKept(owner: number): Option.Option<Fields>!!KeyValueStore.KeyValueStore {
+  if (isolatedOwner(owner)) return Option.none()
   const text = (try KeyValueStore.KeyValueStore).get(formKey(owner)) catch () => undefined
   if (text === undefined) return Option.none()
   return (decodeFields(text) |> Effect.map(%, Option.some)) catch () => Option.none<Fields>()
@@ -114,8 +115,13 @@ export effect function kept(day: number, owner: number): Fields!!(KeyValueStore.
 // spec/app/calendar/editor.md, "A slot the phone cannot read is kept and explained; only a development build resets it, and only as it was when the owner confirmed"
 /** Keep `fields` on the phone in `owner`'s slot; whether the phone kept them. A slot the phone cannot read is never written over. */
 effect function keep(fields: Fields, owner: number): boolean!!KeyValueStore.KeyValueStore {
-  if ((try unreadableText(owner)) !== undefined) return false
-  return ((try KeyValueStore.KeyValueStore).set(formKey(owner), JSON.stringify(fields)) |> Effect.as(%, true)) catch () => false
+  if (isolatedOwner(owner)) return false
+  const store = try KeyValueStore.KeyValueStore
+  return effect {
+    if ((try unreadableText(store, owner)) !== undefined) return false
+    try store.set(formKey(owner), JSON.stringify(fields))
+    return true
+  } catch () => false
 }
 
 /** The unreadable text the owner was shown, which a development reset removes only while the slot still holds exactly it. */
@@ -125,16 +131,19 @@ let unreadableShown: { readonly owner: number; readonly text: string } | undefin
 export effect function checkSlot(): void!!(KeyValueStore.KeyValueStore | Editor.Machine) {
   const editor = try Editor.Machine
   const who = try owner()
-  const text = try unreadableText(who)
-  if (text === undefined) return
-  unreadableShown = { owner: who, text }
-  try contained(editor.send({ type: "slotUnreadable" }), "saying the kept draft cannot be read")
+  const text = isolatedOwner(who) ? undefined : (unreadableText(try KeyValueStore.KeyValueStore, who) catch () => undefined)
+  if (text === undefined && !isolatedOwner(who)) return
+  const state = try editor.get()
+  if (state.owner !== who) return
+  unreadableShown = text === undefined ? undefined : { owner: who, text }
+  if (Editor.canSlotUnreadable(state)) try contained(editor.send({ type: "slotUnreadable" }, (now) => now.owner === who), "saying the kept draft cannot be read")
 }
 
 /** Remove the owner's unreadable slot, only while it holds exactly what was read when the owner was shown it; whether it was removed. */
 effect function resetSlot(): boolean!!(KeyValueStore.KeyValueStore | Editor.Machine) {
   const store = try KeyValueStore.KeyValueStore
   const who = try owner()
+  if (isolatedOwner(who)) return false
   const shown = unreadableShown
   const now = store.get(formKey(who)) catch () => undefined
   if (shown === undefined || shown.owner !== who || now !== shown.text) return false
@@ -931,8 +940,29 @@ const slotChecked = started(effect {
 
 // spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
 function storedEditor(key: string, start = Editor.initial) {
-  const { unreadable } = Editor.initial
-  return Layer.provide(Editor.stored(key, start), filledStore(key, (kept) => ({ unreadable, ...kept }), Editor.parseState))
+  return Layer.unwrap(effect {
+    const store = try KeyValueStore.KeyValueStore
+    let last: { readonly raw: string | undefined; readonly value: string | undefined } | undefined
+    effect function readRecord(raw: string | undefined, cold: boolean): (string | undefined)!! {
+      if (raw === undefined) return undefined
+      const kept = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))(raw) catch () => undefined
+      if (kept === undefined) return raw
+      const state = Editor.parseState({ unreadable: Editor.initial.unreadable, ...kept })
+      if (state === undefined) return raw
+      if (cold && state.kept && !isolatedOwner(state.owner)) {
+        const text = unreadableText(store, state.owner) catch () => undefined
+        if (text !== undefined) return JSON.stringify(Editor.checkedRecord({ record: state, malformed: true }))
+      }
+      return "unreadable" in kept ? raw : JSON.stringify(state)
+    }
+    const records = migratedStore(key, effect (raw: string | undefined) => {
+      if (last !== undefined && last.raw === raw) return last.value
+      const value = try readRecord(raw, last === undefined)
+      last = { raw, value }
+      return value
+    })
+    return Layer.provide(Editor.stored(key, start), records)
+  })
 }
 
 /** The editor: kept on the phone across restarts, which ends what was in flight; its writes go to the phone's calendar once. */

@@ -33,6 +33,7 @@ import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.View;
+import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -492,7 +493,7 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(text, replacement.getText().toString());
             assertEquals(2, replacement.getSelectionStart());
             assertEquals(8, replacement.getSelectionEnd());
-            original.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
+            original.onEditorAction(EditorInfo.IME_ACTION_SEND);
             previousSend.performClick();
             assertEquals(text, replacement.getText().toString());
             assertFalse(overlay.hasPendingExpand());
@@ -2725,6 +2726,8 @@ public final class AlphaFloatingOverlayControllerTest {
             setField(session, "coreAssistVisit", visit);
             setField(overlay, "coreAssistVisit", visit);
             setField(visit, "admittedOwnedApp", true);
+            var ambient = overlay.ambientScreenConsent();
+            assertTrue(ambient.getAsBoolean());
             var previous = overlay.currentAssistConsent(visit);
             assertTrue(previous.getAsBoolean());
             setField(overlay, "screenConsentHidden", true);
@@ -2732,7 +2735,12 @@ public final class AlphaFloatingOverlayControllerTest {
             assertFalse(previous.getAsBoolean());
             assertFalse(visit.hasAdmittedOwnedApp());
             var disabled = overlay.currentAssistConsent(visit);
+            var withheld = overlay.ambientScreenConsent();
+            assertFalse(ambient.getAsBoolean());
             overlay.setSeeScreenEnabledForTest(true);
+            assertFalse(ambient.getAsBoolean());
+            assertFalse(withheld.getAsBoolean());
+            assertTrue(overlay.ambientScreenConsent().getAsBoolean());
             assertFalse(previous.getAsBoolean());
             assertFalse(disabled.getAsBoolean());
             var resumed = overlay.currentAssistConsent(visit);
@@ -2881,6 +2889,73 @@ public final class AlphaFloatingOverlayControllerTest {
             turn.review("Press Done?", "Synthetic", null, screenChoices::add);
             shadowOf(Looper.getMainLooper()).idle();
             assertEquals(java.util.Arrays.asList(true, false, null, null), screenChoices);
+        }
+    }
+
+    // spec/app/assistant/dock.md, "Story: Type without losing the composer"
+    @Test public void landscapeEditorsStayInlineAndReapplyTextSizeWithoutReplacingTheDraft() {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity host = activity.get();
+            var overlay = callConstructor(AlphaFloatingOverlayController.class, from(Context.class, host));
+            View root = callInstanceMethod(overlay, "buildRootHierarchy", from(Context.class, host));
+            host.setContentView(root);
+            setField(overlay, "rootView", root);
+            callInstanceMethod(overlay, "setMode", from(AlphaFloatingOverlayController.Mode.class, AlphaFloatingOverlayController.Mode.SHEET));
+            EditText composer = root.findViewById(R.id.alpha_overlay_input);
+            EditText search = root.findViewById(R.id.alpha_overlay_search_input);
+            int inline = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+            assertEquals(inline | EditorInfo.IME_ACTION_SEND, composer.getImeOptions() & (inline | EditorInfo.IME_MASK_ACTION));
+            assertEquals(inline | EditorInfo.IME_ACTION_SEARCH, search.getImeOptions() & (inline | EditorInfo.IME_MASK_ACTION));
+            composer.setText("Unsent text");
+            composer.setSelection(1, 4);
+            float original = composer.getTextSize();
+            float searchSize = search.getTextSize();
+            composer.setTextSize(8f);
+            search.setTextSize(8f);
+            callInstanceMethod(overlay, "onDisplayConfigurationChanged");
+            assertEquals(original, composer.getTextSize(), 0.01f);
+            assertEquals(searchSize, search.getTextSize(), 0.01f);
+            assertSame(composer, root.findViewById(R.id.alpha_overlay_input));
+            assertEquals("Unsent text", composer.getText().toString());
+            assertEquals(1, composer.getSelectionStart());
+            assertEquals(4, composer.getSelectionEnd());
+        }
+    }
+
+    // spec/app/assistant/dock.md, "Story: Type without losing the composer"
+    @Test public void shortKeyboardFramePreservesHeaderSpaceAndGivesSearchOneEditingRow() {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity host = activity.get();
+            var overlay = callConstructor(AlphaFloatingOverlayController.class, from(Context.class, host));
+            View root = callInstanceMethod(overlay, "buildRootHierarchy", from(Context.class, host));
+            host.setContentView(root);
+            setField(overlay, "rootView", root);
+            callInstanceMethod(overlay, "setMode", from(AlphaFloatingOverlayController.Mode.class, AlphaFloatingOverlayController.Mode.SHEET));
+            float density = host.getResources().getDisplayMetrics().density;
+            int height = Math.round(412 * density);
+            int ime = Math.round(252 * density);
+            int status = Math.round(52 * density);
+            var bounds = from(AlphaOverlaySheetPhysics.SheetBounds.class, AlphaOverlaySheetPhysics.computeBounds(height, density));
+            setField(overlay, "statusTopInsetPx", status);
+            setField(overlay, "imeBottomInsetPx", ime);
+            callInstanceMethod(overlay, "syncSheetFullContainerLayout", bounds);
+            LinearLayout card = getField(overlay, "sheetCard");
+            View header = getField(overlay, "sheetHeaderRow");
+            View footer = getField(overlay, "sheetFooterContainer");
+            View bar = getField(overlay, "composerBar");
+            card.measure(View.MeasureSpec.makeMeasureSpec(Math.round(900 * density), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+            assertTrue(status + card.getPaddingTop() + header.getMeasuredHeight() + footer.getMeasuredHeight() <= height);
+            assertTrue(footer.getPaddingBottom() >= ime);
+            assertEquals(View.VISIBLE, bar.getVisibility());
+            callInstanceMethod(overlay, "openSheetSearchBar");
+            assertEquals(View.GONE, bar.getVisibility());
+            callInstanceMethod(overlay, "closeSheetSearchBar", from(boolean.class, false));
+            assertEquals(View.VISIBLE, bar.getVisibility());
+            setField(overlay, "imeBottomInsetPx", 0);
+            callInstanceMethod(overlay, "syncSheetFullContainerLayout", bounds);
+            assertEquals(Math.round(8 * density), card.getPaddingTop());
+            assertEquals(Math.round(56 * density), bar.getMinimumHeight());
         }
     }
 

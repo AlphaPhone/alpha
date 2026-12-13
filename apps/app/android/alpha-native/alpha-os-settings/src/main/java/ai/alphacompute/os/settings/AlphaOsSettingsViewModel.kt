@@ -21,7 +21,9 @@ import ai.alphacompute.os.settings.bridge.AndroidSettingsPlatformBridge
 import ai.alphacompute.os.settings.byok.AlphaByokKeyStore
 import ai.alphacompute.os.settings.byok.ProviderKeysController
 import ai.alphacompute.os.settings.byok.ProviderKeysUiState
+import ai.alphacompute.os.settings.device.LocalPiiStartup
 import ai.alphacompute.os.settings.device.LocalPiiVisit
+import ai.alphacompute.os.settings.device.localPiiPreference
 import ai.alphacompute.os.settings.notifications.BridgeCrossAppNotificationsAdapter
 import ai.alphacompute.os.settings.notifications.CrossAppNotificationsController
 import ai.alphacompute.os.settings.oobe.AlphaOobeContract
@@ -162,6 +164,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     private var copySetupJob: Job? = null
 
     val uiState: StateFlow<AlphaOsUiState> = client.state
+    private val localPiiStartup = LocalPiiStartup()
     internal val residentSession = platformBridge.residentSession
     val accountState: StateFlow<AccountBillingUiState> = accountController.state
     val updatesState: StateFlow<SystemUpdatesUiState> = updatesController.state
@@ -220,6 +223,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         LocalPiiVisit(
             scope, owner,
             current = { owner === residentSession.value && current() && AlphaCrossAppIntents.isUnlocked(appContext) },
+            startup = localPiiStartup,
+            preference = { token, choice -> localPiiPreference(appContext, token, choice) },
             request = { session, method, path, body -> platformBridge.agentRequest(session, method, path, body) },
         )
 

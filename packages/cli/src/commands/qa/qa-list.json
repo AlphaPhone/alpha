@@ -495,6 +495,7 @@
   {"section":"Screen","line":"Open Wallet","cases":["screen.open-wallet"]},
   {"section":"Screen","line":"Open Inbox","cases":["screen.open-inbox"]},
   {"section":"Screen","line":"Tap Notes","cases":["screen.tap-notes-tile"]},
+  {"section":"Screen","line":"Press Messages when the tile has a badge","cases":["screen.press-badged-messages"]},
   {"section":"Screen","line":"What does the agenda card on my Home screen say?","cases":["screen.home-agenda-card"]},
   {"section":"Screen","line":"Put Wallet on my Home screen (and the steps that follow it)","cases":["screen.add-wallet-to-home","screen.move-camera-tile","screen.remove-notes-tile"]},
   {"section":"Settings","line":"Make the text size smaller (the steps that follow it)","cases":["settings-system.text-restore"]},
