@@ -5,6 +5,8 @@ import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import ai.alphacompute.nativeapp.common.screen.DrawnSearchPill
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
 import ai.alphacompute.nativeapp.common.screen.screenRowPositions
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -33,6 +35,20 @@ internal val NewChatField.label: String
 internal class MountedMessageControl(val stillDrawn: () -> Boolean)
 internal class MountedMessageList(val content: MountedMessageControl, val startChat: MountedMessageControl)
 internal class MessagesForegroundVisit
+internal enum class EarlierPage(val key: String, val label: String) {
+    CONVERSATIONS("earlier-threads", "Load earlier conversations"),
+    MESSAGES("earlier-messages", "Load earlier messages"),
+}
+
+internal class DrawnMessagePage(
+    val pane: EarlierPage,
+    val viewport: Any,
+    val state: MessagesUiState,
+    val stillDrawn: () -> Boolean,
+)
+
+internal class MountedEarlier(val page: DrawnMessagePage, val stillDrawn: (Float) -> Boolean)
+
 internal class MountedMessageRow(
     val list: MountedMessageList,
     val thread: MessageThread,
@@ -87,6 +103,8 @@ internal data class MessageScreenAnchors(
     val list: DrawnMessageList? = null,
     val foreground: MessagesForegroundVisit? = null,
     val rows: Map<Int, MountedMessageRow> = emptyMap(),
+    val page: DrawnMessagePage? = null,
+    val earlier: MountedEarlier? = null,
     val readThread: DrawnReadThread? = null,
     val newChat: DrawnNewChat? = null,
     val search: DrawnSearchPill<MessagesUiState>? = null,
@@ -102,7 +120,10 @@ internal class MessagesScreenMounts(val rowViewportBottom: () -> Float) {
         val placement = drawn.value
         val bottom = rowViewportBottom()
         val rows = placement.rows.filterValues { it.list === placement.list?.mount && it.stillDrawn(bottom) }
-        val anchors = placement.copy(search = search, rows = rows)
+        val earlier = placement.earlier?.takeIf {
+            it.page === placement.page && it.page.state === state && it.page.stillDrawn() && it.stillDrawn(bottom)
+        }
+        val anchors = placement.copy(search = search, rows = rows, earlier = earlier)
         return state?.let { visible ->
             presented?.takeIf { it.state === visible && it.anchors == anchors } ?: MessagesScreenFrame(visible, anchors)
         }.also { presented = it }
@@ -139,7 +160,23 @@ internal class MessagesScreenMounts(val rowViewportBottom: () -> Float) {
 
     fun releaseProviderRows() {
         presented = null
-        drawn.update { it.copy(rows = emptyMap(), readThread = null, reply = null) }
+        drawn.update { it.copy(rows = emptyMap(), readThread = null, reply = null, page = null, earlier = null) }
+    }
+
+    fun page(page: DrawnMessagePage, visible: Boolean) {
+        drawn.update { anchors ->
+            if (visible) anchors.copy(page = page)
+            else if (anchors.page === page) anchors.copy(page = null)
+            else anchors
+        }
+    }
+
+    fun earlier(button: MountedEarlier, visible: Boolean) {
+        drawn.update { anchors ->
+            if (visible) anchors.copy(earlier = button)
+            else if (anchors.earlier === button) anchors.copy(earlier = null)
+            else anchors
+        }
     }
 
     fun foregroundChanged(visible: Boolean) {
@@ -174,9 +211,35 @@ internal class MessagesScreenMounts(val rowViewportBottom: () -> Float) {
 
 class MessagesScreenFrame internal constructor(internal val state: MessagesUiState, internal val anchors: MessageScreenAnchors)
 
-internal fun MessagesStore.messagesScreenSurface(frame: MessagesScreenFrame, mounts: MessagesScreenMounts): ScreenSurface? {
+internal fun MessagesStore.messagesScreenSurface(
+    frame: MessagesScreenFrame,
+    mounts: MessagesScreenMounts,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    refreshThread: () -> Unit = {},
+    current: () -> Boolean = { true },
+): ScreenSurface? {
     val state = frame.state
     val anchors = frame.anchors
+    fun earlier(pane: EarlierPage): ScreenControl.Button? {
+        val button = anchors.earlier ?: return null
+        val foreground = anchors.foreground ?: return null
+        if (button.page.pane != pane || !current() || !canLoadEarlier(state, pane)) return null
+        return ScreenControl.Button(pane.label) {
+            fun active() = current() && mounts.drawn.value.foreground === foreground
+            val loaded = loadEarlier(state, pane, dispatcher) {
+                active() && mounts.frame(uiState.value) === frame
+            } ?: return@Button false
+            fun receipt(live: MessagesUiState, drawn: MessageScreenAnchors): Boolean? {
+                if (live !== loaded || !active() || !confirmsPage(live) ||
+                    drawn.newChat != null || drawn.attachment != null) return false
+                val page = drawn.page ?: return null
+                if (page.viewport !== button.page.viewport || page.pane != pane) return false
+                return true.takeIf { page.state === loaded && page.stillDrawn() }
+            }
+            val result = combine(uiState, mounts.drawn, ::receipt).first { it != null }
+            true.takeIf { result == true && receipt(uiState.value, mounts.drawn.value) == true }
+        }
+    }
     if (anchors.newChat != null && anchors.newChat.mount.visit !== state.newChatDraft?.visit) return null
     if (anchors.readThread != null && anchors.readThread.mount.visit !== state.readConversationVisit) return null
     if (state.activeThreadId != null) {
@@ -202,6 +265,7 @@ internal fun MessagesStore.messagesScreenSurface(frame: MessagesScreenFrame, mou
                     uiState.value.activeThreadId == null
                 }
             })
+            earlier(EarlierPage.MESSAGES)?.let(::add)
             val reply = anchors.reply
             if (reply != null && foreground != null && eligibleReply(reply.mount, state, anchors) && reply.shows(state.composerText)) {
                 add(ScreenControl.Field(thread.transport.composerLabel, multiline = true) { value ->
@@ -238,6 +302,7 @@ internal fun MessagesStore.messagesScreenSurface(frame: MessagesScreenFrame, mou
         if (list != null && list.query == state.searchQuery && list.startDrawn && list.mount.startChat.stillDrawn()) {
             add(ScreenControl.Button(MESSAGES_START_CHAT_LABEL) { openDrawnNewChat(state, list, mounts) })
         }
+        if (list != null && list.query == state.searchQuery) earlier(EarlierPage.CONVERSATIONS)?.let(::add)
         val foreground = anchors.foreground
         if (foreground != null && list != null && list.query == state.searchQuery && anchors.rows.isNotEmpty() && canReadConversationRows(state)) {
             val order = MessagesOrganizer.filterThreads(state.threads, list.query)
@@ -247,7 +312,7 @@ internal fun MessagesStore.messagesScreenSurface(frame: MessagesScreenFrame, mou
             }.sortedBy { it.position }
             for (row in rows.take(MESSAGES_CONTROL_LIMIT - size)) {
                 add(ScreenControl.Button("Open conversation in position ${row.position}") {
-                    openDrawnReadThread(state, row, foreground, mounts)
+                    openDrawnReadThread(state, row, foreground, mounts).also { if (it == true && current()) refreshThread() }
                 })
             }
         }
@@ -257,7 +322,7 @@ internal fun MessagesStore.messagesScreenSurface(frame: MessagesScreenFrame, mou
 private fun MessagesStore.eligibleReply(field: MountedMessageReply, state: MessagesUiState, anchors: MessageScreenAnchors): Boolean {
     val thread = state.activeThread ?: return false
     val readVisit = field.readVisit
-    if (readVisit != null && (!canReadConversationRows(state) || thread != readVisit.thread)) return false
+    if (readVisit != null && (!canReadConversationRows(state) || !readVisit.accepts(thread))) return false
     return thread.id == field.threadId && thread.transport == field.transport && state.readConversationVisit === readVisit &&
         state.newChatDraft == null && state.attachmentVisit == null && anchors.newChat == null &&
         anchors.attachment == null && !MessagesOrganizer.looksLikeSensitiveOtp(thread) &&

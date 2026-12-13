@@ -81,12 +81,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -1195,30 +1194,45 @@ private fun SavedPlacesSheet(
 
 // spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card"
 @Composable
-internal fun PlaceNameDialog(editor: MapsNameEdit, dismiss: () -> Unit, apply: (String) -> Unit) {
-    var name by remember(editor) { mutableStateOf(editor.initialName) }
-    val valid = validPlaceName(name)
+internal fun PlaceNameDialog(
+    editor: MapsNameEdit,
+    placements: MapsPlacements,
+    dismiss: () -> Unit,
+    update: (String) -> Unit,
+    apply: () -> Unit,
+) {
+    val valid = validPlaceName(editor.text)
     AlertDialog(
         onDismissRequest = dismiss,
         title = { Text("Rename place") },
         text = {
             val window = LocalWindowInfo.current
+            val field = MapsPlacement.Name.FIELD
+            DisposableEffect(placements, editor) {
+                onDispose { placements.nameDrawn(editor, false) }
+            }
             OutlinedTextField(
-                value = name,
-                onValueChange = { if (window.isWindowFocused) name = it },
+                value = editor.text,
+                onValueChange = { if (window.isWindowFocused) update(it) },
                 singleLine = true,
-                label = { Text("Place name") },
+                label = { Text(field.label) },
                 isError = !valid,
                 supportingText = { Text("Use 1 to $MAX_PLACE_NAME characters on one line.") },
-                modifier = Modifier.ownerTextField("Place name"),
+                modifier = Modifier.ownerTextField(field.label).trackMapsPlacement(placements, field).drawWithContent {
+                    drawContent()
+                    placements.nameDrawn(editor, true)
+                },
             )
         },
-        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+        dismissButton = {
+            val cancel = MapsPlacement.Name.CANCEL
+            TextButton(onClick = dismiss, modifier = Modifier.trackMapsPlacement(placements, cancel)) { Text(cancel.label) }
+        },
         confirmButton = {
             val window = LocalWindowInfo.current
             TextButton(
                 enabled = window.isWindowFocused && valid,
-                onClick = { if (window.isWindowFocused && validPlaceName(name)) apply(name) },
+                onClick = { if (window.isWindowFocused && valid) apply() },
             ) { Text("Apply") }
         },
     )
@@ -1271,7 +1285,10 @@ private fun PlaceDetailSheet(
                     )
                 }
             }
-            if (onName != null) TextButton(onClick = onName) { Text("Rename") }
+            if (onName != null) {
+                val rename = MapsPlacement.Button.RENAME
+                TextButton(onClick = onName, modifier = Modifier.trackMapsPlacement(placements, rename)) { Text(rename.label) }
+            }
             val close = MapsPlacement.Button.CLOSE_PLACE
             IconButton(onClick = onClose, modifier = Modifier.trackMapsPlacement(placements, close).size(32.dp)) {
                 Icon(Icons.Rounded.Close, contentDescription = close.label, tint = colors.onSurfaceVariant)
