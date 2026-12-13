@@ -9,17 +9,21 @@ export const PII_ENTITY_RECOGNIZER_SERVICE_NAME = "pii_entity_recognizer";
 export const LOCAL_PII_CONTROL_LIMIT = 1024;
 
 interface LocalPiiServiceHandle {
-  readonly isEnabled?: () => boolean;
-  readonly setEnabled?: (enabled: boolean) => Promise<unknown>;
-  readonly setLocalPiiEnabled?: (enabled: boolean) => Promise<unknown>;
-  readonly warmPii?: () => Promise<unknown>;
-  readonly unloadPii?: () => Promise<unknown>;
+  isEnabled(): boolean;
+  setEnabled(enabled: boolean): Promise<unknown>;
 }
 
 export interface LocalPiiRuntimeLike {
   readonly setSetting?: (key: string, value: string | boolean | null) => void;
   readonly getService?: (name: string) => unknown;
+  readonly hasService?: (name: string) => boolean;
   readonly getServiceLoadPromise?: (name: string) => Promise<unknown>;
+  readonly getModel?: (modelType: string) => unknown;
+  readonly getModelRegistrations?: () => readonly {
+    modelType: string;
+    provider: string;
+    metadata?: { local?: boolean; displayModel?: string };
+  }[];
 }
 
 export interface LocalPiiStatus {
@@ -34,32 +38,31 @@ function readEnabledField(value: unknown): boolean | undefined {
   return typeof desc?.value === "boolean" ? desc.value : undefined;
 }
 
-function asServiceHandle(value: unknown): LocalPiiServiceHandle | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  const fn = (name: string): ((...args: unknown[]) => unknown) | undefined => {
-    const member: unknown = Reflect.get(value, name);
-    return typeof member === "function"
-      ? (...args: unknown[]) => {
-          const result: unknown = Reflect.apply(member, value, args);
-          return result;
-        }
-      : undefined;
-  };
-  const isEnabledFn = fn("isEnabled");
-  const setEnabledFn = fn("setEnabled");
-  const setLocalPiiEnabledFn = fn("setLocalPiiEnabled");
-  const warmPiiFn = fn("warmPii");
-  const unloadPiiFn = fn("unloadPii");
-  if (setEnabledFn === undefined && setLocalPiiEnabledFn === undefined && warmPiiFn === undefined && unloadPiiFn === undefined) {
-    return undefined;
-  }
-  return {
-    ...(isEnabledFn !== undefined ? { isEnabled: () => Boolean(isEnabledFn()) } : {}),
-    ...(setEnabledFn !== undefined ? { setEnabled: (enabled: boolean) => Promise.resolve(setEnabledFn(enabled)) } : {}),
-    ...(setLocalPiiEnabledFn !== undefined ? { setLocalPiiEnabled: (enabled: boolean) => Promise.resolve(setLocalPiiEnabledFn(enabled)) } : {}),
-    ...(warmPiiFn !== undefined ? { warmPii: () => Promise.resolve(warmPiiFn()) } : {}),
-    ...(unloadPiiFn !== undefined ? { unloadPii: () => Promise.resolve(unloadPiiFn()) } : {}),
-  };
+function isRecognizer(value: unknown): value is LocalPiiServiceHandle {
+  return typeof value === "object" && value !== null
+    && "isEnabled" in value && typeof value.isEnabled === "function"
+    && "setEnabled" in value && typeof value.setEnabled === "function";
+}
+
+function localDetector(runtime: LocalPiiRuntimeLike): string | undefined {
+  const registrations = runtime.getModelRegistrations?.().filter(row => row.modelType === "PII_SCRUB");
+  if (registrations?.length !== 1) return undefined;
+  const [model] = registrations;
+  return model.provider === "eliza-local-inference" && model.metadata?.local === true
+    ? model.metadata.displayModel : undefined;
+}
+
+async function verifyDetector(runtime: LocalPiiRuntimeLike, model: string): Promise<boolean> {
+  const scrub = runtime.getModel?.("PII_SCRUB");
+  if (typeof scrub !== "function" || localDetector(runtime) !== model) return false;
+  const rulesetVersion = "alpha-local-readiness";
+  const result: unknown = await Reflect.apply(scrub, undefined, [
+    runtime, { text: "Ready", candidateSpans: [], rulesetVersion },
+  ]);
+  return typeof result === "object" && result !== null
+    && "modelId" in result && result.modelId === model
+    && "rulesetVersion" in result && result.rulesetVersion === rulesetVersion
+    && "verdicts" in result && Array.isArray(result.verdicts);
 }
 
 function readPersistedEnabled(stateFile: string | undefined): boolean | undefined {
@@ -72,80 +75,114 @@ function readPersistedEnabled(stateFile: string | undefined): boolean | undefine
   }
 }
 
-function writePersistedEnabled(stateFile: string | undefined, enabled: boolean): void {
-  if (stateFile === undefined) return;
+function writePersistedEnabled(stateFile: string | undefined, enabled: boolean): boolean {
+  if (stateFile === undefined) return true;
   try {
     fs.mkdirSync(path.dirname(stateFile), { recursive: true });
     const tmp = `${stateFile}.tmp`;
     fs.writeFileSync(tmp, `${JSON.stringify({ enabled })}\n`, "utf8");
     fs.renameSync(tmp, stateFile);
+    return true;
   } catch {
-    return;
+    return false;
   }
-}
-
-async function resolveService(runtime: LocalPiiRuntimeLike | undefined): Promise<LocalPiiServiceHandle | undefined> {
-  if (runtime === undefined) return undefined;
-  const direct = asServiceHandle(runtime.getService?.(PII_ENTITY_RECOGNIZER_SERVICE_NAME));
-  if (direct !== undefined) return direct;
-  if (typeof runtime.getServiceLoadPromise === "function") {
-    const waited = await runtime.getServiceLoadPromise(PII_ENTITY_RECOGNIZER_SERVICE_NAME).catch(() => undefined);
-    const loaded = asServiceHandle(waited);
-    if (loaded !== undefined) return loaded;
-  }
-  return asServiceHandle(runtime.getService?.("local-inference"));
 }
 
 /** Coordinates persisted local PII redaction state with Eliza's `pii_entity_recognizer` service. */
 export class AlphaLocalPiiController {
   private readonly stateFile: string | undefined;
+  private readonly pending = new WeakMap<LocalPiiRuntimeLike, Promise<LocalPiiStatus>>();
   private runtime: LocalPiiRuntimeLike | undefined;
   private enabled: boolean;
-  private loaded = false;
+  private chosen: boolean;
+  private revision = 0;
+  private ready?: { service: LocalPiiServiceHandle; model: string };
 
   constructor(options: { readonly stateDirectory?: string; readonly runtime?: LocalPiiRuntimeLike; readonly defaultEnabled?: boolean } = {}) {
     this.stateFile = options.stateDirectory === undefined ? undefined : path.join(options.stateDirectory, "alpha-local-pii.json");
     this.runtime = options.runtime;
-    this.enabled = readPersistedEnabled(this.stateFile) ?? (options.defaultEnabled ?? true);
+    const choice = readPersistedEnabled(this.stateFile);
+    this.enabled = choice ?? (options.defaultEnabled ?? true);
+    this.chosen = choice !== undefined;
   }
 
-  attachRuntime(runtime: LocalPiiRuntimeLike | undefined): void {
+  async attachRuntime(runtime: LocalPiiRuntimeLike | undefined): Promise<void> {
     this.runtime = runtime;
-    runtime?.setSetting?.(LOCAL_PII_ENABLED_SETTING, this.enabled ? "true" : "false");
+    this.revision++;
+    this.ready = undefined;
+    if (this.chosen) await this.applyChoice(this.enabled, true);
+  }
+
+  private unavailable(): LocalPiiStatus {
+    return { enabled: this.enabled, loaded: false, available: false };
   }
 
   async status(): Promise<LocalPiiStatus> {
-    const service = await resolveService(this.runtime);
-    const available = service !== undefined;
-    const loaded = available && this.enabled && (typeof service.isEnabled === "function" ? Boolean(service.isEnabled()) : this.loaded);
-    this.loaded = loaded;
-    return { enabled: this.enabled, loaded, available };
+    const runtime = this.runtime;
+    if (!runtime) return this.unavailable();
+    const revision = this.revision;
+    const last = await this.pending.get(runtime);
+    if (revision !== this.revision || last?.available === false) return this.unavailable();
+    try {
+      const key = PII_ENTITY_RECOGNIZER_SERVICE_NAME;
+      const service = runtime.getService?.(key);
+      if (!this.enabled && service == null && runtime.hasService?.(key) === false) {
+        return { enabled: false, loaded: false, available: true };
+      }
+      if (!isRecognizer(service)) return this.unavailable();
+      const model = this.enabled ? localDetector(runtime) : undefined;
+      const loaded = this.enabled && this.ready?.service === service
+        && this.ready.model === model && service.isEnabled() === true;
+      return { enabled: this.enabled, loaded, available: this.enabled ? !!model : service.isEnabled() === false };
+    } catch {
+      return this.unavailable();
+    }
   }
 
   async setEnabled(enabled: boolean): Promise<LocalPiiStatus> {
+    const saved = writePersistedEnabled(this.stateFile, enabled);
+    if (!saved && enabled) return this.unavailable();
     this.enabled = enabled;
-    writePersistedEnabled(this.stateFile, enabled);
-    this.runtime?.setSetting?.(LOCAL_PII_ENABLED_SETTING, enabled ? "true" : "false");
-    const service = await resolveService(this.runtime);
-    if (service === undefined) {
-      this.loaded = false;
-      return { enabled, loaded: false, available: false };
-    }
-    if (typeof service.setEnabled === "function") {
-      await service.setEnabled(enabled);
-    } else if (typeof service.setLocalPiiEnabled === "function") {
-      await service.setLocalPiiEnabled(enabled);
-    } else if (enabled && typeof service.warmPii === "function") {
-      await service.warmPii();
-    } else if (!enabled && typeof service.unloadPii === "function") {
-      await service.unloadPii();
-    } else {
-      this.loaded = false;
-      return { enabled, loaded: false, available: false };
-    }
-    const confirmed = typeof service.isEnabled === "function" ? Boolean(service.isEnabled()) : enabled;
-    this.loaded = enabled && confirmed;
-    return { enabled, loaded: this.loaded, available: true };
+    this.chosen = true;
+    const result = await this.applyChoice(enabled);
+    return saved ? result : this.unavailable();
+  }
+
+  private applyChoice(enabled: boolean, startup = false): Promise<LocalPiiStatus> {
+    const runtime = this.runtime;
+    const revision = ++this.revision;
+    this.ready = undefined;
+    if (!runtime) return Promise.resolve(this.unavailable());
+    const current = () => revision === this.revision;
+    const key = PII_ENTITY_RECOGNIZER_SERVICE_NAME;
+    const disabled = { enabled: false, loaded: false, available: true };
+    const apply = async (): Promise<LocalPiiStatus> => {
+      if (!current()) return this.unavailable();
+      const service = runtime.getService?.(key) ?? await runtime.getServiceLoadPromise?.(key).catch(() => undefined);
+      if (!current()) return this.unavailable();
+      if (service == null && runtime.hasService?.(key) === false) {
+        if (enabled) return this.unavailable();
+        runtime.setSetting?.(LOCAL_PII_ENABLED_SETTING, "false");
+        return disabled;
+      }
+      if (!isRecognizer(service)) return this.unavailable();
+      const sameService = () => current() && runtime.getService?.(key) === service;
+      if (!sameService()) return this.unavailable();
+      const model = enabled ? localDetector(runtime) : undefined;
+      if (enabled && !model) return this.unavailable();
+      if (!startup || enabled || service.isEnabled() !== false) await service.setEnabled(enabled);
+      if (!sameService() || service.isEnabled() !== enabled) return this.unavailable();
+      if (model) {
+        if (!await verifyDetector(runtime, model) || !sameService() || service.isEnabled() !== true
+          || localDetector(runtime) !== model) return this.unavailable();
+        this.ready = { service, model };
+      }
+      runtime.setSetting?.(LOCAL_PII_ENABLED_SETTING, enabled ? "true" : "false");
+      return { enabled, loaded: enabled, available: true };
+    };
+    const task = (this.pending.get(runtime) ?? Promise.resolve()).then(apply).catch(() => this.unavailable());
+    this.pending.set(runtime, task);
+    return task;
   }
 }
 
@@ -166,7 +203,7 @@ export function localPiiRoutes(controller: AlphaLocalPiiController): readonly Ag
           return { status: 400, body: { error: "INVALID_ENABLED" } };
         }
         const result = await controller.setEnabled(enabled);
-        return { status: enabled && !result.loaded ? 503 : 200, body: result };
+        return { status: result.available && result.enabled === enabled && result.loaded === enabled ? 200 : 503, body: result };
       },
     },
   ];

@@ -82,7 +82,7 @@ export function createAlphaAppsPlugin(options: {
     name: alphaAppsPluginName,
     description: "Alpha first-party Clock, Reminders, Contacts, Weather, Local LLM, Memory Graph, Safari Co-Pilot, and bounded Device Control actions, providers, and HTTP routes.",
     init: async (_config, runtime) => {
-      localPii.attachRuntime(runtime);
+      void localPii.attachRuntime(runtime);
       registerLocalLlmModels(runtime, localLlm);
       registerAlphaHybridConfig(runtime, {
         hostApi: options.configurePlannerProfile === undefined ? undefined : { configurePlannerProfile: options.configurePlannerProfile },
