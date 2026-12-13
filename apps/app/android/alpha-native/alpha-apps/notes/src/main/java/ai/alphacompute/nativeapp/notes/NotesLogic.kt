@@ -51,11 +51,22 @@ data class VoiceNoteClip(
     val transcript: String = "",
 )
 
+internal data class PendingVoiceSave(val noteId: String, val revision: Long, val clips: List<VoiceNoteClip>)
+
+internal fun NotesUiState.recordingTarget(visit: NotesEditorVisit): String? =
+    editingNote?.id?.takeIf { editor?.visit === visit && voiceRecording == null }
+
+internal enum class RecordingAction { PAUSE, RESUME, REVIEW, KEEP, DISCARD }
+
 data class VoiceRecordingUiState(
     val noteId: String,
     val isRecording: Boolean = false,
     val elapsedMs: Long = 0L,
     val levels: List<Float> = emptyList(),
+    val take: Any = Any(),
+    val paused: Boolean = false,
+    val resumeBlocked: Boolean = false,
+    val discardReview: Any? = null,
     val errorMessage: String? = null,
 )
 
@@ -205,6 +216,7 @@ sealed interface NotesListMode {
 data class NotesUiState(
     val notes: List<NoteEntry> = emptyList(),
     val trashedNotes: List<TrashedNoteEntry> = emptyList(),
+    val trashUnavailable: Boolean = false,
     val searchQuery: String = "",
     val isGridMode: Boolean = false,
     val listMode: NotesListMode = NotesListMode.LIST,
@@ -406,6 +418,8 @@ class NotesStore(
     initialSeedNotes: List<NoteEntry> = emptyList(),
     private val voiceTranscriber: NotesVoiceTranscriber = NoOpNotesVoiceTranscriber,
     private val agentClient: NotesAgentClient? = null,
+    trashClock: () -> Long = System::currentTimeMillis,
+    eraseDeviceClip: (String) -> Boolean = { false },
     private val onSyncEvent: ((NotesSyncEvent) -> Unit)? = null,
 ) {
     private val _uiState: MutableStateFlow<NotesUiState>
@@ -424,12 +438,15 @@ class NotesStore(
     private val retiredFolderIds = LinkedHashSet<String>()
     private var remoteRevision: Int? = null
 
+    private val deviceTrash = if (agentClient == null) DeviceNotesTrash(persistence, trashClock, eraseDeviceClip) else null
+    private var deviceUndo: TrashedNoteEntry? = null
     private var idCounter = 200
     private var epochClock = System.currentTimeMillis() / 1_000L
 
     init {
+        val deleted = runCatching { deviceTrash?.read().orEmpty() }
         val loaded = persistence.loadAll().ifEmpty {
-            if (initialSeedNotes.isNotEmpty()) {
+            if (initialSeedNotes.isNotEmpty() && deleted.getOrNull()?.isEmpty() == true) {
                 persistence.upsertAll(initialSeedNotes)
                 persistence.loadAll()
             } else {
@@ -455,6 +472,7 @@ class NotesStore(
         val knownFolderIds = loadedFolders.mapTo(HashSet()) { it.id }
         val maxExistingEpoch = maxOf(
             loaded.maxOfOrNull { it.updatedEpochSec } ?: 0L,
+            deleted.getOrNull()?.maxOfOrNull { it.note.updatedEpochSec } ?: 0L,
             loadedFolders.maxOfOrNull { it.createdEpochSec } ?: 0L,
         )
         if (epochClock <= maxExistingEpoch) {
@@ -486,6 +504,8 @@ class NotesStore(
         _uiState = MutableStateFlow(
             NotesUiState(
                 notes = reconciledNotes,
+                trashedNotes = deleted.getOrNull().orEmpty(),
+                trashUnavailable = deleted.isFailure,
                 agentLive = agentClient?.isLive == true,
                 folders = loadedFolders,
             ),
@@ -922,8 +942,15 @@ class NotesStore(
     }
 
     fun deleteNote(noteId: String) {
-        val deleted = _uiState.value.notes.firstOrNull { it.id == noteId }
-        persistence.delete(noteId)
+        val deleted = _uiState.value.notes.firstOrNull { it.id == noteId } ?: return
+        val trash = deviceTrash
+        val moved = if (trash == null) {
+            persistence.delete(noteId)
+            null
+        } else {
+            runCatching { trash.move(deleted) }.getOrElse { return }
+        }
+        deviceUndo = moved
         val shouldSyncDelete = synchronized(metaLock) {
             dirtyNoteIds.remove(noteId)
             val isRemote = noteId in syncedRemoteIds
@@ -938,7 +965,8 @@ class NotesStore(
                 notes = state.notes.filterNot { it.id == noteId },
                 editor = state.editor?.takeUnless { it.noteId == noteId }?.clearReadyAnalysis(),
                 moveSheet = state.moveSheet?.takeUnless { it.noteId == noteId },
-                recentlyDeletedNote = deleted ?: state.recentlyDeletedNote,
+                recentlyDeletedNote = deleted,
+                trashedNotes = if (moved == null) state.trashedNotes else listOf(moved) + state.trashedNotes,
             )
         }
         if (shouldSyncDelete) {
@@ -948,6 +976,11 @@ class NotesStore(
 
     fun undoDelete() {
         val rawDeleted = _uiState.value.recentlyDeletedNote ?: return
+        if (deviceTrash != null) {
+            deviceUndo?.takeIf { it.note == rawDeleted }?.let(::restoreDeviceNote)
+            return
+        }
+        if (_uiState.value.notes.any { it.id == rawDeleted.id }) return
         val activeFolderIds = _uiState.value.folders.mapTo(HashSet()) { it.id }
         val deleted = if (rawDeleted.folderId != null && rawDeleted.folderId !in activeFolderIds) {
             rawDeleted.copy(folderId = null)
@@ -984,6 +1017,7 @@ class NotesStore(
     }
 
     fun dismissUndoDelete() {
+        deviceUndo = null
         _uiState.update { it.copy(recentlyDeletedNote = null) }
     }
 
@@ -1062,10 +1096,37 @@ class NotesStore(
         }
     }
 
+    // spec/app/notes/recording.md, "The owner reviews the current take before discarding it"
+    internal fun reviewVoiceDiscard(shown: VoiceRecordingUiState, open: Boolean): Boolean {
+        val state = uiState.value
+        val active = state.voiceRecording ?: return false
+        if (!active.isRecording || active.take !== shown.take || active.discardReview !== shown.discardReview ||
+            active.noteId != state.editingNoteId || open == (active.discardReview != null)
+        ) return false
+        _uiState.value = state.copy(voiceRecording = active.copy(discardReview = if (open) Any() else null))
+        return true
+    }
+
+    internal fun confirmVoiceDiscard(shown: VoiceRecordingUiState): Boolean {
+        if (shown.discardReview == null || !reviewVoiceDiscard(shown, false)) return false
+        cancelVoiceRecording("Voice recording discarded.")
+        return true
+    }
+
+    internal fun setRecordingPaused(shown: VoiceRecordingUiState, paused: Boolean, blocked: Boolean, elapsedMs: Long) {
+        _uiState.update { state ->
+            val current = state.voiceRecording ?: return@update state
+            if (current.take !== shown.take || (!paused && blocked)) return@update state
+            state.copy(voiceRecording = current.copy(
+                paused = paused, resumeBlocked = blocked, elapsedMs = maxOf(current.elapsedMs, elapsedMs),
+            ))
+        }
+    }
+
     fun updateVoiceRecordingMeter(elapsedMs: Long, normalizedLevel: Float) {
         _uiState.update { state ->
             val active = state.voiceRecording ?: return@update state
-            if (!active.isRecording) return@update state
+            if (!active.isRecording || active.paused) return@update state
             val clamped = normalizedLevel.coerceIn(0.08f, 1f)
             val nextLevels = (active.levels + clamped).takeLast(NotesVoiceContract.MAX_WAVEFORM_BARS)
             state.copy(
@@ -1077,13 +1138,58 @@ class NotesStore(
         }
     }
 
+    private val pendingVoiceSaves = mutableMapOf<String, Long>()
+
+    internal fun pendingVoiceSave(): PendingVoiceSave? {
+        val note = _uiState.value.editingNote ?: return null
+        val clips = note.voiceClips.filter { it.id in pendingVoiceSaves && it.transcript.isEmpty() }
+        val first = clips.firstOrNull() ?: return null
+        return PendingVoiceSave(note.id, pendingVoiceSaves.getValue(first.id), clips)
+    }
+
+    internal fun restoreVoiceSave(pending: PendingVoiceSave) {
+        val state = _uiState.value
+        val note = state.editingNote ?: return
+        if (pending.noteId != note.id || pending.revision != note.updatedEpochSec || pending.clips.isEmpty()) return
+        for (clip in pending.clips) {
+            if (state.notes.any { n -> n.voiceClips.any { it.id == clip.id || it.filePath == clip.filePath } }) return
+            if (!runCatching { java.io.File(clip.filePath).let { it.isFile && it.length() > 0 } }.getOrDefault(false)) return
+        }
+        epochClock = maxOf(epochClock, pending.clips.maxOf { it.createdEpochSec }) + 1L
+        appendRecordings(note, pending.clips)
+    }
+
+    private fun keepVoiceNote(note: NoteEntry): Boolean = try {
+        persistence.upsert(note)
+        note.voiceClips.forEach { pendingVoiceSaves.remove(it.id) }
+        true
+    } catch (_: Exception) {
+        false
+    }
+
+    internal fun retryVoiceSaves() {
+        if (pendingVoiceSaves.isEmpty()) return
+        val state = _uiState.value
+        for (note in state.notes) {
+            if (note.voiceClips.none { it.id in pendingVoiceSaves }) continue
+            if (keepVoiceNote(note) && state.editingNoteId == note.id) {
+                _uiState.update { it.copy(voiceStatusMessage = "Voice recording saved.") }
+            }
+        }
+    }
+
     fun finishVoiceRecording(
         noteId: String,
         filePath: String,
         durationMs: Long,
         clipId: String? = null,
     ): VoiceNoteClip? {
-        if (filePath.isBlank()) {
+        val state = _uiState.value
+        if (state.voiceRecording?.noteId != noteId) return null
+        val note = state.notes.singleOrNull { it.id == noteId }
+        if (filePath.isBlank() || note == null ||
+            note.voiceClips.any { it.id == clipId || it.filePath == filePath }
+        ) {
             cancelVoiceRecording("Recording could not be saved.")
             return null
         }
@@ -1095,19 +1201,29 @@ class NotesStore(
             durationMs = durationMs.coerceAtLeast(500L),
             createdEpochSec = epochClock,
         )
-        mutateNote(noteId) { note ->
-            note.copy(
-                voiceClips = note.voiceClips + clip,
-                editedLabel = "Edited just now",
-            )
-        }
-        _uiState.update {
-            it.copy(
+        return clip.takeIf { appendRecordings(note, listOf(clip)) }
+    }
+
+    private fun appendRecordings(note: NoteEntry, clips: List<VoiceNoteClip>): Boolean {
+        val changed = note.copy(
+            voiceClips = note.voiceClips + clips,
+            editedLabel = "Edited just now",
+            updatedEpochSec = epochClock,
+        )
+        val saved = keepVoiceNote(changed)
+        if (!saved) clips.forEach { pendingVoiceSaves[it.id] = note.updatedEpochSec }
+        _uiState.update { current ->
+            current.copy(
+                notes = current.notes.map { if (it === note) changed else it },
                 voiceRecording = null,
-                voiceStatusMessage = "Voice recording saved (${NotesTranscriptionCodec.formatDuration(clip.durationMs)})",
+                voiceStatusMessage = if (saved) {
+                    "Voice recording saved (${NotesTranscriptionCodec.formatDuration(clips.last().durationMs)})"
+                } else {
+                    "Recording not saved. Free up storage and return to Notes to retry before closing it."
+                },
             )
         }
-        return clip
+        return saved
     }
 
     fun cancelVoiceRecording(errorMessage: String? = null) {
@@ -1123,24 +1239,33 @@ class NotesStore(
         _uiState.update { it.copy(voicePlayback = playback) }
     }
 
-    fun removeVoiceClip(noteId: String, clipId: String) {
-        mutateNote(noteId) { note ->
-            note.copy(
-                voiceClips = note.voiceClips.filterNot { it.id == clipId },
-                editedLabel = "Edited just now",
-            )
-        }
+    fun removeVoiceClip(noteId: String, clipId: String): Boolean {
+        val note = _uiState.value.notes.singleOrNull { it.id == noteId } ?: return false
+        val clip = note.voiceClips.singleOrNull { it.id == clipId } ?: return false
+        val changed = note.copy(
+            voiceClips = note.voiceClips - clip,
+            editedLabel = "Edited just now",
+            updatedEpochSec = ++epochClock,
+        )
+        val saved = keepVoiceNote(changed)
+        if (saved) pendingVoiceSaves.remove(clipId)
         _uiState.update { state ->
             val clearedPlayback = if (state.voicePlayback.clipId == clipId) {
                 VoicePlaybackUiState()
             } else {
                 state.voicePlayback
             }
-            state.copy(voicePlayback = clearedPlayback)
+            state.copy(
+                notes = if (saved) state.notes.map { if (it === note) changed else it } else state.notes,
+                voicePlayback = clearedPlayback,
+                voiceStatusMessage = if (saved) null else "Recording could not be removed.",
+            )
         }
+        return saved
     }
 
     suspend fun transcribeVoiceClip(noteId: String, clipId: String): Boolean {
+        if (_uiState.value.transcribingClipId != null) return false
         val note = _uiState.value.notes.firstOrNull { it.id == noteId } ?: return false
         val clip = note.voiceClips.firstOrNull { it.id == clipId } ?: return false
         _uiState.update {
@@ -1161,6 +1286,11 @@ class NotesStore(
                     voiceStatusMessage = "Transcription failed unexpectedly.",
                 )
             }
+            return false
+        }
+        val target = _uiState.value.notes.singleOrNull { current -> current.voiceClips.any { it === clip } }
+        if (target == null) {
+            _uiState.update { it.copy(transcribingClipId = null) }
             return false
         }
         return when (outcome) {
@@ -1184,7 +1314,7 @@ class NotesStore(
                     }
                     return false
                 }
-                mutateNote(noteId) { current ->
+                mutateNote(target.id) { current ->
                     val updatedClips = current.voiceClips.map { item ->
                         if (item.id == clipId) item.copy(transcript = transcript) else item
                     }
@@ -1464,8 +1594,41 @@ class NotesStore(
         }
     }
 
-    suspend fun restoreTrashedNote(noteId: String, deletedAtIso: String? = null): Boolean =
-        restoreSelected(NoteTarget(noteId, byTitle = false), deletedAtIso) != null
+    private fun updateDeviceTrash(entries: List<TrashedNoteEntry>) {
+        deviceUndo = deviceUndo?.takeIf { it.note == uiState.value.recentlyDeletedNote && it in entries }
+        _uiState.update { it.copy(trashedNotes = entries, trashUnavailable = false, recentlyDeletedNote = deviceUndo?.note) }
+    }
+
+    internal fun maintainDeviceTrash() {
+        val trash = deviceTrash ?: return
+        runCatching { trash.read() }.onSuccess(::updateDeviceTrash).onFailure {
+            deviceUndo = null
+            _uiState.update { it.copy(trashedNotes = emptyList(), trashUnavailable = true, recentlyDeletedNote = null) }
+        }
+    }
+
+    private fun restoreDeviceNote(entry: TrashedNoteEntry): Boolean {
+        val trash = deviceTrash ?: return false
+        if (_uiState.value.notes.any { it.id == entry.note.id }) return false
+        val restored = runCatching { trash.restore(entry) }.getOrNull() ?: return false
+        if (deviceUndo == entry) deviceUndo = null
+        _uiState.update { state ->
+            state.copy(
+                notes = listOf(restored) + state.notes,
+                trashedNotes = state.trashedNotes - entry,
+                recentlyDeletedNote = deviceUndo?.note,
+            )
+        }
+        return true
+    }
+
+    suspend fun restoreTrashedNote(noteId: String, deletedAtIso: String? = null): Boolean {
+        if (deviceTrash != null) {
+            val entry = uiState.value.trashedNotes.singleOrNull { it.note.id == noteId && it.deletedAtIso == deletedAtIso }
+            return entry != null && restoreDeviceNote(entry)
+        }
+        return restoreSelected(NoteTarget(noteId, byTitle = false), deletedAtIso) != null
+    }
 
     internal suspend fun restoreForAgent(target: NoteTarget): String? {
         val state = _uiState.value
@@ -1473,7 +1636,7 @@ class NotesStore(
         val recent = state.recentlyDeletedNote?.takeIf(target::matches)
         if (matches.size > 1 || matches.any { it.note.ownerOnly || (recent != null && recent.id != it.note.id) }) return null
         val shown = matches.singleOrNull()
-        if (shown == null && recent != null) {
+        if ((shown == null || deviceTrash != null) && recent != null) {
             if (recent.ownerOnly) return null
             undoDelete()
             return recent.id.takeIf { id -> uiState.value.notes.any { it.id == id } }
@@ -1499,6 +1662,7 @@ class NotesStore(
             if (forAgent && matchedTrash.note.ownerOnly) return@withLock null
             if (expectedId != null && matchedTrash.note.id != expectedId) return@withLock null
             val resolvedNoteId = matchedTrash.note.id
+            if (uiState.value.notes.any { it.id == resolvedNoteId } || fresh.notes.any { it.id == resolvedNoteId }) return@withLock null
             val resolvedDeletedAt = matchedTrash.deletedAtIso
             if (!deletedAtIso.isNullOrBlank() && deletedAtIso != resolvedDeletedAt) return@withLock null
             val outcome = restoreWithConflictRetryLocked(client, resolvedNoteId, resolvedDeletedAt)
@@ -1516,31 +1680,34 @@ class NotesStore(
     }
 
     suspend fun eraseTrashedNote(noteId: String, deletedAtIso: String): Boolean {
-        val client = agentClient ?: return false
-        if (!client.isLive) return false
-        return syncMutex.withLock {
-            val fresh = fetchCurrent(client) ?: return@withLock false
-            if (fresh.trash.none { it.note.id == noteId && it.deletedAtIso == deletedAtIso }) return@withLock false
-            val erased = client.eraseTrashEntry(noteId, deletedAtIso, fresh.revision) ?: return@withLock false
-            applyRemoteSnapshotLocked(erased)
-            true
-        }
+        val state = uiState.value
+        val target = state.trashedNotes.singleOrNull { it.note.id == noteId && it.deletedAtIso == deletedAtIso } ?: return false
+        return eraseReviewed(NotesTrashReview(state.trashedNotes, state.displayedRevision, target))
     }
 
     suspend fun emptyTrash(): Boolean {
-        val client = agentClient ?: return false
-        if (!client.isLive) return false
-        return syncMutex.withLock {
-            val fresh = fetchCurrent(client) ?: return@withLock false
-            val shown = _uiState.value.trashedNotes
-            val targets = shown.mapTo(HashSet()) { it.note.id to it.deletedAtIso }
-            if (targets.isEmpty() || fresh.trash.size != targets.size ||
-                fresh.trash.any { (it.note.id to it.deletedAtIso) !in targets }
-            ) return@withLock false
-            val erased = client.emptyTrash(fresh.revision) ?: return@withLock false
-            applyRemoteSnapshotLocked(erased)
-            true
+        val state = uiState.value
+        return eraseReviewed(NotesTrashReview(state.trashedNotes, state.displayedRevision, null))
+    }
+
+    internal suspend fun eraseReviewed(review: NotesTrashReview, current: () -> Boolean = { true }): Boolean = syncMutex.withLock {
+        if (!current() || !review.matches(uiState.value)) return@withLock false
+        val trash = deviceTrash
+        if (trash != null) {
+            val kept = runCatching { trash.read(review) }.getOrNull() ?: return@withLock false
+            updateDeviceTrash(kept)
+            return@withLock true
         }
+        val client = agentClient?.takeIf { it.isLive } ?: return@withLock false
+        val fresh = fetchCurrent(client) ?: return@withLock false
+        if (!current() || !review.matches(uiState.value) || fresh.revision != review.revision ||
+            fresh.trash.map { it.note.id to it.deletedAtIso } != review.entries.map { it.note.id to it.deletedAtIso }
+        ) return@withLock false
+        val target = review.target
+        val erased = if (target == null) client.emptyTrash(fresh.revision)
+            else client.eraseTrashEntry(target.note.id, target.deletedAtIso, fresh.revision)
+        applyRemoteSnapshotLocked(erased ?: return@withLock false)
+        true
     }
 
     private suspend fun pushUpsertInternalLocked(
@@ -1797,6 +1964,11 @@ class NotesStore(
                 notes = sortedNotes,
                 displayedRevision = snapshot.revision,
                 trashedNotes = snapshot.trash,
+                recentlyDeletedNote = state.recentlyDeletedNote?.takeUnless { note ->
+                    state.trashedNotes.any { old -> old.note.id == note.id && snapshot.trash.none {
+                        it.note.id == note.id && it.deletedAtIso == old.deletedAtIso
+                    } }
+                },
                 editor = nextEditor,
                 moveSheet = state.moveSheet?.takeIf { sheet -> sortedNotes.any { it.id == sheet.noteId } },
                 folders = updatedFolders,

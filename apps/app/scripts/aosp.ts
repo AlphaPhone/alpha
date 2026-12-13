@@ -15,7 +15,7 @@ import {
   prepareProductContribution, readNativeLibraries, renderOverlay, requireClockProduct, signRelease, signReleaseRequest, stageLauncher, stageListener, validateDescriptor, verifyDeviceSource, verifyImage, verifySecureCameraSource,
   verifySource, writeImageCapability, writeImageProvisioningOverlay, writeLauncherAccess, writeReleaseRecord, writeSecureCameraOverlay,
 } from "@elizaos/os";
-import { NATIVE_CAMERA_PACKAGE, checkPlatformModule, renderNativeSecureCameraOverlay, type CheckedPlatformModule } from "@repo/cli";
+import { NATIVE_CAMERA_PACKAGE, checkPlatformModule, renderNativeSecureCameraOverlay, resolveAapt2Path, type CheckedPlatformModule } from "@repo/cli";
 import { Data, Effect, Schema } from "effect";
 import headlessRuntime from "../aosp/headless-runtime.json" with { type: "json" };
 import keyManifest from "../aosp/signing/alpha-key-manifest.json" with { type: "json" };
@@ -85,8 +85,6 @@ const ALPHA_NEXT_DEFAULT_ROLES: Readonly<Record<string, string>> = {
 const ALPHA_NEXT_NATIVE_DEFAULT_ROLES: Readonly<Record<string, string>> = {
   BROWSER: "ai.alphacompute.native.browser",
   NOTES: "ai.alphacompute.native.notes",
-  DIALER: ALPHA_NATIVE_PHONE_PACKAGE,
-  SMS: ALPHA_NATIVE_MESSAGES_PACKAGE,
   SYSTEM_GALLERY: "ai.alphacompute.native.photos",
 };
 const NATIVE_SUITE_REPLACED_THIN_IDS = new Set([
@@ -916,6 +914,7 @@ async function verifyPixelSigningUpdater(archive: string) {
 
 const signInputCheck = (argv: readonly string[]) => Effect.gen(function* () {
   const [archive = ""] = yield* attempt(() => required(flags(argv, { valued: ["target-files"] }), "target-files"));
+  yield* verifyArchiveInputDefaults(archive, resolveAapt2Path() ?? "aapt2");
   return yield* Effect.tryPromise({ try: () => verifyPixelSigningUpdater(archive), catch: cause => new InputUnreadable({ message: String(cause) }) });
 });
 
@@ -2369,9 +2368,8 @@ function renderSuiteBlueprint(
 
 function writeAlphaNextRolesOverlay(
   outputDir: string,
-  withNativeUi = false,
-): { readonly files: readonly string[]; readonly roles: Readonly<Record<string, string>> } {
-  const effectiveRoles = withNativeUi ? ALPHA_NEXT_NATIVE_DEFAULT_ROLES : ALPHA_NEXT_DEFAULT_ROLES;
+  effectiveRoles: Readonly<Record<string, string>>,
+): void {
   const rolesDir = join(outputDir, "roles");
   const valuesDir = join(rolesDir, "res", "values");
   mkdirSync(valuesDir, { recursive: true });
@@ -2422,15 +2420,6 @@ function writeAlphaNextRolesOverlay(
   writeFileSync(manifestPath, manifestXml, { flag: "wx" });
   writeFileSync(configPath, configXml, { flag: "wx" });
   writeFileSync(jsonPath, `${JSON.stringify({ schemaVersion: 1, roles: effectiveRoles }, null, 2)}\n`, { flag: "wx" });
-  return {
-    files: [
-      "roles/Android.bp",
-      "roles/AndroidManifest.xml",
-      "roles/res/values/config.xml",
-      "roles/roles-overrides.json",
-    ],
-    roles: effectiveRoles,
-  };
 }
 
 /** Rewrites Launcher3 partner_default_layout.xml in place for native-suite images, replacing skipped thin icons and ensuring AlphaAssistant is placed on page 0. */
@@ -2734,6 +2723,9 @@ const stageSuiteLauncher = (options: {
     const launcherDir = join(options.output, SUITE_LAUNCHER_DIR);
     const policyDir = join(options.output, SUITE_LAUNCHER_POLICY_DIR);
     const nativeTelephony = core === "HeadlessCore" && options.withNativeUi;
+    const uiRoles = options.withNativeUi ? ALPHA_NEXT_NATIVE_DEFAULT_ROLES : ALPHA_NEXT_DEFAULT_ROLES;
+    const roleOverrides = nativeTelephony ? { ...uiRoles, DIALER: ALPHA_NATIVE_PHONE_PACKAGE, SMS: ALPHA_NATIVE_MESSAGES_PACKAGE } : uiRoles;
+    yield* attempt(() => writeAlphaNextRolesOverlay(options.output, roleOverrides));
     const writePolicy = Effect.gen(function* () {
       yield* attempt(() => { mkdirSync(policyDir); writeFileSync(join(policyDir, "product.mk"), "", { flag: "wx" }); });
       yield* writeLauncherPolicy(policyDir, options.packageName, yield* aaptManifestTree(join(launcherDir, "Launcher.apk"), { aapt: options.aapt }), { telephonyDefaults: !nativeTelephony });
@@ -2756,7 +2748,7 @@ const stageSuiteLauncher = (options: {
         return staged.evidence;
       });
     const report = yield* refuseUnheldLauncher(options.output, options.apk, options.aospSource, options.aapt, options.packageName, core, options.withNativeUi);
-    return { evidence, apkSha256: descriptor.apkSha256, headlessCore: core === "HeadlessCore", ...report };
+    return { launcher: { evidence, apkSha256: descriptor.apkSha256, headlessCore: core === "HeadlessCore", ...report }, roleOverrides };
   }), Effect.sync(() => rmSync(scratch, { recursive: true, force: true })));
 });
 
@@ -3040,13 +3032,11 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         if (permissionFiles.length > 0) stagedDirs.push("permissions");
         const overlayConfigFile = writeSuiteOverlayConfig(output, checked.modules);
         stagedDirs.push("overlay-config");
-        const roles = writeAlphaNextRolesOverlay(output, withNativeUi);
-        stagedDirs.push("roles");
         const productFiles = target === "Cuttlefish" ? writeCuttlefishProductFiles(output) : null;
-        return { roles, permissionFiles, overlayConfigFile, productFiles };
+        return { permissionFiles, overlayConfigFile, productFiles };
       });
-      const launcher = yield* stageSuiteLauncher({ output, apk: coreApk, aospSource, aapt, apksigner, target, moduleName: "AlphaPhone", packageName: checked.registry.corePackage, withLauncher3: checked.modules.launcher3.enabled, withNativeUi });
-      stagedDirs.push(SUITE_LAUNCHER_DIR, SUITE_LAUNCHER_POLICY_DIR);
+      const { launcher, roleOverrides } = yield* stageSuiteLauncher({ output, apk: coreApk, aospSource, aapt, apksigner, target, moduleName: "AlphaPhone", packageName: checked.registry.corePackage, withLauncher3: checked.modules.launcher3.enabled, withNativeUi });
+      stagedDirs.push("roles", SUITE_LAUNCHER_DIR, SUITE_LAUNCHER_POLICY_DIR);
       const effectiveStagedApps = effectiveSuiteApps(stagedApps, launcher.headlessCore, withNativeUi);
       const manifest = {
         schemaVersion: 1,
@@ -3059,7 +3049,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         stagedDirectories: stagedDirs,
         permissionFiles: stageOutputs.permissionFiles,
         overlayConfigFile: stageOutputs.overlayConfigFile,
-        roleOverrides: stageOutputs.roles.roles,
+        roleOverrides,
         launcher,
         nativeLibraries: stagedNativeLibraries,
         skippedThinAppIds,
@@ -3094,32 +3084,36 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
   }
 });
 
-const pilotInputCheck = (argv: readonly string[]) => Effect.gen(function* () {
-  const found = yield* attempt(() => flags(argv, { valued: ["target-files", "aapt2"] }));
-  const archive = found.values["target-files"];
-  if (!archive) return yield* new UsageError({ message: "pilot-input-check needs --target-files FILE" });
-  const work = yield* attempt(() => mkdtempSync(join(tmpdir(), "alpha-pilot-input-")));
-  return yield* Effect.ensuring(Effect.gen(function* () {
+const verifyArchiveInputDefaults = (archive: string, aapt2: string) => Effect.gen(function* () {
+  const work = yield* attempt(() => mkdtempSync(join(tmpdir(), "alpha-pixel-input-")));
+  yield* Effect.ensuring(Effect.gen(function* () {
     yield* attempt(() => {
       const entries = execFileSync("unzip", ["-Z1", archive], { encoding: "utf8", maxBuffer: 32 << 20 }).trimEnd().split("\n");
-      if (entries.some(name => /\/(?:AlphaHeliBoardImeOverlay|HeliBoard)\.apk$/.test(name))) throw new Error("Pilot image contains a competing keyboard");
+      if (entries.some(name => /\/(?:AlphaHeliBoardImeOverlay|HeliBoard)\.apk$/.test(name))) throw new Error("Pixel image contains a competing keyboard");
       for (const name of entries) {
-        const member = /^(SYSTEM|VENDOR|ODM|OEM|PRODUCT|SYSTEM_EXT)\/(overlay\/(?:[\w.+-]+\/)*[\w.+-]+\.(?:apk|xml)|app\/LatinIME\/LatinIME\.apk|(?:etc\/)?build\.prop)$/.exec(name);
+        const member = /^(SYSTEM|VENDOR|ODM|OEM|PRODUCT|SYSTEM_EXT)\/(overlay\/.*\.(?:apk|xml)|app\/LatinIME\/LatinIME\.apk|(?:etc\/)?build\.prop)$/.exec(name);
         if (!member) continue;
-        if (name === "PRODUCT/overlay/partition_order.xml" || name.endsWith("/overlay/config/config.xml")) throw new Error("Pilot overlay activation order cannot be verified");
+        if (name === "PRODUCT/overlay/partition_order.xml" || name.endsWith("/overlay/config/config.xml")) throw new Error("Pixel overlay activation order cannot be verified");
         const [, partition = "", relative = ""] = member;
-        if (relative.split("/").some(part => part === "." || part === "..")) throw new Error("Invalid pilot archive path");
+        if (relative.split("/").some(part => !/^[\w.+-]+$/.test(part) || part === "." || part === "..")) throw new Error("Invalid Pixel archive path");
         const dest = join(work, partition.toLowerCase(), relative);
         mkdirSync(dirname(dest), { recursive: true });
         writeFileSync(dest, execFileSync("unzip", ["-p", archive, name], { maxBuffer: 256 << 20 }), { flag: "wx" });
       }
-      if (LATIN_IME_APKS.filter(file => existsSync(join(work, file))).length !== 1) throw new Error("Pilot image must have exactly one LatinIME");
+      if (LATIN_IME_APKS.filter(file => existsSync(join(work, file))).length !== 1) throw new Error("Pixel image must have exactly one LatinIME");
     });
-    yield* Effect.tryPromise({ try: () => checkPilotUpdater(archive, found.values.aapt2), catch: cause => new InputUnreadable({ message: cause instanceof Error ? cause.message : String(cause) }) });
-    const problems = yield* builtKeyboardAndNavigationProblems(work, found.values.aapt2 ?? "aapt2", true);
+    const problems = yield* builtKeyboardAndNavigationProblems(work, aapt2, true);
     if (problems.length) return yield* new StageRefused({ problems, message: problems.join("; ") });
-    return { verified: true };
   }), Effect.sync(() => rmSync(work, { recursive: true, force: true })));
+});
+
+const pilotInputCheck = (argv: readonly string[]) => Effect.gen(function* () {
+  const found = yield* attempt(() => flags(argv, { valued: ["target-files", "aapt2"] }));
+  const archive = found.values["target-files"];
+  if (!archive) return yield* new UsageError({ message: "pilot-input-check needs --target-files FILE" });
+  yield* verifyArchiveInputDefaults(archive, found.values.aapt2 ?? "aapt2");
+  yield* Effect.tryPromise({ try: () => checkPilotUpdater(archive, found.values.aapt2), catch: cause => new InputUnreadable({ message: cause instanceof Error ? cause.message : String(cause) }) });
+  return { verified: true };
 });
 
 const publicationCheck = (argv: readonly string[]) => Effect.gen(function* () {
