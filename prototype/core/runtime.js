@@ -896,6 +896,7 @@ function bootPrototype(config = {}) {
       S.account?.signedIn, S.account?.email,
       S.view === "Messages" ? [S.comms.smsOpenThreadId, S.comms.smsDrafts?.[S.comms.smsOpenThreadId], S.comms.smsNewQuery,
         S.comms.smsNewNumber, S.comms.smsNewBody, S.comms.smsAttachments, S.comms.smsVisit] : null,
+      S.view === "Reminders" ? [S.rem.editor, S.rem.lists.map(list => list.id)] : null,
       S.view === "Inbox" ? [S.inbox.selectedAccount, S.inbox.openId, S.inbox.folder, S.inbox.composeOpen && S.inbox.draft] : null,
       view.title, control.label, control.el.dataset, control.el.value, view.controls.map(c => c.label)]);
     const original = identity(seen, target);

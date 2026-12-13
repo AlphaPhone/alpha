@@ -631,6 +631,12 @@ class RemindersLogicTest {
         assertEquals(true, press(REMINDERS_NEW_LABEL))
         val draft = requireNotNull(store.uiState.value.editorDraft)
         assertEquals("reminders-editor", offer().layer)
+        assertFalse(draft.changed)
+        visibleAfter = setOf(REMINDERS_BACK_LABEL, "Low")
+        assertEquals(true, press(ReminderEditorPage.PRIORITY.title))
+        visibleAfter = editorControls
+        assertEquals(true, press("Low"))
+        assertEquals(draft.copy(priority = ReminderPriority.LOW, changed = true), rendered.state.editorDraft)
         assertEquals(true, fill(REMINDERS_TITLE_LABEL, "A local draft"))
         assertFalse(offer().targets.any { it.label in setOf("Pick date", "Pick time", "Save", "Today", "9:00 AM") })
         val staleTime = offer().targets.single { it.label == "Time" }
@@ -752,6 +758,38 @@ class RemindersLogicTest {
         rowsAfter = emptyList()
         assertEquals(true, press(REMINDERS_CLEAR_SEARCH_LABEL))
         assertEquals(listOf(seeded), persistence.loadItems())
+
+        val privateList = ReminderList(id = "other", name = "Private list", order = 1)
+        val duplicate = privateList.copy(id = "another", order = 2)
+        persistence.replaceAllLists(originalLists + privateList + duplicate)
+        store.reloadLocal()
+        rendered = requireNotNull(frames.capture(store.uiState.value, overview, store.editorToday()))
+        visibleAfter = editorControls
+        assertEquals(true, press(REMINDERS_NEW_LABEL))
+        val undated = requireNotNull(rendered.state.editorDraft)
+        assertNull(undated.dueDate)
+        val second = "Select list in position 2"
+        visibleAfter = setOf(REMINDERS_BACK_LABEL, second, "Private list")
+        assertEquals(true, press(ReminderEditorPage.LIST.title))
+        assertEquals(setOf(REMINDERS_BACK_LABEL, second), offer().targets.map { it.label }.toSet())
+        val pickerContext = RemindersContextBuilder.fromState(rendered.state)
+        assertEquals(offer().layer, pickerContext.screen)
+        assertEquals("List", pickerContext.summary)
+        val oldChoice = offer().targets.single { it.label == second }
+        persistence.replaceAllLists(originalLists + privateList.copy(order = 2) + duplicate.copy(order = 1))
+        store.reloadLocal()
+        assertEquals(false, actions.perform(assistant, rendered, oldChoice.id, ScreenInput.Press))
+        assertEquals(undated, store.uiState.value.editorDraft)
+        rendered = requireNotNull(frames.capture(store.uiState.value, visibleAfter, store.editorToday()))
+        visibleAfter = editorControls
+        assertEquals(true, press(second))
+        assertEquals(undated.copy(listId = duplicate.id, changed = true), rendered.state.editorDraft)
+        assertEquals("reminders-editor", offer().layer)
+        visibleAfter = overview
+        assertEquals(true, press(REMINDERS_BACK_LABEL))
+        assertEquals(listOf(seeded), persistence.loadItems())
+        persistence.replaceAllLists(originalLists)
+        store.reloadLocal()
 
         assertTrue(store.openEditEditor(seeded.id))
         visibleAfter = editorControls

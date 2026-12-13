@@ -2200,6 +2200,23 @@ public final class AlphaFloatingOverlayControllerTest {
             assertNull(AlphaNativeScreen.Offer.parse(reminders,
                 List.of(nativeAction("reminders", "reminders-editor-list", "button", choice.getValue())), 3));
         }
+        String picker = "reminders-editor-list";
+        var pickerBack = nativeAction("reminders", picker, "button", "Back");
+        var listChoice = nativeAction("reminders", picker, "button", "Select list in position 2");
+        var destinations = AlphaNativeScreen.Offer.parse(reminders, List.of(pickerBack, listChoice), 4);
+        assertNotNull(destinations);
+        JSONObject pickerContext = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, destinations));
+        var pickerControls = pickerContext.getJSONObject("screen").getJSONArray("controls");
+        assertFalse(pickerControls.getJSONObject(0).has("consequence"));
+        assertEquals("destructive", pickerControls.getJSONObject(1).getString("consequence"));
+        assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(listChoice), 4));
+        for (String invalid : List.of("Private list", "Select list in position 01", "Select list in position 0", "Select list in position 1234567890", "Save")) {
+            assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(pickerBack, nativeAction("reminders", picker, "button", invalid)), 4));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(pickerBack,
+            nativeAction("reminders", picker, "field", "Select list in position 2")), 4));
+        listChoice.getExtras().putString("name", "Private list");
+        assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(pickerBack, listChoice), 4));
         for (String layer : List.of("reminders-list", "reminders-editor", "reminders-editor-alert")) {
             var back = AlphaNativeScreen.Offer.parse(reminders, List.of(nativeAction("reminders", layer, "button", "Back")), 3);
             assertNotNull(back);
