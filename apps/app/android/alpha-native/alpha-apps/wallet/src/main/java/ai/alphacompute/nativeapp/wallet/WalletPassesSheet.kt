@@ -16,9 +16,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -684,6 +684,14 @@ private fun PassDeckCard(
     }
 }
 
+internal fun walletAddPassSheetContentModifier(scrollState: ScrollState): Modifier =
+    Modifier
+        .fillMaxWidth()
+        .navigationBarsPadding()
+        .verticalScroll(scrollState)
+        .padding(horizontal = 20.dp)
+        .padding(bottom = 28.dp)
+
 @Composable
 internal fun AddPassSheetContent(
     placements: ScreenPlacements<WalletSheet>,
@@ -715,13 +723,7 @@ internal fun AddPassSheetContent(
     )
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
-            .padding(bottom = 28.dp),
+        modifier = walletAddPassSheetContentModifier(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

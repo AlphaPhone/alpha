@@ -6,6 +6,11 @@ import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.InspectableValue
+import androidx.compose.ui.platform.isDebugInspectorInfoEnabled
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -317,5 +322,25 @@ class PhoneVoicemailAndBlockingTest {
         store.closeBlockedNumbersSheet()
         assertFalse(store.uiState.value.showBlockedNumbersSheet)
         assertNotNull(actions.offer(assistant, mounts.frame(store.uiState.value)))
+    }
+
+    @Test
+    fun blockedNumbersSheetModifierScrollsVerticallyWithoutRedundantImePadding() {
+        val previousInspector = isDebugInspectorInfoEnabled
+        isDebugInspectorInfoEnabled = true
+        try {
+            fun inspect(modifier: Modifier): List<String> =
+                modifier.foldIn(mutableListOf()) { acc, element ->
+                    val name = (element as? InspectableValue)?.nameFallback
+                    acc.apply { add("${element::class.java.name}:${name.orEmpty()}:$element") }
+                }
+            assertTrue(inspect(Modifier.imePadding()).any { it.contains(":imePadding:") })
+
+            val elements = inspect(phoneBlockedNumbersSheetContentModifier(ScrollState(0)))
+            assertTrue(elements.any { it.contains("Scroll", ignoreCase = true) })
+            assertFalse(elements.any { it.contains(":imePadding:") })
+        } finally {
+            isDebugInspectorInfoEnabled = previousInspector
+        }
     }
 }

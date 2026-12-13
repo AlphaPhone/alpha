@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.slack
 import ai.alphacompute.nativeapp.chatkit.CancellationSafeImageCache
 import ai.alphacompute.nativeapp.chatkit.SafeHttpsImageFetcher
 import ai.alphacompute.nativeapp.chatkit.decodeBoundedImageBitmap
+import ai.alphacompute.nativeapp.chatkit.loadAvatarUntilReady
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -10,9 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -99,14 +98,13 @@ internal fun rememberSlackAvatar(
             bitmap = null
             return@LaunchedEffect
         }
-        val cached = avatarLoader.peek(safeUrl)
-        if (cached != null) {
-            bitmap = cached
-            return@LaunchedEffect
-        }
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            bitmap = avatarLoader.load(safeUrl)
-        }
+        loadAvatarUntilReady(
+            lifecycle = lifecycle,
+            current = { bitmap },
+            peek = { avatarLoader.peek(safeUrl) },
+            load = { avatarLoader.load(safeUrl) },
+            onLoaded = { bitmap = it },
+        )
     }
     return bitmap
 }

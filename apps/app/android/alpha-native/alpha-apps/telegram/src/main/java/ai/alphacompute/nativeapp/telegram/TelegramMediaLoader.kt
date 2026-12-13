@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.telegram
 
 import ai.alphacompute.nativeapp.chatkit.CancellationSafeImageCache
 import ai.alphacompute.nativeapp.chatkit.decodeBoundedImageBitmap
+import ai.alphacompute.nativeapp.chatkit.loadAvatarUntilReady
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -9,9 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -142,14 +141,13 @@ internal fun rememberTelegramAvatar(
             bitmap = null
             return@LaunchedEffect
         }
-        val cached = mediaLoader.peekPhoto(cleanPeer, cleanRev)
-        if (cached != null) {
-            bitmap = cached
-            return@LaunchedEffect
-        }
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            bitmap = mediaLoader.loadPhoto(cleanPeer, cleanRev)
-        }
+        loadAvatarUntilReady(
+            lifecycle = lifecycle,
+            current = { bitmap },
+            peek = { mediaLoader.peekPhoto(cleanPeer, cleanRev) },
+            load = { mediaLoader.loadPhoto(cleanPeer, cleanRev) },
+            onLoaded = { bitmap = it },
+        )
     }
     return bitmap
 }

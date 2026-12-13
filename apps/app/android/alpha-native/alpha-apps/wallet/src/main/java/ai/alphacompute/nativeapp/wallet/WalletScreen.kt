@@ -7,6 +7,7 @@ import ai.alphacompute.nativeapp.common.ui.alphaSheetInsets
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -22,7 +23,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -1378,6 +1378,14 @@ private fun QrCodeVectorCanvas(
     }
 }
 
+internal fun walletSendSheetContentModifier(scrollState: ScrollState): Modifier =
+    Modifier
+        .fillMaxWidth()
+        .verticalScroll(scrollState)
+        .navigationBarsPadding()
+        .padding(horizontal = 20.dp)
+        .padding(bottom = 28.dp)
+
 @Composable
 private fun SendSheetContent(
     placements: ScreenPlacements<WalletSheet>,
@@ -1395,12 +1403,7 @@ private fun SendSheetContent(
     val draft = uiState.sendDraft
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .imePadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 20.dp)
-            .padding(bottom = 28.dp),
+        modifier = walletSendSheetContentModifier(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         WalletSheetHeading("Send", WalletSheet.SEND, CLOSE_TRANSFER, placements, palette, onClose, !draft.isSubmitting)

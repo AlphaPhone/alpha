@@ -4,17 +4,26 @@ import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
 import ai.alphacompute.nativeapp.chatkit.JsonNumber
 import ai.alphacompute.nativeapp.chatkit.JsonObject
 import ai.alphacompute.nativeapp.chatkit.JsonParser
+import ai.alphacompute.nativeapp.chatkit.loadAvatarUntilReady
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import java.io.IOException
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -495,5 +504,77 @@ class TelegramWave3MediaAndProfileTest {
 
         assertTrue(store.pinMessage(11L, unpin = true))
         assertNull(store.uiState.value.activePinnedMessageId)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun missingTelegramAvatarRetriesOnResumeAndNeverClobbersLoadedAvatarAfterCacheEviction() = runTest {
+        val mainDispatcher = UnconfinedTestDispatcher(testScheduler)
+        Dispatchers.setMain(mainDispatcher)
+        try {
+            val owner = object : LifecycleOwner {
+                override val lifecycle: LifecycleRegistry = LifecycleRegistry.createUnsafe(this)
+            }
+            val attempts = AtomicInteger(0)
+            var offline = true
+            val loader = TelegramMediaLoader<String>(
+                fetchPhotoBytes = { _, _ ->
+                    attempts.incrementAndGet()
+                    if (offline) throw IOException("offline")
+                    sampleJpegBytes
+                },
+                fetchMediaBytes = { _, _, _ -> null },
+                decodePhoto = { "tg-photo-${it.size}" },
+                decodeMedia = { null },
+                ioDispatcher = mainDispatcher,
+            )
+
+            var displayed: String? = null
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            val job = launch(mainDispatcher) {
+                loadAvatarUntilReady(
+                    lifecycle = owner.lifecycle,
+                    current = { displayed },
+                    peek = { loader.peekPhoto("user:42", "9001") },
+                    load = { loader.loadPhoto("user:42", "9001") },
+                    onLoaded = { displayed = it },
+                )
+            }
+            testScheduler.runCurrent()
+
+            assertNull(displayed)
+            assertEquals(1, attempts.get())
+            assertTrue(owner.lifecycle.observerCount > 0)
+
+            offline = false
+            owner.lifecycle.currentState = Lifecycle.State.STARTED
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            testScheduler.runCurrent()
+            job.join()
+
+            assertEquals("tg-photo-${sampleJpegBytes.size}", displayed)
+            assertEquals(2, attempts.get())
+            assertEquals(0, owner.lifecycle.observerCount)
+
+            loader.clearAll()
+            offline = true
+            owner.lifecycle.currentState = Lifecycle.State.STARTED
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            assertEquals("tg-photo-${sampleJpegBytes.size}", displayed)
+            assertEquals(2, attempts.get())
+
+            loadAvatarUntilReady(
+                lifecycle = owner.lifecycle,
+                current = { displayed },
+                peek = { loader.peekPhoto("user:42", "9001") },
+                load = { loader.loadPhoto("user:42", "9001") },
+                onLoaded = { displayed = it },
+            )
+            assertEquals("tg-photo-${sampleJpegBytes.size}", displayed)
+            assertEquals(2, attempts.get())
+            assertEquals(0, owner.lifecycle.observerCount)
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 }

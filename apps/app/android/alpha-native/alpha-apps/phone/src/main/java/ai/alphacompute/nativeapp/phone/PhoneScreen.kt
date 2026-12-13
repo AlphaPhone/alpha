@@ -51,6 +51,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -1868,6 +1869,13 @@ private fun VoicemailTab(
     }
 }
 
+internal fun phoneBlockedNumbersSheetContentModifier(scrollState: ScrollState): Modifier =
+    Modifier
+        .fillMaxWidth()
+        .verticalScroll(scrollState)
+        .navigationBarsPadding()
+        .padding(horizontal = 20.dp, vertical = 8.dp)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BlockedNumbersBottomSheet(
@@ -1886,10 +1894,7 @@ private fun BlockedNumbersBottomSheet(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+            modifier = phoneBlockedNumbersSheetContentModifier(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(

@@ -1,14 +1,24 @@
 package ai.alphacompute.nativeapp.slack
 
 import ai.alphacompute.nativeapp.chatkit.JsonParser
+import ai.alphacompute.nativeapp.chatkit.loadAvatarUntilReady
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SlackWave3AvatarsTest {
@@ -141,5 +151,76 @@ class SlackWave3AvatarsTest {
         assertEquals("avatar-4", loader.peek(safeUrl))
         assertEquals("avatar-4", loader.load(safeUrl))
         assertEquals(2, calls.get())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun missingSlackAvatarRetriesOnResumeAndNeverClobbersLoadedAvatarAfterCacheEviction() = runTest {
+        val mainDispatcher = UnconfinedTestDispatcher(testScheduler)
+        Dispatchers.setMain(mainDispatcher)
+        try {
+            val owner = object : LifecycleOwner {
+                override val lifecycle: LifecycleRegistry = LifecycleRegistry.createUnsafe(this)
+            }
+            val url = "https://avatars.slack-edge.com/2026/resume_72.jpg"
+            val attempts = AtomicInteger(0)
+            var offline = true
+            val loader = SlackAvatarLoader<String>(
+                fetchBytes = {
+                    attempts.incrementAndGet()
+                    if (offline) throw IOException("offline")
+                    byteArrayOf(7, 8, 9)
+                },
+                decode = { "slack-photo-${it.size}" },
+                ioDispatcher = mainDispatcher,
+            )
+
+            var displayed: String? = null
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            val job = launch(mainDispatcher) {
+                loadAvatarUntilReady(
+                    lifecycle = owner.lifecycle,
+                    current = { displayed },
+                    peek = { loader.peek(url) },
+                    load = { loader.load(url) },
+                    onLoaded = { displayed = it },
+                )
+            }
+            testScheduler.runCurrent()
+
+            assertNull(displayed)
+            assertEquals(1, attempts.get())
+            assertTrue(owner.lifecycle.observerCount > 0)
+
+            offline = false
+            owner.lifecycle.currentState = Lifecycle.State.STARTED
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            testScheduler.runCurrent()
+            job.join()
+
+            assertEquals("slack-photo-3", displayed)
+            assertEquals(2, attempts.get())
+            assertEquals(0, owner.lifecycle.observerCount)
+
+            loader.clear()
+            offline = true
+            owner.lifecycle.currentState = Lifecycle.State.STARTED
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            assertEquals("slack-photo-3", displayed)
+            assertEquals(2, attempts.get())
+
+            loadAvatarUntilReady(
+                lifecycle = owner.lifecycle,
+                current = { displayed },
+                peek = { loader.peek(url) },
+                load = { loader.load(url) },
+                onLoaded = { displayed = it },
+            )
+            assertEquals("slack-photo-3", displayed)
+            assertEquals(2, attempts.get())
+            assertEquals(0, owner.lifecycle.observerCount)
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 }
