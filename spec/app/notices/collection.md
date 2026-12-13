@@ -195,7 +195,10 @@ shares no title, route or message body with Settings. A missing or
 ambiguous decision withholds the digest. Changing the preference clears
 the displayed results and invalidates any lookup still in flight.
 Verification codes, including grouped digits, and private device-linking
-addresses stay out of message previews and suggestions.
+addresses stay out of message previews and suggestions. A code can mix
+letters and digits, even when the verification label and the code appear
+on different lines. An ordinary tracking reference or discount code
+alone does not identify a verification request.
 
 Settings edits the latest exclusions, including any saved in another
 window. Only the named app changes. A switch can change its app's
