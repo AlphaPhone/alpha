@@ -2922,6 +2922,43 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    // spec/app/assistant/dock.md, "Story: Type without losing the composer"
+    @Test public void shortKeyboardFramePreservesHeaderSpaceAndGivesSearchOneEditingRow() {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity host = activity.get();
+            var overlay = callConstructor(AlphaFloatingOverlayController.class, from(Context.class, host));
+            View root = callInstanceMethod(overlay, "buildRootHierarchy", from(Context.class, host));
+            host.setContentView(root);
+            setField(overlay, "rootView", root);
+            callInstanceMethod(overlay, "setMode", from(AlphaFloatingOverlayController.Mode.class, AlphaFloatingOverlayController.Mode.SHEET));
+            float density = host.getResources().getDisplayMetrics().density;
+            int height = Math.round(412 * density);
+            int ime = Math.round(252 * density);
+            int status = Math.round(52 * density);
+            var bounds = from(AlphaOverlaySheetPhysics.SheetBounds.class, AlphaOverlaySheetPhysics.computeBounds(height, density));
+            setField(overlay, "statusTopInsetPx", status);
+            setField(overlay, "imeBottomInsetPx", ime);
+            callInstanceMethod(overlay, "syncSheetFullContainerLayout", bounds);
+            LinearLayout card = getField(overlay, "sheetCard");
+            View header = getField(overlay, "sheetHeaderRow");
+            View footer = getField(overlay, "sheetFooterContainer");
+            View bar = getField(overlay, "composerBar");
+            card.measure(View.MeasureSpec.makeMeasureSpec(Math.round(900 * density), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+            assertTrue(status + card.getPaddingTop() + header.getMeasuredHeight() + footer.getMeasuredHeight() <= height);
+            assertTrue(footer.getPaddingBottom() >= ime);
+            assertEquals(View.VISIBLE, bar.getVisibility());
+            callInstanceMethod(overlay, "openSheetSearchBar");
+            assertEquals(View.GONE, bar.getVisibility());
+            callInstanceMethod(overlay, "closeSheetSearchBar", from(boolean.class, false));
+            assertEquals(View.VISIBLE, bar.getVisibility());
+            setField(overlay, "imeBottomInsetPx", 0);
+            callInstanceMethod(overlay, "syncSheetFullContainerLayout", bounds);
+            assertEquals(Math.round(8 * density), card.getPaddingTop());
+            assertEquals(Math.round(56 * density), bar.getMinimumHeight());
+        }
+    }
+
     @Test public void keepsAnExplicitAssistantDraftLocalWhenTheAppIsUnavailable() {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
             Activity host = activity.get();

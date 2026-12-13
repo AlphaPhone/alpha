@@ -709,6 +709,7 @@ public final class AlphaFloatingOverlayController implements
     private FrameLayout sheetScrim;
     private LinearLayout sheetCard;
     private LinearLayout sheetFooterContainer;
+    private boolean compactKeyboard;
     private AlphaInferenceNotice inferenceNotice;
     private int sheetLayoutParamsUpdateCount;
     private boolean sheetRising;
@@ -4357,6 +4358,7 @@ public final class AlphaFloatingOverlayController implements
         if (inferenceNotice != null) inferenceNotice.close();
         inferenceNotice = null;
         sheetFooterContainer = null;
+        compactKeyboard = false;
         sheetLayoutParamsUpdateCount = 0;
         sheetCardBg = null;
         lastSheetBgRadiusPx = -1;
@@ -5686,6 +5688,7 @@ public final class AlphaFloatingOverlayController implements
         closeExpandedMessageActions();
         sheetSearchBar.animate().cancel();
         sheetSearchBar.setVisibility(View.VISIBLE);
+        syncComposerVisibility();
         long dur = AlphaOverlayMotion.resolveDuration(appContext, PANEL_TRANSITION_DURATION_MS);
         if (dur > 0L) {
             sheetSearchBar.setAlpha(0f);
@@ -5751,6 +5754,7 @@ public final class AlphaFloatingOverlayController implements
                         if (sheetSearchBar != null) {
                             sheetSearchBar.animate().setListener(null);
                             sheetSearchBar.setVisibility(View.GONE);
+                            syncComposerVisibility();
                             sheetSearchBar.setAlpha(1f);
                             sheetSearchBar.setTranslationY(0f);
                         }
@@ -5769,6 +5773,7 @@ public final class AlphaFloatingOverlayController implements
             sheetSearchBar.setAlpha(1f);
             sheetSearchBar.setTranslationY(0f);
             sheetSearchBar.setVisibility(View.GONE);
+            syncComposerVisibility();
         }
     }
 
@@ -6717,10 +6722,27 @@ public final class AlphaFloatingOverlayController implements
         }
         boolean windowFittedAboveIme = isSheetWindowFittedAboveIme();
         int effectiveBottomInset = windowFittedAboveIme ? 0 : Math.max(navBottomInsetPx, imeBottomInsetPx);
-        int targetBottom = effectiveBottomInset + dp(12);
+        int frame = bounds.fullPx() - effectiveBottomInset;
+        boolean compact = imeBottomInsetPx > 0 && frame - statusTopInsetPx < dp(156);
+        if (compact != compactKeyboard) {
+            compactKeyboard = compact;
+            sheetCard.setPadding(sheetCard.getPaddingLeft(), compact ? 0 : dp(8), sheetCard.getPaddingRight(), 0);
+            if (sheetHeaderRow != null) {
+                sheetHeaderRow.setMinimumHeight(compact ? 0 : dp(48));
+                sheetHeaderRow.setPadding(0, compact ? 0 : dp(2), 0, compact ? 0 : dp(8));
+            }
+            if (composerBar != null) {
+                int vertical = compact ? dp(2) : dp(6);
+                composerBar.setMinimumHeight(dp(compact ? 48 : 56));
+                composerBar.setPadding(dp(6), vertical, dp(6), vertical);
+                syncComposerVisibility();
+            }
+        }
+        int targetBottom = effectiveBottomInset + dp(compact ? 2 : 12);
         if (sheetFooterContainer != null) {
-            if (sheetFooterContainer.getPaddingBottom() != targetBottom) {
-                sheetFooterContainer.setPadding(0, dp(6), 0, targetBottom);
+            int top = dp(compact ? 2 : 6);
+            if (sheetFooterContainer.getPaddingBottom() != targetBottom || sheetFooterContainer.getPaddingTop() != top) {
+                sheetFooterContainer.setPadding(0, top, 0, targetBottom);
             }
         } else if (sheetCard.getPaddingBottom() != targetBottom) {
             sheetCard.setPadding(sheetCard.getPaddingLeft(), dp(8), sheetCard.getPaddingRight(), targetBottom);
@@ -7574,11 +7596,17 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
+    private void syncComposerVisibility() {
+        if (composerBar == null || sheetVoiceBar == null) return;
+        boolean hidden = sheetVoiceBar.getVisibility() == View.VISIBLE || (compactKeyboard && isSheetSearchOpen());
+        composerBar.setVisibility(hidden ? View.GONE : View.VISIBLE);
+    }
+
     private void updateSheetComposerMode() {
         if (composerBar == null || sheetVoiceBar == null) return;
         boolean showVoice = mode == Mode.SHEET && isSheetTalkVoiceActive();
-        composerBar.setVisibility(showVoice ? View.GONE : View.VISIBLE);
         sheetVoiceBar.setVisibility(showVoice ? View.VISIBLE : View.GONE);
+        syncComposerVisibility();
         if (showVoice) {
             closeAttachMediaSheet();
         }
