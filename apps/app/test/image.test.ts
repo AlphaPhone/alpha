@@ -458,7 +458,7 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     const directory = scratch();
     const held = staged(directory);
     const out = join(directory, "out");
-    const resourceApk = (to: string, manifest: string, values: Readonly<Record<string, string>>) => {
+    const resourceApk = (to: string, manifest: string, values: Readonly<Record<string, string>>, versionCode?: number) => {
       const work = mkdtempSync(join(directory, "resources-"));
       mkdirSync(join(work, "res/values"), { recursive: true });
       writeFileSync(join(work, "AndroidManifest.xml"), manifest);
@@ -469,7 +469,8 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       writeFileSync(join(work, "res/values/values.xml"), ["<resources>", ...entries, "</resources>"].join("\n"));
       execFileSync(tools.aapt2, ["compile", "--dir", join(work, "res"), "-o", join(work, "res.zip")], { stdio: "pipe" });
       mkdirSync(dirname(join(out, to)), { recursive: true });
-      execFileSync(tools.aapt2, ["link", "--manifest", join(work, "AndroidManifest.xml"), "-I", tools.androidJar, "-o", join(out, to), join(work, "res.zip")], { stdio: "pipe" });
+      const version = versionCode === undefined ? [] : ["--version-code", String(versionCode)];
+      execFileSync(tools.aapt2, ["link", ...version, "--manifest", join(work, "AndroidManifest.xml"), "-I", tools.androidJar, "-o", join(out, to), join(work, "res.zip")], { stdio: "pipe" });
     };
     const overlay = (name: string, target: string, priority: number) => `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="example.${name}">\n    <overlay android:targetPackage="${target}" android:isStatic="true" android:priority="${priority}" />\n</manifest>\n`;
     const alpha = { config_defaultAssistant: ALPHA, config_defaultDialer: ALPHA, config_defaultSms: ALPHA, config_defaultAutofillService: `${ALPHA}/ai.eliza.plugins.passwords.ElizaPasswordAutofillService`, config_defaultListenerAccessPackages: ALPHA, config_defaultDndAccessPackages: `com.android.camera2:${ALPHA}` };
@@ -497,13 +498,14 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     writeProductProp("ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural\n");
     writeLatinIme("4", "#101010");
     const pilot = JSON.parse(readFileSync(place("aosp/pilot-system-update-enrollment.json"), "utf8")) as { product: string; device: string; manifestUrl: string; hosts: string[]; otaCertificateSha256: string };
+    const updaterManifest = readFileSync(new URL(import.meta.resolve("@elizaos/os/aosp/system-updater/AndroidManifest.xml")), "utf8");
     const pilotUpdater = (enabled: boolean, versionCode = 219148658) => resourceApk("product/priv-app/ElizaSystemUpdater/ElizaSystemUpdater.apk",
-      `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ai.eliza.systemupdater" android:versionCode="${versionCode}"/>`, {
-        "bool/os_update_enabled": String(enabled), os_update_product: pilot.product, os_update_device: pilot.device,
+      updaterManifest, {
+        os_update_name: "Updater", "bool/os_update_enabled": String(enabled), os_update_product: pilot.product, os_update_device: pilot.device,
         os_update_manifest: pilot.manifestUrl, os_update_ota_certificate: pilot.otaCertificateSha256,
         os_update_owner_certificate: new X509Certificate(readFileSync(place("aosp/signing/public/releasekey.x509.pem"))).raw.toString("base64"),
         "string-array/os_update_hosts": pilot.hosts.map(host => "<item>" + host + "</item>").join(""),
-      });
+      }, versionCode);
     pilotUpdater(true);
     const pilotTargets = join(directory, "pilot-target-files.zip");
     const checkPilot = async () => {
