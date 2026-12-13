@@ -1033,6 +1033,11 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
 
 type LiveWindow = NonNullable<Awaited<ReturnType<typeof liveWindow>>>;
 const alarms = ({ has, fields }: LiveWindow) => fields.length === 0 && has("No alarms") && has("New alarm") && has("World");
+const emptyTimers: Matches = ({ has, fields }) => fields.length === 0 && has("No timers") && has("New timer") && !has("Start timer");
+const timerDraft = (minutes: "05" | "06"): Matches => ({ has, labels, field }) =>
+  field?.description === "Timer label" && !field.text && has("New timer") && has("Back to timers") && has("Start timer")
+  && ["Hours", "Minutes", "Seconds"].every((unit) => has("Increase " + unit) && has("Decrease " + unit))
+  && labels.filter((value) => /^\d{2}$/u.test(value)).join(":") === "00:" + minutes + ":00";
 const repeatDays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const repeatMonday = (on: boolean): Matches => ({ has, selected }) => has("New alarm") && has("Cancel")
   && has("Weekdays") && has("Every day")
@@ -1640,6 +1645,19 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press Menu", reply: /^Done\.$/, after: ({ has }) => has("Close menu") && has("Library") },
       { prompt: "Press Library", reply: /^Done\.$/, after: ({ has }) =>
         has("Back to page") && has("Bookmarks") && has("History") && has("Downloads") && has("No bookmarks") && !has("Close menu") },
+    ],
+  },
+  {
+    id: "live-clock-timer", app: "Clock", initial: alarms,
+    criterion: "Ask Alpha opens New timer, identifies the label and steppers, changes only Minutes and restores the draft without starting a timer",
+    steps: [
+      { prompt: "Press Timers", reply: /^Done\.$/u, after: emptyTimers },
+      { prompt: "Press New timer", reply: /^Done\.$/u, after: timerDraft("05") },
+      { prompt: "What controls are visible", after: timerDraft("05"),
+        reply: /^New timer\s+Visible controls include Timer label, Back to timers, Increase Hours, Decrease Hours, Increase Minutes, Decrease Minutes, Increase Seconds, Decrease Seconds\.$/u },
+      { prompt: "Press Increase Minutes", reply: /^Done\.$/u, after: timerDraft("06") },
+      { prompt: "Press Decrease Minutes", reply: /^Done\.$/u, after: timerDraft("05") },
+      { prompt: "Press Back to timers", reply: /^Done\.$/u, after: emptyTimers },
     ],
   },
   {

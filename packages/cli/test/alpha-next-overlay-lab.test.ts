@@ -1187,6 +1187,16 @@ test('live replies settle only on repeated idle answers and keep private drafts 
     + ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
       .map((day) => choice("Repeat on " + day, days.includes(day))).join(""));
   const monday = liveStep("clock-weekday", 2);
+  const timer = (time: string, draft = "") => liveUi("ai.alphacompute.native.clock",
+    ["New timer", "Back to timers", "Start timer", ...time.split(":")].map((text) => liveNode(text)).join("")
+    + ["Hours", "Minutes", "Seconds"].map((unit) => liveNode("Increase " + unit) + liveNode("Decrease " + unit)).join("")
+    + liveField("Timer label", draft));
+  const increment = liveStep("clock-timer", 3);
+  expect(increment.after(timer("00:06:00"))).toBe(true);
+  expect(increment.after(timer("00:05:00"))).toBe(false);
+  expect(increment.after(timer("00:00:06"))).toBe(false);
+  expect(increment.after(timer("00:06:00", "Existing label"))).toBe(false);
+  expect(liveStep("clock-timer", 4).after(timer("00:05:00"))).toBe(true);
   expect(monday.after(repeat(["Monday"]))).toBe(true);
   expect(monday.after(repeat(["Monday", "Tuesday"]))).toBe(false);
   expect(liveUi("ai.alphacompute.native.clock", liveNode("", 'content-desc="Repeat on Monday" selected="false" enabled="true"'))
