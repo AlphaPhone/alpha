@@ -4,7 +4,11 @@ import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
@@ -12,15 +16,21 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.LayoutDirection
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h640dp-mdpi")
@@ -42,12 +52,17 @@ class RemindersAccessibilityTest {
         return null
     }
 
-    private fun screen(state: RemindersUiState, check: (List<SemanticsNode>) -> Unit) {
+    private fun screen(
+        state: RemindersUiState,
+        largeRtl: Boolean = false,
+        check: (List<SemanticsNode>) -> Unit,
+    ) {
+        if (largeRtl) RuntimeEnvironment.setFontScale(2f)
         Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
             val view = ComposeView(controller.get())
             var listWindow: View? = null
             controller.get().setContentView(view)
-            view.setContent {
+            val content: @Composable () -> Unit = {
                 RemindersScreen(
                     editorToday = today, uiState = state,
                     onOpenSmartView = {}, onOpenCustomList = {}, onNavigateToOverview = {},
@@ -73,6 +88,10 @@ class RemindersAccessibilityTest {
                     onEditorViewportPlaced = {}, onCoverChanged = { _, _ -> },
                 )
             }
+            view.setContent {
+                if (largeRtl) CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl, content = content)
+                else content()
+            }
             view.measure(
                 View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
@@ -82,7 +101,71 @@ class RemindersAccessibilityTest {
                 shadowOf(Looper.getMainLooper()).idle()
                 requireNotNull(listWindow)
             }
-            check(requireNotNull(window.composeRoot()).semanticsOwner.rootSemanticsNode.walk())
+            val root = requireNotNull(window.composeRoot())
+            val owner = root.semanticsOwner
+            if (largeRtl && state.listDraft != null) {
+                val scroll = owner.unmergedRootSemanticsNode.walk().single {
+                    it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null
+                }
+                val range = scroll.config[SemanticsProperties.VerticalScrollAxisRange]
+                val distance = range.maxValue()
+                if (distance > 0f) {
+                    assertTrue(scroll.config[SemanticsActions.ScrollBy].action!!.invoke(0f, distance))
+                    shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS)
+                    Snapshot.sendApplyNotifications()
+                    root.measureAndLayoutForTest()
+                    assertEquals(distance, range.value(), 0f)
+                }
+            }
+            check((if (largeRtl) owner.unmergedRootSemanticsNode else owner.rootSemanticsNode).walk())
+        }
+    }
+
+    private fun SemanticsNode.assertTextFits() {
+        val results = mutableListOf<TextLayoutResult>()
+        assertTrue(config[SemanticsActions.GetTextLayoutResult].action!!.invoke(results))
+        val layout = results.single()
+        val box = boundsInRoot
+        val message = "Label " + label() + " in " + box + " with layout " + layout.size
+        assertEquals(2f, layout.layoutInput.density.fontScale, 0f)
+        assertEquals(LayoutDirection.Rtl, layout.layoutInput.layoutDirection)
+        assertEquals(label(), layout.layoutInput.text.text)
+        assertFalse(message, layout.didOverflowHeight)
+        assertTrue(message, box.width >= layout.size.width && box.height >= layout.size.height)
+        assertEquals(message, layout.layoutInput.text.length, layout.getLineEnd(layout.lineCount - 1))
+        for (line in 0 until layout.lineCount) {
+            assertFalse(message, layout.isLineEllipsized(line))
+            assertTrue(message, layout.getLineLeft(line) >= 0f && layout.getLineRight(line) <= box.width)
+            assertTrue(message, layout.getLineTop(line) >= 0f && layout.getLineBottom(line) <= box.height)
+        }
+    }
+
+    // spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo"
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun longListNameLeavesRoomForItsLabelWithLargeRightToLeftText() {
+        val list = ReminderList("l", "A particularly long custom list name for household errands")
+        val draft = ReminderEditorDraft(visit = 1, editingItemId = "r", title = "Pack", listId = list.id)
+        screen(RemindersUiState(lists = listOf(list), editorDraft = draft), largeRtl = true) { nodes ->
+            val label = nodes.single { it.label() == "List" }
+            val value = nodes.single { it.label() == list.name }
+            label.assertTextFits()
+            assertTrue(label.boundsInRoot.width > 0 && value.boundsInRoot.width > 0)
+            assertTrue(value.boundsInRoot.right <= label.boundsInRoot.left)
+            nodes.single { it.label() == "Edit reminder" }.assertTextFits()
+            nodes.single { it.label() == "Save" }.assertTextFits()
+            nodes.single { it.label() == "Delete" }.assertTextFits()
+        }
+    }
+
+    // spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun listDialogActionsFitTheirLabelsOnACompactScreen() {
+        val draft = ReminderListDraft(1, null, "Plans", "green", "star")
+        screen(RemindersUiState(listDraft = draft), largeRtl = true) { nodes ->
+            nodes.single { it.label() == "Cancel" }.assertTextFits()
+            nodes.single { it.label() == "Create list" }.assertTextFits()
         }
     }
 
