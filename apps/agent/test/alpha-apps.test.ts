@@ -627,6 +627,44 @@ describe("Alpha product plugin: Clock actions, provider, and routes", () => {
     expect(store.getClock()).toEqual(before);
   });
 
+  // spec/app/clock/alarms.md, "Alarms are bounded and keep valid wall times, repeat masks, snooze lengths, and ringing phases"
+  it("defaults omitted alarm fields on sync and restart without treating malformed records as enabled", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-clock-alarms-"));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const open = () => new AlphaAppsStore({ stateDirectory: dir, now: () => 10_000 });
+    const store = open();
+    const routes = createAlphaAppsPlugin({ store, timeZone: "UTC" }).plugin.routes!;
+    const put = (body: Record<string, unknown>) => callRoute(routes, "PUT", "/api/alpha/clock", { body });
+    const legacy = { id: "legacy", hour: 6, minute: 0, revision: 1, updatedAtMs: 1000 };
+    const alarms = [
+      legacy,
+      { ...legacy, id: "off", enabled: false, snoozeMinutes: 9 },
+      { ...legacy, id: "later", phase: "snoozed", fireAtMs: 9000, snoozeUntilMs: 12_345 },
+    ];
+    expect((await put({ alarms })).status).toBe(200);
+    const before = store.getClock();
+    expect(before.alarms).toMatchObject([
+      { ...legacy, enabled: true, vibrate: true, missed: false, daysMask: 0, phase: "idle", snoozeMinutes: 10 },
+      { id: "off", enabled: false, snoozeMinutes: 9 },
+      { id: "later", phase: "snoozed", fireAtMs: 9000, snoozeUntilMs: 12_345 },
+    ]);
+    for (const invalid of [
+      { enabled: "false" }, { enabled: null }, { vibrate: 1 }, { missed: "false" }, { phase: "bad" }, { phase: null },
+      { enabled: false, phase: "ringing" }, { phase: "snoozed" }, { phase: "snoozed", snoozeUntilMs: 0 },
+      { fireAtMs: -1 }, { snoozeUntilMs: 1.5 }, { updatedAtMs: Number.MAX_SAFE_INTEGER + 1 },
+    ]) {
+      expect((await put({ alarms: [{ ...legacy, revision: 2, ...invalid }], deletedAlarmIds: ["off"] })).status).toBe(400);
+    }
+    const timer = { id: "bad", status: "running", durationMs: 1000, remainingMs: 1, revision: 1, updatedAtMs: 1000, startedAtMs: 1000 };
+    for (const value of [timer, { ...timer, endAtMs: null }, { ...timer, endAtMs: 1000 }]) {
+      expect((await put({ timers: [value] })).status).toBe(400);
+    }
+    expect(store.getClock()).toEqual(before);
+    const damaged = { ...before, alarms: [...alarms, { ...legacy, id: "bad", enabled: "false" }] };
+    fs.writeFileSync(path.join(dir, "alpha-apps", "clock.json"), JSON.stringify(damaged));
+    expect(open().getClock()).toEqual(before);
+  });
+
   it("keeps valid records, respects deletions on restart and publishes changes only after a successful write", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-clock-read-"));
     onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));

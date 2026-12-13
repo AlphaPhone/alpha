@@ -172,7 +172,9 @@ pure def stepExtensionsKeepDuration(before: Timers, via: str, after: Timers): bo
 
 A finished timer rings until the owner dismisses, resets, extends or removes
 it: unlike an alarm, it never silences itself, as the phone's own timer
-alert does not.
+alert does not. Dismissing the exact ringing occurrence from its
+notification also clears that alert in an open Clock. An older countdown
+in memory or a reply still in transit cannot restart it.
 
 ```quint
 pure val weight_finish = 5
