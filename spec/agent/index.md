@@ -1195,6 +1195,8 @@ pure val pageRoutesTasksWallet: List[Route] = List(
   { method: Post, path: "/api/alpha/local-llm/mode", stream: false },
   { method: Post, path: "/api/alpha/local-llm/activate", stream: false },
   { method: Post, path: "/api/alpha/local-llm/delete", stream: false },
+  { method: Get, path: "/api/alpha/privacy/local-pii", stream: false },
+  { method: Post, path: "/api/alpha/privacy/local-pii", stream: false },
 )
 pure val controlLeasePath = "/api/alpha/control/lease"
 pure val controlStopPath = "/api/alpha/control/stop"
@@ -1204,6 +1206,8 @@ pure val localLlmModePath = "/api/alpha/local-llm/mode"
 pure val localLlmActivatePath = "/api/alpha/local-llm/activate"
 pure val localLlmDeletePath = "/api/alpha/local-llm/delete"
 pure val localLlmControlLimit = 1024
+pure val localPiiPath = "/api/alpha/privacy/local-pii"
+pure val localPiiControlLimit = 1024
 pure val pageRoutesMessaging: List[Route] = List(
   { method: Get, path: "/api/slack/accounts", stream: false },
   { method: Post, path: "/api/slack/oauth/start", stream: false },
@@ -1846,7 +1850,10 @@ The old agent was launched with eliza's secret swap and personal-detail
 swap on (`legacy/android/app/src/main/java/ai/alphacompute/alphaphone/AlphaLocalAgentPlugin.java`,
 `ELIZA_SECRET_SWAP_ENABLED` and `ELIZA_PII_SWAP_ENABLED`), so a key, a
 number or an address the owner writes reaches the model only as a stable
-reference. The launch asks eliza's privacy service for both.
+reference. The launch asks eliza's privacy service for both, while booting with
+`localPiiRedaction: false` so Settings › Privacy (`spec/app/settings/localPii.md`)
+loads or unloads the on-device neural PII model on demand via
+`/api/alpha/privacy/local-pii` without keeping weights resident when disabled.
 
 ```quint
 pure val secretSwap: bool = true
