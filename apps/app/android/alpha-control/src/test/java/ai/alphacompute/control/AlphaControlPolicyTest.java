@@ -575,6 +575,45 @@ public final class AlphaControlPolicyTest {
         }
     }
 
+    // spec/app/control/index.md, "The phone reports its native control tier, and losing access or privilege revokes any incompatible active lease, releases any virtual display, and halts pending work"
+    @Test
+    public void reconnectWaitsForThePreviousServiceToWithdrawItsScreen() throws Exception {
+        var live = new AtomicBoolean(true);
+        var first = new CountDownLatch(1);
+        var disabled = new CountDownLatch(1);
+        var reconnect = new CountDownLatch(1);
+        var pending = new CompletableFuture<AlphaUiControlExecutor.TransportResponse>();
+        var ok = new AlphaUiControlExecutor.TransportResponse(200, "{}".getBytes(StandardCharsets.UTF_8));
+        var executor = new AlphaUiControlExecutor(null, (method, path, body) -> {
+            if ("/api/alpha-control/interrupt".equals(path)) {
+                disabled.countDown();
+                return pending;
+            }
+            return CompletableFuture.completedFuture(ok);
+        }, null, (includeNonInteractive, maxNodes, readback, share) -> {
+            check(!share.getAsBoolean(), "a new service without consent publishes only the target");
+            if (first.getCount() > 0) first.countDown();
+            else reconnect.countDown();
+            return 1;
+        }, live::get, 0L);
+        try {
+            executor.start();
+            check(first.await(2, TimeUnit.SECONDS), "first service ready");
+            live.set(false);
+            executor.onServiceStateChanged(false);
+            check(disabled.await(2, TimeUnit.SECONDS), "tier withdrawal started");
+            live.set(true);
+            executor.onServiceStateChanged(true);
+            executor.onForegroundChanged("org.mozilla.firefox", "Browser");
+            check(!reconnect.await(300, TimeUnit.MILLISECONDS), "a late withdrawal must not clear a fresh target");
+            pending.complete(ok);
+            check(reconnect.await(2, TimeUnit.SECONDS), "reconnect publishes without another screen event");
+        } finally {
+            pending.complete(ok);
+            executor.stop();
+        }
+    }
+
     /** Verify disconnected TierNone does not poll `/api/alpha-control/next` until a control service connects, and halts polling on disconnect. */
     @Test
     public void testIdleTierNoneSkipsPollingUntilConnected() throws Exception {

@@ -154,6 +154,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean reportingTakeover = new AtomicBoolean(false);
     private final AtomicInteger interruptionVersion = new AtomicInteger(0);
+    private volatile CompletableFuture<Void> serviceRetired = CompletableFuture.completedFuture(null);
     private volatile AcknowledgedObservation acknowledgedObservation;
     private volatile OwnerObservation ownerObservation;
     private final AtomicInteger highestSeenOpId = new AtomicInteger(0);
@@ -272,6 +273,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         ExecutorService interruptToShutdown;
         List<CompletableFuture<Integer>> refusedPublications;
         synchronized (workerLock) {
+            serviceRetired = CompletableFuture.completedFuture(null);
             stopPollingLocked(true);
             toShutdown = worker;
             worker = null;
@@ -334,6 +336,10 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     @Override
     public void onServiceStateChanged(boolean connected) {
         if (!connected) {
+            var retiring = new CompletableFuture<Void>();
+            synchronized (workerLock) {
+                if (running.get()) serviceRetired = retiring;
+            }
             interruptionVersion.incrementAndGet();
             acknowledgedObservation = null;
             ownerObservation = null;
@@ -345,13 +351,22 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                 }
             }
             String pkg = lastObservedPackage;
-            submitInterrupt(() -> postInterrupt("service_disabled", pkg));
+            submitInterrupt(() -> {
+                try {
+                    postInterrupt("service_disabled", pkg);
+                } finally {
+                    retiring.complete(null);
+                }
+            });
             return;
         }
-        ScheduledExecutorService activeWorker = activateConnectedWorkers();
-        if (activeWorker != null) {
-            submitOn(activeWorker, ambientObservation());
-        }
+        var retired = serviceRetired;
+        Runnable observe = ambientObservation();
+        retired.thenRun(() -> {
+            if (retired != serviceRetired || !accessibilityLiveSupplier.getAsBoolean()) return;
+            ScheduledExecutorService activeWorker = activateConnectedWorkers();
+            if (activeWorker != null) submitOn(activeWorker, observe);
+        });
     }
 
     @Override
@@ -370,7 +385,11 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     private Runnable ambientObservation() {
         OverlayBridge source = overlayBridge;
         BooleanSupplier consent = source == null ? () -> false : source.ambientScreenConsent();
-        return () -> observationPusher.push(false, 80, null, () -> source == overlayBridge && consent.getAsBoolean());
+        var retired = serviceRetired;
+        return () -> {
+            if (retired != serviceRetired || !retired.isDone() || !running.get()) return;
+            observationPusher.push(false, 80, null, () -> source == overlayBridge && consent.getAsBoolean());
+        };
     }
 
     public void withdrawScreenContent() {
@@ -409,7 +428,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     /** Push a fresh observation to the resident agent and return the assigned monotonic snapshotId. */
     private int pushObservation(boolean includeNonInteractive, int maxNodes, Readback readback, BooleanSupplier share) {
         AlphaAccessibilityService service = AlphaAccessibilityService.live();
-        if (service == null) return 0;
+        if (service == null || !serviceRetired.isDone()) return 0;
         if (!share.getAsBoolean()) {
             return postObservation(service, service.captureControlTarget(), null, ObservationBody.TARGET, null, () -> true, null);
         }
@@ -505,11 +524,11 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                 payload.put("readbackOpId", readback.opId());
                 if (readback.result() != null) payload.put("result", readback.result());
             }
-            if (version != interruptionVersion.get() || !current.getAsBoolean()
+            if (version != interruptionVersion.get() || !current.getAsBoolean() || service != AlphaAccessibilityService.live()
                 || (appContext != null && !AlphaAccessibilityService.interactiveOwner(appContext))
                 || (prepared != null && !service.preparedOwnerCurrent(prepared))) return 0;
             TransportResponse response = sendJson("POST", ROUTE_OBSERVE, payload);
-            if (!current.getAsBoolean()) return 0;
+            if (!current.getAsBoolean() || service != AlphaAccessibilityService.live()) return 0;
             if (response != null && response.status == 200) {
                 JSONObject reply = new JSONObject(new String(response.body, StandardCharsets.UTF_8));
                 int assigned = reply.optInt("snapshotId", 0);
@@ -1685,7 +1704,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     }
 
     private void pollOnceSafe() {
-        if (!running.get() || !isControlConnected()) return;
+        if (!running.get() || !serviceRetired.isDone() || !isControlConnected()) return;
         try {
             pollOnce();
         } catch (RuntimeException ignored) {
