@@ -50,10 +50,12 @@ Calendar and Password manager. There is no page listing the apps. About holds
 Agent activity and the Licences. Developer and its Problem log hang from
 the first page.
 
-When a shortcut opens Settings, its page and theme apply once. Turning
-the phone leaves the owner on the page they reached. Restoring the task
-from Recents never reapplies an old shortcut or theme. A fresh shortcut
-can open its own page again.
+A shortcut opens its requested Settings page once. A recognized theme
+shortcut without an explicit page opens Themes & navigation. Only a choice
+on the page changes the theme. Opening a shortcut cannot select one for
+the owner. Turning the phone leaves the owner on the page they reached.
+Restoring the task from Recents never reapplies an old shortcut. A fresh
+shortcut can open its own page again.
 
 ```quint
 
