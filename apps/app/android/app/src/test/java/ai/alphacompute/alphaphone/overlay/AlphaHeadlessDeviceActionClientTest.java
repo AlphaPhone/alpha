@@ -7,6 +7,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.ActionOpenReceipt;
+import ai.alphacompute.alphaphone.overlay.AlphaHeadlessDeviceActionClient.PhoneOpen;
 import ai.eliza.os.agent.AgentChannel;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -69,8 +70,10 @@ public final class AlphaHeadlessDeviceActionClientTest {
 
         final List<String> events = new ArrayList<>();
         boolean allowCompose = true;
-        boolean allowKeypad = true;
-        String dialHandler = "ai.alphacompute.native.phone";
+        long requestedPhoneEpoch;
+        Thread phoneWorker;
+        ActionOpenReceipt phoneReply;
+        String installedPhone = "ai.alphacompute.native.phone";
         boolean allowView = true;
         AlphaHeadlessDeviceActionClient.CallsReadResult callsResult =
             AlphaHeadlessDeviceActionClient.CallsReadResult.unavailable();
@@ -131,16 +134,15 @@ public final class AlphaHeadlessDeviceActionClientTest {
             return true;
         }
 
-        @Override public boolean openPhoneKeypad(String number) {
-            if (!allowKeypad) return false;
-            events.add("keypad:" + (number == null ? "" : number));
-            return true;
-        }
-
-        @Override public String openPhoneDial(String phoneNumber) {
-            if (dialHandler == null) return null;
-            events.add("dial:" + phoneNumber);
-            return dialHandler;
+        @Override public PhoneOpen openPhone(String number, boolean dial, long servingEpoch) {
+            requestedPhoneEpoch = servingEpoch;
+            phoneWorker = Thread.currentThread();
+            return PhoneOpen.dispatch(installedPhone, number, dial, () -> true, () -> {
+                events.add((dial ? "dial:" : "keypad:") + (number == null ? "" : number));
+                if (phoneReply != null) return phoneReply;
+                String body = number == null ? "{\"view\":\"phone\"}" : "{\"view\":\"phone\",\"action\":\"dial_prefill\"}";
+                return new ActionOpenReceipt(true, body, null);
+            }, () -> events.add("system:" + number));
         }
 
         @Override public boolean openView(String viewName) {
@@ -883,6 +885,76 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.NOT_FOUND, futures.get(0).get(5, TimeUnit.SECONDS));
         assertTrue(exec.events.isEmpty());
         assertEquals("failed", lastReceipt(calls).getString("outcome"));
+    }
+
+    // spec/app/phone/index.md, "A number handed to Phone opens the keypad with it filled in, and never dials"
+    @Test public void phoneReceiptsRequireTheExpectedKeypadAndLiveOwnerWithoutRetryingOnTheSystemDialer() throws Exception {
+        String prefill = "{\"view\":\"phone\",\"action\":\"dial_prefill\"}";
+        String blank = "{\"view\":\"phone\"}";
+        for (String scenario : List.of("blank", "refused", "wrong", "timeout", "stale", "contradictory", "empty", "broken", "other")) {
+            var exec = new FakeDeviceActionExecutor();
+            boolean dial = Set.of("refused", "timeout", "wrong", "empty").contains(scenario);
+            exec.phoneReply = switch (scenario) {
+                case "refused" -> new ActionOpenReceipt(false, null, "NotReady");
+                case "timeout" -> new ActionOpenReceipt(false, null, "Timeout");
+                case "stale" -> new ActionOpenReceipt(false, null, "Stale");
+                case "contradictory" -> new ActionOpenReceipt(true, prefill, "NotReady");
+                case "empty" -> new ActionOpenReceipt(true, null, null);
+                case "broken" -> new ActionOpenReceipt(true, "{", null);
+                case "other" -> new ActionOpenReceipt(true, "{\"view\":\"notes\",\"action\":\"dial_prefill\"}", null);
+                default -> new ActionOpenReceipt(true, blank, null);
+            };
+            var operation = new JSONObject().put("type", dial ? "phone_dial" : "phone_keypad");
+            if (dial) operation.put("target", new JSONObject().put("kind", "number").put("number", "5550101"));
+            else if (!scenario.equals("blank")) operation.put("number", "5550101");
+            var client = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, query -> null, exec, testExecutor);
+            List<RecordedRpc> calls = new ArrayList<>();
+            JSONObject proposal = proposalJson("phone-" + scenario, TEST_DIGEST, TEST_ENROLLMENT_ID, "pending",
+                "2026-12-09T19:00:00Z", operation);
+            var result = client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(calls, proposal), 7L,
+                (title, detail, approve, cancel, choose) -> choose.accept(true)).get(0).get(5, TimeUnit.SECONDS);
+            assertEquals(7L, exec.requestedPhoneEpoch);
+            assertFalse(Thread.currentThread() == exec.phoneWorker);
+            assertEquals(1, exec.events.size());
+            assertFalse(exec.events.get(0).startsWith("system:"));
+            assertEquals(1L, calls.stream().filter(call -> call.path().endsWith("/receipt")).count());
+            JSONObject receipt = lastReceipt(calls);
+            assertFalse(receipt.toString().contains("5550101"));
+            if ("blank".equals(scenario)) {
+                assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED, result);
+                assertEquals("opened", receipt.getJSONObject("result").getString("status"));
+            } else if ("refused".equals(scenario)) {
+                assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNAVAILABLE, result);
+                assertEquals("failed", receipt.getString("outcome"));
+                assertEquals("unavailable", receipt.getJSONObject("result").getString("status"));
+            } else {
+                assertEquals(scenario, AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNKNOWN, result);
+                assertEquals("unknown", receipt.getString("outcome"));
+                assertFalse(receipt.has("result"));
+            }
+        }
+    }
+
+    @Test public void onlyAnAbsentPhoneCanHandOffAnExplicitDialToAndroid() {
+        var exec = new FakeDeviceActionExecutor();
+        exec.installedPhone = null;
+        assertEquals(PhoneOpen.UNAVAILABLE, exec.openPhone("5550101", false, 7L));
+        assertEquals(PhoneOpen.UNAVAILABLE, exec.openPhone(null, true, 7L));
+        var handoff = exec.openPhone("5550101", true, 7L);
+        assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED, handoff.outcome());
+        assertEquals("android.intent.action.DIAL", handoff.handler());
+        assertEquals(List.of("system:5550101"), exec.events);
+
+        var live = new AtomicBoolean(true);
+        var result = PhoneOpen.dispatch("installed", null, false, live::get, () -> {
+            live.set(false);
+            return new ActionOpenReceipt(true, "{\"view\":\"phone\"}", null);
+        }, () -> { throw new AssertionError(); });
+        assertEquals(PhoneOpen.UNKNOWN, result);
+        assertEquals(PhoneOpen.UNAVAILABLE, PhoneOpen.dispatch("installed", "5550101", true,
+            () -> true, () -> null, () -> { throw new AssertionError(); }));
+        assertEquals(PhoneOpen.UNAVAILABLE, PhoneOpen.dispatch(null, "5550101", true,
+            live::get, () -> { throw new AssertionError(); }, () -> { throw new AssertionError(); }));
     }
 
     @Test public void phoneKeypadAndPhoneDialRequireOwnerReviewAndProduceQuintValidReceipts() throws Exception {
