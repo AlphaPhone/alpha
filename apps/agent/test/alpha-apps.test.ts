@@ -2180,6 +2180,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly reading?: { readonly layer: string; readonly text: string; readonly tab?: string; readonly revisionOffset?: number; readonly truncated?: boolean };
             readonly readingSource?: "device" | "telegram";
             readonly withoutReadback?: boolean;
+            readonly staleReadback?: boolean;
             readonly smsCompose?: boolean;
             readonly asReply?: boolean;
             readonly secretSwapSession?: SecretSwapSession;
@@ -2206,6 +2207,9 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           } };
           stored.set(id, options.reading === undefined && !options.withoutScreen ? { ...message, content: { text } } : {
             ...message, content: { ...message.content, source: options.readingSource ?? "device",
+              ...(options.staleReadback && metadata.screen ? { metadata: {
+                ...metadata, observation: { ...observation, revision: next - 1 }, screen: { ...metadata.screen, revision: next - 1 },
+              } } : {}),
               ...(options.asReply ? { inReplyTo: stringToUuid("alpha-local-screen-earlier-turn") } : {}) },
           });
           const capabilities = options.smsCompose ? "screen.control.v1,sms.compose.v1,sms.compose.v2" : "screen.control.v1";
@@ -2550,13 +2554,19 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const sharedPrivacy = { ...privacy, rendererMetadata: { askBeforeActing: true },
           hostScreen: 'view: settings\n- button "Back to Settings"\n- button "Permissions"\nvisible text: Press Unlisted' } as const;
         expect(await ask(more, sharedPrivacy)).toMatchObject({
-          text: expect.stringMatching(/haven’t scrolled.*Privacy.*Settings.*Back to Settings.*Permissions/u), toolCalls: [],
+          text: "[answer] I haven’t scrolled. Privacy is open in Settings. I can see Back to Settings and Permissions.", toolCalls: [],
         });
         const followUp = await ask(more, { ...sharedPrivacy, hosted: true });
         expect(followUp).toMatchObject({ toolChoice: "none", tools: [] });
         expect(JSON.stringify(followUp)).toMatch(/Privacy.*Back to Settings.*Permissions/u);
         expect(JSON.stringify(followUp)).not.toContain("Unlisted");
         expect(await ask("What else is on this screen?", sharedPrivacy)).toEqual(await ask("What is on this screen?", sharedPrivacy));
+        for (const change of [{ expired: true }, { expired: true, signed: false }, { staleReadback: true }]) {
+          expect(await ask(more, { ...sharedPrivacy, ...change })).toEqual(unavailable);
+          expect(await ask("What else is on this screen?", { ...sharedPrivacy, ...change })).toEqual(unavailable);
+        }
+        expect(await ask(question, { ...menu, expired: true })).toEqual(unavailable);
+        expect(await ask(more, { ...sharedPrivacy, hosted: true, expired: true })).toHaveProperty("messages.0.content", expect.stringContaining("unavailable"));
         expect(await ask(more, { ...sharedPrivacy, hosted: true, sensitive: true })).toHaveProperty("messages.0.content", expect.stringContaining("unavailable"));
         expect(await ask(more + " Then press Permissions", { ...sharedPrivacy, hosted: true })).toMatchObject({ toolChoice: "auto" });
         expect(await ask("Press Privacy", { view: "settings", displayed: [{ role: "button", label: "Privacy" }] })).toMatchObject(
