@@ -152,9 +152,10 @@ pure def alwaysValidEditAlarmSheet(s: ClockView): bool = validSheet(s.sheet)
 > to silence only the current ring. Restarting the phone while an alarm is
 > ringing should let it ring again if the deadline just passed.
 
-On the split phone, boot restores an enabled alarm due in the last ten
-minutes, including one interrupted by the restart. An older interrupted
-one-time alarm stays off. A repeating alarm takes its next local occurrence.
+On the split phone, restarting the phone or updating Clock restores an
+enabled alarm due in the last ten minutes, including an interrupted ring
+after a snooze. An older interrupted one-time alarm stays off. A repeating
+alarm takes its next local occurrence.
 A change of time zone preserves a snooze deadline. The phone checks the
 current account before opening its alarm store. Device alarms work even
 when the resident agent is stopped.

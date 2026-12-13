@@ -7,6 +7,7 @@ import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import androidx.compose.ui.geometry.Rect
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.CompletableDeferred
@@ -16,6 +17,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -461,6 +463,42 @@ class RemindersLogicTest {
 
         store.snoozeReminder("rem-agent-1", 15)
         assertTrue(probe.requests.any { it.method == "POST" && it.path == "/api/alpha/reminders/items/rem-agent-1/snooze" })
+    }
+
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
+    @Test
+    fun listChoiceRetiresBehindTheDockOrWhenItsOwnerChanges() = runTest {
+        val disk = InMemoryRemindersPersistence()
+        disk.replaceAllLists(disk.loadLists() + ReminderList(id = "other", name = "Private list", order = 1))
+        var current = true
+        val store = newStore(disk, owner = "a".repeat(64), current = { current })
+        store.openNewEditor()
+        store.setEditorPage(ReminderEditorPage.LIST)
+        val state = store.uiState.value
+        val frames = RemindersScreenFrames()
+        val assistant = Any()
+        val actions = ScreenActions<Any, RemindersScreenFrame> { frame ->
+            store.remindersScreenSurface(frame) { error("A stale choice must not reach confirmation") }
+        }
+        val second = "Select list in position 2"
+        val viewport = Rect(0f, 80f, 320f, 616f)
+        fun frame(bottom: Float): RemindersScreenFrame {
+            val row = Rect(16f, bottom - 58f, 304f, bottom)
+            val visible = buildSet {
+                add(REMINDERS_BACK_LABEL)
+                if (row.insideReminderEditor(viewport, 528f)) add(second)
+            }
+            return requireNotNull(frames.capture(state, visible, store.editorToday()))
+        }
+        val offered = requireNotNull(actions.offer(assistant, frame(528f))).targets.single { it.label == second }
+        val covered = frame(529f)
+        assertEquals(false, actions.perform(assistant, covered, offered.id, ScreenInput.Press))
+        assertFalse(requireNotNull(actions.offer(assistant, covered)).targets.any { it.label == second })
+        val shown = frame(528f)
+        val restored = requireNotNull(actions.offer(assistant, shown)).targets.single { it.label == second }
+        current = false
+        assertEquals(false, actions.perform(assistant, shown, restored.id, ScreenInput.Press))
+        assertSame(state, store.uiState.value)
     }
 
     // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"

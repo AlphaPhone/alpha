@@ -36,6 +36,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.core.content.edit
@@ -109,6 +110,11 @@ internal class RemindersTask(application: Application) : AndroidViewModel(applic
         transport.disconnect()
     }
 }
+
+// spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
+internal fun Rect.insideReminderEditor(viewport: Rect?, rowBottom: Float): Boolean =
+    viewport != null && left >= viewport.left && top >= viewport.top &&
+        right <= viewport.right && bottom <= minOf(viewport.bottom, rowBottom)
 
 class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
     private val task by viewModels<RemindersTask>()
@@ -388,12 +394,12 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
             visit == owner && coordinates.isAttached
         }?.second?.boundsInWindow()
         val availableBottom = listWindow?.let { it.height - it.keyboardInset() } ?: keyboardViewportBottom()
+        val rowBottom = minOf(
+            rowViewportBottom(),
+            window.decorView.height - DockClearanceBottom.value * resources.displayMetrics.density,
+        )
         placedRows.values.removeAll { !it.coordinates.isAttached }
         val rows = if (state == null || visit != null || state.sortMenuOpen || state.isSyncing) emptyList() else {
-            val rowBottom = minOf(
-                rowViewportBottom(),
-                window.decorView.height - DockClearanceBottom.value * resources.displayMetrics.density,
-            )
             placedRows.values.mapNotNull { (owner, row, coordinates, current) ->
                 if (owner !== state || !current()) return@mapNotNull null
                 val bounds = coordinates.boundsInWindow()
@@ -409,9 +415,7 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
             val bounds = coordinates.boundsInWindow()
             val inWindow = !bounds.isEmpty && bounds.width + 1 >= coordinates.size.width &&
                 bounds.height + 1 >= coordinates.size.height && bounds.bottom <= availableBottom
-            inWindow && (state.editorDraft == null || label == REMINDERS_BACK_LABEL || (viewport != null &&
-                bounds.left >= viewport.left && bounds.top >= viewport.top &&
-                bounds.right <= viewport.right && bounds.bottom <= viewport.bottom))
+            inWindow && (state.editorDraft == null || label == REMINDERS_BACK_LABEL || bounds.insideReminderEditor(viewport, rowBottom))
         }.keys
         val drawn = state?.takeIf { it.listDraft == null || REMINDERS_LIST_HEADING in visible }
         return screenFrames.capture(drawn, visible, displayedToday, rows).also { frame ->
