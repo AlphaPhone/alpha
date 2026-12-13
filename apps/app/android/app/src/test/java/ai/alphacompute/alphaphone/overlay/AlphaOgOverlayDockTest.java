@@ -407,26 +407,31 @@ public final class AlphaOgOverlayDockTest {
             controller.onVoiceState(true, "Listening...");
             drainFrame();
             assertEquals(AlphaDockWaveformView.Phase.LISTENING, controller.currentWaveformPhase());
+            assertTrue(controller.debugDockView().getKeepScreenOn());
 
             controller.onVoicePausedChanged(true);
             controller.onVoiceState(false, "Paused");
             drainFrame();
             assertTrue(controller.isVoicePaused());
             assertEquals(AlphaDockWaveformView.Phase.PAUSED, controller.currentWaveformPhase());
+            assertTrue(controller.debugDockView().getKeepScreenOn());
 
             controller.onVoicePausedChanged(false);
             controller.onVoiceState(false, "Transcribing...");
             drainFrame();
             assertEquals(AlphaDockWaveformView.Phase.TRANSCRIBING, controller.currentWaveformPhase());
+            assertTrue(controller.debugDockView().getKeepScreenOn());
 
             controller.onVoiceState(false, "");
             controller.onVoicePlaybackState(true);
             drainFrame();
             assertEquals(AlphaDockWaveformView.Phase.SPEAKING, controller.currentWaveformPhase());
+            assertTrue(controller.debugDockView().getKeepScreenOn());
 
             controller.onVoicePlaybackState(false);
             drainFrame();
             assertEquals(AlphaDockWaveformView.Phase.IDLE, controller.currentWaveformPhase());
+            assertFalse(controller.debugDockView().getKeepScreenOn());
         } finally {
             controller.onVoicePlaybackState(false);
             controller.onVoicePausedChanged(false);
@@ -465,6 +470,7 @@ public final class AlphaOgOverlayDockTest {
             assertTrue(controller.isActiveAssistantShimmerActive());
             assertTrue(controller.isPillShimmerActive());
             assertEquals("Stop", send.getContentDescription());
+            assertFalse(root.getKeepScreenOn());
 
             send.performClick();
             assertFalse(controller.isTurnInFlight());
@@ -500,6 +506,83 @@ public final class AlphaOgOverlayDockTest {
         }
     }
 
+    // spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/voice/index.md, "Story: Go where the conversation takes me"
+    @Test
+    public void talkHoldsOnlyTheVisibleWindowAndCannotResumeFromAStalePlaybackCallback() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        Shadows.shadowOf(app.getSystemService(android.os.UserManager.class)).setUserForeground(true);
+        var controller = AlphaFloatingOverlayController.shared(app);
+        var client = controller.chatClientForTest();
+        controller.setSpeechDispatchForTest((plugin, method, id, options, resolve, reject) -> {
+            if ("startRecording".equals(method)) resolve.accept(new JSONObject(java.util.Map.of("recordingId", id, "status", "recording")));
+            else if ("cancelRecording".equals(method) || "stopPlayback".equals(method)) resolve.accept(new JSONObject());
+            return true;
+        });
+        try {
+            controller.attachFallbackService(app);
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainPlacementSettle();
+            var dock = controller.debugDockView();
+            var sheet = controller.debugSheetWindowRoot();
+            assertFalse(dock.getKeepScreenOn());
+            controller.continueVoiceFromHandoff("native-assistant", "", "", false, () -> true);
+            drainFrame();
+            assertTrue(client.recorderStarted());
+            assertTrue(dock.getKeepScreenOn());
+            controller.onForegroundWindowChanged("ai.alphacompute.native.notes", "NotesActivity", false, false);
+            drainPlacementSettle();
+            assertTrue(dock.getKeepScreenOn());
+            controller.expandFromAssist("launcher", "", false);
+            drainFrame();
+            assertTrue(controller.isSheetWindowAttached());
+            assertTrue(sheet.getKeepScreenOn());
+            assertFalse(dock.getKeepScreenOn());
+            controller.collapseSheet();
+            drainFrame();
+            assertFalse(sheet.getKeepScreenOn());
+            assertTrue(dock.getKeepScreenOn());
+            controller.onResidentChanged();
+            drainFrame();
+            assertFalse(client.isVoiceActivityActive());
+            assertFalse(dock.getKeepScreenOn());
+
+            var playback = new Thread(() -> client.speakText("Test reply"));
+            playback.start();
+            playback.join(5000L);
+            assertFalse(playback.isAlive());
+            assertTrue(client.isVoiceActivityActive());
+            client.stopActiveVoiceSession();
+            drainFrame();
+            assertFalse(dock.getKeepScreenOn());
+            assertFalse(client.isVoiceActivityActive());
+
+            controller.onVoiceState(true, "Listening...");
+            drainFrame();
+            assertTrue(dock.getKeepScreenOn());
+            controller.detachFallbackService(app);
+            drainFrame();
+            assertNull(controller.debugDockView());
+            assertFalse(dock.getKeepScreenOn());
+            assertFalse(sheet.getKeepScreenOn());
+            controller.onVoiceState(false, "");
+            controller.attachFallbackService(app);
+            drainFrame();
+            assertFalse(controller.debugDockView().getKeepScreenOn());
+        } finally {
+            client.stopActiveVoiceSession();
+            controller.onVoiceState(false, "");
+            controller.setSpeechDispatchForTest(null);
+            controller.collapseToPill();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
     @Test
     public void breathingRingCancelsWhenSheetOpensOrOverlayBecomesHiddenOrProtected() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
@@ -528,9 +611,11 @@ public final class AlphaOgOverlayDockTest {
             assertEquals(AlphaFloatingOverlayController.Mode.VOICE_ACTIVE, controller.currentMode());
             assertTrue(controller.isBreathingRingRunning());
 
+            var beforeProtected = controller.debugDockView();
             controller.onForegroundWindowChanged("com.android.packageinstaller", "InstallActivity", false, false);
             drainFrame();
             assertFalse(controller.isBreathingRingRunning());
+            assertFalse(beforeProtected.getKeepScreenOn());
 
             controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
             drainFrame();
@@ -553,9 +638,11 @@ public final class AlphaOgOverlayDockTest {
             controller.onDodgeCoordinates(loc[0], loc[1], 250L);
             drainFrame();
             assertFalse(controller.isBreathingRingRunning());
+            assertFalse(controller.debugDockView().getKeepScreenOn());
 
             ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(300));
             assertTrue(controller.isBreathingRingRunning());
+            assertTrue(controller.debugDockView().getKeepScreenOn());
         } finally {
             controller.onVoiceState(false, "");
             controller.collapseToPill();
@@ -1054,6 +1141,7 @@ public final class AlphaOgOverlayDockTest {
                 drainPlacementSettle();
                 assertTrue(controller.isExternalImeVisible());
                 assertFalse(controller.isRootVisible());
+                assertFalse(controller.debugDockView().getKeepScreenOn());
                 assertTrue(calls.contains(finishing ? "cancel" : "cancelRecording"));
                 assertTrue(client.recorderReleased());
                 assertFalse(client.isVoiceActivityActive());
@@ -1659,6 +1747,18 @@ public final class AlphaOgOverlayDockTest {
             drainFrame();
             assertEquals(gutter, sheetCard.getPaddingLeft());
             assertEquals(gutter, sheetCard.getPaddingRight());
+
+            WindowInsets hidden = new WindowInsets.Builder()
+                .setInsetsIgnoringVisibility(WindowInsets.Type.statusBars(), Insets.of(0, notchHeight, 0, 0))
+                .setInsetsIgnoringVisibility(WindowInsets.Type.navigationBars(), Insets.of(0, 0, 0, 128))
+                .setVisible(WindowInsets.Type.systemBars(), false)
+                .build();
+            sheetRoot.dispatchApplyWindowInsets(hidden);
+            assertEquals(notchHeight, (int) ReflectionHelpers.getField(controller, "statusTopInsetPx"));
+            assertEquals(128, (int) ReflectionHelpers.getField(controller, "navBottomInsetPx"));
+            sheetRoot.dispatchApplyWindowInsets(statusInsets);
+            assertEquals(statusInsetPx, (int) ReflectionHelpers.getField(controller, "statusTopInsetPx"));
+            assertTrue((int) ReflectionHelpers.getField(controller, "navBottomInsetPx") < 128);
 
             controller.collapseToPill();
             drainFrame();
