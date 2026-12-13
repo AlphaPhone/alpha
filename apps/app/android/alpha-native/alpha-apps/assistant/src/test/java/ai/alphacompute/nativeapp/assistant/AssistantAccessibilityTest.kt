@@ -12,6 +12,8 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -180,7 +182,7 @@ class AssistantAccessibilityTest {
                     onRemoveScreenshot = {}, onDismissAttachmentNotice = {}, onClearReplyQuote = {},
                     onCancelEditing = {}, onOpenAttachSheet = {}, onSend = { sent.add(state.composerText) },
                     onStopSending = {}, onStartVoice = {}, onToggleSpeakerMuted = {}, onToggleVoiceMicMuted = {},
-                    onStopVoice = {},
+                    onStopVoice = {}, onInterruptVoice = {},
                 )
             }
             for (height in listOf(560, 150, 560)) {
@@ -208,6 +210,51 @@ class AssistantAccessibilityTest {
         }
     }
 
+    // spec/app/voice/index.md, "Interrupt stops Alpha speaking and listens for the next turn"
+    @Test
+    fun onlyASpokenReplyOffersInterruptAndListenBesideStopAndMute() {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val screen = ComposeView(controller.get())
+            controller.get().setContentView(screen)
+            val tapped = mutableListOf<VoiceUiPhase>()
+            screen.setContent {
+                Column {
+                    for (phase in listOf(VoiceUiPhase.LISTENING, VoiceUiPhase.THINKING, VoiceUiPhase.SPEAKING)) {
+                        InlineVoiceStrip(
+                            voicePhase = phase, rmsLevel = 0f, isSpeakerMuted = false, isMicMuted = false,
+                            onToggleSpeakerMuted = { error("Speaker changed") }, onToggleMicMuted = {},
+                            onStopVoice = { error("Stopped Talk") }, onInterruptVoice = { tapped.add(phase) },
+                        )
+                    }
+                }
+            }
+            for (width in listOf(292, 188)) {
+                screen.measure(
+                    View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+                )
+                screen.layout(0, 0, width, 640)
+                val nodes = (screen.getChildAt(0) as ViewRootForTest).semanticsOwner.rootSemanticsNode.walk()
+                fun SemanticsNode.named(name: String) = config.getOrNull(SemanticsProperties.ContentDescription) == listOf(name)
+                val speaking = nodes.single { it.named("Voice conversation") && it.config[SemanticsProperties.StateDescription] == "Speaking" }
+                assertEquals(LiveRegionMode.Polite, speaking.config[SemanticsProperties.LiveRegion])
+                val interrupt = nodes.single { it.named("Interrupt and listen") }
+                assertEquals(Role.Button, interrupt.config[SemanticsProperties.Role])
+                val target = interrupt.touchBoundsInRoot
+                assertTrue("$width $target", target.width >= 48 && target.height >= 48)
+                assertTrue("$width $target", target.left >= 0 && target.right <= width)
+                val controls = speaking.walk()
+                assertEquals(interrupt.id, controls.single { it.named("Interrupt and listen") }.id)
+                for (label in listOf("Stop voice conversation", "Microphone paused while Alpha responds", "Mute speaker")) {
+                    val other = controls.single { it.named(label) }.touchBoundsInRoot
+                    assertTrue("$width $label $other", other.width >= 48 && other.height >= 48 && !other.overlaps(target))
+                }
+                assertTrue(interrupt.config[SemanticsActions.OnClick].action!!.invoke())
+            }
+            assertEquals(listOf(VoiceUiPhase.SPEAKING, VoiceUiPhase.SPEAKING), tapped)
+        }
+    }
+
     @Test
     fun compactScreenExposesDistinctEditableFieldsAndAccessibleSearchAndVoiceControls() {
         Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
@@ -230,7 +277,7 @@ class AssistantAccessibilityTest {
                     InlineVoiceStrip(
                         voicePhase = VoiceUiPhase.LISTENING, rmsLevel = 0f, isSpeakerMuted = false, isMicMuted = true,
                         onToggleSpeakerMuted = {}, onToggleMicMuted = { actions.add("unmute") },
-                        onStopVoice = { actions.add("stop") },
+                        onStopVoice = { actions.add("stop") }, onInterruptVoice = { error("Muted") },
                     )
                     AssistantScreenshotStrip(
                         attachments = listOf(AssistantScreenshotAttachment("item", "photo", "image/png", "", "", 1, 1, 1)),

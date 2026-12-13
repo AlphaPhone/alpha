@@ -186,6 +186,8 @@ internal fun AssistantScreen(
     onStopSending: () -> Unit = {},
     onOpenVoice: () -> Unit,
     onCloseVoice: (Long, AssistantUiState?) -> Boolean,
+    onStopVoice: () -> Unit,
+    onInterruptVoice: () -> Unit,
     onToggleVoiceMicMuted: () -> Unit = {},
     onToggleSpeakerMuted: () -> Unit = {},
     onVoiceTranscriptChange: (Long, String) -> Unit,
@@ -544,7 +546,8 @@ internal fun AssistantScreen(
                     onStartVoice = onOpenVoice,
                     onToggleSpeakerMuted = onToggleSpeakerMuted,
                     onToggleVoiceMicMuted = onToggleVoiceMicMuted,
-                    onStopVoice = { onCloseVoice(uiState.voiceVisit, null) },
+                    onStopVoice = onStopVoice,
+                    onInterruptVoice = onInterruptVoice,
                 )
             },
         ) { innerPadding ->
@@ -1307,6 +1310,7 @@ internal fun AssistantBottomDock(
     onToggleSpeakerMuted: () -> Unit,
     onToggleVoiceMicMuted: () -> Unit,
     onStopVoice: () -> Unit,
+    onInterruptVoice: () -> Unit,
 ) {
     DisposableEffect(navigation) {
         onDispose {
@@ -1426,6 +1430,7 @@ internal fun AssistantBottomDock(
                     onToggleSpeakerMuted = onToggleSpeakerMuted,
                     onToggleMicMuted = onToggleVoiceMicMuted,
                     onStopVoice = onStopVoice,
+                    onInterruptVoice = onInterruptVoice,
                 )
             }
         }
@@ -1630,6 +1635,8 @@ internal fun AssistantBottomComposer(
     }
 }
 
+// spec/app/voice/index.md, "Interrupt stops Alpha speaking and listens for the next turn"
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun InlineVoiceStrip(
     voicePhase: VoiceUiPhase,
@@ -1639,6 +1646,7 @@ internal fun InlineVoiceStrip(
     onToggleSpeakerMuted: () -> Unit,
     onToggleMicMuted: () -> Unit,
     onStopVoice: () -> Unit,
+    onInterruptVoice: () -> Unit,
 ) {
     val micHeld = voicePhase.microphoneHeld
     val effectivePhase = if (isMicMuted && !micHeld) {
@@ -1666,18 +1674,26 @@ internal fun InlineVoiceStrip(
             .semantics {
                 contentDescription = "Voice conversation"
                 stateDescription = accessibilityStatus
+                liveRegion = LiveRegionMode.Polite
             },
     ) {
-        Row(
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            val interrupt = if (effectivePhase == VoiceUiPhase.SPEAKING) {
+                Modifier
+                    .semantics { contentDescription = "Interrupt and listen" }
+                    .clickable(role = Role.Button, onClick = onInterruptVoice)
+            } else Modifier
             Column(
-                modifier = Modifier.weight(1f).padding(end = 6.dp),
+                modifier = Modifier.weight(1f).widthIn(min = 48.dp).heightIn(min = 48.dp)
+                    .then(interrupt).padding(end = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
                 Text(
                     text = when (effectivePhase) {
@@ -1785,8 +1801,10 @@ private fun OgVoiceWaveform(
     )
 
     Canvas(modifier = modifier) {
-        val barCount = VOICE_WAVEFORM_BAR_COUNT
         val barWidthPx = 2.dp.toPx()
+        val minGapPx = 1.dp.toPx()
+        val fit = ((size.width + minGapPx) / (barWidthPx + minGapPx)).toInt()
+        val barCount = minOf(VOICE_WAVEFORM_BAR_COUNT, fit)
         val totalBarWidth = barWidthPx * barCount
         val gapPx = if (barCount > 1) ((size.width - totalBarWidth) / (barCount - 1)).coerceAtLeast(1f) else 0f
         val maxHeightPx = size.height

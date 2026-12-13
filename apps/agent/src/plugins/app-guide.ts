@@ -9,11 +9,21 @@ export interface AlphaAppGuideSection {
   readonly content: string;
 }
 
-export function homeTileInstructions(request = ""): string {
+export function homeTileInstructions(request = "", launcher?: "launcher-home-menu" | "launcher-apps" | "launcher"): string {
   const edit = /^(put|add|move|remove) (?:the )?([\p{L}\p{N} ]+?)(?: tile)?(?: to (?:the )?(first|last) (?:spot|place|position))? (?:on|to|from) (?:my |the )?home(?: screen)?[.!]?$/iu.exec(request);
   const verb = edit?.[1]?.toLowerCase();
   const tile = edit && ALPHA_APP_GUIDE_SECTIONS.find((section) => section.title.toLowerCase() === edit[2]?.toLowerCase())?.title;
   const spot = edit?.[3]?.toLowerCase();
+  if (launcher) {
+    const open = launcher === "launcher-home-menu" ? "Tap Apps list. " : launcher === "launcher" ? "Swipe up from Home for the Apps list. " : "";
+    const add = open + "Long press " + (tile ?? "an app") + " and drag it to an empty spot on Home.";
+    const move = "On Home, long press " + (tile ?? "the app icon") + " and drag it to the " + (spot ?? "desired") + " spot.";
+    const remove = "On Home, long press " + (tile ?? "the app icon") + " and drag it to Remove. The app stays installed.";
+    if (verb === "put" || verb === "add") return add;
+    if (verb === "move") return move;
+    if (verb === "remove") return remove;
+    return [add, move, remove].join(" ");
+  }
   const add = tile && (verb === "put" || verb === "add") ? "choose " + tile : "add an app";
   const move = tile && verb === "move" ? "the " + tile + " tile onto the " + (spot ?? "desired") + " spot" : "a tile onto another to move it";
   const remove = tile && verb === "remove" ? "Remove " + tile + " to take it off Home" : "its Remove button to take it off Home";
@@ -582,7 +592,7 @@ export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
       "long press",
       "add to home"
     ],
-    "content": `Alpha cannot add, move or remove Home tiles. Explain without opening any app or view. ${homeTileInstructions()} In Apps, long press an app for Add to Home.`
+    "content": `Alpha cannot add, move or remove Home tiles. Explain without opening any app or view. On Android Launcher3 the owner uses the Apps list. ${homeTileInstructions("", "launcher")} Classic Alpha Home has an Add to Home button. ${homeTileInstructions()} In Apps, long press an app for Add to Home.`
   }
 ];
 
