@@ -108,6 +108,9 @@ describe("Home on a phone", () => {
       waiting.tell("Notes", "1 shared");
     });
     expect([button("Inbox3 unread") !== undefined, button("Telegram") !== undefined, button("Slack") !== undefined, button("Wallet") !== undefined, button("Notes") !== undefined]).toEqual([true, true, true, false, true]);
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    expect(seeScreen(document)?.controls.find(({ element }) => element === tileButton("view:Inbox"))?.control)
+      .toEqual({ role: "button", label: "Inbox", value: "3 unread" });
 
     // spec/app/home/index.md, "A long press on bare Home or beside the quiet landscape Ask sheet starts editing, only on the phone and once the tiles are read"
     await drawn(() => button("Notes")?.dispatchEvent(pointer("pointerdown", 80, 330)));
