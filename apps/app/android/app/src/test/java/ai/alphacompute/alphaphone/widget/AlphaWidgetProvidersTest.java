@@ -3,6 +3,7 @@ package ai.alphacompute.alphaphone.widget;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.BuildConfig;
@@ -86,6 +87,32 @@ public final class AlphaWidgetProvidersTest {
         AlphaCommsWidgetProvider.updateSummary(app, null, null);
         assertFalse(cache.contains("comms_summary_headline"));
         assertEquals(0, cache.getInt("comms_unread_count", -1));
+    }
+
+    // spec/app/home/cards.md, "Story: Open my day from a card"
+    @Test
+    public void namedCommsSummaryOpensOnlyItsTrustedAvailableAppAndNeverPassesPreviewData() {
+        for (var source : AlphaCommsWidgetProvider.Source.values()) {
+            var key = source.name().toLowerCase(Locale.ROOT);
+            var appName = Character.toUpperCase(key.charAt(0)) + key.substring(1);
+            AlphaCommsWidgetProvider.updateSummary(app, appName + ": Private", "Preview", 1, "Live", source);
+            var target = AlphaCommsWidgetProvider.resolveTarget(cache, pkg -> true, activity -> true);
+            assertEquals("ai.alphacompute.native." + key, target.packageName());
+            assertEquals("ai.alphacompute.nativeapp." + key + "." + appName + "Activity", target.className());
+            var intent = AlphaWidgetTheme.buildActivityIntent(target);
+            assertEquals(Intent.ACTION_MAIN, intent.getAction());
+            assertNull(intent.getData());
+            assertFalse(intent.hasExtra("messageId"));
+            assertFalse(intent.hasExtra("conversationId"));
+            assertEquals(AlphaWidgetTheme.NATIVE_MESSAGES_PACKAGE, AlphaCommsWidgetProvider.resolveTarget(
+                cache, AlphaWidgetTheme.NATIVE_MESSAGES_PACKAGE::equals, activity -> true
+            ).packageName());
+            assertEquals(AlphaWidgetTheme.NATIVE_MESSAGES_PACKAGE,
+                AlphaCommsWidgetProvider.resolveTarget(cache, pkg -> true, activity -> false).packageName());
+        }
+        AlphaCommsWidgetProvider.updateSummary(app, "Signal: an ordinary label", "Mixed", 2, "Partial");
+        assertEquals(AlphaWidgetTheme.NATIVE_MESSAGES_PACKAGE,
+            AlphaCommsWidgetProvider.resolveTarget(cache, pkg -> true, activity -> true).packageName());
     }
 
     @Test
