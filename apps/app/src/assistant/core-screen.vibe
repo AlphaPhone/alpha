@@ -3,7 +3,7 @@
 import { ConversationRecord, NOT_DISPATCHED, TurnController, encodeTurnContext, learnPeer, mayRunDirectly, notLearned, readOperation, sendsOptionalFields, statusRead, type ExecutorCall, type TurnResult } from "@elizaos/agent"
 import { Agent, choicesDocument, getNativeScreen, isCloudFundsRefusal, performNativeScreenAction, preferenceKeys, relayedAgent, type NativeScreenAction } from "../platform/index.vibe"
 import { coreScreenEnrollment, proposedReview } from "./media-review.vibe"
-import { nativeScreenShown, screenRunNow, screenVisit, screenWords, type ScreenOperation } from "./screen-control.vibe"
+import { nativePressTarget, nativeScreenShown, screenRunNow, screenVisit, screenWords, type ScreenOperation } from "./screen-control.vibe"
 
 module native {
   import { registerPlugin } from "@capacitor/core"
@@ -105,13 +105,8 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   const captured = nativeScreenShown(offer, offer.view, offer.revision, false, true)
   const visit = screenVisit(captured, input.text)
   if (captured === undefined || visit === undefined) return { kind: "unavailable" } as const
-  const lens = offer.view === "camera" && offer.layer === "camera-mode"
-    ? /^(?:please )?(?:press|tap|click) (switch to (?:front|back) camera)[.!]?$/iu.exec(input.text.trim())?.[1]?.toLowerCase()
-    : undefined
-  if (lens !== undefined && !offer.controls.some(({ role, label, disabled }, index) =>
-    role === "button" && label.toLowerCase() === lens && !disabled && offer.actionable?.includes(index) !== false)) {
-    return (try tryPromise(current)) ? screenControlUnavailable : screenNoLongerCurrent
-  }
+  const target = nativePressTarget(offer, input.text)
+  if (target === "unavailable") return (try tryPromise(current)) ? screenControlUnavailable : screenNoLongerCurrent
   const peerStatus = tryPromise(() => runtime.request("/api/status")) catch () => undefined
   const peer = statusRead(peerStatus)
   if (!sendsOptionalFields(learnPeer(notLearned, peer), peer)) return { kind: "failed", failureKind: "peer_unavailable" } as const
@@ -163,6 +158,7 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   }
   if (!(try tryPromise(current)) || proposal.expiresAt <= (try Clock.currentTimeMillis)) return screenNoLongerCurrent
   const operation = proposal.operation
+  if (target && (operation.type !== "screen_press" || operation.label !== target.label)) return screenControlUnavailable
   const needsPreparation = operation.type === "screen_press" && offer.reviewable?.some((index) => {
     const control = offer.controls[index]
     return control?.role === "button" && control.label === operation.label && control.consequence !== undefined && !control.disabled

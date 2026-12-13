@@ -893,13 +893,15 @@ const draftEditors = {
 } as const;
 type DraftApp = (typeof draftEditors)[keyof typeof draftEditors]["app"];
 type UnlinkedApp = "Signal" | "Slack" | "Telegram";
-type LiveApp = DraftApp | UnlinkedApp | "Assistant" | "Browser" | "Camera" | "Clock" | "Files" | "Inbox" | "Maps" | "Notes" | "Phone" | "Photos" | "Settings" | "Wallet" | "Workflows";
+type LiveApp = DraftApp | UnlinkedApp | "Assistant" | "Browser" | "Camera" | "Clock" | "Files" | "HUD" | "Inbox" | "Maps" | "Notes" | "Phone" | "Photos" | "Settings" | "Wallet" | "Workflows";
 
-const nativePackage = (app: LiveApp) => app === "Settings" ? "ai.alphacompute.os.settings" : "ai.alphacompute.native." + app.toLowerCase();
+const nativePackage = (app: LiveApp) => app === "Settings" ? "ai.alphacompute.os.settings"
+  : app === "HUD" ? "ai.alphacompute.os.overlay" : "ai.alphacompute.native." + app.toLowerCase();
 
 async function inFront(adb: Adb, app: LiveApp) {
   const top = await adb.shell("dumpsys activity activities | grep -m 1 topResumedActivity=");
   const component = nativePackage(app) + (app === "Settings" ? "/.AlphaSettingsHubActivity"
+    : app === "HUD" ? "/.AlphaPhoneUseHudActivity"
     : "/ai.alphacompute.nativeapp." + app.toLowerCase() + "." + app + "Activity");
   return top.includes(" u0 " + component + " ");
 }
@@ -1261,7 +1263,7 @@ export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }
 async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion }: LiveJourney, ctx: CliContext): Promise<NativeOutcome> {
   const { adb } = phone;
   const stage = (step: LiveStep) => step.shownPrompt ?? (step.privateDraft || step.review ? "the draft request" : step.prompt);
-  let recordTyping = !(app in unlinked);
+  let recordTyping = !(app in unlinked) && app !== "HUD";
   const readCore = () => liveWindow(adb, ALPHA_PACKAGE);
   const keyboardFrame = async () => visibleKeyboardFrame(await adb.shell("dumpsys window displays"));
   const gestures = async () => (await adb.shell("cmd overlay lookup --user current android android:integer/config_navBarInteractionMode")).trim() === "2";
@@ -1402,6 +1404,9 @@ const practiceStep = ({ selectedDate }: LiveWindow): LiveStep => {
 
 const emptyReminders: Matches = ({ has, labels }) => has("New reminder") && has("Today") && has("Scheduled") && !has("Save")
   && labels.filter((text) => text === "0").length >= 5 && !labels.some((text) => /^[1-9]\d*$/.test(text));
+const restingReminders: Matches = (ui) => emptyReminders(ui) && ui.has("New list") && ui.aboveDock("Reminders")
+  && ui.buttonEnabled("Reminders", "0") === true && ui.field?.description === "Search reminders"
+  && ui.field.text === "" && ui.field.attrs.includes('focused="false"');
 const blankBrowser: Matches = ({ has, field }) => field?.text === "" && field.description === "Search Google or type a URL"
   && has("Menu") && !has("Back to page") && !has("Close menu");
 const addressDraft = (value: string): Matches => ({ has, field }) => field?.text === value && (field.description === "Address" || has("Address"))
@@ -1481,6 +1486,10 @@ const notesOptions: LiveStep = {
 const emptyTrash: Matches = ({ aboveDock, has }) =>
   aboveDock("Close recently deleted") && aboveDock("No recently deleted notes.") && !has("Empty");
 const fileTools: Matches = ({ has }) => has("Filter files") && has("New folder") && has("Open a file") && has("Scan document");
+const filesHome: Matches = ({ has, fields }) => has("Files tools") && has("All files") && has("Internal storage")
+  && fields.length === 0 && !has("Filter files") && !has("Close filter");
+const filesFilter = (query: string): Matches => ({ has, field }) => field?.description === "Search files"
+  && field.text === query && has("Close filter") && has("Clear filter") === (query !== "");
 const signedOutInbox: Matches = ({ has, fields }) => fields.length === 0 && has("Inbox") && has("Sign in to Alpha")
   && has("Gmail reaches Alpha through your Alpha account.") && has("Sign in") && has("Try again");
 const emptyWallet: Matches = ({ has, fields }) => fields.length === 0 && has("Crypto") && has("Passes & Cards") && has("Refresh wallet")
@@ -1499,7 +1508,8 @@ const readyPhoto: Matches = ({ has, buttonEnabled }) => buttonEnabled("Take phot
   && !has("Dismiss detected code") && !has("No camera hardware detected on this device");
 const dualLensPhoto: Matches = (ui) => readyPhoto(ui) && ui.has("Switch camera");
 const photoTimer = (setting: string): Matches => (ui) => readyPhoto(ui) && ui.buttonEnabled("Timer: " + setting, setting) === true;
-const mapWith = (next: "Light map" | "Dark map"): Matches => ({ has, field }) => field?.text === ""
+const mapWith = (next: "Light map" | "Dark map", query = ""): Matches => ({ has, field }) =>
+  field?.description === "Search" && field.text === query && has("Clear search") === (query !== "")
   && has("Zoom in") && has("Zoom out") && has(next) && !has(next === "Dark map" ? "Light map" : "Dark map");
 
 const unlinked: Record<UnlinkedApp, Matches> = {
@@ -1519,7 +1529,32 @@ function withheldSetup(app: UnlinkedApp): LiveJourney {
   };
 }
 
+const idleHud = (pane: "phone" | "collapsed" | "digest"): Matches => ({ has, fields, buttonEnabled }) => {
+  if (fields.length || !has("Phone Use - Idle") || !has("No active Phone Use lease") || !has("Close HUD")
+    || ["Stop", "Take Over", "Resume", "Could not refresh Phone Use status."].some(has)) return false;
+  const phone = has("No active Phone Use session");
+  if (["Partial digest", "Notification feed unavailable", "Loading notifications", "Alpha Core is not connected"].some(has)) return false;
+  const digest = has("Notification digest") && has("Local filtering");
+  if (pane === "collapsed") return buttonEnabled("Expand HUD sheet") === true
+    && !has("Collapse HUD sheet") && !has("Phone Use") && !has("Digest") && !phone && !digest;
+  return !has("Expand HUD sheet") && buttonEnabled("Collapse HUD sheet") === true && has("Phone Use") && has("Digest")
+    && buttonEnabled(pane === "phone" ? "Digest" : "Phone Use") === true && phone === (pane === "phone") && digest === (pane === "digest");
+};
+
 export const liveJourneys: readonly LiveJourney[] = [
+  {
+    id: "live-hud-navigation", app: "HUD", criterion: "Ask Alpha reads only the idle HUD controls, changes tabs, collapses and reopens Digest, then returns to Phone Use",
+    initial: idleHud("phone"),
+    steps: [
+      { prompt: "What controls are visible", reply: /^Phone Use\s+Visible controls include Digest, Collapse HUD sheet\.$/u, after: idleHud("phone") },
+      { prompt: "Press Digest", reply: /^Done\.$/u, after: idleHud("digest") },
+      { prompt: "What controls are available", reply: /^Digest\s+Visible controls include Phone Use, Collapse HUD sheet\.$/u, after: idleHud("digest") },
+      { prompt: "Press Collapse HUD sheet", reply: /^Done\.$/u, after: idleHud("collapsed") },
+      { prompt: "What controls are visible right now", reply: /^Phone Use HUD\s+Visible controls include Expand HUD sheet\.$/u, after: idleHud("collapsed") },
+      { prompt: "Press Expand HUD sheet", reply: /^Done\.$/u, after: idleHud("digest") },
+      { prompt: "Press Phone Use", reply: /^Done\.$/u, after: idleHud("phone") },
+    ],
+  },
   withheldSetup("Signal"),
   withheldSetup("Slack"),
   withheldSetup("Telegram"),
@@ -1567,12 +1602,14 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
-    id: "live-maps-style", app: "Maps", criterion: "Ask Alpha identifies the map, switches to the light map and restores the dark map",
+    id: "live-maps-style", app: "Maps", criterion: "Ask Alpha identifies the map, changes and restores its style, then fills and clears Search without submitting",
     initial: mapWith("Light map"),
     steps: [
       { prompt: "What controls are visible", reply: /^Maps\s+Visible controls include (?=.*Zoom in)(?=.*Light map)/u, after: mapWith("Light map") },
       { prompt: "Press Light map", reply: /^Done\.$/, after: mapWith("Dark map") },
       { prompt: "Press Dark map", reply: /^Done\.$/, after: mapWith("Light map") },
+      { prompt: "Fill Search with Orchid", reply: /^Done\.$/, after: mapWith("Light map", "Orchid") },
+      { prompt: "Press Clear search", reply: /^Done\.$/, after: mapWith("Light map") },
     ],
   },
   {
@@ -1624,11 +1661,16 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
-    id: "live-files-tools", app: "Files", criterion: "Ask Alpha opens Files tools and identifies the menu without selecting a file",
-    initial: ({ has }) => has("Files tools") && has("All files") && has("Internal storage") && !has("Filter files"),
+    id: "live-files-tools", app: "Files", criterion: "Ask Alpha reads Files tools, fills and clears Search files and closes the filter without opening a file",
+    initial: filesHome,
     steps: [
       { prompt: "Press Files tools", reply: /^Done\.$/, after: fileTools },
       { prompt: "What controls are visible", reply: /^Files tools\s+Visible controls include (?=.*Filter files)(?=.*New folder)/u, after: fileTools },
+      { prompt: "Press Filter files", reply: /^Done\.$/, after: filesFilter("") },
+      { prompt: "What controls are visible", reply: /^Filter files\s+Visible controls include (?=.*Search files)(?=.*Close filter)/u, after: filesFilter("") },
+      { prompt: "Fill Search files with Orchid", reply: /^Done\.$/, after: filesFilter("Orchid") },
+      { prompt: "Press Clear filter", reply: /^Done\.$/, after: filesFilter("") },
+      { prompt: "Press Close filter", reply: /^Done\.$/, after: filesHome },
     ],
   },
   {
@@ -1830,9 +1872,9 @@ export const liveJourneys: readonly LiveJourney[] = [
   {
     id: "live-reminders-list", app: "Reminders",
     criterion: "Ask Alpha opens the default list, reads the current sort and priority, shows completed reminders and restores the filter",
-    initial: (ui) => emptyReminders(ui) && ui.has("New list") && ui.has("Reminders"),
+    initial: restingReminders,
     steps: [
-      { prompt: "What controls are visible", reply: /^Reminders\s+Visible controls include [^\n]*\bReminders\b/u, after: emptyReminders },
+      { prompt: "What controls are visible", reply: /^Reminders\s+Visible controls include [^\n]*\bReminders\b/u, after: restingReminders },
       { prompt: "Press Reminders", reply: /^Done\.$/, after: emptyReminderList },
       { prompt: "What controls are available", reply: /^Reminders\s+Visible controls include (?=.*Sort and filter)(?=.*New reminder\.\.\.)/u, after: emptyReminderList },
       { prompt: "Press Sort and filter", reply: /^Done\.$/, after: reminderFilters(false) },
@@ -1899,16 +1941,16 @@ export const liveJourneys: readonly LiveJourney[] = [
 
 /** Walks the chosen criteria on the phone, one after another, and writes report.json beside their screenshots. */
 export async function runQaNative(flags: FlagValues<typeof nativeFlags>, ctx: CliContext): Promise<CommandResult<NativeReport>> {
-  const phoneFound = await pickSerial(flags.serial);
-  if ("refused" in phoneFound) return { ok: false, ...(phoneFound.usage ? { exitCode: 2 } : {}), message: phoneFound.refused };
-  const { serial } = phoneFound;
   const replyMs = Number(flags.timeout ?? "120") * 1000;
   if (!Number.isFinite(replyMs) || replyMs <= 0) return { ok: false, exitCode: 2, message: `--timeout takes seconds, not "${String(flags.timeout)}".` };
   const wanted = flags.only?.split(",").map((one) => one.trim()).filter((one) => one !== "");
   const live = liveJourneys.find((journey) => wanted?.includes(journey.id));
-  if (live && (flags.only !== live.id || flags["skip-agent"] || !flags.serial || !/^emulator-\d+$/.test(serial))) {
+  if (live && (flags.only !== live.id || flags["skip-agent"] || !flags.serial || !/^emulator-\d+$/.test(flags.serial))) {
     return { ok: false, exitCode: 2, message: `Use --only ${live.id} with --serial emulator-<port> on a disposable API 36 emulator and the live agent enabled.` };
   }
+  const phoneFound = await pickSerial(flags.serial);
+  if ("refused" in phoneFound) return { ok: false, ...(phoneFound.usage ? { exitCode: 2 } : {}), message: phoneFound.refused };
+  const { serial } = phoneFound;
   const criteria: readonly NativeCriterion[] = live
     ? [{ id: live.id, criterion: live.criterion, needsAgent: true, run: (phone) => walkLive(phone, live, ctx) }]
     : NATIVE_CRITERIA;

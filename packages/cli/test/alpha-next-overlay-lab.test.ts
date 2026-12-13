@@ -1234,11 +1234,38 @@ test('live journeys distinguish missing Files access and the opposite map style 
   expect(initialBlocker("Files", files(access))).toBeUndefined();
   expect(initialBlocker("Files", files(access + liveNode("Allow all files access")))).toContain("access screen");
   expect(initialBlocker("Files", files(liveNode("Files tools") + liveNode("Internal storage")))).toBeUndefined();
+  const filled = liveStep("files-tools", -3);
+  const clear = liveNode("Clear filter") + liveNode("Close filter");
+  expect(filled.after(files(liveNode("Orchid") + clear))).toBe(false);
+  expect(filled.after(files(liveField("", "Orchid") + clear))).toBe(false);
+  expect(filled.after(files(liveField("Search files", "Orchid") + clear))).toBe(true);
+  const cleared = liveStep("files-tools", -2);
+  expect(cleared.after(files(liveNode("Search files") + liveField("") + liveNode("Close filter")))).toBe(false);
+  expect(cleared.after(files(liveField("Search files") + liveNode("Close filter")))).toBe(true);
   const map = (next: string, search = "") => liveUi("ai.alphacompute.native.maps",
     liveField("Search", search) + liveNode("Zoom in") + liveNode("Zoom out") + liveNode(next));
   expect(initialBlocker("Maps", map("Dark map"))).toContain("light style");
   expect(initialBlocker("Maps", map("Dark map", "Paris"))).toBeUndefined();
   expect(initialBlocker("Maps", map("Light map"))).toBeUndefined();
+  const query = liveStep("maps-style", -2);
+  expect(query.after(map("Light map", "Orchid"))).toBe(false);
+  expect(query.after(liveUi("ai.alphacompute.native.maps", liveField("Search", "Orchid")
+    + ["Light map", "Zoom in", "Zoom out", "Clear search"].map((name) => liveNode(name)).join("")))).toBe(true);
+
+  const hud = (pane: "phone" | "digest" | "collapsed", extra = "") => liveUi("ai.alphacompute.os.overlay",
+    liveNode("Phone Use - Idle") + liveNode("No active Phone Use lease") + liveNode("Close HUD")
+      + liveNode("", `content-desc="${pane === "collapsed" ? "Expand" : "Collapse"} HUD sheet" enabled="true" clickable="true"`, "Button")
+      + (pane === "collapsed" ? "" : liveNode("Phone Use", `enabled="true" clickable="${pane === "digest"}"`, "Button")
+        + liveNode("Digest", `enabled="true" clickable="${pane === "phone"}"`, "Button")
+        + (pane === "phone" ? liveNode("No active Phone Use session") : liveNode("Notification digest") + liveNode("Local filtering")))
+      + extra);
+  const digest = liveStep("hud-navigation", 2);
+  expect(digest.after(hud("digest", liveNode("Private note")))).toBe(true);
+  expect(digest.after(hud("digest", liveNode("Loading notifications")))).toBe(false);
+  expect(digest.after(hud("digest", liveNode("Stop")))).toBe(false);
+  expect(digest.after(hud("phone"))).toBe(false);
+  expect(digest.reply.test("Digest\n\nVisible controls include Phone Use, Collapse HUD sheet.\nPrivate note")).toBe(false);
+  expect(liveStep("hud-navigation", 3).after(hud("collapsed", liveNode("Digest")))).toBe(false);
 
   const searchReminders = liveJourneys.find((entry) => entry.id === "live-reminders-search");
   const overview = (source: string) => liveUi("ai.alphacompute.native.reminders", liveField("Search reminders") + source
@@ -1249,6 +1276,17 @@ test('live journeys distinguish missing Files access and the opposite map style 
   expect(searchReminders?.initial(overview(sourceButton("This device") + sourceButton("Alpha")))).toBe(false);
   expect(searchReminders?.initial(overview(liveNode("Alert source, This device")))).toBe(false);
 
+  const resting = (focused: boolean, enabled: boolean) => liveUi("ai.alphacompute.native.reminders",
+    liveNode("", `content-desc="Search reminders" enabled="true" focused="${focused}"`, "EditText")
+      + ["New reminder", "New list", "Today", "Scheduled", "0", "0", "0", "0", "0"].map((label) => liveNode(label)).join("")
+      + `<node bounds="[22,737][518,829]" enabled="${enabled}" clickable="true">`
+      + '<node class="android.widget.TextView" bounds="[110,767][482,799]" text="Reminders" clickable="false"/>'
+      + '<node class="android.widget.TextView" bounds="[482,772][493,795]" text="0" clickable="false"/></node>',
+    undefined, { window: { top: 1050, bottom: 1140, left: 0, right: 540 }, density: 1.375 });
+  const beforePress = liveStep("reminders-list", 0);
+  expect(beforePress.after(resting(false, true))).toBe(true);
+  expect(beforePress.after(resting(true, true))).toBe(false);
+  expect(beforePress.after(resting(false, false))).toBe(false);
   const list = liveStep("reminders-list", 2);
   const reminders = (text: string, extra = "") => liveUi("ai.alphacompute.native.reminders",
     liveNode("Reminders") + liveNode("Back") + liveNode("Sort and filter") + liveNode("All clear") + liveField("New reminder...", text) + extra);

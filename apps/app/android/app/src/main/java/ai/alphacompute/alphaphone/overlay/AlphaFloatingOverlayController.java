@@ -783,6 +783,7 @@ public final class AlphaFloatingOverlayController implements
     private TypedTurn typedTurn;
     private RetryScope recoveredDraft;
     private TextView voiceInterimBubble;
+    private TextView stopNotice;
     private final List<MessageEntry> messageEntries = new ArrayList<>();
     private final List<AlphaOverlayAttachments.AttachmentItem> pendingAttachments = new ArrayList<>();
     private String quotedMessageText = "";
@@ -1908,11 +1909,11 @@ public final class AlphaFloatingOverlayController implements
      * turn joins {@code conversation}, and the words that app had heard so far open what the owner says next.
      */
     void continueVoiceFromHandoff(String source, String conversation, String heardBefore, boolean fresh, BooleanSupplier current) {
-        continueVoiceFromHandoff(source, conversation, heardBefore, fresh, null, current, current);
+        continueVoiceFromHandoff(source, conversation, heardBefore, fresh, null, false, current, current);
     }
 
     void continueVoiceFromHandoff(String source, String conversation, String heardBefore, boolean fresh,
-        ResultReceiver finalWords, BooleanSupplier current, BooleanSupplier sameOwner) {
+        ResultReceiver finalWords, boolean muteSpeaker, BooleanSupplier current, BooleanSupplier sameOwner) {
         if (!BuildConfig.ALPHA_CORE_HEADLESS || isDeviceLocked() || pendingVoiceHandoff != null || chatClient.isVoiceActivityActive()) {
             AlphaVoiceContinuation.decline(finalWords);
             return;
@@ -1931,7 +1932,7 @@ public final class AlphaFloatingOverlayController implements
             if (replace) startNewChatFromOverlay();
             if (rootView == null) ensureWindowAttached(true);
             if (rootView != null && mode != Mode.SHEET) setMode(Mode.VOICE_ACTIVE);
-            chatClient.continueHandedOffVoice(conversation, heardBefore, this::deliverAmbientVoice, finalWords,
+            chatClient.continueHandedOffVoice(conversation, heardBefore, this::deliverAmbientVoice, finalWords, muteSpeaker,
                 () -> !isDeviceLocked() && !isSensitiveHidden() && sameOwner.getAsBoolean(),
                 AlphaVoiceContinuation.OVERLAY_DRAFT.equals(source));
         };
@@ -4488,6 +4489,7 @@ public final class AlphaFloatingOverlayController implements
         leasePromptText = null;
         messagesScroll = null;
         messagesList = null;
+        stopNotice = null;
         inputField = null;
         sendButton = null;
         activeAssistantBubble = null;
@@ -6506,6 +6508,7 @@ public final class AlphaFloatingOverlayController implements
         typedTurn = null;
         activeTurnDraft = null;
         messageEntries.clear();
+        stopNotice = null;
         if (messagesList != null) {
             messagesList.removeAllViews();
             scrollToLatestMessage();
@@ -8272,6 +8275,14 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
+    private void clearStopNotice() {
+        if (stopNotice == null) return;
+        if (messagesList != null) messagesList.removeView(stopNotice);
+        stopNotice = null;
+    }
+
+    // spec/app/assistant/index.md, "Story: Stop a reply"
+    // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
     private void cancelActiveTurnAndResetUi() {
         uiTurnEpoch.incrementAndGet();
         chatClient.cancelActiveTurn();
@@ -8279,16 +8290,29 @@ public final class AlphaFloatingOverlayController implements
         turnInFlight = false;
         activeTurnDraft = null;
         finishCoreScreenReview();
-        if (activeAssistantBubble != null) {
-            clearAssistantProgress(activeAssistantEntry);
-            activeAssistantBubble.setShimmerActive(false, false);
-            activeAssistantBubble.setText("Stopped.");
-            activeAssistantBubble.setTextColor(activePalette.secondary());
-            if (activeAssistantEntry != null) {
-                activeAssistantEntry.text = "Stopped.";
+        MessageEntry entry = activeAssistantEntry;
+        activeAssistantBubble = null;
+        activeAssistantEntry = null;
+        if (entry != null && messagesList != null) {
+            clearAssistantProgress(entry);
+            entry.bubble.setShimmerActive(false, false);
+            String shown = entry.hasReplyText ? AlphaOverlayRichText.parse(entry.text, true).displayMarkdown() : "";
+            if (shown.isBlank()) {
+                if (entry.id.equals(expandedActionsMessageId)) closeExpandedMessageActions();
+                messageEntries.remove(entry);
+                messagesList.removeView(entry.container);
+            } else {
+                renderAssistantEntry(entry, shown, false);
             }
-            activeAssistantBubble = null;
-            activeAssistantEntry = null;
+            clearStopNotice();
+            stopNotice = new TextView(messagesList.getContext());
+            stopNotice.setTextColor(activePalette.secondary());
+            stopNotice.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            stopNotice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            stopNotice.setPadding(0, 0, 0, dp(12));
+            messagesList.addView(stopNotice);
+            stopNotice.setText("Couldn’t confirm the reply stopped. Check this chat later.");
+            scrollToLatestMessage();
         }
         updateComposerActionButton();
         updateSheetComposerMode();
@@ -8447,7 +8471,8 @@ public final class AlphaFloatingOverlayController implements
                 var observation = shown == null ? null : shown.metadata().optJSONObject("observation");
                 boolean available = observation != null && "browser".equals(observation.optString("view"))
                     && shown.current().getAsBoolean() && !shown.summary().isBlank();
-                showLocalAssistantReply(available ? shown.summary() : "Browser controls aren’t available on this screen.", speakReply);
+                showLocalAssistantReply(available ? AlphaNativeScreen.screenReadReply(text, shown.summary())
+                    : "Browser controls aren’t available on this screen.", speakReply);
             });
         } else {
             assist.browserControl(command, live, reply -> showLocalAssistantReply(reply, speakReply));
@@ -8475,7 +8500,7 @@ public final class AlphaFloatingOverlayController implements
             long revision = composerRevision;
             assist.localAssistantControl(command,
                 () -> currentComposer(visit) && seeScreenEnabled && revision == composerRevision,
-                text -> showLocalAssistantReply(text, speakReply));
+                text -> showLocalAssistantReply(AlphaNativeScreen.screenReadReply(request, text), speakReply));
         }
         return true;
     }
@@ -8647,6 +8672,7 @@ public final class AlphaFloatingOverlayController implements
         List<AlphaOverlayAttachments.AttachmentItem> attachments
     ) {
         if (messagesList == null) return null;
+        if (user || thinking) clearStopNotice();
         Context ctx = messagesList.getContext();
         String id = "msg-" + UUID.randomUUID();
         String safeText = text == null ? "" : text;
@@ -9276,6 +9302,7 @@ public final class AlphaFloatingOverlayController implements
         if (target == null || messagesList == null) return;
         int idx = messageEntries.indexOf(target);
         if (idx < 0) return;
+        clearStopNotice();
         uiTurnEpoch.incrementAndGet();
         closeExpandedMessageActions();
         clearQuoteAndEditState();

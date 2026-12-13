@@ -342,8 +342,13 @@ class ScreenshotAttachmentPromptTest {
         val failed = runBlocking {
             AssistSheetReducer.executeChatTurn(attached, failingTransport, rawPrompt = "")
         }
-        assertEquals(1, failed.attachedScreenshots.size)
-        assertEquals("shot-1", failed.attachedScreenshots.single().id)
+        assertTrue(failed.attachedScreenshots.isEmpty())
+        val restored = requireNotNull(AssistSheetReducer.prepareRetryTurn(failed, failed.turns.single().id))
+        assertEquals("shot-1", restored.attachedScreenshots.single().id)
+        assertTrue(restored.turns.isEmpty())
+        assertEquals(failed.turns.single().userPrompt, restored.composerText)
+        val newDraft = failed.copy(attachedScreenshots = listOf(sampleAttachment("other")))
+        assertTrue(AssistSheetReducer.prepareRetryTurn(newDraft, failed.turns.single().id) == null)
         assertTrue(failed.turns.single().isError)
         assertEquals("Vision engine busy.", failed.statusMessage)
     }

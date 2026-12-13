@@ -624,7 +624,8 @@ public final class AlphaOverlayErrorUxTest {
         ChannelPolicy policy = new ChannelPolicy();
         assertTrue(policy.loadRouteTable(
             ChannelPolicy.CallerKind.RENDERER,
-            "[{\"method\":\"POST\",\"path\":\"/api/conversations\",\"stream\":false},"
+            "[{\"method\":\"GET\",\"path\":\"/api/conversations\",\"stream\":false},"
+                + "{\"method\":\"POST\",\"path\":\"/api/conversations\",\"stream\":false},"
                 + "{\"method\":\"POST\",\"path\":\"/api/conversations/conv-ux/messages/stream\",\"stream\":true}]"
         ));
         AgentSocketClient socket = new AgentSocketClient(path -> new AgentSocketClient.Link() {
@@ -641,7 +642,9 @@ public final class AlphaOverlayErrorUxTest {
                     JSONObject payload = req.getJSONObject("payload");
                     String reqPath = payload.getString("path");
                     if ("/api/conversations".equals(reqPath)) {
-                        String body = "{\"conversation\":{\"id\":\"conv-ux\",\"roomId\":\"room-ux\"}}";
+                        String body = "GET".equals(payload.getString("method"))
+                            ? "{\"conversations\":[]}"
+                            : "{\"conversation\":{\"id\":\"conv-ux\",\"roomId\":\"room-ux\"}}";
                         JSONObject result = new JSONObject()
                             .put("status", 200)
                             .put("bodyBase64", Base64.getEncoder().encodeToString(body.getBytes(StandardCharsets.UTF_8)));

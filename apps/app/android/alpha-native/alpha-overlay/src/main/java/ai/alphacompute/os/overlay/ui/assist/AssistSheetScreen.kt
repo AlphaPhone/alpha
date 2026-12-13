@@ -1,5 +1,6 @@
 package ai.alphacompute.os.overlay.ui.assist
 
+import ai.alphacompute.nativeapp.common.ui.rememberComposerInput
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
@@ -73,8 +74,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -153,6 +156,7 @@ fun AssistSheetScreen(
     onRetryTurn: (Int) -> Unit = {},
     onOpenSettings: (AlphaOverlayBrokerProtocol.ChatFailureAction) -> Unit = {},
     modifier: Modifier = Modifier,
+    editorVisit: Any? = null,
 ) {
     val statusColors = LocalAlphaOverlayStatusColors.current
     val tokens = LocalAlphaOverlayDockTokens.current
@@ -529,9 +533,8 @@ fun AssistSheetScreen(
                                         onFork = onForkFromTurn.takeIf { state.canSwitchChat && !turn.isError && !turn.isLocal && !turn.isPending },
                                         onOpenCard = onOpenCard,
                                         onSelectChoice = onSelectChoice,
-                                        onRetryTurn = { turnId ->
-                                            dismissKeyboard()
-                                            onRetryTurn(turnId)
+                                        onRetryTurn = onRetryTurn.takeIf {
+                                            state.canSwitchChat && !state.attachSheetOpen && state.voicePartialTranscript.isEmpty()
                                         },
                                         onOpenSettings = onOpenSettings,
                                     )
@@ -557,6 +560,15 @@ fun AssistSheetScreen(
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
+
+                    state.composerNotice?.let { notice ->
+                        Text(
+                            text = notice,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.muted,
+                            modifier = Modifier.padding(bottom = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                    }
 
                     val explicitPageContext = state.activeContext?.takeIf {
                         !it.webUri.isNullOrBlank() && !it.isSensitive
@@ -623,6 +635,7 @@ fun AssistSheetScreen(
                             )
                         } else {
                             OgComposerRow(
+                                editorVisit = editorVisit,
                                 value = state.composerText,
                                 hasAttachments = state.attachedScreenshots.isNotEmpty(),
                                 canAttachMore = state.canAttachMore,
@@ -1020,7 +1033,7 @@ private fun AssistTurnSection(
     onFork: ((turnId: Int, includeAssistantReply: Boolean) -> Unit)?,
     onOpenCard: (OverlayCardSpec) -> Unit,
     onSelectChoice: (String) -> Unit,
-    onRetryTurn: (Int) -> Unit,
+    onRetryTurn: ((Int) -> Unit)?,
     onOpenSettings: (AlphaOverlayBrokerProtocol.ChatFailureAction) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1214,7 +1227,7 @@ private fun AssistTurnSection(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Surface(
+                        if (turn.canRetry && onRetryTurn != null) Surface(
                             onClick = { onRetryTurn(turn.id) },
                             shape = RoundedCornerShape(18.dp),
                             color = tokens.composerSurface,
@@ -1950,6 +1963,7 @@ private fun OgVoiceDockRow(
 
 @Composable
 private fun OgComposerRow(
+    editorVisit: Any?,
     value: String,
     hasAttachments: Boolean,
     canAttachMore: Boolean,
@@ -1961,6 +1975,7 @@ private fun OgComposerRow(
     onOpenAttach: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val input = rememberComposerInput(value, onValueChange, editorVisit)
     val tokens = LocalAlphaOverlayDockTokens.current
     val canSend = (value.isNotBlank() || hasAttachments) && !isSending
 
@@ -2009,8 +2024,8 @@ private fun OgComposerRow(
                     )
                 }
                 BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
+                    value = input.value,
+                    onValueChange = input.change,
                     maxLines = 4,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = tokens.ink),
                     cursorBrush = SolidColor(tokens.accent),

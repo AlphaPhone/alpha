@@ -339,7 +339,6 @@ public class AlphaOverlayEightPolishFixesTest {
 
     @Test
     public void screenshotTileNeedsAnObservedWindowAndSurfacesSettingsNoticeWhenUnavailable() {
-        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         Shadows.shadowOf(app.getSystemService(android.os.UserManager.class)).setUserForeground(true);
         try (var activity = org.robolectric.Robolectric.buildActivity(android.app.Activity.class).setup()) {
             var owner = new AlphaAgentService.Session(5, "owner");
