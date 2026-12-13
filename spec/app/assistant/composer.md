@@ -619,6 +619,29 @@ pure def hold(c: Composer, askable: bool): Moved =
   written(true, { ...c, hold: c.hold + 1, away: Marking, editor: blankMessage, held: c.editor, draft: D::edit(c.draft), long: false })
 ```
 
+### A reply choice holds only the answer in an empty composer
+
+A button on Alpha's newest answer sends the words behind it in the
+current owner's conversation. It takes the same sending mark as Send,
+in one step. It never edits an existing draft or includes a quote,
+file, reviewed mail, transcript or page. If the message cannot leave,
+the words come back as for any send, and the question becomes available
+again once the composer is empty. An uncertain send stays taken.
+
+```quint
+pure def canHoldAnswer(c: Composer, askable: bool): bool =
+  c.binding.owner > 0 and c.binding.conversation > 0 and c.draft.sync == D::Kept
+    and c.editor == blankMessage and not(c.unsettled)
+    and canHold({ ...c, editor: { ...blankMessage, text: true } }, askable)
+
+pure def holdAnswer(c: Composer, askable: bool): Moved =
+  hold({ ...c, editor: { ...blankMessage, text: true } }, askable)
+
+pure def stepAnAnswerUsesOnlyAnEmptySlot(before: Composer, via: str, after: Composer): bool =
+  via == "holdAnswer" implies (before.editor == blankMessage and before.draft.sync == D::Kept
+    and after.held == { ...blankMessage, text: true } and after.binding == before.binding)
+```
+
 ### A message longer than a message may hold is kept as a draft and never sent
 
 The owner is told it is too long, and Send is offered again once it is
@@ -664,7 +687,7 @@ pure def alwaysASendInHandOwnsTheSlot(c: Composer): bool =
 
 ```quint
 pure def stepEachSendTakesANewNumber(before: Composer, via: str, after: Composer): bool =
-  (before.away == Free and after.away == Marking) implies (via == "hold" and after.hold == before.hold + 1)
+  (before.away == Free and after.away == Marking) implies ((via == "hold" or via == "holdAnswer") and after.hold == before.hold + 1)
 ```
 
 ### A message that left is committed: the slot is cleared of it and what the owner typed since stays
@@ -701,7 +724,7 @@ marked after a restart, must be reviewed first.
 
 ```quint
 pure def stepNoSendStartsOverAMark(before: Composer, via: str, after: Composer): bool =
-  via == "hold" implies not(before.marked)
+  (via == "hold" or via == "holdAnswer") implies not(before.marked)
 ```
 
 ### Every send in hand is committed or released

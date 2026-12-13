@@ -833,6 +833,66 @@ it('Keeps Read aloud out of Talk and dictation (spec/app/voice/output.md, "Story
   expect(await phone.getByText("Reading aloud", { exact: true }).count()).toBe(0);
 });
 
+it.each(accountBuilds)(`Answers a named question once in %s without sending the draft (spec/app/assistant/chats.md, "Story: Act on Alpha's newest answer"; spec/app/signal/index.md, "An agent-proposed Signal send dispatches only after the owner explicitly approves a pending proposal")`, async (build) => {
+  const { action, phone, page } = await preview("assistant");
+  if (build === "native") await page.locator('[data-proto-id="proto-build"]').click();
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  const answers = action("answerQuestion");
+  const jump = async (title: RegExp) => {
+    await button("Chat actions").click();
+    await phone.getByRole("button", { name: /^Search chat/ }).click();
+    await phone.getByRole("button", { name: title }).first().click();
+  };
+  const field = phone.getByRole("textbox", { name: "Ask Alpha" });
+  const reviews = phone.locator('[data-proto-id="asst-email-draft-card"],[data-proto-id="assistant-messaging-drafts"]');
+  const signalReview = phone.locator('[data-proto-id="assistant-signal-draft"]');
+  const original = await signalReview.allTextContents();
+  expect(original).toHaveLength(build === "launcher" ? 1 : 0);
+  expect(await reviews.count()).toBe(2);
+  await jump(/^Q2 design review prep/);
+  expect(await reviews.count()).toBe(0);
+  expect(await signalReview.count()).toBe(0);
+  expect(await answers.allTextContents()).toEqual(["Themes", "Voice", "Home"]);
+  for (const text of ["My draft", "   "]) {
+    await field.fill(text);
+    expect(await answers.and(button("Themes")).isDisabled()).toBe(true);
+    expect(await field.inputValue()).toBe(text);
+  }
+  await field.fill("");
+  await button("Chat actions").click();
+  await phone.getByRole("button", { name: /^Attach media/ }).click();
+  await button("Whiteboard_Q2.jpg").click();
+  await button("Attach (1)").click();
+  expect(await answers.count()).toBe(0);
+  await button("Clear Whiteboard_Q2.jpg").click();
+  await button("Talk to Alpha").click();
+  expect(await answers.count()).toBe(0);
+  await button("Stop voice conversation").click();
+  await phone.getByRole("button", { name: /Which topic should we cover first/ }).click();
+  expect(await answers.count()).toBe(0);
+  await button("Fork").click();
+  await answers.and(button("Themes")).click();
+  const transcript = phone.locator('[data-proto-id="asst-transcript"]');
+  expect(await transcript.locator(".asst-msg-wrap.user .asst-bubble-text").allTextContents())
+    .toEqual(["Pull key points from the Q2 design notes.", "Themes"]);
+  expect(await transcript.innerText()).toContain("Compare one screen across all six themes.");
+  expect(await answers.count()).toBe(0);
+  await button("Return to original").click();
+  await button("Minimize Ask Alpha").click();
+  await button("Open Ask Alpha").click();
+  expect(await transcript.innerText()).toContain("Which topic should we cover first?");
+  expect(await transcript.innerText()).not.toContain("Compare one screen");
+  expect(await answers.count()).toBe(0);
+  await field.fill("Send Signal Bring the theme samples.");
+  await field.press("Enter");
+  expect(await signalReview.innerText()).toContain("Bring the theme samples.");
+  await jump(/^Morning prep & drafts/);
+  expect(await reviews.count()).toBe(2);
+  expect(await signalReview.allTextContents()).toEqual(original);
+  await jump(/^Q2 design review prep/);
+  expect(await signalReview.innerText()).toContain("Bring the theme samples.");
+});
+
 it('Offers to send only a nonblank draft (spec/app/assistant/composer.md, "Story: Keep what I am writing")', async () => {
   const { action, phone } = await preview("assistant");
   const field = action("edit").and(phone.getByRole("textbox", { name: "Ask Alpha" }));
