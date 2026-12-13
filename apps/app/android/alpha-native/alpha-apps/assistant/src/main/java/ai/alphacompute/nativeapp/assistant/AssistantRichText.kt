@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.ipc.PlacePresentation
 import ai.alphacompute.nativeapp.common.ipc.ReplyChoice
 import android.content.Context
 import android.content.Intent
@@ -99,6 +100,7 @@ object AssistantRichTextParser {
             return ParsedAssistantReply("", "", "", emptyList(), emptyList())
         }
         val cards = mutableListOf<AssistantCardSpec>()
+        val placeResults = mutableSetOf<Map<String, Any?>>()
         val choices = mutableListOf<ReplyChoice>()
         val proseOut = StringBuilder(rawText.length)
         val rawLines = rawText.split("\n")
@@ -111,7 +113,7 @@ object AssistantRichTextParser {
             if (openFenceMarker == null) {
                 if (fence != null) {
                     if (outsideChunk.isNotEmpty()) {
-                        appendProcessedProse(outsideChunk.toString(), streaming && i == rawLines.lastIndex, proseOut, cards, choices)
+                        appendProcessedProse(outsideChunk.toString(), streaming && i == rawLines.lastIndex, proseOut, cards, choices, placeResults)
                         outsideChunk.clear()
                     }
                     openFenceMarker = fence
@@ -133,7 +135,7 @@ object AssistantRichTextParser {
         }
 
         if (outsideChunk.isNotEmpty()) {
-            appendProcessedProse(outsideChunk.toString(), streaming, proseOut, cards, choices)
+            appendProcessedProse(outsideChunk.toString(), streaming, proseOut, cards, choices, placeResults)
         }
 
         val displayMarkdown = normalizeBlankLines(proseOut.toString())
@@ -461,10 +463,11 @@ object AssistantRichTextParser {
         proseOut: StringBuilder,
         cards: MutableList<AssistantCardSpec>,
         choices: MutableList<ReplyChoice>,
+        placeResults: MutableSet<Map<String, Any?>>,
     ) {
         var cleaned = stripTurnTags(chunk, streaming)
         cleaned = stripToolCallsAndMetaBlocks(cleaned, streaming, choices)
-        cleaned = extractStructuredCards(cleaned, streaming, cards)
+        cleaned = extractStructuredCards(cleaned, streaming, cards, placeResults)
         if (cleaned.isNotEmpty()) {
             if (proseOut.isNotEmpty() && proseOut.last() != '\n' && cleaned.first() != '\n') {
                 proseOut.append('\n')
@@ -517,6 +520,7 @@ object AssistantRichTextParser {
         text: String,
         streaming: Boolean,
         outCards: MutableList<AssistantCardSpec>,
+        placeResults: MutableSet<Map<String, Any?>>,
     ): String {
         val kept = StringBuilder(text.length)
         var cursor = 0
@@ -536,7 +540,7 @@ object AssistantRichTextParser {
                 kept.append(text, cursor, openStart)
                 if (streaming) return kept.toString()
                 val remainder = text.substring(openEnd).trim()
-                val recovered = parseCardPayload(tagName, remainder)
+                val recovered = parseCardPayload(tagName, remainder, placeResults)
                 if (recovered != null) {
                     outCards += recovered
                 } else if (!remainder.startsWith("{")) {
@@ -546,7 +550,7 @@ object AssistantRichTextParser {
             }
             kept.append(text, cursor, openStart)
             val payload = text.substring(openEnd, closeMatch.range.first).trim()
-            val card = parseCardPayload(tagName, payload)
+            val card = parseCardPayload(tagName, payload, placeResults)
             if (card != null) {
                 outCards += card
             } else if (payload.isNotEmpty() && !payload.startsWith("{")) {
@@ -576,19 +580,20 @@ object AssistantRichTextParser {
         return (ticks % 2) == 1
     }
 
-    private fun parseCardPayload(tagName: String, payload: String): AssistantCardSpec? {
+    private fun parseCardPayload(tagName: String, payload: String, placeResults: MutableSet<Map<String, Any?>>): AssistantCardSpec? {
         val trimmed = payload.trim()
         if (!trimmed.startsWith("{")) return null
         val obj = PureJsonParser.parseObject(trimmed) ?: return null
         return if (tagName.equals("MAPSCARD", ignoreCase = true)) {
-            parseMapsCardObject(obj)
+            val kind = obj.optString("kind").lowercase(Locale.ROOT)
+            if ((kind == "place" || kind == "places") && !placeResults.add(obj)) return null
+            parseMapsCardObject(obj, kind)
         } else {
             parseGenericCardObject(tagName, obj)
         }
     }
 
-    private fun parseMapsCardObject(obj: Map<String, Any?>): AssistantCardSpec {
-        val kind = obj.optString("kind").lowercase(Locale.ROOT)
+    private fun parseMapsCardObject(obj: Map<String, Any?>, kind: String): AssistantCardSpec {
         val attribution = obj.optString("attribution")
         return when (kind) {
             "place" -> {
@@ -615,23 +620,14 @@ object AssistantRichTextParser {
                 val query = obj.optString("query")
                 val near = obj.optObject("near")
                 val nearName = near?.optString("name").orEmpty()
-                val title = when {
-                    query.isNotEmpty() && nearName.isNotEmpty() -> "\"$query\" near $nearName"
-                    query.isNotEmpty() -> "Places for \"$query\""
-                    else -> "Nearby places"
-                }
-                val lines = obj.optArray("places").take(5).mapNotNull { item ->
-                    val map = item as? Map<*, *> ?: return@mapNotNull null
+                val title = PlacePresentation.searchTitle(query, nearName)
+                val lines = obj.optArray("places").asSequence().distinct().mapNotNull { item ->
                     @Suppress("UNCHECKED_CAST")
-                    val typed = map as Map<String, Any?>
-                    val pName = typed.optString("name")
-                    val pAddr = typed.optString("formattedAddress", "address")
-                    when {
-                        pName.isNotEmpty() && pAddr.isNotEmpty() -> "$pName \u2022 $pAddr"
-                        pName.isNotEmpty() -> pName
-                        else -> null
-                    }
-                }
+                    val place = item as? Map<String, Any?> ?: return@mapNotNull null
+                    val name = place.optString("name").ifBlank { return@mapNotNull null }
+                    val address = PlacePresentation.shortAddress(name, place.optString("formattedAddress", "address"))
+                    if (address.isBlank()) name else "$name · $address"
+                }.take(5).toList()
                 AssistantCardSpec(
                     tagName = "MAPSCARD",
                     kind = "places",
