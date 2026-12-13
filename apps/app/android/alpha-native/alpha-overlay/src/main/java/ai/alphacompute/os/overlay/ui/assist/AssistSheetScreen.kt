@@ -1650,7 +1650,7 @@ internal fun AssistSheetInlineSearchBar(
 }
 
 @Composable
-private fun AttachMediaOverlaySheet(
+internal fun AttachMediaOverlaySheet(
     canCaptureScreenshot: Boolean,
     screenshotDisabledReason: String?,
     onDismiss: () -> Unit,
@@ -1691,7 +1691,7 @@ private fun AttachMediaOverlaySheet(
             shadowElevation = 16.dp,
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState()).padding(8.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 AttachMediaActionRow(
@@ -1749,6 +1749,7 @@ private fun AttachMediaActionRow(
             .clip(RoundedCornerShape(14.dp))
             .alpha(if (enabled) 1f else 0.45f)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
