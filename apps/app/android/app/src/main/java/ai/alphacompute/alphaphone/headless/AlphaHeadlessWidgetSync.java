@@ -8,6 +8,7 @@ import ai.alphacompute.alphaphone.InboxNoticeDelivery;
 import ai.alphacompute.alphaphone.widget.AlphaBriefWidgetProvider;
 import ai.alphacompute.alphaphone.widget.AlphaClockWidgetProvider;
 import ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider;
+import ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider.Source;
 import ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider;
 import ai.alphacompute.alphaphone.widget.AlphaMailWidgetProvider;
 import ai.alphacompute.alphaphone.widget.AlphaWidgetTheme;
@@ -38,6 +39,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -108,6 +110,13 @@ public final class AlphaHeadlessWidgetSync {
     private final LongSupplier clockMs;
     private final AtomicBoolean started = new AtomicBoolean(false);
     private static final SyncReport NO_UPDATES = new SyncReport(false, false, false, false, false);
+    private final AtomicBoolean clockQueued = new AtomicBoolean(false);
+    private final AtomicBoolean dayQueued = new AtomicBoolean(false);
+    private volatile long clockRevision;
+    private volatile long dayRevision;
+    private final AtomicBoolean commsQueued = new AtomicBoolean(false);
+    private final EnumSet<Source> displayedSources = EnumSet.noneOf(Source.class);
+    private volatile long commsRevision;
     private final AtomicBoolean syncQueued = new AtomicBoolean(false);
     private final Object publication = new Object();
     private volatile long revision;
@@ -122,6 +131,7 @@ public final class AlphaHeadlessWidgetSync {
     private AutoCloseable readySub;
     private AutoCloseable mailChangeSub;
     private ScheduledFuture<?> periodicTask;
+    private ScheduledFuture<?> timerDeadline;
 
     public static AlphaHeadlessWidgetSync shared(Context context) {
         AlphaHeadlessWidgetSync existing = instance;
@@ -179,7 +189,7 @@ public final class AlphaHeadlessWidgetSync {
             mailChangeSub = null;
         }
         periodicTask = scheduler.scheduleWithFixedDelay(
-            this::syncOnceSafe,
+            () -> syncOnceSafe(null),
             15_000L,
             SYNC_INTERVAL_MS,
             TimeUnit.MILLISECONDS
@@ -188,7 +198,9 @@ public final class AlphaHeadlessWidgetSync {
 
     public void custodyChanged() {
         synchronized (publication) {
+            clearTimerDeadline();
             revision++;
+            displayedSources.clear();
             mailRevision++;
             displayedMailGrant = null;
             var cache = appContext.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
@@ -219,6 +231,7 @@ public final class AlphaHeadlessWidgetSync {
     public void stop() {
         if (!started.compareAndSet(true, false)) return;
         synchronized (publication) {
+            clearTimerDeadline();
             revision++;
         }
         if (readySub != null) {
@@ -245,20 +258,86 @@ public final class AlphaHeadlessWidgetSync {
         if (BuildConfig.ALPHA_CORE_HEADLESS) shared(context).triggerSyncAsync();
     }
 
+    // spec/app/home/cards.md, "Story: See my running timer first"
+    public static void onTimerChange(long epoch) {
+        var sync = instance;
+        if (sync != null && sync.started.get()) sync.timerChanged(epoch);
+    }
+
+    void timerChanged(long epoch) {
+        synchronized (publication) {
+            if (epoch != AgentService.channel().policy().servingEpoch()) return;
+            retireClock();
+        }
+        queueSync(AlphaClockWidgetProvider.class, clockQueued);
+    }
+
+    private void retireClock() {
+        clockRevision++;
+        clearTimerDeadline();
+        try {
+            AlphaClockWidgetProvider.retireTimer(appContext);
+        } catch (RuntimeException unavailable) {
+            Log.w(TAG, "Widget host unavailable while retiring Clock");
+        }
+    }
+
+    // spec/app/home/cards.md, "Story: Open my day from a card"
+    public void localTimeChanged() {
+        synchronized (publication) {
+            retireClock();
+            dayRevision++;
+            try {
+                AlphaDayWidgetProvider.updateSummary(appContext, null, null);
+            } catch (RuntimeException unavailable) {
+                Log.w(TAG, "Widget host unavailable while retiring Day");
+            }
+        }
+        queueSync(AlphaClockWidgetProvider.class, clockQueued);
+        queueSync(AlphaDayWidgetProvider.class, dayQueued);
+    }
+
+    // spec/app/home/cards.md, "Story: Open my day from a card"
+    public static void onCommsChange(Source source, long epoch) {
+        var sync = instance;
+        if (sync != null && sync.started.get()) sync.commsChanged(source, epoch);
+    }
+
+    void commsChanged(Source source, long epoch) {
+        synchronized (publication) {
+            if (epoch != AgentService.channel().policy().servingEpoch()) return;
+            commsRevision++;
+            if (displayedSources.contains(source)) {
+                displayedSources.clear();
+                try {
+                    AlphaCommsWidgetProvider.updateSummary(appContext, null, null, 0, null);
+                } catch (RuntimeException unavailable) {
+                    Log.w(TAG, "Widget host unavailable while retiring Comms");
+                }
+            }
+        }
+        queueSync(AlphaCommsWidgetProvider.class, commsQueued);
+    }
+
     public void triggerSyncAsync() {
-        if (!started.get() || !syncQueued.compareAndSet(false, true)) return;
+        queueSync(null, syncQueued);
+    }
+
+    private void queueSync(Class<? extends AppWidgetProvider> only, AtomicBoolean queued) {
+        if (!started.get() || !queued.compareAndSet(false, true)) return;
         scheduler.execute(() -> {
-            syncQueued.set(false);
-            syncOnceSafe();
+            queued.set(false);
+            syncOnceSafe(only);
         });
     }
 
-    private void syncOnceSafe() {
+    private void syncOnceSafe(Class<? extends AppWidgetProvider> only) {
         if (!started.get()) return;
         try {
             var manager = AppWidgetManager.getInstance(appContext);
             if (manager == null) return;
             syncOnce(provider -> {
+                if (only != null && provider != only) return false;
                 int[] ids = manager.getAppWidgetIds(new ComponentName(appContext, provider));
                 return ids != null && ids.length > 0;
             });
@@ -281,10 +360,13 @@ public final class AlphaHeadlessWidgetSync {
         long requested = revision;
         long epoch = AgentService.channel().policy().servingEpoch();
         if (!isServing.getAsBoolean()) return NO_UPDATES;
+        long requestedDay = dayRevision;
         JSONObject calendarJson = day ? getJson("/api/lifeops/calendar/feed") : null;
         JSONObject remindersJson = day || brief ? getJson("/api/alpha/reminders") : null;
         JSONObject notesJson = brief ? getJson("/api/notes/state") : null;
+        long requestedClock = clockRevision;
         JSONObject clockJson = clock ? getJson("/api/alpha/clock") : null;
+        long requestedComms = commsRevision;
         ChannelSummary slackSummary = comms ? fetchSlackSummary(getJson("/api/slack/accounts")) : null;
         JSONObject telegramJson = comms ? getJson("/api/telegram/account/chats?limit=20") : null;
         JSONObject signalJson = comms ? getJson("/api/signal/account/chats?limit=20") : null;
@@ -297,11 +379,11 @@ public final class AlphaHeadlessWidgetSync {
         synchronized (publication) {
             if (revision != requested || AgentService.channel().policy().servingEpoch() != epoch) return NO_UPDATES;
             return new SyncReport(
-                day && updateDayWidget(calendarJson, reminders),
+                day && requestedDay == dayRevision && updateDayWidget(calendarJson, reminders),
                 brief && updateBriefWidget(notesJson, reminders),
-                comms && updateCommsWidget(slackSummary, telegramJson, signalJson, smsUnread),
+                comms && requestedComms == commsRevision && updateCommsWidget(slackSummary, telegramJson, signalJson, smsUnread),
                 mail && requestedMail == mailRevision && updateMailWidget(cloudMail),
-                clock && updateClockWidget(clockJson)
+                clock && requestedClock == clockRevision && updateClockWidget(clockJson)
             );
         }
     }
@@ -359,13 +441,24 @@ public final class AlphaHeadlessWidgetSync {
         ChannelSummary tg = parseChatList(telegramJson, "Telegram");
         ChannelSummary sig = parseChatList(signalJson, "Signal");
         int smsUnread = sms == null ? 0 : Math.max(0, sms);
-        int totalUnread = (int) Math.min(Integer.MAX_VALUE,
-            (long) smsUnread + tg.unreadCount() + sig.unreadCount() + slack.unreadCount());
+        long unread = (long) smsUnread + tg.unreadCount() + sig.unreadCount() + slack.unreadCount();
+        int totalUnread = (int) Math.min(Integer.MAX_VALUE, unread);
+        Source source = null;
         List<String> connected = new ArrayList<>();
         if (sms != null) connected.add(smsUnread > 0 ? "Messages (" + smsUnread + ")" : "Messages");
-        if (tg.available()) connected.add("Telegram");
-        if (sig.available()) connected.add("Signal");
-        if (slack.available()) connected.add("Slack");
+        displayedSources.clear();
+        if (tg.available()) {
+            displayedSources.add(Source.TELEGRAM);
+            connected.add("Telegram");
+        }
+        if (sig.available()) {
+            displayedSources.add(Source.SIGNAL);
+            connected.add("Signal");
+        }
+        if (slack.available()) {
+            displayedSources.add(Source.SLACK);
+            connected.add("Slack");
+        }
         boolean complete = sms != null && tg.complete() && sig.complete() && slack.complete();
         String headline = complete ? "All caught up" : null;
         if (totalUnread > 0) {
@@ -375,9 +468,14 @@ public final class AlphaHeadlessWidgetSync {
             headline = latest.isEmpty()
                 ? totalUnread + (totalUnread == 1 ? " unread message" : " unread messages")
                 : latest;
+            if (!latest.isEmpty()) {
+                if (unread == tg.unreadCount()) source = Source.TELEGRAM;
+                else if (unread == sig.unreadCount()) source = Source.SIGNAL;
+                else if (unread == slack.unreadCount()) source = Source.SLACK;
+            }
         }
         String status = connected.isEmpty() ? "Unavailable" : complete ? "Live" : "Partial";
-        AlphaCommsWidgetProvider.updateSummary(appContext, headline, String.join(", ", connected), totalUnread, status);
+        AlphaCommsWidgetProvider.updateSummary(appContext, headline, String.join(", ", connected), totalUnread, status, source);
         return true;
     }
 
@@ -400,30 +498,42 @@ public final class AlphaHeadlessWidgetSync {
         return true;
     }
 
+    private void clearTimerDeadline() {
+        if (timerDeadline != null) timerDeadline.cancel(false);
+        timerDeadline = null;
+    }
+
     private boolean updateClockWidget(JSONObject clockJson) {
-        if (clockJson == null) return false;
+        clearTimerDeadline();
         JSONArray timers = extractArray(clockJson, "timers", "activeTimers");
         if (timers != null) {
             long now = clockMs.getAsLong();
             for (int i = 0; i < timers.length(); i++) {
                 JSONObject timer = timers.optJSONObject(i);
                 if (timer == null) continue;
-                String state = timer.optString("state", timer.optString("status", "")).toLowerCase(Locale.ROOT);
-                boolean running = "running".equals(state) || timer.optBoolean("running", false);
-                if (!running) continue;
+                String state = firstNonBlank(timer, "status", "state").toLowerCase(Locale.ROOT);
+                boolean ringing = "ringing".equals(state);
+                boolean running = state.isEmpty() ? timer.optBoolean("running", false) : "running".equals(state);
+                if (!running && !ringing) continue;
                 String label = firstNonBlank(timer, "label", "title", "name");
                 long remainingMs = timer.optLong("remainingMs", 0L);
-                if (remainingMs <= 0L) {
-                    long endsAt = timer.optLong("endAtMs", timer.optLong("endsAtMs", timer.optLong("targetEpochMs", 0L)));
-                    if (endsAt > now) remainingMs = endsAt - now;
+                long endsAt = timer.optLong("endAtMs", timer.optLong("endsAtMs", timer.optLong("targetEpochMs", 0L)));
+                if (endsAt > 0L) {
+                    long untilEnd = endsAt - now;
+                    remainingMs = remainingMs > 0L ? Math.min(remainingMs, untilEnd) : untilEnd;
+                    ringing |= untilEnd <= 0L;
                 }
-                String durationText = formatDuration(remainingMs);
-                String summary = label.isEmpty() ? "Timer active" : label;
-                AlphaClockWidgetProvider.updateSummary(appContext, summary, durationText);
+                String durationText = ringing ? "Time's up" : formatDuration(remainingMs);
+                AlphaClockWidgetProvider.updateSummary(appContext, durationText, label.isEmpty() ? "Timer" : label);
+                if (started.get() && !ringing && remainingMs > 0L && remainingMs <= SYNC_INTERVAL_MS) {
+                    timerDeadline = scheduler.schedule(
+                        () -> queueSync(AlphaClockWidgetProvider.class, clockQueued), remainingMs, TimeUnit.MILLISECONDS);
+                }
                 return true;
             }
         }
-        AlphaClockWidgetProvider.updateSummary(appContext, null, null);
+        if (timers == null) AlphaClockWidgetProvider.showUnavailable(appContext);
+        else AlphaClockWidgetProvider.updateSummary(appContext, null, null);
         return true;
     }
 
@@ -894,7 +1004,7 @@ public final class AlphaHeadlessWidgetSync {
 
     private static String formatDuration(long remainingMs) {
         if (remainingMs <= 0L) return "Running";
-        long totalSeconds = Math.max(1L, (remainingMs + 999L) / 1000L);
+        long totalSeconds = 1L + (remainingMs - 1L) / 1000L;
         long hours = totalSeconds / 3600L;
         long minutes = (totalSeconds % 3600L) / 60L;
         long seconds = totalSeconds % 60L;

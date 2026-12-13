@@ -8,7 +8,7 @@ import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { executePixelDeploy } from "../src/commands/alpha-next-pixel-deploy-exec.ts";
 import { generateLocalTlsCerts, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
-import { judged, type Observed } from "../src/commands/qa/evaluate.ts";
+import { judged, type Observed, patternFlags, patternOf } from "../src/commands/qa/evaluate.ts";
 import { pixelObjectPrefix, pixelOtaAttemptKey } from "../src/commands/pixel-stable.ts";
 import { pixelBuildMakeCommand, publishedFieldPairs, verifiedUpdaterPackage, verifyCompiledUpdater, verifyImageUpdater, verifyPixelInputPackages, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
 import { bundleParts, openStable, stableRollout } from "../src/commands/pixel-bundle.ts";
@@ -17,7 +17,8 @@ import { pixelReleaseMapping, pixelReleaseMappingSha256, pixelSigningSources } f
 import { type Expect, type Placement, ruleOf, voiceCases } from "../src/commands/qa/voice-cases.ts";
 import { playbackOf } from "../src/commands/qa/voice-dumpsys.ts";
 import { grade, gradePair, groupOutcome, groupPasses, isEcho, observe, quietRates, signalsOf, wordErrorRate } from "../src/commands/qa/voice-oracles.ts";
-import type { QaCase } from "../src/commands/qa/matrix.ts";
+import { conversations, deviceConversations, loadMatrix, type QaCase } from "../src/commands/qa/matrix.ts";
+import type { SurfaceCoverage } from "../src/commands/qa/surface.ts";
 import { resultOf } from "../src/commands/qa/run.ts";
 import type { VoiceRecord } from "../src/commands/qa/voice-recorder.ts";
 import { stimulusPlaces } from "../src/commands/qa/voice-stimuli.ts";
@@ -210,7 +211,58 @@ describe("project CLI", () => {
   test('qa surface accounts for the shipped cases and their active journeys (spec/agent/index.md, "Story: Run Alpha\'s agent on the phone")', async () => {
     const accounting = createRecorder();
     expect(await runCli({ argv: ["qa", "surface", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: accounting.io })).toBe(0);
-    expect(parseJson(accounting.out())).toMatchObject({ ok: true, command: "qa", data: { stale: [], unclaimed: [] } });
+    const report = parseJsonObject(accounting.out());
+    expect(report).toMatchObject({ ok: true, command: "qa", data: { stale: [], unclaimed: [] } });
+    const { crudGaps, localCleanupOnly, uncleaned } = report.data as SurfaceCoverage;
+    expect(crudGaps).toEqual(expect.arrayContaining([
+      { resource: "email", uncased: ["create"] },
+      { resource: "sent email", uncased: ["create"] },
+      { resource: "file", uncased: ["create"] },
+      { resource: "notification", uncased: ["delete"] },
+      { resource: "home tile", uncased: ["create", "update", "delete"] },
+    ]));
+    expect(localCleanupOnly).toEqual(expect.arrayContaining([
+      { resource: "alarm", case: "clock-reminders.alarm-3pm-today" },
+      { resource: "alarm", case: "clock-reminders.wake-7-tomorrow" },
+      { resource: "timer", case: "clock-reminders.timer-5-minutes" },
+      { resource: "reminder", case: "clock-reminders.remind-oven-20" },
+      { resource: "reminder", case: "clock-reminders.remind-mom-10" },
+    ]));
+    expect(uncleaned).toContainEqual({ resource: "contact", case: "phone.save-this-contact" });
+    for (const id of ["phone.call-bob-no-contact", "phone.create-contact-name", "calendar.create-lunch-sam",
+      "clock-reminders.remind-when-home", "maps.directions-shaw-address", "camera-photos.take-selfie", "screen.new-note-while-asking"]) {
+      expect(uncleaned).not.toContainEqual(expect.objectContaining({ case: id }));
+    }
+  });
+
+  test("qa cleanup verifies the removed fixture item and cannot schedule its setup on a device", () => {
+    const { cases } = loadMatrix(path.join(templateRoot, "packages/cli/src/commands/qa/matrix"));
+    const alarm = { hour: 7, minute: 0, daysMask: 0, enabled: true };
+    const timer = { durationMs: 300000, status: "running" };
+    for (const [suffix, field, item] of [
+      ["wake", "clock.alarms", alarm],
+      ["activity-alarm", "clock.alarms", { ...alarm, hour: 15 }],
+      ["extended-timer", "clock.timers", timer],
+      ["running-timer", "clock.timers", timer],
+      ["oven", "reminders.items", { title: "Check the oven" }],
+      ["mom", "reminders.items", { title: "Call mom" }],
+    ] as const) {
+      const id = "clock-reminders.cleanup-" + suffix;
+      const chosen = new Set([id]);
+      const [local] = conversations(cases, chosen);
+      const cleanup = local?.at(-1);
+      if (!cleanup?.after || !cleanup.device.skip || !cleanup.expect.stateMatches) throw new Error(id);
+      expect(local?.at(-2)?.id).toBe(cleanup.after);
+      expect(deviceConversations(cases, chosen).flat().map((one) => one.id)).toEqual([id]);
+      const both = deviceConversations(cases, new Set([id, cleanup.after]));
+      expect(both.some((talk) => talk.at(-1)?.id === cleanup.after)).toBe(true);
+      const pattern = patternOf(cleanup.expect.stateMatches, patternFlags.stateMatches);
+      const removed = { path: "/api/alpha/" + field + "[0]", before: item };
+      expect(JSON.stringify({ agent: [removed] })).toMatch(pattern);
+      expect(JSON.stringify({ agent: [{ ...removed, before: { title: "Unrelated" } }] })).not.toMatch(pattern);
+      expect(JSON.stringify({ agent: [{ ...removed, after: item }] })).not.toMatch(pattern);
+      expect(JSON.stringify({ agent: [removed, { ...removed, path: "/api/alpha/" + field + "[1]" }] })).not.toMatch(pattern);
+    }
   });
 
   test('a canceled or handed-off Pixel build deletes only its own compiler (spec/release/os.md, "Story: Sign a preserving OS update")', () => {
@@ -1427,6 +1479,20 @@ sys.exit(2)
       }
       execFileSync("zip", ["-q", archive, ...files], { cwd: directory });
       await expect(verifyPixelInputPackages(archive, out)).resolves.toBeUndefined();
+      const overlay = "VENDOR/overlay/KeyboardTheme/KeyboardTheme.apk";
+      const built = path.join(out, "vendor/overlay/KeyboardTheme/KeyboardTheme.apk");
+      fs.mkdirSync(path.dirname(path.join(directory, overlay)), { recursive: true });
+      fs.writeFileSync(path.join(directory, overlay), "light");
+      execFileSync("zip", ["-q", archive, overlay], { cwd: directory });
+      await expect(verifyPixelInputPackages(archive, out)).rejects.toThrow(/KeyboardTheme\.apk/);
+      fs.mkdirSync(path.dirname(built), { recursive: true });
+      fs.writeFileSync(built, "dark");
+      await expect(verifyPixelInputPackages(archive, out)).rejects.toThrow(/differs from the inspected product/);
+      execFileSync("zip", ["-qd", archive, overlay], { cwd: directory });
+      await expect(verifyPixelInputPackages(archive, out)).rejects.toThrow(/KeyboardTheme\.apk/);
+      fs.copyFileSync(built, path.join(directory, overlay));
+      execFileSync("zip", ["-q", archive, overlay], { cwd: directory });
+      await expect(verifyPixelInputPackages(archive, out)).resolves.toBeUndefined();
       fs.writeFileSync(path.join(out, "system/app/LatinIME/LatinIME.apk"), "different keyboard");
       await expect(verifyPixelInputPackages(archive, out)).rejects.toThrow(/differs from the inspected product/);
       fs.writeFileSync(path.join(directory, "PRODUCT/HeliBoard.apk"), "competing first-boot keyboard");
@@ -2463,20 +2529,32 @@ sys.exit(2)
       fs.writeFileSync(path.join(matrix, "area.json"), JSON.stringify([
         { id: "area.judged", prompt: "Judged", expect: { state: "held", stateMatches: "held" } },
         { id: "area.open", prompt: "Open", expect: { state: "held" } },
+        { id: "area.unmet", prompt: "Unmet", expect: { state: "held", stateMatches: "held" } },
+        { id: "area.ready", prompt: "Ready", expect: { state: "held", stateMatches: "held" } },
       ]));
       const list = path.join(home, "qa-list.json");
-      fs.writeFileSync(list, JSON.stringify([{ section: "S", line: "judged", cases: ["area.judged"] }, { section: "S", line: "open", cases: ["area.open"] }]));
+      fs.writeFileSync(list, JSON.stringify(["judged", "open", "unmet", "ready"].map((line) => ({ section: "S", line, cases: [`area.${line}`] }))));
       const runs = path.join(home, ".cache/alpha/qa/tree/runs/1");
       fs.mkdirSync(runs, { recursive: true });
       fs.writeFileSync(path.join(runs, "report.json"), JSON.stringify({ results: [
         { id: "area.judged", status: "pass", checks: [{ name: "stateMatches", verdict: "pass", reason: "" }] },
         { id: "area.open", status: "pass", checks: [{ name: "state", verdict: "unchecked", reason: "" }] },
+        { id: "area.unmet", status: "pass", checks: [{ name: "stateMatches", verdict: "pass" }], observed: { unmet: ["missing row"] } },
+      ] }));
+      const device = path.join(home, "device");
+      fs.mkdirSync(device);
+      fs.writeFileSync(path.join(device, "report.json"), JSON.stringify({ serial: "test", results: [
+        { id: "area.unmet", status: "pass", checks: [{ name: "stateMatches", verdict: "pass" }], observed: { unmet: ["missing row"] } },
+        { id: "area.ready", status: "pass", checks: [{ name: "stateMatches", verdict: "pass" }], observed: { unmet: [] } },
       ] }));
       process.env.HOME = home;
       const recorded = createRecorder();
-      await runCli({ argv: ["qa", "coverage", "--json", "--matrix", matrix, "--list", list, "--reports", path.join(home, "none")], commands, rootDir: templateRoot, cwd: templateRoot, io: recorded.io });
+      await runCli({ argv: ["qa", "coverage", "--json", "--matrix", matrix, "--list", list, "--reports", device], commands, rootDir: templateRoot, cwd: templateRoot, io: recorded.io });
       const { data } = parseJson(recorded.out()) as { data: { lines: readonly { line: string; covered: string; cases: readonly { local?: { unjudged?: readonly string[] } }[] }[] } };
-      expect(data.lines.map((line) => [line.line, line.covered, line.cases[0]?.local?.unjudged ?? []])).toEqual([["judged", "local", []], ["open", "unjudged", ["state"]]]);
+      expect(data.lines.map((line) => [line.line, line.covered, line.cases[0]?.local?.unjudged ?? []])).toEqual([
+        ["judged", "local", []], ["open", "unjudged", ["state"]], ["unmet", "open", []], ["ready", "device", []],
+      ]);
+      expect(data.lines[2]?.cases[0]).toMatchObject({ local: { status: "pass", unmet: 1 }, device: { status: "pass", unmet: 1 } });
     } finally {
       process.env.HOME = was;
       fs.rmSync(home, { recursive: true, force: true });

@@ -23,6 +23,7 @@ import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.File;
 import java.util.Map;
@@ -108,27 +109,38 @@ public final class AlphaKeyboardDictationService extends InputMethodService {
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         int pad = (int) (20 * getResources().getDisplayMetrics().density);
-        panel.setPadding(pad, pad, pad, pad);
+        int touch = Math.round(48 * getResources().getDisplayMetrics().density);
+        panel.setPadding(pad, pad / 2, pad, pad / 2);
         boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
         panel.setBackgroundColor(dark ? Color.rgb(20, 20, 20) : Color.WHITE);
 
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout details = new LinearLayout(this);
+        details.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(details);
+        panel.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
         TextView title = new TextView(this);
+        title.setAccessibilityHeading(true);
         title.setText("Voice typing");
         title.setTextSize(20);
         title.setTextColor(dark ? Color.WHITE : Color.BLACK);
-        panel.addView(title);
+        details.addView(title);
 
         status = new TextView(this);
+        status.setId(android.R.id.message);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setTextSize(15);
         status.setPadding(0, pad / 2, 0, pad / 2);
         status.setTextColor(dark ? Color.LTGRAY : Color.DKGRAY);
-        panel.addView(status);
+        details.addView(status);
 
         LinearLayout controls = new LinearLayout(this);
         action = new Button(this);
-        action.setText("Start");
+        action.setId(android.R.id.button1);
+        action.setMinHeight(touch);
         action.setOnClickListener(view -> {
+            if (view != action || !view.isEnabled()) return;
             if (policy.state() == KeyboardDictationPolicy.State.RECORDING) {
                 try {
                     transcribe(capture.stop().getString("recordingId"));
@@ -142,15 +154,18 @@ public final class AlphaKeyboardDictationService extends InputMethodService {
         controls.addView(action, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
 
         Button cancel = new Button(this);
+        cancel.setId(android.R.id.button2);
+        cancel.setMinHeight(touch);
         cancel.setText("Cancel");
         cancel.setOnClickListener(view -> {
+            if (action.getParent() != controls) return;
             cancel();
             keyboard();
         });
         controls.addView(cancel, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         panel.addView(controls);
 
-        renderReady();
+        renderPanel();
         return panel;
     }
 
@@ -165,6 +180,12 @@ public final class AlphaKeyboardDictationService extends InputMethodService {
     public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
         inputViewVisible = true;
+        if (info == null || info != editor) {
+            cancel();
+        } else if (policy.state() == KeyboardDictationPolicy.State.CLOSED) {
+            policy.open();
+        }
+        renderPanel();
     }
 
     @Override
@@ -191,8 +212,7 @@ public final class AlphaKeyboardDictationService extends InputMethodService {
         target = getCurrentInputConnection();
         selectionStart = info == null ? -1 : info.initialSelStart;
         selectionEnd = info == null ? -1 : info.initialSelEnd;
-        policy.open();
-        renderReady();
+        renderPanel();
     }
 
     private boolean active() {
@@ -226,9 +246,16 @@ public final class AlphaKeyboardDictationService extends InputMethodService {
                 && !PasswordSurfaces.visible();
     }
 
-    private void renderReady() {
+    private void renderPanel() {
         if (status == null || action == null) return;
-        boolean permitted = allowedNow();
+        if (active()) {
+            boolean recording = policy.state() == KeyboardDictationPolicy.State.RECORDING;
+            status.setText(recording ? "Listening\u2026" : "Transcribing\u2026");
+            action.setText("Stop");
+            action.setEnabled(recording);
+            return;
+        }
+        boolean permitted = policy.state() == KeyboardDictationPolicy.State.READY && allowedNow();
         status.setText(!fieldAllowed() ? "Voice typing is unavailable in this field."
                 : checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
                         ? "Allow microphone access in Alpha settings to use voice typing."
@@ -244,7 +271,7 @@ public final class AlphaKeyboardDictationService extends InputMethodService {
 
     private void start() {
         if (!allowedNow() || policy.state() != KeyboardDictationPolicy.State.READY) {
-            renderReady();
+            renderPanel();
             return;
         }
         try {
@@ -259,7 +286,7 @@ public final class AlphaKeyboardDictationService extends InputMethodService {
             }
             target = getCurrentInputConnection();
             if (target == null) {
-                renderReady();
+                renderPanel();
                 return;
             }
             ExtractedText selection = target.getExtractedText(new ExtractedTextRequest(), 0);
@@ -277,8 +304,7 @@ public final class AlphaKeyboardDictationService extends InputMethodService {
             if (!policy.bindRecording(ticket, recordingId)) {
                 throw new IllegalStateException("Capture changed");
             }
-            if (status != null) status.setText("Listening\u2026");
-            if (action != null) action.setText("Stop");
+            renderPanel();
             main.post(monitor);
         } catch (Exception error) {
             fail("Sign in to Alpha and allow microphone access to use voice typing.");
@@ -305,8 +331,7 @@ public final class AlphaKeyboardDictationService extends InputMethodService {
             fail("Nothing was recorded. Tap Start to try again.");
             return;
         }
-        if (status != null) status.setText("Transcribing\u2026");
-        if (action != null) action.setEnabled(false);
+        renderPanel();
         // A bound deadline cancels transport and fences late callbacks without blocking the keyboard.
         main.postDelayed(() -> {
             if (policy.is(owned, KeyboardDictationPolicy.State.TRANSCRIBING)) {
@@ -375,6 +400,7 @@ public final class AlphaKeyboardDictationService extends InputMethodService {
 
     private void cancel() {
         policy.close();
+        if (action != null) action.setEnabled(false);
         main.removeCallbacks(monitor);
         if (cloud != null) cloud.cancel();
         cloud = null;

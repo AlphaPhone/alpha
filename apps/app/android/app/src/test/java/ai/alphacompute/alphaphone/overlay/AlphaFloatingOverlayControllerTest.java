@@ -61,6 +61,127 @@ import org.robolectric.shadows.ShadowChoreographer;
 @RunWith(RobolectricTestRunner.class)
 @Config(application = Application.class, sdk = 35)
 public final class AlphaFloatingOverlayControllerTest {
+    // spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit"
+    @Test public void onlyCalendarMayCheckTheFocusedSheetAndOnlyForTheSameClearVisit() {
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        shadowOf(app.getSystemService(android.os.UserManager.class)).setUserForeground(true);
+        shadowOf(app.getSystemService(android.os.UserManager.class)).setUserUnlocked(true);
+        shadowOf(app.getSystemService(android.os.PowerManager.class)).setIsInteractive(true);
+        var lock = shadowOf(app.getSystemService(android.app.KeyguardManager.class));
+        lock.setKeyguardLocked(false);
+        lock.setIsDeviceLocked(false);
+        var overlay = new AlphaFloatingOverlayController(app, () -> null);
+        try {
+            setField(overlay, "foregroundConfirmed", true);
+            setField(overlay, "assistantForegroundHidden", false);
+            setField(overlay, "protectedForeground", false);
+            setField(overlay, "sensitiveHidden", false);
+            setField(overlay, "setupHidden", false);
+            setField(overlay, "keyguardHidden", false);
+            var id = new java.util.concurrent.atomic.AtomicInteger(1);
+            var reads = new java.util.concurrent.atomic.AtomicInteger();
+            var sheet = overlay.captureBrokerCalendarSheet(() -> {
+                reads.incrementAndGet();
+                return id.get();
+            });
+            assertFalse(overlay.captureBrokerDirectOpenSource().getAsBoolean());
+            assertEquals(0, reads.get());
+            assertTrue(sheet.getAsBoolean());
+            assertEquals(1, reads.get());
+            id.set(2);
+            assertFalse(sheet.getAsBoolean());
+            assertFalse(overlay.captureBrokerCalendarSheet(() -> -1).getAsBoolean());
+            var changed = overlay.captureBrokerCalendarSheet(id::get);
+            java.util.concurrent.atomic.AtomicLong visit = getField(overlay, "brokerForegroundVisit");
+            visit.incrementAndGet();
+            assertFalse(changed.getAsBoolean());
+            var old = overlay.captureBrokerCalendarSheet(id::get);
+            setField(overlay, "protectedForeground", true);
+            assertFalse(old.getAsBoolean());
+            var blocked = overlay.captureBrokerCalendarSheet(id::get);
+            setField(overlay, "protectedForeground", false);
+            assertFalse(blocked.getAsBoolean());
+            var active = overlay.captureBrokerCalendarSheet(id::get);
+            lock.setKeyguardLocked(true);
+            assertFalse(active.getAsBoolean());
+        } finally {
+            lock.setKeyguardLocked(false);
+            overlay.chatClientForTest().close();
+        }
+    }
+
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    @Test public void calendarWindowMustRemainPresentAndKeepItsIdForTheWholeReview() {
+        var id = new java.util.concurrent.atomic.AtomicInteger(41);
+        var current = AlphaFloatingOverlayController.sameCalendarWindow(id::get);
+        assertTrue(current.getAsBoolean());
+        assertTrue(current.getAsBoolean());
+        id.set(-1);
+        assertFalse(current.getAsBoolean());
+        assertFalse(AlphaFloatingOverlayController.sameCalendarWindow(id::get).getAsBoolean());
+        id.set(41);
+        assertFalse(current.getAsBoolean());
+        var replacement = AlphaFloatingOverlayController.sameCalendarWindow(id::get);
+        assertTrue(replacement.getAsBoolean());
+        id.set(42);
+        assertFalse(replacement.getAsBoolean());
+        assertTrue(AlphaFloatingOverlayController.sameCalendarWindow(id::get).getAsBoolean());
+    }
+
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    @Test public void calendarReadsFollowTheSameSheetAndCannotInferAvailabilityFromAnUnconfirmedApp() {
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        var users = shadowOf(app.getSystemService(android.os.UserManager.class));
+        users.setUserForeground(true);
+        users.setUserUnlocked(true);
+        users.setIsSystemUser(true);
+        shadowOf(app.getSystemService(android.os.PowerManager.class)).setIsInteractive(true);
+        var lock = shadowOf(app.getSystemService(android.app.KeyguardManager.class));
+        lock.setKeyguardLocked(false);
+        lock.setIsDeviceLocked(false);
+        var overlay = new AlphaFloatingOverlayController(app, () -> null);
+        try {
+            setField(overlay, "foregroundConfirmed", true);
+            setField(overlay, "assistantForegroundHidden", true);
+            setField(overlay, "protectedForeground", false);
+            setField(overlay, "sensitiveHidden", false);
+            setField(overlay, "setupHidden", false);
+            setField(overlay, "keyguardHidden", false);
+            var assistant = overlay.captureBrokerCalendarRead(AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE);
+            assertTrue(assistant.current().getAsBoolean());
+            assertFalse(assistant.availability().getAsBoolean());
+            setField(overlay, "assistantForegroundHidden", false);
+            assertFalse(assistant.current().getAsBoolean());
+            assertNull(overlay.captureBrokerCalendarRead("ai.alphacompute.native.calendar"));
+            var sheet = overlay.captureBrokerCalendarRead(AlphaFloatingOverlayController.NATIVE_OVERLAY_PACKAGE);
+            assertTrue(sheet.current().getAsBoolean());
+            assertFalse(sheet.availability().getAsBoolean());
+            java.util.concurrent.atomic.AtomicLong visit = getField(overlay, "brokerForegroundVisit");
+            visit.incrementAndGet();
+            assertFalse(sheet.current().getAsBoolean());
+            assertNull(overlay.captureCalendarRead());
+            var root = new android.view.View(app);
+            setField(overlay, "mode", AlphaFloatingOverlayController.Mode.SHEET);
+            setField(overlay, "sheetPresentation", new Object());
+            setField(overlay, "rootView", root);
+            var core = overlay.captureCalendarRead();
+            assertTrue(core.current().getAsBoolean());
+            assertFalse(core.availability().getAsBoolean());
+            root.setVisibility(android.view.View.INVISIBLE);
+            assertFalse(core.current().getAsBoolean());
+            root.setVisibility(android.view.View.VISIBLE);
+            setField(overlay, "sheetPresentation", new Object());
+            assertFalse(core.current().getAsBoolean());
+            var next = overlay.captureCalendarRead();
+            assertTrue(next.current().getAsBoolean());
+            setField(overlay, "protectedForeground", true);
+            assertFalse(next.current().getAsBoolean());
+            assertNull(overlay.captureCalendarRead());
+        } finally {
+            overlay.chatClientForTest().close();
+        }
+    }
+
     @Test public void liveChatHeightFollowsTheVisibleDetentAndIsWithdrawnOnLockOrPrivateForeground() throws Exception {
         var overlay = new AlphaFloatingOverlayController(org.robolectric.RuntimeEnvironment.getApplication(), () -> null);
         var metadata = new JSONObject();
@@ -716,6 +837,19 @@ public final class AlphaFloatingOverlayControllerTest {
     private static VoiceInteractionSession.ActivityId activityId() {
         return callConstructor(VoiceInteractionSession.ActivityId.class, from(int.class, 41),
             from(android.os.IBinder.class, new android.os.Binder()));
+    }
+
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    @Test public void calendarAvailabilityChecksTheInstalledCalendarSignature() {
+        try (var controller = org.robolectric.Robolectric.buildActivity(Activity.class).setup()) {
+            var host = controller.get();
+            var pkg = "ai.alphacompute.native.calendar";
+            signApp(host, host.getPackageName());
+            if (!AlphaIpcContract.CORE_PACKAGE.equals(host.getPackageName())) signApp(host, AlphaIpcContract.CORE_PACKAGE);
+            assertFalse(ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.isAvailabilitySurface(host, pkg, "CalendarActivity"));
+            signApp(host, pkg);
+            assertTrue(ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.isAvailabilitySurface(host, pkg, "CalendarActivity"));
+        }
     }
 
     private static void signApp(Activity host, String name) {

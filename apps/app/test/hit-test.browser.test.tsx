@@ -52,10 +52,11 @@ function thinOffer() {
 
 async function actThin(label: string, value?: string) {
   const offeredId = () => thinOffer()?.controls.find((control) => control.label === label && (control.role === "field") === (value !== undefined))?.id;
-  await expect.poll(offeredId, { timeout: 4_000 }).toBeDefined();
+  const poll = { timeout: 4_000, message: label };
+  await expect.poll(offeredId, poll).toBeDefined();
   const id = offeredId() ?? "";
   const outcome = thinBridge()?.perform(id, value);
-  await expect.poll(() => outcome === "pending" ? thinBridge()?.status(id) : outcome).toBe("applied");
+  await expect.poll(() => outcome === "pending" ? thinBridge()?.status(id) : outcome, poll).toBe("applied");
   return id;
 }
 
@@ -6073,7 +6074,7 @@ describe("Browser hit-test", () => {
     await contactView.close();
   }, 30_000);
 
-  it('Searches Calendar without changing events (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
+  it('Resets Calendar search (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
     await page.viewport(1280, 800);
     const calendar = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
     calendar.calendar.granted = true;
@@ -6084,6 +6085,10 @@ describe("Browser hit-test", () => {
     await actThin("Search events");
     await fillThin({ label: "Search events", value: "zzzz", layer: "calendar-search", role: "searchbox" });
     await expect.element(page.getByText("No matching events", { exact: true })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Reset event search", exact: true })).toBeVisible();
+    await actThin("Reset event search");
+    await expect.element(page.getByRole("searchbox", { name: "Search events", exact: true })).toHaveValue("");
+    await expect.element(page.getByRole("region", { name: "Search results" }).getByRole("button", { name: /Afternoon design review/ })).toBeVisible();
     await actThin("Close search");
     expect(calendar.calendar.phoneEvents).toHaveLength(1);
     await calendarView.close();
@@ -6104,6 +6109,73 @@ describe("Browser hit-test", () => {
     return { mapsSearch, searchSheet, kinds };
   }
 
+  async function openSavedMap(maps: ReturnType<typeof scene>) {
+    const { savedKey, savedName, savedPlaces } = seedSavedPlace();
+    const mapsView = await openOver(fakeWorld(maps), only("view:Maps", "notice"), { world: maps, surface: { mode: "app", view: "Maps" } });
+    await expect.element(page.getByRole("searchbox", { name: "Search Maps", exact: true })).toBeVisible();
+    const disclosure = page.getByRole("button", { name: "Continue", exact: true });
+    await expect.poll(() => disclosure.query() !== null || thinOffer()?.layer === "maps-browse").toBe(true);
+    if (disclosure.query() !== null) {
+      expect(thinOffer()).toBeUndefined();
+      await disclosure.click();
+    }
+    await expect.poll(() => thinOffer()?.layer).toBe("maps-browse");
+    return { savedKey, savedName, savedPlaces, mapsView };
+  }
+
+  // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
+  it('Confirms one delayed place resize only when the original sheet settles (spec/app/maps/index.md, "Story: Search for a place")', async () => {
+    await page.viewport(390, 844);
+    const maps = { ...scene(), phone: true };
+    maps.maps.here = undefined;
+    maps.platform.network.failing = true;
+    const { savedName, mapsView } = await openSavedMap(maps);
+    await expect.poll(() => [...maps.maps.watches]).toHaveLength(1);
+    await page.getByRole("button", { name: savedName, exact: true }).click();
+    const place = page.getByRole("region", { name: "Place details", exact: true });
+    const grabber = place.getByRole("button", { name: "Resize place sheet", exact: true });
+    await expect.element(grabber).toBeEnabled();
+    await expect.element(place).toHaveAttribute("data-alpha-thin-ready", "Half");
+    const pane = place.element();
+    const parent = pane.parentElement;
+    if (parent === null) throw new Error("Place details must be mounted in Maps");
+    const settled = () => Math.abs(pane.getBoundingClientRect().bottom - parent.getBoundingClientRect().bottom) <= 1;
+    const handle = () => thinOffer()?.controls.find(({ label }) => label === "Resize place sheet")?.id;
+    await expect.poll(() => settled() ? handle() : undefined, { timeout: 4_000 }).toBeDefined();
+    const id = handle() ?? "";
+    expect(id).not.toBe("");
+    const button = grabber.element();
+    const bottom = pane.style.bottom;
+    let presses = 0;
+    const hold = () => {
+      presses += 1;
+      pane.style.bottom = "-12px";
+    };
+    button.addEventListener("click", hold);
+    try {
+      const requests = maps.maps.asked.slice();
+      try {
+        expect(thinBridge()?.perform(id)).toBe("pending");
+        const pressed = performance.now();
+        await expect.element(place).toHaveAttribute("data-alpha-thin-ready", "Full");
+        await expect.poll(() => performance.now() - pressed, { timeout: 2_500 }).toBeGreaterThan(1_300);
+        expect(settled()).toBe(false);
+        expect(thinBridge()?.status(id)).toBe("pending");
+      } finally {
+        pane.style.bottom = bottom;
+      }
+      await expect.poll(() => thinBridge()?.status(id), { timeout: 4_000 }).toBe("applied");
+      expect(place.element()).toBe(pane);
+      expect(settled()).toBe(true);
+      expect(thinBridge()?.perform(id)).toBe("refused");
+      expect(presses).toBe(1);
+      expect(maps.maps.asked).toEqual(requests);
+    } finally {
+      button.removeEventListener("click", hold);
+      await mapsView.close();
+    }
+  }, 15_000);
+
   it('Gets directions to a saved place and returns to search (spec/app/maps/index.md, "Story: Search for a place")', async () => {
     await page.viewport(390, 844);
     const maps = { ...scene(), phone: true };
@@ -6117,16 +6189,7 @@ describe("Browser hit-test", () => {
       cloudRoute("scenic", originPoint, destination, 950, 4),
       cloudRoute("longer", originPoint, destination, 1350, 5),
     ];
-    const { savedKey, savedName, savedPlaces } = seedSavedPlace();
-    const mapsView = await openOver(fakeWorld(maps), only("view:Maps", "notice"), { world: maps, surface: { mode: "app", view: "Maps" } });
-    await expect.element(page.getByRole("searchbox", { name: "Search Maps", exact: true })).toBeVisible();
-    const disclosure = page.getByRole("button", { name: "Continue", exact: true });
-    await expect.poll(() => disclosure.query() !== null || thinOffer()?.layer === "maps-browse").toBe(true);
-    if (disclosure.query() !== null) {
-      expect(thinOffer()).toBeUndefined();
-      await disclosure.click();
-    }
-    await expect.poll(() => thinOffer()?.layer).toBe("maps-browse");
+    const { savedKey, savedName, savedPlaces, mapsView } = await openSavedMap(maps);
     await expect.poll(() => [...maps.maps.watches]).toHaveLength(1);
     const quietWatch = [...maps.maps.watches];
     await page.getByRole("button", { name: savedName, exact: true }).click();
@@ -6300,6 +6363,16 @@ describe("Browser hit-test", () => {
     expect([askedRoutes(), maps.maps.guidance.session]).toEqual([routed, undefined]);
     await actThin("Close place");
     expect(thinOffer()?.layer).toBe("maps-browse");
+    await actThin("Search");
+    await expect.element(mapSearchControls().kinds).toBeVisible();
+    expect(localStorage.getItem(savedKey)).toBe(savedPlaces);
+    await mapsView.close();
+  }, 30_000);
+
+  it('Clears a map search in place (spec/app/maps/index.md, "Story: Search for a place")', async () => {
+    await page.viewport(390, 844);
+    const maps = { ...scene(), phone: true };
+    const { savedKey, savedPlaces, mapsView } = await openSavedMap(maps);
     await actThin("Search");
     const { mapsSearch, searchSheet, kinds } = mapSearchControls();
     const clearSearch = page.getByRole("button", { name: "Clear search", exact: true });
@@ -6574,7 +6647,7 @@ describe("Browser hit-test", () => {
       expect(thinBridge()?.status(success)).toBe("pending");
       // spec/app/maps/credits.md, "The credits panel opens from the badge or the information button of a drawn surface"
       const credits = page.getByRole("button", { name: "Map credits", exact: true });
-      await expect.element(credits).not.toBeInTheDocument();
+      expect(credits.query()).toBeNull();
       drawn.resolve(mapStyle());
       await expect.poll(() => thinBridge()?.status(success)).toBe("applied");
       await expect.element(retry).not.toBeInTheDocument();
@@ -8522,16 +8595,23 @@ describe("Browser hit-test", () => {
       await deviceReceipts(alpha, review).toHaveLength(count + 1);
       expect(review.receipts.at(-1)).toMatchObject({ outcome: "applied", operationId: id });
     };
-    await ask("launcher-calendars-open", "Calendars");
-    await expect.element(chooser).not.toBeInTheDocument();
-    await expect.element(sheet.getByRole("switch", { name: `Phone calendar ${calendarId}` })).toBeVisible();
-    await expect.element(sheet.getByRole("textbox", { name: "Message Alpha", exact: true })).toBeVisible();
-    await ask("launcher-calendars-close", "Close calendars");
-    await expect.element(sheet).not.toBeInTheDocument();
-    await expect.element(page.getByRole("navigation", { name: "Week", exact: true }).getByRole("button", { name: "W 25", exact: true }))
-      .toHaveAttribute("aria-current", "date");
-    expect(world.ask.metadata.at(-1)).toHaveProperty("screen.controls", [{ role: "button", label: "Close calendars" }]);
-    expect(JSON.stringify(world.ask.metadata.at(-1))).not.toContain(calendarId);
+    const visit = async (source: string) => {
+      await ask(`${source}-calendars-open`, "Calendars");
+      await expect.element(chooser).not.toBeInTheDocument();
+      await expect.element(sheet.getByRole("switch", { name: `Phone calendar ${calendarId}` })).toBeVisible();
+      await expect.element(sheet.getByRole("textbox", { name: "Message Alpha", exact: true })).toBeVisible();
+      await ask(`${source}-calendars-close`, "Close calendars");
+      await expect.element(sheet).not.toBeInTheDocument();
+      await expect.element(page.getByRole("navigation", { name: "Week", exact: true }).getByRole("button", { name: "W 25", exact: true }))
+        .toHaveAttribute("aria-current", "date");
+      const metadata = world.ask.metadata?.at(-1);
+      expect(metadata).toHaveProperty("screen.controls", [{ role: "button", label: "Close calendars" }]);
+      expect(JSON.stringify(metadata)).not.toContain(calendarId);
+    };
+    await visit("launcher");
+    await page.viewport(390, 844);
+    await expect.element(page.getByRole("button", { name: "Calendars", exact: true })).toBeVisible();
+    await visit("portrait");
     expect(world.calendar.writes).toEqual([]);
   }, 30_000);
 
@@ -8790,6 +8870,31 @@ describe("Browser hit-test", () => {
     await expect.element(startTime).toHaveValue("10:30");
     await expect.element(endTime).toHaveValue("11:30");
     const beforeTime = activity();
+    const friday = draft.getByRole("button", { name: "Fri 27", exact: true });
+    friday.element().scrollIntoView({ block: "center", inline: "nearest" });
+    const away = thinOffer()?.controls.find(({ label }) => label === "Fri 27")?.id ?? "";
+    expect(away).not.toBe("");
+    draft.getByRole("button", { name: "Wed 9", exact: true }).element().scrollIntoView({ inline: "center", block: "nearest" });
+    expect(thinBridge()?.perform(away)).toBe("refused");
+    const scrolled = thinOffer()?.controls.map(({ label }) => label);
+    expect(scrolled).toContain("Wed 9");
+    expect(scrolled).not.toContain("Fri 27");
+    draft.getByRole("button", { name: "Today 25", exact: true }).element().scrollIntoView({ inline: "start", block: "nearest" });
+    const choices = thinOffer();
+    expect(choices?.controls).toContainEqual({ role: "toggle", label: "Fri 27", id: expect.any(String) as unknown });
+    expect(JSON.stringify(choices)).not.toMatch(/Thu 26|2026-11|10:30|11:30|Private calendar fixture/);
+    const staleDay = choices?.controls.find(({ label }) => label === "Fri 27")?.id ?? "";
+    await friday.click();
+    const starts = draft.getByLabelText("Calendar date", { exact: true });
+    const ends = draft.getByLabelText("End date", { exact: true });
+    await expect.element(starts).toHaveValue("2026-11-27");
+    expect(thinBridge()?.perform(staleDay)).toBe("refused");
+    draft.getByRole("button", { name: "Thu 26", exact: true }).element().scrollIntoView({ inline: "center", block: "nearest", behavior: "instant" });
+    await actThin("Thu 26");
+    await expect.element(starts).toHaveValue("2026-11-26");
+    await expect.element(ends).toHaveValue("2026-11-26");
+    await expect.element(startTime).toHaveValue("10:30");
+    await expect.element(endTime).toHaveValue("11:30");
     await later.click();
     await expect.element(startTime).toHaveValue("10:45");
     await expect.element(endTime).toHaveValue("11:45");

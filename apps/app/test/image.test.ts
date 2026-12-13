@@ -15,6 +15,7 @@ import { alphaPrivileged, firstBootGrants, launcherAccess, signerRecordAdmitted 
 import * as Channel from "../gen/release.ts";
 import { aosp, otaArguments, place, reviewedFieldUpdater, reviewedPixelEnrollment, reviewedPixelQualification, stageCameraSource, stageKeyboardAndNavigationDefaults, stageStallionVerifiedBoot, writeProductionImageProvisioning, writeTelephonyDefaults } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
+import { NATIVE_SUITE_APKS } from "../scripts/native-suite-apks.ts";
 import { pixelImagePatches, pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
   type Adb, type ChannelPort, type Observed, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, launcherLedger, ledger, manifestUrl, osArchiveUrl, osBuildOf,
@@ -521,6 +522,18 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       ].join("\n"), out, pilotTargets]);
       return run("pilot-input-check", "--target-files", pilotTargets, "--aapt2", tools.aapt2);
     };
+    const keyboardOverride = "product/overlay/LightKeyboard.apk";
+    resourceApk(keyboardOverride, overlay("light", "com.android.inputmethod.latin", 99), { "integer/config_default_keyboard_theme": "3" });
+    const lightTheme = { ok: false, problems: [expect.stringContaining("config_default_keyboard_theme is 3")] };
+    const overriddenPilot = await checkPilot();
+    rmSync(join(out, keyboardOverride));
+    expect(await run("sign-input-check", "--target-files", pilotTargets)).toMatchObject(lightTheme);
+    expect(overriddenPilot).toMatchObject(lightTheme);
+    gestureMode("0");
+    const threeButtons = { ok: false, problems: [expect.stringContaining("must select Android navigation mode 2")] };
+    expect(await checkPilot()).toMatchObject(threeButtons);
+    expect(await run("sign-input-check", "--target-files", pilotTargets)).toMatchObject(threeButtons);
+    gestureMode("2");
     const admittedPilot = await checkPilot();
     expect(admittedPilot, admittedPilot.ok ? undefined : admittedPilot.said).toMatchObject({ ok: true, value: { verified: true } });
     pilotUpdater(true, 37);
@@ -3249,6 +3262,36 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     ]) {
       expect(launcherOverlayConfig).toContain(`<item>${filtered}</item>`);
     }
+  });
+
+  it.skipIf(sdkTools === undefined)('keeps Home Core as the only dialer and SMS default alongside native apps (spec/app/image/index.md, "Headless Core requires Launcher3 and delegates dialer and SMS to Phone and Messages on the native suite")', async () => {
+    const tools = sdkTools;
+    if (tools === undefined) return;
+    const directory = scratch();
+    const { apksDir, source } = fixtureSuiteApks(directory, (dir) => fixtureLauncher(dir, tools));
+    const core = join(apksDir, "launcher-debug.apk");
+    const nativeDir = join(directory, "native-apks");
+    mkdirSync(nativeDir);
+    for (const { apkName } of NATIVE_SUITE_APKS) copyFileSync(core, join(nativeDir, apkName));
+    const output = join(directory, "home-native");
+    const staged = await run("suite", "stage", "--target", "cuttlefish", "--output", output,
+      "--apks-dir", apksDir, "--native-apks-dir", nativeDir, "--aosp-source", source,
+      "--aapt", tools.aapt, "--apksigner", tools.apksigner, "--with-native-ui");
+    expect(staged).toMatchObject({ ok: true, value: {
+      launcher: { headlessCore: false, problems: [] },
+      apps: [{ id: "core", defaultRoles: ["ROLE_HOME", "ROLE_ASSISTANT", "ROLE_DIALER", "ROLE_SMS", "ROLE_CREDENTIAL_MANAGER"] }],
+      roleOverrides: { BROWSER: "ai.alphacompute.native.browser", NOTES: "ai.alphacompute.native.notes", SYSTEM_GALLERY: "ai.alphacompute.native.photos" },
+    } });
+    expect(JSON.parse(readFileSync(join(output, "roles/roles-overrides.json"), "utf8"))).toEqual({
+      schemaVersion: 1,
+      roles: { BROWSER: "ai.alphacompute.native.browser", NOTES: "ai.alphacompute.native.notes", SYSTEM_GALLERY: "ai.alphacompute.native.photos" },
+    });
+    const roles = readFileSync(join(output, "roles/res/values/config.xml"), "utf8");
+    expect(roles).not.toMatch(/config_default(?:Dialer|Sms)/);
+    const policy = readFileSync(join(output, "launcher-features/telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml"), "utf8");
+    for (const key of ["config_defaultDialer", "config_defaultSms"]) expect(policy).toContain(`<string name="${key}" translatable="false">${ALPHA}</string>`);
+    expect(await run("launcher-check", "--staged", output, "--apk", core, "--aosp-source", source, "--aapt", tools.aapt))
+      .toMatchObject({ ok: true, value: { problems: [] } });
   });
 
   const writeFakeHeadlessCoreAapt = (directory: string): string => {

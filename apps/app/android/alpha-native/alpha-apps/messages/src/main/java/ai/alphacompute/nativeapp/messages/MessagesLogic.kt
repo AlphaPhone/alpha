@@ -496,9 +496,10 @@ class MessagesStore(
         ))
     }
 
+    // spec/app/messages/index.md, "A message notification opens its exact conversation once access is available"
     internal suspend fun acknowledgeShown(
         before: MessagesUiState, visible: Set<String>,
-        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        dispatcher: CoroutineDispatcher = providerWrites,
         current: () -> Boolean = { true },
     ) {
         val thread = before.activeThread ?: return

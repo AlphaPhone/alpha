@@ -130,6 +130,25 @@ class ContactsLogicTest {
         assertEquals(ContactsDataSource.SYSTEM_PROVIDER, grantedEmpty.uiState.value.dataSource)
     }
 
+    // spec/app/phone/index.md, "A number handed to Phone opens the keypad with it filled in, and never dials"
+    @Test
+    fun contactFormattingCannotTurnAnExtensionIntoAnotherSavedDestination() {
+        val numbers = listOf("41555501 ext. 23", "4155550123", "+1 415 555 0100;ext=2", "555+123", "555,123")
+        val contact = ContactsProviderMappers.assembleContacts(
+            baseRows = listOf(RawContactBaseRow("10", "lk-10", "Ada", false)),
+            phoneRows = numbers.map { RawContactPhoneRow("10", it, PhoneKind.MOBILE.androidType) },
+            emailRows = emptyList(),
+            orgRows = emptyList(),
+            notesByContactId = emptyMap(),
+            addressesByContactId = emptyMap(),
+        ).single()
+        assertEquals(numbers.size, contact.phones.size)
+        assertEquals(numbers.first(), contact.phones.first().number)
+        assertEquals(listOf("", "4155550123", "", "", ""), contact.phones.map { ContactsOrganizer.dialableNumber(it.number) })
+        assertEquals("*67#", ContactsOrganizer.dialableNumber("*67#"))
+        assertEquals("", ContactsOrganizer.dialableNumber("1".repeat(41)))
+    }
+
     @Test
     fun providerMappersAssembleDeduplicatedPhonesEmailsAndOrgs() {
         val assembled = ContactsProviderMappers.assembleContacts(

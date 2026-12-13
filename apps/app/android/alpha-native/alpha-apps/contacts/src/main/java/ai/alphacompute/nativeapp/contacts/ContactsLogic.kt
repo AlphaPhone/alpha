@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.contacts
 
+import ai.alphacompute.ipc.AlphaDialHandoff
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
@@ -255,16 +256,15 @@ object ContactsIntentParser {
 object ContactsOrganizer {
     fun digitsOnly(input: String): String = input.filter { it.isDigit() }
 
-    fun dialableNumber(input: String): String =
-        input.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+    // spec/app/phone/index.md, "A number handed to Phone opens the keypad with it filled in, and never dials"
+    fun dialableNumber(input: String): String = AlphaDialHandoff.dialText(input)
 
     fun formatPhoneNumber(raw: String): String {
         val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return ""
-        if (trimmed.startsWith("*") || trimmed.startsWith("#")) return trimmed
-        val hasPlus = trimmed.startsWith("+")
-        val digits = digitsOnly(trimmed)
-        if (digits.isEmpty()) return trimmed
+        val number = dialableNumber(trimmed)
+        val hasPlus = number.startsWith("+")
+        val digits = number.removePrefix("+")
+        if (digits.isEmpty() || digits.any { it !in '0'..'9' }) return trimmed
         return when {
             !hasPlus && digits.length == 10 ->
                 "(${digits.substring(0, 3)}) ${digits.substring(3, 6)}-${digits.substring(6)}"
