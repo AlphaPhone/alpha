@@ -324,7 +324,8 @@ it with. To keep the session's top-level tool prefix immutable across turns,
 Alpha registers its frozen ASCII-sorted Layer-0 core tool set (`CLOCK_ALARM`,
 `CLOCK_STOPWATCH`, `CLOCK_TIMER`, `DECIDE_PENDING_REVIEW`, `DEVICE_CONTROL`,
 `INBOX_COMPOSE_EMAIL`, `INBOX_READ`, `MAPS_PLACE`, `MAPS_SELECT`, `MAPS_WHERE_AM_I`,
-`NOTES_CREATE`, `PROPOSE_DEVICE_ACTION` with its 26 direct device operations,
+`NOTES_CREATE`, `NOTES_GET`, `NOTES_LIST`, `PROPOSE_DEVICE_ACTION` with its 26
+direct device operations,
 `REMINDERS_MANAGE`, `VIEWS`, `WEB_SEARCH`, `WORKFLOW`, plus `get_live_context`, `run_action`,
 and `tool_search`, and on macOS desktop builds the registered coding/desktop
 tools `COMPUTER_USE`, `EDIT`, `FILE`, `READ`, `SHELL`, `WRITE`) while
@@ -338,6 +339,10 @@ with the name or site the person gave. The phone matches it locally without
 returning a list of tabs. An empty private tab uses `browser_tab_new` with
 `private` set. Tab lists stay on the phone. In-page search and page history
 use Browser actions, while navigation between apps uses the view action.
+Questions about saved notes or work schedules read the current list or
+note, even when the conversation already mentions it. A missing folder
+does not authorize creating a replacement. The phone resolves a contact
+after an email draft opens, so the opening reply cannot confirm a recipient.
 Mail questions use the connected account's read
 action. A request to open Inbox can show the view by itself. A question
 about whom the owner spoke with includes only connected calls with
