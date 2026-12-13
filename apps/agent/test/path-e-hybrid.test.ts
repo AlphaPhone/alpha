@@ -66,6 +66,8 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(character.system).toContain("DECIDE_PENDING_REVIEW");
     expect(character.system).toContain("Wallet transfers are NEVER voice-approvable");
     expect(character.system).toContain("cannot block a number yet");
+    expect(character.system).toContain("tap Add to Home to add");
+    expect(character.system).toContain("NEVER claim you cannot read or access an app without calling `tool_search` first");
     expect(character.system).toContain("`back` for go back/previous screen");
     expect(character.system).toContain("Being in Browser never blocks opening other apps with `VIEWS`");
     expect(character.system).toContain("Open Contacts with `VIEWS` (`contacts`)");
