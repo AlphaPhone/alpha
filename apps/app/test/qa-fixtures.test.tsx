@@ -27,6 +27,7 @@ function fixture(id: string) {
   return clausesOf(found.fixture);
 }
 
+// spec/app/phone/index.md, "Story: See my recent calls"; spec/app/messages/index.md, "Story: Read a conversation"; spec/app/messages/index.md, "Story: Start a new message"; spec/app/files/index.md, "Story: Browse my storage"
 it("checks today's seeded conversation and both volumes against the current QA matrix", () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
