@@ -352,13 +352,14 @@ private fun AlphaSettingsNavApp(
                 )
             }
             DisposableEffect(refresh) { onDispose { refresh.retire() } }
-            SideEffect { refresh.rendered(updatesState) }
+            val drawnUpdates = updatesState
+            SideEffect { refresh.rendered(drawnUpdates) }
             SettingsDetail(
                 SettingsHubSection.UPDATES, entry, navController, onRouteRendered,
                 covered = refresh::covered, readButtons = refresh::buttons,
             ) { back ->
                 SystemUpdatesScreen(
-                    state = updatesState,
+                    state = drawnUpdates,
                     onBack = back,
                     onRefresh = { viewModel.refreshSystemUpdates() },
                     refreshModifier = Modifier.onGloballyPositioned { coordinates ->

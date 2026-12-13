@@ -1618,19 +1618,69 @@ public final class AlphaHeadlessDeviceActionClientTest {
         return origin;
     }
 
+    // spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit"
+    @Test public void aRoutedCalendarRequestRequiresTheSameTerminalIdsAcceptedByItsClient() throws Exception {
+        var session = new ai.alphacompute.alphaphone.AlphaAgentService.Session(7L, "a".repeat(64));
+        String key = "00000000-1234-4abc-9000-000000000001";
+        var call = new AlphaHeadlessDeviceActionClient.CalendarRequest(
+            key, "chat-a", 7L, TEST_AGENT_ID, TEST_IDENTITY_ID, TEST_ENROLLMENT_ID, null, null);
+        assertEquals(call, call.confirmedBy(200, new JSONObject().put("text", "Legacy reply")));
+        for (String client : List.of("ai.alphacompute.native.assistant", "ai.alphacompute.os.overlay")) {
+            var routed = call.addressedTo(session, client, true, () -> true);
+            assertNotNull(routed.destination());
+            var body = new JSONObject().put("userMessageId", "user").put("messageId", "answer").put("fullText", "Checking");
+            assertEquals(routed, routed.confirmedBy(200, body));
+            assertNull(routed.confirmedBy(202, body));
+            body.put("conversationId", "chat-a").put("clientMessageId", key).put("requestId", key);
+            assertEquals(routed, routed.confirmedBy(200, body));
+            for (String id : List.of("userMessageId", "messageId")) {
+                var missing = new JSONObject(body.toString());
+                missing.remove(id);
+                assertNull(routed.confirmedBy(200, missing));
+                for (Object bad : List.of(1, "", "a/b", key)) assertNull(routed.confirmedBy(200, missing.put(id, bad)));
+            }
+            for (String field : List.of("conversationId", "clientMessageId", "requestId", "failureKind", "abortCause")) {
+                assertNull(routed.confirmedBy(200, new JSONObject(body.toString()).put(field, "different")));
+            }
+            assertNull(routed.confirmedBy(200, new JSONObject(body.toString()).put("ok", false)));
+            assertNull(routed.confirmedBy(200, body.put("messageId", "user")));
+        }
+    }
+
     @Test public void calendarEditBindsTheOfferedCallAndRechecksTheVisitBeforeOpening() throws Exception {
         for (String scenario : List.of("match", "reviewed", "decline", "unbound", "invalid-version", "unknown-field",
             "request", "conversation", "reply", "terminal", "conflict", "owner", "agent", "installation", "enrollment",
             "capability", "key", "epoch", "workflow", "retired", "stale-review", "retired-after-decision",
-            "stale-claim", "changed-owner", "changed-enrollment", "wrong-claim", "wrong-digest", "wrong-attempt", "wrong-result")) {
+            "stale-claim", "changed-owner", "changed-enrollment", "wrong-claim", "wrong-digest", "wrong-attempt", "wrong-result",
+            "invalid-attempt", "long-attempt",
+            "wrong-operation", "paused-for-calendar", "owner-after-open", "owner-after-receipt", "receipt-409", "receipt-lost",
+            "receipt-no-body", "receipt-attempt", "receipt-owner", "receipt-state", "receipt-digest", "receipt-id",
+            "receipt-outcome", "receipt-mismatched-event", "receipt-enrollment",
+            "client-direct", "client-opened", "client-no-match", "client-reviewed", "client-ask", "client-request-review", "client-not-visible",
+            "client-no-direct", "client-paused", "client-retire-claim", "client-ask-claim", "client-owner-changed", "client-no-answer",
+            "client-sheet-direct", "client-sheet-hidden", "client-sheet-missing", "client-sheet-claim",
+            "wrong-session", "wrong-package")) {
             String id = "edit-" + scenario;
             JSONObject op = new JSONObject().put("type", "calendar_edit_local")
                 .put("event", new JSONObject().put("title", "Standup"))
                 .put("change", new JSONObject().put("time", "10:00"));
             JSONObject proposal = proposalJson(id, TEST_DIGEST, TEST_ENROLLMENT_ID, "pending", "2026-12-09T19:00:00Z", op);
             JSONObject payload = proposal.getJSONObject("payload");
-            JSONObject origin = attachCalendarOrigin(proposal);
-            boolean reviewed = scenario.equals("reviewed");
+            String requestKey = "00000000-1234-4abc-9000-000000000001";
+            JSONObject origin = attachCalendarOrigin(proposal).put("requestId", requestKey);
+            boolean clientTurn = scenario.startsWith("client-");
+            boolean reviewed = scenario.equals("reviewed") || scenario.equals("client-reviewed");
+            boolean ask = scenario.equals("client-ask");
+            boolean reviewPrompt = scenario.equals("client-request-review");
+            boolean sheet = scenario.startsWith("client-sheet-");
+            boolean visible = !Set.of("client-not-visible", "client-sheet-hidden", "client-sheet-missing").contains(scenario);
+            var sheetVisible = new AtomicBoolean(visible);
+            boolean directAllowed = !scenario.equals("client-no-direct");
+            boolean automatic = clientTurn && !reviewed && !ask && !reviewPrompt && visible && directAllowed;
+            var session = new ai.alphacompute.alphaphone.AlphaAgentService.Session(
+                scenario.equals("wrong-session") ? 8L : 7L, "a".repeat(64));
+            String caller = sheet ? "ai.alphacompute.os.overlay" :
+                scenario.equals("wrong-package") ? "ai.alphacompute.native.maps" : "ai.alphacompute.native.assistant";
             if (!reviewed) payload.put("requestMessageId", "owner-message");
             switch (scenario) {
                 case "unbound" -> proposal.remove("readReplyOrigin");
@@ -1646,44 +1696,119 @@ public final class AlphaHeadlessDeviceActionClientTest {
                 case "workflow" -> payload.put("workflow", new JSONObject());
             }
             var exec = new FakeDeviceActionExecutor();
+            var event = new JSONObject().put("title", "Standup").put("allDay", false)
+                .put("start", "2026-12-10T09:00:00.000Z").put("end", "2026-12-10T09:30:00.000Z");
             exec.calendarEditReply = new ActionOpenReceipt(true, new JSONObject().put("version", 1)
-                .put("kind", "calendar_edit_local").put("status", "no-match").put("timeZone", "UTC")
-                .put("events", new JSONArray()).toString(), null);
-            var client = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, query -> null, exec, testExecutor, () -> false);
+                .put("kind", "calendar_edit_local").put("status", "read-only").put("timeZone", "UTC")
+                .put("events", new JSONArray().put(event)).toString(), null);
+            if (scenario.equals("client-opened")) {
+                exec.calendarEditReply = new ActionOpenReceipt(true, new JSONObject().put("version", 1)
+                    .put("kind", "calendar_edit_local").put("status", "opened").put("timeZone", "UTC")
+                    .put("events", new JSONArray().put(event)).put("shown", event).toString(), null);
+            } else if (scenario.equals("client-no-match")) {
+                exec.calendarEditReply = new ActionOpenReceipt(true, new JSONObject().put("version", 1)
+                    .put("kind", "calendar_edit_local").put("status", "no-match").put("timeZone", "UTC")
+                    .put("events", new JSONArray()).toString(), null);
+            }
+            var askFirst = new AtomicBoolean(ask);
+            var finished = new ArrayList<String>();
+            var client = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, query -> null, exec, testExecutor, askFirst::get,
+                (destination, source, response) -> finished.add(destination.session().equals(session) + ":" + destination.caller()
+                    + ":" + source.requestId() + ":" + source.conversationId() + ":" + source.inReplyTo() + ":" + response.status()));
             List<RecordedRpc> calls = new ArrayList<>();
             var delegate = fullCapabilitiesApproveRpc(calls, proposal);
             var state = client.ensureEnrolled(delegate, 7L);
             var headers = new LinkedHashMap<>(state.headers());
             if (scenario.equals("capability")) headers.put(AlphaHeadlessDeviceActionClient.HEADER_DEVICE_CAPABILITIES, "calendar.edit-draft.v10");
             if (scenario.equals("key")) headers.put(AlphaHeadlessDeviceActionClient.HEADER_DEVICE_KEY, "other");
-            var offered = client.calendarRequest("request-1", "chat-a", scenario.equals("epoch") ? 8L : 7L, headers);
+            var offered = client.calendarRequest(requestKey, "chat-a", scenario.equals("epoch") ? 8L : 7L, headers);
+            if (clientTurn || Set.of("wrong-session", "wrong-package").contains(scenario)) {
+                offered = offered.addressedTo(session, caller, directAllowed,
+                    sheet && !scenario.equals("client-sheet-missing") ? sheetVisible::get : null);
+            }
             var live = new AtomicBoolean(!scenario.equals("retired"));
             var authority = reviewed ? AlphaFilesReply.Authority.REVIEW : scenario.equals("conflict")
                 ? AlphaFilesReply.Authority.CONFLICT : AlphaFilesReply.Authority.DIRECT;
             var reply = new AlphaFilesReply(scenario.equals("terminal") ? "another" : "owner-message", Map.of(id, authority));
             var turn = new AlphaHeadlessDeviceActionClient.FilesTurn(reply, AlphaFilesReply.Mode.TYPED, live::get,
-                () -> true, null, ignored -> {}, true, offered, null);
+                () -> sheet ? !visible : visible, null, ignored -> {}, !reviewPrompt, offered, null);
             var claimed = new AtomicBoolean();
             JSONObject context = contextJson();
             if (scenario.equals("changed-owner")) context.put("subjectUserId", "replacement");
             if (scenario.equals("changed-enrollment")) context.put("enrollmentId", "replacement");
-            JSONObject claim = new JSONObject(proposal.toString()).put("state", "executing")
-                .put("execution", new JSONObject().put("providerIdempotencyKey", id).put("attemptId", "attempt-1"));
-            claim.remove("readReplyOrigin");
+            JSONObject decision = new JSONObject(proposal.toString()).put("state", scenario.equals("decline") ? "rejected" : "approved")
+                .put("createdAt", "2026-12-09T18:59:00Z").put("resolvedBy", TEST_IDENTITY_ID)
+                .put("resolutionReason", "Explicit device review:" + TEST_DIGEST);
+            decision.remove("readReplyOrigin");
+            decision.remove("digest");
+            var decisionReply = new JSONObject().put("digest", TEST_DIGEST).put("proposal", decision);
+            JSONObject claim = new JSONObject(decision.toString()).put("state", "executing")
+                .put("execution", new JSONObject().put("providerIdempotencyKey", id).put("attemptId", "attempt-1")
+                    .put("dispatchStartedAt", "2026-12-09T18:59:01Z"));
+            if (scenario.equals("invalid-attempt")) claim.getJSONObject("execution").put("attemptId", "attempt:1");
+            if (scenario.equals("long-attempt")) claim.getJSONObject("execution").put("attemptId", "a".repeat(129));
             if (scenario.equals("wrong-claim")) claim.put("id", "old");
             if (scenario.equals("wrong-attempt")) claim.getJSONObject("execution").put("providerIdempotencyKey", "other");
             if (scenario.equals("wrong-result")) claim.put("state", "done");
+            if (scenario.equals("wrong-operation")) {
+                claim.getJSONObject("payload").getJSONObject("operation").getJSONObject("change").put("time", "11:00");
+            }
+            var replacement = contextJson().put("subjectUserId", "replacement");
+            var posted = new AtomicBoolean();
+            var replied = new AtomicBoolean();
             var claimReply = new JSONObject().put("digest", scenario.equals("wrong-digest") ? "d".repeat(64) : TEST_DIGEST)
                 .put("proposal", claim);
             AlphaHeadlessDeviceActionClient.Rpc rpc = (method, path, body, requestHeaders) -> {
                 var response = delegate.request(method, path, body, requestHeaders);
-                if (path.endsWith("/decision") && scenario.equals("retired-after-decision")) live.set(false);
+                if (path.endsWith("/decision")) {
+                    if (scenario.equals("retired-after-decision")) live.set(false);
+                    return okJson(decisionReply);
+                }
                 if (path.endsWith("/claim")) {
                     claimed.set(true);
-                    if (scenario.equals("stale-claim")) live.set(false);
+                    if (scenario.equals("stale-claim") || scenario.equals("client-retire-claim")) live.set(false);
+                    if (scenario.equals("client-ask-claim")) askFirst.set(true);
+                    if (scenario.equals("client-sheet-claim")) sheetVisible.set(false);
                     return okJson(claimReply);
                 }
-                if (claimed.get() && path.equals(AlphaHeadlessDeviceActionClient.ROUTE_CONTEXT)) return okJson(context);
+                if (path.endsWith("/read-completion")) {
+                    assertTrue(scenario, posted.get() && replied.compareAndSet(false, true));
+                    return scenario.equals("client-no-answer") ? CompletableFuture.completedFuture(null) : okJson(new JSONObject());
+                }
+                if (claimed.get() && path.equals(AlphaHeadlessDeviceActionClient.ROUTE_CONTEXT)) {
+                    if (!exec.events.isEmpty() && scenario.equals("client-paused")) live.set(false);
+                    if (replied.get() && scenario.equals("client-owner-changed")) return okJson(replacement);
+                    if (!exec.events.isEmpty() && scenario.equals("paused-for-calendar")) live.set(false);
+                    if (!exec.events.isEmpty() && scenario.equals("owner-after-open")
+                        || posted.get() && scenario.equals("owner-after-receipt")) return okJson(replacement);
+                    return okJson(context);
+                }
+                if (path.endsWith("/receipt") && !exec.events.isEmpty()) {
+                    assertTrue(scenario, posted.compareAndSet(false, true));
+                    if (scenario.equals("receipt-lost")) return CompletableFuture.completedFuture(null);
+                    if (scenario.equals("receipt-no-body")) return okJson(new JSONObject());
+                    try {
+                        var bodyJson = new JSONObject(new String(body, StandardCharsets.UTF_8));
+                        var provider = bodyJson.getJSONObject("receipt");
+                        var done = new JSONObject(claim.toString()).put("state", "done");
+                        var execution = done.getJSONObject("execution").put("providerReceipt", provider);
+                        var answer = new JSONObject().put("proposal", done).put("digest", bodyJson.getString("digest"));
+                        switch (scenario) {
+                            case "receipt-attempt" -> execution.put("attemptId", "previous-attempt");
+                            case "receipt-owner" -> done.put("subjectUserId", "another-owner");
+                            case "receipt-state" -> done.put("state", "executing");
+                            case "receipt-digest" -> answer.put("digest", "c".repeat(64));
+                            case "receipt-id" -> provider.put("operationId", "another-id");
+                            case "receipt-outcome" -> provider.put("outcome", "failed");
+                            case "receipt-mismatched-event" -> provider.getJSONObject("result")
+                                .getJSONArray("events").getJSONObject(0).put("title", "Meeting");
+                            case "receipt-enrollment" -> done.getJSONObject("payload").put("enrollmentId", "another");
+                        }
+                        return statusJson(scenario.equals("receipt-409") ? 409 : 200, answer);
+                    } catch (Exception malformed) {
+                        throw new AssertionError(malformed);
+                    }
+                }
                 return response;
             };
             var prompted = new AtomicBoolean();
@@ -1693,24 +1818,72 @@ public final class AlphaHeadlessDeviceActionClientTest {
                 choose.accept(!scenario.equals("decline"));
             }, turn);
             var expected = switch (scenario) {
-                case "match", "reviewed" -> AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED;
+                case "match", "reviewed", "paused-for-calendar", "wrong-session", "wrong-package",
+                    "client-sheet-direct", "client-sheet-hidden", "client-sheet-missing",
+                    "client-direct", "client-opened", "client-no-match", "client-reviewed", "client-ask", "client-request-review", "client-not-visible",
+                    "client-no-direct", "client-paused", "client-owner-changed", "client-no-answer" -> AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED;
+                case "owner-after-open", "owner-after-receipt", "receipt-409", "receipt-lost", "receipt-no-body",
+                    "receipt-attempt", "receipt-owner", "receipt-state", "receipt-digest", "receipt-id", "receipt-outcome",
+                    "receipt-mismatched-event", "receipt-enrollment" -> AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNKNOWN;
                 case "decline" -> AlphaHeadlessDeviceActionClient.ExecutionOutcome.REJECTED_BY_OWNER;
                 case "stale-review" -> AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNREVIEWED;
-                case "wrong-claim", "wrong-attempt", "wrong-digest", "wrong-result" -> AlphaHeadlessDeviceActionClient.ExecutionOutcome.ABORTED;
-                case "stale-claim", "changed-owner", "changed-enrollment", "retired-after-decision" ->
+                case "invalid-attempt", "long-attempt", "wrong-claim", "wrong-attempt", "wrong-digest", "wrong-result", "wrong-operation" ->
+                    AlphaHeadlessDeviceActionClient.ExecutionOutcome.ABORTED;
+                case "client-sheet-claim", "client-ask-claim", "client-retire-claim", "stale-claim", "changed-owner", "changed-enrollment", "retired-after-decision" ->
                     AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNAVAILABLE;
                 default -> null;
             };
             assertEquals(scenario, expected == null ? 0 : 1, results.size());
             if (expected != null) assertEquals(scenario, expected, results.get(0).get(5, TimeUnit.SECONDS));
-            assertEquals(scenario, expected != null, prompted.get());
+            testExecutor.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            assertEquals(scenario, expected != null && !automatic, prompted.get());
             assertEquals(scenario, expected != null && !scenario.equals("stale-review"),
                 calls.stream().anyMatch(call -> call.path().endsWith("/decision")));
             assertEquals(scenario, expected != null && !Set.of("stale-review", "decline", "retired-after-decision").contains(scenario),
                 claimed.get());
-            assertEquals(scenario, expected == AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED
-                ? List.of("calendar-edit:Standup") : List.of(), exec.events);
-            assertFalse(scenario, calls.stream().anyMatch(call -> call.path().contains("read-completion")));
+            boolean launched = expected == AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED
+                || expected == AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNKNOWN;
+            if (launched) {
+                assertTrue(scenario, client.pollAndReviewPendingProposals(rpc, 7L, (key, kind, title, detail, approve, cancel, choose) -> {
+                    throw new AssertionError("duplicate offer");
+                }, turn).isEmpty());
+                assertEquals(scenario, !scenario.equals("owner-after-open"), posted.get());
+                assertEquals(scenario, scenario.equals("owner-after-open") ? 0L : 1L,
+                    calls.stream().filter(call -> call.path().endsWith("/receipt")).count());
+            }
+            if (scenario.equals("client-no-match")) {
+                var call = calls.stream().filter(entry -> entry.path().endsWith("/receipt")).findFirst().orElseThrow();
+                var receipt = new JSONObject(call.body()).getJSONObject("receipt");
+                assertEquals("applied", receipt.getString("outcome"));
+                assertFalse(receipt.has("code"));
+                var result = receipt.getJSONObject("result");
+                assertEquals("no-match", result.getString("status"));
+                assertEquals(0, result.getJSONArray("events").length());
+                assertFalse(result.has("shown"));
+            }
+            if (scenario.equals("paused-for-calendar")) assertFalse(live.get());
+            assertEquals(scenario, launched ? List.of("calendar-edit:Standup") : List.of(), exec.events);
+            var completions = calls.stream().filter(call -> call.path().contains("read-completion")).toList();
+            boolean requested = launched && clientTurn && !scenario.equals("client-opened");
+            assertEquals(scenario, requested ? 1 : 0, completions.size());
+            if (requested) {
+                var completion = completions.get(0);
+                assertEquals("POST", completion.method());
+                assertEquals(AlphaHeadlessDeviceActionClient.ROUTE_PROPOSALS + "/" + id + "/read-completion", completion.path());
+                assertEquals(state.headers(), completion.headers());
+                var hint = new JSONObject(completion.body());
+                assertEquals(7, hint.length());
+                assertEquals(1, hint.get("version"));
+                assertEquals(id, hint.get("proposalId"));
+                assertEquals(TEST_DIGEST, hint.get("digest"));
+                assertEquals("attempt-1", hint.get("attemptId"));
+                assertEquals("chat-a", hint.get("conversationId"));
+                assertEquals(requestKey, hint.get("requestId"));
+                assertEquals("owner-message", hint.get("inReplyTo"));
+            }
+            if (scenario.equals("client-paused")) assertFalse(live.get());
+            boolean delivered = requested && !Set.of("client-no-answer", "client-owner-changed").contains(scenario);
+            assertEquals(scenario, delivered ? List.of("true:" + caller + ":" + requestKey + ":chat-a:owner-message:200") : List.of(), finished);
         }
     }
 

@@ -431,7 +431,7 @@ function renderTimeline(cal) {
           const widthPct = 100 / totalCols;
           const leftPct = col * widthPct;
           const act = ev.kind === "reminder" ? "cal-open-reminder" : "cal-open-event";
-          return `<button type="button" class="cal-event-block ${ev.cls}${compact}" data-act="${act}" data-id="${esc(ev.id)}" data-proto-id="cal-block-${esc(ev.id)}" style="top:${top.toFixed(1)}px;height:${height.toFixed(1)}px;left:calc(${leftPct.toFixed(2)}% + 2px);width:calc(${widthPct.toFixed(2)}% - 4px)">
+          return `<button type="button" class="cal-event-block ${ev.cls}${compact}" aria-label="${esc(ev.title)} · ${esc(fmtMin(ev.startMin))} – ${esc(fmtMin(ev.endMin))} · ${esc(ev.sub)}" data-act="${act}" data-id="${esc(ev.id)}" data-proto-id="cal-block-${esc(ev.id)}" style="top:${top.toFixed(1)}px;height:${height.toFixed(1)}px;left:calc(${leftPct.toFixed(2)}% + 2px);width:calc(${widthPct.toFixed(2)}% - 4px)">
             <span class="cal-event-title">${esc(ev.title)}</span>
             <span class="cal-event-sub">${esc(ev.sub)}</span>
           </button>`;
@@ -664,6 +664,29 @@ function renderReminderDetail(cal, rem) {
         ].join(""),
     }) : ""}
   </div>`;
+}
+
+function eventForm(ev) {
+  return {
+    original: JSON.stringify(ev),
+    editingId: ev.id,
+    editingRecurring: ev.repeat !== "Once",
+    title: ev.title,
+    day: ev.day,
+    allDay: ev.allDay,
+    startMin: ev.startMin,
+    endMin: ev.endMin,
+    location: ev.location,
+    destination: ev.calendarId,
+    videoLink: Boolean(ev.videoLink),
+    personInput: "",
+    people: ev.attendees.map((a) => a.name),
+    repeat: ev.repeat,
+    alert: ev.alert,
+    saveScope: "This event",
+    notes: ev.notes,
+    error: "",
+  };
 }
 
 function renderFormPage(cal) {
@@ -1084,9 +1107,42 @@ function renderCalendarView(S) {
   </div>`;
 }
 
+function askedHere(S, item) {
+  const chat = S.assistant.conversations.find((c) => c.id === S.assistant.conversationId);
+  const last = chat?.messages.findLast((m) => m.role === "user");
+  return Boolean(last && item?.request === last && !last.edited);
+}
+
+function calendarMove(S, text, ctx) {
+  const match = /^(?:move|change)\s+(?:the\s+)?(.+?)(?:\s+today)?\s+to\s+(?:be\s+at\s+)?(1[0-2]|[1-9])(?::([0-5]\d))?\s*(am|pm)[.!]?$/i.exec(text.trim());
+  if (!match) return;
+  const target = match[1].replace(/^"|"$/g, "").toLowerCase();
+  const time = /^(1[0-2]|[1-9])(?::([0-5]\d))?\s*(am|pm)(?:\s+calendar)?\s+event$/.exec(target);
+  const minutes = (h, m, period) => (Number(h) % 12 + (period.toLowerCase() === "pm" ? 12 : 0)) * 60 + Number(m || 0);
+  const cal = S.cal;
+  const rows = cal.events.filter((e) => e.day === TODAY && (!time || (!e.allDay && e.startMin === minutes(...time.slice(1)))));
+  const exact = rows.filter((e) => e.title.toLowerCase() === target);
+  const found = time ? rows : exact.length ? exact : rows.filter((e) => e.title.toLowerCase().includes(target));
+  if (!time && !found.length && !/\b(calendar|event|meeting)\b/i.test(target) && !match[1].includes('"')) return;
+  if (cal.accessDenied) return { text: "Calendar needs access to read your events." };
+  if (cal.loadFailed || cal.partialPhone) return { text: "I couldn’t check all of today’s events." };
+  if (cal.form || cal.savedDraft || cal.pausedDeletion) return { text: "Finish the open Calendar draft first." };
+  if (!found.length) return { text: "I couldn’t find a matching event today." };
+  if (found.length > 1) return { text: "Which event did you mean? " + found.slice(0, 5).map((e) => e.title + " at " + fmtMin(e.startMin)).join(", ") };
+  const ev = found[0];
+  if (ev.readOnly || ev.allDay || ev.unconfirmed || (ev.origin === "Phone" && ev.repeat !== "Once")) {
+    return { text: "Calendar can’t change the time of this event." };
+  }
+  const startMin = minutes(...match.slice(2));
+  cal.form = { ...eventForm(ev), startMin, endMin: startMin + ev.endMin - ev.startMin };
+  S.assistantDetent = "Bar";
+  ctx.navTo("Calendar");
+  return {};
+}
+
 function renderAssistantCalendarSlot(S) {
   const p = S.cal.proposal;
-  if (!p || p.dismissed) return "";
+  if (!p || p.dismissed || !askedHere(S, p)) return "";
   if (p.status !== "Waiting") {
     return `<div class="alert" role="status" data-proto-id="asst-cal-settled">
       <span class="alert-ico ${p.status === "Saved" ? "ok" : "info"}">${ui.icon(p.status === "Saved" ? "checkCircle" : "info")}</span>
@@ -1162,7 +1218,7 @@ function renderAvailabilityBody(cal, prefix) {
 
 function renderAssistantAvailabilitySlot(S) {
   const av = S.cal.availability;
-  if (av.step === "Shared") return "";
+  if (av.step === "Shared" || !askedHere(S, av)) return "";
   return `<div class="decision-card" data-proto-id="asst-avail-card">
     <div class="decision-body">
       <div class="prod-row-between">
@@ -1491,25 +1547,7 @@ P.registerDomain("calendar", {
       const ev = S.cal.events.find((e) => e.id === el.dataset.id);
       if (!ev) return;
       S.cal.eventMenuOpen = false;
-      S.cal.form = {
-        editingId: ev.id,
-        editingRecurring: ev.repeat !== "Once",
-        title: ev.title,
-        day: ev.day,
-        allDay: ev.allDay,
-        startMin: ev.startMin,
-        endMin: ev.endMin,
-        location: ev.location,
-        destination: ev.calendarId,
-        videoLink: Boolean(ev.videoLink),
-        personInput: "",
-        people: ev.attendees.map((a) => a.name),
-        repeat: ev.repeat,
-        alert: ev.alert,
-        saveScope: "This event",
-        notes: ev.notes,
-        error: "",
-      };
+      if (!ev.readOnly) S.cal.form = eventForm(ev);
     },
     "cal-form-back": (S, _el, ctx) => {
       if (P.nativeSuite) { S.cal.form = null; return; }
@@ -1575,6 +1613,11 @@ P.registerDomain("calendar", {
     "cal-form-save": (S, _el, ctx) => {
       const f = S.cal.form;
       if (!f || !f.title.trim()) return;
+      const original = f.editingId && S.cal.events.find((e) => e.id === f.editingId);
+      if (f.editingId && (!original || original.readOnly || JSON.stringify(original) !== f.original)) {
+        f.error = "This event changed. Close the draft and open it again.";
+        return;
+      }
       if (f.destination === "reminders") {
         S.cal.calReminders = [
           ...S.cal.calReminders,
@@ -1595,16 +1638,17 @@ P.registerDomain("calendar", {
         calendarId: f.destination,
         origin,
         location: f.location.trim(),
-        videoLink: f.videoLink ? "meet.alpha.local/new" : "",
+        videoLink: f.videoLink ? original?.videoLink || "meet.alpha.local/new" : "",
         notes: f.notes.trim(),
         repeat: f.repeat,
         alert: f.alert,
-        rsvp: "Going",
-        awaitingAnswer: false,
+        rsvp: original?.rsvp ?? "Going",
+        awaitingAnswer: original?.awaitingAnswer ?? false,
         readOnly: false,
-        unconfirmed: false,
-        sourceNoteId: null,
-        attendees: f.people.map((name) => ({ name, initials: name.slice(0, 2).toUpperCase(), role: "Invited" })),
+        unconfirmed: original?.unconfirmed ?? false,
+        sourceNoteId: original?.sourceNoteId ?? null,
+        attendees: f.people.map((name) => original?.attendees.find((a) => a.name === name) ??
+          { name, initials: name.slice(0, 2).toUpperCase(), role: "Invited" }),
       };
       if (f.editingId) {
         S.cal.events = S.cal.events.map((e) => (e.id === f.editingId ? record : e));
@@ -1626,13 +1670,21 @@ P.registerDomain("calendar", {
     "cal-retry-load": (S, _el, ctx) => { S.cal.loadFailed = false; ctx.showToast("Reloaded day"); },
     "cal-prop-approve": (S, _el, ctx) => {
       const p = S.cal.proposal;
-      p.status = "Saved";
+      if (!askedHere(S, p) || p.dismissed || p.incomplete || p.status !== "Waiting") return;
       const ev = S.cal.events.find((e) => e.id === "ev-sync");
-      if (ev) { ev.startMin = 780; ev.endMin = 840; }
+      if (!ev || ev.readOnly || JSON.stringify(ev) !== p.original) {
+        p.status = "Unavailable";
+        return;
+      }
+      ev.startMin = 780;
+      ev.endMin = 840;
+      p.status = "Saved";
       ctx.showToast("Calendar change saved");
     },
     "cal-prop-decline": (S, _el, ctx) => {
-      S.cal.proposal.status = "Declined";
+      const p = S.cal.proposal;
+      if (!askedHere(S, p) || p.dismissed || p.status !== "Waiting") return;
+      p.status = "Declined";
       ctx.showToast("Calendar change declined");
     },
     "cal-prop-dismiss": (S) => { S.cal.proposal.dismissed = true; },
@@ -1650,6 +1702,7 @@ P.registerDomain("calendar", {
       ctx.showToast("Shared busy times only");
     },
     "cal-avail-cancel": (S) => {
+      S.cal.availability.request = null;
       S.cal.availability.open = false;
       S.cal.availability.step = "Choosing";
       S.cal.availability.selectedCals = [];
@@ -1699,14 +1752,26 @@ P.registerDomain("calendar", {
     },
   },
 
-  reply: (S, text) => {
+  reply: (S, text, ctx) => {
     const t = text.toLowerCase();
-    if (t.includes("free") || t.includes("availability")) {
+    const chat = S.assistant.conversations.find((c) => c.id === S.assistant.conversationId);
+    const request = chat?.messages.at(-1);
+    if (request?.role !== "user" || request.text !== text || request.quote || request.attachments || S.assistant.composerMode === "sensitive") return;
+    if (P.nativeSuite) {
+      const move = calendarMove(S, text, ctx);
+      if (move) return move;
+    }
+    if (/\b(free|availability)\b/.test(t)) {
+      S.cal.availability.request = request;
       S.cal.availability.step = "Choosing";
       S.cal.availability.selectedCals = [];
       return { text: "Choose which calendars I may check for busy times this afternoon:", slot: "assistant/availability" };
     }
-    if (t.includes("calendar") || t.includes("schedule") || t.includes("meeting") || t.includes("move")) {
+    if (!P.nativeSuite && /^(move|change) (the )?design review( today)? to 1(:00)? ?pm[.!]?$/.test(t)) {
+      const event = S.cal.events.find((e) => e.id === "ev-sync");
+      if (!event || event.readOnly || event.startMin !== 615 || event.endMin !== 675) return { text: "Check the event in Calendar first." };
+      S.cal.proposal.request = request;
+      S.cal.proposal.original = JSON.stringify(event);
       S.cal.proposal.status = "Waiting";
       S.cal.proposal.dismissed = false;
       return { text: "I prepared a calendar change for your review:", slot: "assistant/calendar" };

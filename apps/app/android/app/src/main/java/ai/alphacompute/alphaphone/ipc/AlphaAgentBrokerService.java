@@ -18,6 +18,7 @@ import ai.alphacompute.ipc.IAlphaStreamCallback;
 import ai.alphacompute.ipc.PfdStreams;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentService;
+import ai.eliza.os.agent.ChannelPolicy.CallerKind;
 import ai.eliza.os.agent.ChannelPolicy.FailCode;
 import ai.eliza.os.agent.ChannelPolicy.Outcome;
 import ai.eliza.os.agent.ChannelPolicy.OutcomeKind;
@@ -38,10 +39,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
@@ -465,6 +468,33 @@ public final class AlphaAgentBrokerService extends Service {
             if (pkg != null && bridge != null) bridge.retireChatTurn(ownerKey(pkg, Binder.getCallingPid()), callId, leavePage);
         }
 
+        @Override public void pullCalendarCompletion(String callId, String requestJson, IAlphaRequestCallback cb) {
+            if (cb == null) return;
+            String pkg = verifyPackageOrNull();
+            int pid = Binder.getCallingPid();
+            String[] packages = getPackageManager().getPackagesForUid(Binder.getCallingUid());
+            if (!ai.alphacompute.alphaphone.BuildConfig.ALPHA_CORE_HEADLESS || !AlphaCalendarCompletionMailbox.allowed(pkg)
+                || pid <= 0 || packages == null || packages.length != 1 || !pkg.equals(packages[0])) {
+                notifyRequestError(cb, callId, AlphaIpcContract.FAIL_UNAUTHORIZED, null);
+                return;
+            }
+            if (callId == null || !callId.matches("[A-Za-z0-9._:-]{1,128}") || requestJson == null || requestJson.length() > 2048) {
+                notifyRequestError(cb, callId, AlphaIpcContract.FAIL_ROUTE_REFUSED, null);
+                return;
+            }
+            Runnable refused = () -> notifyRequestError(cb, callId, AlphaIpcContract.FAIL_NOT_READY, null);
+            var handle = new ActiveHandle(ownerKey(pkg, pid), callId, Kind.CALL, cb.asBinder(), null, refused);
+            if (handle.register() != null) {
+                refused.run();
+                return;
+            }
+            try {
+                ioWorkers.execute(() -> deliverCalendarCompletion(handle, pkg, requestJson, cb));
+            } catch (RejectedExecutionException stopped) {
+                if (handle.finish(false)) refused.run();
+            }
+        }
+
         @Override public boolean abort(String callId) {
             String callingPkg = requireAuthorizedPackage();
             if (callId == null || callId.isEmpty()) return false;
@@ -734,6 +764,37 @@ public final class AlphaAgentBrokerService extends Service {
         return true;
     }
 
+    private void deliverCalendarCompletion(ActiveHandle handle, String pkg, String requestJson, IAlphaRequestCallback cb) {
+        try {
+            Supplier<AlphaAgentService.Session> current = () -> !handle.ended && handle.actionCurrent()
+                && AlphaIpcContract.isInteractiveAndUnlocked(this) ? handle.session : null;
+            var mailbox = new AlphaCalendarCompletionMailbox(this, current);
+            AgentChannel.Response response = mailbox.pull(handle.session, pkg, requestJson, path -> {
+                if (current.get() == null || !policy.isAgentUnaryRequestAllowed(pkg, "GET", path, null, false)) return null;
+                CompletableFuture<AgentChannel.Response> history;
+                synchronized (handle.channel.policy()) {
+                    if (handle.ended) return null;
+                    history = AlphaAgentService.requestChecked(handle.channel, handle.session.epoch(),
+                        CallerKind.RENDERER, "GET", path, null, Map.of());
+                }
+                if (!handle.attach(() -> history.cancel(false))) return null;
+                try {
+                    return history.get(5, TimeUnit.SECONDS);
+                } finally {
+                    history.cancel(false);
+                }
+            });
+            if (!handle.finish(false)) return;
+            if (response != null && handle.actionCurrent() && AlphaIpcContract.isInteractiveAndUnlocked(this)) {
+                cb.onResponse(handle.id, response.status(), response.body(), null);
+            } else {
+                handle.canceled.run();
+            }
+        } catch (RemoteException | RuntimeException failed) {
+            if (handle.finish(false)) handle.canceled.run();
+        }
+    }
+
     private void submit(
         String callingPkg, String owner, String id, String method, String path, byte[] inlineBody,
         ParcelFileDescriptor bodyFd, String headersJson,
@@ -780,7 +841,7 @@ public final class AlphaAgentBrokerService extends Service {
             if (handle.ended) return;
             FailCode failure;
             try {
-                failure = dispatch(handle, method, path, inlineBody, headersJson, unary, stream, request, started);
+                failure = dispatch(handle, callingPkg, method, path, inlineBody, headersJson, unary, stream, request, started);
             } catch (PfdStreams.PayloadTooLargeException tooLarge) {
                 failure = FailCode.TOO_LARGE;
             } catch (IOException | RuntimeException broken) {
@@ -799,13 +860,14 @@ public final class AlphaAgentBrokerService extends Service {
     }
 
     private FailCode dispatch(
-        ActiveHandle handle, String method, String path, byte[] inlineBody, String headersJson,
+        ActiveHandle handle, String callingPkg, String method, String path, byte[] inlineBody, String headersJson,
         IAlphaRequestCallback unary, IAlphaStreamCallback stream,
         SignalDeviceSync.Request request, long started
     ) throws IOException {
         if (!handle.current()) return FailCode.NOT_READY;
-        var headers = parseHeaders(headersJson, handle.session, SIGNAL_SYNC.equals(path));
-        if (headers == null) return FailCode.NOT_READY;
+        var parsed = parseRequestHeaders(headersJson, handle.session, SIGNAL_SYNC.equals(path));
+        if (parsed == null) return FailCode.NOT_READY;
+        var headers = parsed.headers();
         byte[] body = normalizeRequestBody(PfdStreams.unpack(inlineBody, handle.bodyFd, AlphaIpcContract.MAX_PFD_BODY_BYTES));
         if (handle.ended || !handle.current()) return FailCode.NOT_READY;
         if (AlphaSuitePolicy.LOCAL_PII_PATH.equals(path) && !AlphaIpcContract.isInteractiveAndUnlocked(this)) {
@@ -822,7 +884,8 @@ public final class AlphaAgentBrokerService extends Service {
         AlphaBrokerTurnBridge bridge = turnBridge;
         AlphaBrokerTurnBridge.PreparedTurn brokerTurn = bridge != null && handle.chatTurn != null
             ? bridge.prepareTurn(
-                handle.turnScope(),
+                new AlphaBrokerTurnBridge.TurnScope(handle.owner, handle.session, parsed.calendarPackage(callingPkg),
+                    parsed.calendarOwner(callingPkg)),
                 handle.channel,
                 method,
                 path,
@@ -966,7 +1029,7 @@ public final class AlphaAgentBrokerService extends Service {
                                     );
                                 }
                                 if (brokerTurn != null) {
-                                    brokerTurn.onTurnComplete(handle.channel, replyBody, handle::actionCurrent);
+                                    brokerTurn.onTurnComplete(handle.channel, outcome.status(), replyBody, handle::actionCurrent);
                                 }
                             }
                             cb.onResponse(id, (int) outcome.status(), packed.inlineBody(), packed.bodyFd());
@@ -989,7 +1052,7 @@ public final class AlphaAgentBrokerService extends Service {
                                                  String turnPrompt, AlphaBrokerTurnBridge.PreparedTurn brokerTurn) {
         return new AgentChannel.Listener() {
             private AlphaHeadlessViewOpenHandler.SseViewScanner viewScanner;
-            private boolean streamOk;
+            private int successfulStatus;
 
             // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
             private boolean canDeliver() {
@@ -1001,8 +1064,8 @@ public final class AlphaAgentBrokerService extends Service {
 
             @Override public void head(String id, long index, int status, Map<String, String> headers) {
                 if (!canDeliver()) return;
-                streamOk = status >= 200 && status < 300;
-                viewScanner = clientId != null && streamOk
+                successfulStatus = status >= 200 && status < 300 ? status : 0;
+                viewScanner = clientId != null && successfulStatus != 0
                     ? new AlphaHeadlessViewOpenHandler.SseViewScanner(clientId, turnPrompt) : null;
                 try {
                     cb.onHead(id, index, status, encodeHeaders(headers));
@@ -1013,7 +1076,7 @@ public final class AlphaAgentBrokerService extends Service {
 
             @Override public void chunk(String id, long index, byte[] data) {
                 if (!canDeliver()) return;
-                if (streamOk && brokerTurn != null) brokerTurn.onSseChunk(data);
+                if (successfulStatus != 0 && brokerTurn != null) brokerTurn.onSseChunk(data);
                 if (viewScanner != null) {
                     dispatchView(viewScanner.acceptChunk(data));
                     AlphaHeadlessViewOpenHandler.PreparedBrowserOpen browserOpen = viewScanner.takeBrowserOpen(false);
@@ -1058,8 +1121,8 @@ public final class AlphaAgentBrokerService extends Service {
                             );
                         }
                     }
-                    if (streamOk && brokerTurn != null) {
-                        brokerTurn.onTurnComplete(handle.channel, replyBody, handle::actionCurrent);
+                    if (successfulStatus != 0 && brokerTurn != null) {
+                        brokerTurn.onTurnComplete(handle.channel, successfulStatus, replyBody, handle::actionCurrent);
                     }
                 }
                 notifyStreamEnd(cb, id, outcomeKindWire(outcome), failCodeWire(outcome));
@@ -1155,14 +1218,27 @@ public final class AlphaAgentBrokerService extends Service {
     }
 
     static Map<String, Object> parseHeaders(String headersJson, AlphaAgentService.Session session) {
-        return parseHeaders(headersJson, session, false);
+        var parsed = parseRequestHeaders(headersJson, session, false);
+        return parsed == null ? null : parsed.headers();
     }
 
-    private static Map<String, Object> parseHeaders(String headersJson, AlphaAgentService.Session session, boolean required) {
+    record RequestHeaders(Map<String, Object> headers, boolean calendar, boolean ownerInput) {
+        boolean calendarOwner(String verifiedPackage) {
+            return ownerInput && calendarPackage(verifiedPackage) != null;
+        }
+
+        String calendarPackage(String verifiedPackage) {
+            return calendar && AlphaCalendarCompletionMailbox.allowed(verifiedPackage) ? verifiedPackage : null;
+        }
+    }
+
+    static RequestHeaders parseRequestHeaders(String headersJson, AlphaAgentService.Session session, boolean required) {
+        boolean calendar = false;
+        boolean ownerInput = false;
         boolean scope = false;
         boolean epoch = false;
         Map<String, Object> headers = new LinkedHashMap<>();
-        if (headersJson == null || headersJson.isBlank()) return required ? null : headers;
+        if (headersJson == null || headersJson.isBlank()) return required ? null : new RequestHeaders(headers, false, false);
         try {
             JSONObject obj = new JSONObject(headersJson);
             for (Iterator<String> keys = obj.keys(); keys.hasNext(); ) {
@@ -1170,6 +1246,16 @@ public final class AlphaAgentBrokerService extends Service {
                 if (rawKey == null || rawKey.isBlank()) continue;
                 Object rawValue = obj.opt(rawKey);
                 String normalizedKey = rawKey.trim().toLowerCase(Locale.ROOT);
+                if ("x-alpha-calendar-owner".equals(normalizedKey)) {
+                    if (ownerInput || !"1".equals(rawValue)) return null;
+                    ownerInput = true;
+                    continue;
+                }
+                if ("x-alpha-calendar-completion".equals(normalizedKey)) {
+                    if (calendar || !"1".equals(rawValue)) return null;
+                    calendar = true;
+                    continue;
+                }
                 if (session != null && "x-alpha-owner-scope".equals(normalizedKey)) {
                     if (scope || !session.ownerScope().equals(rawValue)) return null;
                     scope = true;
@@ -1190,7 +1276,8 @@ public final class AlphaAgentBrokerService extends Service {
         } catch (JSONException ignored) {
             if (session != null) return null;
         }
-        return scope == epoch && (!required || scope) ? headers : null;
+        if (scope != epoch || ((required || calendar) && !scope) || (ownerInput && !calendar)) return null;
+        return new RequestHeaders(headers, calendar, ownerInput);
     }
 
     public static Map<String, Object> alignClientIdHeader(
