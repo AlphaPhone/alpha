@@ -1677,8 +1677,7 @@ class AccountBillingController(
                 GoogleDriveAccess.READ -> listOf("google.basic_identity", "google.drive.read")
                 GoogleDriveAccess.MANAGE -> listOf("google.basic_identity", "google.drive.read", "google.drive.write")
             }
-            val returnState = idempotencyKeyProvider()
-            val redirectUrl = "${AlphaGoogleConnect.RETURN_BASE}?state=$returnState"
+            val redirectUrl = AlphaGoogleConnect.newReturnUrl()
             val body = SettingsJson.obj(
                 "capabilities" to SettingsJson.stringArray(capabilities),
                 "redirectUrl" to SettingsJson.quote(redirectUrl),

@@ -731,10 +731,10 @@ class AccountBillingControllerTest {
 
         controller.connectGoogleAccount()
         advanceUntilIdle()
-        assertEquals(
-            "https://cloud.alphaphone.dev/alphaphone/connect/return?state=idem-google",
-            capturedRedirectUrl,
-        )
+        val base = "https://cloud.alphaphone.dev/alphaphone/connect/return?state="
+        val redirect = Regex(Regex.escape(base) + "[A-Za-z0-9_-]{43}")
+        val initial = requireNotNull(capturedRedirectUrl)
+        assertTrue(redirect.matches(initial))
         assertTrue(controller.state.value.awaitingGoogleReturn)
 
         fun capabilities(): List<String>? = SettingsJson.parseObject(
@@ -745,9 +745,14 @@ class AccountBillingControllerTest {
         controller.connectGoogleAccount(GoogleDriveAccess.READ)
         advanceUntilIdle()
         assertEquals(listOf("google.basic_identity", "google.drive.read"), capabilities())
+        val readReturn = requireNotNull(capturedRedirectUrl)
+        assertTrue(redirect.matches(readReturn))
+        assertFalse(readReturn == initial)
         controller.connectGoogleAccount(GoogleDriveAccess.MANAGE)
         advanceUntilIdle()
         assertEquals(listOf("google.basic_identity", "google.drive.read", "google.drive.write"), capabilities())
+        assertTrue(redirect.matches(requireNotNull(capturedRedirectUrl)))
+        assertFalse(readReturn == capturedRedirectUrl)
 
         serverAccounts.add(
             """{"identity":{"email":"extra@domain.org"},"grantedCapabilities":["google.gmail.triage","google.calendar.write"],"id":"grant-3","linkedAt":"2026-12-08T00:00:00Z"}""",

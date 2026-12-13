@@ -827,7 +827,7 @@ class InboxLogicTest {
 
     @Test
     fun googleConnectInitiateRequestsAllGmailAndCalendarCapabilitiesWithReturnRedirect() {
-        val body = InboxJsonCodec.encodeConnectInitiateBody("state-42")
+        val body = InboxJsonCodec.encodeConnectInitiateBody()
         for (capability in listOf(
             "google.basic_identity",
             "google.calendar.read",
@@ -840,7 +840,12 @@ class InboxLogicTest {
         )) {
             assertTrue(body.contains("\"$capability\""))
         }
-        assertTrue(body.contains("\"redirectUrl\":\"https://cloud.alphaphone.dev/alphaphone/connect/return?state=state-42\""))
+        val base = "https://cloud.alphaphone.dev/alphaphone/connect/return?state="
+        val redirect = Regex(Regex.escape(base) + "[A-Za-z0-9_-]{43}" + '"')
+        assertTrue(redirect.containsMatchIn(body))
+        val next = InboxJsonCodec.encodeConnectInitiateBody()
+        assertTrue(redirect.containsMatchIn(next))
+        assertFalse(body == next)
         assertEquals("ai.alphacompute.os.settings", InboxActivity.OS_SETTINGS_PACKAGE)
         assertEquals("ai.alphacompute.os.settings.OPEN", InboxActivity.ACTION_OS_SETTINGS_OPEN)
         assertEquals("account", InboxActivity.OS_SETTINGS_ROUTE_ACCOUNT)
