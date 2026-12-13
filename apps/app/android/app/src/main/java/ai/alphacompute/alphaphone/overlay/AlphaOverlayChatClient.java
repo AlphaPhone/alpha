@@ -275,6 +275,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             choose.accept(null);
         }
         default long reviewOfferTurn() { return 0L; }
+        default AlphaHeadlessDeviceActionClient.CalendarReadSource captureCalendarRead() { return null; }
         default void onTrackedProposalReview(
             String reviewId,
             String kind,
@@ -2310,6 +2311,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (!turnCurrent.getAsBoolean()) return;
         var screenRead = AlphaIpcContract.screenRead(prompt);
         try {
+            var calendarRead = listener.captureCalendarRead();
             boolean hasUserAttachments = userAttachments != null && !userAttachments.isEmpty();
             boolean readingScreen = screenRead != AlphaIpcContract.ScreenRead.NONE;
             boolean nativePage = seeScreen && screen != null && screen.canShare() && NATIVE_BROWSER_PACKAGE.equals(screen.packageName);
@@ -2494,6 +2496,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     !readingScreen && !pageQuestion && !hasUserAttachments && quotedText.isBlank() && forkContext.isBlank());
                 var outgoingHeaders = devClient == null ? turnHeaders : devClient.browserTurnHeaders(turnHeaders, reply.filesMode);
                 if (devClient != null && !sensitiveTurn && !AlphaHeadlessViewOpenHandler.isTurnSensitive(appContext, metadata)) {
+                    reply.calendarSource = calendarRead;
                     reply.calendarRequest = devClient.calendarRequest(payload.getString("clientMessageId"), convId, epoch, outgoingHeaders);
                 }
                 byte[] requestBody = payload.toString().getBytes(StandardCharsets.UTF_8);
@@ -3440,7 +3443,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                                         epoch == conversationEpoch && convId.equals(activeConversationId()) &&
                                         owner.getAsBoolean() && !isActiveContextSensitive(),
                                     reply.filesSource, reply.filesFrame, listener::dismissTrackedProposalReview,
-                                    reply.calendarDraftAllowed, reply.calendarRequest);
+                                    reply.calendarDraftAllowed, reply.calendarRequest, reply.calendarSource);
                                 devClient.pollAndReviewPendingProposalsAsync(channel, listener::onTrackedProposalReview, filesTurn);
                             }
                             if (ended && reply.viewOrigin != null && current.getAsBoolean() && (reply.views == null || !reply.views.hasHandoff())
@@ -3530,6 +3533,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         final boolean quiet;
         final boolean calendarDraftAllowed;
         AlphaHeadlessDeviceActionClient.CalendarRequest calendarRequest;
+        AlphaHeadlessDeviceActionClient.CalendarReadSource calendarSource;
         final StringBuilder words = new StringBuilder();
         int stepCount;
         String activity = "";

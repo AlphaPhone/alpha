@@ -1471,7 +1471,25 @@ public final class AlphaHeadlessViewOpenHandler {
         return OBSERVATION_VIEW_PATTERN.matcher(normalized).matches() ? normalized : null;
     }
 
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    public static boolean isAvailabilitySurface(Context context, String packageName, String activityName) {
+        if (packageName == null || packageName.isBlank()) return false;
+        try {
+            var calendar = AlphaSuitePolicyLoader.load(context).ruleForId("native_calendar");
+            if (calendar != null && packageName.equals(calendar.applicationId())) {
+                return AlphaIpcContract.hasCoreSignature(context, packageName);
+            }
+            return activityName != null && !activityName.isBlank() && packageName.equals(resolveDefaultHomePackage(context, activityName));
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
     private static String resolveDefaultHomePackage(Context appContext) {
+        return resolveDefaultHomePackage(appContext, null);
+    }
+
+    private static String resolveDefaultHomePackage(Context appContext, String activity) {
         if (appContext == null) return null;
         try {
             PackageManager pm = appContext.getPackageManager();
@@ -1481,6 +1499,7 @@ public final class AlphaHeadlessViewOpenHandler {
             if (info == null || info.activityInfo == null || info.activityInfo.packageName == null) {
                 return null;
             }
+            if (activity != null && !activity.equals(info.activityInfo.name) && !activity.equals(info.activityInfo.targetActivity)) return null;
             String pkg = info.activityInfo.packageName.trim();
             return pkg.isEmpty() || "android".equals(pkg) ? null : pkg;
         } catch (RuntimeException ignored) {

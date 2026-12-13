@@ -619,7 +619,8 @@ public final class AlphaOverlayReviewQueueTest {
                 )));
 
             List<CompletableFuture<AlphaHeadlessDeviceActionClient.ExecutionOutcome>> batchOne =
-                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview);
+                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview,
+                    AlphaHeadlessDeviceActionClientTest.calendarTurn(client, rpc, serverProposals.get()));
             shadowOf(Looper.getMainLooper()).idle();
 
             assertEquals(3, batchOne.size());
@@ -668,7 +669,8 @@ public final class AlphaOverlayReviewQueueTest {
                 browserChoices::add
             );
             List<CompletableFuture<AlphaHeadlessDeviceActionClient.ExecutionOutcome>> repollSameSession =
-                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview);
+                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview,
+                    AlphaHeadlessDeviceActionClientTest.calendarTurn(client, rpc, serverProposals.get()));
             shadowOf(Looper.getMainLooper()).idle();
 
             assertTrue(repollSameSession.isEmpty());
@@ -694,7 +696,8 @@ public final class AlphaOverlayReviewQueueTest {
                 freshBrowserAfterReopen::add
             );
             List<CompletableFuture<AlphaHeadlessDeviceActionClient.ExecutionOutcome>> resurfacedPoll =
-                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview);
+                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview,
+                    AlphaHeadlessDeviceActionClientTest.calendarTurn(client, rpc, serverProposals.get()));
             shadowOf(Looper.getMainLooper()).idle();
 
             assertEquals(1, resurfacedPoll.size());
@@ -717,7 +720,8 @@ public final class AlphaOverlayReviewQueueTest {
                     new JSONObject().put("type", "calendar_read_day").put("date", "2026-12-09").put("days", 1)
                 )));
             List<CompletableFuture<AlphaHeadlessDeviceActionClient.ExecutionOutcome>> freshDevicePoll =
-                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview);
+                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview,
+                    AlphaHeadlessDeviceActionClientTest.calendarTurn(client, rpc, serverProposals.get()));
             shadowOf(Looper.getMainLooper()).idle();
 
             assertEquals(1, freshDevicePoll.size());
