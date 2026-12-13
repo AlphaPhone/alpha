@@ -232,6 +232,68 @@ class AssistantStateTest {
         }
     }
 
+    // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
+    @Test
+    fun recoveringCoreReopensOnlyTheSameVerifiedPlainDraft() {
+        fun running(owner: Char = 'a', epoch: Int = 1, stamp: String = "b".repeat(64)): ResidentSession =
+            requireNotNull(ResidentSession.read(
+                """{"state":"running","ownerScope":"${owner.toString().repeat(64)}","epoch":$epoch,"assistantDraftVisit":"$stamp"}""",
+            ))
+        fun restored(
+            before: ResidentSession = running(),
+            after: ResidentSession = running(epoch = 2),
+            prior: AssistantThread? = null,
+            next: AssistantThread? = prior,
+            change: (AssistantStore) -> Unit = {},
+            disconnected: (AssistantStore) -> Unit = {},
+        ): String {
+            fun slot(thread: AssistantThread?) = InMemoryAssistantPersistence().apply {
+                if (thread != null) saveThreadHeader(thread, 1)
+            }
+            val probe = object : BinderBrokerProbe by CalendarBroker() {
+                override val ownerSession = MutableStateFlow<ResidentSession?>(before)
+            }
+            val store = createStore(persistence = slot(prior), probe = probe)
+            val old = store.uiState.value
+            store.updateComposer("Unsent text")
+            assertTrue(store.currentEditor(old))
+            change(store)
+            probe.ownerSession.value = null
+            store.replaceOwner(InMemoryAssistantPersistence())
+            assertEquals("", store.uiState.value.composerText)
+            val offline = store.uiState.value
+            assertFalse(store.currentEditor(old))
+            assertTrue(store.currentEditor(offline))
+            disconnected(store)
+            probe.ownerSession.value = after
+            store.replaceOwner(slot(next))
+            assertFalse(store.currentEditor(old))
+            assertFalse(store.currentEditor(offline))
+            val current = store.uiState.value
+            assertTrue(store.currentEditor(current))
+            if (current.composerText.isNotEmpty() && prior == null) assertEquals(ConversationRoute.New(), current.conversationRoute)
+            assertFalse(store.uiState.value.isSending)
+            assertTrue(store.uiState.value.attachedScreenshots.isEmpty())
+            return store.uiState.value.composerText
+        }
+        val chat = AssistantThread("saved", "Private", "Now", emptyList(), "resident")
+        assertEquals("Unsent text", restored())
+        assertEquals("Unsent text", restored(prior = chat))
+        assertEquals("", restored(after = running(owner = 'c')))
+        assertEquals("", restored(after = running(stamp = "d".repeat(64))))
+        assertEquals("", restored(before = session('a', 1)))
+        assertEquals("", restored(after = session('a', 2)))
+        assertEquals("", restored(after = running(stamp = "bad")))
+        assertEquals("", restored(prior = chat, next = chat.copy(id = "other")))
+        assertEquals("", restored(prior = chat, next = chat.copy(conversationId = "other")))
+        assertEquals("", restored(prior = chat, next = null))
+        assertEquals("", restored(next = chat))
+        assertEquals("", restored(change = { it.beginAttachmentRead() }))
+        assertEquals("", restored(disconnected = { it.updateComposer("Unverified") }))
+        assertEquals("", restored(disconnected = { it.retireWaitingDraft() }))
+        assertEquals("", restored(disconnected = { it.updateComposer("Other"); it.updateComposer("") }))
+    }
+
     @Test
     fun disconnectedDraftRemainsLocalAndAnIdenticalReplacementCannotConfirmItsFill() = runTest {
         val probe = object : BinderBrokerProbe by CalendarBroker() {

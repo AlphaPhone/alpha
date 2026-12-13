@@ -342,10 +342,34 @@ owner comes back. While no owner is verified, new text can wait in this
 editor until it closes. It is never admitted to a signed-in draft. Older
 slots whose authority was not recorded stay sealed.
 
+If Core restarts while the separate Assistant is visible and unlocked,
+plain unsent text can wait in memory outside the editor. The signed
+broker must confirm the same owner, account visit and resident agent.
+The same local thread and resident conversation must still be selected.
+A blank new chat matches only a blank new chat. Sending its restored
+text starts a fresh conversation, even if another app has since posted
+a message. The cursor returns at the end of the restored text. Editor
+callbacks from the previous visit no longer apply. A changed epoch retires
+the previous session even when the text can be restored. Leaving the
+screen, editing while disconnected or losing the visit discards the
+waiting text. Recovery never starts a send, reopens a pending edit or
+restores a quote, attachment or microphone session.
+
 ```quint
 pure def canSwitchOwner(c: Composer, owner: int): bool = owner != c.binding.owner
 
 pure def switchOwner(c: Composer, owner: int): Composer = rest({ owner: owner, conversation: 0 }, c)
+
+pure def recoverPlainText(c: Composer, target: Binding, sameVisit: bool, visible: bool, untouched: bool): bool =
+  c.binding.owner > 0 and c.binding == target and sameVisit and visible and untouched
+    and c.editor.text and c.away == Free and not(c.unsettled)
+    and c.editor == { ...blankMessage, text: true }
+
+pure def lawRecoveryCannotCrossVisitsOrMoveAttachments(c: Composer, owner: int, conversation: int, sameVisit: bool, visible: bool, untouched: bool): bool =
+  recoverPlainText(c, { owner: owner, conversation: conversation }, sameVisit, visible, untouched) implies (
+    c.binding.owner == owner and owner > 0 and sameVisit and visible and untouched
+      and conversation == c.binding.conversation and c.away == Free
+      and attachments(c.editor) == 0 and c.editor.quote == 0 and c.editor.editing == 0)
 ```
 
 ### A send in hand never outlives the slot it was held in

@@ -59,8 +59,10 @@ pure def lawResidentRecoveryRespectsStop(readable: bool, unlockedOwner: bool, st
 
 ### Settings verifies the current resident session
 
-Binding to Core only opens the channel. The Settings hub shows a
-connection for a running session with an owner scope and a positive
+Settings checks Core's signature before binding to the agent or platform
+broker. It checks the package and signature again before accepting a
+connection. A late callback from a retired connection cannot be used.
+The Settings hub shows a connection for a running session with an owner scope and a positive
 epoch. A signed-out cloud account needs sign-in. Local use and a
 personal provider key can work without a cloud account.
 
