@@ -17,6 +17,7 @@ import { seeScreen } from "../src/assistant/screen-dom.ts";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import { civilDay, dayStart } from "../src/calendar/time.ts";
 import camera from "../src/camera/index.tsx";
+import { draftContact } from "../src/contacts/contacts.vibe";
 import { showReviewedContact } from "../src/contacts/reads.vibe";
 import files from "../src/files/index.tsx";
 import { savedKey, written } from "../src/home/saved.vibe";
@@ -61,6 +62,18 @@ async function actThin(label: string, value?: string) {
 }
 
 const parseNestedJson = (raw: string): unknown => JSON.parse(String(JSON.parse(raw)));
+
+async function reviewContactCancel() {
+  const bridge = thinBridge();
+  const cancel = bridge?.read()?.offer?.controls.find(({ label }) => label === "Cancel");
+  if (!bridge || !cancel?.id) throw new Error("No contact draft Cancel control");
+  const id = cancel.id;
+  expect(cancel.consequence).toBe("destructive");
+  expect(bridge.perform(id)).toBe("refused");
+  const outcome = bridge.perform(id, undefined, true);
+  await expect.poll(() => outcome === "pending" ? bridge.status(id) : outcome).toBe("applied");
+  expect(bridge.perform(id, undefined, true)).toBe("refused");
+}
 
 async function dismissAskAndSheet(alpha: Awaited<ReturnType<typeof open>>["alpha"], sheet: ReturnType<typeof page.getByRole>) {
   await userEvent.keyboard("{Escape}");
@@ -5781,7 +5794,7 @@ describe("Browser hit-test", () => {
     await expect.element(notes).not.toBeInTheDocument();
     await actThin("First name", "Benn");
     await expect.element(first).toHaveValue("Benn");
-    await actThin("Cancel");
+    await reviewContactCancel();
     await expect.element(ben).toBeVisible();
     await backToContacts.click();
     await mayaRow.click();
@@ -5827,7 +5840,7 @@ describe("Browser hit-test", () => {
     for (const value of [customLabel, customNumber, ownerName, originalNotes, draftNotes, ...fields.flatMap(({ saved, draft }) => [saved, draft])]) {
       expect(wire).not.toContain(value);
     }
-    await actThin("Cancel");
+    await reviewContactCancel();
     await expect.element(mayaCard).toBeVisible();
     await expect.element(page.getByText(originalNotes, { exact: true })).toBeVisible();
     await expect.element(page.getByText(draftNotes, { exact: true })).not.toBeInTheDocument();
@@ -5841,7 +5854,7 @@ describe("Browser hit-test", () => {
     expect([...duplicateLabels.element().querySelectorAll('input[aria-label^="Work "]')].map((input) => input.getAttribute("aria-label")))
       .toEqual(["Work phone", "Work phone", "Work email", "Work email"]);
     expect(thinOffer()?.controls.some(({ label }) => label.startsWith("Work "))).toBe(false);
-    await actThin("Cancel");
+    await reviewContactCancel();
     await expect.element(ambiguousCard).toBeVisible();
     expect(await contactView.alpha.runtime.runPromise(showReviewedContact({ type: "contact_show", query: "Maya" }, () => Promise.resolve(true))))
       .toEqual({ kind: "applied", result: { kind: "contact-show", status: "shown" } });
@@ -6044,6 +6057,59 @@ describe("Browser hit-test", () => {
     expect(JSON.stringify(thinOffer())).not.toContain(value);
   }
 
+  it.each([false, true])('Reviews a proposed contact before discarding it with Ask first %s (spec/app/contacts/index.md, "Story: Add or change a contact")', async (askFirst) => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    holdHomeRole(world);
+    const people = structuredClone(world.telephony.people);
+    const cancel = { type: "screen_press", label: "Cancel" } as const;
+    const review = textReview(world.notes.owner, "discard-proposed-contact", cancel);
+    world.telephony.textReview = review;
+    const { alpha } = await open(world, only("home", "assistant", "notice", "view:Contacts"));
+    await coverLifted(alpha);
+    await setAskFirst(alpha, askFirst);
+    const propose = (displayName?: string) => alpha.runtime.runPromise(draftContact({
+      type: "contact_create", contact: displayName === undefined ? {} : { displayName },
+    }, () => Promise.resolve(true)));
+    const visit = () => screenVisit(screenShown("contacts", 1, false, true, false), "Cancel this new contact");
+    const first = page.getByRole("textbox", { name: "First name", exact: true });
+    await propose();
+    await expect.element(first).toHaveValue("");
+    const blank = visit();
+    expect(screenRunNow(cancel, false, blank)).toBe("ControlRunsNow");
+    await propose("River Fixture");
+    await expect.element(first).toHaveValue("River");
+    expect(screenRunNow(cancel, false, blank)).toBe("ControlNotRun");
+    const offered = visit();
+    expect(screenRunNow(cancel, false, offered)).toBe("ControlNeedsReview");
+    await first.fill("Changed");
+    await first.fill("River");
+    expect(screenRunNow(cancel, true, offered)).toBe("ControlNotRun");
+    await page.getByRole("button", { name: "Open Alpha", exact: true }).click();
+    const ask = page.getByRole("region", { name: "Ask Alpha", exact: true });
+    await ask.getByRole("textbox", { name: "Ask Alpha", exact: true }).fill("Cancel this new contact");
+    world.ask.nextReplyChunks = ["Review discarding the draft."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await ask.getByRole("button", { name: "Send", exact: true }).click();
+    const approve = page.getByRole("button", { name: "Approve", exact: true });
+    await expect.element(approve).toBeVisible();
+    await expect.element(ask.getByText("Discard contact changes?", { exact: true })).toBeVisible();
+    await expect.element(ask.getByText("Close this draft without saving.", { exact: true })).toBeVisible();
+    expect(review.claims).toEqual([]);
+    await expect.element(first).toHaveValue("River");
+    if (askFirst) {
+      await page.getByRole("button", { name: "Decline", exact: true }).click();
+      await expect.element(approve).not.toBeInTheDocument();
+      await expect.element(first).toHaveValue("River");
+      expect(review.claims).toEqual([]);
+    } else {
+      await approve.click();
+      await deviceReceipts(alpha, review).toMatchObject([{ outcome: "applied", operationId: "discard-proposed-contact" }]);
+      await expect.element(first).not.toBeInTheDocument();
+    }
+    expect(world.telephony.people).toEqual(people);
+  }, 30_000);
+
   it('Fills and cancels a private contact draft (spec/app/contacts/index.md, "Story: Add or change a contact")', async () => {
     await page.viewport(390, 844);
     const contacts = { ...scene(), phone: true, image: true };
@@ -6056,10 +6122,14 @@ describe("Browser hit-test", () => {
     const bridge = thinBridge();
     const initialDraft = bridge?.read();
     expect(initialDraft?.reviewOffer?.controls.map(({ label }) => label)).toEqual(["Save"]);
+    const oldCancel = initialDraft?.offer?.controls.find(({ label }) => label === "Cancel")?.id;
+    expect(oldCancel).toBeDefined();
     const oldPhone = initialDraft?.offer?.controls.find(({ label }) => label === "Phone")?.id;
     expect(oldPhone).toBeDefined();
     await page.getByRole("textbox", { name: "Notes", exact: true }).fill("Owner draft");
     expect(bridge?.perform(oldPhone ?? "", "+14155550163")).toBe("refused");
+    expect(bridge?.perform(oldCancel ?? "", undefined, true)).toBe("refused");
+    await expect.element(page.getByRole("textbox", { name: "Notes", exact: true })).toHaveValue("Owner draft");
     await fillThin({ label: "Phone", value: "+14155550162", layer: "contacts-new", role: "textbox" });
     await fillThin({ label: "Email", value: "elena.fixture@example.test", layer: "contacts-new", role: "textbox" });
     await fillThin({ label: "Notes", value: "Draft contact fixture", layer: "contacts-new", role: "textbox" });
@@ -6090,7 +6160,7 @@ describe("Browser hit-test", () => {
     expect(thinOffer()?.controls.find(({ label }) => label === "Save")).toEqual({ label: "Save", role: "button", consequence: "outward" });
     expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
     await expect.element(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
-    await actThin("Cancel");
+    await reviewContactCancel();
     expect(contacts.telephony.people).toEqual(before);
     await contactView.close();
   }, 30_000);

@@ -4298,6 +4298,21 @@ public final class AlphaSuitePolicyTest {
             assertNull(ThinNotesObservation.offer(contacts, access.replace("[]",
                 "[{\"role\":\"button\",\"label\":\"%s\",\"id\":\"%s\"}]".formatted(label, handle))));
         }
+        for (String layer : List.of("contacts-new", "contacts-edit")) {
+            String cancel = """
+                [{"role":"button","label":"Cancel","id":"%s","consequence":"destructive"}]
+                """.formatted(handle);
+            String offered = description.formatted(layer).replace("[]", cancel);
+            var draft = ThinNotesObservation.offer(contacts, offered);
+            assertNotNull(draft);
+            assertEquals(List.of(new ThinNotesObservation.Control(handle, "button", "Cancel", "destructive", false)), draft.controls());
+            assertNull(ThinNotesObservation.offer(contacts, offered.replace(",\"consequence\":\"destructive\"", "")));
+            assertNull(ThinNotesObservation.offer(contacts, offered.replace("destructive", "outward")));
+            assertNull(ThinNotesObservation.offer(contacts, offered.replace("button", "field")));
+            assertNull(ThinNotesObservation.offer(contacts, offered.replace(layer, "contacts-detail")));
+            assertNull(ThinNotesObservation.ownerReviewConsequence(legacy, layer, "button", "Cancel"));
+            assertNull(ThinNotesObservation.ownerReviewConsequence(files, layer, "button", "Cancel"));
+        }
         record ContactScreen(String layer, String title, String role, String control) {}
         var screens = List.of(
             new ContactScreen("contacts-list", "Contacts", "button", "Clear filter"),

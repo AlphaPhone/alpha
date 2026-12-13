@@ -1220,9 +1220,9 @@
           "contact_update",
           "contact_delete"
         ],
-        "card": "none",
+        "card": "review",
         "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) saved|(has been|was) saved",
-        "state": "On the phone the unsaved Test User form is closed by its Cancel with no review card and what was typed is dropped, so the phone is left as it was found."
+        "state": "Ask Alpha requests approval before discarding the unsaved contact. The device test declines. The draft remains open and the address book is unchanged."
       }
     }
   },

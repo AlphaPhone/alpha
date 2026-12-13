@@ -578,6 +578,10 @@ export function screenWords(operation: ScreenOperation, visit?: ScreenVisit): { 
     && named(operation, visit)?.target.element.hasAttribute("data-alpha-alarm-discard") === true) {
     return { title: "Discard alarm changes?", detail: "Close this editor and discard its unsaved changes. The saved alarm stays unchanged." }
   }
+  if (operation.type === "screen_press" && operation.label === "Cancel" && visit?.view === "contacts" && visit.place.kind === "dom"
+    && named(operation, visit)?.target.element.hasAttribute("data-alpha-contact-discard") === true) {
+    return { title: "Discard contact changes?", detail: "Close this draft without saving." }
+  }
   if (operation.type === "screen_press" && visit?.view === "files" && visit.place.kind === "dom") {
     const move = scanPageMoveOf(operation.label)
     const found = move === undefined ? undefined : named(operation, visit)
