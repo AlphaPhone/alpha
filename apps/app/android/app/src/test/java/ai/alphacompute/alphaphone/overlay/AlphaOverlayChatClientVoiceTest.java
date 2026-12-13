@@ -8,6 +8,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.ipc.AlphaVoiceContinuation;
+import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaCloudSpeechPlugin;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaLocalSpeechPlugin;
@@ -18,6 +19,7 @@ import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaControlPolicy;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.alphacompute.ipc.IAlphaActionCallback;
 import ai.alphacompute.ipc.IAlphaBrowserPageReply;
 import ai.alphacompute.ipc.IAlphaBrowserPageSource;
 import ai.alphacompute.ipc.IAlphaContextRegistry;
@@ -3053,6 +3055,28 @@ public final class AlphaOverlayChatClientVoiceTest {
         @Override public void readPage(String owner, long epoch, String tab, String revision, String url,
             IAlphaBrowserPageReply reply) {}
 
+        final AtomicInteger commits = new AtomicInteger();
+        volatile boolean signed = true;
+        volatile boolean validReceipt = true;
+
+        @Override public void bindTabs(String owner, long epoch, long deadlineMs, String ticket, String tab,
+            String revision, IAlphaActionCallback reply) throws android.os.RemoteException {
+            if (owner.equals("a".repeat(64)) && epoch == 7 && "tab1".equals(tab) && "3".equals(revision)) {
+                answer(ticket, "ready", reply);
+            }
+        }
+
+        @Override public void changeTab(long deadlineMs, String ticket, String operation, String target,
+            boolean privateTab, boolean commit, IAlphaActionCallback reply) throws android.os.RemoteException {
+            if (commit) commits.incrementAndGet();
+            answer(ticket, !commit ? "ready" : validReceipt ? operation : "wrong-action", reply);
+        }
+
+        private void answer(String ticket, String action, IAlphaActionCallback reply) throws android.os.RemoteException {
+            ShadowBinder.setCallingUid(signed ? 22009 : 22010);
+            reply.onResult(ticket, true, action, null);
+        }
+
         @Override public void linkToDeath(IBinder.DeathRecipient recipient, int flags) {
             death = recipient;
         }
@@ -3061,6 +3085,62 @@ public final class AlphaOverlayChatClientVoiceTest {
             if (death != recipient) return false;
             unlinks++;
             return true;
+        }
+    }
+
+    private AlphaHeadlessDeviceActionClient.BoundAction tabVisit() throws Exception {
+        var result = new FutureTask<AlphaHeadlessDeviceActionClient.BoundAction>(() -> {
+            var screen = AlphaOverlayChatClient.applyActiveContext(null, AlphaContextRegistryService.currentActiveContextJson());
+            var session = new AlphaAgentService.Session(7L, "a".repeat(64));
+            var visit = AlphaBrowserTabs.bind(app, session, () -> true, screen, AlphaFilesReply.Mode.TYPED, "Switch to example");
+            return visit == null ? null : visit.bind().apply(new AlphaHeadlessDeviceActionClient.BrowserSwitchTab("example"));
+        });
+        new Thread(result).start();
+        return result.get(5, TimeUnit.SECONDS);
+    }
+
+    // spec/app/browser/index.md, "Story: Let the agent open a page"
+    @Test public void browserTabActionsRequireTheRegisteredSignedSourceAndAnExactReceipt() throws Exception {
+        var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
+        try {
+            var registry = IAlphaContextRegistry.Stub.asInterface(registryHost.get().onBind(new Intent()));
+            var packages = Shadows.shadowOf(app.getPackageManager());
+            var signer = new Signature("01");
+            useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(app.getPackageName()), signer);
+            installOverlayFixtureCaller(AlphaIpcContract.NATIVE_BROWSER_PACKAGE, signer, 22009);
+            ShadowBinder.setCallingUid(22009);
+            var source = new BrowserSource();
+            long mark = SystemClock.elapsedRealtimeNanos();
+            String page = new JSONObject().put("screen", "page").put("focusedEntityId", "tab1")
+                .put("browserPage", new JSONObject().put("tabId", "tab1").put("revision", "3")
+                    .put("url", "https://example.org/").put("title", "Example").put("capturedAt", 1)).toString();
+            assertTrue(registry.registerBrowserVisit(source, mark - 1));
+            assertTrue(registry.publishBrowserContext(source, "/browser", page, false, 30_000L));
+            source.signed = false;
+            assertNull(tabVisit());
+            source.signed = true;
+            var action = tabVisit();
+            assertNotNull(action);
+            var checked = new FutureTask<>(() -> action.current() && action.execute() == AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED
+                && action.execute() == AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNAVAILABLE);
+            new Thread(checked).start();
+            assertTrue(checked.get(5, TimeUnit.SECONDS));
+            assertEquals(1, source.commits.get());
+            source.validReceipt = false;
+            var uncertain = tabVisit();
+            var lost = new FutureTask<>(uncertain::execute);
+            new Thread(lost).start();
+            assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNKNOWN, lost.get(5, TimeUnit.SECONDS));
+            var stale = tabVisit();
+            ShadowBinder.setCallingUid(22009);
+            assertTrue(registry.registerBrowserVisit(new BrowserSource(), mark));
+            var revoked = new FutureTask<>(stale::execute);
+            new Thread(revoked).start();
+            assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNAVAILABLE, revoked.get(5, TimeUnit.SECONDS));
+            assertEquals(2, source.commits.get());
+        } finally {
+            ShadowBinder.reset();
+            registryHost.destroy();
         }
     }
 

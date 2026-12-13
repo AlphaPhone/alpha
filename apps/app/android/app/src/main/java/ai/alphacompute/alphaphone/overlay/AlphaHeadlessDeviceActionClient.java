@@ -63,6 +63,7 @@ import java.util.function.BooleanSupplier;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -106,6 +107,7 @@ public final class AlphaHeadlessDeviceActionClient {
     static final String CAP_CALENDAR_NEXT_READ_V1 = "calendar.next-read.v1";
     static final String CAP_CALENDAR_AVAILABILITY_READ_V1 = "calendar.availability-read.v1";
     static final String CAP_BROWSER_OPEN_NEW_TAB_V1 = "browser.open-new-tab.v1";
+    static final String CAP_BROWSER_TABS_V1 = "browser.tabs.v1";
     static final String CAP_BROWSER_SEARCH_V1 = "browser.search.v1";
     static final String CAP_BROWSER_OPEN_DIRECT_V1 = "browser.open-direct.v1";
     static final String CAP_CAMERA_CAPTURE_PHOTO_V1 = "camera.capture-photo.v1";
@@ -251,6 +253,7 @@ public final class AlphaHeadlessDeviceActionClient {
         CalendarAvailabilityOperation,
         BrowserNavigateOperation,
         BrowserSearchOperation,
+        BrowserTabOperation,
         CameraCapturePhotoOperation,
         FilesFilterOperation,
         FilesOpenOperation,
@@ -456,6 +459,24 @@ public final class AlphaHeadlessDeviceActionClient {
         @Override public String type() {
             return "browser_search";
         }
+    }
+
+    // spec/app/browser/index.md, "Story: Let the agent open a page"
+    public sealed interface BrowserTabOperation extends DeviceOperation {
+        default String target() { return null; }
+        default boolean privateTab() { return false; }
+    }
+
+    public record BrowserNewTab(boolean privateTab) implements BrowserTabOperation {
+        @Override public String type() { return "browser_tab_new"; }
+    }
+
+    public record BrowserSwitchTab(String target) implements BrowserTabOperation {
+        @Override public String type() { return "browser_tab_switch"; }
+    }
+
+    public record BrowserCloseTab(String target) implements BrowserTabOperation {
+        @Override public String type() { return "browser_tab_close"; }
     }
 
     public record CameraCapturePhotoOperation(String lens) implements DeviceOperation {
@@ -680,10 +701,12 @@ public final class AlphaHeadlessDeviceActionClient {
         UNKNOWN
     }
 
-    public interface FilesAction {
+    public interface BoundAction {
         boolean current();
         ExecutionOutcome execute();
     }
+
+    public interface FilesAction extends BoundAction {}
 
     /** Status codes for {@code contact_show} execution. */
     public enum ContactShowStatus {
@@ -1005,11 +1028,47 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
+    record BrowserTurn(long epoch, AlphaFilesReply.Mode mode, String words, Function<BrowserTabOperation, BoundAction> bind) {
+        boolean eligible() {
+            return mode == AlphaFilesReply.Mode.TYPED || mode == AlphaFilesReply.Mode.SPOKEN;
+        }
+
+        boolean admits(EnrollmentState state, PendingDeviceProposal proposal, AlphaFilesReply terminal, Instant now) {
+            var authority = terminal.actions().get(proposal.id());
+            if (mode == AlphaFilesReply.Mode.NONE || terminal.actions().size() != 1 || terminal.messageId().isBlank()
+                || (authority != AlphaFilesReply.Authority.DIRECT && authority != AlphaFilesReply.Authority.REVIEW)
+                || proposal.workflow() || epoch <= 0 || epoch != state.servingEpoch() || !state.capabilities().contains(CAP_BROWSER_TABS_V1)
+                || !state.agentId().equals(proposal.installationId()) || state.enrollmentId() == null
+                || state.enrollmentId().isBlank() || !state.enrollmentId().equals(proposal.enrollmentId())) return false;
+            if (authority == AlphaFilesReply.Authority.DIRECT || !proposal.requestMessageId().isBlank()) {
+                if (!terminal.messageId().equals(proposal.requestMessageId())) return false;
+            }
+            var expiry = parseProposalExpiryOrMax(proposal.expiresAt());
+            return !Instant.MAX.equals(expiry) && expiry.isAfter(now);
+        }
+
+        boolean direct(BrowserTabOperation operation) {
+            if (!eligible() || operation instanceof BrowserCloseTab) return false;
+            if (operation instanceof BrowserNewTab tab) {
+                return !tab.privateTab() || Pattern.compile("(?iu)\\b(private|incognito)\\b").matcher(words).find();
+            }
+            return mode == AlphaFilesReply.Mode.TYPED && Pattern.compile("(?iu)(?<![\\p{L}\\p{N}])"
+                + Pattern.quote(operation.target()) + "(?![\\p{L}\\p{N}])").matcher(words).find();
+        }
+    }
+
     record CalendarReadSource(BooleanSupplier current, BooleanSupplier availability) {}
 
     record FilesTurn(AlphaFilesReply reply, AlphaFilesReply.Mode mode, BooleanSupplier current,
         BooleanSupplier directSource, AlphaFilesAction frame, Consumer<String> dismiss, boolean calendarDraftAllowed,
-        CalendarRequest calendarRequest, CalendarReadSource calendarSource, ReadTurn readTurn) {
+        CalendarRequest calendarRequest, CalendarReadSource calendarSource, ReadTurn readTurn, BrowserTurn tabs) {
+        FilesTurn(AlphaFilesReply reply, AlphaFilesReply.Mode mode, BooleanSupplier current,
+            BooleanSupplier directSource, AlphaFilesAction frame, Consumer<String> dismiss, boolean calendarDraftAllowed,
+            CalendarRequest calendarRequest, CalendarReadSource calendarSource, ReadTurn readTurn) {
+            this(reply, mode, current, directSource, frame, dismiss, calendarDraftAllowed, calendarRequest, calendarSource, readTurn, null);
+        }
+
+
         FilesTurn(AlphaFilesReply reply, AlphaFilesReply.Mode mode, BooleanSupplier current,
             BooleanSupplier directSource, AlphaFilesAction frame, Consumer<String> dismiss, boolean calendarDraftAllowed,
             CalendarRequest calendarRequest, CalendarReadSource calendarSource) {
@@ -1373,17 +1432,33 @@ public final class AlphaHeadlessDeviceActionClient {
         return state == null || !current.getAsBoolean() || channel.policy().servingEpoch() != epoch ? Map.of() : state.headers();
     }
 
-    Map<String, Object> browserTurnHeaders(Map<String, Object> headers, AlphaFilesReply.Mode mode) {
+    boolean offersBrowserTabs(Map<String, Object> headers) {
         EnrollmentState state = cachedEnrollment;
-        if (state == null || headers == null || askFirstSupplier == null
-            || (mode != AlphaFilesReply.Mode.TYPED && mode != AlphaFilesReply.Mode.SPOKEN)
-            || !state.capabilities().contains(CAP_BROWSER_OPEN_DIRECT_V1)
-            || !state.agentId().equals(headers.get(HEADER_DEVICE_ID))
-            || !(headers.get(HEADER_DEVICE_CAPABILITIES) instanceof String offered)
-            || offered.isBlank() || offered.contains(CAP_BROWSER_OPEN_DIRECT_V1) || askFirstSupplier.getAsBoolean()) return headers;
-        Map<String, Object> scoped = new LinkedHashMap<>(headers);
-        scoped.put(HEADER_DEVICE_CAPABILITIES, offered + "," + CAP_BROWSER_OPEN_DIRECT_V1);
-        return Collections.unmodifiableMap(scoped);
+        return state != null && headers != null && state.agentId().equals(headers.get(HEADER_DEVICE_ID))
+            && state.capabilities().contains(CAP_BROWSER_TABS_V1);
+    }
+
+    Map<String, Object> browserTurnHeaders(Map<String, Object> headers, AlphaFilesReply.Mode mode) {
+        return browserTurnHeaders(headers, mode, null);
+    }
+
+    Map<String, Object> browserTurnHeaders(Map<String, Object> headers, AlphaFilesReply.Mode mode, BrowserTurn tabs) {
+        EnrollmentState state = cachedEnrollment;
+        if (state == null || headers == null || !state.agentId().equals(headers.get(HEADER_DEVICE_ID))
+            || !(headers.get(HEADER_DEVICE_CAPABILITIES) instanceof String offered) || offered.isBlank()) return headers;
+        String scoped = offered;
+        boolean bound = tabs != null && tabs.epoch() == state.servingEpoch() && state.capabilities().contains(CAP_BROWSER_TABS_V1);
+        if (bound) scoped += "," + CAP_BROWSER_TABS_V1;
+        boolean direct = mode == AlphaFilesReply.Mode.TYPED || mode == AlphaFilesReply.Mode.SPOKEN
+            || (bound && tabs.eligible());
+        if (direct && state.capabilities().contains(CAP_BROWSER_OPEN_DIRECT_V1)
+            && !offered.contains(CAP_BROWSER_OPEN_DIRECT_V1) && askFirstSupplier != null && !askFirstSupplier.getAsBoolean()) {
+            scoped += "," + CAP_BROWSER_OPEN_DIRECT_V1;
+        }
+        if (offered.equals(scoped)) return headers;
+        var updated = new LinkedHashMap<>(headers);
+        updated.put(HEADER_DEVICE_CAPABILITIES, scoped);
+        return Collections.unmodifiableMap(updated);
     }
 
     /** Computes the ordered list of safe, locally supported capabilities offered by the agent. */
@@ -1439,6 +1514,7 @@ public final class AlphaHeadlessDeviceActionClient {
         if (hasBrowser) {
             addIfOffered(negotiated, offered, CAP_BROWSER_OPEN_NEW_TAB_V1);
             addIfOffered(negotiated, offered, CAP_BROWSER_SEARCH_V1);
+            addIfOffered(negotiated, offered, CAP_BROWSER_TABS_V1);
             addIfOffered(negotiated, offered, CAP_BROWSER_OPEN_DIRECT_V1);
         }
         if (actionExecutor.isAppInstalled("camera")) {
@@ -1528,6 +1604,7 @@ public final class AlphaHeadlessDeviceActionClient {
                 headers.put(HEADER_DEVICE_KEY, key);
                 List<String> ordinary = new ArrayList<>(negotiated);
                 ordinary.remove(CAP_BROWSER_OPEN_DIRECT_V1);
+                ordinary.remove(CAP_BROWSER_TABS_V1);
                 headers.put(HEADER_DEVICE_CAPABILITIES, String.join(",", ordinary));
                 Map<String, Object> immutableHeaders = Collections.unmodifiableMap(headers);
 
@@ -1670,6 +1747,8 @@ public final class AlphaHeadlessDeviceActionClient {
         for (PendingDeviceProposal proposal : proposals) {
             // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
             if (proposal.operation() instanceof ScreenPressOperation || proposal.operation() instanceof ScreenFillOperation) continue;
+            if (proposal.operation() instanceof BrowserTabOperation && (turn == null || turn.tabs() == null
+                || !turn.tabs().admits(state, proposal, turn.reply(), actionExecutor.now()))) continue;
             if (isFilesOperation(proposal.operation()) && (turn == null || !turn.admits(proposal, state, actionExecutor.now()))) continue;
             if (proposal.calendarOrigin() == null && calendarReadCapability(proposal.operation()) != null) continue;
             if (proposal.calendarOrigin() != null && (competingReads || !currentProposalTurn(rpc, proposal, state, turn))) continue;
@@ -1830,6 +1909,8 @@ public final class AlphaHeadlessDeviceActionClient {
             String installation = payload.opt("installationId") instanceof String device ? device : "";
             boolean exactEnvelope = "device_action".equals(payload.opt("action")) && Integer.valueOf(1).equals(payload.opt("version"))
                 && id.equals(entry.opt("id")) && enrollmentId.equals(payload.opt("enrollmentId")) && !payload.has("workflow");
+            if (op instanceof BrowserTabOperation && (!exactEnvelope || !digest.equals(entry.opt("digest"))
+                || installation.isBlank() || (payload.has("requestMessageId") && request.isBlank()))) continue;
             if ((isFilesOperation(op) || calendarReadCapability(op) != null) && (!exactEnvelope || (payload.has("requestMessageId") && request.isBlank()))) continue;
             if (!exactEnvelope && isSystemControl(op)) request = "";
             if (op instanceof CalendarCreateLocalOperation && (!exactEnvelope || !plainCalendarDraft(operation))) request = "";
@@ -1878,6 +1959,7 @@ public final class AlphaHeadlessDeviceActionClient {
             case "calendar_availability" -> parseCalendarAvailabilityOperation(operation);
             case "browser_navigate" -> parseBrowserNavigateOperation(operation);
             case "browser_search" -> parseBrowserSearchOperation(operation);
+            case "browser_tab_new", "browser_tab_close", "browser_tab_switch" -> parseBrowserTab(operation, type);
             case "camera_capture_photo" -> parseCameraCapturePhotoOperation(operation);
             case "files_filter" -> parseFilesFilterOperation(operation);
             case "files_open" -> parseFilesOpenOperation(operation);
@@ -2082,6 +2164,21 @@ public final class AlphaHeadlessDeviceActionClient {
         if (safeUrl == null) return null;
         boolean newTab = Boolean.TRUE.equals(operation.opt("newTab"));
         return new BrowserNavigateOperation(safeUrl, newTab);
+    }
+
+    private static BrowserTabOperation parseBrowserTab(JSONObject operation, String type) {
+        if (!type.equals(operation.opt("type"))) return null;
+        if ("browser_tab_new".equals(type)) {
+            if (operation.length() == 1) return new BrowserNewTab(false);
+            return operation.length() == 2 && Boolean.TRUE.equals(operation.opt("private")) ? new BrowserNewTab(true) : null;
+        }
+        boolean close = "browser_tab_close".equals(type);
+        if (close && operation.length() == 1) return new BrowserCloseTab(null);
+        if (operation.length() != 2 || !(operation.opt("target") instanceof String words)
+            || words.isBlank() || words.length() > 128 || hasDisallowedControlChars(words, false)
+            || words.codePoints().anyMatch(cp -> Character.getType(cp) == Character.FORMAT)) return null;
+        String target = words.strip();
+        return close ? new BrowserCloseTab(target) : new BrowserSwitchTab(target);
     }
 
     private static BrowserSearchOperation parseBrowserSearchOperation(JSONObject operation) {
@@ -2547,11 +2644,16 @@ public final class AlphaHeadlessDeviceActionClient {
         }
         DeviceOperation op = proposal.operation();
         boolean files = isFilesOperation(op);
+        BrowserTabOperation tab = op instanceof BrowserTabOperation change ? change : null;
+        BrowserTurn tabs = turn == null ? null : turn.tabs();
         boolean calendarRead = calendarReadCapability(op) != null;
         ReadTurn read = reviewedReply(proposal, turn);
         boolean systemControl = isSystemControl(op);
         BooleanSupplier live;
-        if (read != null) {
+        if (tab != null) {
+            live = () -> tabs != null && turn.current().getAsBoolean()
+                && tabs.admits(state, proposal, turn.reply(), actionExecutor.now());
+        } else if (read != null) {
             live = () -> (!calendarRead || visibleCalendarRead(proposal, state, turn))
                 && read.matches(proposal, state, turn.reply())
                 && !Instant.MAX.equals(parseProposalExpiryOrMax(proposal.expiresAt()))
@@ -2571,16 +2673,21 @@ public final class AlphaHeadlessDeviceActionClient {
         }
         boolean askFirst = askFirstSupplier == null || askFirstSupplier.getAsBoolean();
         boolean directOpen = !askFirst && admitsDirectOpen(proposal, state, turn);
-        boolean direct = directOpen ||
+        boolean directTab = tab != null && !askFirst && state.capabilities().contains(CAP_BROWSER_OPEN_DIRECT_V1)
+            && turn.reply().actions().get(proposal.id()) == AlphaFilesReply.Authority.DIRECT && tabs.direct(tab);
+        boolean direct = directOpen || directTab ||
             (!askFirst && canExecuteDirectlyWithoutReview(proposal) && (!files || turn.requestedDirectly(proposal))
                 && (!systemControl || directlyRequestedSystemControl(state, proposal, turn)));
         if (files && !direct && turn.mode() == AlphaFilesReply.Mode.SPOKEN) {
             return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
         }
-        FilesAction prepared = !files ? null : direct && turn.frame() != null
+        BoundAction prepared = tab != null ? tabs.bind().apply(tab) : !files ? null : direct && turn.frame() != null
             ? turn.frame().prepareBound(op) : actionExecutor.prepareFiles(op, state.servingEpoch(), !direct);
         AtomicBoolean answered = new AtomicBoolean();
         if (!live.getAsBoolean()) return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
+        if (tab != null && (prepared == null || !prepared.current())) {
+            return CompletableFuture.completedFuture(ExecutionOutcome.UNAVAILABLE);
+        }
         if (files && prepared == null) {
             if (refreshed || !(op instanceof FilesFolderCreateOperation)) {
                 return CompletableFuture.completedFuture(ExecutionOutcome.UNAVAILABLE);
@@ -2617,7 +2724,7 @@ public final class AlphaHeadlessDeviceActionClient {
                 });
             return settled;
         }
-        FilesAction fileAction = prepared == null ? null : new FilesAction() {
+        BoundAction bound = prepared == null ? null : new BoundAction() {
             private boolean permitted() {
                 return live.getAsBoolean() && (!direct || (askFirstSupplier != null && !askFirstSupplier.getAsBoolean()));
             }
@@ -2638,7 +2745,7 @@ public final class AlphaHeadlessDeviceActionClient {
                 : directOpen ? turn : null;
             try {
                 executor.execute(() -> {
-                    ExecutionOutcome outcome = settleOwnerDecision(rpc, state, proposal, preResolved, true, fileAction, source, directLive, null);
+                    ExecutionOutcome outcome = settleOwnerDecision(rpc, state, proposal, preResolved, true, bound, source, directLive, null);
                     settled.complete(outcome);
                 });
             } catch (RejectedExecutionException closed) {
@@ -2664,7 +2771,7 @@ public final class AlphaHeadlessDeviceActionClient {
                 try {
                     executor.execute(() -> {
                         ExecutionOutcome outcome = live.getAsBoolean()
-                            ? settleOwnerDecision(rpc, state, proposal, preResolved, approved, fileAction,
+                            ? settleOwnerDecision(rpc, state, proposal, preResolved, approved, bound,
                                 calendarRead || proposal.calendarOrigin() != null ? turn : null, live, read)
                             : ExecutionOutcome.UNREVIEWED;
                         if (outcome == ExecutionOutcome.UNREVIEWED) handledProposalIds.remove(proposal.id());
@@ -2846,6 +2953,15 @@ public final class AlphaHeadlessDeviceActionClient {
                 "Cancel"
             );
         }
+        if (op instanceof BrowserNewTab tab) {
+            return new ReviewPrompt(tab.privateTab() ? "Open a private tab?" : "Open a new tab?", "Browser", "Open", "Cancel");
+        }
+        if (op instanceof BrowserSwitchTab tab) {
+            return new ReviewPrompt("Switch tabs?", tab.target(), "Switch", "Cancel");
+        }
+        if (op instanceof BrowserCloseTab tab) {
+            return new ReviewPrompt("Close tab?", tab.target() == null ? "Current tab in Browser" : tab.target(), "Close tab", "Cancel");
+        }
         if (op instanceof BrowserNavigateOperation nav) {
             String title = nav.newTab() ? "Open website in new tab?" : "Open website in Browser?";
             return new ReviewPrompt(title, nav.url(), "Open link", "Cancel");
@@ -2941,13 +3057,13 @@ public final class AlphaHeadlessDeviceActionClient {
         PendingDeviceProposal proposal,
         ResolvedContact preResolved,
         boolean approved,
-        FilesAction files,
+        BoundAction bound,
         FilesTurn originatingTurn,
         BooleanSupplier current,
         ReadTurn read
     ) {
         try {
-            if ((approved && files != null && !files.current())
+            if ((approved && bound != null && !bound.current())
                 || (current != null && !current.getAsBoolean())
                 || !currentProposalTurn(rpc, proposal, state, originatingTurn)) {
                 handledProposalIds.remove(proposal.id());
@@ -2976,8 +3092,8 @@ public final class AlphaHeadlessDeviceActionClient {
                 postNotDispatchedReceipt(rpc, state, proposal.id(), proposal.digest(), attemptId);
                 return ExecutionOutcome.UNAVAILABLE;
             }
-            if (files != null) {
-                ExecutionOutcome outcome = files.current() ? files.execute() : ExecutionOutcome.UNAVAILABLE;
+            if (bound != null) {
+                ExecutionOutcome outcome = bound.current() ? bound.execute() : ExecutionOutcome.UNAVAILABLE;
                 switch (outcome) {
                     case APPLIED -> postNoResultAppliedReceipt(rpc, state, proposal.id(), proposal.digest(), attemptId);
                     case UNAVAILABLE -> postNotDispatchedReceipt(rpc, state, proposal.id(), proposal.digest(), attemptId);
