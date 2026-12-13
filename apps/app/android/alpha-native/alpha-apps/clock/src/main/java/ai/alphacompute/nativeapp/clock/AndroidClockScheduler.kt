@@ -13,12 +13,13 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.Ringtone
 import android.media.RingtoneManager
-import android.net.Uri
 import android.os.Build
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import java.time.ZoneId
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
@@ -51,7 +52,7 @@ class AndroidClockAlertScheduler(context: Context, private val ownerScope: Strin
 
     internal fun noteZoneChange(zone: ZoneId, now: Long) {
         if (zoneChangedAt(zone) == null) {
-            zoneChange.edit().putString("zone", zone.id).putLong("since", now).apply()
+            zoneChange.edit { putString("zone", zone.id).putLong("since", now) }
         }
     }
 
@@ -184,7 +185,7 @@ class AndroidClockAlertScheduler(context: Context, private val ownerScope: Strin
     ): PendingIntent? {
         val intent = Intent(appContext, ClockAlarmReceiver::class.java).apply {
             this.action = action
-            data = Uri.parse("alpha-clock://$action/$id")
+            data = "alpha-clock://$action/$id".toUri()
             putExtra(ClockAlertContract.EXTRA_ALERT_ID, id)
             putExtra(ClockAlertContract.EXTRA_ALERT_TITLE, title)
             putExtra(ClockAlertContract.EXTRA_ALERT_VIBRATE, vibrate)
@@ -263,7 +264,7 @@ private class AndroidClockRingerBackend(context: Context) : ClockRingerBackend {
 
     override fun startSound(ringtoneUri: String?) {
         if (ringtoneUri == "silent") return
-        val uri = ringtoneUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        val uri = ringtoneUri?.let { runCatching { it.toUri() }.getOrNull() }
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
             ?: return

@@ -199,6 +199,8 @@ public final class NotificationPrivacyFilterTest {
         String[] otpSamples = new String[] {
             "Verification code is 4 8 2 9 1 0",
             "Your verification code is A1B2C3",
+            "Verification code\nEnter A1B2C3 to continue.",
+            "Security code: Please use the code A1B2C3.",
             "Security code: ４xｙ-６ｇＴ",
             "OTP: q8\u200bF3m2",
             "Q2W3E4 is your sign-in code",
@@ -239,7 +241,9 @@ public final class NotificationPrivacyFilterTest {
             "Your zip code is 94107",
             "Your promo code is A1B2C3",
             "Order A1B2C3 was sent. Verification code required at pickup.",
+            "Verification code required at pickup. Order A1B2C3 has shipped.",
             "Your tracking code is A1B2C3",
+            "Your tracking code is 482910",
             "One-time discount code: A1B2C3",
             "Your verification code is ready",
             "Your US zip code is 94107",

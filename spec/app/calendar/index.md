@@ -245,6 +245,13 @@ pure def sometimesAReadFailed(s: Calendar): bool = s.phone.status == R::Failed a
 > dialog, come back with Today, and see the agenda always start today, even
 > when the screen stays on past midnight.
 
+In standalone Calendar, Previous month points toward the start of the row
+and Next month toward the end. Swiping the week strip toward the start
+moves forward one week, keeping the same weekday. That means swiping
+left in a left-to-right layout and right in a right-to-left layout. Swiping
+the other way goes back one week. Previous week and Next week keep their
+meaning for screen readers in either layout.
+
 Ask Alpha is available inside the open month dialog. It can fill Calendar
 month or Calendar year and press a named day. In the standalone app it can
 also press Previous month or Next month. The press confirms the exact month
@@ -686,7 +693,9 @@ pure def sometimesTheFormsCalendarNamed(s: Calendar): bool = sourceGiven(s)
 ### Back closes one layer at a time: the form, the delete review, the event, then the overlay
 
 The editor's form and the delete review are closed by their own machines;
-the event and the overlay never show together.
+the event and the overlay never show together. In standalone Calendar the
+arrows to leave the event and cancel an edit point toward the start of
+the row, on the right in a right-to-left layout.
 
 ```quint
 type BackLayer = BackForm | BackReview | BackEvent | BackReminder | BackOverlay | BackOut

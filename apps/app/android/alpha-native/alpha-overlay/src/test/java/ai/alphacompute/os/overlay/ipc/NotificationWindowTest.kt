@@ -36,13 +36,15 @@ class NotificationWindowTest {
         assertTrue(entries.first().isPrivacyRedacted)
         assertFalse(entries.toString().contains("602489"))
 
-        val split = NotificationWindow()
-        assertTrue(split.append(pageWith(1, 1) {
-            put("title", "Verification code").put("body", "A1B2C3")
-        }))
-        val card = requireNotNull(split.digest(false, true) { policy(true) }).single()
-        assertTrue(card.isPrivacyRedacted)
-        assertFalse(card.toString().contains("A1B2C3"))
+        for (message in listOf("A1B2C3", "Enter A1B2C3 to continue.", "Please use the code A1B2C3")) {
+            val split = NotificationWindow()
+            assertTrue(split.append(pageWith(1, 1) {
+                put("title", "Verification code").put("body", message)
+            }))
+            val card = requireNotNull(split.digest(false, true) { policy(true) }).single()
+            assertTrue(card.isPrivacyRedacted)
+            assertFalse(card.toString().contains("A1B2C3"))
+        }
     }
 
     @Test

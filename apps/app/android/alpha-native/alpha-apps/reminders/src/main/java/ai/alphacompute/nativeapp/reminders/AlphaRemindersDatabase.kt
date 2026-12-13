@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.database.sqlite.transaction
 
 object RemindersDbSchema {
     const val DB_NAME = "alpha_reminders.db"
@@ -243,8 +244,7 @@ class SqliteRemindersPersistence(
 
     override fun commitSnapshot(lists: List<ReminderList>, items: List<ReminderItem>, revisions: ReminderRevisions) {
         val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             replaceAllLists(lists)
             replaceAllItems(items)
             db.delete("reminder_sync", null, null)
@@ -258,9 +258,6 @@ class SqliteRemindersPersistence(
                 revisions.items.forEach { (id, revision) -> save("item:$id", revision.toLong()) }
                 revisions.lists.forEach { (id, updated) -> save("list:$id", updated) }
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
@@ -389,8 +386,7 @@ class SqliteRemindersPersistence(
 
     override fun replaceAllLists(lists: List<ReminderList>) {
         val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             db.delete(RemindersDbSchema.TABLE_LISTS, null, null)
             val effective = if (lists.any { it.id == DEFAULT_REMINDER_LIST_ID }) {
                 lists
@@ -400,9 +396,6 @@ class SqliteRemindersPersistence(
             effective.forEachIndexed { idx, list ->
                 db.insertOrThrow(RemindersDbSchema.TABLE_LISTS, null, listToValues(list.copy(order = idx)))
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
@@ -418,31 +411,23 @@ class SqliteRemindersPersistence(
     override fun replaceCurrentItem(before: ReminderItem, after: ReminderItem, confirmed: Boolean): Boolean {
         if (before.id != after.id) return false
         val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
+        return db.transaction {
             if (loadItem(before.id) != before) return false
             db.replaceOrThrow(RemindersDbSchema.TABLE_ITEMS, null, itemToValues(after))
             if (confirmed) {
                 db.execSQL("INSERT OR REPLACE INTO reminder_sync(key,value) VALUES(?,?)", arrayOf("item:${after.id}", after.revision))
             }
-            db.setTransactionSuccessful()
-            return true
-        } finally {
-            db.endTransaction()
+            true
         }
     }
 
     override fun replaceAllItems(items: List<ReminderItem>) {
         val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             db.delete(RemindersDbSchema.TABLE_ITEMS, null, null)
             items.forEach { item ->
                 db.insertOrThrow(RemindersDbSchema.TABLE_ITEMS, null, itemToValues(item))
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 

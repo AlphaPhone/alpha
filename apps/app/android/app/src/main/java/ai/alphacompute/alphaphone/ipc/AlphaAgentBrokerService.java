@@ -893,8 +893,16 @@ public final class AlphaAgentBrokerService extends Service {
             private AlphaHeadlessViewOpenHandler.SseViewScanner viewScanner;
             private boolean streamOk;
 
+            // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+            private boolean canDeliver() {
+                if (handle.ended) return false;
+                if (handle.current()) return true;
+                if (handle.finish(true)) notifyStreamEnd(cb, handle.id, "failed", AlphaIpcContract.FAIL_NOT_READY);
+                return false;
+            }
+
             @Override public void head(String id, long index, int status, Map<String, String> headers) {
-                if (handle.ended || !handle.current()) return;
+                if (!canDeliver()) return;
                 streamOk = status >= 200 && status < 300;
                 viewScanner = clientId != null && streamOk
                     ? new AlphaHeadlessViewOpenHandler.SseViewScanner(clientId, turnPrompt) : null;
@@ -906,7 +914,7 @@ public final class AlphaAgentBrokerService extends Service {
             }
 
             @Override public void chunk(String id, long index, byte[] data) {
-                if (handle.ended || !handle.current()) return;
+                if (!canDeliver()) return;
                 if (streamOk && brokerTurn != null) brokerTurn.onSseChunk(data);
                 if (viewScanner != null) {
                     dispatchView(viewScanner.acceptChunk(data));
@@ -921,7 +929,7 @@ public final class AlphaAgentBrokerService extends Service {
                     }
                 }
                 for (byte[] slice : PfdStreams.chunkBytes(data, AlphaIpcContract.MAX_STREAM_CHUNK_BYTES)) {
-                    if (handle.ended) return;
+                    if (!canDeliver()) return;
                     try {
                         cb.onChunk(id, index, slice);
                     } catch (RemoteException dead) {

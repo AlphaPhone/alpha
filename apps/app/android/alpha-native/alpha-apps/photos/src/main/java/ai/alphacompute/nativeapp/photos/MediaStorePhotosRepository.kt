@@ -13,6 +13,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.LruCache
 import android.util.Size
+import androidx.core.net.toUri
 import androidx.exifinterface.media.ExifInterface
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +35,7 @@ class PhotoThumbnailCache(
         cache.get(key)?.let { return it }
         val read = generation
         val decoded = withContext(decodeDispatcher) {
-            decodeThumbnail(context, Uri.parse(item.uriString), targetPx)
+            decodeThumbnail(context, item.uriString.toUri(), targetPx)
         }
         if (read != generation) return null
         if (decoded != null) {
@@ -48,7 +49,7 @@ class PhotoThumbnailCache(
         cache.get(key)?.let { return it }
         val read = generation
         val decoded = withContext(decodeDispatcher) {
-            decodeBoundedBitmap(context, Uri.parse(item.uriString), maxEdgePx)
+            decodeBoundedBitmap(context, item.uriString.toUri(), maxEdgePx)
         }
         if (read != generation) return null
         if (decoded != null) {
@@ -207,7 +208,7 @@ object MediaStorePhotosRepository {
                 )
             }
             runCatching {
-                context.contentResolver.openInputStream(Uri.parse(item.uriString))?.use { stream ->
+                context.contentResolver.openInputStream(item.uriString.toUri())?.use { stream ->
                     val exif = ExifInterface(stream)
                     val width = exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, item.width)
                         .takeIf { it > 0 } ?: item.width
@@ -352,7 +353,7 @@ object AskAlphaPhotoLauncher {
     const val ASSISTANT_PACKAGE = "ai.alphacompute.native.assistant"
 
     fun buildSendIntent(targetPackage: String, item: PhotoItem): Intent {
-        val uri = Uri.parse(item.uriString)
+        val uri = item.uriString.toUri()
         val prompt = PhotosOrganizer.buildAskAlphaPrompt(item)
         return Intent(Intent.ACTION_SEND).apply {
             setPackage(targetPackage)

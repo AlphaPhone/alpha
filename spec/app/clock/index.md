@@ -166,6 +166,13 @@ It opens that tab unless an editor or picker is already open in the same
 store. Back cannot cancel an editor or picker hidden by a ring. It
 returns on its original tab when the alerts settle.
 If an alarm has priority, a tapped timer opens after the alarm settles.
+
+In standalone Clock, **Dismiss** and **Snooze** for an alarm, or **Dismiss**
+and **+1 min** for a timer, stay visible above Ask Alpha. Each has its own
+touch target at least 48 dp wide and tall. On a short screen the actions sit
+side by side. A long label scrolls with the time while both actions stay
+in place, including with enlarged or right-to-left text.
+
 Clock shows when Android notification
 or exact alarm access limits delivery. Standalone Clock refreshes its exact alarm
 access indicator on opening and returning from settings. Timer ticks and agent

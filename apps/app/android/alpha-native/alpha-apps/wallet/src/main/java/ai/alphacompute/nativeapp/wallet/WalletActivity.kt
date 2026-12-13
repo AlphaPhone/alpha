@@ -37,6 +37,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
@@ -413,7 +414,7 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
             store.reportBankLinkResult(opened = false)
             return
         }
-        val alphaBrowserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(target.url)).apply {
+        val alphaBrowserIntent = Intent(Intent.ACTION_VIEW, target.url.toUri()).apply {
             addCategory(Intent.CATEGORY_BROWSABLE)
             setPackage(target.preferredBrowserPackage)
         }

@@ -44,6 +44,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.core.graphics.createBitmap
+import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import java.text.SimpleDateFormat
@@ -677,7 +679,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private suspend fun copyWindow(): Bitmap? {
         val decor = window.decorView
         if (decor.width <= 0 || decor.height <= 0) return null
-        val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
+        val bitmap = createBitmap(decor.width, decor.height)
         return suspendCancellableCoroutine { pending ->
             try {
                 PixelCopy.request(window, bitmap, { result ->
@@ -735,7 +737,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             putExtra(
                 DocumentsContract.EXTRA_INITIAL_URI,
-                Uri.parse("content://com.android.externalstorage.documents/document/primary%3APictures%2FScreenshots"),
+                "content://com.android.externalstorage.documents/document/primary%3APictures%2FScreenshots".toUri(),
             )
         }
         val launched = runCatching {
@@ -831,7 +833,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         val share = store.takeShare(SystemClock.elapsedRealtime(), AlphaCrossAppIntents.isUnlocked(this)) ?: return
         val files = share.imageUris + share.nonImageUris
         if (!share.blockedSelfCapture && files.isNotEmpty()) {
-            decodeAndAttachPickedUris(files.map { Uri.parse(it) }, share.suggestedDisplayName, visit)
+            decodeAndAttachPickedUris(files.map { it.toUri() }, share.suggestedDisplayName, visit)
         }
     }
 

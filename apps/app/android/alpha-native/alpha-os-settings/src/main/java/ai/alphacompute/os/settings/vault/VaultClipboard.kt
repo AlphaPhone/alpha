@@ -10,22 +10,34 @@ import android.os.SystemClock
 import java.util.UUID
 
 internal class VaultClipboard {
-    private class Copy(val label: String, val expiresAt: Long)
+    private var deadlines = emptyMap<String, Long>()
 
-    private var current: Copy? = null
-
-    fun copied(label: String, now: Long) {
-        current = Copy(label, now + TTL_MS)
+    fun copied(label: String, now: Long, readLabel: () -> CharSequence?): Boolean {
+        val observed = try {
+            readLabel()?.toString()
+        } catch (_: RuntimeException) {
+            null
+        }
+        val expiresAt = now + TTL_MS
+        deadlines = when (observed) {
+            label -> mapOf(label to expiresAt)
+            null -> deadlines + (label to expiresAt)
+            else -> deadlines.filterKeys { it == observed }
+        }
+        return observed == label
     }
 
     fun expireIfDue(now: Long, readLabel: () -> CharSequence?, clear: () -> Unit) {
-        val copy = current ?: return
-        if (now < copy.expiresAt) return
+        val pending = deadlines
+        if (pending.values.none { now >= it }) return
         try {
-            val label = readLabel() ?: return
-            if (current !== copy) return
-            if (copy.label.contentEquals(label)) clear()
-            if (current === copy) current = null
+            val label = readLabel()?.toString() ?: return
+            if (pending !== deadlines) return
+            val expiresAt = pending[label]
+            if (expiresAt != null && now >= expiresAt) clear()
+            if (pending === deadlines) {
+                deadlines = if (expiresAt != null && now < expiresAt) mapOf(label to expiresAt) else emptyMap()
+            }
         } catch (_: RuntimeException) {
             return
         }
@@ -39,9 +51,11 @@ internal class VaultClipboard {
         fun copy(app: Context, secret: String): Boolean {
             val label = UUID.randomUUID().toString()
             if (!SensitiveClipboard.copySensitiveText(app, label, secret)) return false
-            active.copied(label, SystemClock.elapsedRealtime())
+            val verified = active.copied(label, SystemClock.elapsedRealtime()) {
+                app.getSystemService(ClipboardManager::class.java)?.primaryClipDescription?.label
+            }
             handler.postDelayed({ expire(app) }, TTL_MS)
-            return true
+            return verified
         }
 
         fun expire(app: Context) {

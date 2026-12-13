@@ -193,6 +193,7 @@ class MessagesNotificationsTest {
         val bodies = listOf(
             "Your verification code is 482-910",
             "Your verification code is A1B2C3",
+            "Verification code:\nEnter A1B2C3 to continue.",
             "Your verification code is 48\u200B29\u200B10",
             "Use OTP ４８２ ９１０",
             "SGNL://linkdevice?uuid=sample&pub_key=sample",

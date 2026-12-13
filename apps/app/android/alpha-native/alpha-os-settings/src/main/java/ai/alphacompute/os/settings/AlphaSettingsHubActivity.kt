@@ -628,6 +628,13 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(AlphaSettingsRoute.LINUX_TERMINAL) { entry ->
+            val visit = foregroundVisit()
+            val owner = viewModel.residentSession.collectAsStateWithLifecycle().value
+            val account = accountState.signIn
+            val bridge = state.linuxBridge
+            LifecycleResumeEffect(entry, visit, Triple(owner, account, bridge)) {
+                onPauseOrDispose { viewModel.retireLinuxSetupCopy() }
+            }
             LaunchedEffect(Unit) {
                 if (state.linuxBridge.brokerConnected) {
                     viewModel.refreshLinuxBridgeStatus()
@@ -650,7 +657,13 @@ private fun AlphaSettingsNavApp(
                     onLaunchLinuxTerminal = viewModel::launchLinuxTerminal,
                     onToggleLinuxBridge = viewModel::setLinuxBridgeEnabled,
                     onRotateToken = viewModel::rotateLinuxBridgeToken,
-                    onCopySetupCommand = viewModel::copyLinuxBridgeSetupCommand,
+                    onCopySetupCommand = {
+                        viewModel.copyLinuxBridgeSetupCommand {
+                            visit != null && foregroundVisit() === visit && navController.presents(entry) &&
+                                owner === viewModel.residentSession.value && account == viewModel.accountState.value.signIn &&
+                                bridge === viewModel.uiState.value.linuxBridge
+                        }
+                    },
                     refreshModifier = Modifier.onGloballyPositioned { coordinates ->
                         refresh.placed(coordinates::fullyVisibleInWindow)
                     },

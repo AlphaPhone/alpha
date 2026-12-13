@@ -7,6 +7,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.database.sqlite.transaction
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -190,8 +191,7 @@ class SqliteAssistantPersistence(
     // spec/app/assistant/chats.md, "A page of the conversation showing is taken only from the newest asking"
     override fun selectNoticeThread(thread: AssistantThread, insertAt: Long?, current: () -> Boolean): Boolean {
         val db = helper.writableDatabase
-        db.beginTransaction()
-        try {
+        return db.transaction {
             if (insertAt != null) {
                 if (db.insertOrThrow(AssistantDbSchema.TABLE_THREADS, null, headerValues(thread, insertAt)) == -1L) return false
                 thread.turns.forEachIndexed { seq, turn ->
@@ -200,10 +200,7 @@ class SqliteAssistantPersistence(
             }
             if (!current() || selectThread(db, thread.id) == -1L) return false
             if (selectedThreadId != thread.id || !current()) return false
-            db.setTransactionSuccessful()
-            return true
-        } finally {
-            db.endTransaction()
+            true
         }
     }
 
@@ -289,15 +286,11 @@ class SqliteAssistantPersistence(
 
     override fun replaceThreadTurns(threadId: String, turns: List<AssistantTurn>) {
         val db = helper.writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             db.delete(AssistantDbSchema.TABLE_TURNS, "thread_id = ?", arrayOf(threadId))
             turns.forEachIndexed { index, turn ->
                 insertTurn(db, threadId, turn, index)
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
