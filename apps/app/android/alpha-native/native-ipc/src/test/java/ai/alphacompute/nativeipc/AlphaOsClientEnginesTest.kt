@@ -572,6 +572,54 @@ class AlphaOsClientEnginesTest {
     }
 
     @Test
+    fun reviewedAppearancePrecheckBlocksUnsupportedOrStaleOverlayTransitionsWithoutMutation() {
+        val prefs = InMemorySettingsPreferenceStore()
+        val notified = mutableListOf<AlphaThemeMode>()
+        val enabled = mutableSetOf<String>()
+        var supported = false
+        var unreadable = false
+        val backend = object : AlphaThemeOverlayController.OverlayBackend {
+            override fun isSupported(): Boolean = supported
+            override fun isOverlayEnabled(overlayPackage: String): Boolean? =
+                if (unreadable) null else overlayPackage in enabled
+            override fun setEnabledExclusiveInCategory(overlayPackage: String): Boolean {
+                val suffix = overlayPackage.substringAfterLast('.')
+                enabled.removeAll { it.endsWith(".$suffix") }
+                enabled.add(overlayPackage)
+                return true
+            }
+        }
+        val controller = AlphaThemeOverlayController(backend, prefs, phase1Bridge = null) { notified.add(it) }
+
+        assertFalse(controller.canApplyReviewedAppearance(AlphaThemeMode.CrispLight))
+        assertFalse(controller.applyReviewedAppearance(AlphaThemeMode.CrispLight))
+        assertEquals(AlphaThemeMode.MaterialYou.id, prefs.getString(AlphaThemeOverlayController.KEY_THEME_MODE, AlphaThemeMode.MaterialYou.id))
+        assertTrue(notified.isEmpty())
+
+        supported = true
+        assertTrue(controller.canApplyReviewedAppearance(AlphaThemeMode.InkDark))
+        assertTrue(controller.applyReviewedAppearance(AlphaThemeMode.InkDark))
+        assertEquals(AlphaThemeMode.InkDark.id, prefs.getString(AlphaThemeOverlayController.KEY_THEME_MODE, ""))
+        assertEquals(listOf(AlphaThemeMode.InkDark), notified)
+
+        assertFalse(controller.canApplyReviewedAppearance(AlphaThemeMode.MaterialYou))
+        assertFalse(controller.applyReviewedAppearance(AlphaThemeMode.MaterialYou))
+        assertEquals(AlphaThemeMode.InkDark.id, prefs.getString(AlphaThemeOverlayController.KEY_THEME_MODE, ""))
+        assertEquals(listOf(AlphaThemeMode.InkDark), notified)
+
+        unreadable = true
+        assertFalse(controller.canApplyReviewedAppearance(AlphaThemeMode.CrispLight))
+        assertFalse(controller.applyReviewedAppearance(AlphaThemeMode.CrispLight))
+        assertEquals(AlphaThemeMode.InkDark.id, prefs.getString(AlphaThemeOverlayController.KEY_THEME_MODE, ""))
+        unreadable = false
+
+        enabled.clear()
+        assertTrue(controller.canApplyReviewedAppearance(AlphaThemeMode.MaterialYou))
+        assertTrue(controller.applyReviewedAppearance(AlphaThemeMode.MaterialYou))
+        assertEquals(AlphaThemeMode.MaterialYou.id, prefs.getString(AlphaThemeOverlayController.KEY_THEME_MODE, ""))
+    }
+
+    @Test
     fun alphaOsClientPersistsThemeNavExecutionModeAndNotificationsAcrossProcessRestart() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val sharedPrefs = InMemorySettingsPreferenceStore()

@@ -271,8 +271,12 @@ public class AlphaHeadlessPhoneStatusAndBackRoutingTest {
         assertNull(AlphaHeadlessPhoneStatus.mapVolumeStream("voice_call"));
 
         assertEquals("light", AlphaHeadlessPhoneStatus.mapAppearance("Light"));
+        assertEquals("light", AlphaHeadlessPhoneStatus.mapAppearance("crisp-light"));
         assertEquals("system", AlphaHeadlessPhoneStatus.mapAppearance("{\"theme\":\"system\"}"));
+        assertEquals("system", AlphaHeadlessPhoneStatus.mapAppearance("material-you"));
         assertEquals("dark", AlphaHeadlessPhoneStatus.mapAppearance("alpha-ink"));
+        assertEquals("dark", AlphaHeadlessPhoneStatus.mapAppearance("ink-dark"));
+        assertEquals("dark", AlphaHeadlessPhoneStatus.mapAppearance("ink_dark"));
 
         JSONObject phoneStatus = new JSONObject()
             .put("battery", battery)

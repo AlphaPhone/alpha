@@ -32,11 +32,15 @@ public final class AlphaDisplayRequest {
     }
 
     public static int readTextSize(Context context) {
+        int stored = storedTextSize(context);
+        return supportedSize(stored) ? stored : 0;
+    }
+
+    static int storedTextSize(Context context) {
         try {
             String raw = AlphaPreferencesProvider.readForCore(context, AlphaIpcContract.KEY_TEXT_SCALE);
             if (raw == null) return 100;
-            int percent = Integer.parseInt(raw);
-            return supportedSize(percent) ? percent : 0;
+            return Integer.parseInt(raw);
         } catch (RuntimeException unreadable) {
             return 0;
         }

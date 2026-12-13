@@ -2224,10 +2224,12 @@ public final class AlphaHeadlessDeviceActionClient {
         };
         ResolvedContact preResolved = preResolveForReview(op);
         if (direct) {
+            BooleanSupplier directLive = () -> live.getAsBoolean()
+                && askFirstSupplier != null && !askFirstSupplier.getAsBoolean();
             try {
                 executor.execute(() -> {
                     ExecutionOutcome outcome = settleOwnerDecision(rpc, state, proposal, preResolved, true, fileAction,
-                        directOpen ? turn : null, live);
+                        directOpen ? turn : null, directLive);
                     settled.complete(outcome);
                 });
             } catch (RejectedExecutionException closed) {
@@ -2531,6 +2533,7 @@ public final class AlphaHeadlessDeviceActionClient {
                 return ExecutionOutcome.REJECTED_BY_OWNER;
             }
             if ((files != null && !files.current())
+                || (current != null && !current.getAsBoolean())
                 || (directOpenTurn != null && !admitsDirectOpen(proposal, state, directOpenTurn))) {
                 handledProposalIds.remove(proposal.id());
                 return ExecutionOutcome.UNREVIEWED;
@@ -2542,7 +2545,8 @@ public final class AlphaHeadlessDeviceActionClient {
             if (attemptId == null || attemptId.isEmpty()) {
                 return ExecutionOutcome.ABORTED;
             }
-            if (directOpenTurn != null && !admitsDirectOpen(proposal, state, directOpenTurn)) {
+            if ((current != null && !current.getAsBoolean())
+                || (directOpenTurn != null && !admitsDirectOpen(proposal, state, directOpenTurn))) {
                 postNotDispatchedReceipt(rpc, state, proposal.id(), proposal.digest(), attemptId);
                 return ExecutionOutcome.UNAVAILABLE;
             }
@@ -4405,15 +4409,19 @@ public final class AlphaHeadlessDeviceActionClient {
 
     // spec/app/settings/preferences.md, "Text is 75, 100, 115, 130 or 150 percent, applied by the phone, one change or read at a time"
     static int nextTextSize(int current, SystemTextSizeOperation op) {
-        if (!AlphaDisplayRequest.supportedSize(current) || op == null || (op.percent() == null) == (op.change() == null)) return 0;
+        if (op == null || (op.percent() == null) == (op.change() == null)) return 0;
         if (op.percent() != null) {
             if (op.percent() < 50 || op.percent() > 200) return 0;
+            if (!AlphaDisplayRequest.supportedSize(current)) {
+                return current == 85 && AlphaDisplayRequest.supportedSize(op.percent()) ? op.percent() : 0;
+            }
             int nearest = TEXT_SIZE_STEPS[0];
             for (int candidate : TEXT_SIZE_STEPS) {
                 if (Math.abs(op.percent() - candidate) < Math.abs(op.percent() - nearest)) nearest = candidate;
             }
             return nearest;
         }
+        if (!AlphaDisplayRequest.supportedSize(current)) return 0;
         if ("larger".equals(op.change())) {
             for (int size : TEXT_SIZE_STEPS) if (size > current) return size;
         } else if ("smaller".equals(op.change())) {
@@ -4426,7 +4434,7 @@ public final class AlphaHeadlessDeviceActionClient {
         Context context, SystemTextSizeOperation op, long epoch, BooleanSupplier current
     ) {
         return applyTextSize(op, AlphaDisplayRequest.owner(context, epoch, current),
-            () -> AlphaDisplayRequest.readTextSize(context),
+            () -> AlphaDisplayRequest.storedTextSize(context),
             percent -> AlphaPreferencesProvider.writeForCore(context, AlphaIpcContract.KEY_TEXT_SCALE, Integer.toString(percent)));
     }
 

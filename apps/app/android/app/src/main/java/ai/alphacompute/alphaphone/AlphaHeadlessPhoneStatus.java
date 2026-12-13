@@ -97,7 +97,8 @@ public final class AlphaHeadlessPhoneStatus {
         if ("system".equals(lower) || "material_you".equals(lower) || "material-you".equals(lower)) {
             return "system";
         }
-        if ("dark".equals(lower) || "tokyo_night".equals(lower) || "tokyo-night".equals(lower)
+        if ("dark".equals(lower) || "ink_dark".equals(lower) || "ink-dark".equals(lower)
+            || "tokyo_night".equals(lower) || "tokyo-night".equals(lower)
             || "alpha_ink".equals(lower) || "alpha-ink".equals(lower) || "amoled".equals(lower)) {
             return "dark";
         }

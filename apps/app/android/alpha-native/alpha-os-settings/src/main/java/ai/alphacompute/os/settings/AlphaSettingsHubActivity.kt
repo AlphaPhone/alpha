@@ -119,6 +119,7 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
 
             androidx.compose.runtime.CompositionLocalProvider(
                 androidx.compose.ui.platform.LocalDensity provides ai.alphacompute.nativeapp.common.theme.rememberAlphaTextDensity(),
+                ai.alphacompute.nativeapp.common.theme.LocalAlphaTextScaleApplied provides true,
             ) {
                 AlphaNativeTheme(
                     themeMode = state.themes.activeThemeMode,

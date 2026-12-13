@@ -6,6 +6,7 @@ import android.database.ContentObserver
 import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
@@ -37,11 +38,13 @@ private fun readScale(context: Context): Int = runCatching {
     )?.getString(AlphaIpcContract.PREF_ARG_VALUE)?.toIntOrNull() ?: 100
 }.getOrDefault(100)
 
+val LocalAlphaTextScaleApplied = staticCompositionLocalOf { false }
+
 /** Alpha's own type adjustment composes with the Android accessibility scale. */
 @Composable
 fun rememberAlphaTextDensity(): Density {
     val base = LocalDensity.current
-    if (LocalInspectionMode.current) return base
+    if (LocalInspectionMode.current || LocalAlphaTextScaleApplied.current) return base
     val context = LocalContext.current.applicationContext
     val values = remember(context) {
         callbackFlow<Unit> {
