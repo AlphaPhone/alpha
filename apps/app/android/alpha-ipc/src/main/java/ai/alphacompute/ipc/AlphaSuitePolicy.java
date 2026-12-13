@@ -159,6 +159,8 @@ public final class AlphaSuitePolicy {
         AppRule rule = ruleForPackage(packageName);
         String normalized = normalizePath(rawPath);
         if (rule == null || normalized == null) return false;
+        if (normalized.equals(AlphaIpcContract.CONTROL_UPGRADE_ROUTE)
+            || normalized.startsWith(AlphaIpcContract.CONTROL_UPGRADE_ROUTE + "/")) return false;
         if (normalized.equals(LOCAL_PII_PATH) || normalized.startsWith(LOCAL_PII_PATH + "/")) {
             return LOCAL_PII_PATH.equals(rawPath) && (AlphaIpcContract.CORE_PACKAGE.equals(packageName)
                 || "ai.alphacompute.os.settings".equals(packageName) && rule.agentRoutePrefixes().contains(LOCAL_PII_PATH));

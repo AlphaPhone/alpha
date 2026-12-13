@@ -4546,6 +4546,8 @@ public final class AlphaSuitePolicyTest {
             assertTrue("Expected native package in policy: " + pkg, policy.isKnownPackage(pkg));
             assertTrue(policy.isAgentRouteAllowed(pkg, "/api/health"));
             assertTrue(policy.isAgentRouteAllowed(pkg, "/api/status"));
+            assertFalse(policy.isAgentRouteAllowed(pkg, AlphaIpcContract.CONTROL_UPGRADE_ROUTE));
+            assertFalse(policy.isAgentRouteAllowed(pkg, AlphaIpcContract.CONTROL_UPGRADE_ROUTE + "?from=settings"));
             assertFalse(policy.isAgentRouteAllowed(pkg, "/api/alpha-control/interrupt"));
             if (!"ai.alphacompute.native.wallet".equals(pkg)) {
                 assertFalse(policy.isAgentRouteAllowed(pkg, "/api/wallet"));

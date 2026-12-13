@@ -6,6 +6,7 @@ import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaMapsNavigationRelay;
 import ai.alphacompute.alphaphone.linux.AlphaLinuxLoopbackBridge;
 import ai.alphacompute.alphaphone.overlay.AlphaBrokerTurnBridge;
+import ai.alphacompute.alphaphone.overlay.AlphaControlUpgrade;
 import ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayController;
 import ai.alphacompute.alphaphone.signal.SignalDeviceSync;
 import ai.alphacompute.ipc.AlphaIpcContract;
@@ -1128,6 +1129,7 @@ public final class AlphaAgentBrokerService extends Service {
                 if (rawKey == null || rawKey.isBlank()) continue;
                 Object rawValue = obj.opt(rawKey);
                 String normalizedKey = rawKey.trim().toLowerCase(Locale.ROOT);
+                if (AlphaControlUpgrade.DETAIL.equals(normalizedKey)) return null;
                 if (session != null && "x-alpha-owner-scope".equals(normalizedKey)) {
                     if (scope || !session.ownerScope().equals(rawValue)) return null;
                     scope = true;

@@ -493,14 +493,23 @@ private fun AlphaSettingsNavApp(
                 OverlayChatReset()
             }
             val current = remember(entry, navController) { { navController.presents(entry) } }
+            val owner = viewModel.residentSession.collectAsStateWithLifecycle().value
+            val visit = foregroundVisit()
+            val account = accountState.signIn
+            val controls = remember(entry, owner, visit, account, routeRequestNonce) { PhoneControlReview() }
+            PhoneControlDialog(controls, owner?.epoch ?: 0L) {
+                owner != null && owner === viewModel.residentSession.value && visit != null && foregroundVisit() === visit &&
+                    account.signedIn && !account.credentialId.isNullOrBlank() && account == viewModel.accountState.value.signIn &&
+                    current() && !reset.active && viewModel.uiState.value.phoneUse.previewingProfile == null && previewVisit.heading == null
+            }
             SettingsDetail(
                 SettingsHubSection.PHONE_USE, entry, navController, onRouteRendered,
                 covered = {
-                    reset.active || viewModel.uiState.value.phoneUse.previewingProfile != null || previewVisit.heading != null
+                    controls.active || reset.active || viewModel.uiState.value.phoneUse.previewingProfile != null || previewVisit.heading != null
                 },
                 readChoices = choices::read,
                 readCovered = {
-                    if (reset.active) null else previewVisit.frame(
+                    if (controls.active || reset.active) null else previewVisit.frame(
                         viewModel.uiState.value.phoneUse.previewingProfile, previewChoices.read().singleOrNull()?.button,
                     )
                 },
@@ -508,6 +517,7 @@ private fun AlphaSettingsNavApp(
                 PhoneUseScreen(
                     state = state.phoneUse,
                     reset = reset,
+                    controls = controls,
                     seeScreenEnabled = seeScreenEnabled,
                     askBeforeActingEnabled = askBeforeActingEnabled,
                     onBack = back,
