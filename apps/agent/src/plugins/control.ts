@@ -1,6 +1,6 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease"; spec/app/control/index.md, "Story: Enforce formal safety guarantees over external app control"
 import { randomUUID } from "node:crypto";
-import { readTurnContext, turnNotes } from "@elizaos/agent-host";
+import { deviceTurnFor, readTurnContext, turnNotes } from "@elizaos/agent-host";
 import {
   evaluateOwnerExclusiveDisclosure, OWNER_EXCLUSIVE_DISCLOSURE_GATE, OWNER_PRIVATE_DESTINATION_DISCLOSURE_BASIS,
   trustedDeliveryAudienceIsBoundToRuntime,
@@ -1906,7 +1906,27 @@ export function controlActions(
       };
     },
   };
-  turnNotes.set(action, () => coordinator.snapshot(now()).tier === "TierNone" ? accessibilityOff : controlReadiness);
+  // spec/app/update/index.md, "Android's install permission is unsupported, required, starting or supported"
+  turnNotes.set(action, (runtime, message) => {
+    const readiness = coordinator.snapshot(now()).tier === "TierNone" ? accessibilityOff : controlReadiness;
+    const turn = deviceTurnFor(runtime, message);
+    if (!turn || turn.message.content.source !== "device" || turn.message.roomId !== message.roomId ||
+        turn.message.entityId !== message.entityId) return readiness;
+    const { observation, screen, browserPage, reviewedEmail, useSelectedVoiceNoteTranscript } = readTurnContext(turn.message);
+    const selected = observation?.selectedObject;
+    if (observation?.sensitive !== false || observation.view !== "settings" || selected?.kind !== "settings" ||
+        selected.id !== "settings-general" || screen?.view !== "settings" || screen.layer !== undefined || screen.truncated ||
+        browserPage || reviewedEmail || useSelectedVoiceNoteTranscript) return readiness;
+    const rows = screen.text.split("\n").filter((line) => line.startsWith("Automatic updates "));
+    const buttons = screen.controls.filter((control) => control.role === "button");
+    if (!buttons.some(({ label }) => label === "Check for updates" || label === "Checking for updates")) return readiness;
+    const needsPermission = buttons.some(({ label }) => label === "Allow automatic updates");
+    if (needsPermission && !rows.length) return readiness + "\nSettings > General offers Allow automatic updates. Permission is required.";
+    if (needsPermission || rows.length !== 1) return readiness;
+    if (rows[0] === "Automatic updates Allowed") return readiness + "\nSettings > General reports Automatic updates: Allowed. Alpha can install its own updates while idle on Home. This row only reports permission.";
+    if (rows[0] === "Automatic updates Starting") return readiness + "\nSettings > General reports Automatic updates: Starting. Permission is not yet confirmed.";
+    return readiness;
+  });
   return [action];
 }
 

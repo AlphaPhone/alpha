@@ -2205,6 +2205,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         });
         controller.bindRuntime(runtime);
         let next = 0;
+        const controlNote = turnNotes.get(actionOf(createAlphaAppsPlugin({}).plugin, CONTROL_ACTION_NAME));
+        let currentNote: string | undefined;
         const ask = async (
           text: string,
           options: {
@@ -2218,6 +2220,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly attached?: boolean;
             readonly expired?: boolean;
             readonly displayed?: readonly ScreenControl[];
+            readonly section?: string;
             readonly shownPrefix?: string;
             readonly toolChoice?: "auto" | "none";
             readonly signed?: boolean;
@@ -2225,7 +2228,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly maxTokens?: number;
             readonly view?: "home" | "launcher" | "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows" | "clock"
               | "reminders" | "messages" | "drive";
-            readonly reading?: { readonly layer: string; readonly text: string; readonly tab?: string; readonly revisionOffset?: number; readonly truncated?: boolean };
+            readonly reading?: { readonly layer?: string; readonly text: string; readonly tab?: string; readonly revisionOffset?: number; readonly truncated?: boolean };
             readonly readingSource?: "device" | "telegram";
             readonly withoutReadback?: boolean;
             readonly staleReadback?: boolean;
@@ -2238,14 +2241,16 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         ) => {
           const id = stringToUuid(`alpha-local-screen-turn-${++next}`);
           const view = options.view ?? "notes";
-          const observation = { view, revision: next, sensitive: options.sensitive ?? false };
+          const observation = { view, revision: next, sensitive: options.sensitive ?? false,
+            ...(options.section ? { selectedObject: { kind: "settings", id: options.section } } : {}),
+          };
           const metadata = {
             ...(options.renderer ? { viewDelivery: "completed-action", viewClientId: "renderer-1" } : {}),
             ...options.rendererMetadata,
             observation, screen: options.withoutScreen ? undefined : {
               view, revision: next + (options.reading?.revisionOffset ?? 0), controls: [...(options.displayed ?? controls)],
               text: options.reading?.text ?? "Press Unlisted\n- button \"Unlisted\"", truncated: options.reading?.truncated ?? false,
-              ...(options.reading === undefined ? {} : { layer: options.reading.layer }),
+              ...(options.reading?.layer === undefined ? {} : { layer: options.reading.layer }),
               ...(options.reading?.tab === undefined ? {} : { tab: options.reading.tab }),
             },
           };
@@ -2264,6 +2269,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           const headers = new Map([[capabilitiesHeader, capabilities], ["signed-test-device", options.signed === false ? "no" : "yes"]]);
           const session = await port.begin({ headers, conversationId: roomId, requestId: id, message, signal: new AbortController().signal });
           const run = () => runWithTrajectoryContext({ roomId, messageId: id, secretSwapSession: options.secretSwapSession }, async () => {
+            currentNote = controlNote?.(runtime, message);
             const prefix = options.shownPrefix ?? options.secretSwapSession?.substituteText(text) ?? text;
             const messages = [{
               role: "user",
@@ -2859,6 +2865,51 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         configurePlannerProfile(runtime, { coreTools: ["VIEWS", proposalTool.name] });
         const blank = "Open Notes and press New note";
         const renderer = { viewDelivery: "completed-action", uiClientId: "renderer-1", uiViews: declaredViews };
+        // spec/agent/index.md, "The agent is Alpha, made by Alpha Compute, with a system prompt"
+        declaredViews.push("updates");
+        const updatePage = { view: "settings", renderer: true, tools: linked.tools, reading: { text: "Settings" },
+          rendererMetadata: { voiceUi: renderer } } as const;
+        for (const [request, view] of [["Check for updates", "settings"], ["Check if there's an update for Alpha", "home"],
+          ["Please check for Alpha updates.", "home"]] as const) {
+          expect(await ask(request, { ...updatePage, view, hosted: true })).toMatchObject({
+            toolChoice: "required", tools: [{ name: "VIEWS", parameters: { properties: { view: { enum: ["updates"] } } } }],
+          });
+          expect(await ask(request, { ...updatePage, view })).toMatchObject({
+            toolCalls: [{ name: "VIEWS", arguments: { cue: "", view: "updates" } }],
+          });
+        }
+        expect(await ask("Check for updates", {
+          ...updatePage, hosted: true, displayed: [{ role: "button", label: "Check for updates" }],
+        })).toMatchObject({ toolChoice: "required", tools: [{ name: "VIEWS", parameters: { properties: { view: { enum: ["updates"] } } } }] });
+        for (const question of ["Can Alpha update itself automatically?", "How do I check for updates?", "Check for system updates",
+          "Check for updates and install it", "Install the update", "What version of Alpha am I on?"]) {
+          expect(await ask(question, { ...updatePage, hosted: true })).toMatchObject({ toolChoice: "auto" });
+        }
+        for (const invalid of [{ signed: false }, { otherRoom: true }, { expired: true }, { asReply: true }, { attached: true },
+          { sensitive: true }, { withoutScreen: true }, { staleReadback: true }, { shownPrefix: "Please check for updates" },
+          { rendererMetadata: { voiceUi: renderer, quote: "Earlier" } },
+          { rendererMetadata: { voiceUi: { ...renderer, uiViews: ["settings"] } } }] as const) {
+          expect(await ask("Check for updates", { ...updatePage, hosted: true, ...invalid })).toMatchObject({ toolChoice: "auto" });
+        }
+        // spec/app/update/index.md, "Story: Allow automatic updates"
+        const permission = "Can Alpha update itself automatically?";
+        const check = { role: "button", label: "Check for updates" } as const;
+        const general = { ...updatePage, hosted: true, section: "settings-general", displayed: [check],
+          reading: { text: "General\nAutomatic updates Allowed" } } as const;
+        await ask(permission, general);
+        expect(currentNote).toContain("Automatic updates: Allowed");
+        await ask(permission, { ...general, reading: { text: "Automatic updates Starting" } });
+        expect(currentNote).toContain("Automatic updates: Starting");
+        await ask(permission, { ...general, reading: { text: "General" },
+          displayed: [check, { role: "button", label: "Allow automatic updates" }] });
+        expect(currentNote).toContain("Permission is required");
+        for (const mismatch of [{ signed: false }, { sensitive: true }, { view: "notes" }, { section: "settings-display" },
+          { displayed: [] }, { withoutScreen: true }, { reading: { ...general.reading, revisionOffset: -1 } },
+          { reading: { ...general.reading, truncated: true } }, { reading: { ...general.reading, layer: "dialog" } },
+          { reading: { text: "Automatic updates Allowed\nAutomatic updates Starting" } }] as const) {
+          await ask(permission, { ...general, ...mismatch });
+          expect(currentNote).not.toContain("Automatic updates:");
+        }
         const fromPrivacy = { ...linked, ...sharedPrivacy, rendererMetadata: { voiceUi: renderer, askBeforeActing: true } };
         expect(await ask(blank, fromPrivacy)).toMatchObject({
           toolCalls: [{ name: "VIEWS", arguments: { cue: "", view: "notes" } }],

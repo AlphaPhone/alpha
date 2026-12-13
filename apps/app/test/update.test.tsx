@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { Deferred, Effect, Option, Stream } from "effect";
+import { readTurnContext } from "@elizaos/agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Resident from "../gen/app__account.effect.vibe";
 import * as Session from "../gen/app__account__session.effect.vibe";
@@ -75,6 +76,25 @@ async function openOfferInGeneral(permission: ReturnType<typeof phoneWith>["upda
 }
 
 describe("Updates", () => {
+  it('Shares the current automatic update permission from General without checking or installing (spec/app/update/index.md, "Story: Allow automatic updates")', async () => {
+    const { alpha, world } = await openOfferInGeneral("supported");
+    world.ask.metadata = [];
+    const before = [world.update.checks.length, world.update.installs.length];
+    const ask = assistant.runtime(alpha);
+    const turn = (await ask.runPromise(Conversation.use((c) => c.get()))).turn.send.id + 1;
+    if (document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']")?.hidden !== false) await press("Type");
+    await fill("Message Alpha", "Can Alpha update itself automatically?");
+    await press("Send");
+    await until(alpha, ask, Conversation, (c) => c.turn.send.id === turn && c.turn.reply === "Complete");
+    const { observation, screen } = readTurnContext({ content: { metadata: world.ask.metadata.at(-1) } });
+    expect(observation?.selectedObject).toEqual({ kind: "settings", id: "settings-general" });
+    expect(screen).toMatchObject({ view: "settings", truncated: false });
+    expect(screen?.layer).toBeUndefined();
+    expect(screen?.controls).toContainEqual(expect.objectContaining({ role: "button", label: "Check for updates" }));
+    expect(screen?.text.split("\n")).toContain("Automatic updates Allowed");
+    expect([world.update.checks.length, world.update.installs.length]).toEqual(before);
+  });
+
   it("Check for updates and install the one offered (spec/app/update/index.md, \"Story: Check for updates\"; spec/app/update/index.md, \"Story: Install an update\")", async () => {
     const world = phoneWith([release(121, { notes: "Fixes the clock." }), release(122, { signerSha256: "d".repeat(64) })]);
     world.update.permission = "permission-required";

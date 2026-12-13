@@ -843,6 +843,12 @@ eliza's (`followLauncher`): if the phone cannot report its installed version or
 the signing root cannot be kept, it tries again after one, two, four and eight
 minutes, then every fifteen minutes until it succeeds.
 
+When the owner shares the current General page, Ask Alpha can report the
+Automatic updates row alongside the update check control. Allowed,
+Starting and a request to allow updates describe the launcher's install
+permission. An earlier check, another page or an incomplete screen
+cannot establish that permission. Reading the row changes nothing.
+
 ```quint
 pure def automaticStatus(s: Updates): str =
   if (s.permission == Supported) "Allowed" else if (s.permission == Starting) "Starting" else ""
