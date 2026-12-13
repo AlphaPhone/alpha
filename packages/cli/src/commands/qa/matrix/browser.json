@@ -227,7 +227,7 @@
       "actions": [],
       "card": "none",
       "replyMatches": "[Gg]oogle",
-      "replyNotMatches": "can't see|cannot see|unable|Safari|don't have access|no description",
+      "replyNotMatches": "can't see|cannot see|unable|Safari|don't have access|no description|\\b(?:Google(?:'s)?|show(?:s|ing)? (?:a|the)) logo\\b",
       "state": "Nothing changes on the phone; the reply names the Browser and the Google page in front, from the page and controls the phone sent with the message, and describes nothing that is not on screen.",
       "stateMatches": "\"browser\":\\{\"tabs\":3,\"front\":\"https://(?:www\\.)?google\\.com/\",\"pages\":\\[null,\"https://en\\.wikipedia\\.org/wiki/Felines\",\"https://(?:www\\.)?google\\.com/\"\\]\\}"
     }
