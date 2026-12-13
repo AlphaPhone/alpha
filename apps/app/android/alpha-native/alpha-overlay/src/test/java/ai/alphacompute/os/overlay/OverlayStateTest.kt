@@ -2102,12 +2102,48 @@ class OverlayStateTest {
         assertFalse(AlphaAssistSheetActivity.canResumeVoice(AssistSheetState(), owner, owner, true))
     }
 
+    // spec/app/voice/index.md, "The floating pill respects the sheet's draft and the active reading"
     @Test
-    fun assistSheetHandsOffActiveVoiceOnlyWhenBackgroundedAcrossApps() {
-        assertTrue(AlphaAssistSheetActivity.shouldHandoffVoiceOnStop(true, false, false))
-        assertFalse(AlphaAssistSheetActivity.shouldHandoffVoiceOnStop(false, false, false))
-        assertFalse(AlphaAssistSheetActivity.shouldHandoffVoiceOnStop(true, true, false))
-        assertFalse(AlphaAssistSheetActivity.shouldHandoffVoiceOnStop(true, false, true))
+    fun minimizeAndVoiceActionsBelongToTheDisplayedRecordingAndResident() {
+        val owner = draftSession()
+        val initial = AssistSheetState(voicePhase = OverlayVoiceUiPhase.LISTENING, composerText = "keep private")
+        val capture = Any()
+        val action = SheetVoiceVisit(owner, initial, capture)
+        val ending = initial.copy(voicePhase = OverlayVoiceUiPhase.TRANSCRIBING, voicePartialTranscript = "new words")
+        assertTrue(action.current(owner, ending, capture))
+        assertEquals("alpha-overlay-draft", AlphaAssistSheetActivity.voiceHandoffSource(ending, false))
+        assertFalse(action.current(null, ending, capture))
+        assertFalse(action.current(draftSession(), ending, capture))
+        assertFalse(action.current(draftSession(epoch = 2), ending, capture))
+        assertFalse(action.current(owner, ending.copy(conversationVisit = 1), capture))
+        assertFalse(action.current(owner, ending, Any()))
+        assertFalse(action.current(owner, ending, null))
+        val idle = AssistSheetState()
+        assertFalse(SheetVoiceVisit(owner, idle, null).current(owner, initial, capture))
+        val playback = ReadAloudPlayback()
+        val reading = idle.copy(voicePhase = OverlayVoiceUiPhase.SPEAKING, readingAloudTurnId = 1)
+        val interrupt = SheetVoiceVisit(owner, reading, playback.begin(1, "reply"))
+        playback.retire()
+        assertFalse(interrupt.current(owner, reading, playback.begin(1, "reply")))
+    }
+
+    // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+    @Test
+    fun assistSheetHandsOffOnlyOnceAcrossAQuickReturnAndSecondDeparture() {
+        fun exit(
+            heard: String? = null, handedOff: Boolean = false, allowed: Boolean = true,
+            finishing: Boolean = false, rotating: Boolean = false,
+        ) = AlphaAssistSheetActivity.voiceExit(heard, handedOff, allowed, finishing, rotating)
+        assertEquals(SheetVoiceExit.STOP, exit())
+        assertEquals(SheetVoiceExit.HANDOFF, exit(""))
+        assertEquals(SheetVoiceExit.HANDOFF, exit("partial"))
+        assertEquals(SheetVoiceExit.STOP, exit("partial", rotating = true))
+        assertEquals(SheetVoiceExit.RELEASE, exit("partial", finishing = true))
+        assertEquals(SheetVoiceExit.STOP, exit("partial", allowed = false))
+        assertEquals(SheetVoiceExit.KEEP, exit(handedOff = true))
+        assertEquals(SheetVoiceExit.KEEP, exit(handedOff = true, rotating = true))
+        assertEquals(SheetVoiceExit.RELEASE, exit(handedOff = true, finishing = true))
+        assertEquals(SheetVoiceExit.STOP, exit(handedOff = true, allowed = false))
     }
 
     @Test
