@@ -91,6 +91,21 @@ function normalLabel(words: string): string {
   return words.trim().replace(/\s+/gu, " ").toLowerCase()
 }
 
+/** Pin a literal press to its offered control. Titles and camera destinations must never fall through to a similar name. */
+export function nativePressTarget(offer: NativeScreenOffer, words: string): ScreenControl | "unavailable" | undefined {
+  const label = explicitPress.exec(words.trim())?.[1]
+  if (label === undefined) return undefined
+  const requested = normalLabel(label)
+  const lens = offer.view === "camera" && offer.layer === "camera-mode" && /^switch to (?:front|back) camera$/u.test(requested)
+  const choice = chooseScreenControl(offer.controls, label, false)
+  if (choice.kind !== "one" || normalLabel(choice.control.label) !== requested) {
+    return lens || requested === normalLabel(offer.text ?? "") ? "unavailable" : undefined
+  }
+  const { control } = choice
+  if (lens && (control.role !== "button" || control.disabled || offer.actionable?.includes(offer.controls.indexOf(control)) === false)) return "unavailable"
+  return control
+}
+
 function requestedControl(seen: SeenScreen, words: string): SeenControl | undefined {
   if (seen.partial) return undefined
   const press = explicitPress.exec(words.trim())?.[1]

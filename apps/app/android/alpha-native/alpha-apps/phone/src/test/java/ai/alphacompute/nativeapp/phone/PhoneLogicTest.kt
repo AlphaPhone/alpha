@@ -14,6 +14,7 @@ import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +33,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PhoneLogicTest {
+
+    @Test
+    fun portraitKeypadCentersAboveAskAlphaAndReservesRoomForMatchesOnShortScreens() {
+        for (height in listOf(400, 540, 610, 660, 784, 900, 1200)) {
+            val pad = PortraitKeypad(320.dp, height.dp)
+            val buttons = pad.diameter * 4 + pad.gap * 4 + 72.dp
+            val above = pad.height - buttons - pad.bottom
+            assertTrue(pad.diameter in 48.dp..72.dp)
+            assertTrue(pad.bottom >= 112.dp)
+            assertTrue(above >= 132.dp + pad.gap)
+            if (height >= 784) assertEquals(above, pad.bottom - 112.dp)
+            if (height >= 540) assertEquals(height.dp, pad.height)
+        }
+    }
 
     private class SearchPillView {
         var drawing: SearchPillDrawing? = SearchPillDrawing("", emptyHintVisible = true)

@@ -1,6 +1,7 @@
 package ai.alphacompute.os.overlay.model
 
 import ai.alphacompute.ipc.AlphaIpcContract
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
 import ai.alphacompute.os.overlay.ipc.OverlayChatTransport
 
@@ -96,9 +97,14 @@ data class AssistSheetState(
     val selectedActionMessageKey: String? = null,
     val hasOriginal: Boolean = false,
 ) {
-    private val composerFree: Boolean
-        get() = !isSending && composerText.isEmpty() && pendingApproval == null &&
-            attachedScreenshots.isEmpty() && sharedAttachments.isEmpty() && editingTurnId == null && replyQuoteText == null
+    private val textOnly: Boolean
+        get() = !isSending && pendingApproval == null && attachedScreenshots.isEmpty() &&
+            sharedAttachments.isEmpty() && editingTurnId == null && replyQuoteText == null
+
+    private val composerFree: Boolean get() = textOnly && composerText.isEmpty()
+
+    internal val plainDraft: Boolean
+        get() = textOnly && !isVoiceSessionActive && voicePartialTranscript.isEmpty() && !attachSheetOpen
 
     val canSwitchChat: Boolean get() = composerFree && !isVoiceSessionActive
 
@@ -135,15 +141,72 @@ internal class OwnerComposerVisit {
         data class KeepDraft(val state: AssistSheetState) : Submission
     }
 
+    // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
+    private class Draft(val scope: String, val visit: String, val conversation: String, val text: String) {
+        fun matches(session: ResidentSession, id: String?) =
+            scope == session.ownerScope && visit == session.assistantDraftVisit && conversation == id
+    }
+
+    private var draft: Draft? = null
+    private var unverifiedEdit = false
     private var editedText: String? = null
 
-    fun edit(state: AssistSheetState, text: String): AssistSheetState {
-        if (text != state.composerText) editedText = text
+    fun edit(
+        state: AssistSheetState,
+        text: String,
+        session: ResidentSession? = null,
+        conversation: String? = null,
+    ): AssistSheetState {
+        if (text == state.composerText) return state
+        editedText = text
+        unverifiedEdit = session == null && text.isNotEmpty()
+        if (session == null) {
+            draft = null
+        } else {
+            val previous = draft
+            val visit = session.assistantDraftVisit
+            val typed = state.composerText.isEmpty() ||
+                (previous != null && previous.text == state.composerText && previous.matches(session, conversation))
+            draft = if (typed && state.plainDraft && text.isNotEmpty() && visit != null && !conversation.isNullOrBlank()) {
+                Draft(session.ownerScope, visit, conversation, text)
+            } else null
+        }
         return AssistSheetReducer.updateComposer(state, text)
     }
 
     fun retire() {
         editedText = null
+    }
+
+    fun leaveForeground(connected: Boolean) {
+        retire()
+        if (!connected) draft = null
+    }
+
+    fun discardDraft() {
+        retire()
+        draft = null
+        unverifiedEdit = false
+    }
+
+    fun disconnect(state: AssistSheetState, idle: Boolean) {
+        retire()
+        draft = draft?.takeIf {
+            idle && state.plainDraft && it.text == state.composerText &&
+                state.turns.none { turn -> turn.isPending || turn.pendingEmail }
+        }
+    }
+
+    fun reconnect(state: AssistSheetState, session: ResidentSession, conversation: String?): AssistSheetState {
+        retire()
+        val next = if (unverifiedEdit) state.copy(composerText = "") else state
+        unverifiedEdit = false
+        val saved = draft?.takeIf {
+            next.plainDraft && next.composerText.isEmpty() && it.matches(session, conversation) &&
+                next.turns.none { turn -> turn.isPending || turn.pendingEmail }
+        }
+        draft = saved
+        return if (saved == null) next else next.copy(composerText = saved.text)
     }
 
     fun submitVoice(state: AssistSheetState, words: String, foreground: () -> Boolean): Submission {

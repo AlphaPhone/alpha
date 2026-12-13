@@ -17,6 +17,7 @@ import ai.alphacompute.alphaphone.signal.AlphaSignalBridge;
 import ai.alphacompute.alphaphone.ipc.AlphaAgentBrokerService;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.IAlphaAgentBroker;
+import ai.alphacompute.ipc.IAlphaEventCallback;
 import ai.alphacompute.ipc.IAlphaRequestCallback;
 import ai.alphacompute.localllm.AlphaLocalModelManager;
 import ai.eliza.os.agent.AgentChannel;
@@ -986,13 +987,9 @@ public final class AlphaAgentServiceLocalHandoffTest {
         return state;
     }
 
-    @Test
-    public void aBoundClientCannotCarryAQueuedTurnAcrossSignOutOwnerChangesOrRecovery() throws Exception {
-        var runner = AlphaLocalAgentRunner.shared(app);
-        assertTrue(runner.stopAndAwait(5_000L));
-        var credentials = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+    private void installBrokerPackage(String name) {
         var installed = new PackageInfo();
-        installed.packageName = AlphaIpcContract.CORE_PACKAGE;
+        installed.packageName = name;
         installed.applicationInfo = new ApplicationInfo(app.getApplicationInfo());
         installed.applicationInfo.packageName = installed.packageName;
         installed.applicationInfo.uid = android.os.Binder.getCallingUid();
@@ -1000,6 +997,81 @@ public final class AlphaAgentServiceLocalHandoffTest {
         installed.signingInfo = new SigningInfo();
         Shadows.shadowOf(installed.signingInfo).setSignatures(installed.signatures);
         Shadows.shadowOf(app.getPackageManager()).installPackage(installed);
+    }
+
+    // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
+    @Test
+    public void draftVisitSurvivesOnlyTheSameAgentAndVisitAndOnlyReachesTheTwoSignedComposers() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        assertTrue(runner.stopAndAwait(5_000L));
+        var credentials = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        String assistant = "ai.alphacompute.native.assistant";
+        String field = "assistantDraftVisit";
+        String agent = "11111111-1111-4111-8111-111111111111";
+        for (String name : new String[] { AlphaIpcContract.CORE_PACKAGE, assistant, AlphaIpcContract.OS_OVERLAY_PACKAGE }) {
+            installBrokerPackage(name);
+        }
+        var packages = Shadows.shadowOf(app.getPackageManager());
+        int uid = android.os.Binder.getCallingUid();
+        packages.setPackagesForUid(uid, assistant);
+        var service = Robolectric.buildService(AlphaAgentBrokerService.class).get();
+        var broker = IAlphaAgentBroker.Stub.asInterface(service.onBind(new Intent(AlphaIpcContract.ACTION_AGENT_BROKER)));
+        try {
+            credentials.signOut();
+            assertFalse(publishResident(runner, broker).has(field));
+            Path local = Files.createDirectories(AlphaAgentCredentials.owner(app).localStateDirectory(app)).resolve("agent-id");
+            Files.write(local, ("invalid").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            assertFalse(new JSONObject(broker.getStatusJson()).has(field));
+            Files.write(local, (agent + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var first = new JSONObject(broker.getStatusJson());
+            String stamp = first.getString(field);
+            assertTrue(stamp.matches("[0-9a-f]{64}"));
+            assertFalse(first.toString().contains(agent));
+            assertFalse(AlphaAgentService.suiteStatus(app).has(field));
+            packages.setPackagesForUid(uid, AlphaIpcContract.CORE_PACKAGE);
+            assertFalse(new JSONObject(broker.getStatusJson()).has(field));
+            packages.setPackagesForUid(uid, AlphaIpcContract.OS_OVERLAY_PACKAGE);
+            var pushed = new CompletableFuture<String>();
+            broker.subscribeEvents("visit", "status", "", new IAlphaEventCallback.Stub() {
+                @Override public void onEvent(String id, long seq, String json) { pushed.complete(json); }
+                @Override public void onEnd(String id, String kind, String code) {}
+            });
+            assertEquals(stamp, new JSONObject(pushed.get(3, TimeUnit.SECONDS)).getString(field));
+            broker.unsubscribeEvents("visit");
+            packages.setPackagesForUid(uid, assistant);
+            var recovered = publishResident(runner, broker);
+            assertNotEquals(first.getLong("epoch"), recovered.getLong("epoch"));
+            assertEquals(stamp, recovered.getString(field));
+            Files.write(local, ("22222222-2222-4222-8222-222222222222\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            assertNotEquals(stamp, publishResident(runner, broker).getString(field));
+            Files.write(local, (agent).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            signIn(credentials, "alice", "first");
+            assertFalse(new JSONObject(broker.getStatusJson()).has(field));
+            Path account = Files.createDirectories(AlphaAgentCredentials.owner(app).localStateDirectory(app)).resolve("agent-id");
+            Files.write(account, (agent).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            String signed = publishResident(runner, broker).getString(field);
+            assertNotEquals(stamp, signed);
+            assertEquals(signed, publishResident(runner, broker).getString(field));
+            credentials.signOut();
+            assertFalse(new JSONObject(broker.getStatusJson()).has(field));
+            assertNotEquals(stamp, publishResident(runner, broker).getString(field));
+            signIn(credentials, "alice", "first");
+            assertNotEquals(signed, publishResident(runner, broker).getString(field));
+        } finally {
+            service.onDestroy();
+            credentials.signOut();
+            var channel = AgentService.channel();
+            channel.retire(channel.policy().servingEpoch());
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
+    }
+
+    @Test
+    public void aBoundClientCannotCarryAQueuedTurnAcrossSignOutOwnerChangesOrRecovery() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        assertTrue(runner.stopAndAwait(5_000L));
+        var credentials = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        installBrokerPackage(AlphaIpcContract.CORE_PACKAGE);
 
         var service = Robolectric.buildService(AlphaAgentBrokerService.class).get();
         var broker = IAlphaAgentBroker.Stub.asInterface(service.onBind(new Intent(AlphaIpcContract.ACTION_AGENT_BROKER)));

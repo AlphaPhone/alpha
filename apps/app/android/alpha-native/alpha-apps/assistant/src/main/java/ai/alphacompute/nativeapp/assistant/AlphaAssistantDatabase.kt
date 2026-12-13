@@ -91,6 +91,7 @@ interface AssistantPersistence {
     var selectedThreadId: String?
     fun loadThreads(): List<AssistantThread>
     fun saveThreadHeader(thread: AssistantThread, updatedEpochSec: Long)
+    fun selectNoticeThread(thread: AssistantThread, insertAt: Long?, current: () -> Boolean): Boolean
     fun appendTurn(threadId: String, turn: AssistantTurn, seq: Int)
     fun replaceThreadTurns(threadId: String, turns: List<AssistantTurn>) {
         turns.forEachIndexed { index, turn -> appendTurn(threadId, turn, index) }
@@ -112,6 +113,17 @@ class InMemoryAssistantPersistence : AssistantPersistence {
                     .orEmpty()
                 header.copy(turns = turns)
             }
+    }
+
+    override fun selectNoticeThread(thread: AssistantThread, insertAt: Long?, current: () -> Boolean): Boolean {
+        if (!current()) return false
+        if (insertAt != null) {
+            if (thread.id in headerOrder) return false
+            saveThreadHeader(thread, insertAt)
+            replaceThreadTurns(thread.id, thread.turns)
+        }
+        selectedThreadId = thread.id
+        return true
     }
 
     override fun saveThreadHeader(thread: AssistantThread, updatedEpochSec: Long) {
@@ -164,14 +176,36 @@ class SqliteAssistantPersistence(
             "SELECT meta_val FROM meta WHERE meta_key = 'selected_thread'", null,
         ).use { if (it.moveToFirst()) it.getString(0) else null }
         set(value) {
-            val values = ContentValues().apply {
-                put("meta_key", "selected_thread")
-                put("meta_val", value.orEmpty())
-            }
-            helper.writableDatabase.insertWithOnConflict(
-                AssistantDbSchema.TABLE_META, null, values, SQLiteDatabase.CONFLICT_REPLACE,
-            )
+            selectThread(helper.writableDatabase, value)
         }
+
+    private fun selectThread(db: SQLiteDatabase, id: String?): Long {
+        val values = ContentValues().apply {
+            put("meta_key", "selected_thread")
+            put("meta_val", id.orEmpty())
+        }
+        return db.insertWithOnConflict(AssistantDbSchema.TABLE_META, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    // spec/app/assistant/chats.md, "A page of the conversation showing is taken only from the newest asking"
+    override fun selectNoticeThread(thread: AssistantThread, insertAt: Long?, current: () -> Boolean): Boolean {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            if (insertAt != null) {
+                if (db.insertOrThrow(AssistantDbSchema.TABLE_THREADS, null, headerValues(thread, insertAt)) == -1L) return false
+                thread.turns.forEachIndexed { seq, turn ->
+                    if (db.insertOrThrow(AssistantDbSchema.TABLE_TURNS, null, turnValues(thread.id, turn, seq)) == -1L) return false
+                }
+            }
+            if (!current() || selectThread(db, thread.id) == -1L) return false
+            if (selectedThreadId != thread.id || !current()) return false
+            db.setTransactionSuccessful()
+            return true
+        } finally {
+            db.endTransaction()
+        }
+    }
 
     override fun loadThreads(): List<AssistantThread> {
         val db = helper.readableDatabase
@@ -232,9 +266,8 @@ class SqliteAssistantPersistence(
         }
     }
 
-    override fun saveThreadHeader(thread: AssistantThread, updatedEpochSec: Long) {
-        val db = helper.writableDatabase
-        val values = ContentValues().apply {
+    private fun headerValues(thread: AssistantThread, updatedEpochSec: Long) =
+        ContentValues().apply {
             put("id", thread.id)
             put("title", thread.title)
             put("updated_label", thread.updatedLabel)
@@ -242,11 +275,10 @@ class SqliteAssistantPersistence(
             put("resident_conversation_id", thread.conversationId)
             put("original_thread_id", thread.originalThreadId)
         }
-        db.insertWithOnConflict(
-            AssistantDbSchema.TABLE_THREADS,
-            null,
-            values,
-            SQLiteDatabase.CONFLICT_REPLACE,
+
+    override fun saveThreadHeader(thread: AssistantThread, updatedEpochSec: Long) {
+        helper.writableDatabase.insertWithOnConflict(
+            AssistantDbSchema.TABLE_THREADS, null, headerValues(thread, updatedEpochSec), SQLiteDatabase.CONFLICT_REPLACE,
         )
     }
 
@@ -269,8 +301,8 @@ class SqliteAssistantPersistence(
         }
     }
 
-    private fun insertTurn(db: SQLiteDatabase, threadId: String, turn: AssistantTurn, seq: Int) {
-        val values = ContentValues().apply {
+    private fun turnValues(threadId: String, turn: AssistantTurn, seq: Int) =
+        ContentValues().apply {
             put("id", turn.id)
             put("thread_id", threadId)
             put("author", turn.author.name)
@@ -280,11 +312,10 @@ class SqliteAssistantPersistence(
             put("seq", seq)
             put("quoted_text", turn.quotedText)
         }
+
+    private fun insertTurn(db: SQLiteDatabase, threadId: String, turn: AssistantTurn, seq: Int) {
         db.insertWithOnConflict(
-            AssistantDbSchema.TABLE_TURNS,
-            null,
-            values,
-            SQLiteDatabase.CONFLICT_REPLACE,
+            AssistantDbSchema.TABLE_TURNS, null, turnValues(threadId, turn, seq), SQLiteDatabase.CONFLICT_REPLACE,
         )
     }
 }

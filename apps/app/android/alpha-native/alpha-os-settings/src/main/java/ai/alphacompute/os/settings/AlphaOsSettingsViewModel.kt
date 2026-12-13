@@ -94,7 +94,6 @@ object AlphaSettingsRoute {
     }
 }
 
-/** Builds sensitive ClipData entries so Android hides token-bearing snippets from clipboard overlays. */
 object SensitiveClipboard {
     const val EXTRA_IS_SENSITIVE_COMPAT = "android.content.extra.IS_SENSITIVE"
 
@@ -104,6 +103,10 @@ object SensitiveClipboard {
         } else {
             EXTRA_IS_SENSITIVE_COMPAT
         }
+
+    internal fun setupCopyFeedback(copied: Boolean): String =
+        if (copied) "Copied Debian setup command. Paste in Linux Terminal."
+        else "Could not copy the Debian setup command."
 
     fun copySensitiveText(context: Context, label: String, secretText: String): Boolean {
         val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
@@ -333,11 +336,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
                     secretText = command,
                 )
             }.getOrDefault(false)
-            _linuxClipboardFeedback.value = if (copied) {
-                "Copied Debian setup command (sensitive clipboard hidden). Paste in Linux Terminal."
-            } else {
-                "Clipboard service unavailable."
-            }
+            _linuxClipboardFeedback.value = SensitiveClipboard.setupCopyFeedback(copied)
         }
     }
 

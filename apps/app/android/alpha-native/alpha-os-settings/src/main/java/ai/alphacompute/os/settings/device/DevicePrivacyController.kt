@@ -266,7 +266,7 @@ object CellularSecurityPolicy {
 data class DevicePrivacySnapshot(
     val canWriteSystemSettings: Boolean = false,
     val maxRefreshRateHz: Float = 60f,
-    val peakRefreshRateHz: Float = 60f,
+    val peakRefreshRateHz: Float? = null,
     val adaptiveBrightnessEnabled: Boolean = false,
     val isDeviceSecure: Boolean = false,
     val usbProtectionCapability: HardwareControlCapability = HardwareControlCapability.SYSTEM_MANAGED,
@@ -289,8 +289,7 @@ data class DevicePrivacyUiState(
     val loaded: Boolean = false,
     val canWriteSystemSettings: Boolean = false,
     val maxRefreshRateHz: Float = 60f,
-    val peakRefreshRateHz: Float = 60f,
-    val smoothDisplayEnabled: Boolean = false,
+    val peakRefreshRateHz: Float? = null,
     val adaptiveBrightnessEnabled: Boolean = false,
     val isDeviceSecure: Boolean = false,
     val usbProtectionCapability: HardwareControlCapability = HardwareControlCapability.SYSTEM_MANAGED,
@@ -310,19 +309,22 @@ data class DevicePrivacyUiState(
     val statusNote: String? = null,
 ) {
     val supportsHighRefreshRate: Boolean
-        get() = maxRefreshRateHz >= 90f
+        get() = maxRefreshRateHz.roundToInt() >= 90
 
-    val targetHighRefreshRateHz: Float
-        get() = maxRefreshRateHz.coerceAtLeast(120f)
+    val displayPeakHz: Int?
+        get() = peakRefreshRateHz?.coerceAtMost(maxRefreshRateHz)?.roundToInt()
+
+    val smoothDisplayEnabled: Boolean
+        get() = (displayPeakHz ?: 0) >= 90
 
     val hubSummaryLine: String
         get() = buildList {
             if (supportsHighRefreshRate) {
-                add(if (smoothDisplayEnabled) "${maxRefreshRateHz.roundToInt()} Hz display" else "60 Hz display")
+                add(displayPeakHz?.let { "$it Hz display" } ?: "System refresh rate")
             } else {
                 add(if (adaptiveBrightnessEnabled) "Adaptive brightness on" else "Manual brightness")
             }
-            if (autoRebootInterval != AutoRebootInterval.OFF) {
+            if (autoRebootEnforceable && autoRebootInterval != AutoRebootInterval.OFF) {
                 add("Auto-reboot ${autoRebootInterval.shortLabel}")
             } else if (batteryLimitCapability == HardwareControlCapability.ENFORCED && batteryLimitEnabled) {
                 add("80% battery limit")
@@ -384,8 +386,8 @@ class AndroidDevicePrivacyAdapter(
         val canWrite = runCatching { Settings.System.canWrite(appContext) }.getOrDefault(false)
         val maxHz = detectMaxDisplayRefreshRateHz()
         val storedPeakHz = runCatching {
-            Settings.System.getFloat(resolver, KEY_PEAK_REFRESH_RATE, maxHz)
-        }.getOrDefault(maxHz)
+            Settings.System.getFloat(resolver, KEY_PEAK_REFRESH_RATE)
+        }.getOrNull()?.takeIf { it.isFinite() && it > 0f }
         val brightnessMode = runCatching {
             Settings.System.getInt(
                 resolver,
@@ -437,7 +439,6 @@ class AndroidDevicePrivacyAdapter(
             else -> false
         }
 
-        val canReboot = hasPermission(Manifest.permission.REBOOT) || hasSecureWrite
         val savedHours = prefs.getInt(PREF_AUTO_REBOOT_HOURS, 0)
         val secureTimeoutMs = if (hasSecureWrite) {
             runCatching {
@@ -495,7 +496,6 @@ class AndroidDevicePrivacyAdapter(
             disable2gEnabled = twoGState.second,
             cellularSecuritySupported = cellularSecuritySupported,
             simStatus = simStatus,
-            autoRebootEnforceable = canReboot,
             autoRebootInterval = interval,
             lockedSinceEpochMs = lockedAt,
         )
@@ -505,9 +505,8 @@ class AndroidDevicePrivacyAdapter(
         if (!runCatching { Settings.System.canWrite(appContext) }.getOrDefault(false)) return false
         return runCatching {
             val resolver = appContext.contentResolver
-            val wrotePeak = Settings.System.putFloat(resolver, KEY_PEAK_REFRESH_RATE, hz)
-            Settings.System.putFloat(resolver, KEY_MIN_REFRESH_RATE, 60f)
-            wrotePeak
+            Settings.System.putFloat(resolver, KEY_PEAK_REFRESH_RATE, hz) &&
+                Settings.System.putFloat(resolver, KEY_MIN_REFRESH_RATE, 60f)
         }.getOrDefault(false)
     }
 
@@ -737,7 +736,7 @@ class AndroidDevicePrivacyAdapter(
             val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
             val maxMode = display?.supportedModes?.maxOfOrNull { it.refreshRate }
             val active = display?.refreshRate ?: 60f
-            maxOf(maxMode ?: 60f, active).coerceAtLeast(60f)
+            maxOf(maxMode ?: 60f, active).takeIf { it.isFinite() && it >= 60f } ?: 60f
         }.getOrDefault(60f)
     }
 
@@ -797,8 +796,10 @@ class DevicePrivacyController(
         }
     }
 
+    // spec/app/settings/preferences.md, "Story: Check which device settings took effect"
     fun setSmoothDisplay(enabled: Boolean): Boolean {
         val current = _state.value
+        if (!current.supportsHighRefreshRate) return false
         if (!current.canWriteSystemSettings) {
             adapter.openWriteSettingsPermission()
             _state.update {
@@ -806,14 +807,15 @@ class DevicePrivacyController(
             }
             return false
         }
-        val targetHz = if (enabled) current.targetHighRefreshRateHz else 60f
-        val ok = adapter.setPeakRefreshRate(targetHz)
+        val targetHz = if (enabled) current.maxRefreshRateHz else 60f
+        val written = adapter.setPeakRefreshRate(targetHz)
         val snap = adapter.readSnapshot()
+        val confirmed = written && snap.peakRefreshRateHz == targetHz && snap.maxRefreshRateHz >= targetHz
         _state.value = applySnapshot(
             snap = snap,
-            statusNote = if (ok) null else "Could not update display refresh rate.",
+            statusNote = if (confirmed) null else "Could not confirm the display refresh rate.",
         )
-        return ok
+        return confirmed
     }
 
     fun setAdaptiveBrightness(enabled: Boolean): Boolean {
@@ -879,10 +881,14 @@ class DevicePrivacyController(
         return ok
     }
 
+    // spec/app/settings/preferences.md, "Story: Check which device settings took effect"
     fun selectAutoRebootInterval(interval: AutoRebootInterval) {
         adapter.setAutoRebootInterval(interval)
         val snap = adapter.readSnapshot()
-        _state.value = applySnapshot(snap = snap, statusNote = null)
+        _state.value = applySnapshot(
+            snap = snap,
+            statusNote = if (snap.autoRebootInterval == interval) null else "Could not confirm the saved reboot preference.",
+        )
     }
 
     fun onScreenLockChanged(locked: Boolean) {
@@ -930,13 +936,11 @@ class DevicePrivacyController(
         snap: DevicePrivacySnapshot,
         statusNote: String?,
     ): DevicePrivacyUiState {
-        val smoothEnabled = snap.peakRefreshRateHz >= 90f
         return DevicePrivacyUiState(
             loaded = true,
             canWriteSystemSettings = snap.canWriteSystemSettings,
             maxRefreshRateHz = snap.maxRefreshRateHz,
             peakRefreshRateHz = snap.peakRefreshRateHz,
-            smoothDisplayEnabled = smoothEnabled,
             adaptiveBrightnessEnabled = snap.adaptiveBrightnessEnabled,
             isDeviceSecure = snap.isDeviceSecure,
             usbProtectionCapability = snap.usbProtectionCapability,

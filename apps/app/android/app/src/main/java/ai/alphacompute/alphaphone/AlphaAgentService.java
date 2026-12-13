@@ -326,6 +326,10 @@ public final class AlphaAgentService extends AgentService {
   }
 
   public static JSONObject suiteStatus(Context context) {
+    return suiteStatus(context, null);
+  }
+
+  public static JSONObject suiteStatus(Context context, String verifiedPackage) {
     JSONObject result = status(context);
     result.remove("alertOwnerScope");
     if (isUnlockedForegroundUser(context)) {
@@ -343,6 +347,7 @@ public final class AlphaAgentService extends AgentService {
     Session loopback = bridge != null && serving != null && serving.equals(bridge.session())
         && bridge.current().getAsBoolean() ? bridge.session() : null;
     describeSuiteSession(result, serving, loopback, servingProvider(context, serving));
+    AlphaAssistantDraftVisit.describe(result, context, serving, verifiedPackage);
     return result;
   }
 

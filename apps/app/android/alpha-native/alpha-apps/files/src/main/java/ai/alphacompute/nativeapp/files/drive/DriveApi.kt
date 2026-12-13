@@ -147,7 +147,7 @@ internal data class DriveReview(
 
 internal data class DrivePage(val items: List<DriveEntry>, val next: String?, val incomplete: Boolean)
 internal data class DriveQuota(val used: Long, val limit: Long?)
-internal class DriveFailure(val status: Int) : Exception() {
+internal class DriveFailure(val status: Int, val transportFailure: Boolean = false) : Exception() {
     val lostAccess get() = status == 401 || status == 403 || status == 409
 }
 
@@ -191,7 +191,7 @@ internal class DriveApi(private val transport: DriveTransport) {
             UUID.randomUUID().toString(), method, path, body?.toString(),
             if (body == null) "{}" else """{"content-type":"application/json"}""",
         )
-        val reply = transport.send(frame, JSONObject(query).toString(), limit) ?: throw DriveFailure(0)
+        val reply = transport.send(frame, JSONObject(query).toString(), limit) ?: throw DriveFailure(0, transportFailure = true)
         currentCoroutineContext().ensureActive()
         require(reply.callId == frame.callId)
         when (reply.errorCode) {
@@ -199,7 +199,7 @@ internal class DriveApi(private val transport: DriveTransport) {
             "reply-too-large", "body-too-large" -> throw DriveFailure(413)
         }
         if (!reply.isSuccess || (reply.status != 200 && !(method == "POST" && reply.status == 201))) {
-            throw DriveFailure(reply.status)
+            throw DriveFailure(reply.status, transportFailure = reply.errorCode == "network")
         }
         val token = JSONTokener(reply.bodyJson)
         val value = token.nextValue()

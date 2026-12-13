@@ -217,7 +217,6 @@ public final class AlphaFloatingOverlayControllerTest {
 
     // spec/app/shell/index.md, "Story: Move between Home and the apps"
     @Test public void onlyTheProtectedOwnerPresentBroadcastAcceptsSystemUiFromAnotherUid() {
-        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         var app = org.robolectric.RuntimeEnvironment.getApplication();
         var context = new android.content.ContextWrapper(app) {
             final Map<String, Integer> flagsByAction = new java.util.HashMap<>();
