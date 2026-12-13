@@ -1792,19 +1792,28 @@ public final class AlphaOgOverlayDockTest {
             EditText editor = sheetRoot.findViewById(R.id.alpha_overlay_input);
             ViewGroup transcript = sheetRoot.findViewById(R.id.alpha_overlay_messages);
             View list = transcript.getChildAt(0);
+            for (int turn = 0; turn < 14; turn++) {
+                controller.beginAssistantTurnForTest();
+                controller.onAssistantDone("Done.", false);
+                drainFrame();
+            }
             controller.beginAssistantTurnForTest();
-            String reply = "Clock controls\n".repeat(42);
+            String reply = "Clock controls";
             controller.onAssistantDelta(reply);
             drainFrame();
+            int priorHeight = transcript.getHeight();
+            assertTrue(list.getHeight() > priorHeight);
+            assertFalse(transcript.canScrollVertically(1));
             editor.requestFocus();
             editor.setText("Press World");
             editor.setSelection(2, 5);
             sheetRoot.dispatchApplyWindowInsets(imeOpenInsets);
             sheetRoot.measure(
                 View.MeasureSpec.makeMeasureSpec(fullViewportW, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(imeViewportH, View.MeasureSpec.EXACTLY)
+                View.MeasureSpec.makeMeasureSpec(fullViewportH, View.MeasureSpec.EXACTLY)
             );
-            sheetRoot.layout(0, 0, fullViewportW, imeViewportH);
+            sheetRoot.layout(0, 0, fullViewportW, fullViewportH);
+            assertTrue(transcript.getHeight() > 0 && transcript.getHeight() < priorHeight);
             assertTrue(transcript.getScrollY() > 0);
             assertFalse(transcript.canScrollVertically(1));
             assertTrue(editor.isFocused());
@@ -1813,7 +1822,7 @@ public final class AlphaOgOverlayDockTest {
             int reading = transcript.getScrollY() - Math.round(100 * density);
             assertTrue(reading > 0);
             transcript.scrollTo(0, reading);
-            controller.onAssistantDone(reply + "New alarm", false);
+            controller.onAssistantDone(reply + " include New alarm", false);
             drainFrame();
             assertTrue(list.getHeight() > transcript.getHeight());
             assertEquals(reading, transcript.getScrollY());

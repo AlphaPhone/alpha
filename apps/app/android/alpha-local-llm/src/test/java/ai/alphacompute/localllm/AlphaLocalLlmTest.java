@@ -2632,13 +2632,14 @@ public final class AlphaLocalLlmTest {
         }
     }
 
+    // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
     @Test public void piiWarmScanCacheUnloadAndReloadRunIsolatedFromChatAndEmbedding() throws Exception {
         Path tempDir = Files.createTempDirectory("pii-");
         Path socketPath = tempDir.resolve("p.sock");
         Path detector = tempDir.resolve("nym-pii-multilingual-small.gguf");
         Path router = tempDir.resolve("bert-tiny-pii-router.gguf");
-        Files.writeString(detector, "fake-detector-gguf", StandardCharsets.UTF_8);
-        Files.writeString(router, "fake-router-gguf", StandardCharsets.UTF_8);
+        Files.write(detector, "fake-detector-gguf".getBytes(StandardCharsets.UTF_8));
+        Files.write(router, "fake-router-gguf".getBytes(StandardCharsets.UTF_8));
 
         AlphaLocalModelManager manager = new AlphaLocalModelManager(
             tempDir.toFile(),
@@ -2653,6 +2654,11 @@ public final class AlphaLocalLlmTest {
         AtomicInteger openPiiCalls = new AtomicInteger();
         AtomicInteger closePiiCalls = new AtomicInteger();
         AtomicInteger scanPiiCalls = new AtomicInteger();
+        AtomicReference<String> scanReply = new AtomicReference<>("""
+            {"ok":true,"routed":true,"routeScores":[0.9],"spans":[
+              {"kind":"EMAIL","value":"jane@example.org","startByte":6,"endByte":22,"score":0.98}
+            ]}
+            """);
         AtomicInteger closeChatCalls = new AtomicInteger();
         AtomicLong nextHandle = new AtomicLong(100L);
 
@@ -2676,7 +2682,9 @@ public final class AlphaLocalLlmTest {
             }
             @Override public String scanPii(long contextHandle, byte[] utf8, float routeThreshold, float nerThreshold, boolean recallFirst) {
                 scanPiiCalls.incrementAndGet();
-                return "{\"spans\":[{\"label\":\"EMAIL\",\"start\":6,\"end\":22,\"score\":0.98}]}";
+                String reply = scanReply.get();
+                if ("throw".equals(reply)) throw new IllegalStateException("jane@example.org");
+                return reply;
             }
         };
 
@@ -2754,6 +2762,46 @@ public final class AlphaLocalLlmTest {
             assertTrue(scanAfterReload.getBoolean("ok"));
             assertFalse(scanAfterReload.getBoolean("cached"));
             assertEquals(2, scanPiiCalls.get());
+
+            JSONObject scan = new JSONObject().put("id", "retry").put("op", "scanPii").put("text", "📧 jane@example.org");
+            JSONObject warm = new JSONObject().put("id", "warm").put("op", "warmPii")
+                .put("detectorPath", detector.toString()).put("routerPath", router.toString());
+            for (String invalid : Arrays.asList(
+                null, "throw", "{jane@example.org",
+                "{\"ok\":false,\"error\":\"jane@example.org\",\"routed\":false,\"spans\":[]}",
+                "{\"routed\":false,\"spans\":[]}",
+                "{\"ok\":\"true\",\"routed\":false,\"spans\":[]}",
+                "{\"ok\":true,\"spans\":[]}",
+                "{\"ok\":true,\"routed\":true}",
+                "{\"ok\":true,\"routed\":true,\"routeScores\":[\"invalid\"],\"spans\":[]}",
+                "{\"ok\":true,\"routed\":true,\"spans\":[{\"label\":\"EMAIL\"}]}",
+                scanReply.get()
+            )) {
+                scanReply.set(invalid);
+                JSONObject failure = firstFrame(socketPath, scan);
+                assertFalse(failure.getBoolean("ok"));
+                assertEquals("PII_SCAN_FAILED", failure.getString("code"));
+                assertEquals("retry", failure.getString("id"));
+                assertFalse(failure.toString().contains("jane@example.org"));
+                assertFalse(host.isPiiLoaded());
+                assertFalse(firstFrame(socketPath, warm).getBoolean("reused"));
+            }
+            scanReply.set("""
+                {"ok":true,"routed":true,"spans":[
+                  {"kind":"EMAIL","value":"jane@example.org","startByte":5,"endByte":21,"score":0.98}
+                ]}
+                """);
+            JSONObject recovered = firstFrame(socketPath, scan);
+            assertTrue(recovered.getBoolean("ok"));
+            assertFalse(recovered.getBoolean("cached"));
+            assertEquals(5, recovered.getJSONArray("spans").getJSONObject(0).getInt("startByte"));
+            assertTrue(firstFrame(socketPath, scan).getBoolean("cached"));
+            scanReply.set("{\"ok\":true,\"routed\":false,\"spans\":[]}");
+            JSONObject skipped = firstFrame(socketPath, scan.put("text", "Hello"));
+            assertTrue(skipped.getBoolean("ok"));
+            assertFalse(skipped.getBoolean("routed"));
+            assertEquals(0, skipped.getJSONArray("spans").length());
+            assertEquals(0, closeChatCalls.get());
         } finally {
             host.stop();
         }

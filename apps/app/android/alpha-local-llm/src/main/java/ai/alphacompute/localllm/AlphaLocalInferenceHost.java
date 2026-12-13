@@ -47,6 +47,7 @@ import java.util.function.Function;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 /**
  * Isolated text-generation host serving {@code apps/agent} over a private owner-only
@@ -580,21 +581,20 @@ public final class AlphaLocalInferenceHost {
             if (handle == 0L) {
                 throw new IOException("PII model is not loaded");
             }
-            String cacheKey = piiCacheKey(loadedPiiDetectorPath, loadedPiiRouterPath, routeThreshold, nerThreshold, recallFirst, text);
+            byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
+            String cacheKey = piiCacheKey(loadedPiiDetectorPath, loadedPiiRouterPath, routeThreshold, nerThreshold, recallFirst, utf8);
             String cachedRaw = piiScanCache.get(cacheKey);
-            if (cachedRaw != null) {
-                return parsePiiScanResponse(cachedRaw, true);
-            }
-            String raw = engine.scanPii(handle, text.getBytes(StandardCharsets.UTF_8), routeThreshold, nerThreshold, recallFirst);
-            if (raw == null || raw.isBlank()) {
-                throw new IOException("Native PII scan returned no result");
-            }
-            JSONObject parsed = parsePiiScanResponse(raw, false);
+            if (cachedRaw != null) return parsePiiScanResponse(cachedRaw, utf8, true);
+            String raw = engine.scanPii(handle, utf8, routeThreshold, nerThreshold, recallFirst);
+            JSONObject parsed = parsePiiScanResponse(raw, utf8, false);
             if (piiScanCache.size() >= PII_SCAN_CACHE_MAX_ENTRIES) {
                 piiScanCache.clear();
             }
             piiScanCache.put(cacheKey, raw);
             return parsed;
+        } catch (JSONException | RuntimeException | LinkageError failure) {
+            closePiiLocked();
+            throw new IOException("Native PII scan failed");
         } finally {
             piiLock.unlock();
         }
@@ -644,7 +644,7 @@ public final class AlphaLocalInferenceHost {
         float routeThreshold,
         float nerThreshold,
         boolean recallFirst,
-        String text
+        byte[] utf8
     ) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
@@ -658,7 +658,7 @@ public final class AlphaLocalInferenceHost {
             digest.update((byte) 0);
             digest.update((byte) (recallFirst ? 1 : 0));
             digest.update((byte) 0);
-            digest.update(text.getBytes(StandardCharsets.UTF_8));
+            digest.update(utf8);
             byte[] hash = digest.digest();
             StringBuilder hex = new StringBuilder(hash.length * 2);
             for (byte b : hash) {
@@ -671,11 +671,37 @@ public final class AlphaLocalInferenceHost {
         }
     }
 
-    private static JSONObject parsePiiScanResponse(String raw, boolean cached) throws JSONException {
-        JSONObject parsed = new JSONObject(raw);
-        parsed.put("ok", true);
-        parsed.put("cached", cached);
-        return parsed;
+    private static boolean finiteScore(Object value) {
+        return value instanceof Number score && Double.isFinite(score.doubleValue());
+    }
+
+    private static JSONObject parsePiiScanResponse(String raw, byte[] utf8, boolean cached) throws JSONException {
+        if (raw == null || raw.isBlank()) throw new JSONException("Missing PII scan");
+        JSONTokener input = new JSONTokener(raw);
+        JSONObject parsed = new JSONObject(input);
+        JSONArray spans = parsed.optJSONArray("spans");
+        if (input.nextClean() != 0 || !Boolean.TRUE.equals(parsed.opt("ok"))
+            || !(parsed.opt("routed") instanceof Boolean) || spans == null) {
+            throw new JSONException("Invalid PII scan");
+        }
+        if (parsed.has("routeScores")) {
+            JSONArray scores = parsed.getJSONArray("routeScores");
+            for (int i = 0; i < scores.length(); i++) {
+                if (!finiteScore(scores.opt(i))) throw new JSONException("Invalid PII route score");
+            }
+        }
+        for (int i = 0; i < spans.length(); i++) {
+            JSONObject span = spans.getJSONObject(i);
+            if (!(span.opt("kind") instanceof String kind) || kind.isBlank()
+                || !(span.opt("value") instanceof String value) || !finiteScore(span.opt("score"))
+                || !(span.opt("startByte") instanceof Integer start) || !(span.opt("endByte") instanceof Integer end)
+                || start < 0 || end <= start || end > utf8.length
+                || (utf8[start] & 0xc0) == 0x80 || (end < utf8.length && (utf8[end] & 0xc0) == 0x80)
+                || !value.equals(new String(utf8, start, end - start, StandardCharsets.UTF_8))) {
+                throw new JSONException("Invalid PII span");
+            }
+        }
+        return parsed.put("cached", cached);
     }
 
     /** Reports whether on-device mmproj vision description is supported by the native library. */
