@@ -478,7 +478,12 @@ only show the completion information still present in their saved record.
 
 Completing an uncompleted repeating reminder keeps it active on the next due day
 whose alert is after completion. A repeating reminder with no alert advances
-to its next future due time. Calendar shows how many elapsed repeat dates
+to its next future due time. Standalone Reminders applies the same rule to
+completions from the app and from the banner, using the phone's time zone.
+Each skipped month advances from the previous clamped date. Completing
+a January 31 monthly repeat in early March of a non-leap year sets March 28
+as the next due date. The next occurrence starts with unchecked subtasks.
+Calendar shows how many elapsed repeat dates
 were skipped with the occurrence that was completed. Undo keeps the prior
 due day. Completing a one-off reminder marks it completed. Toggling a
 completed reminder reopens it.

@@ -338,8 +338,33 @@ object ReminderTimeMath {
         return true
     }
 
-    fun advanceRecurrenceDate(dueDate: String, recurrence: ReminderRecurrence): String? {
-        val parsed = parseCivilDate(dueDate) ?: return null
+    // spec/app/reminders/index.md, "Completing a reminder holds a five-second Undo snapshot and advances a repeating reminder to its next due day"
+    fun nextFutureDate(item: ReminderItem, now: Long, zone: ZoneId): String? {
+        val due = parseCivilDate(item.dueDate) ?: return null
+        val minute = (item.dueMinute ?: 540).takeIf { it in 0..1439 } ?: return null
+        val cutoff = Instant.ofEpochMilli(now).plusSeconds((item.alertMinutes ?: 0).coerceIn(0, 1440) * 60L)
+        val today = cutoff.atZone(zone).toLocalDate()
+        if (today.year > supportedYears.last) return null
+        val step = when (item.recurrence) {
+            ReminderRecurrence.DAILY, ReminderRecurrence.WEEKDAYS, ReminderRecurrence.WEEKENDS -> 1L
+            ReminderRecurrence.WEEKLY -> 7L
+            ReminderRecurrence.BIWEEKLY -> 14L
+            else -> null
+        }
+        val elapsed = (today.toEpochDay() - due.toEpochDay() - 1).coerceAtLeast(0)
+        var cursor = if (step == null) due else due.plusDays(elapsed / step * step)
+        while (true) {
+            cursor = advance(cursor, item.recurrence) ?: return null
+            if (cursor > today || (cursor == today &&
+                    cursor.atTime(minute / 60, minute % 60).atZone(zone).toInstant() > cutoff)
+            ) return cursor.toString()
+        }
+    }
+
+    fun advanceRecurrenceDate(dueDate: String, recurrence: ReminderRecurrence): String? =
+        parseCivilDate(dueDate)?.let { advance(it, recurrence) }?.toString()
+
+    private fun advance(parsed: LocalDate, recurrence: ReminderRecurrence): LocalDate? {
         val next = when (recurrence) {
             ReminderRecurrence.NONE -> return null
             ReminderRecurrence.DAILY -> parsed.plusDays(1)
@@ -364,7 +389,7 @@ object ReminderTimeMath {
             ReminderRecurrence.HALFYEARLY -> parsed.plusMonths(6)
             ReminderRecurrence.YEARLY -> parsed.plusYears(1)
         }
-        return next.takeIf { it.year in supportedYears }?.toString()
+        return next.takeIf { it.year in supportedYears }
     }
 
     fun formatMinute(minuteOfDay: Int): String {

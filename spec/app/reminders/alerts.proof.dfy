@@ -200,6 +200,7 @@ lemma completeFromBanner_ensures(s: Alerts, id: int, expectedRevision: int)
     var done := cur.(phase := AlertPhase.Completed, completed := true, revision := cur.revision + 1, attempt := kit__attempt_dispatch(kit__attempt_record(kit__attempt_plan(s.nextAttempt))));
     PutEntryPreserves(s.entries, done);
     var ys := putEntry(s.entries, done);
+    EntryOfUnique(ys, done);
     CountsFromUnique(ys);
     if s.bannerId == id {
       FirstRingingValid(ys);
@@ -225,6 +226,7 @@ lemma snoozeFromBanner_ensures(s: Alerts, id: int, expectedRevision: int, until:
     var snoozed := cur.(phase := AlertPhase.Snoozed, dueAt := until, snoozedUntil := until, revision := cur.revision + 1, attempt := kit__attempt_dispatch(kit__attempt_record(kit__attempt_plan(s.nextAttempt))));
     PutEntryPreserves(s.entries, snoozed);
     var ys := putEntry(s.entries, snoozed);
+    EntryOfUnique(ys, snoozed);
     CountsFromUnique(ys);
     if s.bannerId == id {
       FirstRingingValid(ys);
@@ -304,6 +306,7 @@ lemma dismissFromBanner_ensures(s: Alerts, id: int, expectedRevision: int)
     var dismissed := cur.(phase := AlertPhase.Dismissed, revision := cur.revision + 1, attempt := kit__attempt_dispatch(kit__attempt_record(kit__attempt_plan(s.nextAttempt))));
     PutEntryPreserves(s.entries, dismissed);
     var ys := putEntry(s.entries, dismissed);
+    EntryOfUnique(ys, dismissed);
     CountsFromUnique(ys);
     if s.bannerId == id {
       FirstRingingValid(ys);
