@@ -330,9 +330,9 @@ internal fun ClockScreen(
     onSelectTab: (ClockTab) -> Unit,
     onNewAlarm: () -> Unit,
     onEditAlarm: (String) -> Unit,
-    onToggleAlarm: (String) -> Unit,
+    onToggleAlarm: (AlarmRecord) -> Unit,
     onAcknowledgeMissed: (AlarmRecord) -> Unit,
-    onDeleteAlarm: (String) -> Unit,
+    onDeleteAlarm: (AlarmDeletion) -> Unit,
     onDraftTimeChange: (Long, Int, Int) -> Unit,
     onDraftToggleDay: (Long, Int) -> Unit,
     onDraftSetDaysMask: (Long, Int) -> Unit,
@@ -459,8 +459,7 @@ internal fun ClockScreen(
                     onSilentRingtone = { onDraftSilentRingtone(alarmDraft.visit) },
                     onOpenSnooze = { onOpenSnooze(alarmDraft.visit) },
                     onDelete = {
-                        alarmDraft.editingAlarmId?.let(onDeleteAlarm)
-                        onCloseAlarmDraft(alarmDraft.visit)
+                        alarmDraft.original?.let { onDeleteAlarm(AlarmDeletion(it, alarmDraft.visit)) }
                     },
                     onClose = { onCloseAlarmDraft(alarmDraft.visit) },
                     onSave = { onSaveAlarmDraft(alarmDraft.visit) },
@@ -545,9 +544,9 @@ private fun ClockMainShell(
     onSelectTab: (ClockTab) -> Unit,
     onNewAlarm: () -> Unit,
     onEditAlarm: (String) -> Unit,
-    onToggleAlarm: (String) -> Unit,
+    onToggleAlarm: (AlarmRecord) -> Unit,
     onAcknowledgeMissed: (AlarmRecord) -> Unit,
-    onDeleteAlarm: (String) -> Unit,
+    onDeleteAlarm: (AlarmDeletion) -> Unit,
     onOpenNewTimerPage: () -> Unit,
     onStartPresetTimer: (Long, String) -> Unit,
     onPauseTimer: (String) -> Unit,
@@ -1067,9 +1066,9 @@ private fun AlarmsTabContent(
     onOpenAccount: (() -> Unit)?,
     palette: OgClockPalette,
     onEditAlarm: (String) -> Unit,
-    onToggleAlarm: (String) -> Unit,
+    onToggleAlarm: (AlarmRecord) -> Unit,
     onAcknowledgeMissed: (AlarmRecord) -> Unit,
-    onDeleteAlarm: (String) -> Unit,
+    onDeleteAlarm: (AlarmDeletion) -> Unit,
     onNewAlarm: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1169,9 +1168,9 @@ private fun AlarmsTabContent(
                     alarm = alarm,
                     palette = palette,
                     onClick = { onEditAlarm(alarm.id) },
-                    onToggle = { onToggleAlarm(alarm.id) },
+                    onToggle = { onToggleAlarm(alarm) },
                     onAcknowledgeMissed = { onAcknowledgeMissed(alarm) },
-                    onDelete = { onDeleteAlarm(alarm.id) },
+                    onDelete = { onDeleteAlarm(AlarmDeletion(alarm)) },
                 )
             }
         }
@@ -1200,7 +1199,7 @@ private fun OgAlarmCard(
     val detailLine = listOf(if (alarm.missed) "Missed alarm" else "", alarm.label.trim(), repeatText, customSound)
         .filter { it.isNotEmpty() }
         .joinToString(" \u00B7 ")
-    var menuExpanded by remember { mutableStateOf(false) }
+    var menuExpanded by remember(alarm) { mutableStateOf(false) }
     ClockMenuCover(menuExpanded)
 
     Surface(
@@ -2166,13 +2165,17 @@ private fun AlarmEditorSheetOverlay(
     val splitParts = timeDigits.split(":")
     val hourText = splitParts.getOrNull(0) ?: "7"
     val minuteText = splitParts.getOrNull(1) ?: "00"
-    val nextFireMs = AlarmScheduleCalculator.computeNextTriggerEpochMs(
-        hour = draft.hour,
-        minute = draft.minute,
-        daysMask = draft.daysMask,
-        afterEpochMs = nowEpochMs,
-    )
-    val countdown = AlarmScheduleCalculator.formatCountdownUntil(nextFireMs, nowEpochMs)
+    val countdown = if (draft.original?.enabled == false) {
+        "This alarm will stay off."
+    } else {
+        val nextFireMs = AlarmScheduleCalculator.computeNextTriggerEpochMs(
+            hour = draft.hour,
+            minute = draft.minute,
+            daysMask = draft.daysMask,
+            afterEpochMs = nowEpochMs,
+        )
+        AlarmScheduleCalculator.formatCountdownUntil(nextFireMs, nowEpochMs)
+    }
     fun adjustTime(unit: AlarmDraftUnit, increase: Boolean) {
         val (hour, minute) = unit.adjust(draft, increase)
         onTimeChange(hour, minute)

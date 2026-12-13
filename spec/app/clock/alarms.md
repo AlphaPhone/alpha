@@ -161,6 +161,12 @@ pure def create(s: Alarms, hour: int, minute: int, daysMask: int, snoozeMinutes:
 
 ### Editing an alarm replaces its wall settings, clears ringing or snooze state, and bumps its revision
 
+Editing keeps the alarm's on or off setting. Standalone Clock shows that an
+alarm which is off will stay off. Before Save or Delete, it checks that the
+alarm in the list and in local storage still matches the one the owner
+opened. If it changed, disappeared or cannot be written, Clock keeps the
+draft open, explains the problem and leaves the schedule alone.
+
 ```quint
 pure def canUpdate(s: Alarms, id: int, hour: int, minute: int, daysMask: int, snoozeMinutes: int, fireAt: int): bool =
   hasAlarm(s.items, id) and validWall(hour, minute, daysMask, snoozeMinutes) and fireAt >= 0

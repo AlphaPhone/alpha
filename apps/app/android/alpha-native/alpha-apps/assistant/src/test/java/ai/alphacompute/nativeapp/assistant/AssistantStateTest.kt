@@ -239,6 +239,83 @@ class AssistantStateTest {
 
     // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
     @Test
+    fun rotationRequiresTheSameLiveSessionAndExactLocalAndResidentConversation() {
+        val original = session('a', 1)
+        val broker = CalendarBroker()
+        val probe = object : BinderBrokerProbe by broker {
+            override val ownerSession = MutableStateFlow<ResidentSession?>(original)
+        }
+        val chat = AssistantThread("saved", "Private", "Now", emptyList(), "resident")
+        fun opened(thread: AssistantThread? = chat) = createStore(
+            persistence = InMemoryAssistantPersistence().apply { if (thread != null) saveThreadHeader(thread, 1) },
+            probe = probe,
+        )
+        val old = opened()
+        val literal = "  Orchid café\n"
+        old.updateComposer(literal)
+        val shown = old.uiState.value
+        val draft = requireNotNull(old.rotationDraft())
+        old.release()
+        assertNull(old.currentScreenState())
+        assertFalse(old.currentEditor(shown))
+        val restored = opened()
+        restored.restoreRotationDraft(draft)
+        assertEquals(literal, restored.uiState.value.composerText)
+        assertEquals(ConversationRoute.Existing("resident"), restored.uiState.value.conversationRoute)
+        assertFalse(restored.currentEditor(shown))
+        assertFalse(restored.uiState.value.isSending)
+        for (thread in listOf(chat.copy(id = "other"), chat.copy(conversationId = "other"), null)) {
+            val changed = opened(thread)
+            changed.restoreRotationDraft(draft)
+            assertEquals("", changed.uiState.value.composerText)
+        }
+        val edited = opened()
+        edited.updateComposer("New words")
+        edited.restoreRotationDraft(draft)
+        assertEquals("New words", edited.uiState.value.composerText)
+        for (replacement in listOf(null, session('a', 1), session('a', 2), session('b', 1))) {
+            probe.ownerSession.value = original
+            val late = opened()
+            probe.ownerSession.value = replacement
+            assertNull(restored.rotationDraft())
+            for (store in listOf(late, opened())) {
+                store.restoreRotationDraft(draft)
+                assertEquals("", store.uiState.value.composerText)
+            }
+        }
+        assertTrue(broker.frames.isEmpty())
+    }
+
+    // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
+    @Test
+    fun rotationKeepsAnUnverifiedDraftLocalAndNeverReopensAnAttachmentOrVoiceSession() {
+        val probe = object : BinderBrokerProbe by CalendarBroker() {
+            override val ownerSession = MutableStateFlow<ResidentSession?>(null)
+        }
+        val local = createStore(probe = probe)
+        local.updateComposer("Orchid")
+        val draft = requireNotNull(local.rotationDraft())
+        assertTrue(local.beginAttachmentRead() != null)
+        assertNull(local.rotationDraft())
+        local.cancelAttachmentRead()
+        local.openVoiceSheet()
+        assertTrue(local.uiState.value.isVoiceSheetOpen)
+        assertNull(local.rotationDraft())
+        val rotated = createStore(probe = probe)
+        rotated.restoreRotationDraft(draft)
+        assertEquals("Orchid", rotated.uiState.value.composerText)
+        assertEquals(ConversationRoute.New(), rotated.uiState.value.conversationRoute)
+        assertTrue(rotated.uiState.value.threads.isEmpty())
+        assertNull(rotated.pendingSend)
+        probe.ownerSession.value = session('a', 1)
+        rotated.replaceOwner(InMemoryAssistantPersistence())
+        assertEquals("", rotated.uiState.value.composerText)
+        rotated.restoreRotationDraft(draft)
+        assertEquals("", rotated.uiState.value.composerText)
+    }
+
+    // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
+    @Test
     fun recoveringCoreReopensOnlyTheSameVerifiedPlainDraft() {
         fun running(owner: Char = 'a', epoch: Int = 1, stamp: String = "b".repeat(64)): ResidentSession =
             requireNotNull(ResidentSession.read(
@@ -322,7 +399,9 @@ class AssistantStateTest {
         probe.ownerSession.value = session('b', 2)
         assertNull(navigation.current())
         navigation.retire()
-        store.replaceOwner(InMemoryAssistantPersistence(), keepDraft = true)
+        store.replaceOwner(InMemoryAssistantPersistence())
+        assertEquals("", store.uiState.value.composerText)
+        store.updateComposer("Unsent local draft")
         commit()
         assertNull(receipt.await())
         assertEquals("Unsent local draft", store.uiState.value.composerText)
@@ -1425,9 +1504,8 @@ class AssistantStateTest {
         val second = InMemoryAssistantPersistence()
         val voice = FakeVoiceBridge()
         val store = AssistantStore(transport, voiceBridge = voice)
+        store.replaceOwner(first)
         store.updateComposer("shared draft")
-        store.replaceOwner(first, keepDraft = true)
-        assertEquals("shared draft", store.uiState.value.composerText)
         store.openVoiceSheet { _, _ -> error("retired speech triggered a send") }
         val lateFinal = voice.finalCallback
         val sending = async(start = CoroutineStart.UNDISPATCHED) {

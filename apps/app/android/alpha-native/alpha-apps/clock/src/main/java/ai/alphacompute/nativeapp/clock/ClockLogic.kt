@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.clock
 
+import ai.alphacompute.nativeapp.common.ipc.AgentOpenTarget
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
@@ -107,6 +108,8 @@ data class AlarmRecord(
 }
 
 internal val SnoozeChoices = listOf(5, 10, 15, 20, 30)
+
+internal data class AlarmDeletion(val original: AlarmRecord, val visit: Long? = null)
 
 data class AlarmDraft(
     val visit: Long,
@@ -240,6 +243,7 @@ data class ClockUiState(
     internal val selectedTimer: RingingAlert.Occurrence? = null,
 ) {
     val showAddCitySheet: Boolean get() = cityPickerVisit != null
+    internal val hasOpenEditor: Boolean get() = alarmDraft != null || timerCreatorVisit != null || showAddCitySheet
 
     internal fun canBrowseClock(tab: ClockTab) = selectedTab == tab && ringingAlert == null &&
         alarmDraft == null && timerCreatorVisit == null && !showAddCitySheet
@@ -609,6 +613,9 @@ sealed interface ParsedClockIntent {
     ) : ParsedClockIntent
 }
 
+private fun AgentOpenTarget.isClockRoute(): Boolean =
+    pathSegments.size <= 1 && AlphaAgentOpenRouter.hostMatchesView(host, "clock")
+
 object ClockIntentParser {
     const val ACTION_SET_ALARM = "android.intent.action.SET_ALARM"
     const val ACTION_SET_TIMER = "android.intent.action.SET_TIMER"
@@ -620,7 +627,7 @@ object ClockIntentParser {
 
     fun resolveTabFromUri(rawUri: String?, payloadJson: String? = null): ClockTab? {
         val target = AlphaAgentOpenRouter.parse(rawUri, payloadJson) ?: return null
-        if (!AlphaAgentOpenRouter.hostMatchesView(target.host, "clock")) return null
+        if (!target.isClockRoute()) return null
         val segment = target.firstSegment()?.lowercase(Locale.ROOT)
         return when (segment) {
             null, "" -> {
@@ -706,6 +713,7 @@ interface ClockPersistence {
     fun loadAlarms(): List<AlarmRecord>
     fun upsertAlarm(alarm: AlarmRecord)
     fun deleteAlarm(alarmId: String)
+    fun commitAlarm(id: String, edit: ClockPersistence.() -> Boolean): Boolean = edit()
 
     fun loadTimers(): List<TimerRecord>
     fun upsertTimer(timer: TimerRecord)
@@ -982,7 +990,11 @@ class ClockStore(
             }
             else -> return false
         }
-        val next = selected.copy(statusBanner = null, screenRevision = state.screenRevision + 1)
+        val next = selected.copy(
+            selectedTab = if (state.hasOpenEditor) state.selectedTab else selected.selectedTab,
+            statusBanner = null,
+            screenRevision = state.screenRevision + 1,
+        )
         if (!_uiState.compareAndSet(state, next)) return false
         persistSelectedTab(next.selectedTab)
         return true
@@ -1019,6 +1031,7 @@ class ClockStore(
                     closeAlarmDraft()
                     closeAddCitySheet()
                     selectTab(ClockTab.TIMER)
+                    openTimerCreator()
                     if (parsed.message.isNotBlank()) {
                         updateTimerCreator(label = parsed.message)
                     }
@@ -1044,9 +1057,7 @@ class ClockStore(
                 false
             }
             is ParsedClockIntent.DismissAlarm -> {
-                closeAlarmDraft()
-                closeAddCitySheet()
-                selectTab(ClockTab.ALARMS)
+                if (!_uiState.value.hasOpenEditor) selectTab(ClockTab.ALARMS)
                 dismissAlarm(
                     matchHour = parsed.hour,
                     matchMinute = parsed.minute,
@@ -1055,9 +1066,7 @@ class ClockStore(
                 false
             }
             is ParsedClockIntent.SnoozeAlarm -> {
-                closeAlarmDraft()
-                closeAddCitySheet()
-                selectTab(ClockTab.ALARMS)
+                if (!_uiState.value.hasOpenEditor) selectTab(ClockTab.ALARMS)
                 val target = matchingOccurrence(null, parsed.hour, parsed.minute, parsed.message, allowSnoozed = false)
                 if (target != null) snoozeAlarm(target.id, parsed.snoozeMinutes)
                 false
@@ -1185,10 +1194,12 @@ class ClockStore(
     }
 
     fun saveAlarmDraft(visit: Long): AlarmRecord? {
-        val draft = _uiState.value.alarmDraft ?: return null
-        if (draft.visit != visit || draft.snoozeVisit != null) return null
+        val state = _uiState.value
+        val draft = state.alarmDraft ?: return null
+        if (draft.visit != visit || draft.snoozeVisit != null || state.ringingAlert != null) return null
+        if (draft.original?.id != draft.editingAlarmId) return null
         val saved = upsertAlarmInternal(
-            id = draft.editingAlarmId ?: "alarm-${UUID.randomUUID().toString().take(8)}",
+            original = draft.original,
             hour = draft.hour,
             minute = draft.minute,
             daysMask = draft.daysMask,
@@ -1196,13 +1207,14 @@ class ClockStore(
             ringtoneUri = draft.ringtoneUri,
             ringtoneTitle = draft.ringtoneTitle,
             vibrate = draft.vibrate,
-            enabled = true,
             snoozeMinutes = draft.snoozeMinutes,
         ) ?: return null
         _uiState.update {
             it.copy(
                 alarmDraft = null,
-                statusBanner = "Alarm set ${AlarmScheduleCalculator.formatCountdownUntil(saved.nextTriggerEpochMs, wallClockMs())}",
+                statusBanner = if (saved.enabled) {
+                    "Alarm set ${AlarmScheduleCalculator.formatCountdownUntil(saved.nextTriggerEpochMs, wallClockMs())}"
+                } else "Alarm saved and still off",
             )
         }
         return saved
@@ -1217,7 +1229,7 @@ class ClockStore(
         ringtoneUri: String? = null,
     ): AlarmRecord? {
         val saved = upsertAlarmInternal(
-            id = "alarm-${UUID.randomUUID().toString().take(8)}",
+            original = null,
             hour = hour,
             minute = minute,
             daysMask = daysMask,
@@ -1225,7 +1237,6 @@ class ClockStore(
             ringtoneUri = ringtoneUri,
             ringtoneTitle = if (ringtoneUri.isNullOrBlank()) "Default alarm" else "Custom ringtone",
             vibrate = vibrate,
-            enabled = true,
             snoozeMinutes = 10,
         ) ?: return null
         persistSelectedTab(ClockTab.ALARMS)
@@ -1253,6 +1264,11 @@ class ClockStore(
 
     fun toggleAlarm(alarmId: String): Boolean {
         val current = _uiState.value.alarms.firstOrNull { it.id == alarmId } ?: return false
+        return toggleAlarm(current)
+    }
+
+    internal fun toggleAlarm(current: AlarmRecord): Boolean {
+        val alarmId = current.id
         val now = wallClockMs()
         val nextEnabled = !current.enabled
         val updated = if (nextEnabled) {
@@ -1267,7 +1283,7 @@ class ClockStore(
         } else {
             current.copy(enabled = false, nextTriggerEpochMs = 0L, isRinging = false, missed = false)
         }
-        saveUnsnoozedAlarm(updated)
+        if (!changeAlarm(current, updated)) return false
         if (current.isRinging || !updated.enabled) scheduler.cancelAlarm(updated.id)
         if (updated.enabled) scheduler.scheduleAlarm(updated)
         markAlarmDirty(updated.id)
@@ -1286,9 +1302,18 @@ class ClockStore(
     }
 
     fun deleteAlarm(alarmId: String): Boolean {
-        if (_uiState.value.alarms.none { it.id == alarmId }) return false
+        val current = _uiState.value.alarms.firstOrNull { it.id == alarmId } ?: return false
+        return deleteAlarm(AlarmDeletion(current))
+    }
+
+    internal fun deleteAlarm(request: AlarmDeletion): Boolean {
+        val state = _uiState.value
+        val draft = state.alarmDraft
+        if (draft?.visit != request.visit || draft?.snoozeVisit != null || state.ringingAlert != null) return false
+        if (draft != null && draft.original != request.original) return false
+        if (!changeAlarm(request.original, null)) return false
+        val alarmId = request.original.id
         scheduler.cancelAlarm(alarmId)
-        persistence.deleteAlarm(alarmId)
         val shouldSync = markAlarmDeleted(alarmId)
         _uiState.update { state ->
             state.copy(
@@ -1305,21 +1330,36 @@ class ClockStore(
         val target = _uiState.value.alarms.firstOrNull { it.id == alarmId && it.enabled && !it.isRinging } ?: return false
         val ringing = target.copy(isRinging = true, missed = false)
         saveUnsnoozedAlarm(ringing)
-        persistSelectedTab(ClockTab.ALARMS)
+        val tab = if (_uiState.value.hasOpenEditor) _uiState.value.selectedTab else ClockTab.ALARMS
+        persistSelectedTab(tab)
         _uiState.update { state ->
             state.copy(
-                selectedTab = ClockTab.ALARMS,
-                timerCreatorVisit = null,
+                selectedTab = tab,
                 alarms = state.alarms.map { if (it.id == alarmId) ringing else it },
             )
         }
         return true
     }
 
-    private fun saveUnsnoozedAlarm(alarm: AlarmRecord) {
+    private fun saveUnsnoozedAlarm(alarm: AlarmRecord, target: ClockPersistence = persistence) {
         val key = snoozeKey(alarm.id)
-        if (!persistence.loadMeta(key).isNullOrEmpty()) persistence.putMeta(key, "")
-        persistence.upsertAlarm(alarm)
+        if (!target.loadMeta(key).isNullOrEmpty()) target.putMeta(key, "")
+        target.upsertAlarm(alarm)
+    }
+
+    // spec/app/clock/alarms.md, "Editing an alarm replaces its wall settings, clears ringing or snooze state, and bumps its revision"
+    private fun changeAlarm(original: AlarmRecord?, replacement: AlarmRecord?): Boolean {
+        val id = original?.id ?: replacement?.id ?: return false
+        val current = _uiState.value.alarms.firstOrNull { it.id == id }
+        val committed = current == original && persistence.commitAlarm(id) {
+            if (loadAlarms().firstOrNull { it.id == id } != original) return@commitAlarm false
+            if (replacement == null) this.deleteAlarm(id) else saveUnsnoozedAlarm(replacement, this)
+            loadAlarms().firstOrNull { it.id == id } == replacement
+        }
+        if (!committed) {
+            _uiState.update { it.copy(statusBanner = "Clock couldn't change this alarm. Check the saved alarm and try again.") }
+        }
+        return committed
     }
 
     private fun matchingOccurrence(
@@ -1769,7 +1809,7 @@ class ClockStore(
     }
 
     private fun upsertAlarmInternal(
-        id: String,
+        original: AlarmRecord?,
         hour: Int,
         minute: Int,
         daysMask: Int,
@@ -1777,9 +1817,10 @@ class ClockStore(
         ringtoneUri: String?,
         ringtoneTitle: String,
         vibrate: Boolean,
-        enabled: Boolean,
         snoozeMinutes: Int,
     ): AlarmRecord? {
+        val id = original?.id ?: "alarm-${UUID.randomUUID().toString().take(8)}"
+        val enabled = original?.enabled ?: true
         if (hour !in 0..23 || minute !in 0..59 || daysMask !in 0..127 || snoozeMinutes !in 1..60) {
             _uiState.update { it.copy(statusBanner = "Check the alarm time, repeat days and snooze duration.") }
             return null
@@ -1816,7 +1857,7 @@ class ClockStore(
             isRinging = false,
             createdAtMs = now,
         )
-        saveUnsnoozedAlarm(record)
+        if (!changeAlarm(original, record)) return null
         if (enabled) scheduler.scheduleAlarm(record) else scheduler.cancelAlarm(record.id)
         markAlarmDirty(record.id)
         _uiState.update { state ->
@@ -2862,9 +2903,7 @@ object ClockAgentOpenHandler {
         }
         val target = verified.parseTarget()
         val shown = current.uiState.value
-        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "clock") ||
-            shown.alarmDraft != null || shown.timerCreatorVisit != null || shown.showAddCitySheet
-        ) {
+        if (target == null || !target.isClockRoute() || shown.hasOpenEditor) {
             return refuse()
         }
         val segment = target.firstSegment()?.lowercase(Locale.ROOT)

@@ -13,6 +13,36 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE)
 class ClockNotificationCommitTest {
+    // spec/app/clock/alarms.md, "Editing an alarm replaces its wall settings, clears ringing or snooze state, and bumps its revision"
+    @Test
+    fun failedAlarmEditsRollBackTheAlarmAndItsSnoozeAndKeepTheDraft() {
+        AlphaClockDatabase(RuntimeEnvironment.getApplication()).use { helper ->
+            val db = helper.writableDatabase
+            val disk = SqliteClockPersistence(helper)
+            val until = System.currentTimeMillis() + 300_000L
+            val alarm = AlarmRecord("wake", 7, 15, nextTriggerEpochMs = until)
+            disk.upsertAlarm(alarm)
+            disk.putMeta(snoozeKey(alarm.id), until.toString())
+            val store = ClockStore(disk)
+            val visit = requireNotNull(store.openEditAlarmDraft(alarm.id))
+            assertTrue(store.updateAlarmDraftTime(visit, 8, 30))
+            val draft = store.uiState.value.alarmDraft
+            for (operation in listOf("INSERT ON alarms", "DELETE ON clock_sync_meta")) {
+                db.execSQL("CREATE TEMP TRIGGER fail_edit BEFORE $operation BEGIN SELECT RAISE(ABORT, 'failed'); END")
+                if (operation.startsWith("INSERT")) assertNull(store.saveAlarmDraft(visit))
+                else assertFalse(store.deleteAlarm(AlarmDeletion(alarm, visit)))
+                db.execSQL("DROP TRIGGER fail_edit")
+                assertEquals(alarm, disk.loadAlarms().single())
+                assertEquals(until.toString(), disk.loadMeta(snoozeKey(alarm.id)))
+                assertNull(disk.loadMeta("clock_dirty_alarms"))
+                assertEquals(draft, store.uiState.value.alarmDraft)
+            }
+            val saved = requireNotNull(store.saveAlarmDraft(visit))
+            assertEquals(saved, disk.loadAlarms().single())
+            assertTrue(disk.loadMeta(snoozeKey(alarm.id)).isNullOrEmpty())
+        }
+    }
+
     // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
     @Test
     fun timerDismissalDoesNotTouchAnAlarmSharingItsId() {

@@ -210,6 +210,17 @@ class SqliteClockPersistence private constructor(
         }
     }
 
+    // spec/app/clock/alarms.md, "Editing an alarm replaces its wall settings, clears ringing or snooze state, and bumps its revision"
+    override fun commitAlarm(id: String, edit: ClockPersistence.() -> Boolean): Boolean {
+        return access {
+            dbHelper.writableDatabase.transaction {
+                val row = SqliteClockPersistence(dbHelper, id, RingingAlert.Kind.ALARM)
+                if (!row.edit()) return false
+                true
+            }
+        }.getOrDefault(false)
+    }
+
     override fun loadAlarms(): List<AlarmRecord> {
         if (kind == RingingAlert.Kind.TIMER) return emptyList()
         val result = mutableListOf<AlarmRecord>()
@@ -289,7 +300,7 @@ class SqliteClockPersistence private constructor(
     }
 
     override fun deleteAlarm(alarmId: String) {
-        runCatching {
+        access {
             dbHelper.writableDatabase.delete(
                 ClockDbSchema.TABLE_ALARMS,
                 "${ClockDbSchema.COL_ID} = ?",
