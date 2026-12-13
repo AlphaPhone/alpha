@@ -959,10 +959,14 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
   }
   const editors = nodes.filter((node) => node.attrs.includes('class="android.widget.EditText"'));
   const fieldNodes = new Set(editors);
-  const fields = pkg !== nativePackage("Messages") ? editors : editors.map((editor) => {
-    if (editor.label || !editor.attrs.includes('enabled="true"')) return editor;
+  const draftCaption = pkg === nativePackage("Files") ? "Name" : pkg === nativePackage("Clock") ? "Alarm label" : undefined;
+  const fields = editors.map((editor) => {
+    if (editor.description || !editor.attrs.includes('enabled="true"')) return editor;
+    const blankMessage = pkg === nativePackage("Messages") && !editor.text;
+    if (!blankMessage && !(draftCaption && editors.length === 1 && editor.text)) return editor;
     const [child, other] = nodes.filter((node) => node.parentIndex === editor.index && node.label);
     if (!child || other || child.bounds !== editor.bounds || !child.description || child.text
+      || (draftCaption && child.description !== draftCaption)
       || !child.attrs.includes('class="android.view.View"') || !child.attrs.includes('clickable="false"')
       || !child.attrs.includes('enabled="true"') || child.attrs.includes('password="true"')) return editor;
     fieldNodes.add(child);
@@ -1095,7 +1099,7 @@ const savedAlarms: Matches = ({ has, fields, labels }) => !fields.length && has(
   && labels.filter((text) => /^\d{1,2}:\d{2}$/u.test(text)).join(",") === "8:30,9:45"
   && labels.filter((text) => text === "Alarm options").length === 2
   && has("Orchard") && has("Meadow") && !has("Brook");
-const secondAlarm = (name: string): Matches => ({ has, field }) => has("Edit alarm") && has("Cancel")
+const secondAlarm = (name: string): Matches => ({ has, field }) => has("Edit alarm") && has("Cancel") && has("This alarm will stay off.")
   && has("9") && has("45") && has("AM") && field?.description === "Alarm label" && field.text === name;
 const emptyTimers: Matches = ({ has, fields }) => fields.length === 0 && has("No timers") && has("New timer") && !has("Start timer");
 const timerDraft = (minutes: "05" | "06"): Matches => ({ has, labels, field }) =>

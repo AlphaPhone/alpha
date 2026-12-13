@@ -35,8 +35,12 @@ A choice confirms once that duration appears in the same editor. Closing
 the chooser retires all its controls, even if reopened immediately.
 **Mute alarm sound** sets the draft to Silent. The owner chooses a sound
 in the system picker, previews the sound, saves the alarm and grants
-permissions. The owner also opens existing alarms and saves any changes
-in native Android Clock.
+permissions. Ask Alpha can open a saved alarm in native Clock. **Edit alarm**
+opens the only saved alarm. With several alarms, **Edit alarm in row 2**
+uses the position in the full list. Clock requires the same fully visible
+row, clear of the dock, and confirms the editor for that saved revision.
+The offer omits names, times and identifiers. Opening the editor leaves
+the saved alarm and its schedule unchanged.
 
 In the packaged Clock renderer, Ask Alpha can open a loaded, idle saved
 alarm for editing from its fully visible row.

@@ -64,11 +64,12 @@ class CalendarSnoozeProvider : ContentProvider() {
                 probe.ownerSession.value === session && AlphaCrossAppIntents.isUnlocked(app)
             if (!current()) return false
             return AlphaRemindersDatabase(app, session.ownerScope).use { database ->
+                val persistence = SqliteRemindersPersistence(database)
                 snoozeFromCalendar(
                     request.id, request.revision, request.untilMs,
-                    SqliteRemindersPersistence(database),
+                    persistence,
                     RemindersAgentClient(probe.forSession(session)),
-                    AndroidReminderAlarmScheduler(app, session.ownerScope),
+                    AndroidReminderAlarmScheduler(app, session.ownerScope, persistence::loadItem),
                     System::currentTimeMillis, ::current,
                 )
             }

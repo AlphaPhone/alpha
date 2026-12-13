@@ -20,6 +20,13 @@ keeps any draft and asks for review without sending a change. Editing the
 same occurrence after it has fired retires its obsolete controls without
 alerting again.
 
+An Android wake-up checks the saved reminder in the phone's current time
+zone. If the old wake-up arrives early, the phone waits for the new local
+alert time. A snooze keeps its exact instant. When notifications become
+available or an owner returns, Reminders uses the current saved rows.
+Re-arming a waiting reminder leaves any banner just posted for it in place.
+An earlier read cannot cancel or replace a newer snooze.
+
 Standalone Reminders merges the latest saved rows and their acknowledged
 versions together. A delayed snapshot cannot erase a newer confirmed banner
 action. Deleting a list or clearing completed items checks the reviewed rows
