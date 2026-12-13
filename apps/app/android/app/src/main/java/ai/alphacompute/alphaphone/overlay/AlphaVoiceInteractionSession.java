@@ -387,7 +387,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         private boolean acceptsInitialAssist = true;
         private ScreenRefresh screenRefresh;
         private AlphaNativeScreen.ControlInstance controlsToCheck;
-        private Consumer<AlphaNativeScreen.Description> waitingForControls;
+        private Consumer<Boolean> waitingForControls;
         private final Runnable expireControlCheck = () -> finishControlCheck(false);
         private CameraRetarget cameraRetarget;
         private CameraOrigin cameraOrigin;
@@ -408,6 +408,15 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
 
         boolean localAssistant() {
             return localAssistant;
+        }
+
+        boolean deferredAssistantIdentity() {
+            if (!BuildConfig.DEBUG || !open() || !localAssistant || controlsToCheck == null) return false;
+            try {
+                return controlsToCheck.current().getAsBoolean();
+            } catch (RuntimeException unavailable) {
+                return false;
+            }
         }
 
         private boolean retargetAllowed() {
@@ -436,7 +445,9 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
                     && controlsToCheck.current().getAsBoolean();
                 if (!composing) return false;
                 var instance = nativeScreen.controlInstance(component, permitted);
-                if (instance == null || !retireUnderlyingScreen()) return false;
+                boolean assistant = localAssistant;
+                if (instance == null || assistant != nativeScreen.isSignedLocalAssistant(component) || !retireUnderlyingScreen()) return false;
+                localAssistant = assistant;
                 controlsToCheck = instance;
                 admittedOwnedApp = true;
                 return true;
@@ -454,12 +465,22 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             waitingForControls = null;
             if (!observed) {
                 admittedOwnedApp = false;
+                localAssistant = false;
                 nativeScreen.forgetForeground();
             }
-            if (waiting != null) {
-                if (observed) nativeScreen.describe(waiting);
-                else waiting.accept(null);
+            if (waiting != null) waiting.accept(observed);
+        }
+
+        private void recheckControls(Consumer<Boolean> reply) {
+            if (waitingForControls != null) {
+                reply.accept(false);
+                return;
             }
+            waitingForControls = reply;
+            var component = controlsToCheck.component();
+            mainHandler.postDelayed(expireControlCheck, 2_000);
+            refreshOwnedScreen(component.getPackageName(), component, controlsToCheck.current());
+            if (screenRefresh == null) finishControlCheck(false);
         }
 
         void refreshOwnedScreen(String owner, ComponentName appControls, BooleanSupplier current) {
@@ -643,21 +664,25 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         }
 
         void localAssistantControl(AlphaNativeScreen.AssistantCommand command, BooleanSupplier live, Consumer<String> reply) {
-            if (open() && localAssistant) nativeScreen.localAssistantControl(command, live, reply);
+            if (!open() || !localAssistant || !live.getAsBoolean()) return;
+            if (controlsToCheck == null) {
+                nativeScreen.localAssistantControl(command, live, reply);
+                return;
+            }
+            recheckControls(observed -> {
+                if (!open() || !live.getAsBoolean()) return;
+                if (observed && localAssistant) nativeScreen.localAssistantControl(command, live, reply);
+                else reply.accept(AlphaNativeScreen.ASSISTANT_UNSEEN);
+            });
         }
 
         void describe(Consumer<AlphaNativeScreen.Description> reply) {
-            if (!open()) reply.accept(null);
+            if (!open() || localAssistant) reply.accept(null);
             else if (controlsToCheck != null) {
-                if (waitingForControls != null) {
-                    reply.accept(null);
-                    return;
-                }
-                waitingForControls = reply;
-                var component = controlsToCheck.component();
-                mainHandler.postDelayed(expireControlCheck, 2_000);
-                refreshOwnedScreen(component.getPackageName(), component, controlsToCheck.current());
-                if (screenRefresh == null) finishControlCheck(false);
+                recheckControls(observed -> {
+                    if (observed) nativeScreen.describe(reply);
+                    else reply.accept(null);
+                });
             } else if (cameraRetarget != null) {
                 if (describeAfterRetarget == null) describeAfterRetarget = reply;
                 else reply.accept(null);

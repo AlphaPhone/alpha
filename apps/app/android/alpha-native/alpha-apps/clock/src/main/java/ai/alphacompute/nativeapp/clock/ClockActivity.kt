@@ -431,7 +431,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                     privateRing = source != null,
                     onSelectTab = store::selectTab,
                     onNewAlarm = { store.openNewAlarmDraft() },
-                    onEditAlarm = { store.openEditAlarmDraft(it) },
+                    onEditAlarm = { store.openEditAlarmDraft(it, uiState.overview) },
                     onToggleAlarm = { store.toggleAlarm(it) },
                     onAcknowledgeMissed = { store.acknowledgeMissedAlarm(it) },
                     onDeleteAlarm = { store.deleteAlarm(it) },

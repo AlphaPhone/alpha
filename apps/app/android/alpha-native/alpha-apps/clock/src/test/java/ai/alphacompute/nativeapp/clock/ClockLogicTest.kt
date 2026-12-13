@@ -775,14 +775,15 @@ class ClockLogicTest {
 
         val scheduler = RecordingScheduler()
         var elapsed = 1_000L
+        var now = 1_800_000_000_000L
         val persistence = InMemoryClockPersistence()
         val store = ClockStore(
             persistence = persistence, scheduler = scheduler,
-            monotonicClockMs = { elapsed }, zoneProvider = { ZoneId.of("UTC") },
+            wallClockMs = { now }, monotonicClockMs = { elapsed }, zoneProvider = { ZoneId.of("UTC") },
         )
         val caller = Any()
         var mounts = emptyMap<String, Any>()
-        val frames = ClockScreenFrames { mounts }
+        val frames = ClockScreenFrames(now = { now }) { mounts }
         val actions = ScreenActions<Any, ClockScreenFrame> { store.clockScreenSurface(it, frames) }
         val tabs = ClockTab.entries.map { it.label }.toSet()
         fun rendered(labels: Set<String>) {
@@ -912,10 +913,53 @@ class ClockLogicTest {
         assertTrue(scheduler.scheduledAlarms.isEmpty())
 
         val saved = AlarmRecord("private-alarm", 9, 45, label = "Private label", enabled = false)
+        val earlier = AlarmRecord("earlier", 8, 30, label = "Other alarm", enabled = false)
         persistence.upsertAlarm(saved)
+        persistence.upsertAlarm(earlier)
         store.reloadFromPersistence()
-        val edit = requireNotNull(store.openEditAlarmDraft(saved.id))
+        val firstAlarm = "Edit alarm in row 1"
+        val secondAlarm = "Edit alarm in row 2"
+        val alarmRows = tabs + NEW_ALARM_LABEL + firstAlarm + secondAlarm
+        rendered(alarmRows + setOf("Edit alarm", "Delete", "Enable alarm"))
+        assertEquals(alarmRows, offer().targets.map { it.label }.toSet())
+        val coveredAlarm = offer().targets.single { it.label == secondAlarm }.id
+        rendered(alarmRows - secondAlarm)
+        assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), coveredAlarm, ScreenInput.Press))
+        assertFalse(offer().targets.any { it.label == secondAlarm })
+        rendered(tabs + secondAlarm)
+        val beforeReorder = offer().targets.single { it.label == secondAlarm }.id
+        persistence.upsertAlarm(earlier.copy(hour = 11))
+        store.reloadFromPersistence()
+        persistence.upsertAlarm(earlier)
+        store.reloadFromPersistence()
+        rendered(tabs + secondAlarm)
+        assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), beforeReorder, ScreenInput.Press))
+        assertNull(store.uiState.value.alarmDraft)
+        val openSecond = request(secondAlarm)
+        rendered(alarmOptions - CANCEL_ALARM_LABEL)
+        testScheduler.runCurrent()
+        assertFalse(openSecond.isCompleted)
+        rendered(alarmOptions)
+        assertEquals(true, openSecond.await())
+        assertEquals(saved, store.uiState.value.alarmDraft?.original)
+        val relabel = request(ALARM_LABEL_FIELD, ScreenInput.Fill("Draft only"))
+        rendered(alarmOptions)
+        assertEquals(true, relabel.await())
+        assertEquals("Draft only", store.uiState.value.alarmDraft?.label)
+        val discard = request(CANCEL_ALARM_LABEL)
+        rendered(alarmRows)
+        assertEquals(true, discard.await())
+        assertNull(store.uiState.value.alarmDraft)
+        assertEquals(listOf(saved, earlier), persistence.loadAlarms())
+        assertTrue(scheduler.scheduledAlarms.isEmpty())
+        persistence.deleteAlarm(earlier.id)
+        store.reloadFromPersistence()
+        rendered(tabs + "Edit alarm" + firstAlarm)
+        assertEquals(tabs + "Edit alarm", offer().targets.map { it.label }.toSet())
+        val openSaved = request("Edit alarm")
         rendered(alarmOptions + "AM")
+        assertEquals(true, openSaved.await())
+        val edit = requireNotNull(store.uiState.value.alarmDraft).visit
         assertEquals("clock-edit-alarm", offer().layer)
         val repeatEdit = request("Weekdays")
         val editDays = alarmOptions + "AM" + days
@@ -998,6 +1042,77 @@ class ClockLogicTest {
         assertEquals(true, closeTimer.await())
         assertEquals("Unsaved timer" to 5, store.uiState.value.let { it.timerCreatorLabel to it.timerCreatorSeconds })
         assertTrue(scheduler.scheduledTimers.isEmpty())
+
+        val firstTimer = TimerRecord("private-a", "First timer", 60_000L, 60_000L, now + 60_000L, TimerStatus.RUNNING, now)
+        val secondTimer = TimerRecord("private-b", "Second timer", 30_000L, 30_000L, now + 30_000L, TimerStatus.RUNNING, now - 1)
+        val idle = TimerRecord("idle", "Idle timer", 30_000L, 30_000L)
+        persistence.upsertTimer(firstTimer)
+        persistence.upsertTimer(secondTimer)
+        persistence.upsertTimer(idle)
+        store.reloadFromPersistence()
+        val pauseFirst = "Pause timer in row 1"
+        val pauseSecond = "Pause timer in row 2"
+        val firstCard = requireNotNull(store.uiState.value.overview.timerRow(0)).cardKey
+        val secondCard = requireNotNull(store.uiState.value.overview.timerRow(1)).cardKey
+        val timers = tabs + firstCard + secondCard + pauseFirst + pauseSecond
+        rendered(timers + setOf("Start", "Resume", "Pause", "Delete timer", "Reset", "+1:00"))
+        assertEquals(tabs + pauseFirst + pauseSecond, offer().targets.map { it.label }.toSet())
+        val clipped = offer().targets.single { it.label == pauseSecond }.id
+        rendered(timers - secondCard)
+        assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), clipped, ScreenInput.Press))
+        assertEquals(tabs + pauseFirst, offer().targets.map { it.label }.toSet())
+        val onlySecond = tabs + secondCard + pauseSecond
+        rendered(onlySecond)
+        val beforeTimerChange = offer().targets.single { it.label == pauseSecond }.id
+        persistence.upsertTimer(firstTimer.copy(endEpochMs = now + 59_000L))
+        store.reloadFromPersistence()
+        persistence.upsertTimer(firstTimer)
+        store.reloadFromPersistence()
+        rendered(onlySecond)
+        assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), beforeTimerChange, ScreenInput.Press))
+        val beforeTick = offer()
+        now += 5_250L
+        store.tick()
+        rendered(onlySecond)
+        assertEquals(beforeTick, offer())
+        val pauseTimer = request(pauseSecond)
+        rendered(tabs + firstCard + "Resume")
+        testScheduler.runCurrent()
+        assertFalse(pauseTimer.isCompleted)
+        val paused = secondTimer.copy(remainingMs = 24_750L, endEpochMs = 0L, status = TimerStatus.PAUSED)
+        val mixed = tabs + firstCard + secondCard + "Pause" + "Resume"
+        rendered(mixed)
+        assertEquals(true, pauseTimer.await())
+        assertEquals(listOf(firstTimer, paused, idle), persistence.loadTimers())
+        assertEquals(listOf(secondTimer.id), scheduler.canceledTimerIds)
+        val staleResume = offer().targets.single { it.label == "Resume" }.id
+        persistence.upsertTimer(paused.copy(remainingMs = 24_000L))
+        assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), staleResume, ScreenInput.Press))
+        assertTrue(scheduler.scheduledTimers.isEmpty())
+        persistence.upsertTimer(paused)
+        now += 2_000L
+        val resumeTimer = request("Resume")
+        rendered(timers - pauseSecond)
+        testScheduler.runCurrent()
+        assertFalse(resumeTimer.isCompleted)
+        now += 250L
+        store.tick()
+        rendered(timers)
+        assertEquals(true, resumeTimer.await())
+        val resumed = secondTimer.copy(remainingMs = 24_750L, endEpochMs = now + 24_500L)
+        assertEquals(listOf(firstTimer, resumed, idle), persistence.loadTimers())
+        assertEquals(resumed, scheduler.scheduledTimers.single())
+        val expiring = offer().targets.single { it.label == pauseSecond }.id
+        now = resumed.endEpochMs
+        assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), expiring, ScreenInput.Press))
+        assertNull(actions.offer(caller, frames.current(store.uiState.value)))
+        assertEquals(listOf(secondTimer.id), scheduler.canceledTimerIds)
+        store.tick()
+        rendered(timers)
+        assertNull(actions.offer(caller, frames.current(store.uiState.value)))
+        for (timer in persistence.loadTimers()) persistence.deleteTimer(timer.id)
+        store.reloadFromPersistence()
+        rendered(tabs + NEW_TIMER_LABEL)
 
         val showWorld = request(ClockTab.WORLD.label)
         rendered(tabs + ADD_CITY_LABEL)
@@ -1136,6 +1251,12 @@ class ClockLogicTest {
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     fun alarmEditorContextDoesNotRevealDraftValues() {
+        val saved = AlarmRecord("private", 6, 40, label = "Private appointment", nextTriggerEpochMs = 1_800_000_000_000L)
+        val other = AlarmRecord("other", 9, 15, label = "Other appointment", nextTriggerEpochMs = 1_800_009_300_000L)
+        assertEquals(
+            ClockContextBuilder.fromState(ClockUiState(alarms = listOf(saved))),
+            ClockContextBuilder.fromState(ClockUiState(alarms = listOf(other))),
+        )
         val draft = AlarmDraft(visit = 1L, hour = 6, minute = 40, label = "Private appointment")
         val context = ClockContextBuilder.fromState(ClockUiState(alarmDraft = draft))
         assertEquals("alarm_editor", context.screen)

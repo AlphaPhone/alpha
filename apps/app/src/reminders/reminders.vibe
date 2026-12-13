@@ -316,7 +316,7 @@ function buildWriteRequest(req: Exclude<PendingRequest, { readonly kind: "clearC
     case "reopenItem":
       return HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post(`/api/alpha/reminders/items/${encodeURIComponent(req.id)}/reopen`), { idempotencyKey: key })
     case "restoreItem":
-      return HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post(`/api/alpha/reminders/items/${encodeURIComponent(req.id)}/restore`), { item: req.item, idempotencyKey: key })
+      return HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post(`/api/alpha/reminders/items/${encodeURIComponent(req.id)}/restore`), { item: req.item, completionOnly: true, idempotencyKey: key })
     case "snoozeItem":
       return HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post(`/api/alpha/reminders/items/${encodeURIComponent(req.id)}/snooze`), { snoozedUntilMs: req.snoozedUntilMs, idempotencyKey: key })
     case "deleteItem":
@@ -354,6 +354,21 @@ effect function flushWrite(
     return try concluded(attemptId, { confirmed: allConfirmed, known: allKnown })
   }
   const outcome = try attemptedWith(Agent, (key) => buildWriteRequest(pending, key), attemptId)
+  if (outcome.confirmed && pending.kind === "restoreItem") {
+    const decoded = Schema.decodeUnknownOption(ItemReplySchema)(outcome.body)
+    const item = Option.isSome(decoded) ? decoded.value.item : undefined
+    const now = try (try Time).now()
+    const state = try (try Reminders.Machine).get()
+    const view = (try RemindersShelf).store.snapshot()
+    const local = view.snapshot.items.find(({ id }) => id === pending.id)
+    if (item?.id !== pending.id || !Number.isSafeInteger(item.revision) || item.revision <= pending.item.revision
+      || local === undefined || item.revision < local.revision || item.completed || view.hiddenIds.has(pending.id)
+      || state.write.id !== attemptId || view.snapshot !== ledger.shown.get(attemptId)?.wrote) {
+      return try concluded(attemptId, { confirmed: false, known: false })
+    }
+    try persistAndBroadcast(replaceItemInSnapshot(view.snapshot, item, now), now, state.nextListId, state.nextItemId)
+    try say(`Restored “${item.title}”`)
+  }
   if (outcome.confirmed) filed()
   if (outcome.confirmed && (pending.kind === "createItem" || pending.kind === "updateItem" || pending.kind === "completeItem")) {
     const decoded = Schema.decodeUnknownOption(ItemReplySchema)(outcome.body)
@@ -516,11 +531,10 @@ effect function undoHeldAction(): void!!RemindersEnv {
     ...current,
     version: current.version + 1,
     updatedAtMs: now,
-    items: current.items.map((item) => (item.id === held.itemId ? { ...held.prior, updatedAtMs: now } : item)),
+    items: current.items.map((item) => (item.id === held.itemId ? { ...held.prior, revision: item.revision + 1, updatedAtMs: now } : item)),
   }
   const after = try machine.get()
   try showChange(nextAttempt, now, (store) => store.replace(next, null, after.nextListId, after.nextItemId))
-  try say(`Restored “${held.prior.title}”`)
 }
 
 effect function captureUndo(): (void!!)!!RemindersEnv {

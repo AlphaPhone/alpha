@@ -9,9 +9,14 @@ sync with the resident agent.
 > As the owner, I want to create, edit, enable, disable, and undoably delete
 > alarms, with valid wall times, repeat days, and snooze durations.
 
+In the launcher, Ask Alpha can press **Alarm sound** or **Snooze duration**
+to open that chooser on the current draft. Filling either field with a
+displayed choice selects it directly. Neither action saves the alarm.
+
 In the packaged Clock renderer, Ask Alpha can open Alarms and describe the new
 draft by its fixed New alarm title. It can fill Alarm label, Alarm sound
-and Snooze duration, and select a visible option from the open sound or
+and Snooze duration. It can also press either chooser in the new draft
+to open its options, and select a visible option from the open sound or
 snooze picker. A selection returns to the same draft and shows the chosen
 value. Ask Alpha can press the hour and minute controls and switch AM or
 PM when the 12-hour control is shown. The hour and minute wrap independently,
@@ -30,8 +35,12 @@ A choice confirms once that duration appears in the same editor. Closing
 the chooser retires all its controls, even if reopened immediately.
 **Mute alarm sound** sets the draft to Silent. The owner chooses a sound
 in the system picker, previews the sound, saves the alarm and grants
-permissions. The owner also opens existing alarms and saves any changes
-in native Android Clock.
+permissions. Ask Alpha can open a saved alarm in native Clock. **Edit alarm**
+opens the only saved alarm. With several alarms, **Edit alarm in row 2**
+uses the position in the full list. Clock requires the same fully visible
+row, clear of the dock, and confirms the editor for that saved revision.
+The offer omits names, times and identifiers. Opening the editor leaves
+the saved alarm and its schedule unchanged.
 
 In the packaged Clock renderer, Ask Alpha can open a loaded, idle saved
 alarm for editing from its fully visible row.

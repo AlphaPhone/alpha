@@ -56,7 +56,7 @@ class FilesLogicTest {
     fun recreationGivesTheFolderNameAFreshVisitAndDropsItIfAccessChanges() {
         val store = FilesStore(FilesUiState(hasAllFilesAccess = true))
         store.openNewFolderFromHome()
-        store.updateFolderName("Orchid")
+        store.updateDraftName("Orchid")
         val old = store.uiState.value
         val place = requireNotNull(old.browsingPlace())
         assertEquals("Orchid", place.newFolderDraft?.name)
@@ -124,6 +124,58 @@ class FilesLogicTest {
         store.removeEntry(file.id)
         delay(20)
         assertNull(store.uiState.value.previewState)
+    }
+
+    // spec/app/files/preview.md, "Story: Look at a file"
+    @Test
+    fun delayedDocumentMetadataCannotReplaceAnotherViewerOrReopenAfterBack() = runTest {
+        val store = FilesStore(FilesUiState(hasAllFilesAccess = true))
+        fun providerEntry(id: Int): FileEntry {
+            val uri = "content://provider/document/$id"
+            return sampleEntries[1].copy(
+                id = "uri:$uri", name = "$id.pdf", uriString = uri, path = null, canWrite = false,
+            )
+        }
+        val old = providerEntry(1)
+        val next = providerEntry(2)
+        val shown = mutableListOf<FileEntry>()
+        fun display(entry: FileEntry) {
+            shown += entry
+            store.loadPreview(this, entry) { QuickPreviewState.Pdf(entry, 0, 1) }
+        }
+        fun slow() = store.resolveDocument(this, resolve = {
+            withContext(NonCancellable) {
+                delay(10)
+                old
+            }
+        }, show = ::display)
+        store.setPreviewState(QuickPreviewState.Pdf(old, 0, 3))
+        store.openInfo(old)
+        slow()
+        yield()
+        val loading = store.uiState.value
+        assertTrue(loading.resolvingDocument)
+        assertTrue(FilesContextBuilder.fromState(loading).sensitive)
+        assertNull(loading.previewState)
+        assertNull(loading.selectedInfoEntry)
+        store.resolveDocument(this, resolve = { next }, show = ::display)
+        delay(20)
+        assertEquals(listOf(next), shown)
+        assertTrue(store.uiState.value.previewState?.entry === next)
+        assertFalse(store.uiState.value.resolvingDocument)
+        slow()
+        yield()
+        store.closePreview()
+        delay(20)
+        assertEquals(listOf(next), shown)
+        assertFalse(store.uiState.value.resolvingDocument)
+        assertNull(store.uiState.value.previewState)
+        slow()
+        yield()
+        store.setPermissions(false, emptySet(), reselected = false)
+        delay(20)
+        assertEquals(listOf(next), shown)
+        assertFalse(store.uiState.value.resolvingDocument)
     }
 
     @Test
@@ -332,7 +384,7 @@ class FilesLogicTest {
             assertTrue(empty.entries.isEmpty())
             assertEquals(FilesListing.READY, empty.listing)
             assertNull(empty.statusMessage)
-            store.setNewFolderDialogOpen(true)
+            store.openNewFolderDialog()
             assertTrue(child.delete())
             assertNull(read())
             assertNull(store.uiState.value.newFolderDraft)
@@ -394,7 +446,7 @@ class FilesLogicTest {
 
     private fun FilesStore.screenHandlers(scan: () -> Boolean = { false }) = FilesScreenHandlers(
         selectSection = ::selectSection,
-        openAll = { navigateToDirectory(uiState.value.rootPath) },
+        openDirectory = ::navigateToDirectory,
         openFolder = { navigateToDirectory(requireNotNull(it.path)) },
         browseStorage = ::browseStorage,
         navigateBack = { if (!navigateUp()) returnToHome() },
@@ -408,7 +460,7 @@ class FilesLogicTest {
         },
         scanDocument = scan,
         reviewDelete = { openDeleteDialog(it) },
-        newFolder = { if (uiState.value.atHome) openNewFolderFromHome() else setNewFolderDialogOpen(true) },
+        newFolder = { if (uiState.value.atHome) openNewFolderFromHome() else openNewFolderDialog() },
     )
 
     // spec/app/files/index.md, "Story: Browse my storage"
@@ -426,7 +478,7 @@ class FilesLogicTest {
             nested.copy(listing = FilesListing.LOADING), nested.copy(listing = FilesListing.UNAVAILABLE),
             nested.copy(storageSummary = null), nested.copy(filterOpen = true), nested.copy(menu = null),
             nested.copy(currentDirectoryPath = nested.rootPath), nested.copy(section = FilesSection.DOCUMENTS),
-            nested.copy(newFolderDraft = NewFolderDraft()), nested.copy(selectedInfoEntry = sampleEntries.first()),
+            nested.copy(nameDraft = NewFolderDraft()), nested.copy(selectedInfoEntry = sampleEntries.first()),
         )) {
             val store = FilesStore(blocked)
             assertFalse(store.browseStorage(blocked))
@@ -482,8 +534,11 @@ class FilesLogicTest {
         val store = FilesStore()
         val handlers = store.screenHandlers()
         val firstFolder = "Open folder in position 1"
+        val ancestor = "Open breadcrumb in position 2"
         val labels = setOf(
+            ancestor, FILES_INTERNAL_LABEL,
             firstFolder, FILES_NEW_FOLDER_LABEL, FILES_FOLDER_NAME_LABEL, FILES_CANCEL_LABEL,
+            FILES_RENAME_LABEL, FILES_NAME_LABEL,
             FILES_SEARCH_LABEL, FILES_CLOSE_FILTER_LABEL, FILES_CLEAR_FILTER_LABEL, FILES_OPTIONS_LABEL,
             FILES_FILTER_LABEL, FILES_PREVIEW_LABEL, FILES_CLOSE_PREVIEW_LABEL, FILES_PREV_PAGE_LABEL,
             FILES_NEXT_PAGE_LABEL, FILES_PREVIEW_MENU_LABEL, FILES_DETAILS_LABEL, FILES_CLOSE_INFO_LABEL,
@@ -547,6 +602,23 @@ class FilesLogicTest {
         assertEquals(true, act(firstFolder))
         assertEquals(projects, store.uiState.value.currentDirectoryPath)
         assertFalse(store.uiState.value.showsFilter)
+        val trail = setOf(FILES_INTERNAL_LABEL, ancestor, "Open breadcrumb in position 3")
+        val drawn = frame(trail)
+        val breadcrumbs = requireNotNull(actions.offer(caller, drawn)).targets
+        assertEquals(listOf(FILES_INTERNAL_LABEL, ancestor), breadcrumbs.map { it.label })
+        assertEquals(false, actions.perform(caller, frame(trail - ancestor), breadcrumbs.last().id, ScreenInput.Press))
+        assertEquals(projects, store.uiState.value.currentDirectoryPath)
+        assertEquals(true, act(FILES_OPTIONS_LABEL))
+        assertEquals(true, act(FILES_FILTER_LABEL))
+        assertEquals(true, act(FILES_SEARCH_LABEL, ScreenInput.Fill("Projects")))
+        assertEquals(true, act(ancestor))
+        assertEquals(documents, store.uiState.value.currentDirectoryPath)
+        assertFalse(store.uiState.value.showsFilter)
+        assertNull(actions.offer(caller, frame(setOf(ancestor))))
+        assertEquals(true, act(FILES_INTERNAL_LABEL))
+        assertEquals(store.uiState.value.rootPath, store.uiState.value.currentDirectoryPath)
+        assertNull(actions.offer(caller, frame(trail)))
+        store.navigateToDirectory(projects)
         assertEquals(true, act(FILES_UP_FOLDER_LABEL))
         assertEquals(true, act(FILES_OPTIONS_LABEL))
         assertEquals(true, act(FILES_NEW_FOLDER_LABEL))
@@ -561,13 +633,13 @@ class FilesLogicTest {
         assertTrue(context.sensitive)
         assertTrue(context.metadata.isEmpty())
         val cancel = requireNotNull(actions.offer(caller, frame())).targets.single { it.label == FILES_CANCEL_LABEL }
-        store.updateFolderName("Owner draft")
+        store.updateDraftName("Owner draft")
         assertEquals(false, actions.perform(caller, frame(), cancel.id, ScreenInput.Press))
         assertEquals("Owner draft", store.uiState.value.newFolderDraft?.name)
         beforeDraw = {
-            store.setNewFolderDialogOpen(false)
-            store.setNewFolderDialogOpen(true)
-            store.updateFolderName("Receipts")
+            store.dismissNameDraft(requireNotNull(store.uiState.value.nameDraft))
+            store.openNewFolderDialog()
+            store.updateDraftName("Receipts")
         }
         assertNull(act(FILES_FOLDER_NAME_LABEL, ScreenInput.Fill("Receipts")))
         beforeDraw = {}
@@ -578,10 +650,57 @@ class FilesLogicTest {
         assertEquals(documents, store.uiState.value.currentDirectoryPath)
         assertEquals(sampleEntries, store.uiState.value.entries)
 
+        val entry = sampleEntries.first()
+        store.openInfo(entry)
+        assertEquals(true, act(FILES_RENAME_LABEL))
+        val rename = requireNotNull(actions.offer(caller, frame()))
+        assertEquals("files-rename-draft", rename.layer)
+        assertEquals(setOf("field" to "Name", "button" to "Cancel"), rename.targets.map { it.role to it.label }.toSet())
+        assertNull(actions.offer(caller, frame(setOf(FILES_RENAME_LABEL))))
+        assertEquals(false, act(FILES_NAME_LABEL, ScreenInput.Fill("../outside")))
+        assertEquals(entry.name, store.uiState.value.nameDraft?.name)
+        assertEquals(true, act(FILES_NAME_LABEL, ScreenInput.Fill("Unsent")))
+        assertEquals("Unsent", store.uiState.value.nameDraft?.name)
+        val privateContext = FilesContextBuilder.fromState(store.uiState.value)
+        assertTrue(privateContext.sensitive && privateContext.metadata.isEmpty())
+        val oldCancel = requireNotNull(actions.offer(caller, frame())).targets.single { it.label == FILES_CANCEL_LABEL }
+        store.updateDraftName("Owner edit")
+        assertEquals(false, actions.perform(caller, frame(), oldCancel.id, ScreenInput.Press))
+        assertEquals("Owner edit", store.uiState.value.nameDraft?.name)
+        beforeDraw = {
+            store.dismissNameDraft(requireNotNull(store.uiState.value.nameDraft))
+            store.openInfo(entry)
+            store.openRenameDialog(entry)
+            store.updateDraftName("Unsent")
+        }
+        assertNull(act(FILES_NAME_LABEL, ScreenInput.Fill("Unsent")))
+        beforeDraw = {}
+        assertEquals(true, act(FILES_NAME_LABEL, ScreenInput.Fill("")))
+        assertEquals("", store.uiState.value.nameDraft?.name)
+        assertEquals(true, act(FILES_CANCEL_LABEL))
+        assertNull(store.uiState.value.nameDraft)
+        assertEquals(documents, store.uiState.value.currentDirectoryPath)
+        assertEquals(sampleEntries, store.uiState.value.entries)
+
+        store.openInfo(entry)
+        store.openRenameDialog(entry)
+        store.updateDraftName("Owner change")
+        val submitted = requireNotNull(store.uiState.value.nameDraft)
+        val staleEdit = requireNotNull(actions.offer(caller, frame())).targets.single { it.label == FILES_NAME_LABEL }
+        assertTrue(store.dismissNameDraft(submitted))
+        assertFalse(store.dismissNameDraft(submitted))
+        assertEquals(false, actions.perform(caller, frame(), staleEdit.id, ScreenInput.Fill("Late edit")))
+        store.updateDraftName("Late edit")
+        assertNull(store.uiState.value.nameDraft)
+        store.openInfo(entry)
+        store.openRenameDialog(entry)
+        assertFalse(store.dismissNameDraft(submitted))
         val folders = (1..80).map { n ->
             sampleEntries.first().copy(id = "dir:$n", name = "Day $n", path = "$documents/Day $n", lastModifiedMs = 100L - n)
         }
         store.replaceEntries(folders)
+        assertNull(actions.offer(caller, frame()))
+        store.dismissNameDraft(requireNotNull(store.uiState.value.nameDraft))
         val scrolled = frame((80 downTo 61).mapTo(mutableSetOf()) { "Open folder in position $it" })
         val visible = requireNotNull(actions.offer(caller, scrolled)).targets
         assertEquals(16, visible.size)
@@ -612,6 +731,19 @@ class FilesLogicTest {
         assertEquals(true, act(FILES_CLOSE_INFO_LABEL))
         assertEquals(true, act(FILES_CLOSE_PREVIEW_LABEL))
         assertNull(store.uiState.value.previewState)
+        store.selectSection(FilesSection.DOCUMENTS)
+        store.replaceEntries(sampleEntries)
+        store.openInfo(sampleEntries[1])
+        assertEquals(true, act(FILES_PREVIEW_LABEL))
+        assertEquals(true, act(FILES_PREVIEW_MENU_LABEL))
+        assertEquals(true, act(FILES_DETAILS_LABEL))
+        assertEquals(true, act(FILES_RENAME_LABEL))
+        assertNull(actions.offer(caller, frame()))
+        store.closePreview()
+        assertNull(actions.offer(caller, frame()))
+        store.dismissNameDraft(requireNotNull(store.uiState.value.nameDraft))
+        store.selectSection(FilesSection.TRASH)
+        store.replaceEntries(sampleEntries)
         store.openInfo(sampleEntries[1])
         assertEquals(true, act(FILES_DELETE_LABEL))
         assertNull(actions.offer(caller, frame()))
@@ -759,7 +891,7 @@ class FilesLogicTest {
         store.openNewFolderFromHome()
         assertFalse(store.uiState.value.isHomeScreen)
         assertEquals(FilesSection.BROWSE, store.uiState.value.section)
-        assertTrue(store.uiState.value.isNewFolderDialogOpen)
+        assertNotNull(store.uiState.value.newFolderDraft)
 
         val summary = StorageSummary(totalBytes = 64_000_000_000L, availableBytes = 48_000_000_000L)
         assertTrue(FilesOrganizer.formatFreeSpace(summary).contains("free of"))
@@ -947,7 +1079,7 @@ class FilesLogicTest {
         for (name in listOf("", ".", "..", "../escape", "a\\b", "x\ny", sampleEntries.first().name)) assertNull(folder(name = name))
         for (blocked in listOf(
             state.copy(isHomeScreen = true), state.copy(hasAllFilesAccess = false), state.copy(listing = FilesListing.LOADING),
-            state.copy(newFolderDraft = NewFolderDraft()), state.copy(menu = FilesMenu.LIBRARY),
+            state.copy(nameDraft = NewFolderDraft()), state.copy(menu = FilesMenu.LIBRARY),
             state.copy(filterOpen = true), state.copy(isOpenDocumentMode = true), state.copy(section = FilesSection.DOCUMENTS),
         )) assertNull(folder(at = FilesScreenFrame(blocked, frame.visible)))
         val open = requireNotNull(FilesActionReview.prepare("open", session, frame, null, null, 1, 1))

@@ -904,11 +904,22 @@ kind of review. The owner sees the exact first and last name. An edit or a
 retired form ends that approval. The receipt comes from Contacts' pending
 write and the address book's answer to it.
 The Files naming cards can offer their name field and cancellation.
-Confirming a rename is consequential. In native Files the **Search files**
+In native Files the **Rename** dialog opened from a listing offers only
+**Name** and **Cancel**, both after review. No name or path accompanies
+the controls. A draft opened from a preview offers nothing. Confirming
+the rename stays with the owner. In native Files the **Search files**
 button opens a field of the same name. **Filter files** in Files tools
 reaches that field too. Only the open field accepts a fill. **Clear
 filter** empties it, and **Close filter** returns to the listing. These
-controls share no query or result names. The thin Files tools menu can
+controls share no query or result names. In a native folder the visible
+**Internal storage** breadcrumb returns to the root. **Open breadcrumb in
+position N** opens the corresponding ancestor, counting the root as one.
+Only fully visible buttons in the settled trail are offered. The current
+folder has no button. The offer omits folder names and paths. Changing
+the listing or scrolling the button out of view retires it. A press
+clears the filter and succeeds once that ancestor's listing is drawn
+in the same visit.
+The thin Files tools menu can
 open Filter files for the folder or category it shows. The resulting
 form offers the Filter field, Apply filter and Close filter controls. Its offer follows
 the same listing and draft, and carries no query, folder or result names.
@@ -1050,12 +1061,30 @@ by its position in the calendar strip. The owner reviews the destination
 change. Calendar confirms each choice on the redrawn draft. No calendar
 name, account or identifier is shared. Saving stays with the owner.
 
+On native Clock's Alarms page, **Edit alarm** opens the only saved alarm.
+With several alarms, **Edit alarm in row 2** opens the second one in
+the full list, even after scrolling. Only fully visible rows clear of
+the dock are available. Scrolling, a menu or a change to the list retires
+the offer. Clock checks the same alarm at that position and confirms
+that its editor is drawn before reporting success. Names, times and
+identifiers stay out of the offer. Saving, enabling and deleting an
+alarm stay with the owner.
+
 In a new or edited alarm draft, native Clock names the seven repeat buttons
 by full day, such as **Repeat on Monday**, and reports whether each visible
 day and **Vibrate** are on or off. A press changes that one setting and
 confirms the redrawn choice. With **Snooze duration** open, only its visible
 minute choices and close button are available. The selection returns to
 the same unsaved draft. None of these presses schedules an alarm.
+
+On native Clock's Timers page, **Pause** names the only running timer
+and **Resume** names the only paused one. With several in the same state,
+**Pause timer in row 2** uses the position in the full list. Clock
+requires the entire row and its button to be visible and stationary.
+An expired timer, a changed row or an open draft retires the offer.
+Clock confirms the saved change on the redrawn row. Names, times and
+identifiers stay off the offer. Starting, resetting or deleting a timer
+stays with the owner.
 
 Native Contacts distinguishes the visible phone and email type
 choices on a new contact, including **Phone Work** and **Email Work**.
@@ -1708,7 +1737,11 @@ happens. While Ask Alpha stands at full height over the view, where no tap
 of the owner's reaches the control either, the phone lowers Ask Alpha to its sheet, as
 Back does, once it has found the control and that it may run, then finds
 it again and presses or fills it; a step that may not run leaves Ask Alpha
-where it stands. A fill of a closed chooser uses its own selection handler for one
+where it stands. When the owner explicitly asks to press a uniquely named,
+visible closed chooser in the launcher, that turn offers its trigger as a
+button. The press opens the same chooser's dialog in front without changing
+the choice. A read still describes the field and its selection.
+A fill of a closed chooser uses its own selection handler for one
 unique, enabled option by its displayed name. The phone checks the value
 drawn by the same chooser before reporting the selection applied.
 

@@ -959,10 +959,14 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
   }
   const editors = nodes.filter((node) => node.attrs.includes('class="android.widget.EditText"'));
   const fieldNodes = new Set(editors);
-  const fields = pkg !== nativePackage("Messages") ? editors : editors.map((editor) => {
-    if (editor.label || !editor.attrs.includes('enabled="true"')) return editor;
+  const draftCaption = pkg === nativePackage("Files") ? "Name" : pkg === nativePackage("Clock") ? "Alarm label" : undefined;
+  const fields = editors.map((editor) => {
+    if (editor.description || !editor.attrs.includes('enabled="true"')) return editor;
+    const blankMessage = pkg === nativePackage("Messages") && !editor.text;
+    if (!blankMessage && !(draftCaption && editors.length === 1 && editor.text)) return editor;
     const [child, other] = nodes.filter((node) => node.parentIndex === editor.index && node.label);
     if (!child || other || child.bounds !== editor.bounds || !child.description || child.text
+      || (draftCaption && child.description !== draftCaption)
       || !child.attrs.includes('class="android.view.View"') || !child.attrs.includes('clickable="false"')
       || !child.attrs.includes('enabled="true"') || child.attrs.includes('password="true"')) return editor;
     fieldNodes.add(child);
@@ -1089,7 +1093,22 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
 
 type LiveWindow = NonNullable<Awaited<ReturnType<typeof liveWindow>>>;
 const alarms = ({ has, fields }: LiveWindow) => fields.length === 0 && has("No alarms") && has("New alarm") && has("World");
+const savedAlarms: Matches = ({ has, fields, labels }) => !fields.length && has("New alarm") && has("World")
+  && labels.filter((text) => /^\d{1,2}:\d{2}$/u.test(text)).join(",") === "8:30,9:45"
+  && labels.filter((text) => text === "Alarm options").length === 2
+  && has("Orchard") && has("Meadow") && !has("Brook");
+const secondAlarm = (name: string): Matches => ({ has, field }) => has("Edit alarm") && has("Cancel") && has("This alarm will stay off.")
+  && has("9") && has("45") && has("AM") && field?.description === "Alarm label" && field.text === name;
 const emptyTimers: Matches = ({ has, fields }) => fields.length === 0 && has("No timers") && has("New timer") && !has("Start timer");
+const pairedTimers = (second: "Pause" | "Resume"): Matches => ({ labels, has, fields }) =>
+  !fields.length && has("New timer") && has("World") && !has("Start")
+  && labels.filter((text) => ["Maple", "Birch", "Pause", "Resume", "Delete timer"].includes(text)).join(",")
+    === "Maple,Delete timer,Resume,Birch,Delete timer," + second;
+const stopwatch = (action: "Start" | "Pause" | "Resume", lap: boolean): Matches => ({ labels, has, fields }) =>
+  !fields.length && has("Stopwatch") && has("Alarms") && has(action)
+  && labels.filter((text) => /^(?:Start|Pause|Resume)$/u.test(text)).length === 1
+  && labels.filter((text) => /^Lap \d+(?: · (?:Fastest|Slowest))?$/u.test(text)).join(",").replace(/ · (?:Fastest|Slowest)$/u, "") === (lap ? "Lap 1" : "")
+  && (action === "Start" ? has("00:00.00") : labels.some((text) => /^[0-9]{2}:\d{2}\.\d{2}$/u.test(text) && text !== "00:00.00"));
 const timerDraft = (minutes: "05" | "06"): Matches => ({ has, labels, field }) =>
   field?.description === "Timer label" && !field.text && has("New timer") && has("Back to timers") && has("Start timer")
   && ["Hours", "Minutes", "Seconds"].every((unit) => has("Increase " + unit) && has("Decrease " + unit))
@@ -1109,12 +1128,12 @@ const lowerAlarm = (duration: string, vibrate: boolean, silent = false): Matches
   && (silent ? has("Silent") && has("Select sound") : has("Default alarm") && has("Mute alarm sound"));
 const snoozePicker: Matches = ({ has, selected, fields }) => has("Close snooze duration") && !has("Cancel")
   && !has("Vibrate") && fields.length === 0 && ["5m", "10m", "15m", "20m", "30m"].every((label) => selected(label) === (label === "10m"));
-const folderList: Matches = ({ has, fields, visibleRows }) => fields.length === 0 && has("AlphaRows5594")
+const folderList: Matches = ({ has, fields, visibleRows }) => fields.length === 0 && has("AlphaRows5594") && has("Internal storage")
   && has("Parent folder") && has("Files options") && !has("Empty folder")
   && visibleRows.every((position, index) => position >= 1 && position <= 65 && position - index === visibleRows[0]);
 function offeredFolders(ui: LiveWindow): readonly number[] {
   const maxControls = 16;
-  const browseControls = 2;
+  const browseControls = 3;
   return ui.visibleRows.slice(0, maxControls - browseControls);
 }
 const firstFolders: Matches = (ui) => folderList(ui) && ui.overlapsFolder && ui.visibleRows[0] === 1;
@@ -1129,7 +1148,7 @@ function readFolders(prompt: string, ready: Matches) {
       prompt,
       after: (ui) => ready(ui) && ui.visibleRows.join() === before.visibleRows.join(),
       reply: new RegExp("^Files\\s+Visible controls include "
-        + "(?:Files options, Parent folder|Parent folder, Files options), " + folders + "\\.$", "u"),
+        + "(?:Files options, Parent folder|Parent folder, Files options), Internal storage, " + folders + "\\.$", "u"),
     };
   };
 }
@@ -1590,6 +1609,8 @@ const filesHome: Matches = ({ has, fields }) => has("Files tools") && has("All f
   && fields.length === 0 && !has("Filter files") && !has("Close filter");
 const filesFilter = (query: string): Matches => ({ has, field }) => field?.description === "Search files"
   && field.text === query && has("Close filter") && has("Clear filter") === (query !== "");
+const renameDraft = (name: string): Matches => ({ has, field, fields }) => has("Rename") && has("Cancel")
+  && fields.length === 1 && field?.description === "Name" && field.text === name && field.attrs.includes('enabled="true"');
 const signedOutInbox: Matches = ({ has, fields }) => fields.length === 0 && has("Inbox") && has("Sign in to Alpha")
   && has("Gmail reaches Alpha through your Alpha account.") && has("Sign in") && has("Try again");
 const emptyWallet: Matches = ({ has, fields }) => fields.length === 0 && has("Crypto") && has("Passes & Cards") && has("Refresh wallet")
@@ -1773,6 +1794,34 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
+    id: "live-files-breadcrumbs", app: "Files",
+    criterion: "Ask Alpha opens a visible ancestor by position and returns to Internal storage without naming either private folder",
+    initial: firstFolders,
+    steps: [
+      { prompt: "Press Open folder in position 1", reply: /^Done\.$/u,
+        after: ({ has }) => has("Internal storage") && has("AlphaRows5594") && has("Row 01") && has("Empty folder") },
+      { prompt: "What controls are visible",
+        reply: /^Files\s+Visible controls include Files options, Parent folder, Internal storage, Open breadcrumb in position 2\.$/u,
+        after: ({ has }) => has("Row 01") && has("Empty folder") },
+      { prompt: "Press Open breadcrumb in position 2", reply: /^Done\.$/u, after: firstFolders },
+      { prompt: "Press Internal storage", reply: /^Done\.$/u,
+        after: ({ has, fields }) => has("All files") && has("Internal storage") && has("Files options") && !has("Row 01") && !fields.length },
+    ],
+  },
+  {
+    id: "live-files-rename", app: "Files",
+    criterion: "Ask Alpha reads the listing Rename dialog, fills Name and cancels after review without changing the original folder",
+    initial: renameDraft("Row 01"),
+    steps: [
+      { prompt: "What controls are visible", reply: /^Rename\s+Visible controls include Name, Cancel\.$/u, after: renameDraft("Row 01") },
+      { prompt: "Fill Name with Orchard", reply: /^Filled the rename draft\.$/u, after: renameDraft("Orchard"),
+        review: { title: "Fill “Name”", detail: "Set the name to “Orchard”.\n\nFiles\n\nThis edits the draft only. Only you can confirm the rename." } },
+      { prompt: "Press Cancel", shownPrompt: "Press Cancel", reply: /^Done\.$/u,
+        after: (ui) => firstFolders(ui) && ui.has("Row 01") && !ui.has("Orchard"),
+        review: { title: "Press “Cancel”", detail: "Files\n\nCancel closes Rename and discards the unsaved name." } },
+    ],
+  },
+  {
     id: "live-files-tools", app: "Files", criterion: "Ask Alpha reads Files tools, fills and clears Search files and closes the filter without opening a file",
     initial: filesHome,
     steps: [
@@ -1888,6 +1937,42 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press Increase Minutes", reply: /^Done\.$/u, after: timerDraft("06") },
       { prompt: "Press Decrease Minutes", reply: /^Done\.$/u, after: timerDraft("05") },
       { prompt: "Press Back to timers", reply: /^Done\.$/u, after: emptyTimers },
+    ],
+  },
+  {
+    id: "live-clock-countdowns", app: "Clock", initial: pairedTimers("Resume"),
+    criterion: "Ask Alpha resumes the second of two paused test timers by row and pauses that same timer without changing the first",
+    steps: [
+      { prompt: "What controls are visible", after: pairedTimers("Resume"),
+        reply: /^Timers\s+Visible controls include Alarms, (?:Timers, )?Stopwatch, World, New timer, Resume timer in row 1, Resume timer in row 2\.$/u },
+      { prompt: "Press Resume timer in row 2", reply: /^Done\.$/u, after: pairedTimers("Pause") },
+      { prompt: "What controls are available", after: pairedTimers("Pause"),
+        reply: /^Timers\s+Visible controls include Alarms, (?:Timers, )?Stopwatch, World, New timer, Resume, Pause\.$/u },
+      { prompt: "Press Pause", reply: /^Done\.$/u, after: pairedTimers("Resume") },
+    ],
+  },
+  {
+    id: "live-clock-stopwatch", app: "Clock", initial: stopwatch("Start", false),
+    criterion: "Ask Alpha starts a reset stopwatch, records a lap and keeps the same lap through pause and resume",
+    steps: [
+      { prompt: "Press Start", reply: /^Done\.$/u, after: stopwatch("Pause", false) },
+      { prompt: "Press Lap", reply: /^Done\.$/u, after: stopwatch("Pause", true) },
+      { prompt: "Press Pause", reply: /^Done\.$/u, after: stopwatch("Resume", true) },
+      { prompt: "Press Resume", reply: /^Done\.$/u, after: stopwatch("Pause", true) },
+      { prompt: "Tap Pause", reply: /^Done\.$/u, after: stopwatch("Resume", true) },
+    ],
+  },
+  {
+    id: "live-clock-edit", app: "Clock", initial: savedAlarms,
+    criterion: "Ask Alpha identifies two saved alarms by position, opens the second, edits its label after review and cancels without changing either alarm",
+    steps: [
+      { prompt: "What controls are visible", after: savedAlarms,
+        reply: /^Alarms\s+Visible controls include (?:Alarms, )?Timers, Stopwatch, World, New alarm, Edit alarm in row 1, Edit alarm in row 2\.$/u },
+      { prompt: "Press Edit alarm in row 2", reply: /^Done\.$/u, after: secondAlarm("Meadow") },
+      { prompt: "Fill Alarm label with Brook", reply: /^Filled the alarm draft\.$/u, after: secondAlarm("Brook"),
+        review: { title: "Fill “Alarm label”", detail: "Brook\n\nClock\n\nThis edits “Alarm label” in the open draft. It won’t save it." } },
+      { prompt: "Press Cancel", shownPrompt: "Press Cancel", reply: /^Done\.$/u, after: savedAlarms,
+        review: { title: "Press “Cancel”", detail: "Clock\n\nCancel can discard unsaved changes to the current alarm draft." } },
     ],
   },
   {

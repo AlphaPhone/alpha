@@ -63,15 +63,19 @@ internal class RemindersTask(application: Application) : AndroidViewModel(applic
     val probe = AndroidBinderBrokerProbe(application)
     val transport: AlphaAgentTransport = ResilientAlphaAgentTransport(probe = probe)
 
-    inner class Storage(val source: AlertSession?) {
+    inner class Storage(val source: AlertSession?, scheduleOnCreate: Boolean = true) {
         val scope = CoroutineScope(viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[Job]))
         private val database = AlphaRemindersDatabase(getApplication<Application>(), source?.ownerScope)
+        private val persistence = SqliteRemindersPersistence(database)
         val store = RemindersStore(
-            persistence = SqliteRemindersPersistence(database),
+            persistence = persistence,
             agentClient = RemindersAgentClient(source?.resident?.let(probe::forSession) ?: DeviceAlertProbe),
-            alarmScheduler = AndroidReminderAlarmScheduler(getApplication<Application>(), source?.ownerScope),
+            alarmScheduler = AndroidReminderAlarmScheduler(getApplication<Application>(), source?.ownerScope, persistence::loadItem),
             ownerScope = source?.ownerScope,
-            sourceCurrent = { scope.isActive && (source == null || source == probe.alertSession.value) },
+            scheduleOnCreate = scheduleOnCreate,
+            epoch = source?.resident?.epoch,
+            elapsedProvider = android.os.SystemClock::elapsedRealtime,
+            sourceCurrent = { scope.isActive && (source == null || source === probe.alertSession.value) },
         )
 
         fun close() {
@@ -87,22 +91,51 @@ internal class RemindersTask(application: Application) : AndroidViewModel(applic
         viewModelScope.launch {
             probe.alertSession.collect { available ->
                 val selected = current.value.source ?: return@collect
-                if (selected != available) {
+                if (selected !== available) {
                     select(available?.takeIf { it.ownerScope == selected.ownerScope })
                 }
             }
         }
     }
 
-    fun select(source: AlertSession?) {
-        if (source != null && source != probe.alertSession.value) return
+    fun select(source: AlertSession?) = select(source, null)
+
+    private fun select(source: AlertSession?, banner: ReminderItem?) {
+        if (source != null && source !== probe.alertSession.value) return
         val old = current.value
-        if (old.source == source) return
-        old.close()
-        val next = Storage(source)
-        next.store.restoreInteraction(old.store)
-        current.value = next
+        if (old.source === source) {
+            if (banner != null) old.store.openBanner(banner)
+            return
+        }
+        val next = Storage(source, scheduleOnCreate = false)
+        try {
+            next.store.restoreInteraction(old.store)
+            if (banner != null && !next.store.openBanner(banner)) return
+            if (!next.store.sourceCurrent()) return
+            current.value = next
+            old.close()
+        } finally {
+            if (next !== current.value) next.close()
+        }
+        next.store.startAlerts()
         if (source?.resident != null) next.scope.launch { next.store.syncWithAgent() }
+    }
+
+    // spec/app/reminders/alerts.md, "Story: Alert on due reminders and act from the banner"
+    suspend fun openAlert(origin: Storage, source: AlertSession?, address: AlertAddress, intent: Intent) {
+        fun currentTarget() = current.value === origin && origin.store.sourceCurrent() && !origin.store.hasActiveDraft() &&
+            address.ownerScope == source?.ownerScope && (source == null || source === probe.alertSession.value)
+        val uri = intent.data ?: return
+        if (intent.action != null || !currentTarget()) return
+        val saved = withContext(Dispatchers.IO) {
+            if (source != null && source !== probe.alertSession.value) return@withContext null
+            runCatching {
+                AlphaRemindersDatabase(getApplication<Application>(), address.ownerScope).use { db ->
+                    SqliteRemindersPersistence(db).loadItem(address.itemId)
+                }
+            }.getOrNull()
+        } ?: return
+        if (currentTarget() && ReminderAlarmContract.matchesOpen(address, saved, uri)) select(source, saved)
     }
 
     override fun onCleared() {
@@ -290,6 +323,8 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                 onToggleSubtask = { id, subId -> sessionScope.launch { store.toggleSubtask(id, subId) } },
                 onDelete = { id -> sessionScope.launch { store.deleteReminder(id) } },
                 onUndoDelete = { sessionScope.launch { store.undoDelete() } },
+                onUndoCompletion = { offer -> sessionScope.launch { store.undoCompletion(offer) } },
+                onExpireCompletion = store::expireCompletion,
                 onDismissUndoDelete = store::dismissUndoDelete,
                 onOpenListEditor = store::openListEditor,
                 onCloseListEditor = store::closeListEditor,
@@ -440,12 +475,18 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
         openJob?.cancel()
         val agentOpen = intent.action == AlphaAgentOpenContract.ACTION_AGENT_OPEN
         val address = AlertAddress.parse(intent.getStringExtra(ReminderAlarmContract.EXTRA_REMINDER_ID))
+        val origin = task.storage.value
         if (agentOpen || address?.ownerScope != null) {
             openJob = lifecycleScope.launch {
+                var verifiedSource: AlertSession? = null
+                var target: AlertSession? = null
                 brokerProbe.openScopedAlert(
                     intent,
                     address,
-                    openStorage = { source -> if (!store.hasActiveDraft()) task.select(source) },
+                    openStorage = { source ->
+                        verifiedSource = source
+                        if (agentOpen && !store.hasActiveDraft()) task.select(source)
+                    },
                     agentRoute = { verified ->
                         if (task.storage.value.source?.resident == null || !store.sourceCurrent()) {
                             verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
@@ -453,22 +494,14 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                             RemindersAgentOpenHandler.apply(store, verified)
                         }
                     },
-                    openItem = { id ->
-                        if (task.storage.value.source?.ownerScope == address?.ownerScope) openAlert(id)
-                    },
+                    openItem = { target = verifiedSource },
                 )
+                if (address != null) target?.let { task.openAlert(origin, it, address, intent) }
             }
             return
         }
-        if (address != null && !store.hasActiveDraft()) {
-            task.select(null)
-            openAlert(address.itemId)
-        }
-    }
-
-    private fun openAlert(reminderId: String?) {
-        if (!reminderId.isNullOrBlank() && store.sourceCurrent() && !store.hasActiveDraft()) {
-            store.openEditEditor(reminderId)
+        if (address != null) {
+            openJob = lifecycleScope.launch { task.openAlert(origin, null, address, intent) }
         }
     }
 }

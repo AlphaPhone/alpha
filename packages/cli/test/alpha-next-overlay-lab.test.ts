@@ -672,6 +672,8 @@ function liveStep(id: string, index = -1, ui?: ReturnType<typeof liveUi>) {
 }
 
 const liveField = (label: string, text = "") => liveNode(text, `content-desc="${label}" enabled="true"`, "EditText");
+const fieldCaption = (name: string) => `<node class="android.view.View" bounds="[2,4][12,16]" text="" content-desc="${name}" enabled="true" clickable="false"/>`;
+const nestedField = (content: string, value = "") => liveField("", value).replace("/>", ">" + content + "</node>");
 const liveAnswer = (messages: string) => liveUi(core, liveNode("Ask Alpha sheet") + liveNode("Talk")
   + liveNode("Ask Alpha messages") + messages + liveNode("Add attachment") + liveField("Message Alpha")
   + liveNode("", `content-desc="Minimize chat" enabled="true" clickable="true" resource-id="${core}:id/alpha_overlay_minimize"`, "ImageButton"));
@@ -1068,8 +1070,8 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
     + liveField(firstLabel, number) + liveField("Recipient", recipient) + liveField("Message (optional)"));
   const before = liveStep("messages-draft", 0);
   expect(before.after(compact("", ""))).toBe(true);
-  const child = (name: string) => `<node class="android.view.View" bounds="[2,4][12,16]" text="" content-desc="${name}" enabled="true" clickable="false"/>`;
-  const editor = (content: string, value = "") => liveField("", value).replace("/>", ">" + content + "</node>");
+  const child = fieldCaption;
+  const editor = nestedField;
   const newConversation = (recipient: string) => liveUi("ai.alphacompute.native.messages",
     liveNode("New conversation") + liveNode("Cancel") + compose + editor(child("Phone number"))
       + recipient + editor(child("Message (optional)")));
@@ -1536,6 +1538,29 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(increment.after(timer("00:00:06"))).toBe(false);
   expect(increment.after(timer("00:06:00", "Existing label"))).toBe(false);
   expect(liveStep("clock-timer", 4).after(timer("00:05:00"))).toBe(true);
+  const clock = (...controls: string[]) => liveUi("ai.alphacompute.native.clock", controls.map((text) => liveNode(text)).join(""));
+  const pair = (first: string, second: string) => clock("New timer", "World", "Maple", "Delete timer", first, "Birch", "Delete timer", second);
+  const resumeSecond = liveStep("clock-countdowns", 1);
+  expect(resumeSecond.after(pair("Resume", "Pause"))).toBe(true);
+  expect(resumeSecond.after(pair("Pause", "Resume"))).toBe(false);
+  expect(resumeSecond.after(pair("Resume", "Resume"))).toBe(false);
+  expect(liveStep("clock-countdowns").after(pair("Resume", "Resume"))).toBe(true);
+  const pauseAfterLap = liveStep("clock-stopwatch", 2);
+  const paused = ["Stopwatch", "Alarms", "Resume", "00:10.72"];
+  expect(pauseAfterLap.after(clock(...paused, "Lap 1"))).toBe(true);
+  expect(pauseAfterLap.after(clock(...paused))).toBe(false);
+  expect(pauseAfterLap.after(clock(...paused, "Lap 1", "Lap 2"))).toBe(false);
+  const editor = (time: string, label: string) => liveUi("ai.alphacompute.native.clock",
+    ["Edit alarm", "Cancel", "This alarm will stay off.", ...time.split(":"), "AM"].map((text) => liveNode(text)).join("") + liveField("Alarm label", label));
+  const openAlarm = liveStep("clock-edit", 1);
+  expect(openAlarm.after(editor("8:30", "Orchard"))).toBe(false);
+  expect(openAlarm.after(editor("9:45", "Meadow"))).toBe(true);
+  const changeLabel = liveStep("clock-edit", 2);
+  expect(changeLabel.after(editor("8:30", "Brook"))).toBe(false);
+  expect(changeLabel.after(editor("9:45", "Brook"))).toBe(true);
+  expect(changeLabel.after(editor("9:45", "Meadow"))).toBe(false);
+  const edited = ["Edit alarm", "Cancel", "This alarm will stay off.", "9", "45", "AM"].map((text) => liveNode(text)).join("");
+  expect(changeLabel.after(liveUi("ai.alphacompute.native.clock", edited + nestedField(fieldCaption("Alarm label"), "Brook")))).toBe(true);
   const monday = liveStep("clock-weekday", 2);
   expect(monday.after(repeat(["Monday"]))).toBe(true);
   expect(monday.after(repeat(["Monday", "Tuesday"]))).toBe(false);
@@ -1558,7 +1583,7 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   const folderList = (first: number, count: number, top: number, barTop: number, clipped = false) => {
     const rows = Array.from({ length: count }, (_, i) => '<node clickable="true" bounds="[0,' + (clipped ? Math.max(i * 60, top) : i * 60) + '][200,' + (i + 1) * 60 + ']">'
       + liveNode("Row " + String(first + i).padStart(2, "0")) + "</node>").join("");
-    const tree = "<hierarchy>" + (liveNode("AlphaRows5594") + liveNode("Parent folder") + liveNode("Files options")
+    const tree = "<hierarchy>" + (liveNode("Internal storage") + liveNode("AlphaRows5594") + liveNode("Parent folder") + liveNode("Files options")
       + '<node scrollable="true" bounds="[0,' + top + '][200,1200]">' + rows + "</node>")
       .replaceAll("<node ", `<node package="${pkg}" `) + "</hierarchy>";
     const parsed = parseLiveWindow(tree, pkg, undefined, { window: { top: barTop, bottom: barTop + 78, left: 10, right: 190 }, density: 1.375 });
@@ -1566,24 +1591,25 @@ test('live replies settle only on repeated idle answers and keep private drafts 
     return parsed;
   };
   const atBar = liveStep("files-clearance", 0, folderList(1, 3, 0, 109));
-  const clear = "Files\nVisible controls include Parent folder, Files options, Open folder in position 1, Open folder in position 2";
+  const clear = "Files\nVisible controls include Parent folder, Files options, Internal storage, Open folder in position 1, Open folder in position 2";
   expect(atBar.reply.test(clear + ".")).toBe(true);
   for (const header of ["Refresh", "Parent folder", "Files options, Files options"]) {
     expect(atBar.reply.test(clear.replace("Files options", header) + ".")).toBe(false);
   }
-  const capped = clear + Array.from({ length: 12 }, (_, i) => ", Open folder in position " + (i + 3)).join("");
+  const capped = clear + Array.from({ length: 11 }, (_, i) => ", Open folder in position " + (i + 3)).join("");
   for (const tall of [folderList(1, 15, 0, 849), folderList(1, 16, 0, 909)]) {
     const reply = liveStep("files-clearance", 0, tall).reply;
     expect(reply.test(capped + ".")).toBe(true);
-    expect(reply.test(capped + ", Open folder in position 15.")).toBe(false);
-    expect(reply.test(capped.replace(", Open folder in position 14", "."))).toBe(false);
+    expect(reply.test(capped + ", Open folder in position 14.")).toBe(false);
+    expect(reply.test(capped.replace(", Open folder in position 13", "."))).toBe(false);
+    expect(reply.test(capped.replace("Internal storage, ", "") + ", Open folder in position 14.")).toBe(false);
   }
   expect(() => liveStep("files-scroll", 0, folderList(47, 19, 0, 1140))).toThrow("fully visible");
   expect(atBar.reply.test(clear + ", Open folder in position 3.")).toBe(false);
   expect(atBar.after(folderList(1, 3, 0, 108))).toBe(false);
   expect(atBar.after(liveUi(pkg, liveNode("Parent folder") + liveNode("Row 01")))).toBe(false);
   const folders = liveStep("files-scroll", 0, folderList(60, 5, 20, 250));
-  const shown = "Files\nVisible controls include Files options, Parent folder, Open folder in position 61, Open folder in position 62, Open folder in position 63.";
+  const shown = "Files\nVisible controls include Files options, Parent folder, Internal storage, Open folder in position 61, Open folder in position 62, Open folder in position 63.";
   expect(folders.reply.test(shown)).toBe(true);
   expect(folders.after(folderList(60, 5, 20, 250, true))).toBe(true);
   expect(() => liveStep("files-scroll", 0, folderList(61, 4, 20, 250, true))).toThrow("fully visible");
@@ -1596,6 +1622,34 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   const child = (label: string) => liveUi("ai.alphacompute.native.files", liveNode(label) + liveNode("Parent folder") + liveNode("Empty folder"));
   expect(liveStep("files-scroll", 1).after(child("Row 61"))).toBe(true);
   expect(liveStep("files-scroll", 1).after(child("Row 62"))).toBe(false);
+  const trail = liveStep("files-breadcrumbs", 1);
+  const path = "Files\nVisible controls include Files options, Parent folder, Internal storage, Open breadcrumb in position 2.";
+  expect(trail.reply.test(path)).toBe(true);
+  for (const label of ["Row 01", "AlphaRows5594", "Open breadcrumb in position 3", "Open folder in position 2"]) {
+    expect(trail.reply.test(path.replace("Open breadcrumb in position 2", label))).toBe(false);
+  }
+  const root = liveStep("files-breadcrumbs");
+  expect(root.after(folderList(1, 3, 0, 108))).toBe(false);
+  expect(root.after(liveUi(pkg, liveNode("All files") + liveNode("Internal storage") + liveNode("Files options")))).toBe(true);
+  const rename = (text: string, label = "Name") => liveUi(pkg, liveNode("Rename") + liveNode("Cancel")
+    + liveNode(text, `content-desc="${label}" enabled="true"`, "EditText"));
+  const readRename = liveStep("files-rename", 0);
+  expect(readRename.reply.test("Rename\nVisible controls include Name, Cancel.")).toBe(true);
+  expect(readRename.reply.test("Rename\nVisible controls include Name, Cancel, Rename.")).toBe(false);
+  expect(readRename.after(rename("Row 01"))).toBe(true);
+  const changeName = liveStep("files-rename", 1);
+  expect(changeName.after(rename("Row 01"))).toBe(false);
+  expect(changeName.after(rename("Orchard", "Folder name"))).toBe(false);
+  expect(changeName.after(rename("Orchard"))).toBe(true);
+  const name = fieldCaption("Name");
+  const dialogWith = (field: string) => liveUi(pkg, liveNode("Rename") + liveNode("Cancel") + field);
+  expect(readRename.after(dialogWith(nestedField(name, "Row 01")))).toBe(true);
+  expect(changeName.after(dialogWith(nestedField(name, "Orchard")))).toBe(true);
+  for (const field of [nestedField(name + name, "Orchard"), nestedField(fieldCaption("Folder name"), "Orchard"),
+    liveField("", "Orchard") + name, nestedField(name.replace("12,16", "11,16"), "Orchard")]) {
+    expect(changeName.after(dialogWith(field))).toBe(false);
+  }
+  expect(liveStep("files-rename").after(folderList(1, 3, 0, 109))).toBe(true);
   const callIcon = '<node class="android.view.View" bounds="[2,4][12,16]" content-desc="Place call" enabled="true" clickable="false"/>';
   const call = (enabled: string, caption = callIcon) =>
     `<node class="android.view.View" bounds="[1,2][19,20]" clickable="true" ${enabled}>`

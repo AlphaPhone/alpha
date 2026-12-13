@@ -25,8 +25,8 @@ public final class AlphaNotificationsPlugin extends NotificationsHostPlugin {
  private static final NoticeRoutes.Config ROUTES=new NoticeRoutes.Config(
    "workflow-notice-taps:v1","workflow-notice-owner:v1",DELIVERY,"workflowId","runId","versionId");
  private static final HostNoticePoster.Config POSTER=new HostNoticePoster.Config(
-   "alpha_workflow_steps","Workflow updates","Messages your workflows send",
-   "alpha_workflow_approvals","Workflow approvals","A workflow step needs your approval",
+   AlphaNotificationChannels.STEPS,"Workflow updates","Messages your workflows send",
+   AlphaNotificationChannels.APPROVALS,"Workflow approvals","A workflow step needs your approval",
    R.drawable.notification_icon,"alpha-workflow-","ai.alphacompute.alphaphone.OPEN_WORKFLOW_NOTICE",
    "ai.alphacompute.alphaphone.ASK_WORKFLOW_NOTICE","alpha-workflow-notice:","Alpha Phone workflow",
    "Alpha Phone","Unlock to review this notification.","Ask Alpha","alpha_quiet_approvals",24L*3600000);
@@ -43,6 +43,11 @@ public final class AlphaNotificationsPlugin extends NotificationsHostPlugin {
  @Override protected NoticeDelivery.Config deliveryConfig(){return DELIVERY;}
  @Override protected NoticeRoutes.Config routesConfig(){return ROUTES;}
  @Override protected HostNoticePoster.Config posterConfig(){return POSTER;}
+ @Override protected HostNoticePoster poster(){
+  HostNoticePoster poster=super.poster();
+  AlphaNotificationChannels.groupExisting(getContext(),AlphaNotificationChannels.STEPS,AlphaNotificationChannels.APPROVALS);
+  return poster;
+ }
  @Override protected NotificationMirror mirror(){return MIRROR;}
 
  private ResidentDigestChannel.Session noticeSession()throws Exception{

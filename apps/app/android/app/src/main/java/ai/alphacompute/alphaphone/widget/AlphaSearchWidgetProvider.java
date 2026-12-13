@@ -15,9 +15,7 @@ public final class AlphaSearchWidgetProvider extends AppWidgetProvider {
     public static final String ACTION_LAUNCH_VOICE = "ai.alphacompute.alphaphone.widget.SEARCH_VOICE";
 
     @Override public void onUpdate(Context context, AppWidgetManager manager, int[] appWidgetIds) {
-        for (int widgetId : appWidgetIds) {
-            manager.updateAppWidget(widgetId, buildViews(context));
-        }
+        AlphaWidgetTheme.publish(context, appWidgetIds, AlphaSearchWidgetProvider::buildViews, manager::updateAppWidget);
     }
 
     @Override public void onReceive(Context context, Intent intent) {

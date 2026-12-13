@@ -255,6 +255,116 @@ it('Reviews an ordinal on the native List page and changes the unsaved reminder 
   expect(await list.innerText()).toContain("Work");
 });
 
+it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visible native alarm and timer rows (spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/timers.md, "Story: Run multiple countdown timers"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const { phone, page, submit, ask } = await preview("index");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Clock");
+  await phone.getByRole("tab", { name: "Alarms" }).click();
+  await phone.getByRole("button", { name: "Add alarm", exact: true }).click();
+  const sound = phone.getByRole("combobox", { name: "Alarm sound" });
+  await sound.scrollIntoViewIfNeeded();
+  await submit("Press Alarm sound");
+  await phone.getByRole("option", { name: "Chime" }).waitFor();
+  await submit("Press Chime");
+  await sound.waitFor();
+  expect(await sound.innerText()).toContain("Chime");
+  await submit("Fill Alarm sound with Pulse");
+  expect(await sound.innerText()).toContain("Pulse");
+  await phone.getByRole("button", { name: "Cancel", exact: true }).click();
+  await phone.getByRole("button", { name: "Add alarm", exact: true }).waitFor();
+
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.locator('[data-proto-id="proto-build"]').click();
+  await page.clock.pauseAt(new Date("2026-01-01T01:00:00Z"));
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Clock");
+  const receipt = async (control: string) => {
+    await phone.getByRole("button", { name: "Open Ask Alpha" }).click();
+    expect(await phone.locator("[data-screen-reply]").last().innerText()).toContain(`Pressed “${control}”`);
+    await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
+  };
+  const menu = phone.getByRole("button", { name: "Alarm options" });
+  const label = phone.getByRole("textbox", { name: "Alarm label" });
+  const offered = await ask("What controls are visible");
+  expect(offered).toContain("Edit alarm in row 2");
+  expect(offered).not.toMatch(/Wake up|Morning brief|Take vitamins|\d:\d\d|al-\d|Toggle|Delete/);
+  const viewport = { width: 375, height: 812 };
+  await page.setViewportSize({ ...viewport, height: 380 });
+  expect(await ask("What controls are visible")).not.toContain("Edit alarm in row 3");
+  await phone.getByRole("button", { name: /Take vitamins/ }).evaluate(row => row.scrollIntoView({ block: "start" }));
+  expect(await ask("What controls are visible")).toContain("Edit alarm in row 3");
+  await page.setViewportSize(viewport);
+  await menu.nth(1).click();
+  expect(await ask("Press Edit alarm in row 2")).toContain("can’t use this screen");
+  expect(await label.count()).toBe(0);
+  await menu.nth(1).click();
+  await submit("Press Edit alarm in row 2");
+  expect(await label.inputValue()).toBe("Morning brief");
+  await receipt("Edit alarm in row 2");
+  await phone.getByRole("button", { name: "Cancel", exact: true }).click();
+  for (const row of [2, 0]) {
+    await menu.nth(row).click();
+    await phone.getByRole("button", { name: "Delete", exact: true }).click();
+  }
+  await page.clock.fastForward(5000);
+  expect(await ask("Press Edit alarm in row 2")).toContain("couldn’t find");
+  await submit("Press Edit alarm");
+  expect(await label.inputValue()).toBe("Morning brief");
+  await phone.getByRole("button", { name: "Cancel", exact: true }).click();
+  await phone.getByRole("tab", { name: "Timers" }).click();
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  expect(await ask("Press Resume")).toContain("couldn’t find");
+  await button("Start").first().click();
+  await button("Start").click();
+  const timers = await ask("What controls are visible");
+  expect(timers).toContain("Pause timer in row 1, Pause timer in row 2");
+  expect(timers).not.toMatch(/Pour-over|Stretch|\d:\d\d|tm-\d|Reset|Delete|Start/);
+  await page.setViewportSize({ ...viewport, height: 540 });
+  expect(await ask("What controls are visible")).not.toContain("Pause timer in row 2");
+  await page.setViewportSize(viewport);
+  await page.locator('[data-proto-id="proto-ask-alpha"]').click();
+  const prompt = phone.getByRole("textbox", { name: "Ask Alpha" });
+  await prompt.fill("Press Pause timer in row 2");
+  await page.clock.runFor(2000);
+  await prompt.press("Enter");
+  await receipt("Pause timer in row 2");
+  const second = phone.locator('[data-proto-id^="clk-timer-"]').filter({ hasText: "Stretch break" });
+  await second.getByRole("button", { name: "Resume" }).waitFor();
+  expect(await ask("What controls are visible")).toContain("Pause, Resume");
+  await submit("Press Pause");
+  await receipt("Pause");
+  expect(await ask("Press Resume")).toContain("couldn’t find");
+  await submit("Press Resume timer in row 2");
+  await receipt("Resume timer in row 2");
+  await second.getByRole("button", { name: "Pause" }).waitFor();
+  await submit("Press Resume");
+  await receipt("Resume");
+  await button("New timer").click();
+  expect(await ask("What controls are visible")).not.toMatch(/Pause|Resume|Start/);
+  await button("Back to timers").click();
+  expect(await button("Pause").count()).toBe(2);
+});
+
+it('Reviews the draft name and cancels without renaming the selected folder (spec/app/files/index.md, "Story: Change my files")', async () => {
+  const { phone, page, submit, ask } = await preview("index");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Files");
+  await phone.locator('[data-proto-id="fl-storage-internal"]').click();
+  await phone.getByRole("button", { name: "Files options" }).click();
+  await phone.locator('[data-proto-id="fl-tool-select"]').click();
+  await phone.locator('[data-act="fl-toggle-select"]').first().click();
+  await phone.getByRole("button", { name: "Rename", exact: true }).click();
+  const name = phone.getByRole("textbox", { name: "Name", exact: true });
+  const original = await name.inputValue();
+  expect((await ask("What controls are visible")).trim()).toMatch(/^Rename\s+Name \(field\), Cancel$/);
+  await submit("Fill Name with Orchard");
+  const approve = phone.getByRole("button", { name: "Approve", exact: true });
+  await approve.click();
+  expect(await name.inputValue()).toBe("Orchard");
+  await submit("Press Cancel");
+  await approve.click();
+  await name.waitFor({ state: "hidden" });
+  await phone.getByText(original, { exact: true }).first().waitFor();
+});
+
 it('Lets Ask Alpha return from a nested native Files folder to storage (spec/app/files/index.md, "Story: Browse my storage")', async () => {
   const { phone, page, submit } = await preview("index");
   await page.locator('[data-proto-id="proto-build"]').click();
@@ -384,6 +494,78 @@ it('Phone asks once, keeps denied history hidden, retries failed reads and respe
   await scenario("phone-no-voicemail");
   expect(await phone.getByRole("tab", { name: "Voicemail" }).count()).toBe(0);
   await history.waitFor();
+});
+
+it('Preserves the original due time through snooze, completion and a reviewed no-alert reopen (spec/app/calendar/reminderReopen.md, "Story: Review reopening the selected reminder without an alert"; spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo")', async () => {
+  const { page, phone } = await preview("index");
+  await page.clock.install({ time: new Date("2026-12-09T17:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-12-09T17:01:00Z"));
+  await page.locator('[data-proto-id="proto-build"]').click();
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Calendar");
+  const control = (id: string) => phone.locator(`[data-proto-id="${id}"]`);
+  await control("cal-block-r-1").click();
+  const detail = control("view-calendar-reminder");
+  const act = (name: string) => detail.locator(`[data-story][data-quint="${name}"]`);
+  await act("snoozeFromCalendar").click();
+  expect(await control("cal-rem-until").innerText()).toContain("9:58 AM");
+  expect(await control("cal-rem-due").innerText()).toContain("9:00 AM");
+  await act("toggleComplete").click();
+  const history = await control("cal-rem-hist-0").innerText();
+  expect(history).toMatch(/9:48 AM[\s\S]*9:00 AM/);
+  const review = control("cal-rem-review-sheet");
+  await act("offer").click();
+  expect(await review.innerText()).toMatch(/9:50 AM[\s\S]*No alert/);
+  expect(await review.locator("input").count()).toBe(0);
+  expect(await detail.locator("[data-native-control]").count()).toBe(0);
+  await act("cancel").click();
+  expect(await control("cal-rem-due").innerText()).toContain("9:00 AM");
+  await act("offer").click();
+  await page.clock.runFor(120_000);
+  await act("confirm").click();
+  expect(await act("toggleComplete").count()).toBe(0);
+  await act("offer").click();
+  expect(await review.innerText()).toContain("9:52 AM");
+  await act("confirm").click();
+  expect(await control("cal-rem-due").innerText()).toContain("9:52 AM");
+  expect(await control("cal-rem-source").innerText()).toContain("No alert");
+  expect(await act("snoozeFromCalendar").count()).toBe(0);
+  expect(await act("toggleComplete").isEnabled()).toBe(true);
+  expect(await control("cal-rem-history").locator('[data-proto-id^="cal-rem-hist-"]').allInnerTexts()).toEqual([history]);
+});
+
+it('Offers only Back from a native reminder and returns to the same Calendar day (spec/app/calendar/index.md, "Story: See reminders among my events")', async () => {
+  const { page, phone, ask, submit, scenario } = await preview("index");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  const jump = page.getByRole("combobox", { name: "Jump to app" });
+  await jump.selectOption("Calendar");
+  const control = (id: string) => phone.locator(`[data-proto-id="${id}"]`);
+  await control("cal-wday-2026-12-08").click();
+  expect(await control("cal-block-r-5").getAttribute("aria-label")).toContain("Completed");
+  await control("cal-search-btn").click();
+  await control("cal-search-input").fill("battery");
+  await control("cal-sr-rem-r-1").click();
+  expect(await control("cal-rem-header").innerText()).toContain("Send EVT2 battery report");
+  expect((await ask("What controls are visible")).trim()).toMatch(/^Reminder\s+Back to calendar$/);
+  await submit("Press Back to calendar");
+  await control("cal-block-r-5").waitFor();
+  expect(await control("view-calendar-reminder").count()).toBe(0);
+  await scenario("offline");
+  await jump.selectOption("Calendar");
+  expect(await control("cal-block-r-1").count()).toBe(0);
+  expect(await control("cal-rem-unavailable").isVisible()).toBe(true);
+});
+
+it('Retains the launcher Calendar reminder and its owner controls (spec/app/calendar/index.md, "Story: See reminders among my events")', async () => {
+  const { phone, page } = await preview("index");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Calendar");
+  const control = (id: string) => phone.locator(`[data-proto-id="${id}"]`);
+  await control("cal-block-cal-rem-1").click();
+  await control("cal-rem-done").click();
+  await control("cal-rem-reopen").click();
+  await control("cal-rem-reopen-noalert").click();
+  expect(await control("cal-rem-source").innerText()).toContain("No alert");
+  expect(await control("cal-rem-done").isEnabled()).toBe(true);
+  expect(await control("cal-rem-due").innerText()).toContain("9:00 AM");
 });
 
 it('Opens only a matching unsaved Calendar draft in the native prototype (spec/app/calendar/sharing.md, "Story: Hear what is on my days, and change the event I pointed at, without a card")', async () => {
@@ -719,6 +901,66 @@ it('Keeps Read aloud out of Talk and dictation (spec/app/voice/output.md, "Story
   await action("read").click();
   await action("stop").and(phone.getByRole("button", { name: "Stop", exact: true })).click();
   expect(await phone.getByText("Reading aloud", { exact: true }).count()).toBe(0);
+});
+
+it.each(accountBuilds)(`Answers a named question once in %s without sending the draft (spec/app/assistant/chats.md, "Story: Act on Alpha's newest answer"; spec/app/signal/index.md, "An agent-proposed Signal send dispatches only after the owner explicitly approves a pending proposal")`, async (build) => {
+  const { action, phone, page } = await preview("assistant");
+  if (build === "native") await page.locator('[data-proto-id="proto-build"]').click();
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  const answers = action("answerQuestion");
+  const jump = async (title: RegExp) => {
+    await button("Chat actions").click();
+    await phone.getByRole("button", { name: /^Search chat/ }).click();
+    await phone.getByRole("button", { name: title }).first().click();
+  };
+  const field = phone.getByRole("textbox", { name: "Ask Alpha" });
+  const reviews = phone.locator('[data-proto-id="asst-email-draft-card"],[data-proto-id="assistant-messaging-drafts"]');
+  const signalReview = phone.locator('[data-proto-id="assistant-signal-draft"]');
+  const original = await signalReview.allTextContents();
+  expect(original).toHaveLength(build === "launcher" ? 1 : 0);
+  expect(await reviews.count()).toBe(2);
+  await jump(/^Q2 design review prep/);
+  expect(await reviews.count()).toBe(0);
+  expect(await signalReview.count()).toBe(0);
+  expect(await answers.allTextContents()).toEqual(["Themes", "Voice", "Home"]);
+  for (const text of ["My draft", "   "]) {
+    await field.fill(text);
+    expect(await answers.and(button("Themes")).isDisabled()).toBe(true);
+    expect(await field.inputValue()).toBe(text);
+  }
+  await field.fill("");
+  await button("Chat actions").click();
+  await phone.getByRole("button", { name: /^Attach media/ }).click();
+  await button("Whiteboard_Q2.jpg").click();
+  await button("Attach (1)").click();
+  expect(await answers.count()).toBe(0);
+  await button("Clear Whiteboard_Q2.jpg").click();
+  await button("Talk to Alpha").click();
+  expect(await answers.count()).toBe(0);
+  await button("Stop voice conversation").click();
+  await phone.getByRole("button", { name: /Which topic should we cover first/ }).click();
+  expect(await answers.count()).toBe(0);
+  await button("Fork").click();
+  await answers.and(button("Themes")).click();
+  const transcript = phone.locator('[data-proto-id="asst-transcript"]');
+  expect(await transcript.locator(".asst-msg-wrap.user .asst-bubble-text").allTextContents())
+    .toEqual(["Pull key points from the Q2 design notes.", "Themes"]);
+  expect(await transcript.innerText()).toContain("Compare one screen across all six themes.");
+  expect(await answers.count()).toBe(0);
+  await button("Return to original").click();
+  await button("Minimize Ask Alpha").click();
+  await button("Open Ask Alpha").click();
+  expect(await transcript.innerText()).toContain("Which topic should we cover first?");
+  expect(await transcript.innerText()).not.toContain("Compare one screen");
+  expect(await answers.count()).toBe(0);
+  await field.fill("Send Signal Bring the theme samples.");
+  await field.press("Enter");
+  expect(await signalReview.innerText()).toContain("Bring the theme samples.");
+  await jump(/^Morning prep & drafts/);
+  expect(await reviews.count()).toBe(2);
+  expect(await signalReview.allTextContents()).toEqual(original);
+  await jump(/^Q2 design review prep/);
+  expect(await signalReview.innerText()).toContain("Bring the theme samples.");
 });
 
 it('Offers to send only a nonblank draft (spec/app/assistant/composer.md, "Story: Keep what I am writing")', async () => {
