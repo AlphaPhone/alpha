@@ -516,7 +516,7 @@ describe("Phone on an Alpha image", () => {
     await until(alpha, alpha.runtime, Phone, (s) => s.missed === 1 && s.voicemail);
     await pressPhoneCard();
     await until(alpha, alpha.runtime, Phone, (s) => s.front && s.tab === "Recents" && s.chip === "MissedCalls" && s.recents.status === "Loaded" && s.rows === 1 && s.missed === 0);
-    // spec/app/phone/index.md, "The filter and \"Retry call history\" read the log again"
+    // spec/app/phone/index.md, "The filter and "Retry call history" read the log again"
     await press("Show all calls");
     await until(alpha, alpha.runtime, Phone, (s) => s.chip === "AllCalls" && s.recents.status === "Loaded" && s.rows === 2);
 
