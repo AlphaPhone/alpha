@@ -1285,8 +1285,9 @@ For each full run, capture the [Pixel input check](#pixel-input-check) on
 the freshly provisioned source before starting the observation window and
 again on the target after recording the new boot. Keep those reports in
 `sourceInput` and `input` in the corresponding cable or unattended report.
-The build fingerprints must match the two signed releases. Keep the phone
-idle throughout the scheduled observation itself.
+Record `bootIdSha256` with each independent `device.before` and `device.after`
+reading. Each input report must match the recorded boot and fingerprint.
+Use four distinct boots and keep the phone idle during the scheduled update.
 
 Before offering the scheduled update, start the [boot and log capture](#observe-a-production-os-update-on-the-pixel)
 with the private manifest from the source's protected enrollment receipt.
@@ -1333,11 +1334,17 @@ same change. `pnpm --filter @repo/app -s aosp enrollment-check` verifies evidenc
 ledger transitions, the retained release identity and the production manifest. GitHub also
 checks the protected OS publication, original archive and the current channel before GCP runs.
 
+For fleet enrollment without the historical incremental, the `signed-update`
+evidence must include the [Pixel input check](#pixel-input-check) under `input`
+and the target boot’s independently recorded `bootIdSha256`. The report must
+match the production fingerprint in the reviewed update manifest.
+
 After the change reaches `main`, the next launcher publication starts the usual
 GCP workflow. The builder applies the enrollment against the reviewed makefile and stores its
 receipt. Both the build and signing steps check the compiled updater state in their archives.
 They verify the channel URL and certificate digest against the enrollment for that build.
-They also check that the Settings activity, scheduled job and boot receiver use the
+The updater must declare Android 17 support and target API 37. Its application
+must allow code to run. The Settings activity, scheduled job and boot receiver must use the
 enabled resource and retain their required Android permissions and intent filters.
 A stock or test-key Pixel enters Alpha OS through a backed-up, wiped factory provision.
 Before flashing, verify the signed factory asset and its enrolled AVB key, and check the
@@ -1381,13 +1388,21 @@ as SHA-256 digests. Under `previousInput`, record the selected light
 `keyboard.theme` (`3`) and active three-button `navigation` (`"0"`). On an older
 keyboard that omits the rendered theme from Android diagnostics, match its
 checked Settings choice to the theme IDs in that release’s signed keyboard.
-Save the target’s passing `ask-input-report.json` under `input`.
+Save the target’s passing `ask-input-report.json` under `input` and its independently
+observed boot digest under `bootIdSha256`. Each source needs its own target boot.
 
 #### Pixel input check
 
 On the spare, use the stock portrait Pixel 10a display (1080 × 2424 at 420 dpi)
 and a test conversation with an empty draft. Run the following from the repository
 root on the USB host. It sends a test message.
+
+For the independent boot reading, hash the trimmed UUID from the corresponding
+boot snapshot. Record only the lowercase SHA-256 digest of the UUID without a
+trailing newline. For example, on the USB host run
+`printf %s "$(cat "$evidence/after/boot")" | shasum -a 256` for the target.
+Keep the raw UUID private. The public launcher check requires the standard Alpha
+Home screen. A native Launcher3 lab run cannot substitute for that check.
 
 ```sh
 node apps/app/scripts/cuttlefish-e2e.ts --ask-input --serial "${ANDROID_SERIAL:?}" --out "${evidence:?}/input"

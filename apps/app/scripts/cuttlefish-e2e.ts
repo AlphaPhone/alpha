@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -2052,6 +2053,7 @@ export function parseKeyboardDiagnostics(method: string) {
 const positivePixels = Schema.Int.check(Schema.isGreaterThan(0));
 const pixelMeasurements = Schema.Struct({
   schemaVersion: Schema.Literal(1), stage: Schema.Literal("public-launcher-ask-input"), home: Schema.String,
+  bootIdSha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
   conversationSheet: Schema.Literal(true), promptSubmitted: Schema.Literal(true), buttonAboveKeyboard: Schema.Literal(true),
   activeIme: Schema.String.check(Schema.isPattern(/^com\.android\.inputmethod\.latin\/(?:com\.android\.inputmethod\.latin)?\.LatinIME$/)),
   configuredTheme: Schema.Literal(4), contactsNotice: Schema.Literal(false), navigation: Schema.Literal("2"),
@@ -2078,6 +2080,9 @@ export const passedPixelInput = Schema.Struct({
 
 /** Runs the compact WebView sheet journey with the same shell access available on signed Pixel user builds. */
 async function checkPublicLauncherInput(adb: AdbClient, outDir: string) {
+  const readBoot = () => adb.shell("cat /proc/sys/kernel/random/boot_id").trim();
+  const boot = readBoot();
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(boot)) throw new Error("Could not identify the Pixel boot");
   const home = parseResolvedActivityComponent(adb.shell("cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME"));
   if (!home?.startsWith(CORE_PACKAGE + "/")) throw new Error("The public monolith Alpha launcher must hold HOME for the compact WebView check");
   adb.shell("input keyevent KEYCODE_WAKEUP");
@@ -2125,12 +2130,13 @@ async function checkPublicLauncherInput(adb: AdbClient, outDir: string) {
     schemaVersion: 1,
     stage: "public-launcher-ask-input",
     home,
+    bootIdSha256: createHash("sha256").update(boot).digest("hex"),
     conversationSheet: true,
     fingerprint: adb.shell("getprop ro.build.fingerprint").trim(),
     ...target,
     promptSubmitted,
   };
-  const report = { ...observation, ok: Schema.is(pixelMeasurements.check(compactPixelInput))(observation) };
+  const report = { ...observation, ok: readBoot() === boot && Schema.is(pixelMeasurements.check(compactPixelInput))(observation) };
   writeFileSync(join(outDir, "ask-input-report.json"), JSON.stringify(report, null, 2) + "\n");
   return report;
 }

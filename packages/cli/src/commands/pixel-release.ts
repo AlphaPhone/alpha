@@ -635,8 +635,16 @@ function requireUpdaterComponents(parser: UpdaterManifestParser, tree: string, e
   const applications = manifest?.children.filter(child => child.name === "application") ?? [];
   const [app] = applications;
   if (roots.length !== 1 || manifest?.name !== "manifest" || applications.length !== 1 || !app ||
-      ![undefined, "true", enabledResource].includes(app.attrs.enabled)) {
+      ![undefined, "true", enabledResource].includes(app.attrs.enabled) ||
+      (app.attrs.hasCode !== undefined && app.attrs.hasCode !== "true")) {
     throw new Error("The compiled Pixel updater requires one enabled application");
+  }
+  const sdks = manifest.children.filter(child => child.name === "uses-sdk");
+  const sdk = sdks[0]?.attrs;
+  const minimum = Number(sdk?.minSdkVersion);
+  if (sdks.length !== 1 || !Number.isInteger(minimum) || minimum < 1 || minimum > 37 ||
+      sdk?.targetSdkVersion !== "37" || (sdk.maxSdkVersion !== undefined && !(Number(sdk.maxSdkVersion) >= 37))) {
+    throw new Error("The compiled Pixel updater must support Android 17 and target API 37");
   }
   for (const name of ["INTERNET", "ACCESS_NETWORK_STATE", "RECEIVE_BOOT_COMPLETED", "ACCESS_CACHE_FILESYSTEM", "REBOOT", "READ_PHONE_STATE"]) {
     if (!manifest.children.some(child => child.name === "uses-permission" && child.attrs.name === "android.permission." + name &&

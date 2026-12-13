@@ -2261,11 +2261,22 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     buildTimestamp: 2, sizeBytes: 1900, sha256: digest("update.zip"),
   });
   const report = evidenceFile("drill-report", { result: "test receipt" });
+  const inputOn = (fingerprint: string, bootIdSha256: string) => ({
+    schemaVersion: 1, stage: "public-launcher-ask-input", ok: true, fingerprint, bootIdSha256,
+    home: "ai.alphacompute.alphaphone/.MainActivity", conversationSheet: true, activeIme: "com.android.inputmethod.latin/.LatinIME",
+    frame: [0, 1526, 1080, 2424], densityDpi: 420, keyboardHeightDp: 898 * 160 / 420, button: [916, 1354, 1034, 1475],
+    keyboard: { theme: 4, width: 1080, height: 667 }, configuredTheme: 4, contactsNotice: false,
+    navigation: "2", promptSubmitted: true, buttonAboveKeyboard: true,
+  });
+  const signedUpdate = evidenceFile("public-update", { bootIdSha256: digest("production boot"), input: inputOn(fingerprint(2), digest("production boot")) });
   const approval = {
     schema: 1, ledger: ledgerRef, knownGood, manifest, sourceLockSha256, productMakefileSha256: digest("makefile"),
     publication: { run: "42", attempt: "1", commit: "a".repeat(40) },
-    evidence: Object.fromEntries([...Object.keys(drills), ...Object.keys(gates)].map((name) => [name, report])),
+    evidence: Object.fromEntries([...Object.keys(drills), ...Object.keys(gates)].map((name) => [name, name === "signed-update" ? signedUpdate : report])),
   };
+  const stale = evidenceFile("stale-input", { bootIdSha256: digest("another boot"), input: inputOn(fingerprint(2), digest("production boot")) });
+  write(directory, "aosp/pixel10a-enrollment.json", { ...approval, evidence: { ...approval.evidence, "signed-update": stale } });
+  expect(() => reviewedPixelEnrollment(directory)).toThrow("observed production boot");
   const approvalFile = write(directory, "aosp/pixel10a-enrollment.json", approval);
   expect(reviewedPixelEnrollment(directory)).toEqual({
     qualificationSha256: digestOf(readFileSync(approvalFile)), productMakefileSha256: approval.productMakefileSha256,
@@ -2282,16 +2293,17 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   const fieldSource = { fingerprint: "Alpha/alpha_stallion_phone/stallion:17/cp2a/alpha.41.1:user/release-keys", versionCode: 37, sha256: digest("original updater") };
   const fieldObservation = { schema: 1, source: fieldSource, previousInput: { keyboard: { theme: 3 }, navigation: "0" }, installedUpdaterSha256: updater.sha256, confirmation: "OwnerConfirmed", osInstall: "NativeUnattended",
     targetFingerprint: fieldTarget, appliedOtaSha256: digest("field target"), markerBefore: digest("marker"), markerAfter: digest("marker"),
-    input: { schemaVersion: 1, stage: "public-launcher-ask-input", ok: true, fingerprint: fieldTarget,
-      home: "ai.alphacompute.alphaphone/.MainActivity", conversationSheet: true, activeIme: "com.android.inputmethod.latin/.LatinIME",
-      frame: [0, 1526, 1080, 2424], densityDpi: 420, keyboardHeightDp: 898 * 160 / 420, button: [916, 1354, 1034, 1475],
-      keyboard: { theme: 4, width: 1080, height: 667 }, configuredTheme: 4, contactsNotice: false,
-      navigation: "2", promptSubmitted: true, buttonAboveKeyboard: true } };
+    bootIdSha256: digest("field boot"), input: inputOn(fieldTarget, digest("field boot")) };
   const stageField = (result: typeof fieldObservation) => write(directory, "aosp/pixel10a-field-update.json",
     { schema: 1, tag: "alpha-v1400", publication: fieldPublication, evidence: [evidenceFile("physical-input", result)] });
   stageField(fieldObservation);
   expect(reviewedFieldUpdater(directory)?.offer).toEqual({ schema: 1, ...updater, sources: [fieldSource] });
+  const another = { ...fieldObservation, source: { ...fieldSource, fingerprint: fieldSource.fingerprint.replace("41.1", "40.1") } };
+  write(directory, "aosp/pixel10a-field-update.json", { schema: 1, tag: "alpha-v1400", publication: fieldPublication,
+    evidence: [evidenceFile("physical-input", fieldObservation), evidenceFile("second-input", another)] });
+  expect(() => reviewedFieldUpdater(directory)).toThrow("Field evidence");
   for (const change of [
+    { bootIdSha256: digest("unrelated boot") },
     { frame: [0, 1525, 1080, 2424], keyboardHeightDp: 899 * 160 / 420 },
     { frame: [0, 1480, 1080, 2424] }, { densityDpi: 0 }, { button: [916, 1406, 1034, 1527] },
     { configuredTheme: 3 }, { contactsNotice: true }, { keyboard: { ...fieldObservation.input.keyboard, height: 0 } },
@@ -2559,8 +2571,8 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   };
   const corrected = complete("200","1800000000"), successor = complete("201","1800000100");
   const ci = identity(corrected.pkg), next = identity(successor.pkg);
-  const origin = (at: number) => observe(at,ci.fingerprint,"SlotA");
-  const destination = (at: number) => observe(at,next.fingerprint,"SlotB");
+  const origin = (at: number) => ({ ...observe(at,ci.fingerprint,"SlotA"), bootIdSha256: digest("source " + at) });
+  const destination = (at: number) => ({ ...observe(at,next.fingerprint,"SlotB"), bootIdSha256: digest("target " + at) });
   const fullBoot = { before:origin(10000),after:destination(16000) };
   const native = { ...journal, state:{phase:"Verified",start:{installedBuild:ci.fingerprint,candidateBuild:next.fingerprint,originalSlot:"SlotA"}},
     binding:{ ...journal.binding, channel:sdkChannel.sha256, installedRecord:ci.recordSha256,candidateRecord:next.recordSha256,ota:next.otaSha256 },
@@ -2580,11 +2592,13 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     codeReferences:[{symbol:"PostinstallRunnerAction::PerformAction",pc:"0x1104",instruction:"ADRP+ADD"}],
     compilerObjects:{symbols:capture(compiler.recoveryEvidence.symbols),postinstallSource:capture(compiler.recoveryEvidence.postinstallSource)},
     archives:{ factory:capture(f.image),ota:capture(f.ota),signedTargetFiles:capture(f.targetFiles),compilerTargetFiles:capture(compiler.targetFiles)} });
-  const sourceInput = { ...fieldObservation.input, fingerprint: ci.fingerprint };
-  const input = { ...fieldObservation.input, fingerprint: next.fingerprint };
+  const sourceInput = inputOn(ci.fingerprint, fullBoot.before.bootIdSha256);
+  const input = inputOn(next.fingerprint, fullBoot.after.bootIdSha256);
   const cable = evidenceFile("cable-full",{ mechanism:"recovery-sideload-full",from:corrected.link,to:successor.link,device:fullBoot,sourceInput,input,
     journal:journalFile("corrected-sideload",native),channel:sdkChannel,recoveryAttestationSha256:recovery.sha256 });
-  const scheduled = { mechanism:"android-scheduled-update-engine-full",from:corrected.link,to:successor.link,sourceInput,input,device:{before:origin(20000),after:destination(30000)},
+  const scheduledBoot = { before:origin(20000),after:destination(30000) };
+  const scheduled = { mechanism:"android-scheduled-update-engine-full",from:corrected.link,to:successor.link,device:scheduledBoot,
+    sourceInput:inputOn(ci.fingerprint, scheduledBoot.before.bootIdSha256),input:inputOn(next.fingerprint, scheduledBoot.after.bootIdSha256),
     enrollment:written,systemJob:{component:"ai.eliza.systemupdater/.SystemUpdateJob",jobId:20851,schedulerStartedAt:"22000",engineCompletedAt:"28000",
       archiveSha256:next.otaSha256,manifestUrl,schedulerHistorySha256:digest("scheduler"),originTransferLogSha256:digest("transfer"),engineStatusEvidenceSha256:digest("engine"),
       enteredRecovery:false,manuallyRequested:false,engineStatus:"UPDATED_NEED_REBOOT"} };
@@ -2598,9 +2612,12 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     return reviewedPixelEnrollment(directory);
   };
   expect(admit(scheduled).historical?.signers.map(s => s.run)).toEqual(["100","200","201"]);
-  expect(() => admit({ ...scheduled, input: sourceInput })).toThrow("scheduled keyboard");
-  expect(() => admit({ ...scheduled, input: { ...input, navigation: "0" } })).toThrow();
-  expect(() => admit({ ...scheduled, sourceInput: { ...sourceInput, promptSubmitted: false } })).toThrow();
+  expect(() => admit({ ...scheduled, input: { ...scheduled.input, fingerprint: ci.fingerprint } })).toThrow("scheduled keyboard");
+  expect(() => admit({ ...scheduled, input })).toThrow("scheduled keyboard");
+  expect(() => admit({ ...scheduled, sourceInput })).toThrow("scheduled keyboard");
+  expect(() => admit({ ...scheduled, input, device: { ...scheduledBoot, after: { ...scheduledBoot.after, bootIdSha256: input.bootIdSha256 } } })).toThrow("scheduled keyboard");
+  expect(() => admit({ ...scheduled, input: { ...scheduled.input, navigation: "0" } })).toThrow();
+  expect(() => admit({ ...scheduled, sourceInput: { ...scheduled.sourceInput, promptSubmitted: false } })).toThrow();
   expect(() => admit({...scheduled,systemJob:{...scheduled.systemJob,manuallyRequested:true}})).toThrow();
   expect(() => admit({...scheduled,enrollment:{...written,sha256:digest("unrelated enablement")}})).toThrow("protected enrollment receipt");
   expect(() => admit({...scheduled,systemJob:{...scheduled.systemJob,archiveSha256:incremental.otaSha256}})).toThrow("separate complete full update");

@@ -1352,7 +1352,9 @@ function verifyHistoricalFullDrills(full: typeof historicalPacket.Type["fullDril
   }))(read(full.correctedRecovery));
   requireHistorical(attestation.engine.elfSha256 !== "02a0f5bc2e9df6a514fd07d5012d7196b3203609488d515f5eb1d800402b3dce" &&
     attestation.otaVendorBootSha256 === attestation.vendorBootSha256, "full cable source recovery is uncorrected");
-  const common = { from: fullPackage, to: fullPackage, device: preservingRead, sourceInput: passedPixelInput, input: passedPixelInput };
+  const fullRead = Schema.Struct({ ...deviceRead.fields, bootIdSha256: reviewDigest });
+  const common = { from: fullPackage, to: fullPackage, device: Schema.Struct({ before: fullRead, after: fullRead }),
+    sourceInput: passedPixelInput, input: passedPixelInput };
   const cable = Schema.decodeUnknownSync(Schema.Struct({ ...common, mechanism: Schema.Literal("recovery-sideload-full"),
     journal: reviewFile, channel: reviewFile, recoveryAttestationSha256: reviewDigest }))(read(full.cable));
   const automatic = Schema.decodeUnknownSync(Schema.Struct({ ...common, mechanism: Schema.Literal("android-scheduled-update-engine-full"),
@@ -1401,8 +1403,6 @@ function verifyHistoricalFullDrills(full: typeof historicalPacket.Type["fullDril
     [attestation.archives.signedTargetFiles,from.signer.targetFiles], [attestation.archives.ota,from.signer.ota]] as const).every(([a,b]) => objectMatches(a,b)) &&
     BigInt(to.build.dateUtc) > BigInt(from.build.dateUtc), "wrong corrected recovery source for cable-full observation");
   preservedDevice(cable.device, from.fingerprint, to.fingerprint, device);
-  requireHistorical(cable.sourceInput.fingerprint === from.fingerprint && cable.input.fingerprint === to.fingerprint,
-    "cable keyboard and Send observations do not match the installed builds");
   Schema.decodeUnknownSync(Schema.Struct({ product: Schema.Literal("alpha_stallion_phone"), device: Schema.Literal("stallion"),
     otaCertificateSha256: Schema.Literal(Os.pinned.certificate), avbPublicKeySha256: Schema.Literal(Os.pinned.avb),
     downgradeAllowed: Schema.Literal(false) }))(read(cable.channel));
@@ -1421,8 +1421,14 @@ function verifyHistoricalFullDrills(full: typeof historicalPacket.Type["fullDril
   requireHistorical(automatic.systemJob.manifestUrl === manifestUrl, "scheduled updater observed a different feed from the enrolled source");
   objects.push(enrolled);
   preservedDevice(automatic.device, autoFrom.fingerprint, autoTo.fingerprint, device);
-  requireHistorical(automatic.sourceInput.fingerprint === autoFrom.fingerprint && automatic.input.fingerprint === autoTo.fingerprint,
-    "scheduled keyboard and Send observations do not match the installed builds");
+  const boots = new Set<string>();
+  for (const [name, drill] of [["cable", cable], ["scheduled", automatic]] as const) {
+    for (const [reading, input] of [[drill.device.before, drill.sourceInput], [drill.device.after, drill.input]] as const) {
+      requireHistorical(input.fingerprint === reading.boot.fingerprint && input.bootIdSha256 === reading.bootIdSha256 && !boots.has(input.bootIdSha256),
+        name + " keyboard and Send observations must match distinct installed boots");
+      boots.add(input.bootIdSha256);
+    }
+  }
   requireHistorical(BigInt(autoTo.build.dateUtc) > BigInt(autoFrom.build.dateUtc) && automatic.systemJob.archiveSha256 === autoTo.otaSha256 &&
     BigInt(automatic.device.before.at) <= BigInt(automatic.systemJob.schedulerStartedAt) &&
     BigInt(automatic.systemJob.schedulerStartedAt) < BigInt(automatic.systemJob.engineCompletedAt) &&
@@ -1431,6 +1437,7 @@ function verifyHistoricalFullDrills(full: typeof historicalPacket.Type["fullDril
   "unattended update_engine evidence does not identify a separate complete full update");
 }
 
+const installedInput = { bootIdSha256: reviewDigest, input: passedPixelInput };
 const approvalFields = {
   schema: Schema.Literal(1), ledger: reviewFile, knownGood: reviewFile, manifest: reviewFile,
   sourceLockSha256: reviewDigest, productMakefileSha256: reviewDigest,
@@ -1546,6 +1553,12 @@ function reviewedPixelRelease(root: string, purpose: "fleet" | "qualification") 
   }
   const historical = approval.historicalApply && historicalQualification(purpose, approval, approval.historicalApply,
     ref => load(reviewed(ref)), manifest);
+  if (!historical && purpose === "fleet") {
+    const proof = Schema.decodeUnknownSync(Schema.Struct(installedInput))(load(reviewed(approval.evidence["signed-update"])));
+    if (proof.input.fingerprint !== manifest.buildFingerprint || proof.input.bootIdSha256 !== proof.bootIdSha256) {
+      throw new UsageError({ message: "The signed update needs a passing keyboard and Send check on the observed production boot" });
+    }
+  }
   if (!historical && approval.knownGood.sha256 === knownSourceRecord && manifest.sha256 === knownPublicFull) {
     const actual = Schema.decodeUnknownSync(Schema.Struct({ journal: reviewFile }))(load(reviewed(approval.evidence["signed-update"])));
     const journal = Schema.decodeUnknownSync(journalReview)(load(reviewed(actual.journal))).journal;
@@ -1587,7 +1600,7 @@ const fieldObservation = Schema.Struct({
   }), installedUpdaterSha256: reviewDigest,
   confirmation: Schema.Literal("OwnerConfirmed"), osInstall: Schema.Literal("NativeUnattended"),
   targetFingerprint: Schema.String, appliedOtaSha256: reviewDigest, markerBefore: reviewDigest, markerAfter: reviewDigest,
-  input: passedPixelInput,
+  ...installedInput,
 });
 
 /** Derives the field offer from the public production bundle and the reviewed physical result for each admitted source. */
@@ -1606,13 +1619,16 @@ export function reviewedFieldUpdater(root: string) {
       updater.bytes <= 0 || updater.bytes > (16 << 20) || updater.certificateSha256 !== descriptor.signer.platformCertificateSha256) {
     throw new UsageError({ message: "The field offer requires an enrolled production Pixel updater" });
   }
+  const boots = new Set<string>();
   const sources = approval.evidence.map(ref => {
     const result = Schema.decodeUnknownSync(fieldObservation)(load(ref));
     if (result.source.fingerprint === result.targetFingerprint ||
+        result.input.bootIdSha256 !== result.bootIdSha256 || boots.has(result.bootIdSha256) ||
         result.installedUpdaterSha256 !== updater.sha256 || result.targetFingerprint !== published.pixel.fingerprint || result.input.fingerprint !== result.targetFingerprint ||
         result.appliedOtaSha256 !== published.ota.sha256 || result.markerBefore !== result.markerAfter) {
       throw new UsageError({ message: "Field evidence must show this confirmed updater, preserved data, and the published native OS on the same source" });
     }
+    boots.add(result.bootIdSha256);
     return result.source;
   });
   if (new Set(sources.map(row => row.fingerprint)).size !== sources.length) throw new UsageError({ message: "Duplicate field source fingerprint" });

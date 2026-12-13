@@ -1392,6 +1392,9 @@ sys.exit(2)
       const brokenManifests = [
         [sdkManifest.replace(/<application\b[\s\S]*?<\/application>/, "<application/>"), "component UpdateActivity"],
         [sdkManifest.replace("<application ", '<application android:enabled="false" '), "one enabled application"],
+        [sdkManifest.replace("<application ", '<application android:hasCode="false" '), "one enabled application"],
+        [sdkManifest.replace('minSdkVersion="37"', 'minSdkVersion="38"'), "support Android 17"],
+        [sdkManifest.replace("<uses-sdk ", '<uses-sdk android:maxSdkVersion="36" '), "support Android 17"],
         [sdkManifest.replace(/(<receiver\b[^>]*android:enabled=")[^"]+"/, '$1false"'), "component SystemUpdateJob$Boot"],
         [sdkManifest.replace('@bool/os_update_enabled', '@bool/other_enabled'), "component UpdateActivity"],
         [sdkManifest.replace("android.intent.action.MY_PACKAGE_REPLACED", "android.intent.action.OTHER"), "scheduling receiver"],
