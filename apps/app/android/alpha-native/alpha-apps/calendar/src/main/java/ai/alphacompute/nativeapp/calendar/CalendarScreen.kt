@@ -49,6 +49,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
@@ -97,9 +98,13 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -250,6 +255,12 @@ fun CalendarScreen(
     onShiftMonth: (Int) -> Unit,
     onSyncNow: () -> Unit,
     onOpenEvent: (String) -> Unit,
+    onOpenReminder: (CalendarReminder) -> Unit,
+    onCloseReminder: () -> Unit,
+    onSnooze: (() -> Unit)?,
+    onStartReopen: (() -> Unit)?,
+    onCancelReopen: () -> Unit,
+    onConfirmReopen: () -> Unit,
     onCloseEventDetail: () -> Unit,
     onNewEvent: () -> Unit,
     onNewEventAtHour: (LocalDate, Int) -> Unit,
@@ -279,6 +290,14 @@ fun CalendarScreen(
     val draft = uiState.draft
     val selectedEvent = uiState.selectedEvent
     val pendingDelete = uiState.pendingDeletion?.takeIf { it.event == selectedEvent }
+
+    uiState.reopening?.let { review ->
+        SideEffect { onScreenRendered(false) }
+        if (onStartReopen != null && review.item === uiState.selectedReminder) {
+            CalendarReopenPage(palette, review, onCancelReopen, onConfirmReopen)
+        }
+        return
+    }
 
     if (draft?.approvalPending == true) {
         SideEffect { onScreenRendered(false) }
@@ -348,6 +367,16 @@ fun CalendarScreen(
         return
     }
 
+    uiState.selectedReminder?.let { reminder ->
+        CalendarReminderPage(
+            palette, reminder, zone, today, nowMinutes,
+            uiState.statusBanner, onDismissStatusBanner, onStartReopen,
+            uiState.snoozeLabel, uiState.snoozing != null, onSnooze, navigation, onCloseReminder,
+        )
+        SideEffect { onScreenRendered(true) }
+        return
+    }
+
     val monthPanelOpen = uiState.panel == CalendarPanel.Month
     val search = uiState.panel as? CalendarPanel.Search
     val searchOpen = search != null
@@ -365,22 +394,20 @@ fun CalendarScreen(
         CalendarViewMode.DAY
     }
 
-    val eventDatesInMonth = remember(uiState.events, uiState.visibleMonth, zone) {
-        CalendarDateMath.datesWithEventsInMonth(uiState.events, uiState.visibleMonth, zone)
+    val eventDatesInMonth = remember(uiState.events, uiState.reminders, uiState.visibleMonth, zone) {
+        CalendarDateMath.datesWithEventsInMonth(uiState.events, uiState.visibleMonth, zone) +
+            uiState.reminders.map { it.dueDate }
     }
     val selectedDayEvents = remember(uiState.events, uiState.selectedDate, zone) {
         CalendarDateMath.eventsOnDate(uiState.events, uiState.selectedDate, zone)
     }
-    val searchResults = remember(uiState.events, searchQuery) {
-        val q = searchQuery.trim().lowercase(Locale.ROOT)
-        if (q.isEmpty()) {
-            emptyList()
-        } else {
-            uiState.events.filter { ev ->
-                ev.title.lowercase(Locale.ROOT).contains(q) ||
-                    ev.location.lowercase(Locale.ROOT).contains(q) ||
-                    ev.description.lowercase(Locale.ROOT).contains(q)
-            }.sortedBy { it.startEpochMs }
+    val searchResults = remember(uiState.events, uiState.reminders, searchQuery, zone) {
+        uiState.searchEntries(searchQuery, zone)
+    }
+    val open: (CalendarEntry) -> Unit = { row ->
+        when (row) {
+            is CalendarEvent -> onOpenEvent(row.id)
+            is CalendarReminder -> onOpenReminder(row)
         }
     }
 
@@ -469,7 +496,7 @@ fun CalendarScreen(
                 )
             }
 
-            if (!uiState.permissions.readCalendar && uiState.events.isEmpty() && !searchOpen) {
+            if (!uiState.permissions.readCalendar && uiState.events.isEmpty() && uiState.reminders.isEmpty() && !searchOpen) {
                 OgCalendarPermissionPill(
                     palette = palette,
                     onGrant = onRequestPermissions,
@@ -481,9 +508,9 @@ fun CalendarScreen(
                     palette = palette,
                     query = searchQuery,
                     results = searchResults,
-                    readNotice = readNotice,
+                    readNotice = uiState.emptyNotice,
                     zone = zone,
-                    onOpenEvent = onOpenEvent,
+                    onOpen = open,
                     onRowPlaced = onEventRowPlaced,
                 )
             } else {
@@ -510,9 +537,10 @@ fun CalendarScreen(
                         selectedDate = uiState.selectedDate,
                         today = today,
                         events = selectedDayEvents,
-                        readNotice = readNotice,
+                        reminders = uiState.reminders,
+                        readNotice = uiState.emptyNotice,
                         zone = zone,
-                        onOpenEvent = onOpenEvent,
+                        onOpen = open,
                         onRowPlaced = onEventRowPlaced.takeUnless { monthPanelOpen },
                         onTapEmptyHour = { hour -> onNewEventAtHour(uiState.selectedDate, hour) },
                     )
@@ -521,9 +549,10 @@ fun CalendarScreen(
                         selectedDate = uiState.selectedDate,
                         today = today,
                         events = uiState.events,
-                        readNotice = readNotice,
+                        reminders = uiState.reminders,
+                        readNotice = uiState.scheduleNotice,
                         zone = zone,
-                        onOpenEvent = onOpenEvent,
+                        onOpen = open,
                         onSwitchToDay = { onSelectViewMode(CalendarViewMode.DAY) },
                         navigation = navigation.takeUnless { monthPanelOpen },
                         onRowPlaced = onEventRowPlaced.takeUnless { monthPanelOpen },
@@ -724,13 +753,11 @@ private fun OgCalendarStatusPill(
             text = message,
             fontSize = 14.sp,
             color = palette.foreground,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
         )
         IconButton(
             onClick = onDismiss,
-            modifier = Modifier.screenPlacement(navigation, panel, DISMISS_CALENDAR_STATUS_LABEL).size(36.dp),
+            modifier = Modifier.screenPlacement(navigation, panel, DISMISS_CALENDAR_STATUS_LABEL).size(48.dp),
         ) {
             Icon(
                 imageVector = Icons.Outlined.Close,
@@ -1126,17 +1153,23 @@ private fun OgCalendarTimelineView(
     selectedDate: LocalDate,
     today: LocalDate,
     events: List<CalendarEvent>,
+    reminders: List<CalendarReminder>,
     zone: ZoneId,
-    onOpenEvent: (String) -> Unit,
+    onOpen: (CalendarEntry) -> Unit,
     onTapEmptyHour: (Int) -> Unit,
     onRowPlaced: CalendarRowPlacement? = null,
 ) {
     val allDayEvents = remember(events) { events.filter { it.isAllDay } }
-    val timedEvents = remember(events) { events.filterNot { it.isAllDay } }
-    val blocks = remember(timedEvents, selectedDate, zone) {
-        CalendarTimelineLayout.assignLanes(timedEvents, selectedDate, zone)
+    val blocks = remember(events, reminders, selectedDate, zone) {
+        CalendarTimelineLayout.assignLanes(events, selectedDate, zone, reminders)
     }
 
+    val lanes = blocks.maxOfOrNull { it.laneCount } ?: 1
+    if (lanes > 6) {
+        val entries = remember(allDayEvents, blocks) { allDayEvents + blocks.map { it.event } }
+        CalendarEntryList(palette, entries, zone, onOpen, onRowPlaced)
+        return
+    }
     val scrollState = rememberScrollState()
     val density = LocalDensity.current
     val initialScrollHour = remember(selectedDate, blocks, today, nowMinutes) {
@@ -1170,6 +1203,8 @@ private fun OgCalendarTimelineView(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = 104.dp)
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -1180,7 +1215,7 @@ private fun OgCalendarTimelineView(
                             .clip(RoundedCornerShape(12.dp))
                             .background(palette.surface)
                             .calendarEventRow(index + 1, ev, onRowPlaced)
-                            .clickable { onOpenEvent(ev.id) }
+                            .clickable { onOpen(ev) }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1218,17 +1253,12 @@ private fun OgCalendarTimelineView(
                 .verticalScroll(scrollState)
                 .navigationBarsPadding(),
         ) {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(TimelineTopOffset + TimelineHourHeight * 24 + 16.dp),
-            ) {
-                val trackWidth = (maxWidth - TimelineLineStart - TimelineRightPadding).coerceAtLeast(120.dp)
+            TimelineTrack(selectedDate, lanes) { trackWidth, moving ->
 
                 for ((hour, label) in calendarHourLabels.withIndex()) {
                     val rowTop = TimelineTopOffset + TimelineHourHeight * hour
                     val time = CalendarDateMath.formatTimelineHour(hour)
-                    val settled = { onRowPlaced != null && !scrollState.isScrollInProgress }
+                    val settled = { onRowPlaced != null && !scrollState.isScrollInProgress && !moving() }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1299,12 +1329,14 @@ private fun OgCalendarTimelineView(
                             palette = palette,
                             event = block.event,
                             zone = zone,
-                            onClick = { onOpenEvent(block.event.id) },
+                            onClick = { onOpen(block.event) },
                             modifier = Modifier
                                 .offset(x = laneStart, y = topDp)
                                 .width(laneWidth)
                                 .height(heightDp)
-                                .calendarEventRow(allDayEvents.size + index + 1, block.event, onRowPlaced),
+                                .calendarEventRow(allDayEvents.size + index + 1, block.event, onRowPlaced) {
+                                    !moving() && !scrollState.isScrollInProgress
+                                },
                         )
                     }
                 }
@@ -1342,16 +1374,34 @@ private fun OgCalendarTimelineView(
 }
 
 @Composable
+private fun TimelineTrack(
+    date: LocalDate,
+    lanes: Int,
+    content: @Composable (Dp, () -> Boolean) -> Unit,
+) {
+    val horizontal = rememberScrollState()
+    LaunchedEffect(date) { horizontal.scrollTo(0) }
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth().height(TimelineTopOffset + TimelineHourHeight * 24 + 56.dp)) {
+        val padding = TimelineLineStart + TimelineRightPadding
+        val trackWidth = (maxWidth - padding).coerceAtLeast(150.dp * lanes)
+        Box(modifier = Modifier.horizontalScroll(horizontal).width(trackWidth + padding).fillMaxHeight()) {
+            content(trackWidth) { horizontal.isScrollInProgress }
+        }
+    }
+}
+
+@Composable
 private fun OgTimelineEventCard(
     palette: OgCalendarPalette,
-    event: CalendarEvent,
+    event: CalendarEntry,
     zone: ZoneId,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val subtitle = event.location.takeIf { it.isNotBlank() }
-        ?: event.description.takeIf { it.isNotBlank() }
-        ?: event.calendarName
+    val subtitle = when (event) {
+        is CalendarEvent -> event.location.ifBlank { event.description.ifBlank { event.calendarName } }
+        is CalendarReminder -> if (event.completedAtMs == null) "Reminder" else "Completed reminder"
+    }
 
     Row(
         modifier = modifier
@@ -1395,7 +1445,7 @@ private fun OgTimelineEventCard(
         }
         Spacer(Modifier.width(10.dp))
         Text(
-            text = CalendarDateMath.formatCompactTime(event.startEpochMs, zone),
+            text = CalendarDateMath.formatCompactTime(event.start(zone), zone),
             fontSize = 13.sp,
             fontWeight = FontWeight.Normal,
             color = palette.muted,
@@ -1410,14 +1460,15 @@ private fun OgCalendarScheduleView(
     selectedDate: LocalDate,
     today: LocalDate,
     events: List<CalendarEvent>,
+    reminders: List<CalendarReminder>,
     zone: ZoneId,
-    onOpenEvent: (String) -> Unit,
+    onOpen: (CalendarEntry) -> Unit,
     onSwitchToDay: () -> Unit,
     navigation: ScreenPlacements<CalendarPanel>?,
     onRowPlaced: CalendarRowPlacement?,
 ) {
-    val grouped = remember(events, selectedDate, zone) {
-        CalendarDateMath.groupAgendaEvents(events, selectedDate, 30, zone)
+    val grouped = remember(events, reminders, selectedDate, zone) {
+        CalendarDateMath.schedule(events, reminders, selectedDate, zone)
     }
     val groupOffsets = remember(grouped) {
         grouped.runningFold(0) { offset, (_, events) -> offset + events.size }
@@ -1432,7 +1483,8 @@ private fun OgCalendarScheduleView(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "Schedule  -  From ${CalendarDateMath.shortDate(selectedDate)}",
+                text = "Schedule through ${CalendarDateMath.shortDate(CalendarDateMath.scheduleLast(selectedDate))}",
+                modifier = Modifier.weight(1f),
                 fontSize = 13.sp,
                 color = palette.muted,
             )
@@ -1510,7 +1562,7 @@ private fun OgCalendarScheduleView(
                                 palette = palette,
                                 event = ev,
                                 zone = zone,
-                                onClick = { onOpenEvent(ev.id) },
+                                onClick = { onOpen(ev) },
                                 modifier = Modifier.calendarEventRow(groupOffsets[groupIndex] + eventIndex + 1, ev, onRowPlaced, currentDay),
                             )
                         }
@@ -1524,7 +1576,7 @@ private fun OgCalendarScheduleView(
 @Composable
 private fun OgCalendarAgendaRow(
     palette: OgCalendarPalette,
-    event: CalendarEvent,
+    event: CalendarEntry,
     zone: ZoneId,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1555,10 +1607,14 @@ private fun OgCalendarAgendaRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (event.location.isNotBlank()) {
+            val subtitle = when (event) {
+                is CalendarEvent -> event.location
+                is CalendarReminder -> if (event.completedAtMs == null) "Reminder" else "Completed reminder"
+            }
+            if (subtitle.isNotBlank()) {
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = event.location,
+                    text = subtitle,
                     fontSize = 13.sp,
                     color = palette.secondary,
                     maxLines = 1,
@@ -1568,7 +1624,7 @@ private fun OgCalendarAgendaRow(
         }
         Spacer(Modifier.width(10.dp))
         Text(
-            text = if (event.isAllDay) "All day" else CalendarDateMath.formatTime(event.startEpochMs, zone),
+            text = if (event is CalendarEvent && event.isAllDay) "All day" else CalendarDateMath.formatTime(event.start(zone), zone),
             fontSize = 13.sp,
             color = palette.muted,
         )
@@ -1580,9 +1636,9 @@ private fun OgCalendarSearchResults(
     readNotice: String?,
     palette: OgCalendarPalette,
     query: String,
-    results: List<CalendarEvent>,
+    results: List<CalendarEntry>,
     zone: ZoneId,
-    onOpenEvent: (String) -> Unit,
+    onOpen: (CalendarEntry) -> Unit,
     onRowPlaced: CalendarRowPlacement,
 ) {
     HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
@@ -1609,45 +1665,205 @@ private fun OgCalendarSearchResults(
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = readNotice ?: "No matching events",
+                text = readNotice ?: "No matching events or reminders",
                 fontSize = 14.sp,
                 color = palette.muted,
             )
         }
     } else {
-        val search = rememberLazyListState()
-        LazyColumn(
-            state = search,
-            modifier = Modifier
-                .fillMaxSize()
-                .navigationBarsPadding(),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = 14.dp,
-                bottom = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE,
-            ),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        CalendarEntryList(palette, results, zone, onOpen, onRowPlaced)
+    }
+}
+
+@Composable
+private fun CalendarEntryList(
+    palette: OgCalendarPalette,
+    results: List<CalendarEntry>,
+    zone: ZoneId,
+    onOpen: (CalendarEntry) -> Unit,
+    onRowPlaced: CalendarRowPlacement?,
+) {
+    val list = rememberLazyListState()
+    LazyColumn(
+        state = list,
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding(),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 14.dp,
+            bottom = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE,
+        ),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        itemsIndexed(results, key = { _, ev -> ev.searchKey() }) { index, ev ->
+            OgCalendarAgendaRow(
+                palette = palette,
+                event = ev,
+                zone = zone,
+                onClick = { onOpen(ev) },
+                modifier = Modifier.calendarEventRow(index + 1, ev, onRowPlaced) { list.showsItem(ev.searchKey(), index) },
+            )
+        }
+    }
+}
+
+private fun CalendarEntry.searchKey(): String = if (this is CalendarReminder) "reminder:$id" else "event:$id"
+
+private fun Modifier.calendarEventRow(
+    position: Int,
+    event: CalendarEntry,
+    placed: CalendarRowPlacement?,
+    current: () -> Boolean = { true },
+): Modifier = if (placed == null || event !is CalendarEvent) this else onGloballyPositioned { placed(position, event, it, current) }
+
+// spec/app/calendar/index.md, "Story: See reminders among my events"
+@Composable
+private fun CalendarReminderPage(
+    palette: OgCalendarPalette,
+    reminder: CalendarReminder,
+    zone: ZoneId,
+    today: LocalDate,
+    nowMinutes: Int,
+    statusBanner: String?,
+    onDismissStatus: () -> Unit,
+    onStartReopen: (() -> Unit)?,
+    snoozeLabel: String?,
+    snoozing: Boolean,
+    onSnooze: (() -> Unit)?,
+    navigation: ScreenPlacements<CalendarPanel>,
+    onBack: () -> Unit,
+) {
+    val history = remember(reminder, zone) { reminder.completions(zone).sortedBy { it.completedAtMs }.takeLast(32) }
+    val stamp = remember(zone) { DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT).withZone(zone) }
+    fun dateAndTime(ms: Long) = stamp.format(Instant.ofEpochMilli(ms))
+    val status = reminder.status(today, nowMinutes, zone)
+    Column(
+        modifier = Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding().navigationBarsPadding(),
+    ) {
+        TextButton(
+            onClick = onBack,
+            enabled = !snoozing,
+            modifier = Modifier.heightIn(min = 48.dp)
+                .screenPlacement(navigation, CalendarPanel.Closed, CLOSE_REMINDER_LABEL),
         ) {
-            itemsIndexed(results, key = { _, ev -> ev.id }) { index, ev ->
-                OgCalendarAgendaRow(
-                    palette = palette,
-                    event = ev,
-                    zone = zone,
-                    onClick = { onOpenEvent(ev.id) },
-                    modifier = Modifier.calendarEventRow(index + 1, ev, onRowPlaced) { search.showsItem(ev.id, index) },
-                )
+            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, contentDescription = null, tint = palette.foreground)
+            Text(CLOSE_REMINDER_LABEL, color = palette.foreground)
+        }
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            statusBanner?.let { message ->
+                item { OgCalendarStatusPill(palette, message, navigation, CalendarPanel.Closed, onDismissStatus) }
+            }
+            item {
+                Text(reminder.title, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = palette.foreground)
+            }
+            item {
+                Text(status, color = if (status == "Overdue") palette.danger else palette.secondary)
+                Text("Due ${dateAndTime(reminder.dueAt(zone))}", color = palette.foreground)
+                if (status == "Snoozed") reminder.snoozedUntilMs?.let {
+                    Text("Snoozed until ${dateAndTime(it)}", color = palette.foreground)
+                }
+            }
+            item {
+                val alert = when (val minutes = reminder.alertMinutes) {
+                    null -> "No alert"
+                    0 -> "Alert when due"
+                    else -> "Alert $minutes min before"
+                }
+                Text("Reminders · $alert", color = palette.secondary)
+                reminder.recurrence?.takeIf { it.isNotBlank() && !it.equals("none", true) }?.let {
+                    Text("Repeats · $it", color = palette.secondary)
+                }
+            }
+            // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
+            if (snoozeLabel != null && onSnooze != null) {
+                item {
+                    Button(
+                        onClick = onSnooze,
+                        enabled = !snoozing,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.pillActiveBg, contentColor = palette.pillActiveFg),
+                    ) { Text(snoozeLabel) }
+                }
+            }
+            if (reminder.canReopen && onStartReopen != null) {
+                item {
+                    Button(
+                        onClick = onStartReopen,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.pillActiveBg, contentColor = palette.pillActiveFg),
+                    ) { Text("Reopen reminder") }
+                }
+            }
+            if (history.isNotEmpty()) {
+                item { Text("Completion history", fontWeight = FontWeight.SemiBold, color = palette.foreground) }
+                itemsIndexed(history) { _, row ->
+                    Column {
+                        Text("Completed ${dateAndTime(row.completedAtMs)}", color = palette.foreground)
+                        Text("Due ${dateAndTime(row.dueAtMs)}", color = palette.secondary)
+                        if (row.skippedDates > 0) Text("Skipped dates · ${row.skippedDates}", color = palette.secondary)
+                    }
+                }
             }
         }
     }
 }
 
-private fun Modifier.calendarEventRow(
-    position: Int,
-    event: CalendarEvent,
-    placed: CalendarRowPlacement?,
-    current: () -> Boolean = { true },
-): Modifier = if (placed == null) this else onGloballyPositioned { placed(position, event, it, current) }
+// spec/app/calendar/reminderReopen.md, "Story: Review reopening the selected reminder without an alert"
+@Composable
+private fun CalendarReopenPage(
+    palette: OgCalendarPalette,
+    review: CalendarReopen,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val zone = review.zone
+    val stamp = remember(zone) { DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT) }
+    fun dateAndTime(ms: Long): String {
+        val time = Instant.ofEpochMilli(ms).atZone(zone)
+        val offset = time.offset.id.takeUnless { it == "Z" }.orEmpty()
+        return "${stamp.format(time)} (UTC$offset)"
+    }
+    val original = review.item.dueAt(zone)
+    Column(
+        modifier = Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding().navigationBarsPadding()
+            .semantics { paneTitle = "Reopen reminder" }
+            .verticalScroll(rememberScrollState())
+            .padding(start = 20.dp, top = 16.dp, end = 20.dp, bottom = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            "Reopen without an alert?",
+            modifier = Modifier.semantics { heading() },
+            fontSize = 24.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.foreground,
+        )
+        Text(review.item.title, color = palette.foreground, fontWeight = FontWeight.Medium)
+        Text("Phone time · ${zone.id}", color = palette.secondary)
+        review.item.completedAtMs?.let { Text("Completed ${dateAndTime(it)}", color = palette.secondary) }
+        if (original != review.dueAtMs) Text("Previously due ${dateAndTime(original)}", color = palette.secondary)
+        Text("Due ${dateAndTime(review.dueAtMs)}", color = palette.foreground)
+        Text("No alert", color = palette.foreground)
+        if (review.sending) {
+            Text("Saving…", modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = palette.foreground)
+        } else {
+            Button(
+                onClick = onConfirm,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.pillActiveBg, contentColor = palette.pillActiveFg),
+            ) { Text("Save without alert") }
+            TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Text("Cancel", color = palette.foreground)
+            }
+        }
+    }
+}
 
 @Composable
 private fun CalendarEventPage(
@@ -2420,9 +2636,9 @@ private fun DeleteEventDialog(
     )
 }
 
-private fun eventAccentColor(palette: OgCalendarPalette, event: CalendarEvent): Color {
-    return when (event.source) {
-        CalendarSource.AGENT, CalendarSource.GOOGLE_CLOUD -> palette.alphaBlue
-        CalendarSource.DEVICE -> palette.stripeDefault
+private fun eventAccentColor(palette: OgCalendarPalette, event: CalendarEntry): Color {
+    return when (event) {
+        is CalendarReminder -> if (event.completedAtMs == null) palette.alphaBlue else palette.muted
+        is CalendarEvent -> if (event.source == CalendarSource.DEVICE) palette.stripeDefault else palette.alphaBlue
     }
 }

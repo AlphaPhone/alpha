@@ -23,10 +23,12 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Bundle
 import android.provider.CalendarContract
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -61,12 +63,23 @@ internal class CalendarTask(application: Application) : AndroidViewModel(applica
         systemProvider = AndroidCalendarSystemProvider(application),
         widgetBroadcaster = AndroidDayWidgetBroadcaster(application),
         localEventStore = localStore,
+        requestSnooze = ::snooze,
     )
-    private var owner: ResidentSession? = null
+    var owner by mutableStateOf<ResidentSession?>(null)
+        private set
     var cloudProbe: AndroidCloudBrokerProbe? = null
         private set
 
     fun isCurrent(): Boolean = owner === agentProbe.ownerSession.value
+
+    // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
+    private suspend fun snooze(item: CalendarReminder, untilMs: Long): Boolean {
+        val session = owner ?: return false
+        val attempt = store.uiState.value.snoozing ?: return false
+        fun current() = agentProbe.ownerSession.value === session && store.uiState.value.snoozing === attempt
+        if (attempt.item !== item || attempt.untilMs != untilMs || !current()) return false
+        return requestCalendarSnooze(getApplication<Application>(), item, untilMs, session, ::current) && current()
+    }
 
     fun setSession(session: ResidentSession?) {
         if (owner === session) return
@@ -177,8 +190,9 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                     }
                 }
                 val contextSnapshot = remember(uiState, availability) {
-                    uiState.takeUnless { availability != null || it.pendingDeletion != null || it.draft?.approvalPending == true }
-                        ?.let { CalendarContextBuilder.fromState(it) }
+                    uiState.takeUnless {
+                        availability != null || it.reminderBusy || it.pendingDeletion != null || it.draft?.approvalPending == true
+                    }?.let { CalendarContextBuilder.fromState(it) }
                 }
 
                 LaunchedEffect(uiState.visibleMonth, isActivityResumed) {
@@ -186,13 +200,40 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                 }
 
                 PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot) {
-                    availability == null && task.isCurrent()
+                    availability == null && !store.uiState.value.reminderBusy && task.isCurrent()
                 }
 
-                BackHandler(enabled = uiState.draft != null || uiState.selectedEventId != null) {
+                // spec/app/calendar/reminderReopen.md, "Confirm submits only the same reviewed reminder once"
+                val session = task.agentProbe.ownerSession.collectAsState().value
+                val reopenVisit = foregroundVisit.collectAsState().value
+                val ownerVisible = session != null && reopenVisit != null && isActivityResumed && availability == null &&
+                    task.owner === session
+                fun currentReminder(): Boolean = ownerVisible && foregroundVisit.value === reopenVisit &&
+                    task.agentProbe.ownerSession.value === session && task.isCurrent() && availability == null &&
+                    uiState === store.uiState.value && uiState.selectedReminder != null &&
+                    isActivityResumed && hasWindowFocus() && !isFinishing && !isDestroyed &&
+                    AlphaCrossAppIntents.isUnlocked(this@CalendarActivity)
+                fun cancelReopen() {
+                    if (uiState.reopening?.sending == false && currentReminder()) store.cancelReopen(uiState)
+                }
+                if (uiState.reminderBusy) {
+                    DisposableEffect(Unit) {
+                        val secure = WindowManager.LayoutParams.FLAG_SECURE
+                        val added = (window.attributes.flags and secure) == 0
+                        if (added) window.addFlags(secure)
+                        onDispose { if (added) window.clearFlags(secure) }
+                    }
+                }
+
+                BackHandler(
+                    enabled = uiState.reopening != null || uiState.draft != null ||
+                        uiState.selectedEventId != null || uiState.selectedReminder != null,
+                ) {
                     when {
+                        uiState.reopening != null -> cancelReopen()
                         uiState.draft != null -> store.closeDraft()
                         uiState.selectedEventId != null -> store.closeEventDetail()
+                        uiState.selectedReminder != null -> store.closeReminder(uiState)
                     }
                 }
 
@@ -220,6 +261,37 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                         }
                     },
                     onOpenEvent = { store.openEvent(it) },
+                    onOpenReminder = { reminder ->
+                        if (isActivityResumed && task.isCurrent() && availability == null && !isFinishing &&
+                            AlphaCrossAppIntents.isUnlocked(this@CalendarActivity)
+                        ) store.openReminder(uiState, reminder)
+                    },
+                    onCloseReminder = { store.closeReminder(uiState) },
+                    onSnooze = if (ownerVisible) {
+                        {
+                            lifecycleScope.launch {
+                                if (currentReminder() && !uiState.reminderBusy) {
+                                    contextPublisher.clear()
+                                    store.snoozeReminder(uiState)
+                                }
+                            }
+                            Unit
+                        }
+                    } else null,
+                    onStartReopen = if (ownerVisible) {
+                        {
+                            if (currentReminder() && store.startReopen(uiState)) {
+                                contextPublisher.clear()
+                                currentScreen()
+                            }
+                        }
+                    } else null,
+                    onCancelReopen = ::cancelReopen,
+                    onConfirmReopen = {
+                        lifecycleScope.launch {
+                            if (currentReminder() && uiState.reopening?.sending == false) store.confirmReopen(uiState)
+                        }
+                    },
                     onCloseEventDetail = store::closeEventDetail,
                     onNewEvent = { store.openNewEventDraft() },
                     onNewEventAtHour = { date, hour ->
@@ -293,7 +365,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        store.refreshLocalCalendar()
+        if (!store.uiState.value.reminderBusy) store.refreshLocalCalendar()
         handleIntent(intent)
     }
 
@@ -324,7 +396,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
         val cloud = cloudProbe ?: return
         if (!isActivityResumed) return
         fun readFeed() {
-            if (cloud !== cloudProbe || !isActivityResumed) return
+            if (cloud !== cloudProbe || !isActivityResumed || store.uiState.value.reminderBusy) return
             feedRead?.cancel()
             feedRead = lifecycleScope.launch { store.syncRemoteSources() }
         }
@@ -340,6 +412,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
         agentOpen = null
         feedRead?.cancel()
         feedRead = null
+        store.leaveCalendar()
         store.cancelDeleteEvent()
         contextPublisher.clear()
         super.onPause()
@@ -357,7 +430,11 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
     }
 
     override fun onAppBarForegroundChanged(topResumed: Boolean) {
-        if (!topResumed) retireAvailability()
+        if (!topResumed) {
+            retireAvailability()
+            val shown = store.uiState.value
+            if (shown.reopening?.sending == false) store.cancelReopen(shown)
+        }
         foregroundVisit.value = if (topResumed) foregroundVisit.value ?: Any() else null
         currentScreen()
     }
@@ -372,7 +449,8 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
         placedEventRows.values.removeAll { !it.coordinates.isAttached }
         val frame = displayedCalendar?.takeIf {
             availability == null && isActivityResumed && foregroundVisit.value != null && task.isCurrent() && !savingDraft &&
-                it.first === store.uiState.value && it.first.pendingDeletion == null && it.first.draft?.approvalPending != true
+                it.first === store.uiState.value && !it.first.reminderBusy &&
+                it.first.pendingDeletion == null && it.first.draft?.approvalPending != true
         }?.let { (state, today) ->
             val viewport = draftViewport.value?.takeIf { (visit, coordinates) ->
                 state.draft?.visit == visit && coordinates.isAttached
@@ -423,7 +501,8 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
         return store.calendarScreenSurface(state) { matches ->
             val expected = store.uiState.value
             val pickingDay = state.state.selectedDate != expected.selectedDate && expected.panel == CalendarPanel.Closed &&
-                expected.viewMode == CalendarViewMode.DAY && expected.draft == null && expected.selectedEventId == null
+                (expected.viewMode == CalendarViewMode.DAY || expected.viewMode == CalendarViewMode.AGENDA) &&
+                expected.draft == null && expected.selectedEventId == null && expected.selectedReminder == null
             val openingEvent = state.state.canOpenVisibleEventRows() && expected.selectedEvent != null && expected.draft == null
             fun current(live: CalendarUiState) = live === expected ||
                 ((pickingDay || openingEvent) && live.navigationRevision == expected.navigationRevision)
@@ -509,6 +588,10 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
             val initial = store.uiState.value
             agentOpen = lifecycleScope.launch {
                 try {
+                    if (initial.reminderBusy) {
+                        verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                        return@launch
+                    }
                     val visit = if (verified.uri == AlphaCalendarAvailability.URI) {
                         withTimeoutOrNull(CalendarStore.COLD_OPEN_BROKER_WAIT_MS) {
                             foregroundVisit.first { it != null }
@@ -519,6 +602,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                         task.agentProbe.ownerSession.first { it != null }
                     }
                     if (session == null || !verified.matchesSession(session) || !isActivityResumed ||
+                        store.uiState.value.reminderBusy ||
                         !store.stillOnPage(initial, allowExistingDraft = verified.uri == AlphaCalendarEdit.URI)
                     ) {
                         verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
@@ -536,7 +620,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                             task.isCurrent() && task.agentProbe.ownerSession.value === session &&
                             verified.admissionCurrent(30_000L) && AlphaCrossAppIntents.isUnlocked(this@CalendarActivity) &&
                             store.uiState.value.navigationRevision == initial.navigationRevision &&
-                            store.stillOnPage(initial) && ZoneId.systemDefault() == zone
+                            !store.uiState.value.reminderBusy && store.stillOnPage(initial) && ZoneId.systemDefault() == zone
                         if (window == null || !verified.expectsReceipt || !current() ||
                             ZoneId.of(window.timeZone()).rules != zone.rules
                         ) {
@@ -572,7 +656,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                     }
                     if (verified.uri == AlphaCalendarEdit.URI && verified.admissionCurrent()) cloudProbe?.connectIfNeeded()
                     CalendarAgentOpenHandler.apply(store, verified, confirmDraft = ::confirmDraft) {
-                        isActivityResumed && task.agentProbe.ownerSession.value === session &&
+                        isActivityResumed && !store.uiState.value.reminderBusy && task.agentProbe.ownerSession.value === session &&
                             verified.admissionCurrent() && AlphaCrossAppIntents.isUnlocked(this@CalendarActivity)
                     }
                 } catch (e: CancellationException) {
@@ -583,7 +667,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
             return
         }
         val state = store.uiState.value
-        if (state.draft != null || state.pendingDeletion != null) return
+        if (state.draft != null || state.pendingDeletion != null || state.selectedReminder != null || state.reminderBusy) return
         val beginExtra = if (intent.hasExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME)) {
             intent.getLongExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, -1L)
         } else {

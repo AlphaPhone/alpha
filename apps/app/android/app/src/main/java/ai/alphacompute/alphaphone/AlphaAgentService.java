@@ -664,7 +664,7 @@ public final class AlphaAgentService extends AgentService {
   }
 
   @Override protected NotificationChannel runtimeNotificationChannel() {
-    return AlphaNotificationChannels.configureAgentStatusChannel(super.runtimeNotificationChannel());
+    return AlphaNotificationChannels.agentStatus(this, super.runtimeNotificationChannel());
   }
 
   @Override protected Notification runtimeNotification() {

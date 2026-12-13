@@ -27,8 +27,6 @@ interface ChoiceField {
   readonly choose: (choice: Choice) => void;
 }
 
-type ChoiceFill = { readonly kind: "refused" } | { readonly kind: "started"; readonly selected: () => boolean };
-
 const choiceFields = new WeakMap<HTMLButtonElement, ChoiceField>();
 const choiceReadbacks = new WeakMap<HTMLButtonElement, () => boolean>();
 
@@ -54,17 +52,30 @@ export function choiceOptionReadback(element: HTMLElement): (() => boolean) | un
   return element instanceof HTMLButtonElement ? choiceReadbacks.get(element) : undefined;
 }
 
-/** Selects the one enabled choice named in a closed chooser through its owner. Checks the committed selection after rendering. @throws {never} */
-export function fillNamedChoice(element: HTMLElement, label: string): ChoiceFill | undefined {
+/** Identifies a mounted chooser and verifies its own dialog came to the front after a press. @throws {never} */
+export function closedChoice(element: HTMLElement) {
+  if (!(element instanceof HTMLButtonElement) || !element.isConnected || element.disabled || element.getAttribute("aria-expanded") !== "false") return undefined;
+  const field = choiceFields.get(element);
+  if (field === undefined) return undefined;
+  return {
+    owner: field.owner,
+    opened: (front: Element | undefined) => front !== undefined && front.isConnected && front.matches("[data-alpha-choice-dialog][data-state='open']")
+      && element.isConnected && choiceFields.get(element)?.owner === field.owner && element.getAttribute("aria-expanded") === "true"
+      && front.id !== "" && element.getAttribute("aria-controls") === front.id && element.ownerDocument.getElementById(front.id) === front,
+  };
+}
+
+/** Prepares one enabled choice for its owner. Null refuses an invalid selection, undefined leaves other fields alone. @throws {never} */
+export function prepareNamedChoice(element: HTMLElement, label: string) {
   if (!(element instanceof HTMLButtonElement)) return undefined;
   const field = choiceFields.get(element);
   if (field === undefined) return undefined;
   const choice = choiceNamed(field.choices, label);
-  if (choice === undefined || !element.isConnected || element.disabled || element.getAttribute("aria-expanded") !== "false") return { kind: "refused" };
-  field.choose(choice);
+  if (choice === undefined || !element.isConnected || element.disabled || element.getAttribute("aria-expanded") !== "false") return null;
   return {
-    kind: "started",
-    selected: () => choiceIsDrawn(element, field.owner, choice),
+    apply: () => field.choose(choice),
+    confirmed: () => choiceIsDrawn(element, field.owner, choice),
+    waitForReadback: true as const,
   };
 }
 

@@ -126,11 +126,12 @@ lemma schedule_ensures(s: Alerts, id: int, dueAt: int, revision: int, now: int)
   ensures (inv(s) ==> canSchedule(s, id, dueAt, revision, now) ==> alwaysBannerIsRinging(schedule(s, id, dueAt, revision, now).state))
   ensures (inv(s) ==> canSchedule(s, id, dueAt, revision, now) ==> stepBannerActionClearsBanner(s, "schedule", schedule(s, id, dueAt, revision, now).state, schedule(s, id, dueAt, revision, now).out))
   ensures (inv(s) ==> canSchedule(s, id, dueAt, revision, now) ==> stepReopenRearmsScheduled(s, "schedule", schedule(s, id, dueAt, revision, now).state, schedule(s, id, dueAt, revision, now).out))
+  ensures (inv(s) ==> canSchedule(s, id, dueAt, revision, now) ==> stepCalendarSnoozeRevision(s, "schedule", schedule(s, id, dueAt, revision, now).state, schedule(s, id, dueAt, revision, now).out))
 
 {
   if inv(s) && canSchedule(s, id, dueAt, revision, now) {
     UniqueFromCounts(s.entries);
-    var entry := AlertEntry(id, dueAt, revision, AlertPhase.Scheduled, 0, 0, 0, false, kit__attempt_plan(0));
+    var entry := AlertEntry(id, dueAt, revision, AlertPhase.Scheduled, 0, 0, 0, 0, false, kit__attempt_plan(0));
     PutEntryPreserves(s.entries, entry);
     var ys := putEntry(s.entries, entry);
     CountsFromUnique(ys);
@@ -147,6 +148,7 @@ lemma cancelAlert_ensures(s: Alerts, id: int)
   ensures (inv(s) ==> canCancelAlert(s, id) ==> alwaysBannerIsRinging(cancelAlert(s, id).state))
   ensures (inv(s) ==> canCancelAlert(s, id) ==> stepBannerActionClearsBanner(s, "cancelAlert", cancelAlert(s, id).state, cancelAlert(s, id).out))
   ensures (inv(s) ==> canCancelAlert(s, id) ==> stepReopenRearmsScheduled(s, "cancelAlert", cancelAlert(s, id).state, cancelAlert(s, id).out))
+  ensures (inv(s) ==> canCancelAlert(s, id) ==> stepCalendarSnoozeRevision(s, "cancelAlert", cancelAlert(s, id).state, cancelAlert(s, id).out))
 
 {
   if inv(s) && canCancelAlert(s, id) {
@@ -172,6 +174,7 @@ lemma fire_ensures(s: Alerts, id: int, now: int)
   ensures (inv(s) ==> canFire(s, id, now) ==> alwaysBannerIsRinging(fire(s, id, now).state))
   ensures (inv(s) ==> canFire(s, id, now) ==> stepBannerActionClearsBanner(s, "fire", fire(s, id, now).state, fire(s, id, now).out))
   ensures (inv(s) ==> canFire(s, id, now) ==> stepReopenRearmsScheduled(s, "fire", fire(s, id, now).state, fire(s, id, now).out))
+  ensures (inv(s) ==> canFire(s, id, now) ==> stepCalendarSnoozeRevision(s, "fire", fire(s, id, now).state, fire(s, id, now).out))
 
 {
   if inv(s) && canFire(s, id, now) {
@@ -191,6 +194,7 @@ lemma completeFromBanner_ensures(s: Alerts, id: int, expectedRevision: int)
   ensures (inv(s) ==> canCompleteFromBanner(s, id, expectedRevision) ==> alwaysBannerIsRinging(completeFromBanner(s, id, expectedRevision).state))
   ensures (inv(s) ==> canCompleteFromBanner(s, id, expectedRevision) ==> stepBannerActionClearsBanner(s, "completeFromBanner", completeFromBanner(s, id, expectedRevision).state, completeFromBanner(s, id, expectedRevision).out))
   ensures (inv(s) ==> canCompleteFromBanner(s, id, expectedRevision) ==> stepReopenRearmsScheduled(s, "completeFromBanner", completeFromBanner(s, id, expectedRevision).state, completeFromBanner(s, id, expectedRevision).out))
+  ensures (inv(s) ==> canCompleteFromBanner(s, id, expectedRevision) ==> stepCalendarSnoozeRevision(s, "completeFromBanner", completeFromBanner(s, id, expectedRevision).state, completeFromBanner(s, id, expectedRevision).out))
 
 {
   if inv(s) && canCompleteFromBanner(s, id, expectedRevision) {
@@ -200,6 +204,7 @@ lemma completeFromBanner_ensures(s: Alerts, id: int, expectedRevision: int)
     var done := cur.(phase := AlertPhase.Completed, completed := true, revision := cur.revision + 1, attempt := kit__attempt_dispatch(kit__attempt_record(kit__attempt_plan(s.nextAttempt))));
     PutEntryPreserves(s.entries, done);
     var ys := putEntry(s.entries, done);
+    EntryOfUnique(ys, done);
     CountsFromUnique(ys);
     if s.bannerId == id {
       FirstRingingValid(ys);
@@ -216,6 +221,7 @@ lemma snoozeFromBanner_ensures(s: Alerts, id: int, expectedRevision: int, until:
   ensures (inv(s) ==> canSnoozeFromBanner(s, id, expectedRevision, until, now) ==> alwaysBannerIsRinging(snoozeFromBanner(s, id, expectedRevision, until, now).state))
   ensures (inv(s) ==> canSnoozeFromBanner(s, id, expectedRevision, until, now) ==> stepBannerActionClearsBanner(s, "snoozeFromBanner", snoozeFromBanner(s, id, expectedRevision, until, now).state, snoozeFromBanner(s, id, expectedRevision, until, now).out))
   ensures (inv(s) ==> canSnoozeFromBanner(s, id, expectedRevision, until, now) ==> stepReopenRearmsScheduled(s, "snoozeFromBanner", snoozeFromBanner(s, id, expectedRevision, until, now).state, snoozeFromBanner(s, id, expectedRevision, until, now).out))
+  ensures (inv(s) ==> canSnoozeFromBanner(s, id, expectedRevision, until, now) ==> stepCalendarSnoozeRevision(s, "snoozeFromBanner", snoozeFromBanner(s, id, expectedRevision, until, now).state, snoozeFromBanner(s, id, expectedRevision, until, now).out))
 
 {
   if inv(s) && canSnoozeFromBanner(s, id, expectedRevision, until, now) {
@@ -225,6 +231,7 @@ lemma snoozeFromBanner_ensures(s: Alerts, id: int, expectedRevision: int, until:
     var snoozed := cur.(phase := AlertPhase.Snoozed, dueAt := until, snoozedUntil := until, revision := cur.revision + 1, attempt := kit__attempt_dispatch(kit__attempt_record(kit__attempt_plan(s.nextAttempt))));
     PutEntryPreserves(s.entries, snoozed);
     var ys := putEntry(s.entries, snoozed);
+    EntryOfUnique(ys, snoozed);
     CountsFromUnique(ys);
     if s.bannerId == id {
       FirstRingingValid(ys);
@@ -241,6 +248,7 @@ lemma snoozeFromCalendar_ensures(s: Alerts, id: int, itemRevision: int, until: i
   ensures (inv(s) ==> canSnoozeFromCalendar(s, id, itemRevision, until, now) ==> alwaysBannerIsRinging(snoozeFromCalendar(s, id, itemRevision, until, now).state))
   ensures (inv(s) ==> canSnoozeFromCalendar(s, id, itemRevision, until, now) ==> stepBannerActionClearsBanner(s, "snoozeFromCalendar", snoozeFromCalendar(s, id, itemRevision, until, now).state, snoozeFromCalendar(s, id, itemRevision, until, now).out))
   ensures (inv(s) ==> canSnoozeFromCalendar(s, id, itemRevision, until, now) ==> stepReopenRearmsScheduled(s, "snoozeFromCalendar", snoozeFromCalendar(s, id, itemRevision, until, now).state, snoozeFromCalendar(s, id, itemRevision, until, now).out))
+  ensures (inv(s) ==> canSnoozeFromCalendar(s, id, itemRevision, until, now) ==> stepCalendarSnoozeRevision(s, "snoozeFromCalendar", snoozeFromCalendar(s, id, itemRevision, until, now).state, snoozeFromCalendar(s, id, itemRevision, until, now).out))
 
 {
   if inv(s) && canSnoozeFromCalendar(s, id, itemRevision, until, now) {
@@ -251,40 +259,52 @@ lemma snoozeFromCalendar_ensures(s: Alerts, id: int, itemRevision: int, until: i
       EntryOfMissing(s.entries, id);
     }
     var cur := entryOf(s.entries, id);
-    var pending := cur.(id := id, revision := if cur.revision > 0 then cur.revision else 1, requestedSnooze := until, attempt := kit__attempt_dispatch(kit__attempt_record(kit__attempt_plan(s.nextAttempt))));
+    var pending := cur.(id := id, revision := if cur.revision > 0 then cur.revision else 1, requestedSnooze := until, requestedItemRevision := itemRevision, attempt := kit__attempt_dispatch(kit__attempt_record(kit__attempt_plan(s.nextAttempt))));
     PutEntryPreserves(s.entries, pending);
     var ys := putEntry(s.entries, pending);
     CountsFromUnique(ys);
-    if s.bannerId == id {
-      EntryOfUnique(ys, pending);
-    } else if s.bannerId != 0 {
+    EntryOfUnique(ys, pending);
+    var out := snoozeFromCalendar(s, id, itemRevision, until, now).out;
+    assert out[0] in out && out[0] == StoreCalendarSnooze(id, itemRevision, until, s.nextAttempt);
+    if s.bannerId != id && s.bannerId != 0 {
       BannerKeptAfterPut(s.entries, pending, s.bannerId);
     }
   }
 }
 
 lemma calendarSnoozeSaved_ensures(s: Alerts, id: int, attemptId: int, itemRevision: int, stored: bool, confirmed: bool, known: bool)
-  ensures (inv(s) ==> canCalendarSnoozeSaved(s, id, attemptId) ==> alwaysAlertsWellFormed(calendarSnoozeSaved(s, id, attemptId, itemRevision, stored, confirmed, known).state))
-  ensures (inv(s) ==> canCalendarSnoozeSaved(s, id, attemptId) ==> alwaysBannerIsRinging(calendarSnoozeSaved(s, id, attemptId, itemRevision, stored, confirmed, known).state))
-  ensures (inv(s) ==> canCalendarSnoozeSaved(s, id, attemptId) ==> stepBannerActionClearsBanner(s, "calendarSnoozeSaved", calendarSnoozeSaved(s, id, attemptId, itemRevision, stored, confirmed, known).state, calendarSnoozeSaved(s, id, attemptId, itemRevision, stored, confirmed, known).out))
-  ensures (inv(s) ==> canCalendarSnoozeSaved(s, id, attemptId) ==> stepReopenRearmsScheduled(s, "calendarSnoozeSaved", calendarSnoozeSaved(s, id, attemptId, itemRevision, stored, confirmed, known).state, calendarSnoozeSaved(s, id, attemptId, itemRevision, stored, confirmed, known).out))
+  ensures (inv(s) ==> canCalendarSnoozeSaved(s, id, attemptId, itemRevision, stored, confirmed, known) ==> alwaysAlertsWellFormed(calendarSnoozeSaved(s, id, attemptId, itemRevision, stored, confirmed, known).state))
+  ensures (inv(s) ==> canCalendarSnoozeSaved(s, id, attemptId, itemRevision, stored, confirmed, known) ==> alwaysBannerIsRinging(calendarSnoozeSaved(s, id, attemptId, itemRevision, stored, confirmed, known).state))
+  ensures (inv(s) ==> canCalendarSnoozeSaved(s, id, attemptId, itemRevision, stored, confirmed, known) ==> stepBannerActionClearsBanner(s, "calendarSnoozeSaved", calendarSnoozeSaved(s, id, attemptId, itemRevision, stored, confirmed, known).state, calendarSnoozeSaved(s, id, attemptId, itemRevision, stored, confirmed, known).out))
+  ensures (inv(s) ==> canCalendarSnoozeSaved(s, id, attemptId, itemRevision, stored, confirmed, known) ==> stepReopenRearmsScheduled(s, "calendarSnoozeSaved", calendarSnoozeSaved(s, id, attemptId, itemRevision, stored, confirmed, known).state, calendarSnoozeSaved(s, id, attemptId, itemRevision, stored, confirmed, known).out))
+  ensures (inv(s) ==> canCalendarSnoozeSaved(s, id, attemptId, itemRevision, stored, confirmed, known) ==> stepCalendarSnoozeRevision(s, "calendarSnoozeSaved", calendarSnoozeSaved(s, id, attemptId, itemRevision, stored, confirmed, known).state, calendarSnoozeSaved(s, id, attemptId, itemRevision, stored, confirmed, known).out))
 
 {
-  if inv(s) && canCalendarSnoozeSaved(s, id, attemptId) {
+  if inv(s) && canCalendarSnoozeSaved(s, id, attemptId, itemRevision, stored, confirmed, known) {
     UniqueFromCounts(s.entries);
     EntryOfMember(s.entries, id);
     var cur := entryOf(s.entries, id);
-    var afterReceipt := cur.(requestedSnooze := 0, attempt := kit__attempt_conclude(cur.attempt, confirmed, known));
+    var afterReceipt := cur.(requestedSnooze := 0, requestedItemRevision := 0, attempt := kit__attempt_conclude(cur.attempt, confirmed, known));
     var snoozed := afterReceipt.(phase := AlertPhase.Snoozed, dueAt := cur.requestedSnooze, snoozedUntil := cur.requestedSnooze, revision := cur.revision + 1, completed := false);
     var next := if stored then snoozed else afterReceipt;
     PutEntryPreserves(s.entries, next);
     var ys := putEntry(s.entries, next);
     CountsFromUnique(ys);
+    EntryOfUnique(ys, next);
+    var out := calendarSnoozeSaved(s, id, attemptId, itemRevision, stored, confirmed, known).out;
+    if stored {
+      assert itemRevision == cur.requestedItemRevision + 1;
+      var arm := ArmCalendarSnooze(id, cur.requestedSnooze, itemRevision, attemptId);
+      assert out == (if s.bannerId == id then [ClearBanner(id), arm] else [arm]);
+      forall fx | fx in out && fx.ArmCalendarSnooze?
+        ensures fx == arm
+      {}
+    } else {
+      assert out == [];
+    }
     if stored && s.bannerId == id {
       FirstRingingValid(ys);
-    } else if s.bannerId == id {
-      EntryOfUnique(ys, next);
-    } else if s.bannerId != 0 {
+    } else if s.bannerId != id && s.bannerId != 0 {
       BannerKeptAfterPut(s.entries, next, s.bannerId);
     }
   }
@@ -295,6 +315,7 @@ lemma dismissFromBanner_ensures(s: Alerts, id: int, expectedRevision: int)
   ensures (inv(s) ==> canDismissFromBanner(s, id, expectedRevision) ==> alwaysBannerIsRinging(dismissFromBanner(s, id, expectedRevision).state))
   ensures (inv(s) ==> canDismissFromBanner(s, id, expectedRevision) ==> stepBannerActionClearsBanner(s, "dismissFromBanner", dismissFromBanner(s, id, expectedRevision).state, dismissFromBanner(s, id, expectedRevision).out))
   ensures (inv(s) ==> canDismissFromBanner(s, id, expectedRevision) ==> stepReopenRearmsScheduled(s, "dismissFromBanner", dismissFromBanner(s, id, expectedRevision).state, dismissFromBanner(s, id, expectedRevision).out))
+  ensures (inv(s) ==> canDismissFromBanner(s, id, expectedRevision) ==> stepCalendarSnoozeRevision(s, "dismissFromBanner", dismissFromBanner(s, id, expectedRevision).state, dismissFromBanner(s, id, expectedRevision).out))
 
 {
   if inv(s) && canDismissFromBanner(s, id, expectedRevision) {
@@ -304,6 +325,7 @@ lemma dismissFromBanner_ensures(s: Alerts, id: int, expectedRevision: int)
     var dismissed := cur.(phase := AlertPhase.Dismissed, revision := cur.revision + 1, attempt := kit__attempt_dispatch(kit__attempt_record(kit__attempt_plan(s.nextAttempt))));
     PutEntryPreserves(s.entries, dismissed);
     var ys := putEntry(s.entries, dismissed);
+    EntryOfUnique(ys, dismissed);
     CountsFromUnique(ys);
     if s.bannerId == id {
       FirstRingingValid(ys);
@@ -320,6 +342,7 @@ lemma syncAnswered_ensures(s: Alerts, id: int, attemptId: int, confirmed: bool, 
   ensures (inv(s) ==> canSyncAnswered(s, id, attemptId) ==> alwaysBannerIsRinging(syncAnswered(s, id, attemptId, confirmed, known)))
   ensures (inv(s) ==> canSyncAnswered(s, id, attemptId) ==> stepBannerActionClearsBanner(s, "syncAnswered", syncAnswered(s, id, attemptId, confirmed, known), []))
   ensures (inv(s) ==> canSyncAnswered(s, id, attemptId) ==> stepReopenRearmsScheduled(s, "syncAnswered", syncAnswered(s, id, attemptId, confirmed, known), []))
+  ensures (inv(s) ==> canSyncAnswered(s, id, attemptId) ==> stepCalendarSnoozeRevision(s, "syncAnswered", syncAnswered(s, id, attemptId, confirmed, known), []))
 
 {
   if inv(s) && canSyncAnswered(s, id, attemptId) {
@@ -343,6 +366,7 @@ lemma reopen_ensures(s: Alerts)
   ensures (inv(s) ==> alwaysBannerIsRinging(reopen(s).state))
   ensures (inv(s) ==> stepBannerActionClearsBanner(s, "reopen", reopen(s).state, reopen(s).out))
   ensures (inv(s) ==> stepReopenRearmsScheduled(s, "reopen", reopen(s).state, reopen(s).out))
+  ensures (inv(s) ==> stepCalendarSnoozeRevision(s, "reopen", reopen(s).state, reopen(s).out))
 
 {
   if inv(s) {
@@ -357,6 +381,7 @@ lemma reopen_ensures(s: Alerts)
       ensures ys[i].completed == s.entries[i].completed
       ensures validEntry(ys[i])
       ensures !ys[i].attempt.outcome.Sent?
+      ensures ys[i].requestedSnooze == 0 && ys[i].requestedItemRevision == 0
     {
       assert s.entries[i] in s.entries;
     }

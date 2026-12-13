@@ -172,14 +172,19 @@ function makeFakeAgentReminders(initialNowMs: number, held: readonly ReminderIte
             items: recorder.snapshot.items.map((i) => (i.id === id ? { ...i, completed: false, completedAtMs: null } : i)),
           };
         } else if (action === "restore") {
-          const item = parsed.item as ReminderItemRecord | undefined;
-          if (item) {
-            recorder.snapshot = {
-              ...recorder.snapshot,
-              version: recorder.snapshot.version + 1,
-              items: recorder.snapshot.items.map((i) => (i.id === id ? item : i)),
-            };
+          const prior = parsed.item as ReminderItemRecord | undefined;
+          const current = recorder.snapshot.items.find((item) => item.id === id);
+          if (!prior || !current || prior.id !== id || current.revision !== prior.revision + 1) {
+            return HttpClientResponse.fromWeb(request, Response.json({ error: "reminder_completion_changed" }, { status: 409 }));
           }
+          const relink = current.dueDate !== null && current.agentTaskId === null;
+          const item = { ...prior, revision: current.revision + (relink ? 2 : 1), agentTaskId: relink ? "restored-task" : current.agentTaskId };
+          recorder.snapshot = {
+            ...recorder.snapshot,
+            version: recorder.snapshot.version + 1,
+            items: recorder.snapshot.items.map((i) => (i.id === id ? item : i)),
+          };
+          return HttpClientResponse.fromWeb(request, Response.json({ item, snapshot: recorder.snapshot }));
         } else if (action === "snooze") {
           const untilMs = Number(parsed.untilMs ?? parsed.snoozedUntilMs ?? 0);
           recorder.snapshot = {
@@ -430,7 +435,22 @@ describe("Reminders full journeys", () => {
     await later(alpha, 2_000);
     await press("Undo");
     await until(alpha, runtime, RemindersMachine.Machine, (s) => s.undo.holding === "Undone" && s.write.id > prev && s.write.outcome === "Confirmed");
-    expect(storeView().snapshot.items.find((i) => i.id === recurring!.id)?.dueDate).toBe(today);
+    const restored = storeView().snapshot.items.find((i) => i.id === recurring!.id)!;
+    expect(restored).toMatchObject({ dueDate: today, revision: afterComplete.revision + 2, agentTaskId: "restored-task" });
+    expect(restored.history).toBeUndefined();
+
+    prev = await writeId();
+    await drawn(() => runtime.runPromise(toggleReminderComplete(recurring!.id)));
+    await waitConfirmedAfter(prev);
+    prev = await writeId();
+    await press("Undo");
+    await waitConfirmedAfter(prev);
+    const restores = recorder.calls.filter((call) => call.path.endsWith("/restore"));
+    expect(restores.every((call) => call.body.completionOnly === true)).toBe(true);
+    expect(restores.map((call) => (call.body.item as ReminderItemRecord).revision)).toEqual([recurring!.revision, restored.revision]);
+    expect(storeView().snapshot.items.find((i) => i.id === recurring!.id)).toMatchObject({
+      dueDate: today, revision: restored.revision + 2, agentTaskId: "restored-task",
+    });
 
     // spec/app/reminders/index.md, "Creating, updating and moving a reminder validates its list, due time and recurrence and sends one write at a time"
     prev = await writeId();
@@ -559,6 +579,26 @@ describe("Reminders full journeys", () => {
       sent: recorder.calls.some((call) => call.method === "POST" && call.path === "/api/alpha/reminders/items"),
       said: document.body.textContent?.includes("Reminders holds 200 reminders. Delete one to add another."),
     }).toEqual({ made: undefined, kept: false, sent: false, said: true });
+  });
+
+  // spec/app/reminders/index.md, "A write ends as the agent answered it, a completion the agent refused is put back and its Undo goes, and a write the agent did not confirm reads the agent's reminders again"
+  it("reads back an unconfirmed completion Undo without repeating it or claiming success", async () => {
+    const { recorder, alpha, runtime, storeView, writeId, waitConfirmedAfter } = await launchReminders(baseNow);
+    const start = await writeId();
+    const item = await runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "Return book" }));
+    await waitConfirmedAfter(start);
+    const prev = await writeId();
+    await drawn(() => runtime.runPromise(toggleReminderComplete(item!.id)));
+    await waitConfirmedAfter(prev);
+    recorder.refuseWrites = 503;
+    await press("Undo");
+    await until(alpha, runtime, RemindersMachine.Machine, (s) => s.write.outcome === "Unknown" && s.sync.status === "Loaded");
+    expect(storeView().snapshot.items.find((i) => i.id === item!.id)?.completed).toBe(true);
+    expect(document.body.textContent).toContain("Reminders couldn't confirm the change");
+    expect(document.body.textContent).not.toContain("Restored “Return book”");
+    recorder.refuseWrites = undefined;
+    await later(alpha, 5_100);
+    expect(recorder.calls.filter((call) => call.path.endsWith("/restore"))).toHaveLength(1);
   });
 
   // spec/app/reminders/index.md, "A write ends as the agent answered it, a completion the agent refused is put back and its Undo goes, and a write the agent did not confirm reads the agent's reminders again"
