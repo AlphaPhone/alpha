@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.assistant
 
 import ai.alphacompute.nativeapp.common.ui.ownerTextField
+import ai.alphacompute.nativeapp.common.ui.ExpandedComposerMinHeight
 import ai.alphacompute.nativeapp.common.ui.rememberComposerInput
 import ai.alphacompute.ipc.HostedInference
 import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
@@ -30,6 +31,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -318,7 +320,7 @@ internal fun AssistantScreen(
     LaunchedEffect(
         searchOpen,
         page,
-        activeTurns.size,
+        activeTurns.lastOrNull()?.id,
         uiState.isSending,
         uiState.lastError,
         uiState.activeThreadId,
@@ -903,13 +905,14 @@ private fun AssistantTurnBlock(
     onActionComplete: () -> Unit,
 ) {
     val context = LocalContext.current
-    val parsed = remember(turn.text) { AssistantRichTextParser.parse(turn.text, streaming = false) }
+    val parsed = remember(turn.text, turn.calendarText) { turn.replyContent() }
     val codeBg = MaterialTheme.colorScheme.surfaceContainerHigh
     val codeFg = MaterialTheme.colorScheme.onSurface
     val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
     val linkColor = MaterialTheme.colorScheme.primary
-    val formattedText = remember(parsed.displayMarkdown, codeBg, codeFg, mutedColor, linkColor) {
-        AssistantRichTextParser.buildMarkdownAnnotatedString(
+    val formattedText = remember(parsed.displayMarkdown, turn.calendarText, codeBg, codeFg, mutedColor, linkColor) {
+        if (turn.calendarText) androidx.compose.ui.text.AnnotatedString(turn.text)
+        else AssistantRichTextParser.buildMarkdownAnnotatedString(
             markdown = parsed.displayMarkdown,
             codeBgColor = codeBg,
             codeTextColor = codeFg,
@@ -1289,7 +1292,7 @@ private fun InferenceDisclosure(provider: HostedInference?) {
 }
 
 @Composable
-private fun AssistantBottomDock(
+internal fun AssistantBottomDock(
     navigation: AssistantScreenNavigation,
     uiState: AssistantUiState,
     onComposerChange: (String) -> Unit,
@@ -1326,45 +1329,6 @@ private fun AssistantBottomDock(
         ) {
             if (!uiState.isVoiceSheetOpen) {
                 val notice = uiState.attachmentNotice
-                if (!notice.isNullOrBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = notice,
-                                modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            IconButton(
-                                onClick = onDismissAttachmentNotice,
-                                modifier = Modifier.size(48.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Dismiss notice",
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (uiState.attachedScreenshots.isNotEmpty()) {
-                    AssistantScreenshotStrip(
-                        attachments = uiState.attachedScreenshots,
-                        onRemove = onRemoveScreenshot,
-                    )
-                }
-
                 val quote = uiState.replyingToTurn?.let { turn ->
                     if (turn.author == TurnAuthor.ASSISTANT) {
                         AssistantRichTextParser.toPlainText(turn.text)
@@ -1373,35 +1337,86 @@ private fun AssistantBottomDock(
                         turn.text
                     }
                 }
-                if (!quote.isNullOrBlank()) {
-                    AssistantComposerContextBar(
-                        label = quote,
-                        removeContentDescription = "Remove quote",
-                        showAccentStripe = true,
-                        onRemove = onClearReplyQuote,
-                    )
-                } else if (uiState.editingTurn != null) {
-                    AssistantComposerContextBar(
-                        label = "Editing to send again",
-                        removeContentDescription = "Stop editing",
-                        showAccentStripe = false,
-                        onRemove = onCancelEditing,
-                    )
+                if (!notice.isNullOrBlank() || uiState.attachedScreenshots.isNotEmpty() ||
+                    !quote.isNullOrBlank() || uiState.editingTurn != null
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (!notice.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = notice,
+                                        modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    IconButton(
+                                        onClick = onDismissAttachmentNotice,
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Dismiss notice",
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (uiState.attachedScreenshots.isNotEmpty()) {
+                            AssistantScreenshotStrip(
+                                attachments = uiState.attachedScreenshots,
+                                onRemove = onRemoveScreenshot,
+                            )
+                        }
+
+                        if (!quote.isNullOrBlank()) {
+                            AssistantComposerContextBar(
+                                label = quote,
+                                removeContentDescription = "Remove quote",
+                                showAccentStripe = true,
+                                onRemove = onClearReplyQuote,
+                            )
+                        } else if (uiState.editingTurn != null) {
+                            AssistantComposerContextBar(
+                                label = "Editing to send again",
+                                removeContentDescription = "Stop editing",
+                                showAccentStripe = false,
+                                onRemove = onCancelEditing,
+                            )
+                        }
+                    }
                 }
 
-                AssistantBottomComposer(
-                    navigation = navigation,
-                    editorVisit = uiState.editorVisit,
-                    value = uiState.composerText,
-                    hasAttachments = uiState.attachedScreenshots.isNotEmpty(),
-                    attachEnabled = uiState.canOpenAttachments,
-                    rightAction = uiState.composerRightAction,
-                    onValueChange = onComposerChange,
-                    onOpenAttachSheet = onOpenAttachSheet,
-                    onSend = onSend,
-                    onStopSending = onStopSending,
-                    onStartVoice = onStartVoice,
-                )
+                BoxWithConstraints {
+                    AssistantBottomComposer(
+                        compact = maxHeight < ExpandedComposerMinHeight,
+                        navigation = navigation,
+                        editorVisit = uiState.editorVisit,
+                        value = uiState.composerText,
+                        hasAttachments = uiState.attachedScreenshots.isNotEmpty(),
+                        attachEnabled = uiState.canOpenAttachments,
+                        rightAction = uiState.composerRightAction,
+                        onValueChange = onComposerChange,
+                        onOpenAttachSheet = onOpenAttachSheet,
+                        onSend = onSend,
+                        onStopSending = onStopSending,
+                        onStartVoice = onStartVoice,
+                    )
+                }
             } else {
                 InlineVoiceStrip(
                     voicePhase = uiState.voicePhase,
@@ -1470,6 +1485,7 @@ private fun AssistantComposerContextBar(
 
 @Composable
 internal fun AssistantBottomComposer(
+    compact: Boolean,
     navigation: AssistantScreenNavigation,
     value: String,
     hasAttachments: Boolean,
@@ -1535,7 +1551,8 @@ internal fun AssistantBottomComposer(
                     value = input.value,
                     onValueChange = input.change,
                     decorationBox = { field -> AssistantFieldTarget(field) },
-                    maxLines = 4,
+                    singleLine = compact,
+                    maxLines = if (compact) 1 else 4,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                         color = MaterialTheme.colorScheme.onSurface,
                     ),

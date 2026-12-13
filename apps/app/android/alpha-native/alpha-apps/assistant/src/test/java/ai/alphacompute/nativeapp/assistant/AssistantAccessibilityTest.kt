@@ -16,6 +16,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.ViewModelProvider
@@ -30,6 +31,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h640dp-mdpi")
@@ -161,6 +163,51 @@ class AssistantAccessibilityTest {
         }
     }
 
+    // spec/app/assistant/dock.md, "The composer sits on the bottom of the canvas frame, which ends at the keyboard while it covers the composer, and is never lifted again"
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aShortWindowKeepsSendReachableWithALongDraftAndAttachmentNotice() {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val screen = ComposeView(controller.get())
+            controller.get().setContentView(screen)
+            val draft = "Please check the list of items before confirming. ".repeat(8)
+            val state = AssistantUiState(composerText = draft, attachmentNotice = "Please retry this attachment. ".repeat(12))
+            val navigation = AssistantScreenNavigation({ state }, {}, { _, _ -> false }, { true }, { null }, {})
+            val sent = mutableListOf<String>()
+            screen.setContent {
+                AssistantBottomDock(
+                    navigation = navigation, uiState = state, onComposerChange = { error("Resizing edited the draft") },
+                    onRemoveScreenshot = {}, onDismissAttachmentNotice = {}, onClearReplyQuote = {},
+                    onCancelEditing = {}, onOpenAttachSheet = {}, onSend = { sent.add(state.composerText) },
+                    onStopSending = {}, onStartVoice = {}, onToggleSpeakerMuted = {}, onToggleVoiceMicMuted = {},
+                    onStopVoice = {},
+                )
+            }
+            for (height in listOf(560, 150, 560)) {
+                screen.measure(
+                    View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+                )
+                screen.layout(0, 0, 320, height)
+                val nodes = (screen.getChildAt(0) as ViewRootForTest).semanticsOwner.rootSemanticsNode.walk()
+                fun control(label: String) = nodes.single {
+                    it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf(label)
+                }
+                val editor = control("Message Alpha")
+                assertEquals(draft, editor.config[SemanticsProperties.EditableText].text)
+                val layout = mutableListOf<TextLayoutResult>()
+                assertTrue(editor.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layout))
+                assertEquals(height == 150, layout.single().lineCount == 1)
+                val send = control("Send")
+                val bounds = send.touchBoundsInRoot
+                assertTrue("$bounds", bounds.height >= 48 && bounds.top >= 0 && bounds.bottom <= height)
+                assertTrue(!bounds.overlaps(editor.touchBoundsInRoot))
+                if (height == 150) assertTrue(send.config[SemanticsActions.OnClick].action!!.invoke())
+            }
+            assertEquals(listOf(draft), sent)
+        }
+    }
+
     @Test
     fun compactScreenExposesDistinctEditableFieldsAndAccessibleSearchAndVoiceControls() {
         Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
@@ -175,6 +222,7 @@ class AssistantAccessibilityTest {
                         onPrevious = { actions.add("previous") }, onNext = { actions.add("next") }, onClose = {},
                     )
                     AssistantBottomComposer(
+                        compact = false,
                         navigation = navigation, value = "", hasAttachments = false, attachEnabled = true,
                         rightAction = ComposerRightAction.MIC, onValueChange = {}, onOpenAttachSheet = {},
                         onSend = {}, onStopSending = {}, onStartVoice = { actions.add("start") },

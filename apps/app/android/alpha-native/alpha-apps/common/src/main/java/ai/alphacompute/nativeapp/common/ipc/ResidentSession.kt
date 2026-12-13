@@ -25,6 +25,8 @@ class ResidentSession private constructor(
 ) {
     private val provider = MutableStateFlow<HostedInference?>(null)
     val inferenceProvider = provider.asStateFlow()
+    private val calendarRevision = MutableStateFlow(0L)
+    val calendarCompletionRevision = calendarRevision.asStateFlow()
 
     companion object {
         private val ownerPattern = Regex("[0-9a-f]{64}")
@@ -50,6 +52,10 @@ class ResidentSession private constructor(
                 ResidentSession(owner, epoch, loopback, draftVisit)
             }
             session.provider.value = HostedInference.fromId(json.opt("inferenceProvider") as? String)
+            val revision = json.opt("calendarCompletionRevision")
+            if (revision is Long || revision is Int) {
+                (revision as Number).toLong().takeIf { it > 0 }?.let { session.calendarRevision.value = it }
+            }
             return session
         }
     }
