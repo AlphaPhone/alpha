@@ -7694,19 +7694,23 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void toggleVoiceMic() {
+        if (voiceConnecting) return;
         if (voicePaused) chatClient.resumeVoiceCapture();
         else if (voiceListening) chatClient.pauseVoiceCapture();
         else if (voiceSpeaking) chatClient.interruptSpeechAndListen();
     }
 
+    // spec/app/voice/index.md, "Mute turns the microphone off and discards what was said and not yet sent, and unmuting opens it again only where Alpha listens"
     private void configureVoiceMic(ImageButton button) {
-        boolean enabled = voicePaused || voiceListening || voiceSpeaking;
-        button.setEnabled(enabled);
-        button.setImageResource(voicePaused || !enabled ? R.drawable.ic_alpha_lucide_mic_off : R.drawable.ic_alpha_lucide_mic);
-        button.setContentDescription(voicePaused ? "Unmute microphone" : voiceListening ? "Mute microphone"
+        boolean held = !voicePaused && !voiceListening && !voiceSpeaking;
+        button.setEnabled(!voiceConnecting && !held);
+        button.setAlpha(voiceConnecting ? 0.35f : 1f);
+        button.setImageResource(voicePaused || held ? R.drawable.ic_alpha_lucide_mic_off : R.drawable.ic_alpha_lucide_mic);
+        button.setContentDescription(voiceConnecting ? "Microphone status unconfirmed"
+            : voicePaused ? "Unmute microphone" : voiceListening ? "Mute microphone"
             : voiceSpeaking ? "Interrupt reply and listen" : "Microphone paused while Alpha responds");
         button.setImageTintList(ColorStateList.valueOf(
-            voicePaused || !enabled ? activePalette.voicePaused() : activePalette.ink()));
+            voicePaused || held ? activePalette.voicePaused() : activePalette.ink()));
     }
 
     private String voicePhaseLabel() {

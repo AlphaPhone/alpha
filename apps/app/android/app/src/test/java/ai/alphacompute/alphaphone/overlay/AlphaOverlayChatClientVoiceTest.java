@@ -3566,6 +3566,8 @@ public final class AlphaOverlayChatClientVoiceTest {
             main.idleFor(Duration.ofMillis(400));
             var root = overlay.debugSheetWindowRoot();
             var wave = root.findViewById(R.id.alpha_overlay_voice_waveform);
+            var mic = root.findViewById(R.id.alpha_overlay_voice_pause);
+            var stop = root.findViewById(R.id.alpha_overlay_voice_stop);
             android.widget.EditText composer = root.findViewById(R.id.alpha_overlay_input);
             android.widget.TextView phase = ReflectionHelpers.getField(overlay, "sheetVoiceLabel");
             assertTrue(client.speakText("The answer is twenty-eight."));
@@ -3576,10 +3578,17 @@ public final class AlphaOverlayChatClientVoiceTest {
             main.idleFor(Duration.ofMillis(32));
             assertEquals("Connecting", phase.getText());
             assertFalse(wave.isEnabled());
+            assertFalse(mic.isEnabled());
+            assertEquals("Microphone status unconfirmed", mic.getContentDescription());
+            assertTrue(stop.isShown() && stop.isEnabled());
+            mic.performClick();
+            assertFalse(client.isVoicePaused());
             assertNull(token.get());
             release.get().accept(new JSONObject());
             assertEquals("Listening", phase.getText());
             assertTrue(wave.isEnabled());
+            assertTrue(mic.isEnabled());
+            assertEquals("Mute microphone", mic.getContentDescription());
             var partial = new JSONObject().put("turnId", "second").put("text", "and what");
             var event = new JSONObject().put("captureId", token.get()).put("soFar", partial);
             client.handleSpeechEvent("liveCaptureTranscript", event, 1);
@@ -3590,12 +3599,24 @@ public final class AlphaOverlayChatClientVoiceTest {
             client.handleSpeechEvent("liveCaptureTranscript", event, 2);
             assertEquals("and what is twice that", bubble.getText());
             assertTrue(composer.getText().toString().isEmpty());
-            assertTrue(root.findViewById(R.id.alpha_overlay_voice_stop).performClick());
+            assertTrue(stop.performClick());
             client.handleSpeechEvent("liveCaptureTranscript", event, 3);
             assertFalse(bubble.isShown());
             assertFalse(client.isVoiceActivityActive());
             assertTrue(client.recorderReleased());
             assertTrue(composer.getText().toString().isEmpty());
+
+            token.set(null);
+            release.set(null);
+            assertTrue(client.speakText("A reply the owner stops."));
+            main.idleFor(Duration.ofMillis(32));
+            assertTrue(wave.performClick());
+            assertFalse(mic.isEnabled());
+            assertTrue(stop.performClick());
+            release.get().accept(new JSONObject());
+            assertNull(token.get());
+            assertFalse(client.isVoiceActivityActive());
+            assertTrue(client.recorderReleased());
 
             var local = session.new CoreAssistVisit();
             for (var visit : List.of(local, session.new CoreAssistVisit())) {
@@ -3621,11 +3642,17 @@ public final class AlphaOverlayChatClientVoiceTest {
                 ReflectionHelpers.setField(session, "coreAssistVisit", null);
                 overlay.endAssist(visit);
                 assertFalse(overlay.isSheetExpanded());
+                if (!assistant) {
+                    var dock = overlay.debugRootView();
+                    assertFalse(dock.findViewById(R.id.alpha_overlay_pause).isEnabled());
+                    assertTrue(dock.findViewById(R.id.alpha_overlay_cancel_control).isEnabled());
+                }
                 release.get().accept(new JSONObject());
                 main.idleFor(Duration.ofMillis(32));
                 assertEquals(!assistant, token.get() != null);
                 assertEquals(!assistant, client.recorderStarted());
                 assertEquals(!assistant, client.isVoiceActivityActive());
+                if (!assistant) assertTrue(overlay.debugRootView().findViewById(R.id.alpha_overlay_pause).isEnabled());
                 client.stopActiveVoiceSession();
                 assertTrue(client.recorderReleased());
             }
