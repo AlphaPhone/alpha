@@ -376,6 +376,23 @@ public final class AlphaSignalBridgeTest {
         assertFalse(history.body.contains(key));
         assertTrue(history.body.contains("Synthetic fixture"));
         assertEquals(handle, new JSONObject(history.body).getString("chatId"));
+        long shown = 1_733_600_001_000L;
+        store.recordMessage(key, "group", null, null, null, "later", "member", "Reader", "inbound",
+            "Arrived after the preview", shown + 1, false);
+        String wrong = new JSONObject().put("chat", handle).put("upTo", "other:last:" + shown).toString();
+        RawReply refused = sendRaw(session.port(), buildHttp("POST", "/read", host, auth, null, wrong));
+        assertEquals(400, refused.status);
+        assertEquals(2, store.findChat(key).unreadCount());
+        String mark = new JSONObject().put("chat", handle).put("upTo", handle + ":last:" + shown).toString();
+        RawReply read = sendRaw(session.port(), buildHttp("POST", "/read", host, auth, null, mark));
+        assertEquals(200, read.status);
+        assertFalse(read.body.contains(key));
+        var receipt = new JSONObject(read.body);
+        assertEquals(handle, receipt.getString("chatId"));
+        assertEquals(shown, receipt.getLong("readUpTo"));
+        assertEquals(1, receipt.getInt("marked"));
+        assertEquals(1, receipt.getInt("unread"));
+        assertEquals(1, store.findChat(key).unreadCount());
         assertEquals("direct", engine.resolveClientChat("direct"));
         assertEquals(key, store.findChat(key).id());
         var reply = new JSONObject().put("chatId", key).put("text", "Synthetic fixture");
