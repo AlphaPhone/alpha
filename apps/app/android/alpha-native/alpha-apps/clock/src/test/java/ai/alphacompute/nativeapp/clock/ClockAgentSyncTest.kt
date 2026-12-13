@@ -1332,6 +1332,38 @@ class ClockAgentSyncTest {
 
     // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
     @Test
+    fun repeatedInactiveSnapshotsCancelEachDeadlineOnceAndRecheckOnRestart() = runTest {
+        val now = 1_765_240_100_000L
+        val disk = InMemoryClockPersistence()
+        val scheduler = TrackingScheduler()
+        var ringing = true
+        val probe = FakeClockBrokerProbe { frame ->
+            val phase = if (ringing) "ringing" else "idle"
+            val alarm = """{"id":"alarm","hour":7,"minute":0,"phase":"$phase","enabled":$ringing,"fireAtMs":$now}"""
+            val timer = if (ringing) {
+                """{"id":"tea","durationMs":60000,"status":"ringing","endAtMs":$now,"ringStartedAtMs":$now}"""
+            } else {
+                """{"id":"tea","durationMs":60000,"status":"ready"}"""
+            }
+            val body = """{"version":2,"alarms":[$alarm],"timers":[$timer],"world":[]}"""
+            BrokerResponseFrame(frame.callId, 200, body)
+        }
+        fun open() = ClockStore(disk, scheduler, wallClockMs = { now }, agentClient = ClockAgentClient(probe))
+        val store = open()
+        assertTrue(store.syncWithAgent())
+        assertTrue(store.uiState.value.alarms.single().isRinging)
+        assertEquals(TimerStatus.RINGING, store.uiState.value.timers.single().status)
+        ringing = false
+        repeat(3) { assertTrue(store.syncWithAgent()) }
+        assertEquals(listOf("alarm"), scheduler.canceledAlarms)
+        assertEquals(listOf("tea"), scheduler.canceledTimers)
+        assertTrue(open().syncWithAgent())
+        assertEquals(listOf("alarm", "alarm"), scheduler.canceledAlarms)
+        assertEquals(listOf("tea", "tea"), scheduler.canceledTimers)
+    }
+
+    // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
+    @Test
     fun remoteDismissStopsPlaybackAndOldAlarmsSettleWithoutSilencingTimers() = runTest {
         val nowMs = 1_765_240_100_000L
         val staleMs = nowMs - ClockStore.MAX_RINGING_AGE_MS - 60_000L

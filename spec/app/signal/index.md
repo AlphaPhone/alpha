@@ -99,6 +99,30 @@ pure def signalChatBehind(listed: int, shown: int): bool = listed > shown
 pure def lawSignalReadsAgainOnlyForNewer(listed: int, shown: int): bool = signalChatBehind(listed, shown) implies listed > shown
 ```
 
+### Marking through the displayed message leaves later arrivals unread
+
+The Android bridge marks incoming messages through the requested
+timestamp, inclusive. It accepts a positive timestamp or a list preview
+for that same chat. A missing, invalid or mismatched cutoff changes
+nothing. The reply identifies the chat and cutoff and counts both the messages
+newly marked and the unread messages left by that same update. Repeating
+a request without new arrivals marks nothing more. Sending a read
+receipt to the other person remains subject to the owner's privacy choice.
+
+```quint
+pure def signalStillUnread(unread: bool, received: int, through: int): bool =
+  unread and (through <= 0 or received > through)
+
+pure def lawSignalReadKeepsLaterMessages(unread: bool, received: int, through: int): bool =
+  (through <= 0 or received > through) implies (signalStillUnread(unread, received, through) == unread)
+
+pure def lawSignalReadClearsThroughOnce(unread: bool, received: int, through: int): bool = {
+  val left = signalStillUnread(unread, received, through)
+  ((through > 0 and received <= through) implies not(left)) and
+    (signalStillUnread(left, received, through) == left)
+}
+```
+
 ### A search goes to the agent once typing pauses, and clearing it shows the chats at once
 
 Signal waits for the [typing pause](../../kit/read.md) before querying the

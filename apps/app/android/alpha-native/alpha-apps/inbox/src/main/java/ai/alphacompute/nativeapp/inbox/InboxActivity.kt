@@ -224,7 +224,13 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                     onRestore = { id -> sessionScope.launch { store.restoreMessage(id) } },
                     onUndoAction = { sessionScope.launch { store.undoLastAction() } },
                     onClearPendingUndo = store::clearPendingUndo,
-                    onMarkUnread = { id -> sessionScope.launch { store.markReadState(id, unread = true) } },
+                    onToggleRead = {
+                        sessionScope.launch {
+                            if (isActivityResumed && !covered && activeSession === session &&
+                                session === agentTransport.ownerSession.value
+                            ) store.toggleRead(uiState)
+                        }
+                    },
                     onDownloadAttachment = { msgId, att ->
                         sessionScope.launch { store.downloadAttachment(msgId, att) }
                     },

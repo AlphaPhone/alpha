@@ -1554,6 +1554,30 @@ class OverlayStateTest {
         assertFalse(stoppedHud.canStop)
     }
 
+    // spec/app/assistant/chats.md, "The conversation showing, and the one a fork came from, are remembered through a restart and read again"
+    @Test
+    fun editingFirstTurnKeepsFreshDestinationAndOriginalAcrossFailureAndReopen() {
+        val backing = InMemoryOverlayStore()
+        val store = OverlayReceiptStore(backing)
+        val turns = listOf(AssistTurn(1, "Question", emptyList(), "Answer"))
+        val original = OverlayReceiptStore.SavedConversation("original", turns)
+        store.saveTurns(turns, "fork", original)
+        val editing = AssistSheetReducer.startEditingTurn(AssistSheetState(turns = turns), 1)
+        val pending = AssistSheetReducer.beginSubmission(editing, "Private replacement")
+            as AssistSheetReducer.Submission.Broker
+        val fresh = OverlayReceiptStore.SavedConversation(null, emptyList(), original)
+        store.saveFresh(pending.state.turns, original)
+        assertEquals(fresh, OverlayReceiptStore(backing).loadConversation())
+        val failed = AssistSheetReducer.failSubmission(pending.state, pending.turnId, "Delivery unknown", canRetry = false)
+        store.saveTurns(failed.turns)
+        assertEquals(fresh, OverlayReceiptStore(backing).loadConversation())
+        assertFalse(requireNotNull(backing.getString(OverlayReceiptStore.KEY_RECENT_TURNS_JSON)).contains("Private replacement"))
+        store.saveTurns(original.turns, original.id)
+        assertEquals(original, OverlayReceiptStore(backing).loadConversation())
+        store.clear()
+        assertNull(OverlayReceiptStore(backing).loadConversation())
+    }
+
     @Test
     fun receiptStore_persistsAndHydratesRecentToolReceiptsWithAntiSlopSanitization() {
         val backing = InMemoryOverlayStore()

@@ -2195,7 +2195,7 @@ public final class SignalClientEngine {
             if (acct == null || !acct.isLinked()) {
                 throw new BridgeException(409, "Conflict", "NOT_LINKED", "Signal account is not linked");
             }
-            int marked = store.markChatRead(chatId, upToTimestamp);
+            var receipt = store.markChatReadWithReceipt(chatId, upToTimestamp);
             if (store.privacy().readReceipts() && upToTimestamp > 0L) {
                 AuthenticatedChatConnection conn = authConnection;
                 SignalEncryptedStore.ChatRecord chat = store.findChat(chatId);
@@ -2216,7 +2216,8 @@ public final class SignalClientEngine {
                     }
                 }
             }
-            return new JSONObject().put("ok", true).put("chatId", chatId).put("marked", marked);
+            return new JSONObject().put("ok", true).put("chatId", chatId)
+                .put("readUpTo", upToTimestamp).put("marked", receipt.marked()).put("unread", receipt.unread());
         }
 
         @Override public JSONObject sendTyping(String chatId, boolean typing) throws BridgeException, JSONException {

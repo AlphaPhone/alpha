@@ -34,6 +34,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -290,12 +291,14 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                     WindowCompat.getInsetsController(window, window.decorView)
                         .isAppearanceLightNavigationBars = usesLightSurface
                 }
+                val canReconnect by agentClient.canReconnect.collectAsState()
                 val editorOwner = owner
                 val lastTurn = sheetState.turns.lastOrNull()
                 val pendingTurn = lastTurn?.takeIf { it.isPending }
                 AssistSheetScreen(
                     state = sheetState,
                     editorVisit = editorOwner,
+                    onReconnect = if (canReconnect) ::reconnect else null,
                     onComposerChanged = { text ->
                         if (owner === editorOwner && editorOwner === agentClient.ownerSession.value) {
                             sheetState = ownerComposer.edit(sheetState, text, editorOwner, agentClient.conversationId)
@@ -524,6 +527,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        agentClient.pauseRecovery()
         voiceEntry.retire()
         topResumed = false
         ownerComposer.leaveForeground(isCurrentOwner())
@@ -797,11 +801,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         sheetState = forked.copy(hasOriginal = true)
         val persistable = forked.turns.filter { !it.isPending && !it.isError && !it.isLocal }
         historyForFreshConversation = persistable
-        if (persistable.isNotEmpty()) {
-            receiptStore?.saveTurns(persistable, original = originalChat)
-        } else {
-            receiptStore?.clear()
-        }
+        receiptStore?.saveFresh(persistable, originalChat)
     }
 
     private fun handleReadAloudToggle(turnId: Int) {
@@ -946,6 +946,19 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
     }
 
+    // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
+    private fun reconnect() {
+        if (!resumed || !topResumed || !hasWindowFocus() || isFinishing || isDestroyed ||
+            owner != null || agentClient.ownerSession.value != null || !agentClient.canReconnect.value ||
+            !AlphaCrossAppIntents.isUnlocked(this)
+        ) return
+        voiceEntry.retire()
+        requestingMic = false
+        keepLaunchDraft()
+        retireEmail()
+        agentClient.reconnect()
+    }
+
     private fun requireOwner(): Boolean {
         if (isCurrentOwner()) return true
         sheetState = sheetState.copy(statusMessage = "Reconnect to Alpha before continuing.")
@@ -1022,11 +1035,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             agentClient.resetConversation()
             val rewoundPersistable = pendingState.turns.filter { !it.isPending && !it.isError && !it.isLocal }
             historyForFreshConversation = rewoundPersistable
-            if (rewoundPersistable.isEmpty()) {
-                receiptStore?.clear()
-            } else {
-                receiptStore?.saveTurns(rewoundPersistable, original = originalChat)
-            }
+            receiptStore?.saveFresh(rewoundPersistable, originalChat)
         }
         val seededHistory = historyForFreshConversation
         val resolvedPrompt = seededHistory
@@ -1070,8 +1079,6 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                     agentClient.conversationId.takeIf { historyForFreshConversation == null },
                     originalChat,
                 )
-            } else if (wasEditing) {
-                receiptStore?.clear()
             }
         }
     }

@@ -672,12 +672,14 @@ public final class AlphaSignalBridge {
                 }
                 JSONObject req = parseRequiredJson(body);
                 if (req == null) return Reply.fail(400, "Bad Request", "MALFORMED_JSON", "JSON object body required");
-                String chatId = resolveClientChat(firstNonBlank(req.optString("chatId", ""), req.optString("chat", "")));
-                long upTo = req.optLong("upTo", req.optLong("timestamp", 0L));
-                if (chatId.isEmpty() || containsControlChar(chatId)) {
-                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "chatId is required");
+                String chatId = firstNonBlank(req.optString("chatId", ""), req.optString("chat", ""));
+                String target = req.optString(req.has("upTo") ? "upTo" : "timestamp", "");
+                String preview = chatId + ":last:";
+                long upTo = parseLongQuery(target.startsWith(preview) ? target.substring(preview.length()) : target, 0L);
+                if (chatId.isEmpty() || containsControlChar(chatId) || upTo <= 0L) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "chatId and a positive read timestamp are required");
                 }
-                return Reply.ok(backend.markRead(chatId, upTo));
+                return Reply.ok(backend.markRead(resolveClientChat(chatId), upTo));
             }
             if ("/typing".equals(path)) {
                 if (!"POST".equals(method)) {

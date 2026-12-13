@@ -208,10 +208,57 @@ function callBarWords(call) {
   return `On call · ${fmtClock(call.seconds)}`;
 }
 
-function currentRing(S, el) {
+function standaloneCall(S) {
   const call = S.comms.call;
-  return S.assistantDetent === "Sheet" && P.COMMS_VIEWS.has(S.view) &&
+  return P.nativeSuite && S.view === "Phone" && S.assistantDetent === "Bar" &&
+    S.comms.phoneDetails.phoneAlpha && call?.phase !== "Ended" ? call : null;
+}
+
+function shownCall(S, el) {
+  const call = S.comms.call;
+  if (!call || call.phase === "Ended" || (el.dataset.id && call.id !== el.dataset.id)) return null;
+  if (el.dataset.phase && (!standaloneCall(S)?.expanded || call.phase !== el.dataset.phase)) return null;
+  return call;
+}
+
+function currentRing(S, el) {
+  const call = shownCall(S, el);
+  return (standaloneCall(S)?.expanded || (S.assistantDetent === "Sheet" && P.COMMS_VIEWS.has(S.view))) &&
     call?.phase === "Incoming" && call.emergency === false && call.id === el.dataset.id;
+}
+
+function renderStandaloneCall(S, call) {
+  const incoming = call.phase === "Incoming";
+  const held = call.phase === "Held";
+  const attrs = { "data-id": call.id, "data-phase": call.phase };
+  const control = (label, glyph, act, pressed) => ui.button({
+    label, icon: glyph, act, id: act, variant: "secondary",
+    attrs: { ...attrs, "aria-pressed": pressed === undefined ? undefined : String(pressed) },
+  });
+  return `<div class="view-layer phone-call-view" data-proto-id="view-phone" data-screen-withheld>
+    <section class="phone-live" data-proto-id="phone-call-controls" aria-label="${incoming ? "Incoming call" : "Ongoing call"}">
+      <div class="phone-live-caller" data-keep-scroll data-proto-id="phone-caller">
+        ${svgAvatar(initialsOf(call.name), 210, "avatar avatar-lg")}
+        <span class="tabular">${esc(callBarWords(call))}</span>
+        <h1>${esc(call.name)}</h1>
+        ${call.name !== call.number ? `<span>${esc(call.number)}</span>` : ""}
+      </div>
+      <div class="phone-live-actions">
+        ${incoming ? "" : `<div class="phone-live-tools">
+          ${control("Mute", call.muted ? "micOff" : "mic", "call-toggle-mute", call.muted)}
+          ${control("Speaker", "volume", "call-toggle-speaker", call.speaker)}
+          ${control("Notes", "notes", "call-notes")}
+        </div>`}
+        <div class="phone-live-buttons">
+          ${incoming || held ? ui.iconBtn({ icon: "phone", variant: "dial", ariaLabel: held ? "Resume call" : "Answer call",
+            act: held ? "call-resume" : "call-answer", attrs, id: held ? "call-resume-btn" : "call-answer-btn" }) : ""}
+          ${ui.iconBtn({ icon: "phoneOff", variant: "danger", ariaLabel: incoming ? "Decline call" : "End call",
+            act: incoming ? "call-decline" : "call-end", attrs, id: incoming ? "call-decline-btn" : "call-stage-hangup" })}
+        </div>
+      </div>
+    </section>
+    ${renderCommsBar(S, { value: S.comms.phoneAsk || "", inputKey: "phone-ask", enterAct: "phone-ask" })}
+  </div>`;
 }
 
 function renderCallStrip(S, stage = false) {
@@ -220,6 +267,18 @@ function renderCallStrip(S, stage = false) {
   const isComms = P.COMMS_VIEWS.has(S.view);
   if (stage && !isComms) return "";
   if (!stage && isComms) return "";
+  if (standaloneCall(S)) {
+    if (call.expanded) return "";
+    return `<div class="call-strip-stage" data-screen-withheld>
+      <div class="call-strip">
+        <button type="button" class="call-strip-main" data-act="call-toggle-stage" data-id="${esc(call.id)}"
+          aria-label="Return to call" data-proto-id="phone-stage-return">
+          ${icon("phone", "ico-sm")}<span class="truncate">${esc(call.name)} · ${esc(callBarWords(call))}</span>
+          <span>Return</span>
+        </button>
+      </div>
+    </div>`;
+  }
   if (call.phase === "Incoming") {
     if (!stage || S.assistantDetent !== "Sheet" || call.emergency !== false) return "";
     const attrs = {
@@ -281,8 +340,8 @@ function nativeCommsSearch(label, value, input, clear, offered) {
   </div>`;
 }
 
-function nativeCommsField(label, key, value, type = "text", attrs = "") {
-  const props = `class="field" id="${key}" data-input="${key}" data-proto-id="${key}" data-native-control="${label}"${attrs}`;
+function nativeCommsField(label, key, value, type = "text", attrs = "", offered = true) {
+  const props = `class="field" id="${key}" data-input="${key}" data-proto-id="${key}"${offered ? ` data-native-control="${label}"` : ""}${attrs}`;
   return `<label class="prod-field-group" for="${key}">
     <span class="prod-field-label">${label}</span>
     ${type === "multiline" ? `<textarea ${props} rows="3">${esc(value)}</textarea>` : `<input ${props} type="${type}" value="${esc(value)}">`}
@@ -311,22 +370,23 @@ function nativePhoneContacts(C, offered, empty) {
 
 function nativePhoneModal(C) {
   const draft = C.phoneContactDraft;
+  const field = (label, key, value, type) => nativeCommsField(label, key, value, type, "", !C.call);
   if (draft) return ui.dialog({
     title: "New contact", id: "phone-new-contact", scrimAct: "phone-close-contact",
-    body: `<div class="screen-pad" data-native-title="New contact">
-      ${nativeCommsField("Name", "phone-contact-name", draft.name)}
-      ${nativeCommsField("Phone", "phone-contact-phone", draft.phone, "tel")}
-      ${nativeCommsField("Label (optional)", "phone-contact-label", draft.label)}
+    body: `<div class="screen-pad"${C.call ? "" : ' data-native-title="New contact"'}>
+      ${field("Name", "phone-contact-name", draft.name)}
+      ${field("Phone", "phone-contact-phone", draft.phone, "tel")}
+      ${field("Label (optional)", "phone-contact-label", draft.label)}
     </div>`,
-    actions: ui.button({ label: "Cancel", act: "phone-close-contact", attrs: ui.native("Cancel"), variant: "outline" }) +
+    actions: ui.button({ label: "Cancel", act: "phone-close-contact", attrs: ui.native(!C.call && "Cancel"), variant: "outline" }) +
       ui.button({ label: "Save", act: "phone-save-contact", disabled: !draft.name.trim() || !draft.phone.trim() }),
   });
   const contact = C.contactsAccess === "granted" && C.contactsList.find(c => c.id === C.phoneContactId);
   if (!contact) return "";
   return ui.sheet({
     title: "Contact details", id: "phone-contact-details", scrimAct: "phone-close-contact",
-    closeAct: "phone-close-contact", closeAttrs: ui.native("Close contact details"),
-    body: `<div class="screen-pad" data-native-title="Contact details">
+    closeAct: "phone-close-contact", closeAttrs: ui.native(!C.call && "Close contact details"),
+    body: `<div class="screen-pad"${C.call ? "" : ' data-native-title="Contact details"'}>
       <strong>${esc(contact.name)}</strong>
       ${contact.phones.map(p => ui.listRow({ title: esc(p.number), detail: esc(p.type) })).join("")}
     </div>`,
@@ -388,18 +448,20 @@ function renderCommsBar(S, opts = {}) {
 
 function renderPhone(S) {
   const C = S.comms;
+  const call = standaloneCall(S);
+  if (call?.expanded) return renderStandaloneCall(S, call);
   const isEmpty = S.scenario === "empty";
   const isLoading = S.scenario === "loading";
   const isOffline = S.scenario === "offline" || C.phoneLogFailed;
   const tab = C.phoneTab;
-  const available = P.nativeSuite && !C.call && !C.contactRequest && !C.voicemailConfirmDelete;
+  const available = P.nativeSuite && (!C.call || call) && !C.contactRequest && !C.voicemailConfirmDelete;
   const permission = tab === "Recents" && C.phoneLogAccess === "prompt";
   const modal = permission ? ui.dialog({
     id: "phone-log-dialog", title: "Allow Phone to access your phone call logs?", scrimAct: "phone-deny-log",
     actions: ui.button({ label: "Don’t allow", variant: "outline", act: "phone-deny-log" }) +
       ui.button({ label: "Allow", act: "phone-grant-log" }),
   }) : available && nativePhoneModal(C);
-  const offered = available && !modal;
+  const offered = available && !C.call && !modal;
   const title = { Recents: "Recent calls", Contacts: "Phone contacts", Keypad: "Keypad", Voicemail: "Voicemail" }[tab];
 
   let body = "";
@@ -1473,7 +1535,7 @@ P.registerDomain("comms", {
       if (currentRing(S, el)) S.comms.call = null;
     },
     "call-toggle-stage": (S, el, ctx) => {
-      if (!S.comms.call || S.comms.call.phase === "Ended") return;
+      if (!shownCall(S, el)) return;
       if (!P.COMMS_VIEWS.has(S.view)) {
         S.comms.call.expanded = true;
         ctx.navTo("Phone");
@@ -1481,16 +1543,37 @@ P.registerDomain("comms", {
       }
       S.comms.call.expanded = !S.comms.call.expanded;
     },
-    "call-toggle-mute": (S) => { if (S.comms.call) S.comms.call.muted = !S.comms.call.muted; },
-    "call-toggle-speaker": (S) => { if (S.comms.call) S.comms.call.speaker = !S.comms.call.speaker; },
+    "call-toggle-mute": (S, el) => {
+      const call = shownCall(S, el);
+      if (call) call.muted = !call.muted;
+    },
+    "call-toggle-speaker": (S, el) => {
+      const call = shownCall(S, el);
+      if (call) call.speaker = !call.speaker;
+    },
+    "call-notes": (S, el, ctx) => {
+      const call = shownCall(S, el);
+      if (!call || call.phase === "Incoming") return;
+      call.expanded = false;
+      ctx.navTo("Notes", { newNoteTitle: `Call with ${call.name}` });
+      return false;
+    },
+    "call-resume": (S, el) => {
+      const call = shownCall(S, el);
+      if (call?.phase === "Held") call.phase = "Active";
+    },
     "call-toggle-hold": (S) => {
       if (!S.comms.call) return;
       S.comms.call.phase = S.comms.call.phase === "Held" ? "Active" : "Held";
     },
     "call-end": (S, el, ctx) => {
-      if (!S.comms.call) return;
-      S.comms.call.phase = "Ended";
-      S.comms.call.expanded = false;
+      const call = shownCall(S, el);
+      if (!call || call.phase === "Incoming") return;
+      if (P.nativeSuite) S.comms.call = null;
+      else {
+        call.phase = "Ended";
+        call.expanded = false;
+      }
       ctx.showToast("Call ended");
     },
     "vm-open": (S, el) => {
@@ -1920,7 +2003,7 @@ P.registerDomain("comms", {
         emergency: false,
       };
       S.view = "Phone";
-      S.assistantDetent = "Sheet";
+      S.assistantDetent = P.nativeSuite ? "Bar" : "Sheet";
     },
     "contact-request": (S) => {
       S.comms.contactRequest = buildSampleContactRequest("ChangeContact");
@@ -1982,6 +2065,12 @@ P.registerDomain("comms", {
   },
 
   onBack: (S) => {
+    const call = standaloneCall(S);
+    if (call?.expanded) {
+      call.expanded = false;
+      return true;
+    }
+    if (P.nativeSuite && S.view === "Phone" && S.comms.call && S.assistantDetent !== "Bar") return false;
     if (S.view === "Phone" && S.comms.phoneLogAccess === "prompt") {
       S.comms.phoneLogAccess = "settings";
       return true;
