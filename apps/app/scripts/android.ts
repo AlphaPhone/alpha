@@ -400,7 +400,6 @@ export async function stageRuntime(): Promise<string> {
       throw new Error(`Android runtime payload refused: ${failure.reason}${subject}`, { cause });
     }
   }
-  if (existsSync(runtimes)) for (const other of readdirSync(runtimes)) if (other !== digest) rmSync(join(runtimes, other), { recursive: true, force: true });
   const data = join(android, "agent");
   mkdirSync(data, { recursive: true });
   for (const file of ["host.json", "character.json", "policy.json"]) copyFileSync(join(packHost(), file), join(data, file));
@@ -541,6 +540,15 @@ export function hostProfile() {
 
 const MARKER = ".eliza-consumer-host.json";
 
+export function retirePreviousRuntimes(runtimes: string, active: string) {
+  if (dirname(active) !== runtimes || !existsSync(join(active, "android/app/src/main/assets/agent/inventory.json"))) return;
+  for (const entry of readdirSync(runtimes, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^[0-9a-f]{16}$/.test(entry.name)) continue;
+    const directory = join(runtimes, entry.name);
+    if (directory !== active) rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 /** Writes the Gradle host eliza's generator owns beside Alpha's authored sources in android/. */
 export async function generateHost(runtime: string) {
   const marker = join(android, MARKER);
@@ -555,8 +563,14 @@ export async function generateHost(runtime: string) {
     identity: { appId: identity.appId, appName: identity.appName, version, versionCode },
     profile: hostProfile(),
     runtime,
-  }));
+  })).catch((cause: unknown) => {
+    const failure = record(cause);
+    if (failure._tag !== "HostInputRefused" || typeof failure.reason !== "string") throw cause;
+    const subject = typeof failure.place === "string" ? ` (${failure.place})` : "";
+    throw new Error(`Android host input refused${subject}: ${failure.reason}`, { cause });
+  });
   writeJson(join(android, "app/src/main/assets/capacitor.plugins.json"), []);
+  retirePreviousRuntimes(join(android, "runtime"), runtime);
   return host;
 }
 
