@@ -1,0 +1,78 @@
+// spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"; spec/app/settings/localPii.md, "Toggling local PII redaction loads the model when enabled and unloads it when disabled"; spec/app/settings/localPii.md, "Disabled state never keeps the PII model loaded or scanning, and secret protection stays active"
+import * as KeyValueStore from "effect/persistence/KeyValueStore"
+import * as LocalPii from "../../gen/app__settings__localPii.effect.vibe"
+import { Agent, ask } from "../platform/index.vibe"
+import { From, answer, contained, reacting, started, together } from "../runtime/index.vibe"
+
+export const LOCAL_PII_PREFERENCE_KEY = "alpha.localPiiRedaction"
+export const LOCAL_PII_ROUTE = "/api/alpha/privacy/local-pii"
+
+schema LocalPiiResponse {
+  enabled: boolean
+  loaded: boolean
+  available?: boolean
+}
+
+effect function readPersistedPreference(): boolean!!KeyValueStore.KeyValueStore {
+  const store = try KeyValueStore.KeyValueStore
+  const raw = store.get(LOCAL_PII_PREFERENCE_KEY) catch () => undefined
+  return raw !== "false"
+}
+
+export effect function persistLocalPiiPreference(enabled: boolean): void!!KeyValueStore.KeyValueStore {
+  const store = try KeyValueStore.KeyValueStore
+  store.set(LOCAL_PII_PREFERENCE_KEY, enabled ? "true" : "false") catch () => undefined
+}
+
+effect function requestToggle(enabled: boolean): boolean!!Agent {
+  const request = HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post(LOCAL_PII_ROUTE), { enabled })
+  const reply = ask(Agent, request, LocalPiiResponse) catch () => undefined
+  if (reply === undefined) return false
+  return !enabled || reply.loaded
+}
+
+function carry(fx: LocalPii.PiiEffect) {
+  return match (fx) {
+    when { tag: "WarmPiiModel", let generation }: answer(
+      `warm local PII ${generation}`,
+      effect {
+        const succeeded = try requestToggle(true)
+        return { type: "finishWarm", generation, succeeded } as const
+      },
+      { type: "finishWarm", generation, succeeded: false } as const,
+      From.phone,
+    );
+    when { tag: "UnloadPiiModel", let generation }: answer(
+      `unload local PII ${generation}`,
+      effect {
+        try ignore(requestToggle(false))
+        return { type: "finishUnload", generation } as const
+      },
+      { type: "finishUnload", generation } as const,
+      From.phone,
+    );
+  }
+}
+
+const tracking = started(Effect.scoped(effect {
+  const model = try LocalPii.Machine
+  const agent = try Agent
+  const sync = effect (available: boolean) => {
+    const on = try readPersistedPreference()
+    const current = try model.get()
+    if (LocalPii.canSyncAvailability(current, available, on, "Phone")) {
+      try contained(model.send({ type: "syncAvailability", available, on }, From.phone), "sync local PII availability")
+    }
+  }
+  const initialStatus = agent.life.status() catch () => undefined
+  try sync(initialStatus?.state === "running")
+  const persisted = Stream.drop(Stream.changes(Stream.map(model.changes, (state) => state.enabled)), 1)
+  try fork.scoped Stream.runForEach(persisted, persistLocalPiiPreference)
+  const updates = Stream.catch(agent.life.changes, () => Stream.empty)
+  try Stream.runForEach(updates, effect (status) => {
+    try sync(status.state === "running")
+  })
+}), "local PII availability sync")
+
+/** Local PII redaction controls for Settings › Privacy, synced with the resident agent and persisted preference. */
+export const localPiiControls = together(reacting(LocalPii, { carry }), tracking)

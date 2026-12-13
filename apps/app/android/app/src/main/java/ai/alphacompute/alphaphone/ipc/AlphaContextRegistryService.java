@@ -141,7 +141,7 @@ public final class AlphaContextRegistryService extends Service {
         @Override public boolean clearBrowserContext(IAlphaBrowserPageSource source, boolean release) {
             String callingPkg = requireAuthorizedPackage();
             return source != null && source.asBinder() != null && signedBrowserCaller(callingPkg)
-                && clearOwnedContext(callingPkg, "browser", source.asBinder(), release);
+                && clearOwnedContext(callingPkg, "browser", source.asBinder(), release ? Release.VISIT : Release.NONE);
         }
 
         private boolean publish(String callingPkg, IBinder token, String view, String route,
@@ -211,7 +211,7 @@ public final class AlphaContextRegistryService extends Service {
         }
 
         @Override public void clearContext(String view) {
-            clearOwnedContext(requireAuthorizedPackage(), view, null, false);
+            clearOwnedContext(requireAuthorizedPackage(), view, null, Release.NONE);
         }
 
         @Override public String getActiveContextJson() {
@@ -358,7 +358,7 @@ public final class AlphaContextRegistryService extends Service {
             if (liveInstance != this || resumedAtNanos < newestBrowserResumeNanos) return false;
             if (resumedAtNanos == newestBrowserResumeNanos) return ownsRegistrationLocked(browser, token);
             if (browserVisit != null && browserVisit.token().equals(token)) return false;
-            IBinder.DeathRecipient death = () -> clearOwnedContext(browser, null, token, true);
+            IBinder.DeathRecipient death = () -> clearOwnedContext(browser, null, token, Release.VISIT);
             try {
                 token.linkToDeath(death, 0);
             } catch (RemoteException alreadyDead) {
@@ -386,12 +386,19 @@ public final class AlphaContextRegistryService extends Service {
         return browserVisit == null ? token == null : browserVisit.token().equals(token);
     }
 
-    private boolean clearOwnedContext(String callingPkg, String view, IBinder token, boolean release) {
+    private enum Release { NONE, VISIT, LAST_CLIENT }
+
+    private boolean clearOwnedContext(String callingPkg, String view, IBinder token, Release release) {
         boolean changed = false;
         ClientRegistration retired = null;
         synchronized (STATE_LOCK) {
             if (!ownsRegistrationLocked(callingPkg, token)) return false;
-            if (release && token != null) {
+            if (release == Release.LAST_CLIENT) {
+                for (ClientRegistration remaining : clientRegistrations.values()) {
+                    if (callingPkg.equals(remaining.packageName())) return false;
+                }
+            }
+            if (release == Release.VISIT && token != null) {
                 retired = browserVisit;
                 browserVisit = null;
             }
@@ -691,12 +698,7 @@ public final class AlphaContextRegistryService extends Service {
         if (removed != null) {
             removed.unlink();
         }
-        for (ClientRegistration remaining : clientRegistrations.values()) {
-            if (packageName.equals(remaining.packageName())) {
-                return;
-            }
-        }
-        clearOwnedContext(packageName, null, null, false);
+        clearOwnedContext(packageName, null, null, Release.LAST_CLIENT);
     }
 
     // Binder callers run concurrently. Serialize RemoteCallbackList broadcasts and take

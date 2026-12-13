@@ -41,6 +41,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -2626,6 +2627,181 @@ public final class AlphaLocalLlmTest {
             assertEquals(List.of(4, 4), prefillLengths);
             assertTrue(host.lastGenerationMetrics().mtpActive());
             assertEquals(0, host.lastGenerationMetrics().reusedPrefixTokens());
+        } finally {
+            host.stop();
+        }
+    }
+
+    // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+    @Test public void piiWarmScanCacheUnloadAndReloadRunIsolatedFromChatAndEmbedding() throws Exception {
+        Path tempDir = Files.createTempDirectory("pii-");
+        Path socketPath = tempDir.resolve("p.sock");
+        Path detector = tempDir.resolve("nym-pii-multilingual-small.gguf");
+        Path router = tempDir.resolve("bert-tiny-pii-router.gguf");
+        Files.write(detector, "fake-detector-gguf".getBytes(StandardCharsets.UTF_8));
+        Files.write(router, "fake-router-gguf".getBytes(StandardCharsets.UTF_8));
+
+        AlphaLocalModelManager manager = new AlphaLocalModelManager(
+            tempDir.toFile(),
+            () -> false,
+            new AlphaLocalModelManager.DeviceMetricsProvider() {
+                @Override public long totalRamMb() { return 8_192L; }
+                @Override public long freeDiskMb() { return 100_000L; }
+                @Override public long availableRamMb() { return 4_096L; }
+            },
+            (url, resumeFrom) -> { throw new IOException("Offline test"); }
+        );
+        AtomicInteger openPiiCalls = new AtomicInteger();
+        AtomicInteger closePiiCalls = new AtomicInteger();
+        AtomicInteger scanPiiCalls = new AtomicInteger();
+        AtomicReference<String> scanReply = new AtomicReference<>("""
+            {"ok":true,"routed":true,"routeScores":[0.9],"spans":[
+              {"kind":"EMAIL","value":"jane@example.org","startByte":6,"endByte":22,"score":0.98}
+            ]}
+            """);
+        AtomicInteger closeChatCalls = new AtomicInteger();
+        AtomicLong nextHandle = new AtomicLong(100L);
+
+        AlphaLocalInferenceHost.NativeLlmEngine engine = new AlphaLocalInferenceHost.NativeLlmEngine() {
+            @Override public boolean isAvailable() { return true; }
+            @Override public boolean isPiiAvailable() { return true; }
+            @Override public long openContext(String bundleDir) { return nextHandle.incrementAndGet(); }
+            @Override public void closeContext(long contextHandle) { closeChatCalls.incrementAndGet(); }
+            @Override public int[] tokenize(long contextHandle, byte[] promptUtf8) { return new int[] { 1, 2 }; }
+            @Override public long openStream(long contextHandle, int maxTokens, float temperature, float topP, int topK, int nGpuLayers, String drafterPath) { return 77L; }
+            @Override public void prefill(long streamHandle, int[] tokens) {}
+            @Override public String nextStep(long streamHandle, int maxStepTokens) { return "{\"text\":\"ok\",\"done\":true,\"nout\":1}"; }
+            @Override public void resetStream(long streamHandle) {}
+            @Override public void closeStream(long streamHandle) {}
+            @Override public long openPii(String detectorPath, String routerPathOrNull) {
+                openPiiCalls.incrementAndGet();
+                return nextHandle.incrementAndGet();
+            }
+            @Override public void closePii(long contextHandle) {
+                closePiiCalls.incrementAndGet();
+            }
+            @Override public String scanPii(long contextHandle, byte[] utf8, float routeThreshold, float nerThreshold, boolean recallFirst) {
+                scanPiiCalls.incrementAndGet();
+                String reply = scanReply.get();
+                if ("throw".equals(reply)) throw new IllegalStateException("jane@example.org");
+                return reply;
+            }
+        };
+
+        AlphaLocalInferenceHost host = new AlphaLocalInferenceHost(socketPath, manager, engine, hostUnixSocketServerFactory(), 0L);
+        host.start();
+        try {
+            JSONObject initialStatus = firstFrame(socketPath, new JSONObject().put("id", "s0").put("op", "status"));
+            assertTrue(initialStatus.getBoolean("ok"));
+            assertTrue(initialStatus.getBoolean("piiAvailable"));
+            assertFalse(initialStatus.getBoolean("piiLoaded"));
+
+            JSONObject scanBeforeWarm = firstFrame(socketPath, new JSONObject()
+                .put("id", "scan0").put("op", "scanPii").put("text", "Email jane@example.org"));
+            assertFalse(scanBeforeWarm.getBoolean("ok"));
+            assertEquals("PII_SCAN_FAILED", scanBeforeWarm.getString("code"));
+
+            JSONObject warm1 = firstFrame(socketPath, new JSONObject()
+                .put("id", "w1").put("op", "warmPii")
+                .put("detectorPath", detector.toString())
+                .put("routerPath", router.toString()));
+            assertTrue(warm1.getBoolean("ok"));
+            assertTrue(warm1.getBoolean("loaded"));
+            assertFalse(warm1.getBoolean("reused"));
+            assertEquals(1, openPiiCalls.get());
+
+            JSONObject warmReuse = firstFrame(socketPath, new JSONObject()
+                .put("id", "w2").put("op", "warmPii")
+                .put("detectorPath", detector.toString())
+                .put("routerPath", router.toString()));
+            assertTrue(warmReuse.getBoolean("ok"));
+            assertTrue(warmReuse.getBoolean("reused"));
+            assertEquals(1, openPiiCalls.get());
+
+            JSONObject scanMiss = firstFrame(socketPath, new JSONObject()
+                .put("id", "sc1").put("op", "scanPii")
+                .put("text", "Email jane@example.org")
+                .put("routeThreshold", 0.5).put("nerThreshold", 0.5).put("recallFirst", false));
+            assertTrue(scanMiss.getBoolean("ok"));
+            assertFalse(scanMiss.getBoolean("cached"));
+            assertEquals(1, scanMiss.getJSONArray("spans").length());
+            assertEquals(1, scanPiiCalls.get());
+
+            JSONObject scanHit = firstFrame(socketPath, new JSONObject()
+                .put("id", "sc2").put("op", "scanPii")
+                .put("text", "Email jane@example.org")
+                .put("routeThreshold", 0.5).put("nerThreshold", 0.5).put("recallFirst", false));
+            assertTrue(scanHit.getBoolean("ok"));
+            assertTrue(scanHit.getBoolean("cached"));
+            assertEquals(1, scanPiiCalls.get());
+
+            JSONObject unloaded = firstFrame(socketPath, new JSONObject().put("id", "u1").put("op", "unloadPii"));
+            assertTrue(unloaded.getBoolean("ok"));
+            assertTrue(unloaded.getBoolean("unloaded"));
+            assertEquals(1, closePiiCalls.get());
+            assertEquals(0, closeChatCalls.get());
+            assertFalse(host.isPiiLoaded());
+
+            JSONObject unloadedAgain = firstFrame(socketPath, new JSONObject().put("id", "u2").put("op", "unloadPii"));
+            assertTrue(unloadedAgain.getBoolean("ok"));
+            assertFalse(unloadedAgain.getBoolean("unloaded"));
+            assertEquals(1, closePiiCalls.get());
+
+            JSONObject warmAfterUnload = firstFrame(socketPath, new JSONObject()
+                .put("id", "w3").put("op", "warmPii")
+                .put("detectorPath", detector.toString())
+                .put("routerPath", router.toString()));
+            assertTrue(warmAfterUnload.getBoolean("ok"));
+            assertFalse(warmAfterUnload.getBoolean("reused"));
+            assertEquals(2, openPiiCalls.get());
+
+            JSONObject scanAfterReload = firstFrame(socketPath, new JSONObject()
+                .put("id", "sc3").put("op", "scanPii")
+                .put("text", "Email jane@example.org")
+                .put("routeThreshold", 0.5).put("nerThreshold", 0.5).put("recallFirst", false));
+            assertTrue(scanAfterReload.getBoolean("ok"));
+            assertFalse(scanAfterReload.getBoolean("cached"));
+            assertEquals(2, scanPiiCalls.get());
+
+            JSONObject scan = new JSONObject().put("id", "retry").put("op", "scanPii").put("text", "📧 jane@example.org");
+            JSONObject warm = new JSONObject().put("id", "warm").put("op", "warmPii")
+                .put("detectorPath", detector.toString()).put("routerPath", router.toString());
+            for (String invalid : Arrays.asList(
+                null, "throw", "{jane@example.org",
+                "{\"ok\":false,\"error\":\"jane@example.org\",\"routed\":false,\"spans\":[]}",
+                "{\"routed\":false,\"spans\":[]}",
+                "{\"ok\":\"true\",\"routed\":false,\"spans\":[]}",
+                "{\"ok\":true,\"spans\":[]}",
+                "{\"ok\":true,\"routed\":true}",
+                "{\"ok\":true,\"routed\":true,\"routeScores\":[\"invalid\"],\"spans\":[]}",
+                "{\"ok\":true,\"routed\":true,\"spans\":[{\"label\":\"EMAIL\"}]}",
+                scanReply.get()
+            )) {
+                scanReply.set(invalid);
+                JSONObject failure = firstFrame(socketPath, scan);
+                assertFalse(failure.getBoolean("ok"));
+                assertEquals("PII_SCAN_FAILED", failure.getString("code"));
+                assertEquals("retry", failure.getString("id"));
+                assertFalse(failure.toString().contains("jane@example.org"));
+                assertFalse(host.isPiiLoaded());
+                assertFalse(firstFrame(socketPath, warm).getBoolean("reused"));
+            }
+            scanReply.set("""
+                {"ok":true,"routed":true,"spans":[
+                  {"kind":"EMAIL","value":"jane@example.org","startByte":5,"endByte":21,"score":0.98}
+                ]}
+                """);
+            JSONObject recovered = firstFrame(socketPath, scan);
+            assertTrue(recovered.getBoolean("ok"));
+            assertFalse(recovered.getBoolean("cached"));
+            assertEquals(5, recovered.getJSONArray("spans").getJSONObject(0).getInt("startByte"));
+            assertTrue(firstFrame(socketPath, scan).getBoolean("cached"));
+            scanReply.set("{\"ok\":true,\"routed\":false,\"spans\":[]}");
+            JSONObject skipped = firstFrame(socketPath, scan.put("text", "Hello"));
+            assertTrue(skipped.getBoolean("ok"));
+            assertFalse(skipped.getBoolean("routed"));
+            assertEquals(0, skipped.getJSONArray("spans").length());
+            assertEquals(0, closeChatCalls.get());
         } finally {
             host.stop();
         }

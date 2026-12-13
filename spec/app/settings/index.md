@@ -7,6 +7,7 @@ The rest of the area:
 - [Android](./android.md): the hand-over to Android's own settings pages
 - [Facts](./facts.md): what the phone reports, read fresh and never guessed, and Set as Home
 - [Preferences](./preferences.md): appearance, text size, Ask before Alpha acts and loading images in Inbox
+- [Local PII redaction](./localPii.md): loading and unloading the on-device PII redaction model from Settings › Privacy
 - [Activity](./activity.md): the agent's recovery and the phone actions it took or proposed
 - [Licences](./licences.md): the licences shipped with Alpha
 - [Developer](./developer.md): the Problem log, diagnostics and recovery tools of a development build

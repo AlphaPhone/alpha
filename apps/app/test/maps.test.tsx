@@ -1193,7 +1193,7 @@ describe("Maps in a browser", () => {
     await press("Continue");
     await until(alpha, runtime, Screen, (s) => s.link.disclosed && !s.link.prompting && s.link.location.grant === "Denied");
     expect(world.maps.watches.size).toBe(0);
-    // spec/app/maps/index.md, "Settings opens only once Android has said no"; spec/app/maps/index.md, "\"Use my location\" locates once when allowed, asks when it may, and otherwise opens Settings"
+    // spec/app/maps/index.md, "Settings opens only once Android has said no"; spec/app/maps/index.md, ""Use my location" locates once when allowed, asks when it may, and otherwise opens Settings"
     expect(button("Location settings")).toBeUndefined();
     await press("My location");
     await until(alpha, runtime, Screen, () => world.settings.opened.includes("location"));
@@ -1208,7 +1208,7 @@ describe("Maps in a browser", () => {
     const { alpha, runtime } = await onMaps(world);
     // spec/app/maps/index.md, "Opening Maps with location already allowed and nothing chosen takes one fix quietly, once a visit"
     await until(alpha, runtime, Screen, (s) => s.link.provider !== 0 && s.quiet && s.quietDone);
-    // spec/app/maps/connection.md, "\"Use my location\" gives up after 15 seconds without a fix"
+    // spec/app/maps/connection.md, ""Use my location" gives up after 15 seconds without a fix"
     await later(alpha, 16_000);
     await until(alpha, runtime, Screen, (s) => !s.quiet && s.link.locator === "Nobody");
     expect([document.body.textContent?.includes("No location fix"), world.maps.watches.size]).toEqual([false, 0]);

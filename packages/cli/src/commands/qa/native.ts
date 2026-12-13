@@ -153,7 +153,7 @@ function* windowNodes(xml: string) {
     const text = windowText(/\btext="([^"]*)"/.exec(attrs)?.[1]);
     const description = windowText(/\bcontent-desc="([^"]*)"/.exec(attrs)?.[1]);
     const label = text || description;
-    yield { label, pkg, x: (l + r) / 2, y: (t + b) / 2, bottom: b, text, description, attrs,
+    yield { label, pkg, x: (l + r) / 2, y: (t + b) / 2, top: t, bottom: b, text, description, attrs,
       index, parent: parent?.attrs, parentIndex: parent?.index, sized: r > l && b > t };
   }
 }
@@ -949,11 +949,22 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
   if (fields.some(({ attrs }) => attrs.includes('password="true"'))) throw new Error("A private field is visible.");
   if (pkg === ALPHA_PACKAGE && (fields.length > 1 || (fields.length === 1 && !field))) return undefined;
   const controls = nodes.filter((node) => !fields.includes(node));
-  const labels = controls.flatMap(({ label, description, attrs }) => {
-    if (pkg === ALPHA_PACKAGE) return attrs.includes(`resource-id="${ALPHA_PACKAGE}:id/alpha_overlay_inference_notice"`) ? [] : [label];
+  const captions = controls.filter(({ attrs }) => pkg !== ALPHA_PACKAGE || !attrs.includes(`resource-id="${ALPHA_PACKAGE}:id/alpha_overlay_inference_notice"`));
+  const labels = captions.flatMap(({ label, description }) => {
+    if (pkg === ALPHA_PACKAGE) return [label];
     return description && description !== label ? [label, description] : [label];
   }).filter(Boolean);
   const has = (label: string) => labels.includes(label);
+  const showsReplyEnd = (expected: RegExp) => {
+    const start = captions.findLastIndex((node) => node.label === "Ask Alpha messages");
+    const end = captions.findLastIndex((node) => node.label === "Add attachment");
+    const viewport = captions[start];
+    const footer = captions[end];
+    if (!viewport || !footer || !field || start >= end) return false;
+    const last = captions.slice(start + 1, end).findLast((node) => node.label !== "");
+    return !!last && expected.test(last.label) && last.bottom > viewport.top
+      && last.bottom <= Math.min(viewport.bottom, footer.top, field.top);
+  };
   const selected = (description: string) => {
     const matches = controls.filter((node) => node.description === description);
     const target = matches[0];
@@ -1025,12 +1036,17 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
   const rowHeight = Math.max(0, ...folderRows.map((row) => row.height));
   const visibleFolders = folderRows.filter((row) => row.clear && row.height === rowHeight).map((row) => row.position);
   const overlapsFolder = folderRows.some((row) => row.behindBar);
-  return { visibleFolders, overlapsFolder, aboveDock, contactViewport, labels, has, selected, disabled, buttonEnabled, dialReadout, exposes, button, field, fields, review, dates,
+  return { visibleFolders, overlapsFolder, aboveDock, contactViewport, labels, has, showsReplyEnd, selected, disabled, buttonEnabled, dialReadout, exposes, button, field, fields, review, dates,
     selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
 }
 
 type LiveWindow = NonNullable<Awaited<ReturnType<typeof liveWindow>>>;
 const alarms = ({ has, fields }: LiveWindow) => fields.length === 0 && has("No alarms") && has("New alarm") && has("World");
+const emptyTimers: Matches = ({ has, fields }) => fields.length === 0 && has("No timers") && has("New timer") && !has("Start timer");
+const timerDraft = (minutes: "05" | "06"): Matches => ({ has, labels, field }) =>
+  field?.description === "Timer label" && !field.text && has("New timer") && has("Back to timers") && has("Start timer")
+  && ["Hours", "Minutes", "Seconds"].every((unit) => has("Increase " + unit) && has("Decrease " + unit))
+  && labels.filter((value) => /^\d{2}$/u.test(value)).join(":") === "00:" + minutes + ":00";
 const repeatDays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const repeatMonday = (on: boolean): Matches => ({ has, selected }) => has("New alarm") && has("Cancel")
   && has("Weekdays") && has("Every day")
@@ -1074,10 +1090,40 @@ function readFolders(prompt: string, ready: Matches) {
 const pausedTestClip = (elapsed?: string): Matches => ({ has, labels }) => has("AlphaSeekLab5594.mp4")
   && has("Play") && !has("Pause") && has("Close photo") && has("Video position") && has("0:12")
   && labels.filter((label) => /^0:\d\d$/u.test(label)).length === 2 && (elapsed === undefined || has(elapsed));
-const contactKinds = (workPhone: boolean, workEmail: boolean): Matches => ({ has, fields, selected, contactViewport }) =>
-  !!contactViewport && has("New contact") && has("Cancel") && has("Save") && fields.length === 8 && fields.every((field) => !field.text)
-  && selected("Phone Mobile") === !workPhone && selected("Phone Work") === workPhone
-  && selected("Email Personal") === !workEmail && selected("Email Work") === workEmail;
+const contactLabels = ["Name", "Phone", "Second phone (optional)", "Email", "Company", "Job title", "Address", "Notes"] as const;
+
+function contactFields({ has, contactViewport, fields }: LiveWindow) {
+  if (!contactViewport || fields.length > contactLabels.length) return [];
+  const visible = fields.filter((field) => field.bottom <= contactViewport.bottom);
+  if (visible.length < 4 || fields.length > visible.length + 1 || !fields.every((field, index) =>
+    field.attrs.includes('enabled="true"') && field.top >= (fields[index - 1]?.bottom ?? contactViewport.top))) return [];
+  const labels = contactLabels.slice(0, visible.length);
+  return labels.every(has) ? labels : [];
+}
+
+const contactKinds = (workPhone: boolean, workEmail: boolean): Matches => (ui) => {
+  const { has, fields, selected } = ui;
+  return contactFields(ui).length > 0 && has("New contact") && has("Cancel") && has("Save") && fields.every((field) => !field.text)
+    && selected("Phone Mobile") === !workPhone && selected("Phone Work") === workPhone
+    && selected("Email Personal") === !workEmail && selected("Email Work") === workEmail;
+};
+
+function readContactTypes(work: boolean) {
+  return (before: LiveWindow): LiveStep => {
+    const labels = contactFields(before).join(", ");
+    const after = contactKinds(work, work);
+    if (!after(before)) throw new LivePrerequisite("Keep the empty contact form and its type choices clear of Ask Alpha.");
+    const options = work
+      ? "Phone Mobile, Phone Home, Phone Work (selected), Phone Other, Email Personal, Email Work (selected), Email Other"
+      : "Phone Mobile (selected), Phone Home, Phone Work, Phone Other, Email Personal (selected), Email Work, Email Other";
+    const controls = (labels + ", " + options + ", Cancel").replace(/[()]/gu, "\\$&");
+    return {
+      prompt: work ? "What controls are available" : "What controls are visible",
+      after: (ui) => after(ui) && contactFields(ui).join(", ") === labels,
+      reply: new RegExp("^New contact\\s+Visible controls include " + controls + "\\.$", "u"),
+    };
+  };
+}
 const world = ({ has, fields }: LiveWindow) => fields.length === 0 && has("No cities") && has("Add city");
 const cityPicker = ({ has, field }: LiveWindow) => has("Add city") && has("Close add city") && field?.text === "" && !has("Clear search");
 const london = ({ has, field }: LiveWindow) => has("Close add city") && field?.text === "London" && has("Clear search") && has("London");
@@ -1198,6 +1244,7 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
   const keyboardFrame = async () => visibleKeyboardFrame(await adb.shell("dumpsys window displays"));
   const gestures = async () => (await adb.shell("cmd overlay lookup --user current android android:integer/config_navBarInteractionMode")).trim() === "2";
   let before = initial;
+  let previousReply: RegExp | undefined;
   const typingScreenshots: string[] = [];
   for (const [index, instruction] of steps.entries()) {
     if (!await gestures()) return fail("Select gesture navigation on the disposable emulator before recording the live journey.");
@@ -1240,11 +1287,12 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     const visibleSend = async (ui: LiveWindow | undefined) => {
       const send = ui?.button("Send");
       const keyboard = await keyboardFrame();
-      return ui?.field && send && keyboard && Math.max(ui.field.bottom, send.bottom) <= keyboard[1]
+      return ui?.field && send && keyboard && (!previousReply || ui.showsReplyEnd(previousReply))
+        && Math.max(ui.field.bottom, send.bottom) <= keyboard[1]
         && await gestures() && await inFront(adb, app) ? send : undefined;
     };
     let send = await visibleSend(draft);
-    if (!send) return fail("The focused draft and Send must be above a visible keyboard with gesture navigation.");
+    if (!send) return fail("Keep the previous reply above the composer and the focused draft and Send above a visible keyboard with gesture navigation.");
     if ((privateDraft || step.review) && [open, draft].some((ui) => step.shownPrompt
       ? ui?.has(step.shownPrompt) : ui?.labels.some((text) => step.reply.test(text)))) {
       return fail("The previous chat already shows a draft receipt.");
@@ -1283,6 +1331,7 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
       return fail("Could not verify the standalone Assistant is clear of the floating bar and sheet.");
     }
     before = step.after;
+    previousReply = step.reply;
   }
   return { ...pass(criterion + ". Every turn showed the draft and Send above the keyboard with gesture navigation enabled.", typingScreenshots[0]),
     ...(typingScreenshots.length ? { typingScreenshots } : {}) };
@@ -1352,11 +1401,12 @@ const reminderFilters = (showing: boolean): Matches => ({ has }) => has("Due dat
   && has("Hide completed") === showing && has("Show completed") !== showing && !has("Clear completed");
 
 function draftJourney(open: keyof typeof draftEditors, initial: Matches, form: readonly string[],
-  count: number, label: string, value: string): LiveJourney {
+  expectedFields: number | Matches, label: string, value: string): LiveJourney {
   const { app, receipt } = draftEditors[open];
-  const draft = (expected: string): Matches => ({ has, fields, disabled, contactViewport }) => {
-    if (!form.every(has) || fields.length !== count) return false;
-    if (app === "Contacts" && !contactViewport) return false;
+  const draft = (expected: string): Matches => (ui) => {
+    const { has, fields, disabled } = ui;
+    if (!form.every(has)) return false;
+    if (typeof expectedFields === "number" ? fields.length !== expectedFields : !expectedFields(ui)) return false;
     if (app === "Messages") {
       if (expected === "" && fields.some((field) => field.text !== "")) {
         throw new Error("New conversation already contains text. Leave it untouched and start with an empty draft.");
@@ -1611,6 +1661,19 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
+    id: "live-clock-timer", app: "Clock", initial: alarms,
+    criterion: "Ask Alpha opens New timer, identifies the label and steppers, changes only Minutes and restores the draft without starting a timer",
+    steps: [
+      { prompt: "Press Timers", reply: /^Done\.$/u, after: emptyTimers },
+      { prompt: "Press New timer", reply: /^Done\.$/u, after: timerDraft("05") },
+      { prompt: "What controls are visible", after: timerDraft("05"),
+        reply: /^New timer\s+Visible controls include Timer label, Back to timers, Increase Hours, Decrease Hours, Increase Minutes, Decrease Minutes, Increase Seconds, Decrease Seconds\.$/u },
+      { prompt: "Press Increase Minutes", reply: /^Done\.$/u, after: timerDraft("06") },
+      { prompt: "Press Decrease Minutes", reply: /^Done\.$/u, after: timerDraft("05") },
+      { prompt: "Press Back to timers", reply: /^Done\.$/u, after: emptyTimers },
+    ],
+  },
+  {
     id: "live-clock-weekday", app: "Clock", initial: alarms,
     criterion: "Ask Alpha identifies Monday in a new alarm, toggles only Monday and restores the empty repeat schedule without saving",
     steps: [
@@ -1773,16 +1836,14 @@ export const liveJourneys: readonly LiveJourney[] = [
     criterion: "Ask Alpha chooses separate phone and email types and verifies both in the same empty contact without saving",
     steps: [
       { prompt: "Press New contact", reply: /^Done\.$/u, after: contactKinds(false, false) },
-      { prompt: "What controls are visible", after: contactKinds(false, false),
-        reply: /^New contact\s+Visible controls include (?=.*Phone Mobile \(selected\))(?=.*Email Personal \(selected\))(?=.*Phone Work)(?=.*Email Work)/u },
+      readContactTypes(false),
       { prompt: "Press Phone Work", reply: /^Done\.$/u, after: contactKinds(true, false) },
       { prompt: "Press Email Work", reply: /^Done\.$/u, after: contactKinds(true, true) },
-      { prompt: "What controls are available", after: contactKinds(true, true),
-        reply: /^New contact\s+Visible controls include (?=.*Phone Work \(selected\))(?=.*Email Work \(selected\))(?!.*(?:Mobile|Personal) \(selected\))/u },
+      readContactTypes(true),
     ],
   },
   draftJourney("New contact", ({ has }) => has("No contacts yet") && has("New contact") && !has("Save"),
-    ["Cancel", "New contact", "Save", "Mobile"], 8, "Name", "Kelly"),
+    ["Cancel", "New contact", "Save", "Mobile"], (ui) => contactFields(ui).length > 0, "Name", "Kelly"),
   draftJourney("Start chat", ({ has }) => has("Messages access off") && has("Start chat") && !has("New conversation"),
     ["New conversation", "Cancel", "Continue"], 3, "Recipient", "Alex"),
   {

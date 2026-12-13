@@ -4,6 +4,7 @@ import type { PasswordProvider, PasswordProviderAction } from "../../src/platfor
 import type { PermissionState } from "@capacitor/core";
 import type { LauncherScene } from "./launcher.ts";
 import { answered, type Faked, plugin, rejection } from "./phone.ts";
+import type { Route } from "./routes.ts";
 
 type AppPermission = "camera" | "notifications";
 type VolumeReply = SystemVolumeStatus & { muted: boolean; policyAccessRequired?: true };
@@ -38,6 +39,7 @@ export interface SettingsScene {
   readonly volumeAsks: Array<{ stream: string; volume: number }>;
   recovery?: RecoveryScene;
   listener?: ListenerScene;
+  readonly localPii: { readonly toggles: boolean[]; available: boolean; loaded: boolean };
   textAsk?: { ticket: number; canReturn: boolean; returned: number[] };
   roles: AndroidRoleStatus[];
   launcher: boolean;
@@ -122,6 +124,7 @@ export function settingsScene(): SettingsScene {
       { stream: "notification", current: 5, max: 7 }, { stream: "system", current: 5, max: 7 }, { stream: "voiceCall", current: 4, max: 7 },
     ],
     alarmMinimum: 0, ringerMode: "normal", notificationPolicyAccess: true, volumeAsks: [],
+    localPii: { toggles: [], available: true, loaded: false },
     roles: [
       { role: "home", androidRole: "android.app.role.HOME", held: false, holders: ["com.android.launcher3"], available: true },
       { role: "assistant", androidRole: "android.app.role.ASSISTANT", held: false, holders: [], available: true },
@@ -151,6 +154,36 @@ const page = (scene: SettingsScene, name: string) => {
   scene.opened.push(name);
   return Promise.resolve();
 };
+
+/** Fake agent routes serving `/api/alpha/privacy/local-pii` over `scene.localPii`. */
+export function localPiiRoutes(scene: SettingsScene): Route[] {
+  return [
+    (request, url) => {
+      if (url.pathname !== "/api/alpha/privacy/local-pii") return undefined;
+      if (request.method === "GET") {
+        return Response.json({
+          enabled: scene.localPii.toggles.at(-1) ?? true,
+          loaded: scene.localPii.loaded,
+          available: scene.localPii.available,
+        });
+      }
+      if (request.method === "POST") {
+        return request.json().then((raw) => {
+          const body = raw as { enabled?: unknown };
+          if (typeof body.enabled !== "boolean") return Response.json({ error: "INVALID_ENABLED" }, { status: 400 });
+          scene.localPii.toggles.push(body.enabled);
+          const loaded = body.enabled && scene.localPii.available;
+          scene.localPii.loaded = loaded;
+          return Response.json(
+            { enabled: body.enabled, loaded, available: scene.localPii.available },
+            { status: body.enabled && !loaded ? 503 : 200 },
+          );
+        });
+      }
+      return undefined;
+    },
+  ];
+}
 
 /**
  * `SystemPlugin.java`, the `ElizaSystem` plugin, as far as Home and Settings ask it: Home's apps, opening one or its

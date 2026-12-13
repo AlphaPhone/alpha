@@ -69,6 +69,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -94,6 +95,7 @@ import org.robolectric.shadows.ShadowKeyguardManager;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowSettings;
 import org.robolectric.shadows.ShadowSystemClock;
+import org.robolectric.util.ReflectionHelpers;
 
 /**
  * Verifies native floating overlay voice capture, collapse cancellation, recordingId resolution,
@@ -2810,6 +2812,49 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertFalse(registry.registerBrowserVisit(newer, mark));
             assertFalse(registry.publishBrowserContext(newer, "late", "{}", false, 30_000L));
             assertEquals(1, newer.unlinks);
+        } finally {
+            ShadowBinder.reset();
+            registryHost.destroy();
+        }
+    }
+
+    @Test public void lastClientDeathCannotEraseAReplacementPublishedBeforeCleanup() throws Exception {
+        var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
+        try {
+            var registry = IAlphaContextRegistry.Stub.asInterface(registryHost.get().onBind(new Intent()));
+            var packages = Shadows.shadowOf(app.getPackageManager());
+            var signer = new Signature("01");
+            useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(app.getPackageName()), signer);
+            var browser = AlphaIpcContract.NATIVE_BROWSER_PACKAGE;
+            installOverlayFixtureCaller(browser, signer, 22009);
+            ShadowBinder.setCallingUid(22009);
+            var old = new BrowserSource();
+            var replacement = new BrowserSource();
+            registry.registerClient(old);
+            registry.publishContext("browser", "old", "{}", false, 30_000L);
+            var cleanup = new FutureTask<Void>(old.death::binderDied, null);
+            var worker = new Thread(cleanup);
+            Object lock = ReflectionHelpers.getStaticField(AlphaContextRegistryService.class, "STATE_LOCK");
+            synchronized (lock) {
+                worker.start();
+                for (int i = 0; i < 1000 && worker.isAlive() && worker.getState() != Thread.State.BLOCKED; i++) {
+                    worker.join(2);
+                }
+                assertEquals(Thread.State.BLOCKED, worker.getState());
+                registry.registerClient(replacement);
+                registry.publishContext("browser", "replacement", "{}", false, 30_000L);
+            }
+            cleanup.get(5, TimeUnit.SECONDS);
+            assertEquals(1, old.unlinks);
+            assertEquals(replacement, AlphaContextRegistryService.currentBrowserSource());
+            assertEquals(browser, AlphaContextRegistryService.currentForegroundRegisteredPackage());
+            assertEquals("replacement", new JSONObject(AlphaContextRegistryService.currentActiveContextJson()).getString("route"));
+            registry.clearContext("browser");
+            assertNull(AlphaContextRegistryService.currentActiveContextJson());
+            registry.publishContext("browser", "again", "{}", false, 30_000L);
+            replacement.death.binderDied();
+            assertNull(AlphaContextRegistryService.currentActiveContextJson());
+            assertEquals("", AlphaContextRegistryService.currentForegroundRegisteredPackage());
         } finally {
             ShadowBinder.reset();
             registryHost.destroy();

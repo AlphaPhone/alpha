@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
 import ai.alphacompute.nativeapp.common.screen.showsGroup
 import ai.alphacompute.nativeapp.common.screen.showsItem
+import ai.alphacompute.nativeapp.common.ui.rememberAppBarOwnerInsets
 import ai.alphacompute.nativeapp.common.ui.rememberOwnerIme
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
@@ -30,7 +31,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -370,7 +370,7 @@ internal fun ClockScreen(
 ) {
     val palette = rememberOgClockPalette()
     val snackbarHostState = remember { SnackbarHostState() }
-    val showNewTimerPage = uiState.selectedTab == ClockTab.TIMER && uiState.timerCreatorVisit != null
+    val timerVisit = uiState.timerCreatorVisit?.takeIf { uiState.selectedTab == ClockTab.TIMER }
 
     LaunchedEffect(uiState.statusBanner) {
         val message = uiState.statusBanner ?: return@LaunchedEffect
@@ -384,7 +384,7 @@ internal fun ClockScreen(
         onDismissStatusBanner()
     }
 
-    BackHandler(enabled = showNewTimerPage && uiState.ringingAlert == null &&
+    BackHandler(enabled = timerVisit != null && uiState.ringingAlert == null &&
         uiState.alarmDraft == null && !uiState.showAddCitySheet,
         onBack = onCloseTimerCreator,
     )
@@ -402,7 +402,8 @@ internal fun ClockScreen(
             onDismiss = onDismissRinging,
             onSnooze = onSnoozeRinging,
         )
-        showNewTimerPage && alarmDraft == null && !uiState.showAddCitySheet -> NewTimerPage(
+        timerVisit != null && alarmDraft == null && !uiState.showAddCitySheet -> NewTimerPage(
+            visit = timerVisit,
             uiState = uiState,
             palette = palette,
             onUpdateCreator = onUpdateTimerCreator,
@@ -1631,6 +1632,7 @@ private fun OgTimerCard(
 
 @Composable
 private fun NewTimerPage(
+    visit: Long,
     uiState: ClockUiState,
     palette: OgClockPalette,
     onUpdateCreator: (Int?, Int?, Int?, String?) -> Unit,
@@ -1652,7 +1654,7 @@ private fun NewTimerPage(
                 .padding(innerPadding)
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .imePadding(),
+                .windowInsetsPadding(rememberAppBarOwnerInsets(visit)),
         ) {
             Row(
                 modifier = Modifier
@@ -2629,7 +2631,7 @@ private fun AddWorldCitySheetOverlay(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .imePadding()
+                    .windowInsetsPadding(rememberOwnerIme(picker.visit))
                     .padding(bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE - 20.dp),
             ) {
                 Box(

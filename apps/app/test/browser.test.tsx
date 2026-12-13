@@ -235,7 +235,7 @@ async function openHydratedPhoneBrowser() {
 describe("The Browser on a phone", () => {
   it("Opens the saved Library (spec/app/browser/library.md, \"Story: Keep bookmarks\"; spec/app/browser/library.md, \"Story: Look back through history\"; spec/app/browser/address.md, \"Story: Go where I typed\")", async () => {
     const { alpha, runtime, world } = await openHydratedPhoneBrowser();
-    // spec/app/browser/address.md, "A tab with no page says \"Search or address\" in its bar, a private tab as a normal one, and only the private mark tells them apart"
+    // spec/app/browser/address.md, "A tab with no page says "Search or address" in its bar, a private tab as a normal one, and only the private mark tells them apart"
     expect(button(/^Edit address/)?.textContent).toBe("Edit addressSearch or address");
     await press(/^Edit address/);
     await until(alpha, runtime, Library, (s) => s.read.status === "Loaded");
@@ -747,7 +747,7 @@ describe("The Browser on a phone", () => {
     // spec/app/browser/shared.md, "Story: Tell normal tabs from private tabs"
     await until(alpha, runtime, Tabs, (s) => s.open.length === 2 && s.privates.length === 1 && s.layer === "Address");
     expect(document.querySelector("[aria-label='Address suggestions']")?.textContent).not.toContain("/on-device-agents");
-    // spec/app/browser/address.md, "A tab with no page says \"Search or address\" in its bar, a private tab as a normal one, and only the private mark tells them apart"
+    // spec/app/browser/address.md, "A tab with no page says "Search or address" in its bar, a private tab as a normal one, and only the private mark tells them apart"
     await press("Cancel editing");
     await until(alpha, runtime, Tabs, (s) => s.layer === "Uncovered");
     expect([button(/^Edit address/)?.textContent, Boolean(button(/^Edit address/)?.querySelector("[aria-label='Private tab']"))]).toEqual(["Edit addressSearch or address", true]);
@@ -758,6 +758,10 @@ describe("The Browser on a phone", () => {
       document.querySelector<HTMLFormElement>("form[role=search]")?.requestSubmit();
     });
     await until(alpha, runtime, Tabs, (s) => s.native.length === 2);
+    // spec/app/browser/address.md, "Story: Browse privately"
+    const privatePage = selectedPage(runtime, selectedTab(runtime));
+    await until(alpha, privatePage, Page, (p) => p.phase === "Shown");
+    expect(privatePage.runSync(Page.use((m) => m.get())).kind).toBe("Private");
     expect([...world.browser.tabs.values()].map((one) => one.private)).toEqual([false, true]);
     expect(screenShown("browser", 1, false, true, false)).toBeUndefined();
     // spec/app/browser/index.md, "Picking another open tab shows it and uncovers the page"

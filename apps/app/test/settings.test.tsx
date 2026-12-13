@@ -7,6 +7,7 @@ import * as Carrier from "../gen/app__settings__carrier.effect.vibe";
 import * as Developer from "../gen/app__settings__developer.effect.vibe";
 import * as Facts from "../gen/app__settings__facts.effect.vibe";
 import * as Licences from "../gen/app__settings__licences.effect.vibe";
+import * as LocalPii from "../gen/app__settings__localPii.effect.vibe";
 import * as Network from "../gen/app__settings__network.effect.vibe";
 import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
 import * as Reset from "../gen/app__settings__reset.effect.vibe";
@@ -1571,5 +1572,33 @@ describe("Settings", () => {
     });
     expect(diagnostics.app.version).toBe("0.1.0");
     expect(diagnostics.app.versionCode).toBe(1383);
+  });
+
+  it('Enable or disable local PII redaction and load or unload its model from Settings › Privacy (spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model")', async () => {
+    localStorage.setItem("alpha.localPiiRedaction", "false");
+    const world = { ...scene(), phone: true };
+    const { alpha, machines } = await settingsOpen(world);
+    await press("Privacy");
+    await until(alpha, machines, Pages.Machine, (s) => s.page === "Privacy");
+    await until(alpha, machines, LocalPii.Machine, (s) => s.available && !s.enabled && s.modelStatus === "PiiUnloaded");
+    expect(world.settings.localPii.toggles).toEqual([]);
+    expect(titled("Local PII redaction")?.textContent).toContain("Model unloaded");
+
+    await tap("Local PII redaction");
+    await until(alpha, machines, LocalPii.Machine, (s) => s.enabled && s.modelStatus === "PiiLoaded" && s.loadCount === 1);
+    expect(world.settings.localPii.toggles).toEqual([true]);
+    expect(localStorage.getItem("alpha.localPiiRedaction")).toBe("true");
+    expect(titled("Local PII redaction")?.textContent).toContain("Model loaded");
+
+    await tap("Local PII redaction");
+    await until(alpha, machines, LocalPii.Machine, (s) => !s.enabled && s.modelStatus === "PiiUnloaded" && s.unloadCount === 1);
+    expect(world.settings.localPii.toggles).toEqual([true, false]);
+    expect(localStorage.getItem("alpha.localPiiRedaction")).toBe("false");
+    expect(titled("Local PII redaction")?.textContent).toContain("Model unloaded");
+
+    await tap("Local PII redaction");
+    await until(alpha, machines, LocalPii.Machine, (s) => s.enabled && s.modelStatus === "PiiLoaded" && s.loadCount === 2);
+    expect(world.settings.localPii.toggles).toEqual([true, false, true]);
+    expect(titled("Local PII redaction")?.textContent).toContain("Model loaded");
   });
 });

@@ -549,6 +549,7 @@ public final class AlphaFloatingOverlayController implements
                 cancelAssistEntry();
                 keyguardHidden = true;
                 interactionGeneration.incrementAndGet();
+                brokerForegroundVisit.incrementAndGet();
                 mainHandler.post(() -> {
                     clearPendingVoiceHandoff();
                     pickerHidden = false;
@@ -556,6 +557,7 @@ public final class AlphaFloatingOverlayController implements
                     AlphaOverlayAttachments.clearPickerSession();
                     clearPendingExpand();
                     stopVoiceForProtectedOrLockedState();
+                    dismissStandaloneReviewCards();
                     if (mode == Mode.SHEET) collapseSheet();
                     else endAssist();
                     applyVisibilityState();
@@ -758,7 +760,7 @@ public final class AlphaFloatingOverlayController implements
     private LinearLayout leaseBar;
     private LinearLayout leaseActions;
     private TextView leasePromptText;
-    private ScrollView messagesScroll;
+    private TranscriptScroll messagesScroll;
     private LinearLayout messagesList;
     private EditText inputField;
     private ImageButton sendButton;
@@ -801,6 +803,13 @@ public final class AlphaFloatingOverlayController implements
     private String pendingReviewId;
     private boolean pendingScreenReviewRequiresCoreVisit;
     private ReviewRequest presentedReview;
+    private View standaloneReviewWindow;
+    private WindowManager standaloneReviewWindowManager;
+    private TextView standaloneReviewQueueBadge;
+    private ReviewRequest presentedStandaloneReview;
+    private Consumer<Boolean> pendingStandaloneReview;
+    private String pendingStandaloneReviewId;
+    private final ArrayDeque<ReviewRequest> queuedStandaloneReviews = new ArrayDeque<>();
     private final ArrayDeque<ReviewRequest> queuedReviews = new ArrayDeque<>();
     private static final int MAX_PREVIOUSLY_PRESENTED_REVIEWS = 128;
     private final Set<String> previouslyPresentedReviewIds = new java.util.LinkedHashSet<>();
@@ -855,13 +864,14 @@ public final class AlphaFloatingOverlayController implements
     private boolean lastRenderedWideBar = true;
     private boolean lastRenderedVoiceBar;
     private boolean pillMotionInitialized;
-    private boolean assistantForegroundHidden;
-    private boolean sheetOverAssistant;
-    private boolean foregroundConfirmed;
+    private volatile boolean assistantForegroundHidden;
+    private volatile boolean sheetOverAssistant;
+    private volatile boolean foregroundConfirmed;
     private boolean pendingTransientSurface;
     private boolean dodging;
     private boolean turnInFlight;
     private final AtomicLong interactionGeneration = new AtomicLong();
+    private final AtomicLong brokerForegroundVisit = new AtomicLong();
     private final AtomicLong uiTurnEpoch = new AtomicLong();
     private int navBottomInsetPx;
     private int statusTopInsetPx;
@@ -985,6 +995,7 @@ public final class AlphaFloatingOverlayController implements
     public void detachFallbackService(Context serviceContext) {
         mainHandler.post(() -> {
             if (fallbackServiceHost == serviceContext) {
+                dismissStandaloneReviewCards();
                 fallbackServiceHost = null;
                 if (activeWindowType == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY) {
                     if (accessibilityHost == null) detachWindow();
@@ -1454,6 +1465,68 @@ public final class AlphaFloatingOverlayController implements
         return chatClient;
     }
 
+    AlphaHeadlessDeviceActionClient deviceActionClient() {
+        return chatClient.deviceActionClient();
+    }
+
+    AlphaHeadlessReviewCoordinator reviewCoordinator() {
+        return chatClient.reviewCoordinator();
+    }
+
+    AlphaHeadlessReviewCoordinator.ReviewPresenter externalReviewPresenter() {
+        return new AlphaHeadlessReviewCoordinator.ReviewPresenter() {
+            @Override public void showReview(
+                String reviewId,
+                String kind,
+                String title,
+                String detail,
+                String approveLabel,
+                String cancelLabel,
+                Consumer<Boolean> choose
+            ) {
+                mainHandler.post(() -> {
+                    if (isDeviceLocked() || isSensitiveHidden()) {
+                        if (choose != null) choose.accept(null);
+                        return;
+                    }
+                    if (mode == Mode.SHEET && messagesList != null) {
+                        onTrackedProposalReview(reviewId, kind, title, detail, approveLabel, cancelLabel, choose);
+                        return;
+                    }
+                    showStandaloneReviewCard(reviewId, kind, title, detail, approveLabel, cancelLabel, choose);
+                });
+            }
+
+            @Override public void dismissReview(String reviewId) {
+                dismissTrackedProposalReview(reviewId);
+                dismissStandaloneReviewCard(reviewId);
+            }
+        };
+    }
+
+    boolean isBrokerDirectOpenForegroundLive() {
+        if (!AlphaIpcContract.isInteractiveAndUnlocked(appContext)
+            || isDeviceLocked()
+            || keyguardHidden
+            || isSensitiveHidden()
+            || protectedForeground
+            || mode == Mode.SHEET) {
+            return false;
+        }
+        if (foregroundConfirmed) {
+            return assistantForegroundHidden;
+        }
+        return isFullScreenAssistantSurface(AlphaContextRegistryService.currentForegroundRegisteredPackage());
+    }
+
+    BooleanSupplier captureBrokerDirectOpenSource() {
+        if (!isBrokerDirectOpenForegroundLive()) {
+            return () -> false;
+        }
+        long capturedVisit = brokerForegroundVisit.get();
+        return () -> isBrokerDirectOpenForegroundLive() && brokerForegroundVisit.get() == capturedVisit;
+    }
+
     int activeDangerColorForTest() {
         return activePalette.danger();
     }
@@ -1790,6 +1863,8 @@ public final class AlphaFloatingOverlayController implements
         startNewChatFromOverlay();
         previouslyPresentedReviewIds.clear();
         suppressedReviewOwnerConversations.clear();
+        dismissStandaloneReviewCards();
+        brokerForegroundVisit.incrementAndGet();
         if (mode == Mode.SHEET) collapseSheet();
         else {
             endAssist();
@@ -2007,6 +2082,8 @@ public final class AlphaFloatingOverlayController implements
     @Override public void onAccessibilityDisconnected() {
         mainHandler.post(() -> {
             clearPendingVoiceHandoff();
+            dismissStandaloneReviewCards();
+            brokerForegroundVisit.incrementAndGet();
             accessibilityHost = null;
             foregroundConfirmed = false;
             assistantForegroundHidden = false;
@@ -2078,6 +2155,9 @@ public final class AlphaFloatingOverlayController implements
             assistantForegroundHidden = assistantHidden;
             boolean changed = !previousPkg.equals(effectivePkg)
                 || (!previousActivity.isEmpty() && !previousActivity.equals(effectiveAct));
+            if (changed || protectedWindow || shouldHide || keyguardHidden || blockedTarget) {
+                brokerForegroundVisit.incrementAndGet();
+            }
             if (mode == Mode.SHEET && (changed || blockedTarget || shouldHide || keyguardHidden)) {
                 boolean eligible = hasPackage && !shouldHide && !keyguardHidden && !assistantHidden && !recentsOrSysUi;
                 boolean repeated = eligible && blockedTarget && !changed && !cleanAct.isEmpty()
@@ -2770,7 +2850,6 @@ public final class AlphaFloatingOverlayController implements
             }
             if (activeAssistantEntry == null || activeAssistantEntry.hasReplyText) return;
             renderAssistantProgress(activeAssistantEntry, cleanLabel, safeSteps);
-            scrollToLatestMessage();
         });
     }
 
@@ -2797,7 +2876,6 @@ public final class AlphaFloatingOverlayController implements
                     activeAssistantBubble.setText(formatAssistantMarkdown(accumulatedText, true));
                 }
             }
-            scrollToLatestMessage();
         });
     }
 
@@ -2838,7 +2916,6 @@ public final class AlphaFloatingOverlayController implements
             updateComposerActionButton();
             updateSheetComposerMode();
             updatePillAppearance();
-            scrollToLatestMessage();
         });
     }
 
@@ -2880,7 +2957,6 @@ public final class AlphaFloatingOverlayController implements
             updateComposerActionButton();
             updateSheetComposerMode();
             updatePillAppearance();
-            scrollToLatestMessage();
         });
     }
 
@@ -3410,6 +3486,269 @@ public final class AlphaFloatingOverlayController implements
         pendingScreenReviewRequiresCoreVisit = false;
         if (choose != null) choose.accept(null);
         for (ReviewRequest request : dropped) request.choose().accept(null);
+        dismissStandaloneReviewCards();
+    }
+
+    private void showStandaloneReviewCard(
+        String reviewId,
+        String kind,
+        String title,
+        String detail,
+        String approveLabel,
+        String cancelLabel,
+        Consumer<Boolean> choose
+    ) {
+        if (isDeviceLocked() || isSensitiveHidden()) {
+            if (choose != null) choose.accept(null);
+            return;
+        }
+        String safeApprove = AlphaHeadlessDeviceActionClient.FILES_NOTICE.equals(kind)
+            ? null
+            : (approveLabel == null || approveLabel.isBlank() ? "Approve" : approveLabel.trim());
+        String safeCancel = cancelLabel == null || cancelLabel.isBlank() ? "Cancel" : cancelLabel.trim();
+        boolean isTracked = reviewId != null && !reviewId.isBlank();
+        ReviewRequest request = new ReviewRequest(
+            reviewId,
+            title == null ? "Confirm action" : title,
+            detail,
+            safeApprove,
+            safeCancel,
+            false,
+            false,
+            choose != null ? choose : ignored -> {}
+        );
+        if (pendingStandaloneReview != null) {
+            if (isTracked) {
+                if (reviewId.equals(pendingStandaloneReviewId)) return;
+                queuedStandaloneReviews.removeIf(queued -> reviewId.equals(queued.reviewId()));
+            }
+            queuedStandaloneReviews.addFirst(request);
+            updateStandaloneReviewQueueBadge();
+            return;
+        }
+        presentStandaloneReviewCard(request);
+    }
+
+    private void presentStandaloneReviewCard(ReviewRequest request) {
+        if (request == null || isDeviceLocked() || isSensitiveHidden()) {
+            if (request != null) request.choose().accept(null);
+            return;
+        }
+        Context hostContext;
+        int windowType;
+        if (accessibilityHost != null) {
+            hostContext = accessibilityHost;
+            windowType = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY;
+        } else if (fallbackServiceHost != null && Settings.canDrawOverlays(appContext)) {
+            hostContext = fallbackServiceHost;
+            windowType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
+        } else if (Settings.canDrawOverlays(appContext)) {
+            hostContext = appContext;
+            windowType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
+        } else {
+            request.choose().accept(null);
+            return;
+        }
+        WindowManager wm = hostContext.getSystemService(WindowManager.class);
+        if (wm == null) {
+            request.choose().accept(null);
+            return;
+        }
+        activePalette = readCurrentPalette();
+        FrameLayout container = new FrameLayout(hostContext) {
+            @Override public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+                if (event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_BACK
+                    && event.getAction() == android.view.KeyEvent.ACTION_UP) {
+                    finishStandaloneReview(this, null);
+                    return true;
+                }
+                return super.dispatchKeyEvent(event);
+            }
+        };
+        container.setPadding(dp(16), dp(12), dp(16), dp(24));
+        container.setOnTouchListener((v, event) -> {
+            if (event != null && event.getAction() == android.view.MotionEvent.ACTION_OUTSIDE) {
+                finishStandaloneReview(container, null);
+                return true;
+            }
+            return false;
+        });
+
+        LinearLayout card = new LinearLayout(hostContext);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(16), dp(14), dp(16), dp(14));
+        card.setBackground(roundedRect(activePalette.surface(), activePalette.border(), dp(1), dp(20)));
+
+        LinearLayout headerRow = new LinearLayout(hostContext);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView shield = new ImageView(hostContext);
+        shield.setImageResource(R.drawable.ic_alpha_lucide_shield_alert);
+        shield.setImageTintList(ColorStateList.valueOf(activePalette.accent()));
+        LinearLayout.LayoutParams shieldLp = new LinearLayout.LayoutParams(dp(18), dp(18));
+        shieldLp.setMarginEnd(dp(8));
+        headerRow.addView(shield, shieldLp);
+
+        TextView titleView = new TextView(hostContext);
+        titleView.setText(request.title());
+        titleView.setAccessibilityHeading(true);
+        titleView.setTextColor(activePalette.ink());
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        headerRow.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView queueBadge = new TextView(hostContext);
+        queueBadge.setTextColor(activePalette.secondary());
+        queueBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        queueBadge.setPadding(dp(8), dp(2), dp(8), dp(2));
+        queueBadge.setBackground(roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(10)));
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        badgeLp.setMarginStart(dp(8));
+        headerRow.addView(queueBadge, badgeLp);
+        card.addView(headerRow);
+
+        if (request.detail() != null && !request.detail().isBlank()) {
+            TextView detailView = new TextView(hostContext);
+            detailView.setText(request.detail());
+            detailView.setTextColor(activePalette.secondary());
+            detailView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            LinearLayout.LayoutParams detailLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            detailLp.topMargin = dp(8);
+            card.addView(detailView, detailLp);
+        }
+
+        LinearLayout choices = new LinearLayout(hostContext);
+        choices.setOrientation(LinearLayout.HORIZONTAL);
+        choices.setGravity(Gravity.END);
+        LinearLayout.LayoutParams choicesLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        choicesLp.topMargin = dp(14);
+
+        BooleanSupplier current = () -> standaloneReviewWindow == container && presentedStandaloneReview == request
+            && !keyguardHidden && !isSensitiveHidden() && !isDeviceLocked();
+        Button decline = decisionButton(hostContext, request.cancelLabel(), false);
+        decline.setOnClickListener(view -> {
+            if (current.getAsBoolean()) finishStandaloneReview(container, false);
+        });
+        LinearLayout.LayoutParams declineLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        declineLp.setMarginEnd(dp(8));
+        choices.addView(decline, declineLp);
+
+        if (request.approveLabel() != null) {
+            Button approve = decisionButton(hostContext, request.approveLabel(), true);
+            approve.setOnClickListener(view -> {
+                if (current.getAsBoolean()) finishStandaloneReview(container, true);
+            });
+            choices.addView(approve, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        card.addView(choices, choicesLp);
+        container.addView(card, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM
+        ));
+
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            windowType,
+            WindowManager.LayoutParams.FLAG_DIM_BEHIND
+                | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        );
+        params.dimAmount = 0.55f;
+        params.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        try {
+            wm.addView(container, params);
+        } catch (RuntimeException failed) {
+            request.choose().accept(null);
+            return;
+        }
+        standaloneReviewWindow = container;
+        standaloneReviewWindowManager = wm;
+        standaloneReviewQueueBadge = queueBadge;
+        presentedStandaloneReview = request;
+        pendingStandaloneReview = request.choose();
+        pendingStandaloneReviewId = request.reviewId();
+        updateStandaloneReviewQueueBadge();
+    }
+
+    private void updateStandaloneReviewQueueBadge() {
+        if (standaloneReviewQueueBadge == null) return;
+        int total = (pendingStandaloneReview != null ? 1 : 0) + queuedStandaloneReviews.size();
+        if (total > 1) {
+            standaloneReviewQueueBadge.setText("1 of " + total);
+            standaloneReviewQueueBadge.setVisibility(View.VISIBLE);
+        } else {
+            standaloneReviewQueueBadge.setText("");
+            standaloneReviewQueueBadge.setVisibility(View.GONE);
+        }
+    }
+
+    private Consumer<Boolean> clearStandaloneReviewWindow() {
+        Consumer<Boolean> choose = pendingStandaloneReview;
+        presentedStandaloneReview = null;
+        pendingStandaloneReview = null;
+        pendingStandaloneReviewId = null;
+        standaloneReviewQueueBadge = null;
+        View window = standaloneReviewWindow;
+        WindowManager wm = standaloneReviewWindowManager;
+        standaloneReviewWindow = null;
+        standaloneReviewWindowManager = null;
+        if (window != null && wm != null) {
+            try {
+                wm.removeViewImmediate(window);
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return choose;
+    }
+
+    private void finishStandaloneReview(View window, Boolean approved) {
+        if (window != standaloneReviewWindow) return;
+        Consumer<Boolean> choose = clearStandaloneReviewWindow();
+        if (choose != null) choose.accept(approved);
+        if (!queuedStandaloneReviews.isEmpty()) {
+            presentStandaloneReviewCard(queuedStandaloneReviews.poll());
+        }
+    }
+
+    private void dismissStandaloneReviewCard(String reviewId) {
+        if (reviewId == null || reviewId.isBlank()) return;
+        mainHandler.post(() -> {
+            if (reviewId.equals(pendingStandaloneReviewId)) {
+                Consumer<Boolean> choose = clearStandaloneReviewWindow();
+                if (choose != null) choose.accept(null);
+                if (!queuedStandaloneReviews.isEmpty()) {
+                    presentStandaloneReviewCard(queuedStandaloneReviews.poll());
+                }
+                return;
+            }
+            if (queuedStandaloneReviews.removeIf(request -> reviewId.equals(request.reviewId()))) {
+                updateStandaloneReviewQueueBadge();
+            }
+        });
+    }
+
+    private void dismissStandaloneReviewCards() {
+        List<ReviewRequest> dropped = new ArrayList<>(queuedStandaloneReviews);
+        queuedStandaloneReviews.clear();
+        Consumer<Boolean> choose = clearStandaloneReviewWindow();
+        if (choose != null) choose.accept(null);
+        for (ReviewRequest request : dropped) request.choose().accept(null);
+    }
+
+    boolean hasStandaloneReviewWindowForTest() {
+        return standaloneReviewWindow != null;
     }
 
     private Consumer<Boolean> clearReviewCard() {
@@ -4967,27 +5306,7 @@ public final class AlphaFloatingOverlayController implements
         card.addView(historyPanel, historyLp);
         sheetHistoryPanel = historyPanel;
 
-        ScrollView scroll = new ScrollView(hostContext) {
-            @Override public boolean onInterceptTouchEvent(MotionEvent ev) {
-                if (ev != null && getParent() != null) {
-                    int action = ev.getActionMasked();
-                    if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
-                        getParent().requestDisallowInterceptTouchEvent(true);
-                    }
-                }
-                return super.onInterceptTouchEvent(ev);
-            }
-
-            @Override public boolean onTouchEvent(MotionEvent ev) {
-                if (ev != null && getParent() != null) {
-                    int action = ev.getActionMasked();
-                    if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
-                        getParent().requestDisallowInterceptTouchEvent(true);
-                    }
-                }
-                return super.onTouchEvent(ev);
-            }
-        };
+        TranscriptScroll scroll = new TranscriptScroll(hostContext);
         scroll.setId(R.id.alpha_overlay_messages);
         scroll.setContentDescription("Ask Alpha messages");
         scroll.setFillViewport(true);
@@ -6098,6 +6417,7 @@ public final class AlphaFloatingOverlayController implements
         messageEntries.clear();
         if (messagesList != null) {
             messagesList.removeAllViews();
+            scrollToLatestMessage();
         }
     }
 
@@ -6907,6 +7227,8 @@ public final class AlphaFloatingOverlayController implements
     private void expandSheet(String initialQuery, PillAction action, AlphaOverlayChatClient.ScreenSnapshot openingScreen,
         boolean restoringDraft) {
         if (rootView == null) return;
+        dismissStandaloneReviewCards();
+        brokerForegroundVisit.incrementAndGet();
         if (inputField != null && inputField.length() > 0) initialQuery = null;
         if ((action == PillAction.SEND || action == PillAction.TALK) && composerBusy()) {
             action = PillAction.OPEN;
@@ -8624,7 +8946,6 @@ public final class AlphaFloatingOverlayController implements
             entry.actionsBar.setVisibility(View.VISIBLE);
         }
         updateMessageReadAloudUi();
-        scrollToLatestMessage();
     }
 
     private void closeExpandedMessageActions() {
@@ -8837,26 +9158,50 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
-    private void scrollToLatestMessage() {
-        ScrollView scroll = messagesScroll;
-        if (scroll == null) return;
-        scroll.post(() -> {
-            if (messagesScroll != scroll) return;
-            LinearLayout review = screenReviewRow;
-            LinearLayout list = messagesList;
-            boolean reviewIsLatest = review != null
-                && list != null
-                && review.getParent() == list
-                && list.getChildCount() > 0
-                && list.indexOfChild(review) == list.getChildCount() - 1;
-            if (reviewIsLatest && scroll.getHeight() > 0) {
-                int maxScroll = Math.max(0, list.getHeight() - scroll.getHeight());
-                int cardTopTarget = Math.max(0, review.getTop() - dp(8));
-                scroll.scrollTo(0, Math.min(maxScroll, cardTopTarget));
-                return;
+    // spec/app/assistant/chats.md, "The conversation keeps its newest message in view until the owner scrolls up from it"
+    private final class TranscriptScroll extends ScrollView {
+        private int previousEnd;
+        private int drawnY;
+        private int readingY = -1;
+
+        TranscriptScroll(Context context) {
+            super(context);
+        }
+
+        void followLatest() {
+            readingY = -1;
+            drawnY = getScrollY();
+            requestLayout();
+        }
+
+        @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            int prior = getScrollY();
+            if (prior != drawnY) readingY = previousEnd - prior < dp(80) ? -1 : prior;
+            super.onLayout(changed, left, top, right, bottom);
+            if (messagesScroll != this || getHeight() == 0) return;
+            previousEnd = Math.max(0, messagesList.getHeight() - getHeight());
+            if (!isSheetSearchOpen() && sheetHistoryPanel.getVisibility() != VISIBLE && expandedActionsMessageId.isEmpty()) {
+                int target = readingY < 0 ? previousEnd : readingY;
+                if (readingY < 0 && screenReviewRow != null && screenReviewRow.getParent() == messagesList
+                    && messagesList.indexOfChild(screenReviewRow) == messagesList.getChildCount() - 1) {
+                    target = Math.max(0, screenReviewRow.getTop() - dp(8));
+                }
+                scrollTo(0, Math.min(target, previousEnd));
             }
-            scroll.fullScroll(View.FOCUS_DOWN);
-        });
+            drawnY = getScrollY();
+        }
+
+        @Override public boolean dispatchTouchEvent(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (getParent() != null && (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE)) {
+                getParent().requestDisallowInterceptTouchEvent(true);
+            }
+            return super.dispatchTouchEvent(event);
+        }
+    }
+
+    private void scrollToLatestMessage() {
+        if (messagesScroll != null) messagesScroll.followLatest();
     }
 
     private boolean sheetWantsKeyboard;
@@ -9645,8 +9990,11 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void applyVisibilityState(boolean showKeyboard) {
-        if (rootView == null) return;
         keyguardHidden = isDeviceLocked();
+        if (keyguardHidden || isSensitiveHidden()) {
+            dismissStandaloneReviewCards();
+        }
+        if (rootView == null) return;
         if (keyguardHidden || isSensitiveHidden()) clearLeasePrompt();
         if (keyguardHidden) {
             stopVoiceForProtectedOrLockedState();
