@@ -65,6 +65,10 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(character.system).toContain("run `MAPS_PLACE` first and then call `VIEWS` `maps`");
     expect(character.system).toContain("`MAPS_NAVIGATION_START` (`tool_search`)");
     expect(character.system).toContain("`MAPS_WHERE_AM_I` (`tool_search`)");
+    expect(character.system).toContain("`NOTES_LIST`");
+    expect(character.system).toContain("`NOTES_GET`");
+    expect(character.system).toContain("`new-reminder`");
+    expect(character.system).toContain("open `google` with `VIEWS`");
   });
 
   it("declares the GUI back view via withBackNavigationView on a plugin loaded before @elizaos/agent/views", () => {
