@@ -3425,6 +3425,22 @@ public final class AlphaFloatingOverlayController implements
         showReviewCard(reviewId, title, detail, notice ? null : safeApprove, safeCancel, false, choose);
     }
 
+    @Override public BooleanSupplier readVisit() {
+        long generation = interactionGeneration.get();
+        Object presentation = sheetPresentation;
+        return () -> presentation != null && presentation == sheetPresentation && generation == interactionGeneration.get();
+    }
+
+    // A reviewed read answers after onAssistantDone has already retired the streaming bubble.
+    @Override public void onReadReply(String text, BooleanSupplier current) {
+        mainHandler.post(() -> {
+            if (!current.getAsBoolean() || mode != Mode.SHEET || turnInFlight || messagesList == null
+                || isDeviceLocked() || isSensitiveHidden()) return;
+            appendMessageBubble(false, text);
+            scrollToLatestMessage();
+        });
+    }
+
     @Override public void dismissTrackedProposalReview(String reviewId) {
         if (reviewId == null || reviewId.isBlank()) return;
         postForInteraction(() -> {

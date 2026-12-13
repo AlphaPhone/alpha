@@ -35,6 +35,15 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public final class AlphaAgentBrokerAutoStartTest {
+    @Test public void onlyTheSignedAssistantCanBindOneScopedReadReply() {
+        String sub = "assistant-read-11111111-1111-4111-8111-111111111111";
+        String app = "ai.alphacompute.native.assistant";
+        assertTrue(AlphaAgentBrokerService.admitsReadSubscription(app, sub, "msg-123456ab"));
+        assertTrue(!AlphaAgentBrokerService.admitsReadSubscription(app + ".other", sub, "msg-123456ab"));
+        assertTrue(!AlphaAgentBrokerService.admitsReadSubscription(app, sub, "chat-123456ab"));
+        assertTrue(!AlphaAgentBrokerService.admitsReadSubscription(app, sub + "-stale", "msg-123456ab"));
+    }
+
     private static AgentChannel newClosedChannel() {
         AgentSocketClient socket = new AgentSocketClient(
             path -> {

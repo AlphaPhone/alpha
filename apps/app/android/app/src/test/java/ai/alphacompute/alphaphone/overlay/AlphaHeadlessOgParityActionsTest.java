@@ -452,18 +452,21 @@ public final class AlphaHeadlessOgParityActionsTest {
     }
 
     // spec/app/settings/preferences.md, "The owner changes a preference, the agent only the appearance and the text size, and the phone none"
-    @Test public void onlyTheCurrentDirectDisplayProposalMaySkipOwnerReview() throws Exception {
+    // spec/app/settings/facts.md, "Story: Ask Alpha to change a volume"
+    @Test public void onlyTheCurrentDirectSystemControlProposalMaySkipOwnerReview() throws Exception {
         for (var operation : List.of(new JSONObject().put("type", "system_appearance").put("theme", "light"),
-            new JSONObject().put("type", "system_text_size").put("change", "larger"))) {
-            for (String scenario : List.of("direct", "ask-first", "review", "unbound", "earlier", "other-proposal",
-                "multiple", "no-message", "no-installation", "malformed", "workflow")) {
+            new JSONObject().put("type", "system_text_size").put("change", "larger"),
+            new JSONObject().put("type", "system_volume").put("stream", "media").put("change", "down"))) {
+            String controlId = operation.getString("type");
+            for (String scenario : List.of("direct", "unary-direct", "ask-first", "review", "review-with-message",
+                "unbound", "earlier", "other-proposal", "multiple", "no-message", "no-installation", "malformed", "workflow")) {
                 var exec = new ParityExecutor();
                 boolean askFirst = scenario.equals("ask-first");
                 var client = newClient(exec, askFirst);
                 var recorded = new ArrayList<RecordedRpc>();
-                var request = proposal("display", operation);
+                var request = proposal(controlId, operation);
                 var payload = request.getJSONObject("payload");
-                var actions = new JSONArray().put(terminalAction("display", !scenario.equals("review")));
+                var actions = new JSONArray().put(terminalAction(controlId, !scenario.startsWith("review")));
                 switch (scenario) {
                     case "earlier" -> payload.put("requestMessageId", "previous-message");
                     case "other-proposal" -> actions = new JSONArray().put(terminalAction("other", true));
@@ -473,7 +476,9 @@ public final class AlphaHeadlessOgParityActionsTest {
                     case "malformed" -> payload.put("version", "1");
                     case "workflow" -> payload.put("workflow", new JSONObject());
                 }
-                var reply = AlphaFilesReply.from(terminal("current-user-message", actions));
+                var reply = AlphaFilesReply.from(scenario.equals("unary-direct")
+                    ? new JSONObject().put("userMessageId", "current-user-message").put("actionResults", actions)
+                    : terminal("current-user-message", actions));
                 var turn = scenario.equals("unbound") ? null : new AlphaHeadlessDeviceActionClient.FilesTurn(
                     reply, AlphaFilesReply.Mode.REVIEW, () -> true, () -> false, null, ignored -> {});
                 var reviews = new ArrayList<String>();
@@ -483,13 +488,14 @@ public final class AlphaHeadlessOgParityActionsTest {
                         reviews.add(id);
                         choose.accept(askFirst);
                     }, turn).get(0).get(5, TimeUnit.SECONDS);
-                boolean applied = askFirst || scenario.equals("direct");
-                assertEquals(scenario, scenario.equals("direct") ? 0 : 1, reviews.size());
+                boolean direct = scenario.equals("direct") || scenario.equals("unary-direct");
+                boolean applied = askFirst || direct;
+                assertEquals(controlId + " " + scenario, direct ? 0 : 1, reviews.size());
                 assertEquals(scenario, applied ? AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED
                     : AlphaHeadlessDeviceActionClient.ExecutionOutcome.REJECTED_BY_OWNER, outcome);
                 assertEquals(scenario, applied ? 1 : 0, exec.calls.size());
                 assertEquals(scenario, applied, recorded.stream().anyMatch(call -> call.path().endsWith("/claim")));
-                assertEquals(scenario, applied, findReceiptBody(recorded, "display") != null);
+                assertEquals(scenario, applied, findReceiptBody(recorded, controlId) != null);
             }
         }
     }

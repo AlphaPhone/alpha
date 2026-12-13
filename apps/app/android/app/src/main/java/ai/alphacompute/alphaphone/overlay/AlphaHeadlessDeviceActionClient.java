@@ -74,10 +74,9 @@ import org.json.JSONObject;
  *
  * <p>Enrolls this device with {@code /api/client-devices/*} using the shared hardware-backed
  * {@link AlphaMediaEnrollmentPlugin} key slot, attaches {@code x-eliza-device-*} headers to
- * Headless Core turns, and polls pending client-device proposals across telephony, contacts,
- * and local phone calendar capabilities. Every proposal is strictly gated behind an explicit
- * owner-review card; Headless Core never auto-approves, never silently sends SMS, never places
- * silent phone calls, and fails closed when Android runtime permissions are missing.
+ * Headless Core turns, and polls pending client-device proposals. A system control can skip
+ * review only for a matching direct request while Ask before Alpha acts is off.
+ * Headless Core never silently sends SMS or places calls.
  */
 public final class AlphaHeadlessDeviceActionClient {
     private static final String TAG = "AlphaHeadlessDevAct";
@@ -642,13 +641,14 @@ public final class AlphaHeadlessDeviceActionClient {
         boolean workflow,
         String requestMessageId,
         String installationId,
-        CalendarOrigin calendarOrigin
+        CalendarOrigin calendarOrigin,
+        ReadOrigin readOrigin
     ) {
         public PendingDeviceProposal(
             String id, String digest, String enrollmentId, String expiresAt, DeviceOperation operation,
             boolean workflow, String requestMessageId, String installationId
         ) {
-            this(id, digest, enrollmentId, expiresAt, operation, workflow, requestMessageId, installationId, null);
+            this(id, digest, enrollmentId, expiresAt, operation, workflow, requestMessageId, installationId, null, null);
         }
 
         public PendingDeviceProposal(
@@ -1009,7 +1009,13 @@ public final class AlphaHeadlessDeviceActionClient {
 
     record FilesTurn(AlphaFilesReply reply, AlphaFilesReply.Mode mode, BooleanSupplier current,
         BooleanSupplier directSource, AlphaFilesAction frame, Consumer<String> dismiss, boolean calendarDraftAllowed,
-        CalendarRequest calendarRequest, CalendarReadSource calendarSource) {
+        CalendarRequest calendarRequest, CalendarReadSource calendarSource, ReadTurn readTurn) {
+        FilesTurn(AlphaFilesReply reply, AlphaFilesReply.Mode mode, BooleanSupplier current,
+            BooleanSupplier directSource, AlphaFilesAction frame, Consumer<String> dismiss, boolean calendarDraftAllowed,
+            CalendarRequest calendarRequest, CalendarReadSource calendarSource) {
+            this(reply, mode, current, directSource, frame, dismiss, calendarDraftAllowed, calendarRequest, calendarSource, null);
+        }
+
         FilesTurn(AlphaFilesReply reply, AlphaFilesReply.Mode mode, BooleanSupplier current,
             BooleanSupplier directSource, AlphaFilesAction frame, Consumer<String> dismiss, boolean calendarDraftAllowed,
             CalendarRequest calendarRequest) {
@@ -1018,7 +1024,7 @@ public final class AlphaHeadlessDeviceActionClient {
 
         FilesTurn(AlphaFilesReply reply, AlphaFilesReply.Mode mode, BooleanSupplier current,
             BooleanSupplier directSource, AlphaFilesAction frame, Consumer<String> dismiss, boolean calendarDraftAllowed) {
-            this(reply, mode, current, directSource, frame, dismiss, calendarDraftAllowed, null);
+            this(reply, mode, current, directSource, frame, dismiss, calendarDraftAllowed, null, null);
         }
 
         FilesTurn(AlphaFilesReply reply, AlphaFilesReply.Mode mode, BooleanSupplier current,
@@ -1051,6 +1057,153 @@ public final class AlphaHeadlessDeviceActionClient {
             } catch (RuntimeException invalid) {
                 return false;
             }
+        }
+    }
+
+    private static final Pattern READ_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,255}");
+    static final String READ_UNCONFIRMED = "I couldn’t get an answer from your phone.";
+
+    // The origin appears on the pending proposal only. It disappears as soon as the owner decides.
+    record ReadOrigin(String requestId, String conversationId, String inReplyTo) {
+        static ReadOrigin parse(JSONObject value) {
+            if (value == null || !Integer.valueOf(1).equals(value.opt("version"))
+                || !(value.opt("requestId") instanceof String request) || request.isBlank() || request.length() > 128
+                || !(value.opt("conversationId") instanceof String chat) || !READ_ID.matcher(chat).matches()
+                || !(value.opt("inReplyTo") instanceof String parent) || !READ_ID.matcher(parent).matches()) return null;
+            return new ReadOrigin(request, chat, parent);
+        }
+
+        JSONObject hint(PendingDeviceProposal proposal, String attempt) throws JSONException {
+            return new JSONObject().put("version", 1).put("requestId", requestId)
+                .put("conversationId", conversationId).put("inReplyTo", inReplyTo)
+                .put("proposalId", proposal.id()).put("digest", proposal.digest()).put("attemptId", attempt);
+        }
+    }
+
+    private static String readCapability(DeviceOperation op) {
+        if (op instanceof CalendarReadDayOperation) return CAP_CALENDAR_DAY_READ_V1;
+        if (op instanceof CalendarReadNextOperation) return CAP_CALENDAR_NEXT_READ_V1;
+        if (op instanceof CallsReadRecentOperation) return CAP_CALLS_RECENT_READ_V1;
+        if (op instanceof MessagesReadRecentOperation) return CAP_MESSAGES_RECENT_READ_V1;
+        return null;
+    }
+
+    private static boolean needsResidentReadGuard(PendingDeviceProposal proposal, FilesTurn turn) {
+        var request = turn == null ? null : turn.calendarRequest();
+        var destination = request == null ? null : request.destination();
+        return destination != null && destination.resident() != null
+            && readCapability(proposal.operation()) != null && calendarReadCapability(proposal.operation()) != null;
+    }
+
+    private static ReadTurn reviewedReply(PendingDeviceProposal proposal, FilesTurn turn) {
+        if (turn == null || proposal.workflow() || readCapability(proposal.operation()) == null) return null;
+        if (calendarReadCapability(proposal.operation()) != null && turn.calendarRequest() != null
+            && turn.calendarRequest().destination() != null) return null;
+        return turn.readTurn();
+    }
+
+    record ReadTurn(long epoch, ReadOrigin origin, BooleanSupplier current, Consumer<String> publish) {
+        boolean matches(PendingDeviceProposal proposal, EnrollmentState state, AlphaFilesReply terminal) {
+            var authority = terminal.actions().get(proposal.id());
+            return !proposal.workflow() && epoch == state.servingEpoch() && current.getAsBoolean()
+                && state.enrollmentId() != null && !state.enrollmentId().isBlank()
+                && state.enrollmentId().equals(proposal.enrollmentId()) && state.agentId().equals(proposal.installationId())
+                && state.capabilities().contains(readCapability(proposal.operation()))
+                && (authority == AlphaFilesReply.Authority.REVIEW || authority == AlphaFilesReply.Authority.DIRECT)
+                && origin.equals(proposal.readOrigin()) && origin.inReplyTo().equals(terminal.messageId())
+                && (proposal.requestMessageId().isEmpty() || proposal.requestMessageId().equals(origin.inReplyTo()));
+        }
+
+        void show(String text) {
+            if (current.getAsBoolean()) publish.accept(text);
+        }
+
+        private static JSONObject body(AgentChannel.Response response) {
+            if (response == null || response.status() != 200 || response.body() == null) return null;
+            try {
+                return new JSONObject(new String(response.body(), StandardCharsets.UTF_8));
+            } catch (JSONException invalid) {
+                return null;
+            }
+        }
+
+        private static JSONObject bound(AgentChannel.Response response, PendingDeviceProposal proposal, String phase) {
+            var result = body(response);
+            var row = result == null ? null : result.optJSONObject("proposal");
+            if (row == null || !proposal.digest().equals(result.opt("digest"))
+                || !proposal.id().equals(row.opt("id")) || !phase.equals(row.opt("state"))) {
+                throw new IllegalStateException("Unconfirmed read decision");
+            }
+            return row;
+        }
+
+        Rpc admission(Rpc rpc, PendingDeviceProposal proposal) {
+            String root = ROUTE_PROPOSALS + "/" + proposal.id();
+            return (method, path, bytes, headers) -> {
+                boolean deciding = path.equals(root + "/decision");
+                if (!current.getAsBoolean() || !"POST".equals(method) || (!deciding && !path.equals(root + "/claim"))) {
+                    throw new IllegalStateException("Read retired");
+                }
+                return rpc.request(method, path, bytes, headers).thenApply(response -> {
+                    var row = bound(response, proposal, deciding ? "approved" : "executing");
+                    if (!deciding) {
+                        var claim = row.optJSONObject("execution");
+                        if (claim == null || !proposal.id().equals(claim.opt("providerIdempotencyKey"))
+                            || !(claim.opt("attemptId") instanceof String id) || !READ_ID.matcher(id).matches()) {
+                            throw new IllegalStateException("Unconfirmed read claim");
+                        }
+                    }
+                    return response;
+                });
+            };
+        }
+
+        // Only the applied receipt from our current claim can start inference. Never resend the read.
+        Rpc receipt(Rpc rpc, PendingDeviceProposal proposal, String attempt) {
+            return (method, path, bytes, headers) -> {
+                if (!current.getAsBoolean() || !"POST".equals(method)
+                    || !path.equals(ROUTE_PROPOSALS + "/" + proposal.id() + "/receipt")) {
+                    throw new IllegalStateException("Read retired");
+                }
+                return rpc.request(method, path, bytes, headers).thenApply(response -> {
+                    var row = bound(response, proposal, "done");
+                    var claim = row.optJSONObject("execution");
+                    var provider = claim == null ? null : claim.optJSONObject("providerReceipt");
+                    if (provider == null || !proposal.id().equals(claim.opt("providerIdempotencyKey"))
+                        || !attempt.equals(claim.opt("attemptId"))
+                        || !"applied".equals(provider.opt("outcome"))
+                        || !proposal.id().equals(provider.opt("operationId"))) throw new IllegalStateException("Read receipt unconfirmed");
+                    return response;
+                });
+            };
+        }
+
+        void complete(Rpc rpc, EnrollmentState state, PendingDeviceProposal proposal, String attempt) throws JSONException {
+            if (!current.getAsBoolean()) return;
+            var hint = origin.hint(proposal, attempt);
+            var response = rpc.request("POST", ROUTE_PROPOSALS + "/" + proposal.id() + "/read-completion",
+                hint.toString().getBytes(StandardCharsets.UTF_8), state.headers());
+            // Completion may run a model. Do not hold the single device-action worker during inference.
+            CompletableFuture.runAsync(() -> {
+                String answer = READ_UNCONFIRMED;
+                try {
+                    var result = body(response.get(180, TimeUnit.SECONDS));
+                    var reply = result == null ? null : result.optJSONObject("reply");
+                    if (reply != null && reply.length() == 6 && origin.equals(ReadOrigin.parse(reply))
+                        && reply.opt("messageId") instanceof String id && READ_ID.matcher(id).matches()
+                        && !origin.inReplyTo().equals(id) && reply.opt("text") instanceof String text && !text.isBlank()) {
+                        answer = text;
+                    }
+                } catch (InterruptedException stopped) {
+                    response.cancel(true);
+                    Thread.currentThread().interrupt();
+                } catch (java.util.concurrent.TimeoutException timeout) {
+                    response.cancel(true);
+                } catch (java.util.concurrent.ExecutionException | java.util.concurrent.CancellationException unavailable) {
+                    // A lost response is not permission to repeat the read.
+                }
+                show(answer);
+            });
         }
     }
 
@@ -1205,8 +1358,19 @@ public final class AlphaHeadlessDeviceActionClient {
             return Map.of();
         }
         long epoch = channel.policy() == null ? 0L : channel.policy().servingEpoch();
-        EnrollmentState state = ensureEnrolled(rpcForChannel(channel, epoch), epoch);
-        return state == null ? Map.of() : state.headers();
+        return prepareTurnHeaders(channel, epoch, () -> true);
+    }
+
+    Map<String, Object> prepareTurnHeaders(AgentChannel channel, long epoch, BooleanSupplier current) {
+        if (!BuildConfig.ALPHA_CORE_HEADLESS || epoch <= 0 || !current.getAsBoolean()) return Map.of();
+        Rpc rpc = rpcForChannel(channel, epoch);
+        EnrollmentState state = ensureEnrolled((method, path, body, headers) -> {
+            synchronized (channel.policy()) {
+                if (!current.getAsBoolean() || channel.policy().servingEpoch() != epoch) return CompletableFuture.completedFuture(null);
+                return rpc.request(method, path, body, headers);
+            }
+        }, epoch);
+        return state == null || !current.getAsBoolean() || channel.policy().servingEpoch() != epoch ? Map.of() : state.headers();
     }
 
     Map<String, Object> browserTurnHeaders(Map<String, Object> headers, AlphaFilesReply.Mode mode) {
@@ -1418,6 +1582,7 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
+    /** Only an explicit missing authorization permits a registration attempt. */
     private static String readContextEnrollmentId(Rpc rpc, Map<String, Object> headers, String expectedAgentId) {
         return readContextEnrollmentId(rpc, headers, expectedAgentId, null);
     }
@@ -1426,24 +1591,16 @@ public final class AlphaHeadlessDeviceActionClient {
         Rpc rpc, Map<String, Object> headers, String expectedAgentId, String expectedOwner
     ) {
         try {
-            AgentChannel.Response ctxResp = rpc.request("GET", ROUTE_CONTEXT, null, headers)
-                .get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-            if (ctxResp == null || ctxResp.status() != 200 || ctxResp.body() == null) {
-                return null;
-            }
-            JSONObject ctxJson = new JSONObject(new String(ctxResp.body(), StandardCharsets.UTF_8));
-            String agentId = ctxJson.optString("agentId", "").trim();
-            String installationId = ctxJson.optString("installationId", "").trim();
-            if (!expectedAgentId.equals(agentId) || !expectedAgentId.equals(installationId)) {
-                return null;
-            }
-            String enrollmentId = ctxJson.optString("enrollmentId", "").trim();
-            if (expectedOwner != null && (!expectedOwner.equals(ctxJson.opt("subjectUserId"))
-                || !expectedAgentId.equals(ctxJson.opt("agentId")) || !expectedAgentId.equals(ctxJson.opt("installationId"))
-                || !enrollmentId.equals(ctxJson.opt("enrollmentId")))) return null;
-            return enrollmentId.isEmpty() ? null : enrollmentId;
+            var reply = rpc.request("GET", ROUTE_CONTEXT, null, headers).get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            if (reply != null && reply.status() == 401) return null;
+            if (reply == null || reply.status() != 200 || reply.body() == null) return "";
+            var context = new JSONObject(new String(reply.body(), StandardCharsets.UTF_8));
+            if (!expectedAgentId.equals(context.opt("agentId")) || !expectedAgentId.equals(context.opt("installationId"))
+                || (expectedOwner != null && !expectedOwner.equals(context.opt("subjectUserId")))
+                || !(context.opt("enrollmentId") instanceof String id) || id.isBlank() || !id.equals(id.trim())) return "";
+            return id;
         } catch (Exception unavailable) {
-            return null;
+            return "";
         }
     }
 
@@ -1516,6 +1673,11 @@ public final class AlphaHeadlessDeviceActionClient {
             if (isFilesOperation(proposal.operation()) && (turn == null || !turn.admits(proposal, state, actionExecutor.now()))) continue;
             if (proposal.calendarOrigin() == null && calendarReadCapability(proposal.operation()) != null) continue;
             if (proposal.calendarOrigin() != null && (competingReads || !currentProposalTurn(rpc, proposal, state, turn))) continue;
+            ReadTurn read = reviewedReply(proposal, turn);
+            if (read != null && !read.matches(proposal, state, turn.reply())) {
+                if (turn.reply().actions().containsKey(proposal.id())) read.show(READ_UNCONFIRMED);
+                continue;
+            }
             if (!handledProposalIds.add(proposal.id())) {
                 continue;
             }
@@ -1535,6 +1697,10 @@ public final class AlphaHeadlessDeviceActionClient {
 
     private static boolean isFilesOperation(DeviceOperation op) {
         return op instanceof FilesFolderCreateOperation || op instanceof FilesOpenOperation || op instanceof FilesFilterOperation;
+    }
+
+    private static boolean isSystemControl(DeviceOperation op) {
+        return op instanceof SystemVolumeOperation || op instanceof SystemAppearanceOperation || op instanceof SystemTextSizeOperation;
     }
 
     private static TrackedProposalReviewer asTrackedReviewer(ProposalReviewer reviewer) {
@@ -1665,7 +1831,7 @@ public final class AlphaHeadlessDeviceActionClient {
             boolean exactEnvelope = "device_action".equals(payload.opt("action")) && Integer.valueOf(1).equals(payload.opt("version"))
                 && id.equals(entry.opt("id")) && enrollmentId.equals(payload.opt("enrollmentId")) && !payload.has("workflow");
             if ((isFilesOperation(op) || calendarReadCapability(op) != null) && (!exactEnvelope || (payload.has("requestMessageId") && request.isBlank()))) continue;
-            if (!exactEnvelope && (op instanceof SystemAppearanceOperation || op instanceof SystemTextSizeOperation)) request = "";
+            if (!exactEnvelope && isSystemControl(op)) request = "";
             if (op instanceof CalendarCreateLocalOperation && (!exactEnvelope || !plainCalendarDraft(operation))) request = "";
             if ((op instanceof BrowserNavigateOperation || op instanceof BrowserSearchOperation)
                 && (!exactEnvelope || !plainBrowserOpen(operation))) request = "";
@@ -1678,7 +1844,12 @@ public final class AlphaHeadlessDeviceActionClient {
                     || (payload.has("requestMessageId") && (op instanceof CalendarAvailabilityOperation
                         || !origin.inReplyTo().equals(request)))) continue;
             }
-            found.add(new PendingDeviceProposal(id, digest, enrollmentId, expiresAt, op, workflow, request, installation, origin));
+            var reply = entry.optJSONObject("readReplyOrigin");
+            boolean exactRead = readCapability(op) != null && exactEnvelope && digest.equals(entry.opt("digest"))
+                && !payload.has("calendarAgendaSource") && (!payload.has("requestMessageId") || !request.isBlank())
+                && reply != null && reply.length() == 4;
+            found.add(new PendingDeviceProposal(id, digest, enrollmentId, expiresAt, op, workflow, request, installation,
+                origin, exactRead ? ReadOrigin.parse(reply) : null));
         }
         return found;
     }
@@ -2244,7 +2415,11 @@ public final class AlphaHeadlessDeviceActionClient {
         if (turn == null || turn.calendarSource() == null || proposal.calendarOrigin() == null) return false;
         try {
             var source = turn.calendarSource();
-            return currentCalendarRead(proposal, state, turn) && source.current().getAsBoolean()
+            boolean resident = needsResidentReadGuard(proposal, turn);
+            var read = resident ? turn.readTurn() : reviewedReply(proposal, turn);
+            return currentCalendarRead(proposal, state, turn)
+                && (read == null ? !resident : read.matches(proposal, state, turn.reply()))
+                && source.current().getAsBoolean()
                 && (!(proposal.operation() instanceof CalendarAvailabilityOperation) || source.availability().getAsBoolean())
                 && turn.current().getAsBoolean() && cachedEnrollment == state;
         } catch (RuntimeException unavailable) {
@@ -2309,7 +2484,7 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
-    private static boolean displayCurrent(EnrollmentState state, PendingDeviceProposal proposal, FilesTurn turn, Instant now) {
+    private static boolean systemControlCurrent(EnrollmentState state, PendingDeviceProposal proposal, FilesTurn turn, Instant now) {
         try {
             return state.servingEpoch() > 0 && state.capabilities().contains(CAP_SYSTEM_CONTROLS_V1)
                 && state.enrollmentId() != null && !state.enrollmentId().isBlank()
@@ -2322,8 +2497,8 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
-    /** Display requests carry the owner's message independently of the negotiated Files mode. */
-    private static boolean directlyRequestedDisplay(EnrollmentState state, PendingDeviceProposal proposal, FilesTurn turn) {
+    /** System controls carry the owner's message independently of the negotiated Files mode. */
+    private static boolean directlyRequestedSystemControl(EnrollmentState state, PendingDeviceProposal proposal, FilesTurn turn) {
         if (turn == null || !state.agentId().equals(proposal.installationId())) return false;
         var reply = turn.reply();
         return !reply.messageId().isBlank() && reply.messageId().equals(proposal.requestMessageId())
@@ -2342,9 +2517,7 @@ public final class AlphaHeadlessDeviceActionClient {
             || op instanceof FilesOpenOperation
             || op instanceof PhotosFilterOperation
             || op instanceof PhotosOpenOperation
-            || op instanceof SystemVolumeOperation
-            || op instanceof SystemAppearanceOperation
-            || op instanceof SystemTextSizeOperation) {
+            || isSystemControl(op)) {
             return true;
         }
         if (op instanceof SmsComposeOperation sms) {
@@ -2375,18 +2548,32 @@ public final class AlphaHeadlessDeviceActionClient {
         DeviceOperation op = proposal.operation();
         boolean files = isFilesOperation(op);
         boolean calendarRead = calendarReadCapability(op) != null;
-        boolean display = op instanceof SystemTextSizeOperation || op instanceof SystemAppearanceOperation;
+        ReadTurn read = reviewedReply(proposal, turn);
+        boolean systemControl = isSystemControl(op);
         BooleanSupplier live;
-        if (display) live = () -> displayCurrent(state, proposal, turn, actionExecutor.now());
-        else if (calendarRead) live = () -> visibleCalendarRead(proposal, state, turn);
-        else if (op instanceof CalendarEditLocalOperation) live = () -> currentCalendarRead(proposal, state, turn);
-        else live = () -> !files || (turn != null && turn.admits(proposal, state, actionExecutor.now()));
-        if (!live.getAsBoolean()) return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
+        if (read != null) {
+            live = () -> (!calendarRead || visibleCalendarRead(proposal, state, turn))
+                && read.matches(proposal, state, turn.reply())
+                && !Instant.MAX.equals(parseProposalExpiryOrMax(proposal.expiresAt()))
+                && parseProposalExpiryOrMax(proposal.expiresAt()).isAfter(actionExecutor.now());
+        } else if (calendarRead) {
+            live = () -> visibleCalendarRead(proposal, state, turn);
+        } else if (systemControl) {
+            live = () -> systemControlCurrent(state, proposal, turn, actionExecutor.now());
+        } else if (op instanceof CalendarEditLocalOperation) {
+            live = () -> currentCalendarRead(proposal, state, turn);
+        } else {
+            live = () -> !files || (turn != null && turn.admits(proposal, state, actionExecutor.now()));
+        }
+        if (!live.getAsBoolean()) {
+            if (read != null) read.show(READ_UNCONFIRMED);
+            return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
+        }
         boolean askFirst = askFirstSupplier == null || askFirstSupplier.getAsBoolean();
         boolean directOpen = !askFirst && admitsDirectOpen(proposal, state, turn);
         boolean direct = directOpen ||
             (!askFirst && canExecuteDirectlyWithoutReview(proposal) && (!files || turn.requestedDirectly(proposal))
-                && (!display || directlyRequestedDisplay(state, proposal, turn)));
+                && (!systemControl || directlyRequestedSystemControl(state, proposal, turn)));
         if (files && !direct && turn.mode() == AlphaFilesReply.Mode.SPOKEN) {
             return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
         }
@@ -2422,7 +2609,7 @@ public final class AlphaHeadlessDeviceActionClient {
                     }
                     try {
                         executor.execute(() -> settled.complete(live.getAsBoolean()
-                            ? settleOwnerDecision(rpc, state, proposal, null, false, null, null, live)
+                            ? settleOwnerDecision(rpc, state, proposal, null, false, null, null, live, null)
                             : ExecutionOutcome.UNREVIEWED));
                     } catch (RejectedExecutionException closed) {
                         settled.complete(ExecutionOutcome.ABORTED);
@@ -2447,11 +2634,11 @@ public final class AlphaHeadlessDeviceActionClient {
                 && askFirstSupplier != null && !askFirstSupplier.getAsBoolean();
             FilesTurn source = directOpen && op instanceof CalendarEditLocalOperation
                 ? new FilesTurn(turn.reply(), turn.mode(), () -> admitsDirectOpen(proposal, state, turn),
-                    turn.directSource(), null, turn.dismiss(), turn.calendarDraftAllowed(), turn.calendarRequest())
+                    turn.directSource(), null, turn.dismiss(), turn.calendarDraftAllowed(), turn.calendarRequest(), null)
                 : directOpen ? turn : null;
             try {
                 executor.execute(() -> {
-                    ExecutionOutcome outcome = settleOwnerDecision(rpc, state, proposal, preResolved, true, fileAction, source, directLive);
+                    ExecutionOutcome outcome = settleOwnerDecision(rpc, state, proposal, preResolved, true, fileAction, source, directLive, null);
                     settled.complete(outcome);
                 });
             } catch (RejectedExecutionException closed) {
@@ -2478,9 +2665,10 @@ public final class AlphaHeadlessDeviceActionClient {
                     executor.execute(() -> {
                         ExecutionOutcome outcome = live.getAsBoolean()
                             ? settleOwnerDecision(rpc, state, proposal, preResolved, approved, fileAction,
-                                calendarRead || proposal.calendarOrigin() != null ? turn : null, live)
+                                calendarRead || proposal.calendarOrigin() != null ? turn : null, live, read)
                             : ExecutionOutcome.UNREVIEWED;
                         if (outcome == ExecutionOutcome.UNREVIEWED) handledProposalIds.remove(proposal.id());
+                        if (read != null && approved && outcome != ExecutionOutcome.APPLIED) read.show(READ_UNCONFIRMED);
                         settled.complete(outcome);
                     });
                 } catch (RejectedExecutionException closed) {
@@ -2755,7 +2943,8 @@ public final class AlphaHeadlessDeviceActionClient {
         boolean approved,
         FilesAction files,
         FilesTurn originatingTurn,
-        BooleanSupplier current
+        BooleanSupplier current,
+        ReadTurn read
     ) {
         try {
             if ((approved && files != null && !files.current())
@@ -2768,7 +2957,9 @@ public final class AlphaHeadlessDeviceActionClient {
                 postDecision(rpc, state, proposal.id(), proposal.digest(), "reject");
                 return ExecutionOutcome.REJECTED_BY_OWNER;
             }
-            if (!postDecision(rpc, state, proposal.id(), proposal.digest(), "approve")) {
+            ReadTurn guard = needsResidentReadGuard(proposal, originatingTurn) ? originatingTurn.readTurn() : read;
+            Rpc admission = guard == null ? rpc : guard.admission(rpc, proposal);
+            if (!postDecision(admission, state, proposal.id(), proposal.digest(), "approve")) {
                 return ExecutionOutcome.ABORTED;
             }
             boolean calendarRead = calendarReadCapability(proposal.operation()) != null;
@@ -2776,7 +2967,7 @@ public final class AlphaHeadlessDeviceActionClient {
                 : proposal.calendarOrigin() != null && !currentCalendarRead(proposal, state, originatingTurn)) {
                 return ExecutionOutcome.UNAVAILABLE;
             }
-            String attemptId = postClaim(rpc, state, proposal);
+            String attemptId = postClaim(admission, state, proposal);
             if (attemptId == null || attemptId.isEmpty()) {
                 return ExecutionOutcome.ABORTED;
             }
@@ -2799,9 +2990,22 @@ public final class AlphaHeadlessDeviceActionClient {
                 CalendarDestination destination = proposal.calendarOrigin() == null ? null : originatingTurn.calendarRequest().destination();
                 return executeCalendarEditLocal(rpc, state, proposal, attemptId, edit, destination);
             }
-            if (calendarRead) return executeCalendarRead(rpc, state, proposal, attemptId, originatingTurn);
+            if (guard != null && !READ_ID.matcher(attemptId).matches()) return ExecutionOutcome.ABORTED;
+            if (calendarRead) {
+                var outcome = executeCalendarRead(rpc, state, proposal, attemptId, originatingTurn);
+                if (read != null && outcome == ExecutionOutcome.APPLIED
+                    && currentProposalTurn(rpc, proposal, state, originatingTurn)
+                    && read.matches(proposal, state, originatingTurn.reply())) {
+                    read.complete(rpc, state, proposal, attemptId);
+                }
+                return outcome;
+            }
             try {
-                return executeApprovedOperation(rpc, state, proposal, attemptId, preResolved, current);
+                if (read == null) return executeApprovedOperation(rpc, state, proposal, attemptId, preResolved, current);
+                var outcome = executeApprovedOperation(read.receipt(rpc, proposal, attemptId),
+                    state, proposal, attemptId, preResolved, current);
+                if (outcome == ExecutionOutcome.APPLIED) read.complete(rpc, state, proposal, attemptId);
+                return outcome;
             } catch (AlphaDisplayRequest.Unconfirmed uncertain) {
                 postReceiptBody(rpc, state, proposal.id(), proposal.digest(), attemptId,
                     new JSONObject().put("outcome", "unknown").put("operationId", proposal.id()));

@@ -398,6 +398,14 @@ class AssistantStore(
     private var voiceAutoSubmitCallback: ((Long, String) -> Unit)? = null
     private class Send(val talk: Boolean)
     private var activeSend: Send? = null
+    private var readVisit = Any()
+    private var waitingForRead: kotlinx.coroutines.CompletableDeferred<String?>? = null
+
+    internal fun retireReadReply() {
+        readVisit = Any()
+        waitingForRead?.complete(null)
+        waitingForRead = null
+    }
     internal val pendingSend: Any? get() = activeSend?.takeIf { uiState.value.isSending }
     private var handedOffReply: (() -> Unit)? = null
     private var captureAttempt = 0L
@@ -477,6 +485,7 @@ class AssistantStore(
             activeSession == null && session != null && it.session == null && it.destination === previous
         }
         discardShare()
+        retireReadReply()
         transport.retireChatTurn()
         activeSession = session
         noticeRead.value = null
@@ -736,6 +745,7 @@ class AssistantStore(
         )
         persistence.saveThreadHeader(forkedThread, epochClock)
         persistence.replaceThreadTurns(newThreadId, forkedTurns)
+        retireReadReply()
         persistence.selectedThreadId = newThreadId
         transport.retireChatTurn()
         _uiState.update { state ->
@@ -847,6 +857,7 @@ class AssistantStore(
             return false
         }
         if (!current()) return false
+        retireReadReply()
         if (expected.activeThreadId != thread.id) transport.retireChatTurn()
         if (insertAt != null) epochClock = insertAt
         _uiState.value = expected.copy(
@@ -861,6 +872,7 @@ class AssistantStore(
 
     fun selectThread(threadId: String) {
         if (_uiState.value.canChangeThread && _uiState.value.threads.any { it.id == threadId }) {
+            if (threadId != _uiState.value.activeThreadId) retireReadReply()
             persistence.selectedThreadId = threadId
             if (_uiState.value.activeThreadId != threadId) transport.retireChatTurn()
             stopReadAloud()
@@ -888,6 +900,7 @@ class AssistantStore(
         if (currentScreenState() === expected && expected.canStartEmptyThread) createThread() else null
 
     private fun createThread(): AssistantThread {
+        retireReadReply()
         stopReadAloud()
         epochClock += 1L
         val newId = "thread-${UUID.randomUUID()}"
@@ -1227,6 +1240,8 @@ class AssistantStore(
             if (!stopSpeech() || !currentEditor(currentState)) return
             handedOffReply = null
         }
+        retireReadReply()
+        val startedReadVisit = readVisit
         val send = Send(keepVoiceOpen)
         activeSend = send
         fun isCurrent() = activeSend === send && persistence === sendingPersistence &&
@@ -1445,7 +1460,10 @@ class AssistantStore(
             return
         }
 
-        if (!acceptsReply()) return
+        if (!acceptsReply()) {
+            reply.reviewedRead?.complete(null)
+            return
+        }
         epochClock += 1L
         val origin = reply.calendarOrigin?.takeIf {
             sendingSession != null && it.matches(sendingSession) && it.requestId == request &&
@@ -1500,16 +1518,49 @@ class AssistantStore(
             )
         }
 
+        // The reviewed answer may arrive while the first reply is still playing.
+        var replyTail = assistantTurn.id
         if (shouldSpeakVoiceReply) {
             speak(spokenReply) {
                 val current = _uiState.value
                 if (isCurrent() && current.voiceVisit == currentState.voiceVisit &&
-                    current.activeThread?.turns?.lastOrNull()?.id == assistantTurn.id &&
+                    current.activeThread?.turns?.lastOrNull()?.id == replyTail &&
                     (current.voicePhase == VoiceUiPhase.SPEAKING || handedOffReply != null)
                 ) settleVoiceReply()
             }
         } else if (keepVoiceOpen && voiceStillHere) {
             settleVoiceReply()
+        }
+
+        val answer = reply.reviewedRead ?: return
+        val editor = uiState.value
+        fun currentRead(): AssistantThread? {
+            if (!isCurrent() || sendingSession == null || startedReadVisit !== readVisit ||
+                !currentEditor(editor) || reply.conversationId.isNullOrBlank()) return null
+            val now = uiState.value
+            return now.activeThread?.takeIf { thread ->
+                now.noticePage == null && !now.isSending && thread.id == threadId &&
+                    thread.conversationId == reply.conversationId && thread.turns.lastOrNull()?.id == assistantTurn.id
+            }
+        }
+        waitingForRead = answer
+        try {
+            if (currentRead() == null) return
+            val text = kotlinx.coroutines.withTimeoutOrNull(15 * 60_000L) { answer.await() }
+                ?.takeIf { it.isNotBlank() } ?: return
+            val thread = currentRead() ?: return
+            val followUp = AssistantTurn(
+                id = "a-${UUID.randomUUID()}", author = TurnAuthor.ASSISTANT, text = text, timestampLabel = "Now",
+            )
+            persistence.appendTurn(threadId, followUp, thread.turns.size)
+            if (currentRead() == null) return
+            replyTail = followUp.id
+            _uiState.update { state ->
+                state.copy(threads = state.threads.map { if (it === thread) it.copy(turns = it.turns + followUp) else it })
+            }
+        } finally {
+            if (waitingForRead === answer) waitingForRead = null
+            answer.complete(null)
         }
     }
 
