@@ -38,8 +38,9 @@ the selected tab for the storage it opens. Unfinished work stays in
 memory only.
 
 Ask Alpha names the current native tab or editor. **New alarm** opens a
-draft even when the list is empty. The owner opens an existing alarm for
-editing. Before filling **Alarm label** or **Timer label**, Ask Alpha
+draft even when the list is empty. Ask Alpha can open an existing alarm
+for editing from its fully visible row. Before filling **Alarm label**
+or **Timer label**, Ask Alpha
 shows the proposed text for the owner's approval, even when the label is
 empty. Ask Alpha can step the time in either draft. In an alarm draft it
 can switch AM or PM, toggle vibration and choose a visible repeat preset.
