@@ -551,20 +551,22 @@ fun AccountBillingScreen(
                     state.googleAccounts.forEach { account ->
                         item {
                             Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        account.email, modifier = Modifier.weight(1f),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                    )
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    itemVerticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.padding(end = 8.dp)) {
+                                        Text(account.email, style = MaterialTheme.typography.titleMedium)
+                                        account.permissionLines.forEach { line ->
+                                            Text(line, style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
                                     TextButton(
                                         onClick = { disconnectTarget = account },
                                         enabled = state.canEditGoogle && account.canDisconnect,
                                     ) { Text("Disconnect", color = MaterialTheme.colorScheme.error) }
-                                }
-                                account.permissionLines.forEach { line ->
-                                    Text(line, style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 GoogleError(state, GoogleStep.DISCONNECT, account.grantId)
                             }
@@ -1027,9 +1029,10 @@ fun AccountBillingScreen(
 @Composable
 private fun GoogleError(state: AccountBillingUiState, step: GoogleStep, grant: String? = null) {
     val problem = state.googleError?.takeIf { it.step == step && it.grantId == grant } ?: return
+    val inset = if (step == GoogleStep.DRIVE || step == GoogleStep.DISCONNECT) 0.dp else 18.dp
     Text(
         problem.message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+        modifier = Modifier.fillMaxWidth().padding(horizontal = inset, vertical = 8.dp)
             .semantics { liveRegion = LiveRegionMode.Polite },
     )
 }

@@ -2306,7 +2306,7 @@ class AccountBillingController(
                 reply.isUnauthorized -> "Sign in to Alpha again to continue."
                 isMailLeaseRefusal(reply) -> "Refresh your accounts and verify your Alpha sign-in."
                 step == GoogleStep.DISCONNECT -> "Couldn’t confirm disconnection. Refresh your accounts."
-                reply.status == 400 -> "Google couldn’t start this access request. Refresh and try again."
+                reply.status == 400 -> "Couldn’t start Google sign-in. Try again."
                 else -> "Couldn’t connect to Google. Try again."
             }
             return GoogleActionError(step, failure, grant)
