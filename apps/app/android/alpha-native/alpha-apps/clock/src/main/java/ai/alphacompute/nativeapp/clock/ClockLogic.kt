@@ -233,6 +233,9 @@ data class ClockUiState(
 ) {
     val showAddCitySheet: Boolean get() = cityPickerVisit != null
 
+    internal fun canBrowseClock(tab: ClockTab) = selectedTab == tab && ringingAlert == null &&
+        alarmDraft == null && timerCreatorVisit == null && !showAddCitySheet
+
     internal fun isSelectedRing(id: String, kind: String?, occurrenceMs: Long): Boolean {
         val target = RingingAlert.Occurrence(id, occurrenceMs)
         return when (kind) {
@@ -2462,6 +2465,31 @@ class ClockStore(
         private const val META_STOPWATCH_STATE = "clock_stopwatch_state"
         private const val META_REMOTE_VERSION = "clock_remote_version"
         private const val META_SELECTED_TAB = "clock_selected_tab"
+
+        internal fun hasAccountItems(tab: ClockTab, db: ClockPersistence?, snapshot: ClockRemoteSnapshot?): Boolean {
+            fun pending(key: String) = ClockJsonCodec.decodeStringSet(db?.loadMeta(key))
+            return when (tab) {
+                ClockTab.ALARMS -> {
+                    val removed = pending(META_DEL_ALARMS) + snapshot?.deletedAlarmIds.orEmpty()
+                    val synced = if (snapshot == null) emptySet() else pending(META_SYNCED_ALARMS)
+                    snapshot?.alarms?.any { it.id !in removed } == true ||
+                        db?.loadAlarms()?.any { it.id !in removed && it.id !in synced } == true
+                }
+                ClockTab.TIMER -> {
+                    val removed = pending(META_DEL_TIMERS) + snapshot?.deletedTimerIds.orEmpty()
+                    val synced = if (snapshot == null) emptySet() else pending(META_SYNCED_TIMERS)
+                    snapshot?.timers?.any { it.id !in removed } == true ||
+                        db?.loadTimers()?.any { it.id !in removed && it.id !in synced } == true
+                }
+                ClockTab.WORLD -> db?.loadWorldCities()?.isNotEmpty() == true || snapshot?.let { remote ->
+                    val removed = pending(META_DEL_WORLD)
+                    remote.world.any { it.id !in removed }
+                } == true
+                ClockTab.STOPWATCH -> listOfNotNull(
+                    ClockJsonCodec.parseStopwatch(db?.loadMeta(META_STOPWATCH_STATE)), snapshot?.stopwatch,
+                ).any { it.status == "running" || it.accumulatedMs > 0L || it.laps.isNotEmpty() }
+            }
+        }
     }
 }
 

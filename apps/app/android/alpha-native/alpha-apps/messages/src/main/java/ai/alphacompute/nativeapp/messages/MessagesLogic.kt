@@ -104,7 +104,6 @@ data class MessagesUiState(
     val composerText: String = "",
     val newChatDraft: NewChatDraft? = null,
     val attachmentVisit: MessageAttachmentVisit? = null,
-    val digestDismissed: Boolean = false,
     val lastSendError: String? = null,
     val isDraftingReply: Boolean = false,
     internal val draftRevision: Long = 0L,
@@ -704,10 +703,6 @@ class MessagesStore(
             )
         }
         return result is MessagesReplyDraftOutcome.Drafted
-    }
-
-    fun dismissDigest() {
-        _uiState.update { it.copy(digestDismissed = true) }
     }
 
     fun setNewChatDialogOpen(open: Boolean) {

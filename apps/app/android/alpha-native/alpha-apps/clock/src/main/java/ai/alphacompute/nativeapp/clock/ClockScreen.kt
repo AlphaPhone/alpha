@@ -364,7 +364,8 @@ internal fun ClockScreen(
     onNotificationControl: (ClockNotificationControl) -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     onDismissStatusBanner: () -> Unit,
-    sourceSelector: @Composable () -> Unit = {},
+    onOpenAccount: (() -> Unit)? = null,
+    onBackToClock: (() -> Unit)? = null,
     privateRing: Boolean = false,
 ) {
     val palette = rememberOgClockPalette()
@@ -434,7 +435,8 @@ internal fun ClockScreen(
                 notificationControl = notificationControl,
                 onNotificationControl = onNotificationControl,
                 onOpenExactAlarmSettings = onOpenExactAlarmSettings,
-                sourceSelector = sourceSelector,
+                onOpenAccount = onOpenAccount,
+                onBackToClock = onBackToClock,
             )
 
             if (alarmDraft != null) {
@@ -539,7 +541,8 @@ private fun ClockMainShell(
     notificationControl: ClockNotificationControl?,
     onNotificationControl: (ClockNotificationControl) -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
-    sourceSelector: @Composable () -> Unit,
+    onOpenAccount: (() -> Unit)?,
+    onBackToClock: (() -> Unit)?,
 ) {
     Scaffold(
         containerColor = palette.background,
@@ -578,6 +581,11 @@ private fun ClockMainShell(
                 modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (onBackToClock != null) {
+                    IconButton(onClick = onBackToClock) {
+                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "Back to Clock")
+                    }
+                }
                 BoxWithConstraints(Modifier.weight(1f)) {
                     val scale = LocalDensity.current.fontScale
                     OgClockTabsBar(
@@ -589,7 +597,16 @@ private fun ClockMainShell(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                sourceSelector()
+            }
+            if (onOpenAccount != null) {
+                TextButton(onClick = onOpenAccount, modifier = Modifier.fillMaxWidth()) {
+                    Text(when (uiState.selectedTab) {
+                        ClockTab.ALARMS -> "Alarms from Alpha"
+                        ClockTab.TIMER -> "Timers from Alpha"
+                        ClockTab.WORLD -> "Cities from Alpha"
+                        ClockTab.STOPWATCH -> "Alpha stopwatch"
+                    })
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -597,6 +614,7 @@ private fun ClockMainShell(
             when (uiState.selectedTab) {
                 ClockTab.WORLD -> WorldClockTabContent(
                     uiState = uiState,
+                    hasAccountItems = onOpenAccount != null,
                     palette = palette,
                     onOpenAddCity = onOpenAddCity,
                     onRemoveCity = onRemoveCity,
@@ -604,6 +622,7 @@ private fun ClockMainShell(
                 )
                 ClockTab.ALARMS -> AlarmsTabContent(
                     uiState = uiState,
+                    hasAccountItems = onOpenAccount != null,
                     palette = palette,
                     onEditAlarm = onEditAlarm,
                     onToggleAlarm = onToggleAlarm,
@@ -614,6 +633,7 @@ private fun ClockMainShell(
                 )
                 ClockTab.TIMER -> TimerTabContent(
                     uiState = uiState,
+                    hasAccountItems = onOpenAccount != null,
                     palette = palette,
                     onOpenNewTimerPage = onOpenNewTimerPage,
                     onStartPreset = onStartPresetTimer,
@@ -765,6 +785,7 @@ private fun OgEmptyState(
 @Composable
 private fun WorldClockTabContent(
     uiState: ClockUiState,
+    hasAccountItems: Boolean,
     palette: OgClockPalette,
     onOpenAddCity: () -> Unit,
     onRemoveCity: (String) -> Unit,
@@ -841,7 +862,7 @@ private fun WorldClockTabContent(
             }
         }
 
-        if (uiState.worldCities.isEmpty()) {
+        if (uiState.worldCities.isEmpty() && !hasAccountItems) {
             item(key = "world-empty") {
                 OgEmptyState(
                     icon = Icons.Outlined.Public,
@@ -1015,6 +1036,7 @@ private fun WorldCityCard(
 @Composable
 private fun AlarmsTabContent(
     uiState: ClockUiState,
+    hasAccountItems: Boolean,
     palette: OgClockPalette,
     onEditAlarm: (String) -> Unit,
     onToggleAlarm: (String) -> Unit,
@@ -1037,7 +1059,7 @@ private fun AlarmsTabContent(
             .fillMaxWidth()
             .navigationBarsPadding(),
     ) {
-        if (uiState.alarms.isEmpty()) {
+        if (uiState.alarms.isEmpty() && !hasAccountItems) {
             item(key = "alarms-empty") {
                 OgEmptyState(
                     icon = Icons.Outlined.Alarm,
@@ -1269,6 +1291,7 @@ private fun OgAlarmCard(
 @Composable
 private fun TimerTabContent(
     uiState: ClockUiState,
+    hasAccountItems: Boolean,
     palette: OgClockPalette,
     onOpenNewTimerPage: () -> Unit,
     onStartPreset: (Long, String) -> Unit,
@@ -1320,7 +1343,7 @@ private fun TimerTabContent(
                         }
                     }
                 }
-                if (uiState.timers.isNotEmpty()) {
+                if (uiState.timers.isNotEmpty() || hasAccountItems) {
                     Surface(
                         onClick = onOpenNewTimerPage,
                         shape = CircleShape,
@@ -1343,7 +1366,7 @@ private fun TimerTabContent(
             }
         }
 
-        if (uiState.timers.isEmpty()) {
+        if (uiState.timers.isEmpty() && !hasAccountItems) {
             item(key = "timers-empty") {
                 OgEmptyState(
                     icon = Icons.Outlined.Timer,

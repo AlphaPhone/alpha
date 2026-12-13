@@ -14,6 +14,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
+internal fun RemindersUiState.canLeaveReminderOverview() =
+    navView == ReminderNavView.Overview && searchQuery.isBlank() && editorDraft == null && listDraft == null &&
+        quickTitle.isBlank() && !sortMenuOpen && recentlyDeleted == null
+
 class RemindersStore(
     private val persistence: RemindersPersistence,
     private val agentClient: RemindersAgentClient,
@@ -70,6 +74,9 @@ class RemindersStore(
             )
         }
     }
+
+    internal fun canOpenOtherLists(shown: RemindersUiState): Boolean =
+        sourceCurrent() && uiState.value === shown && shown.canLeaveReminderOverview()
 
     internal fun hasActiveDraft(): Boolean {
         val state = uiState.value

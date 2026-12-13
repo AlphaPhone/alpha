@@ -27,6 +27,9 @@ data class AlertSession private constructor(val ownerScope: String, val resident
     }
 }
 
+fun canNavigateAlerts(from: AlertSession?, to: AlertSession?, current: AlertSession?): Boolean =
+    current != null && ((from == null && to == current) || (from == current && to == null))
+
 data class AlertAddress(val ownerScope: String?, val itemId: String) {
     val wireId: String get() = if (ownerScope == null) itemId else "$ALERT_NAMESPACE$ownerScope:$itemId"
 

@@ -6,7 +6,7 @@ import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlertAddress
 import ai.alphacompute.nativeapp.common.ipc.AlertSession
-import ai.alphacompute.nativeapp.common.ipc.AlertSourceMenu
+import ai.alphacompute.nativeapp.common.ipc.canNavigateAlerts
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.ipc.openScopedAlert
@@ -42,7 +42,10 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import android.content.pm.PackageManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -248,6 +251,48 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                 }
             }
 
+            val tab = uiState.selectedTab
+            val browsing = uiState.canBrowseClock(tab)
+            var accountItems by remember(available, tab, isActivityResumed) { mutableStateOf(false) }
+            LaunchedEffect(available, tab, isActivityResumed, browsing) {
+                if (source != null || available == null || !isActivityResumed || !browsing) return@LaunchedEffect
+                val client = available.resident?.let { ClockAgentClient(brokerProbe.forSession(it)) }
+                fun current() = this@ClockActivity.store === store && isActivityResumed &&
+                    available == brokerProbe.alertSession.value && store.uiState.value.canBrowseClock(tab)
+                if (!current()) return@LaunchedEffect
+                val snapshot = try {
+                    client?.fetchSnapshot()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                if (!current()) return@LaunchedEffect
+                val present = withContext(Dispatchers.IO) {
+                    try {
+                        AlphaClockDatabase(applicationContext, available.ownerScope).use { helper ->
+                            val stored = helper.databaseName?.takeIf { getDatabasePath(it).isFile }
+                                ?.let { SqliteClockPersistence(helper) }
+                            ClockStore.hasAccountItems(tab, stored, snapshot)
+                        }
+                    } catch (_: android.database.SQLException) {
+                        ClockStore.hasAccountItems(tab, null, snapshot)
+                    }
+                }
+                if (!current()) return@LaunchedEffect
+                accountItems = present
+            }
+
+            fun navigate(next: AlertSession?) {
+                if (store !== this@ClockActivity.store || !isActivityResumed || !hasWindowFocus() ||
+                    !canNavigateAlerts(source, next, brokerProbe.alertSession.value) || !store.uiState.value.canBrowseClock(tab)
+                ) return
+                if (next != null && !accountItems) return
+                openStorage(next)
+                if (next == activeSource) this@ClockActivity.store.selectTab(tab)
+            }
+
+            BackHandler(enabled = source != null && browsing) { navigate(null) }
             BackHandler(enabled = uiState.alarmDraft != null || uiState.showAddCitySheet) {
                 val picker = uiState.alarmDraft?.snoozeVisit
                 when {
@@ -267,13 +312,10 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
             CompositionLocalProvider(LocalClockScreenMounts provides screenMounts) {
                 ClockScreen(
                     uiState = uiState,
-                    sourceSelector = {
-                        AlertSourceMenu(source, available, cover = { ClockMenuCover(true) }) { next ->
-                            if (store === this@ClockActivity.store && available == brokerProbe.alertSession.value) {
-                                openStorage(next)
-                            }
-                        }
-                    },
+                    onOpenAccount = if (source == null && available != null && accountItems && browsing) {
+                        { navigate(available) }
+                    } else null,
+                    onBackToClock = if (source != null && browsing) ({ navigate(null) }) else null,
                     privateRing = source != null,
                     onSelectTab = store::selectTab,
                     onNewAlarm = { store.openNewAlarmDraft() },

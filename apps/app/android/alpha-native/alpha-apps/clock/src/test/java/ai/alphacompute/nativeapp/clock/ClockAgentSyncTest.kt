@@ -14,6 +14,37 @@ import org.junit.Test
 
 class ClockAgentSyncTest {
     @Test
+    fun accountItemsRemainReachableWithoutMixingOrModifyingMatchingDeviceIds() {
+        val device = InMemoryClockPersistence()
+        val account = InMemoryClockPersistence()
+        val local = AlarmRecord("same", 6, 30)
+        device.upsertAlarm(local)
+        val remote = ClockRemoteSnapshot(
+            version = 1, updatedAtMs = 1L,
+            alarms = emptyList(), world = emptyList(), deletedTimerIds = emptyList(), deletedAlarmIds = emptyList(),
+            timers = listOf(ClockRemoteTimer("same", "", 60_000L, 30_000L, "paused", null, null, null, 1, 1L)),
+        )
+        assertFalse(ClockStore.hasAccountItems(ClockTab.ALARMS, account, remote))
+        assertTrue(ClockStore.hasAccountItems(ClockTab.TIMER, account, remote))
+        assertFalse(ClockStore.hasAccountItems(ClockTab.TIMER, account, remote.copy(deletedTimerIds = listOf("same"))))
+        assertTrue(account.loadTimers().isEmpty())
+        val saved = local.copy(hour = 9)
+        account.upsertAlarm(saved)
+        assertTrue(ClockStore.hasAccountItems(ClockTab.ALARMS, account, null))
+        assertEquals(listOf(local), device.loadAlarms())
+        assertEquals(listOf(saved), account.loadAlarms())
+    }
+
+    @Test
+    fun aDifferentClockTabOrOpenEditorRetiresTheListDestination() {
+        val clock = ClockUiState(selectedTab = ClockTab.TIMER)
+        assertTrue(clock.canBrowseClock(ClockTab.TIMER))
+        assertFalse(clock.canBrowseClock(ClockTab.ALARMS))
+        assertFalse(clock.copy(timerCreatorVisit = 4L).canBrowseClock(ClockTab.TIMER))
+        assertFalse(clock.copy(cityPickerVisit = 4L).canBrowseClock(ClockTab.TIMER))
+    }
+
+    @Test
     fun incompleteAndMalformedSnapshotsCannotEraseClockState() {
         val patch = """{"version":1,"stopwatch":{"status":"reset","startedAtMs":null,"accumulatedMs":0,"laps":[],"revision":1,"updatedAtMs":1}}"""
         assertNotNull(ClockJsonCodec.parseSnapshot(patch))

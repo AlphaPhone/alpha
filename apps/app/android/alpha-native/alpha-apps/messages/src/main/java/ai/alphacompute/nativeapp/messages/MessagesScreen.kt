@@ -60,7 +60,6 @@ import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.outlined.Person
@@ -138,7 +137,6 @@ internal fun MessagesScreen(
     onRequestReplyDraft: () -> Unit = {},
     onDismissReplyDraftStatus: () -> Unit = {},
     onDismissSendError: () -> Unit = {},
-    onDismissDigest: () -> Unit,
     onNewChatDialogChange: (Boolean) -> Unit,
     onNewChatDraftChange: (NewChatField, String) -> NewChatDraft?,
     onAttachSheetChange: (Boolean) -> Unit,
@@ -157,7 +155,6 @@ internal fun MessagesScreen(
             onEarlier = onEarlier,
             onRetry = onRetry,
             onOpenDraft = { if (it.isEmpty()) onNewChatDialogChange(true) else onStartChat("", it, "") },
-            onDismissDigest = onDismissDigest,
             onNewChatClick = { onNewChatDialogChange(true) },
             onRequestPermissions = onRequestPermissions,
         )
@@ -229,7 +226,6 @@ private fun ConversationListScreen(
     onRetry: () -> Unit,
     onEarlier: () -> Unit,
     onOpenDraft: (String) -> Unit,
-    onDismissDigest: () -> Unit,
     onNewChatClick: () -> Unit,
     onRequestPermissions: () -> Unit,
 ) {
@@ -250,11 +246,6 @@ private fun ConversationListScreen(
     val visibleThreads = remember(uiState.threads, uiState.searchQuery) {
         MessagesOrganizer.filterThreads(uiState.threads, uiState.searchQuery)
     }
-    val digestSubtitle = remember(uiState.threads, uiState.digestDismissed, uiState.unreadTotal) {
-        if (uiState.digestDismissed) null
-        else MessagesOrganizer.buildGroupedNotificationSummary(uiState.threads, uiState.unreadTotal)
-    }
-
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -341,52 +332,6 @@ private fun ConversationListScreen(
                             )
                             TextButton(onClick = onRequestPermissions) {
                                 Text("Allow")
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (digestSubtitle != null && uiState.searchQuery.isBlank()) {
-                item(key = "notification-digest") {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Notifications,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = digestSubtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            IconButton(
-                                onClick = onDismissDigest,
-                                modifier = Modifier.size(32.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = "Dismiss summary",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp),
-                                )
                             }
                         }
                     }

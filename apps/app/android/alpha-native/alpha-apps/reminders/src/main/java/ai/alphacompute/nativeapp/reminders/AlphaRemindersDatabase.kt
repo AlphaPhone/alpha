@@ -178,6 +178,19 @@ class InMemoryRemindersPersistence : RemindersPersistence {
     }
 }
 
+/** Probe existing owner storage without creating a database, migrating it or scheduling its alerts. */
+internal fun hasStoredReminders(context: Context, ownerScope: String): Boolean {
+    val name = ai.alphacompute.nativeapp.common.ipc.alertDatabaseName(RemindersDbSchema.DB_NAME, ownerScope)
+    val file = context.getDatabasePath(name)
+    if (!file.exists()) return false
+    return SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY, { _ -> }).use { db ->
+        db.rawQuery(
+            "SELECT 1 FROM reminder_items UNION ALL SELECT 1 FROM reminder_lists WHERE id != ? LIMIT 1",
+            arrayOf(DEFAULT_REMINDER_LIST_ID),
+        ).use { it.moveToFirst() }
+    }
+}
+
 class AlphaRemindersDatabase(context: Context, ownerScope: String? = null) : SQLiteOpenHelper(
     context.applicationContext,
     ai.alphacompute.nativeapp.common.ipc.alertDatabaseName(RemindersDbSchema.DB_NAME, ownerScope),
