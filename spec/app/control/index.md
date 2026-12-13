@@ -274,7 +274,10 @@ coordinates is a separate gesture and uses its own approved display.
 Phone Use lists only app actions that Android confirms are enabled.
 An empty search is distinct from unavailable discovery. Android version
 and default metadata alone cannot establish that an action is available.
-Showing an action grants no permission to run it.
+Showing an action grants no permission to run it. At execution the phone
+checks the exact app and action again. If the check fails, times out or
+is interrupted, the phone stops. A late answer cannot start the action.
+The agent removes a refused action from its suggestions until rediscovery.
 
 With **See screen** off, startup, reconnect and foreground changes may
 report the target window and protection state. They withhold the page URL,
@@ -310,6 +313,17 @@ and observed control. The native executor uses the ordinary queue and
 receipt, with a metadata-only fill receipt that withholds the filled value.
 
 ```quint
+type FunctionCheck = CheckPending | CheckDenied | CheckConfirmed | CheckAbandoned
+pure val checkValues = Set(CheckPending, CheckDenied, CheckConfirmed, CheckAbandoned)
+pure def checkedAction(check: FunctionCheck, confirmed: bool, stopped: bool): FunctionCheck =
+  if (check != CheckPending) check
+  else if (stopped) CheckAbandoned
+  else if (confirmed) CheckConfirmed else CheckDenied
+
+pure def lawOnlyTheLiveCheckCanStartAnAction(check: FunctionCheck, confirmed: bool, stopped: bool): bool =
+  val begins = check != CheckConfirmed and checkedAction(check, confirmed, stopped) == CheckConfirmed
+  begins == (check == CheckPending and confirmed and not(stopped))
+
 type ScreenConsent = { enabled: bool, generation: int }
 type ObservationBody = TargetOnly | ScreenContent
 

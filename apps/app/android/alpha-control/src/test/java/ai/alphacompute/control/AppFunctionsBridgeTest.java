@@ -49,8 +49,8 @@ public final class AppFunctionsBridgeTest {
         }
 
         @Override
-        public Boolean checkFunctionEnabled(String targetPackage, String functionId) {
-            return enabledOverrides.get(targetPackage + "/" + functionId);
+        public CompletableFuture<Boolean> checkFunctionEnabledAsync(String targetPackage, String functionId) {
+            return CompletableFuture.completedFuture(enabledOverrides.get(targetPackage + "/" + functionId));
         }
 
         @Override
@@ -188,6 +188,45 @@ public final class AppFunctionsBridgeTest {
     }
 
     @Test
+    public void executionRequiresFreshConfirmationEvenAfterDiscovery() {
+        FakeBackend backend = new FakeBackend();
+        String pkg = "org.mozilla.firefox";
+        String fn = "browser.openTab";
+        backend.docs.add(Map.of("packageName", pkg, "functionId", fn));
+        backend.enabledOverrides.put(pkg + "/" + fn, true);
+        AppFunctionsBridge bridge = new AppFunctionsBridge(backend, 250L);
+        check(bridge.discover(pkg).functions.size() == 1, "discovery confirmed the action");
+        backend.enabledOverrides.clear();
+        check("APP_FUNCTIONS_FAILED".equals(bridge.execute(pkg, fn, new JSONObject()).refusalCode),
+            "an unknown live status cannot authorize a previously discovered action");
+        check(backend.lastExecutedPackage == null, "no dispatch without fresh confirmation");
+    }
+
+    @Test
+    public void timedOutOrInterruptedChecksNeverDispatchOnLateConfirmation() {
+        CompletableFuture<Boolean> late = new CompletableFuture<>();
+        FakeBackend backend = new FakeBackend() {
+            @Override
+            public CompletableFuture<Boolean> checkFunctionEnabledAsync(String pkg, String id) {
+                return late;
+            }
+        };
+        AppFunctionsBridge bridge = new AppFunctionsBridge(backend, 250L);
+        check("APP_FUNCTIONS_FAILED".equals(bridge.execute("org.mozilla.firefox", "tab", new JSONObject()).refusalCode),
+            "confirmation must arrive before the deadline");
+        Thread.currentThread().interrupt();
+        try {
+            check("APP_FUNCTION_CANCELLED".equals(bridge.execute("org.mozilla.firefox", "tab", new JSONObject()).refusalCode),
+                "a stopped worker cannot dispatch");
+            check(Thread.currentThread().isInterrupted(), "preserve interrupt status");
+        } finally {
+            Thread.interrupted();
+        }
+        late.complete(true);
+        check(backend.lastExecutedPackage == null, "no late dispatch");
+    }
+
+    @Test
     public void testExecutionValidationRoutingAndExecutorWiring() throws Exception {
         FakeBackend backend = new FakeBackend();
         backend.apiLevel = 36;
@@ -286,6 +325,7 @@ public final class AppFunctionsBridgeTest {
 
         FakeBackend backend = new FakeBackend();
         backend.apiLevel = 36;
+        backend.enabledOverrides.put("org.mozilla.firefox/browser.openTab", true);
         backend.nextOutcome = AppFunctionsBridge.ExecutionOutcome.success(
             new JSONObject(Map.of("ok", true, "tabId", "t-99"))
         );
