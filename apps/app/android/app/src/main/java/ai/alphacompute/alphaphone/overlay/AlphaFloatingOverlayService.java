@@ -253,7 +253,10 @@ public final class AlphaFloatingOverlayService extends Service {
 
     /** Prints Ask Alpha's state for {@code dumpsys}; Android calls this on the main thread. */
     @Override protected void dump(FileDescriptor fd, PrintWriter out, String[] args) {
-        AlphaFloatingOverlayController.shared(this).dumpState(out);
+        var controller = AlphaFloatingOverlayController.shared(this);
+        controller.dumpState(out);
+        if (BuildConfig.DEBUG && BuildConfig.ALPHA_CORE_HEADLESS && args != null && args.length > 0
+            && "calendar-visibility".equals(args[args.length - 1])) controller.dumpCalendarVisibility(out);
     }
 
     private void promoteForeground() {
