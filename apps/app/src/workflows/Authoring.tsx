@@ -41,6 +41,7 @@ const inputChoicesLayer = "workflows-step-input-options";
 const operationChoicesLayer = "workflows-step-operation-options";
 const saveReviewLayer = "workflows-save-review";
 const defaultOperations = new Set<DraftOperation>(["supplied_text", "compose_draft"]);
+const launcherOperations = new Set<DraftOperation>([...defaultOperations, "calendar_range"]);
 
 const draftScope = (state: Builder) => [state.owner, state.workflow, state.version, state.offer.ticket].join("/");
 const draftStamp = (state: Builder) => `${draftScope(state)}/${state.draft.base}/${state.draft.edits}`;
@@ -83,7 +84,8 @@ interface StepPicker {
   readonly held: PickerChoice | undefined;
 }
 
-function StepInput({ options, prior, notes, calendars, list, calendarAccess, openSettings, loading, failed, zone, runDay, onAdd, screen }: {
+function StepInput({ standalone, options, prior, notes, calendars, list, calendarAccess, openSettings, loading, failed, zone, runDay, onAdd, screen }: {
+  standalone: boolean;
   options: readonly DraftOperation[];
   prior: readonly { id: number }[];
   notes: readonly { id: string; title: string }[] | undefined;
@@ -146,7 +148,9 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
   const operationPicker = { layer: operationChoicesLayer, trigger: operationTriggerRef, choices: operationChoices,
     held: operationChoices.find(({ value }) => value === selected) };
   const chooseSource = (value: string) => { setSource(Number(value)); revised(); };
-  const offersStep = screen !== undefined && prior.length > 0 && options.includes("compose_draft") && (suppliedText || compose !== undefined)
+  const stepOperations = standalone || loading || relative || days !== "1" ? defaultOperations : launcherOperations;
+  const offersStep = screen !== undefined && stepOperations.has(selected)
+    && options.some((item) => item !== selected && stepOperations.has(item))
     && text === "" && suffix === "" && choices.length === 0;
   const chooseStep = (value: string) => {
     const chosen = options.find((item) => item === value);
@@ -163,13 +167,11 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
     operationTriggerRef.current = button;
     const release = bindScreenFill(button, (value) => {
       const form = stepFormRef.current;
-      const chosen = options.find((item) => defaultOperations.has(item) && titles[item] === value);
-      if (chosen === undefined || !form?.contains(button) || form.dataset.alphaDraftRevision !== String(revision)
-        || button.getAttribute("aria-expanded") !== "false" || !screen.current()) return undefined;
+      const chosen = options.find((item) => stepOperations.has(item) && titles[item] === value);
+      if (chosen === undefined || !form || !choiceShown(operationPicker, form, button, titles[selected], revision, false)) return undefined;
       return {
         apply: () => chooseStep(chosen),
-        confirmed: () => stepFormRef.current === form && form.contains(button) && screen.current()
-          && button.getAttribute("aria-expanded") === "false" && button.textContent?.trim() === value,
+        confirmed: () => choiceShown(operationPicker, form, button, value, revision + (chosen === selected ? 0 : 1), false),
       };
     });
     return () => {
@@ -221,10 +223,11 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
     }}>
       <label className="grid gap-1 text-sm">Step
         <Select value={selected} onValueChange={chooseStep}>
-          <SelectTrigger ref={offersStep ? bindStep : undefined} aria-label="Step" data-alpha-thin-control={offersStep ? "" : undefined} />
+          <SelectTrigger ref={offersStep ? bindStep : undefined} aria-label="Step" data-alpha-thin-control={offersStep ? "" : undefined}
+            data-screen-observe-only={offersStep ? undefined : ""} />
           <SelectContent aria-label="Step" data-alpha-thin-layer={screen ? operationChoicesLayer : undefined}>
             {operationChoices.map((choice) => {
-              const offered = offersStep && defaultOperations.has(choice.value);
+              const offered = offersStep && stepOperations.has(choice.value);
               return <SelectItem key={choice.value} value={choice.value}
                 data-alpha-thin-control={screen ? (offered ? builderLayer : "") : undefined}
                 data-screen-observe-only={offered ? undefined : ""}
@@ -631,7 +634,7 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
       <ol ref={stepsRef} aria-label="Workflow steps" className="divide-y divide-border">
         {draft.steps.map((step) => <li key={step.id} className="py-2">{titles[step.operation]}</li>)}
       </ol>
-      {editable && <StepInput options={options} prior={state.steps} zone={draft.zone} runDay={state.catalog.runDay} list={listSources} screen={stepScreen}
+      {editable && <StepInput standalone={standalone} options={options} prior={state.steps} zone={draft.zone} runDay={state.catalog.runDay} list={listSources} screen={stepScreen}
         notes={choices?.tag === "SelectedNotes" ? choices.rows : undefined}
         calendars={choices?.tag === "CalendarRange" ? choices.rows : undefined}
         calendarAccess={state.access.grant === "Granted" || state.access.grant === "Limited"}
