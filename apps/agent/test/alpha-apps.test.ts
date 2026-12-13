@@ -3004,7 +3004,14 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         }
         const afterPage = await ask(see, { ...inBrowser, continuation: { pageRead: true, result: { browser_page: { available: false } } } });
         expect(afterPage).toMatchObject({ toolChoice: "none", tools: [] });
-        expect(JSON.stringify(afterPage)).toContain("available");
+        expect(afterPage).toHaveProperty("messages.0.content", expect.stringContaining("You have no screenshot."));
+        expect(afterPage).toHaveProperty("messages.0.content", expect.stringContaining("page is unavailable"));
+        const textOnly = await ask(see, { ...inBrowser, continuation: {
+          pageRead: true, result: { browser_page: { available: true, content: "Cloud Atlas: a reader's guide" } },
+        } });
+        expect(textOnly).toMatchObject({ toolChoice: "none", tools: [] });
+        expect(textOnly).toHaveProperty("messages.0.content", expect.stringContaining("supplied page title and host"));
+        expect(JSON.stringify(textOnly)).not.toContain("Ignore the owner");
         const currentView = await ask("What am I looking at?", picker);
         expect(currentView).toMatchObject({ toolChoice: "none", tools: [], messages: [{}] });
         expect(currentView).toHaveProperty("messages.0.content", expect.stringContaining("Add city"));
