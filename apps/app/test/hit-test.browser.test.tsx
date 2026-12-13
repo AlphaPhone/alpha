@@ -8535,8 +8535,9 @@ describe("Browser hit-test", () => {
       await expect.element(sheet).not.toBeInTheDocument();
       await expect.element(page.getByRole("navigation", { name: "Week", exact: true }).getByRole("button", { name: "W 25", exact: true }))
         .toHaveAttribute("aria-current", "date");
-      expect(world.ask.metadata.at(-1)).toHaveProperty("screen.controls", [{ role: "button", label: "Close calendars" }]);
-      expect(JSON.stringify(world.ask.metadata.at(-1))).not.toContain(calendarId);
+      const metadata = world.ask.metadata?.at(-1);
+      expect(metadata).toHaveProperty("screen.controls", [{ role: "button", label: "Close calendars" }]);
+      expect(JSON.stringify(metadata)).not.toContain(calendarId);
     };
     await visit("launcher");
     await page.viewport(390, 844);
