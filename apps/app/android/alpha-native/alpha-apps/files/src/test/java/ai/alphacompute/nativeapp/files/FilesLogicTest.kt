@@ -126,6 +126,58 @@ class FilesLogicTest {
         assertNull(store.uiState.value.previewState)
     }
 
+    // spec/app/files/preview.md, "Story: Look at a file"
+    @Test
+    fun delayedDocumentMetadataCannotReplaceAnotherViewerOrReopenAfterBack() = runTest {
+        val store = FilesStore(FilesUiState(hasAllFilesAccess = true))
+        fun providerEntry(id: Int): FileEntry {
+            val uri = "content://provider/document/$id"
+            return sampleEntries[1].copy(
+                id = "uri:$uri", name = "$id.pdf", uriString = uri, path = null, canWrite = false,
+            )
+        }
+        val old = providerEntry(1)
+        val next = providerEntry(2)
+        val shown = mutableListOf<FileEntry>()
+        fun display(entry: FileEntry) {
+            shown += entry
+            store.loadPreview(this, entry) { QuickPreviewState.Pdf(entry, 0, 1) }
+        }
+        fun slow() = store.resolveDocument(this, resolve = {
+            withContext(NonCancellable) {
+                delay(10)
+                old
+            }
+        }, show = ::display)
+        store.setPreviewState(QuickPreviewState.Pdf(old, 0, 3))
+        store.openInfo(old)
+        slow()
+        yield()
+        val loading = store.uiState.value
+        assertTrue(loading.resolvingDocument)
+        assertTrue(FilesContextBuilder.fromState(loading).sensitive)
+        assertNull(loading.previewState)
+        assertNull(loading.selectedInfoEntry)
+        store.resolveDocument(this, resolve = { next }, show = ::display)
+        delay(20)
+        assertEquals(listOf(next), shown)
+        assertTrue(store.uiState.value.previewState?.entry === next)
+        assertFalse(store.uiState.value.resolvingDocument)
+        slow()
+        yield()
+        store.closePreview()
+        delay(20)
+        assertEquals(listOf(next), shown)
+        assertFalse(store.uiState.value.resolvingDocument)
+        assertNull(store.uiState.value.previewState)
+        slow()
+        yield()
+        store.setPermissions(false, emptySet(), reselected = false)
+        delay(20)
+        assertEquals(listOf(next), shown)
+        assertFalse(store.uiState.value.resolvingDocument)
+    }
+
     @Test
     fun pdfPreviewBoundsBothEdgesEvenForExtremeAspectRatios() {
         assertEquals(1440 to 720, pdfPreviewSize(10000, 5000, 1440))

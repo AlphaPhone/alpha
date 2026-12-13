@@ -234,8 +234,10 @@ data class CameraUiState(
 
     // spec/app/camera/index.md, "The last capture opens in Photos"
     fun canOpenGallery(shown: LastCapturedMedia?): Boolean =
-        !launchMode.isSecure && !launchMode.isExternalCapture && !isRecordingVideo &&
-            !isCapturingPhoto && lastCapturedMedia === shown
+        !launchMode.isSecure && !isModeLocked && lastCapturedMedia === shown
+
+    internal fun canOpenSavedPdf(shown: String): Boolean =
+        !launchMode.isSecure && !isModeLocked && lastSavedPdfUri == shown
 
     val canExportPdf: Boolean
         get() = mode == CameraMode.SCAN && !launchMode.isSecure && scannedPages.isNotEmpty() &&

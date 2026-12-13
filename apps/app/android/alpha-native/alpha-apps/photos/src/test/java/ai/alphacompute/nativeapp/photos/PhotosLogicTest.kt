@@ -393,9 +393,35 @@ class PhotosLogicTest {
 
         val exif = PhotoExifMetadata(cameraMake = "Alpha", cameraModel = "Alpha Phone 1")
         assertEquals("Alpha Phone 1", exif.cameraSummary)
+    }
 
-        val prompt = PhotosOrganizer.buildAskAlphaPrompt(sampleItems[0])
-        assertTrue(prompt.contains("IMG_20261207_100000.jpg"))
+    // spec/app/photos/viewer.md, "Story: Share what I am looking at"
+    @Test
+    fun attachingRequiresTheSameOrdinaryStillAndTheSameOpening() {
+        val store = PhotosStore()
+        val still = sampleItems.first()
+        val video = sampleItems.first { it.kind == MediaKind.VIDEO }
+        store.setPermissionState(PhotosPermissionState.FULL)
+        store.replaceItems(sampleItems)
+        store.openViewer(still.uriString)
+        val revision = store.navigationRevision
+        assertTrue(store.canAsk(still, revision))
+        assertFalse(store.canAsk(still.copy(), revision))
+        store.beginLibraryRead()
+        assertFalse(store.canAsk(still, revision))
+        store.replaceItems(sampleItems)
+        assertTrue(store.canAsk(still, revision))
+        store.closeViewer()
+        store.openViewer(still.uriString)
+        assertFalse(store.canAsk(still, revision))
+        store.setInfoSheetOpen(true)
+        assertFalse(store.canAsk(still, store.navigationRevision))
+        store.openViewer(video.uriString)
+        assertFalse(store.canAsk(video, store.navigationRevision))
+        store.openExternalViewItem(still)
+        assertFalse(store.canAsk(still, store.navigationRevision))
+        store.setPermissionState(PhotosPermissionState.LOCKED)
+        assertFalse(store.canAsk(still, store.navigationRevision))
     }
 
     @Test

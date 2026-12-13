@@ -78,6 +78,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     private val mounted = MutableStateFlow<FilesScreenFrame?>(null)
     private var listingJob: Deferred<FilesUiState?>? = null
     private var previewJob: Deferred<FilesUiState?>? = null
+    private var pendingDocument: ParsedFilesIntent.ViewDocument? = null
     private val handlers = FilesScreenHandlers(
         selectSection = { section ->
             store.selectSection(section)
@@ -191,14 +192,14 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                 }
 
                 BackHandler(
-                    enabled = uiState.previewState != null ||
+                    enabled = uiState.resolvingDocument || uiState.previewState != null ||
                         uiState.selectedInfoEntry != null ||
                         uiState.canNavigateUp ||
                         (!uiState.isHomeScreen && !uiState.isOpenDocumentMode),
                 ) {
                     when {
                         uiState.selectedInfoEntry != null -> store.closeInfo()
-                        uiState.previewState != null -> closePreview()
+                        uiState.resolvingDocument || uiState.previewState != null -> closePreview()
                         uiState.canNavigateUp -> {
                             if (store.navigateUp()) refreshActiveListing()
                         }
@@ -273,6 +274,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (pendingDocument != null) closePreview()
         requestedAction?.cancel()
         actions.retire()
         if (visit.value != null) visit.value = FilesVisit()
@@ -291,12 +293,14 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         super.onResume()
         syncPermissions()
         isActivityResumed = true
+        resolvePendingDocument()
         refreshHomeOverview()
         refreshActiveListing()
     }
 
     override fun onPause() {
         isActivityResumed = false
+        if (store.uiState.value.resolvingDocument) store.closePreview()
         dismissDelete()
         store.reviewErase(store.uiState.value, false)
         if (store.uiState.value.undoTrashId != null) store.setStatusMessage(null)
@@ -343,7 +347,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         val active = visit.value
         val frame = displayedState?.takeIf {
             isActivityResumed && active != null && it === store.uiState.value && it.hasAllFilesAccess &&
-                !it.isOpenDocumentMode && displayedBitmap === previewBitmap
+                !it.isOpenDocumentMode && !it.resolvingDocument && displayedBitmap === previewBitmap
         }?.let { state ->
             val group = state.controlGroup
             val rowBottom = rowViewportBottom()
@@ -539,8 +543,20 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     }
 
     private fun openUriInFiles(uri: Uri, fallbackMimeType: String?) {
-        lifecycleScope.launch {
-            val entry = AndroidFilesRepository.resolveUriToEntry(applicationContext, uri, fallbackMimeType)
+        pendingDocument = ParsedFilesIntent.ViewDocument(uri.toString(), fallbackMimeType)
+        if (isActivityResumed) resolvePendingDocument()
+    }
+
+    private fun resolvePendingDocument() {
+        val request = pendingDocument ?: return
+        if (isFinishing || !AlphaCrossAppIntents.isUnlocked(this)) return closePreview()
+        previewJob = null
+        store.resolveDocument(lifecycleScope, resolve = {
+            AndroidFilesRepository.resolveUriToEntry(applicationContext, request.uriString.toUri(), request.mimeType)
+        }) { entry ->
+            if (request !== pendingDocument) return@resolveDocument
+            pendingDocument = null
+            if (!isActivityResumed || isFinishing || !AlphaCrossAppIntents.isUnlocked(this)) return@resolveDocument
             if (FilesOrganizer.supportsBuiltInPreview(entry)) {
                 openBuiltInPreview(entry)
             } else {
@@ -611,6 +627,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     }
 
     private fun closePreview() {
+        pendingDocument = null
         previewJob = null
         store.closePreview()
     }
@@ -848,7 +865,9 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                 if (granted(Manifest.permission.READ_MEDIA_AUDIO)) add(FilesSection.AUDIO)
             }
         }
+        val resolving = store.uiState.value.resolvingDocument
         if (store.setPermissions(hasAllFiles, media, reselected = selected)) {
+            if (resolving) pendingDocument = null
             listingJob?.cancel()
             overviewJob?.cancel()
             previewJob = null
