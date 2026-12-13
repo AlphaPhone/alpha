@@ -614,7 +614,18 @@ class AssistantStateTest {
         val conversation = "11111111-1111-4111-8111-111111111111"
         val message = "22222222-2222-4222-8222-222222222222"
         val uri = "alpha://assistant/thread/$conversation?messageId=$message"
-        val calls = mutableListOf<BrokerRequestFrame>()
+        val path = "/api/conversations/$conversation/messages"
+        val pages = mutableMapOf<String, String>()
+        val calls = java.util.Collections.synchronizedList(mutableListOf<BrokerRequestFrame>())
+
+        fun page(indices: Iterable<Int>, flags: String = ""): String {
+            val rows = indices.joinToString(",") { n ->
+                val id = if (n == 201) message else "m-$n"
+                """{"id":"$id","timestamp":$n,"role":"assistant","text":"Reply $n"}"""
+            }
+            return """{"messages":[$rows]$flags}"""
+        }
+
         private val replies = CalendarBroker()
         var listing = """{"conversations":[{"id":"other"},{"id":"$conversation","title":"Scheduled"}]}"""
         var history = """{"messages":[{"id":"before","role":"user","text":"Daily check"},
@@ -626,7 +637,7 @@ class AssistantStateTest {
             if (frame.method == "POST") return replies.request(frame, timeoutMs)
             val body = if (frame.path == "/api/conversations") listing else {
                 beforePage()
-                history
+                if (pages.isEmpty()) history else pages.getValue(frame.path)
             }
             return BrokerResponseFrame(frame.callId, 200, body)
         }
@@ -738,6 +749,128 @@ class AssistantStateTest {
                 assertEquals(listOf(page, before), db.loadThreads())
             }
         }
+    }
+
+    // spec/app/assistant/chats.md, "Older or newer messages are read around a message of the conversation showing"
+    @Test
+    fun aCenteredNoticeProbesBothFullSidesAndCachesTheLatestPageSeparately() = runTest {
+        val owner = session('a', 1)
+        val broker = NoticeBroker(owner)
+        val db = InMemoryAssistantPersistence()
+        val store = createStore(persistence = db, probe = broker)
+        val path = broker.path
+        val center = "$path?around=${broker.message}"
+        val before = "$path?before=101&beforeId=m-101&limit=1"
+        val after = "$path?around=m-301"
+        broker.pages[center] = broker.page(101..301)
+        broker.pages[before] = broker.page(listOf(100))
+        broker.pages[after] = broker.page(201..302)
+        broker.pages[path] = broker.page(103..302, ""","hasMore":true""")
+
+        assertTrue(AssistantAgentOpenHandler.open(store, broker.tap(), broker, owner) { true })
+        val state = store.uiState.value
+        val centered = requireNotNull(state.noticePage)
+        assertEquals(100, centered.anchor)
+        assertEquals("Reply 201", state.visibleTurns[centered.anchor].text)
+        assertEquals("m-101", centered.earlier)
+        assertEquals("m-301", centered.later)
+        val cached = db.loadThreads().single { it.id == state.activeThreadId }.turns
+        assertEquals("Reply 103", cached.first().text)
+        assertEquals("Reply 302", cached.last().text)
+        assertEquals(listOf("/api/conversations", center), broker.calls.take(2).map { it.path })
+        assertEquals(listOf(before, after, path).sorted(), broker.calls.drop(2).map { it.path }.sorted())
+
+        broker.pages[after] = broker.page(201..302, ""","hasEarlier":true,"hasLater":false""")
+        assertTrue(AssistantAgentOpenHandler.page(store, requireNotNull(centered.later), broker, owner) { true })
+        val newer = store.uiState.value
+        val page = requireNotNull(newer.noticePage)
+        assertEquals("Reply 301", newer.visibleTurns[page.anchor].text)
+        assertEquals(broker.message, page.earlier)
+        assertNull(page.later)
+        assertEquals(listOf("/api/conversations", after), broker.calls.drop(5).map { it.path })
+        store.updateComposer("Draft on the same chat")
+        assertTrue(AssistantAgentOpenHandler.page(store, requireNotNull(page.earlier), broker, owner) { true })
+        assertEquals("Draft on the same chat", store.uiState.value.composerText)
+        assertEquals("Reply 201", store.uiState.value.visibleTurns[100].text)
+        assertEquals(cached, db.loadThreads().single { it.id == state.activeThreadId }.turns)
+        assertTrue(broker.calls.all { it.method == "GET" && it.bodyJson == null && it.headersJson.contains(owner.ownerScope) })
+    }
+
+    // spec/app/assistant/chats.md, "Older or newer messages are read around a message of the conversation showing"
+    @Test
+    fun aRepeatedNeighborDoesNotProveMoreHistoryOrReplaceTheLatestPage() = runTest {
+        val owner = session('a', 1)
+        val broker = NoticeBroker(owner)
+        val store = createStore(probe = broker)
+        val path = broker.path
+        broker.pages["$path?around=${broker.message}"] = broker.page(101..301)
+        broker.pages["$path?before=101&beforeId=m-101&limit=1"] = broker.page(listOf(102))
+        broker.pages["$path?around=m-301"] = broker.page(listOf(301, 300))
+        broker.pages[path] = broker.page(302..303)
+        assertTrue(AssistantAgentOpenHandler.open(store, broker.tap(), broker, owner) { true })
+        val page = requireNotNull(store.uiState.value.noticePage)
+        assertNull(page.earlier)
+        assertNull(page.later)
+        assertEquals("Reply 303", store.uiState.value.activeThread?.turns?.last()?.text)
+    }
+
+    // spec/app/assistant/chats.md, "Older or newer messages are read around a message of the conversation showing"
+    @Test
+    fun aFullSideAloneDoesNotProveThereAreEarlierOrLaterMessages() = runTest {
+        val owner = session('a', 1)
+        val broker = NoticeBroker(owner)
+        val store = createStore(probe = broker)
+        val path = broker.path
+        broker.pages["$path?around=${broker.message}"] = broker.page(101..301)
+        broker.pages["$path?before=101&beforeId=m-101&limit=1"] = broker.page(emptyList())
+        broker.pages["$path?around=m-301"] = broker.page(201..301)
+        assertTrue(AssistantAgentOpenHandler.open(store, broker.tap(), broker, owner) { true })
+        val page = requireNotNull(store.uiState.value.noticePage)
+        assertNull(page.earlier)
+        assertNull(page.later)
+        assertEquals(broker.pages.keys.sorted(), broker.calls.drop(1).map { it.path }.sorted())
+        assertTrue(broker.calls.all { it.method == "GET" })
+    }
+
+    // spec/app/assistant/chats.md, "A page of the conversation showing is taken only from the newest asking"
+    @Test
+    fun earlierAcceptsOnlyTheShownEdgeAndRejectsMissingDuplicateOrStaleReplies() = runTest {
+        val owner = session('a', 1)
+        val broker = NoticeBroker(owner)
+        val store = createStore(probe = broker)
+        val path = broker.path
+        val around = "$path?around=m-211"
+        broker.pages[path] = broker.page(211..215, ""","hasMore":true""")
+        assertTrue(AssistantAgentOpenHandler.open(store, broker.tap(broker.uri.substringBefore('?')), broker, owner) { true })
+        val current = store.uiState.value
+        val edge = requireNotNull(current.noticePage?.earlier)
+        assertEquals("m-211", edge)
+        assertNull(current.noticePage?.later)
+        for (invalid in listOf("m-212", "$edge&limit=1")) {
+            assertFalse(AssistantAgentOpenHandler.page(store, invalid, broker, owner) { true })
+        }
+        assertEquals(2, broker.calls.size)
+        for (rows in listOf(listOf(209, 210, 212), listOf(210, 211, 211, 212))) {
+            broker.pages[around] = broker.page(rows)
+            assertFalse(AssistantAgentOpenHandler.page(store, edge, broker, owner) { true })
+            assertEquals(listOf("/api/conversations", around), broker.calls.takeLast(2).map { it.path })
+            assertEquals(current.visibleTurns, store.uiState.value.visibleTurns)
+            assertTrue(current.noticePage === store.uiState.value.noticePage)
+        }
+        val held = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        broker.beforePage = { held.complete(Unit); resume.await() }
+        broker.pages[around] = broker.page(209..215)
+        val request = async { AssistantAgentOpenHandler.page(store, edge, broker, owner) { true } }
+        held.await()
+        store.startNewThread()
+        val selected = store.uiState.value.activeThreadId
+        assertTrue(selected != current.activeThreadId)
+        resume.complete(Unit)
+        assertFalse(request.await())
+        assertEquals(selected, store.uiState.value.activeThreadId)
+        assertNull(store.uiState.value.noticePage)
+        assertTrue(broker.calls.all { it.method == "GET" && it.bodyJson == null })
     }
 
     // spec/app/assistant/chats.md, "A hit opens its conversation around its message, and another conversation only while the turn and the composer are free"

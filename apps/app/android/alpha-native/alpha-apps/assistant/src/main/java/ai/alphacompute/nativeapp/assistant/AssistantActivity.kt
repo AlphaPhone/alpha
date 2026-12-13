@@ -286,6 +286,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                     inferenceProvider = key(owner) { owner?.inferenceProvider?.collectAsState()?.value },
                     navigation = navigation,
                     onSelectThread = store::selectThread,
+                    onPage = ::readNoticeEdge,
                     onNewThread = store::startNewThread,
                     onComposerChange = store::updateComposer,
                     onSendPrompt = { submitActivePrompt() },
@@ -741,6 +742,20 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         pendingAgentOpen = null
         AlphaNativeAgentOpenActivity.consumeHandoff(pending, null)
             ?.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+    }
+
+    // spec/app/assistant/chats.md, "Older or newer messages are read around a message of the conversation showing"
+    private fun readNoticeEdge(edge: String) {
+        val visit = screenVisit.token ?: return
+        val session = owner ?: return
+        if (!isCurrentOwner() || !AlphaCrossAppIntents.isUnlocked(this)) return
+        discardAgentOpen()
+        opening = lifecycleScope.launch {
+            AssistantAgentOpenHandler.page(store, edge, broker, session) {
+                screenVisit.current(visit) && session === owner && isCurrentOwner() &&
+                    AlphaCrossAppIntents.isUnlocked(this@AssistantActivity)
+            }
+        }
     }
 
     private fun takeAgentOpen() {
