@@ -10,6 +10,11 @@ export service Shown: ShownStore {}
 /** Scoped per-runtime store of agent Calendar approval requests. */
 export service Requests: RequestsStore {}
 
+// spec/app/calendar/editor.md, "Another owner signing in closes the editor; the old owner's slot keeps its edits"
+export function isolatedOwner(owner: number): boolean {
+  return owner >= 2 ** 32
+}
+
 /**
  * Where the numbers Calendar gave events are kept, so that a deletion or a form kept across a restart names the event it
  * was for. What is there and is not numbers a JavaScript number holds exactly is set aside beside it first. Where the
