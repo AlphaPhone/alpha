@@ -114,6 +114,9 @@ public final class AlphaFloatingOverlayController implements
     AlphaOverlayChatClient.Listener {
 
     private static final String TAG = "AlphaFloatingOverlay";
+    private static final int INLINE_EDITOR = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+    private static final float COMPOSER_SP = 15f;
+    private static final float SEARCH_SP = 14f;
     private static final String LOCAL_COMPOSER_FILL = "Fill Message Alpha with";
     private static final String SHEET_SUFFIX = " on the Ask Alpha sheet";
     private static final String LOCAL_SEARCH_FILL = "Fill Search messages" + SHEET_SUFFIX + " with";
@@ -935,6 +938,8 @@ public final class AlphaFloatingOverlayController implements
 
     private void onDisplayConfigurationChanged() {
         refreshThemePalette();
+        if (inputField != null) inputField.setTextSize(TypedValue.COMPLEX_UNIT_SP, COMPOSER_SP);
+        if (sheetSearchInput != null) sheetSearchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, SEARCH_SP);
         if (rootView == null || mode == Mode.SHEET) return;
         updatePillAppearance(false);
         updateWindowParamsForCurrentMode(false);
@@ -5484,10 +5489,10 @@ public final class AlphaFloatingOverlayController implements
         input.setHint("Message Alpha");
         input.setHintTextColor(activePalette.secondary());
         input.setTextColor(activePalette.ink());
-        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, COMPOSER_SP);
         input.setBackgroundColor(Color.TRANSPARENT);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        input.setImeOptions(EditorInfo.IME_ACTION_SEND);
+        input.setImeOptions(INLINE_EDITOR | EditorInfo.IME_ACTION_SEND);
         input.setMaxLines(4);
         input.setPadding(dp(6), dp(6), dp(6), dp(6));
         input.addTextChangedListener(new TextWatcher() {
@@ -5597,11 +5602,11 @@ public final class AlphaFloatingOverlayController implements
         searchInput.setHint("Search messages...");
         searchInput.setHintTextColor(activePalette.secondary());
         searchInput.setTextColor(activePalette.ink());
-        searchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        searchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, SEARCH_SP);
         searchInput.setSingleLine(true);
         searchInput.setBackgroundColor(Color.TRANSPARENT);
         searchInput.setInputType(InputType.TYPE_CLASS_TEXT);
-        searchInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        searchInput.setImeOptions(INLINE_EDITOR | EditorInfo.IME_ACTION_SEARCH);
         searchInput.setPadding(0, dp(6), dp(6), dp(6));
         searchInput.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}

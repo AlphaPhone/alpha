@@ -33,6 +33,7 @@ import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.View;
+import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -492,7 +493,7 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(text, replacement.getText().toString());
             assertEquals(2, replacement.getSelectionStart());
             assertEquals(8, replacement.getSelectionEnd());
-            original.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
+            original.onEditorAction(EditorInfo.IME_ACTION_SEND);
             previousSend.performClick();
             assertEquals(text, replacement.getText().toString());
             assertFalse(overlay.hasPendingExpand());
@@ -2888,6 +2889,36 @@ public final class AlphaFloatingOverlayControllerTest {
             turn.review("Press Done?", "Synthetic", null, screenChoices::add);
             shadowOf(Looper.getMainLooper()).idle();
             assertEquals(java.util.Arrays.asList(true, false, null, null), screenChoices);
+        }
+    }
+
+    // spec/app/assistant/dock.md, "Story: Type without losing the composer"
+    @Test public void landscapeEditorsStayInlineAndReapplyTextSizeWithoutReplacingTheDraft() {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity host = activity.get();
+            var overlay = callConstructor(AlphaFloatingOverlayController.class, from(Context.class, host));
+            View root = callInstanceMethod(overlay, "buildRootHierarchy", from(Context.class, host));
+            host.setContentView(root);
+            setField(overlay, "rootView", root);
+            callInstanceMethod(overlay, "setMode", from(AlphaFloatingOverlayController.Mode.class, AlphaFloatingOverlayController.Mode.SHEET));
+            EditText composer = root.findViewById(R.id.alpha_overlay_input);
+            EditText search = root.findViewById(R.id.alpha_overlay_search_input);
+            int inline = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+            assertEquals(inline | EditorInfo.IME_ACTION_SEND, composer.getImeOptions() & (inline | EditorInfo.IME_MASK_ACTION));
+            assertEquals(inline | EditorInfo.IME_ACTION_SEARCH, search.getImeOptions() & (inline | EditorInfo.IME_MASK_ACTION));
+            composer.setText("Unsent text");
+            composer.setSelection(1, 4);
+            float original = composer.getTextSize();
+            float searchSize = search.getTextSize();
+            composer.setTextSize(8f);
+            search.setTextSize(8f);
+            callInstanceMethod(overlay, "onDisplayConfigurationChanged");
+            assertEquals(original, composer.getTextSize(), 0.01f);
+            assertEquals(searchSize, search.getTextSize(), 0.01f);
+            assertSame(composer, root.findViewById(R.id.alpha_overlay_input));
+            assertEquals("Unsent text", composer.getText().toString());
+            assertEquals(1, composer.getSelectionStart());
+            assertEquals(4, composer.getSelectionEnd());
         }
     }
 
