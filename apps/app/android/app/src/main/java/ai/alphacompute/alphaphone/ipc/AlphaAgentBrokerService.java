@@ -4,6 +4,7 @@ import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaMapsNavigationRelay;
 import ai.alphacompute.alphaphone.linux.AlphaLinuxLoopbackBridge;
+import ai.alphacompute.alphaphone.overlay.AlphaBrokerTurnBridge;
 import ai.alphacompute.alphaphone.signal.SignalDeviceSync;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
@@ -206,10 +207,18 @@ public final class AlphaAgentBrokerService extends Service {
             return session == null ? null : new AlphaHeadlessViewOpenHandler.ViewOrigin(channel, session.epoch());
         }
 
+        AlphaBrokerTurnBridge.TurnScope turnScope() {
+            return new AlphaBrokerTurnBridge.TurnScope(owner, session);
+        }
+
         boolean attach(AutoCloseable resource) {
             synchronized (channel.policy()) {
                 if (!ended) {
-                    cleanup = resource;
+                    AutoCloseable previous = cleanup;
+                    cleanup = previous == null ? resource : () -> {
+                        closeResource(resource);
+                        closeResource(previous);
+                    };
                     return true;
                 }
             }
@@ -274,6 +283,7 @@ public final class AlphaAgentBrokerService extends Service {
         }
     };
     private volatile MapsNavigationRelayOpener mapsRelayOpener;
+    private volatile AlphaBrokerTurnBridge turnBridge;
     private volatile boolean destroyed;
     private static final long RECENT_NATIVE_CALLER_WINDOW_MS = 120_000L;
     private record RecentCaller(String packageName, long atNanos, AlphaHeadlessViewOpenHandler.ViewOrigin origin) {}
@@ -504,6 +514,7 @@ public final class AlphaAgentBrokerService extends Service {
         if (ai.alphacompute.alphaphone.BuildConfig.ALPHA_CORE_HEADLESS) {
             ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayController.shared(this);
             ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayService.start(this);
+            turnBridge = AlphaBrokerTurnBridge.forCore(this);
         }
     }
 
@@ -514,6 +525,8 @@ public final class AlphaAgentBrokerService extends Service {
 
     @Override public void onDestroy() {
         destroyed = true;
+        AlphaBrokerTurnBridge bridge = turnBridge;
+        if (bridge != null) bridge.clearSessionState();
         for (ActiveHandle handle : active.values()) {
             if (handle.finish(true)) handle.canceled.run();
         }
@@ -529,6 +542,10 @@ public final class AlphaAgentBrokerService extends Service {
         };
     }
 
+    void setSessionSupplierForTest(Supplier<AlphaAgentService.Session> supplier) {
+        this.sessionSupplier = supplier != null ? supplier : () -> AlphaAgentService.servingSession(this);
+    }
+
     void setSignalSyncForTest(Function<AlphaAgentService.Session, SignalDeviceSync.Request> prepare) {
         signalSync = prepare;
     }
@@ -539,6 +556,10 @@ public final class AlphaAgentBrokerService extends Service {
 
     void setMapsRelayOpenerForTest(MapsNavigationRelayOpener opener) {
         this.mapsRelayOpener = opener;
+    }
+
+    void setTurnBridgeForTest(AlphaBrokerTurnBridge bridge) {
+        this.turnBridge = bridge;
     }
 
     void executeRequestForTest(
@@ -703,15 +724,35 @@ public final class AlphaAgentBrokerService extends Service {
         var turn = AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(this, policy, method, path, body);
         if (!AlphaAgentService.verifyInference(handle.session.epoch(), method, path)) return FailCode.NOT_READY;
         var requestHeaders = alignClientIdHeader(headers, turn.clientId());
-        if (!handle.attach(openMapsNavigationRelay(handle, method, path, requestHeaders))) return FailCode.BROKEN;
-        String turnPrompt = turn.clientId() != null ? AlphaHeadlessViewOpenHandler.extractTurnPrompt(body) : null;
+        AlphaBrokerTurnBridge bridge = turnBridge;
+        AlphaBrokerTurnBridge.PreparedTurn brokerTurn = bridge != null
+            ? bridge.prepareTurn(
+                handle.turnScope(),
+                handle.channel,
+                method,
+                path,
+                turn.body(),
+                requestHeaders,
+                turn.clientId(),
+                stream != null,
+                handle::current
+            )
+            : null;
+        byte[] outgoingBody = brokerTurn != null ? brokerTurn.body() : turn.body();
+        Map<String, Object> outgoingHeaders = brokerTurn != null ? brokerTurn.headers() : requestHeaders;
+        if (brokerTurn != null && !handle.attach(brokerTurn)) return FailCode.BROKEN;
+        if (!handle.attach(openMapsNavigationRelay(handle, method, path, outgoingHeaders))) return FailCode.BROKEN;
+        String turnPrompt = brokerTurn != null && brokerTurn.turnPrompt() != null
+            ? brokerTurn.turnPrompt()
+            : (turn.clientId() != null ? AlphaHeadlessViewOpenHandler.extractTurnPrompt(body) : null);
+        boolean recordRooms = bridge != null && isConversationsCollectionRoute(method, path);
         AgentChannel.Listener listener = unary != null
-            ? requestListener(handle, unary, turn.clientId(), turnPrompt, signalWipe)
-            : streamListener(handle, stream, turn.clientId(), turnPrompt);
+            ? requestListener(handle, unary, turn.clientId(), turnPrompt, signalWipe, brokerTurn, recordRooms)
+            : streamListener(handle, stream, turn.clientId(), turnPrompt, brokerTurn);
         // spec/app/account/provider.md, "The agent answers with the owner's key, with Cloud while the plan allows, or not at all"
         return handle.dispatch(() -> AlphaAgentService.dispatchChecked(handle.channel.policy(), handle.session.epoch(),
             method, path, FailCode.NOT_READY, () -> handle.channel.ask(handle.owner, handle.id, method, path,
-                stream != null, turn.body(), requestHeaders, listener)));
+                stream != null, outgoingBody, outgoingHeaders, listener)));
     }
 
     private FailCode dispatchSignalSync(ActiveHandle handle, IAlphaRequestCallback callback,
@@ -755,8 +796,15 @@ public final class AlphaAgentBrokerService extends Service {
         return true;
     }
 
+    private static boolean isConversationsCollectionRoute(String method, String path) {
+        if (!"GET".equals(method) && !"POST".equals(method)) return false;
+        String route = AlphaSuitePolicy.normalizePath(path);
+        return "/api/conversations".equals(route) || "/api/conversations/".equals(route);
+    }
+
     private AgentChannel.Listener requestListener(ActiveHandle handle, IAlphaRequestCallback cb, String clientId,
-                                                  String turnPrompt, BooleanSupplier signalWipe) {
+                                                  String turnPrompt, BooleanSupplier signalWipe,
+                                                  AlphaBrokerTurnBridge.PreparedTurn brokerTurn, boolean recordRooms) {
         return new AgentChannel.Listener() {
             @Override public void head(String id, long index, int status, Map<String, String> headers) {}
             @Override public void chunk(String id, long index, byte[] data) {}
@@ -778,9 +826,23 @@ public final class AlphaAgentBrokerService extends Service {
                                 return;
                             }
                             if (rejectUnconfirmedWipe(cb, id, outcome.status(), signalWipe)) return;
-                            if (clientId != null && outcome.status() >= 200 && outcome.status() < 300) {
-                                AlphaHeadlessViewOpenHandler.handleUnaryReplyBytesAsync(
-                                    AlphaAgentBrokerService.this, handle.viewOrigin(), replyBody, clientId, null, turnPrompt);
+                            if (outcome.status() >= 200 && outcome.status() < 300) {
+                                if (recordRooms && turnBridge != null) {
+                                    turnBridge.recordConversationRooms(handle.turnScope(), replyBody);
+                                }
+                                if (clientId != null) {
+                                    AlphaHeadlessViewOpenHandler.handleUnaryReplyBytesAsync(
+                                        AlphaAgentBrokerService.this,
+                                        handle.viewOrigin(),
+                                        replyBody,
+                                        clientId,
+                                        brokerTurn != null ? brokerTurn.browserReviewer() : null,
+                                        turnPrompt
+                                    );
+                                }
+                                if (brokerTurn != null) {
+                                    brokerTurn.onTurnComplete(handle.channel, replyBody, handle::current);
+                                }
                             }
                             cb.onResponse(id, (int) outcome.status(), packed.inlineBody(), packed.bodyFd());
                         } catch (IOException failed) {
@@ -799,13 +861,15 @@ public final class AlphaAgentBrokerService extends Service {
     }
 
     private AgentChannel.Listener streamListener(ActiveHandle handle, IAlphaStreamCallback cb, String clientId,
-                                                 String turnPrompt) {
+                                                 String turnPrompt, AlphaBrokerTurnBridge.PreparedTurn brokerTurn) {
         return new AgentChannel.Listener() {
             private AlphaHeadlessViewOpenHandler.SseViewScanner viewScanner;
+            private boolean streamOk;
 
             @Override public void head(String id, long index, int status, Map<String, String> headers) {
                 if (handle.ended || !handle.current()) return;
-                viewScanner = clientId != null && status >= 200 && status < 300
+                streamOk = status >= 200 && status < 300;
+                viewScanner = clientId != null && streamOk
                     ? new AlphaHeadlessViewOpenHandler.SseViewScanner(clientId, turnPrompt) : null;
                 try {
                     cb.onHead(id, index, status, encodeHeaders(headers));
@@ -816,7 +880,19 @@ public final class AlphaAgentBrokerService extends Service {
 
             @Override public void chunk(String id, long index, byte[] data) {
                 if (handle.ended || !handle.current()) return;
-                if (viewScanner != null) dispatchView(viewScanner.acceptChunk(data));
+                if (streamOk && brokerTurn != null) brokerTurn.onSseChunk(data);
+                if (viewScanner != null) {
+                    dispatchView(viewScanner.acceptChunk(data));
+                    AlphaHeadlessViewOpenHandler.PreparedBrowserOpen browserOpen = viewScanner.latestBrowserOpen();
+                    if (browserOpen != null && browserOpen.atOnce()) {
+                        AlphaHeadlessViewOpenHandler.dispatchBrowserOpenAsync(
+                            AlphaAgentBrokerService.this,
+                            handle.viewOrigin(),
+                            browserOpen,
+                            null
+                        );
+                    }
+                }
                 for (byte[] slice : PfdStreams.chunkBytes(data, AlphaIpcContract.MAX_STREAM_CHUNK_BYTES)) {
                     if (handle.ended) return;
                     try {
@@ -836,7 +912,23 @@ public final class AlphaAgentBrokerService extends Service {
                     notifyStreamEnd(cb, id, "failed", AlphaIpcContract.FAIL_NOT_READY);
                     return;
                 }
-                if (viewScanner != null && outcome.kind() == OutcomeKind.END) dispatchView(viewScanner.finish());
+                if (outcome.kind() == OutcomeKind.END) {
+                    if (viewScanner != null) {
+                        dispatchView(viewScanner.finish());
+                        AlphaHeadlessViewOpenHandler.PreparedBrowserOpen browserOpen = viewScanner.latestBrowserOpen();
+                        if (browserOpen != null) {
+                            AlphaHeadlessViewOpenHandler.dispatchBrowserOpenAsync(
+                                AlphaAgentBrokerService.this,
+                                handle.viewOrigin(),
+                                browserOpen,
+                                brokerTurn != null ? brokerTurn.browserReviewer() : null
+                            );
+                        }
+                    }
+                    if (streamOk && brokerTurn != null) {
+                        brokerTurn.onTurnComplete(handle.channel, replyBody, handle::current);
+                    }
+                }
                 notifyStreamEnd(cb, id, outcomeKindWire(outcome), failCodeWire(outcome));
             }
 
