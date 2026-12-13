@@ -8,6 +8,7 @@ import ai.alphacompute.alphaphone.InboxNoticeDelivery;
 import ai.alphacompute.alphaphone.widget.AlphaBriefWidgetProvider;
 import ai.alphacompute.alphaphone.widget.AlphaClockWidgetProvider;
 import ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider;
+import ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider.Source;
 import ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider;
 import ai.alphacompute.alphaphone.widget.AlphaMailWidgetProvider;
 import ai.alphacompute.alphaphone.widget.AlphaWidgetTheme;
@@ -38,6 +39,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -109,6 +111,9 @@ public final class AlphaHeadlessWidgetSync {
     private final AtomicBoolean started = new AtomicBoolean(false);
     private static final SyncReport NO_UPDATES = new SyncReport(false, false, false, false, false);
     private final AtomicBoolean clockQueued = new AtomicBoolean(false);
+    private final AtomicBoolean commsQueued = new AtomicBoolean(false);
+    private final EnumSet<Source> displayedSources = EnumSet.noneOf(Source.class);
+    private volatile long commsRevision;
     private final AtomicBoolean syncQueued = new AtomicBoolean(false);
     private final Object publication = new Object();
     private volatile long revision;
@@ -181,7 +186,7 @@ public final class AlphaHeadlessWidgetSync {
             mailChangeSub = null;
         }
         periodicTask = scheduler.scheduleWithFixedDelay(
-            () -> syncOnceSafe(false),
+            () -> syncOnceSafe(null),
             15_000L,
             SYNC_INTERVAL_MS,
             TimeUnit.MILLISECONDS
@@ -192,6 +197,7 @@ public final class AlphaHeadlessWidgetSync {
         synchronized (publication) {
             clearTimerDeadline();
             revision++;
+            displayedSources.clear();
             mailRevision++;
             displayedMailGrant = null;
             var cache = appContext.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
@@ -251,29 +257,50 @@ public final class AlphaHeadlessWidgetSync {
 
     public static void onTimerChange() {
         var sync = instance;
-        if (sync != null) sync.queueSync(true);
+        if (sync != null) sync.queueSync(AlphaClockWidgetProvider.class, sync.clockQueued);
+    }
+
+    // spec/app/home/cards.md, "Story: Open my day from a card"
+    public static void onCommsChange(Source source, long epoch) {
+        var sync = instance;
+        if (sync != null && sync.started.get()) sync.commsChanged(source, epoch);
+    }
+
+    void commsChanged(Source source, long epoch) {
+        synchronized (publication) {
+            if (epoch != AgentService.channel().policy().servingEpoch()) return;
+            commsRevision++;
+            if (displayedSources.contains(source)) {
+                displayedSources.clear();
+                try {
+                    AlphaCommsWidgetProvider.updateSummary(appContext, null, null, 0, null);
+                } catch (RuntimeException unavailable) {
+                    Log.w(TAG, "Widget host unavailable while retiring Comms");
+                }
+            }
+        }
+        queueSync(AlphaCommsWidgetProvider.class, commsQueued);
     }
 
     public void triggerSyncAsync() {
-        queueSync(false);
+        queueSync(null, syncQueued);
     }
 
-    private void queueSync(boolean clockOnly) {
-        var queued = clockOnly ? clockQueued : syncQueued;
+    private void queueSync(Class<? extends AppWidgetProvider> only, AtomicBoolean queued) {
         if (!started.get() || !queued.compareAndSet(false, true)) return;
         scheduler.execute(() -> {
             queued.set(false);
-            syncOnceSafe(clockOnly);
+            syncOnceSafe(only);
         });
     }
 
-    private void syncOnceSafe(boolean clockOnly) {
+    private void syncOnceSafe(Class<? extends AppWidgetProvider> only) {
         if (!started.get()) return;
         try {
             var manager = AppWidgetManager.getInstance(appContext);
             if (manager == null) return;
             syncOnce(provider -> {
-                if (clockOnly && provider != AlphaClockWidgetProvider.class) return false;
+                if (only != null && provider != only) return false;
                 int[] ids = manager.getAppWidgetIds(new ComponentName(appContext, provider));
                 return ids != null && ids.length > 0;
             });
@@ -300,6 +327,7 @@ public final class AlphaHeadlessWidgetSync {
         JSONObject remindersJson = day || brief ? getJson("/api/alpha/reminders") : null;
         JSONObject notesJson = brief ? getJson("/api/notes/state") : null;
         JSONObject clockJson = clock ? getJson("/api/alpha/clock") : null;
+        long requestedComms = commsRevision;
         ChannelSummary slackSummary = comms ? fetchSlackSummary(getJson("/api/slack/accounts")) : null;
         JSONObject telegramJson = comms ? getJson("/api/telegram/account/chats?limit=20") : null;
         JSONObject signalJson = comms ? getJson("/api/signal/account/chats?limit=20") : null;
@@ -314,7 +342,7 @@ public final class AlphaHeadlessWidgetSync {
             return new SyncReport(
                 day && updateDayWidget(calendarJson, reminders),
                 brief && updateBriefWidget(notesJson, reminders),
-                comms && updateCommsWidget(slackSummary, telegramJson, signalJson, smsUnread),
+                comms && requestedComms == commsRevision && updateCommsWidget(slackSummary, telegramJson, signalJson, smsUnread),
                 mail && requestedMail == mailRevision && updateMailWidget(cloudMail),
                 clock && updateClockWidget(clockJson)
             );
@@ -376,12 +404,22 @@ public final class AlphaHeadlessWidgetSync {
         int smsUnread = sms == null ? 0 : Math.max(0, sms);
         long unread = (long) smsUnread + tg.unreadCount() + sig.unreadCount() + slack.unreadCount();
         int totalUnread = (int) Math.min(Integer.MAX_VALUE, unread);
-        AlphaCommsWidgetProvider.Source source = null;
+        Source source = null;
         List<String> connected = new ArrayList<>();
         if (sms != null) connected.add(smsUnread > 0 ? "Messages (" + smsUnread + ")" : "Messages");
-        if (tg.available()) connected.add("Telegram");
-        if (sig.available()) connected.add("Signal");
-        if (slack.available()) connected.add("Slack");
+        displayedSources.clear();
+        if (tg.available()) {
+            displayedSources.add(Source.TELEGRAM);
+            connected.add("Telegram");
+        }
+        if (sig.available()) {
+            displayedSources.add(Source.SIGNAL);
+            connected.add("Signal");
+        }
+        if (slack.available()) {
+            displayedSources.add(Source.SLACK);
+            connected.add("Slack");
+        }
         boolean complete = sms != null && tg.complete() && sig.complete() && slack.complete();
         String headline = complete ? "All caught up" : null;
         if (totalUnread > 0) {
@@ -392,9 +430,9 @@ public final class AlphaHeadlessWidgetSync {
                 ? totalUnread + (totalUnread == 1 ? " unread message" : " unread messages")
                 : latest;
             if (!latest.isEmpty()) {
-                if (unread == tg.unreadCount()) source = AlphaCommsWidgetProvider.Source.TELEGRAM;
-                else if (unread == sig.unreadCount()) source = AlphaCommsWidgetProvider.Source.SIGNAL;
-                else if (unread == slack.unreadCount()) source = AlphaCommsWidgetProvider.Source.SLACK;
+                if (unread == tg.unreadCount()) source = Source.TELEGRAM;
+                else if (unread == sig.unreadCount()) source = Source.SIGNAL;
+                else if (unread == slack.unreadCount()) source = Source.SLACK;
             }
         }
         String status = connected.isEmpty() ? "Unavailable" : complete ? "Live" : "Partial";
@@ -450,7 +488,8 @@ public final class AlphaHeadlessWidgetSync {
                 String durationText = ringing ? "Time's up" : formatDuration(remainingMs);
                 AlphaClockWidgetProvider.updateSummary(appContext, durationText, label.isEmpty() ? "Timer" : label);
                 if (started.get() && !ringing && remainingMs > 0L && remainingMs <= SYNC_INTERVAL_MS) {
-                    timerDeadline = scheduler.schedule(() -> queueSync(true), remainingMs, TimeUnit.MILLISECONDS);
+                    timerDeadline = scheduler.schedule(
+                        () -> queueSync(AlphaClockWidgetProvider.class, clockQueued), remainingMs, TimeUnit.MILLISECONDS);
                 }
                 return true;
             }
