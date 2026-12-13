@@ -121,6 +121,10 @@ const walletShown = /^Wallet showing a balance and an address$/i;
 export const checkedFixtures = {
   badgedMessages: "Home with unread messages, the Messages tile showing its badge and Home outside edit mode",
   drive: "No Google account connected",
+  namedRelease: "Alpha 1.120 build 120 with no install history",
+  buildOnly: "Alpha build 120 with no version name or install history",
+  installedBuild: "the lever's phone reports Alpha's versionCode 120",
+  noSystemUpdater: "No system updater offered by the test phone",
   signal: "Signal signed out",
   tiles: "Home with its default tiles: every admitted app but Wallet and Contacts",
 };
@@ -341,6 +345,12 @@ export function unmetOf(fixture: string, follows: boolean, setup: Readonly<Recor
   let skip: string | undefined;
   const seeded = Object.keys(setup).length > 0;
   for (const clause of clausesOf(fixture)) {
+    const channel = clause === "a phone whose launcher channel serves a newer release signed for this build" ? "newer-release"
+      : clause === "a phone whose installed Alpha is signed with a different key than the channel's release" ? "other-signer" : undefined;
+    if (channel) {
+      if (setup.update !== channel) unmet.push(`${clause} requires setup.update ${channel}`);
+      continue;
+    }
     if (/^the owner's account on the free plan with zero credit balance$/i.test(clause) && setup.plan !== "free-zero-balance") {
       return { unmet, skip: "this case requires the owner on the free plan with zero credits, which only setup.plan free-zero-balance seeds" };
     }

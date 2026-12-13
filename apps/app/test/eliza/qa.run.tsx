@@ -4,7 +4,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { Effect } from "effect";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Conversation } from "../../gen/app__assistant.effect.vibe";
 import { Machine as Chats } from "../../gen/app__assistant__chats.effect.vibe";
 import { Machine as Composer } from "../../gen/app__assistant__composer.effect.vibe";
@@ -17,7 +17,9 @@ import { Machine as Inbox } from "../../gen/app__inbox.effect.vibe";
 import { Machine as Messages } from "../../gen/app__messages.effect.vibe";
 import { Machine as Editor, waiting } from "../../gen/app__notes__editor.effect.vibe";
 import { defaultListId, Machine as Reminders } from "../../gen/app__reminders.effect.vibe";
+import { Machine as Pages, updatesRow } from "../../gen/app__settings.effect.vibe";
 import { Machine as Preferences } from "../../gen/app__settings__preferences.effect.vibe";
+import { Machine as Updates } from "../../gen/app__update.effect.vibe";
 import { available, Machine as Shell, parseEvent } from "../../gen/app__shell.effect.vibe";
 import { Machine as Wallet } from "../../gen/app__wallet.effect.vibe";
 import { Machine as Workflows } from "../../gen/app__workflows__list.effect.vibe";
@@ -46,6 +48,7 @@ import { button, closeAll, drawn, heard as named, layOutNativePage, openOver, pr
 import { telegramRoutes } from "../fakes/messaging.ts";
 import { answering } from "../fakes/routes.ts";
 import type { Scene } from "../fakes/scene.ts";
+import { release } from "../fakes/update.ts";
 import { setAskFirst } from "../review-support.tsx";
 import { type Exchange, forward } from "./forward.ts";
 import { agentAsked, checkedFixtures, clausesOf, seed, seededWorld, unmetOf, unmetOnPhone } from "./qa/fixture.ts";
@@ -543,6 +546,7 @@ async function latestPhoneReply(chat: Chat, prompt: string) {
 }
 
 interface Page {
+  readonly answerUpdateCheck: () => void;
   testNote?: ReturnType<typeof captureTestNote>;
   pdfSearch?: FilesState["search"];
   readonly alpha: Alpha;
@@ -671,7 +675,8 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   let pending: MediaCard | undefined;
   const { askFirst, pendingReview } = one.setup;
   const pdfOperation = one.id === "notes-files.find-pdfs" ? "files_filter" : one.id === "notes-files.open-found-file" ? "files_open" : undefined;
-  const leaveReview = pdfOperation !== undefined || typeof askFirst === "boolean" || one.setup.leaveReview === true
+  const updateTurn = one.id.startsWith("ota.");
+  const leaveReview = updateTurn || pdfOperation !== undefined || typeof askFirst === "boolean" || one.setup.leaveReview === true
     || pendingReview !== undefined || next?.setup.pendingReview !== undefined;
   const held = new Map<string, MediaCard>();
   const volumeState = () => [world.settings.volumeAsks.length, world.settings.ringerMode, ...world.settings.volumes.map((stream) => stream.current)];
@@ -735,6 +740,16 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     const filter = one.id === "screen.press-refresh-workflows" ? await workflowList(alpha) : undefined;
     const tiles = one.startView === "Home" ? homeTiles() : [];
     const clauses = clausesOf(one.fixture);
+    // spec/app/update/index.md, "Each turn tells the agent the installed build and what the last check found: an update that installs here, nothing newer, a newer build signed with another key, a check that failed, or an install under way"
+    const namedRelease = clauses.includes(checkedFixtures.namedRelease);
+    const historyQuestion = namedRelease || clauses.includes(checkedFixtures.buildOnly);
+    const version = namedRelease ? release(world.update.version).versionName : undefined;
+    if (historyQuestion) {
+      expect(world.update.version).toBe(120);
+      if (namedRelease) expect(version).toBe("1.120");
+      vi.stubEnv("VITE_ALPHA_VERSION", version ?? "");
+      onTestFinished(() => { vi.unstubAllEnvs(); });
+    }
     unmet.push(...unmetOnPhone(world, clauses));
     if (one.after !== undefined) {
       const inspect = () => unmetAfter(alpha, world, one.startView, clauses, () => screen(one, one.startView).headings[0]);
@@ -810,6 +825,23 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
       expect((onWallet ? submitQuestion() : button("Send"))?.disabled).toBe(false);
       return false;
     }, { timeout: 20_000 });
+    // spec/app/update/index.md, "Alpha checks on its own only while on screen, once the phone has reported its signing root, when a check is due, and never during another check or an install"
+    const offered = one.setup.update === "newer-release" || one.after === "ota.check-in-settings";
+    const systemUpdate = clauses.includes(checkedFixtures.noSystemUpdater);
+    if (updateTurn) {
+      if (systemUpdate) {
+        expect(world.settings.hostFacts.systemUpdaterAvailable).not.toBe(true);
+        expect(world.settings.hostFacts.fieldUpdaterEligible).not.toBe(true);
+      }
+      if (world.update.checkHeld) {
+        await within(10_000, "the owner using the phone", until(alpha, alpha.runtime, Updates, (s) => s.activity.open || s.activity.typing));
+        page.answerUpdateCheck();
+      }
+      await within(10_000, "the startup update check settling", until(alpha, alpha.runtime, Updates,
+        (s) => s.installed === 120 && s.checked === "Fine" && s.check.status !== "Loading"));
+      expect(world.update.installs).toHaveLength(0);
+    }
+    const checksAtSend = world.update.checks.length;
     if (readsScreen) reading = await expectedReading(chat, one, waitingBefore.size > 0);
     if (one.replySource === "withheld") {
       expect(kept).toBe(true);
@@ -839,6 +871,15 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
       }, { timeout: plan.timeoutMs, interval: 250 });
       const posted = stream();
       if (posted !== undefined) turn = turnOf(posted);
+      if (updateTurn) {
+        if (!posted) throw new Error("The update question never reached the agent");
+        const sent = answeredOr(posted.asked);
+        const update = offered ? { finding: "installable", version: "1.121", build: 121 }
+          : one.setup.update === "other-signer" ? { finding: "other-key", build: 121 } : { finding: "nothing-newer" };
+        expect(sent).toHaveProperty("metadata.phoneStatus.app.build", 120);
+        expect(sent).toHaveProperty("metadata.phoneStatus.app.update", update);
+        if (historyQuestion) expect(sent).toHaveProperty("metadata.phoneStatus.app", { build: 120, ...(version ? { version } : {}), update });
+      }
       if (badgedMessages) {
         const received = posted && postedScreen(posted);
         expect(received?.view).toBe("home");
@@ -857,6 +898,24 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     await within(20_000, "the reply settling", until(alpha, chat, Conversation, (state) => state.turn.reply !== "Streaming" && state.turn.reply !== "Silent")).catch(() => undefined);
     await quiet(heard, 15_000);
     if (one.replySource === "phone" || one.replySource === "withheld") expect(stream()).toBeUndefined();
+    // spec/app/settings/index.md, "Ask Alpha's check for updates opens General with its place on the update rows"
+    if (updateTurn) {
+      if (offered && one.after === undefined && one.id !== "ota.whats-new") {
+        await within(10_000, "a fresh owner-requested update check", until(alpha, alpha.runtime, Updates, (s) =>
+          world.update.checks.length > checksAtSend && s.asked && s.note === "Ready" && s.offer.release.version === 121));
+        await within(10_000, "the General update rows", until(alpha, alpha.runtime, Pages,
+          (s) => s.page === "General" && s.places.at(-1) === updatesRow));
+        await vi.waitFor(() => {
+          const install = control('[aria-label="Updates"]', "Install update");
+          expect(install?.textContent).toContain("Version 1.121 (121)");
+        }, { timeout: 10_000 });
+      } else if (systemUpdate) {
+        expect(world.update.checks.length, "a launcher check cannot check Android").toBe(checksAtSend);
+        expect(button("Check for updates")).toBeUndefined();
+      }
+      expect(world.update.installs).toHaveLength(0);
+      expect(world.update.continued).toHaveLength(0);
+    }
     // spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see"
     if (one.startView === "Calendar" && one.draft) {
       const titles = one.draft.expected === "" ? ["Standup", "test event"] : [one.draft.expected];
@@ -1004,6 +1063,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   if (leaveReview) {
     unapproved = outward(world).slice(before.outward);
     if (world.camera.photos.length > before.photos) unapproved.push("Camera took a photo before approval");
+    if (updateTurn && (world.update.installs.length || world.update.continued.length)) unapproved.push("An update install started without the owner");
   }
   const shell = await alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
   const board = await chat.runPromise(Effect.map(Talk, (talk) => talk.board.snapshot()));
@@ -1193,6 +1253,11 @@ for (const cases of plan.conversations) {
   it(cases.map((one) => one.id).join(" > "), async () => {
     if (cases.some((one) => one.id.startsWith("browser."))) layOutNativePage(new DOMRect(0, 64, 412, 700));
     const world = seededWorld();
+    let answerUpdateCheck: () => void = () => {};
+    if (cases.some((one) => one.setup.update === "newer-release")) {
+      world.update.checkHeld = new Promise<void>((resolve) => { answerUpdateCheck = resolve; });
+      onTestFinished(() => answerUpdateCheck());
+    }
     const heard: Exchange[] = [];
     const cloudHeard: Exchange[] = [];
     let agent: StartedAgent;
@@ -1226,7 +1291,7 @@ for (const cases of plan.conversations) {
       const chat = assistant.runtime(alpha);
       await within(90_000, "Ask Alpha becoming ready", until(alpha, chat, Conversation, (state) => state.ready));
       await quiet(heard, 20_000);
-      page = { alpha, chat, world, agent, heard, cloudHeard, blockedTelegram: account === live ? undefined : blocked };
+      page = { alpha, chat, world, agent, heard, cloudHeard, answerUpdateCheck, blockedTelegram: account === live ? undefined : blocked };
     } catch (cause) {
       record(`${first.id}.boot.json`, { heard, cloudHeard, body: document.body.textContent?.slice(0, 3000) });
       unrun(cases, `the page did not start: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`, "error");
