@@ -119,6 +119,56 @@ public class SignalThumbnailTest {
         assertEquals(0, store.upsertSyncedContacts(account, contacts, 2));
     }
 
+    private static JSONObject nativeRow(SignalEncryptedStore store, SignalEncryptedStore.AccountState account,
+                                        JSONObject row) throws Exception {
+        byte[] reply = new JSONObject().put("chats", new JSONArray().put(row)).toString().getBytes(StandardCharsets.UTF_8);
+        return new JSONObject(new String(store.nativeChatList(account, reply), StandardCharsets.UTF_8))
+            .getJSONArray("chats").getJSONObject(0);
+    }
+
+    @Test public void legacyDirectPictureRequiresOneUnambiguousThreadAndNeverChangesItsRoute() throws Exception {
+        var file = temp.getRoot().toPath().resolve("legacy.enc");
+        var cipher = SignalEncryptedStore.aesGcmCipher(new byte[32]);
+        var store = new SignalEncryptedStore(file, cipher);
+        var account = new SignalEncryptedStore.AccountState(
+            UUID.randomUUID().toString(), null, null, 2, "Fixture", "test", null, 123, 123, "YWJj", null, 1L);
+        store.saveAccount(account);
+        String id = new UUID(42L, 7L).toString();
+        String legacy = id.toUpperCase(java.util.Locale.ROOT);
+        assertNotEquals(id, legacy);
+        store.updateChatSettings(legacy, true, null, null, null, null);
+        var contacts = SignalProtoWire.decodeContactDetailsStream(record(false, picture(96)), 1);
+        assertEquals(1, store.upsertSyncedContacts(account, contacts, 1));
+        store = new SignalEncryptedStore(file, cipher);
+        assertEquals(legacy, store.listChats(1).get(0).id());
+        for (String route : List.of(legacy, id, "aci:" + id, "ACI:" + legacy)) {
+            var row = nativeRow(store, account, new JSONObject().put("chat", route).put("aci", "aci:" + id));
+            assertEquals(route, row.getString("chat"));
+            assertEquals(contacts.get(0).thumbnail().encoded, row.getString("nativeContactThumbnail"));
+        }
+        for (var invalid : List.of(
+            new JSONObject().put("aci", UUID.randomUUID().toString()),
+            new JSONObject().put("phone", "+12025550123"),
+            new JSONObject().put("kind", "GroupV2"),
+            new JSONObject().put("kind", "Direct").put("type", "group"),
+            new JSONObject().put("id", "group:fixture"))) {
+            invalid.put("chat", "aci:" + id).put("nativeContactThumbnail", "stale");
+            assertFalse(nativeRow(store, account, invalid).has("nativeContactThumbnail"));
+        }
+        var row = new JSONObject().put("chat", "aci:" + id);
+        var removed = new SignalProtoWire.ContactDetails(id, null, "Fixture", 0, false, 0, false);
+        assertEquals(1, store.upsertSyncedContacts(account, List.of(removed), 1));
+        assertFalse(nativeRow(store, account, row).has("nativeContactThumbnail"));
+        assertEquals(1, store.upsertSyncedContacts(account, contacts, 1));
+        assertTrue(nativeRow(store, account, row).has("nativeContactThumbnail"));
+        // A second thread has the same ACI and no image. Even an exact lookup must withhold it.
+        store.updateChatSettings(id, true, null, null, null, null);
+        assertEquals(2, store.listChats(2).size());
+        for (String route : List.of(legacy, id, "aci:" + id)) {
+            assertFalse(nativeRow(store, account, new JSONObject().put("chat", route)).has("nativeContactThumbnail"));
+        }
+    }
+
     @Test public void invalidAndOversizedInlinePicturesDoNotDropTheNextRecord() throws Exception {
         byte[] valid = record(false, picture(96));
         for (byte[] bad : List.of(new byte[10], new byte[SignalThumbnail.MAX_SOURCE_BYTES + 1], picture(2049))) {

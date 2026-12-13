@@ -1844,6 +1844,10 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
     }
 
+    private static boolean groupKind(String kind) {
+        return "group".equalsIgnoreCase(kind) || "GroupV2".equalsIgnoreCase(kind);
+    }
+
     /** For the signed Signal app's final Binder reply only. The runtime and chat JSON stay image-free. */
     byte[] nativeChatList(AccountState expected, byte[] original) {
         if (original == null || original.length == 0 || original.length > 256 * 1024) return original;
@@ -1855,23 +1859,40 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             boolean changed = false;
             synchronized (lock) {
                 if (!matchesLinkedDevice(expected)) return original;
+                // Include rows without a picture: a second claim to the same ACI makes it ambiguous.
+                Map<String, String> addresses = new LinkedHashMap<>();
+                if (!thumbnails.isEmpty()) {
+                    for (ChatRecord chat : chats.values()) indexChat(addresses, chat);
+                }
                 for (int i = 0; i < rows.length(); i++) {
                     JSONObject row = rows.optJSONObject(i);
                     if (row == null) continue;
                     if (row.remove("nativeContactThumbnail") != null) changed = true;
                     String id = row.optString("chat", row.optString("id", ""));
                     if (!id.equals(row.optString("id", id))) continue;
+                    String kind = row.optString("kind", row.optString("type", "direct"));
+                    boolean group = groupKind(kind);
+                    if (group != groupKind(row.optString("type", kind))) continue;
                     String key = SignalGroupRoutes.handle(id) ? resolveGroupHandle(id) : id;
+                    String identity = contactAci(id);
+                    if (identity != null) {
+                        // Sync keeps legacy thread keys. Only alias a unique spelling of that same
+                        // direct UUID, never a phone, display name, or group with a matching field.
+                        key = addresses.get(identity);
+                        if (group || !identity.equals(contactAci(key))) continue;
+                    }
                     if (key == null) continue;
-                    if (!chats.containsKey(key) && id.startsWith("aci:")) key = normalizeBareAci(id);
                     SignalThumbnail picture = thumbnails.get(key);
                     ChatRecord stored = chats.get(key);
                     if (picture == null || stored == null || picture.encoded.length() > budget) continue;
-                    String kind = row.optString("kind", row.optString("type", "direct"));
-                    boolean group = "group".equalsIgnoreCase(kind) || "GroupV2".equalsIgnoreCase(kind);
                     if (group != "group".equals(stored.type())) continue;
-                    String aci = normalizeBareAci(optNullableString(row, "aci"));
-                    if (aci != null && !aci.equalsIgnoreCase(normalizeBareAci(stored.aci()))) continue;
+                    String storedAci = contactAci(stored.aci());
+                    if (identity != null && (!"direct".equals(stored.type()) || !identity.equals(storedAci))) continue;
+                    String aci = optNullableString(row, "aci");
+                    if (aci != null && (storedAci == null || !storedAci.equals(contactAci(aci)))) continue;
+                    String phone = optNullableString(row, "phone");
+                    String number = optNullableString(row, "number");
+                    if ((phone != null && !phone.equals(stored.number())) || (number != null && !number.equals(stored.number()))) continue;
                     row.put("nativeContactThumbnail", picture.encoded);
                     budget -= picture.encoded.length();
                     changed = true;
