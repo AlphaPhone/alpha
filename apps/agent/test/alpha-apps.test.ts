@@ -3573,7 +3573,9 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           const hosted = await ask(question, { ...updatePage, hosted: true });
           expect(hosted).toMatchObject({ toolChoice: "none", tools: [], messages: [{}] });
           expect(hosted).toHaveProperty("messages.0.content", expect.stringContaining("Android System Update"));
-          expect(await ask(question, updatePage)).toMatchObject({ toolCalls: [], text: expect.stringContaining("Android System Update") });
+          const answer = await ask(question, updatePage);
+          expect(answer).toHaveProperty("toolCalls", []);
+          expect(answer).toHaveProperty("text", expect.stringContaining("Android System Update"));
         }
         for (const question of ["Can Alpha update itself automatically?", "How do I check for updates?", "Are my notes up to date?",
           "Check for updates and install it", "How do I install the update?", "Install the Android update",

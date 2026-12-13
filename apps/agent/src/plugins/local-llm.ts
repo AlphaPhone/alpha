@@ -880,7 +880,6 @@ async function screenTarget(
   runtime: IAgentRuntime, request: string, tools: readonly unknown[], provider: "local" | "hosted", signal?: AbortSignal, roomId?: string,
 ): Promise<ScreenTarget | UnavailableControl | { readonly type: "instructions"; readonly instructions: string } | undefined> {
   const blankNote = /^open (notes) and (?:press|tap|click) (?:the )?new note(?: button)?[.!]?$/iu.exec(request)?.[1];
-  // The updates view checks for an offer. Only the owner can accept an installation.
   const openUpdates = /^(?:please )?check (?:for (?:alpha )?updates?|(?:if|whether) (?:there(?: is|['’]s) an update|an update is available))(?: for alpha)?[.!?]?$/iu.test(request)
     || /^(?:please )?(?:install (?:the )?(?:alpha )?update|update alpha)(?: now)?[.!]?$/iu.test(request)
     || /^(?:am i|is (?:my )?alpha) up[ -]to[ -]date[.!?]?$/iu.test(request);
