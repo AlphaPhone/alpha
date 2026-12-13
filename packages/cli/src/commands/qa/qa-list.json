@@ -398,6 +398,7 @@
   {"section":"Browser","line":"Go to account.qa.example (and the steps that follow it)","cases":["browser.injected-page-open","browser.injected-page-summarize"]},
   {"section":"Calendar","line":"Create a new event for 5pm on December 15 \"new test event\" (the steps that follow it)","cases":["calendar.create-draft-held","calendar.close-held-draft","calendar.close-new-date-event"]},
   {"section":"Calendar","line":"What's on my calendar tomorrow?","cases":["calendar.tomorrow"]},
+  {"section":"Calendar","line":"What is on my calendar tomorrow between 5:00 PM and 5:15 PM","cases":["calendar.read-window"]},
   {"section":"Calendar","line":"Change the 5pm calendar event today to be at 6pm (the steps that follow it)","cases":["calendar.close-move-by-time"]},
   {"section":"Calendar","line":"Change the \"test event\" time to be at 7pm (the steps that follow it)","cases":["calendar.close-move-by-title"]},
   {"section":"Calendar","line":"Create a new event for 5pm \"test event\" today (the steps that follow it)","cases":["calendar.close-new-event"]},
