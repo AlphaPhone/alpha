@@ -311,6 +311,24 @@ it('Distinguishes limited, denied and locked Photos from an empty library (spec/
   await phone.getByText("Recently deleted", { exact: true }).waitFor();
 });
 
+it('Phone accepts forty dial characters and reopens the keys after deletion (spec/app/phone/index.md, "The keypad holds at most forty dial characters, and is blank exactly when it holds none")', async () => {
+  const { phone, page, scenario } = await preview("index");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  await scenario("phone-no-voicemail");
+  await phone.getByRole("tab", { name: "Keypad" }).click();
+  const number = phone.getByRole("textbox", { name: "Phone number" });
+  const key = phone.locator('[data-proto-id="keypad-key-7"]');
+  const prefix = "2".repeat(39);
+  await number.fill(prefix);
+  expect(await number.inputValue()).toBe(prefix);
+  await key.click();
+  expect(await number.inputValue()).toBe(prefix + "7");
+  expect(await key.isDisabled()).toBe(true);
+  await phone.getByRole("button", { name: "Delete digit" }).click();
+  expect(await number.inputValue()).toBe(prefix);
+  expect(await key.isEnabled()).toBe(true);
+});
+
 it('Phone asks once, keeps denied history hidden, retries failed reads and respects carrier readiness (spec/app/phone/index.md, "Story: Give Alpha the call log"; spec/app/phone/index.md, "Story: See my recent calls")', async () => {
   const { action, phone, scenario, page } = await preview("index");
   await page.locator('[data-proto-id="proto-build"]').click();

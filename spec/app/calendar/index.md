@@ -839,7 +839,12 @@ and names the window from the first of last month through the end of next
 month. Empty standalone Search without a connected calendar says Not connected
 with or without a query. The Calendars sheet lists the agent's calendar and the
 phone's, each with its switch. A wide screen offers Search in the header and
-Calendars with its layouts in the date chooser. On a narrow screen Calendars
+Calendars with its layouts in the date chooser. While search is open, the
+field keeps the name **Search events** and the header button becomes
+**Reset event search**. Ask Alpha can fill that field, reset the query
+without closing search, or press **Close search** to return to the same day.
+None of those actions changes an event.
+On a narrow screen Calendars
 appears in the day header when the owner is signed in or phone calendar access
 is granted. Ask Alpha can open Calendars from either visible button and use
 Close calendars in the sheet. It confirms the same owner, day and layout on

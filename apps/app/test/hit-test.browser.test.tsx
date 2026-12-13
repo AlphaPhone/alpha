@@ -6084,6 +6084,9 @@ describe("Browser hit-test", () => {
     await actThin("Search events");
     await fillThin({ label: "Search events", value: "zzzz", layer: "calendar-search", role: "searchbox" });
     await expect.element(page.getByText("No matching events", { exact: true })).toBeVisible();
+    await actThin("Reset event search");
+    await expect.element(page.getByRole("searchbox", { name: "Search events", exact: true })).toHaveValue("");
+    await expect.element(page.getByRole("region", { name: "Search results" }).getByRole("button", { name: /Afternoon design review/ })).toBeVisible();
     await actThin("Close search");
     expect(calendar.calendar.phoneEvents).toHaveLength(1);
     await calendarView.close();
@@ -8522,16 +8525,22 @@ describe("Browser hit-test", () => {
       await deviceReceipts(alpha, review).toHaveLength(count + 1);
       expect(review.receipts.at(-1)).toMatchObject({ outcome: "applied", operationId: id });
     };
-    await ask("launcher-calendars-open", "Calendars");
-    await expect.element(chooser).not.toBeInTheDocument();
-    await expect.element(sheet.getByRole("switch", { name: `Phone calendar ${calendarId}` })).toBeVisible();
-    await expect.element(sheet.getByRole("textbox", { name: "Message Alpha", exact: true })).toBeVisible();
-    await ask("launcher-calendars-close", "Close calendars");
-    await expect.element(sheet).not.toBeInTheDocument();
-    await expect.element(page.getByRole("navigation", { name: "Week", exact: true }).getByRole("button", { name: "W 25", exact: true }))
-      .toHaveAttribute("aria-current", "date");
-    expect(world.ask.metadata.at(-1)).toHaveProperty("screen.controls", [{ role: "button", label: "Close calendars" }]);
-    expect(JSON.stringify(world.ask.metadata.at(-1))).not.toContain(calendarId);
+    const visit = async (source: string) => {
+      await ask(`${source}-calendars-open`, "Calendars");
+      await expect.element(chooser).not.toBeInTheDocument();
+      await expect.element(sheet.getByRole("switch", { name: `Phone calendar ${calendarId}` })).toBeVisible();
+      await expect.element(sheet.getByRole("textbox", { name: "Message Alpha", exact: true })).toBeVisible();
+      await ask(`${source}-calendars-close`, "Close calendars");
+      await expect.element(sheet).not.toBeInTheDocument();
+      await expect.element(page.getByRole("navigation", { name: "Week", exact: true }).getByRole("button", { name: "W 25", exact: true }))
+        .toHaveAttribute("aria-current", "date");
+      expect(world.ask.metadata.at(-1)).toHaveProperty("screen.controls", [{ role: "button", label: "Close calendars" }]);
+      expect(JSON.stringify(world.ask.metadata.at(-1))).not.toContain(calendarId);
+    };
+    await visit("launcher");
+    await page.viewport(390, 844);
+    await expect.element(page.getByRole("button", { name: "Calendars", exact: true })).toBeVisible();
+    await visit("portrait");
     expect(world.calendar.writes).toEqual([]);
   }, 30_000);
 
@@ -8790,6 +8799,30 @@ describe("Browser hit-test", () => {
     await expect.element(startTime).toHaveValue("10:30");
     await expect.element(endTime).toHaveValue("11:30");
     const beforeTime = activity();
+    const friday = draft.getByRole("button", { name: "Fri 27", exact: true });
+    friday.element().scrollIntoView({ block: "center", inline: "nearest" });
+    const away = thinOffer()?.controls.find(({ label }) => label === "Fri 27")?.id ?? "";
+    expect(away).not.toBe("");
+    draft.getByRole("button", { name: "Wed 9", exact: true }).element().scrollIntoView({ inline: "center", block: "nearest" });
+    expect(thinBridge()?.perform(away)).toBe("refused");
+    const scrolled = thinOffer()?.controls.map(({ label }) => label);
+    expect(scrolled).toContain("Wed 9");
+    expect(scrolled).not.toContain("Fri 27");
+    draft.getByRole("button", { name: "Today 25", exact: true }).element().scrollIntoView({ inline: "start", block: "nearest" });
+    const choices = thinOffer();
+    expect(choices?.controls).toContainEqual({ role: "toggle", label: "Fri 27", id: expect.any(String) as unknown });
+    expect(JSON.stringify(choices)).not.toMatch(/Thu 26|2026-11|10:30|11:30|Private calendar fixture/);
+    const staleDay = choices?.controls.find(({ label }) => label === "Fri 27")?.id ?? "";
+    await friday.click();
+    const starts = draft.getByLabelText("Calendar date", { exact: true });
+    const ends = draft.getByLabelText("End date", { exact: true });
+    await expect.element(starts).toHaveValue("2026-11-27");
+    expect(thinBridge()?.perform(staleDay)).toBe("refused");
+    await actThin("Thu 26");
+    await expect.element(starts).toHaveValue("2026-11-26");
+    await expect.element(ends).toHaveValue("2026-11-26");
+    await expect.element(startTime).toHaveValue("10:30");
+    await expect.element(endTime).toHaveValue("11:30");
     await later.click();
     await expect.element(startTime).toHaveValue("10:45");
     await expect.element(endTime).toHaveValue("11:45");
