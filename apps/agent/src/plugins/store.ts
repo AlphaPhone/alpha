@@ -256,22 +256,20 @@ function parseAlarmRecord(value: unknown): ClockAlarmRecord | undefined {
   if (typeof value.id !== "string" || value.id.trim() === "") return undefined;
   if (!isWholeNumber(value.hour) || value.hour > 23 || !isWholeNumber(value.minute) || value.minute > 59) return undefined;
   if (!isWholeNumber(value.revision) || !isWholeNumber(value.updatedAtMs)) return undefined;
-  if (value.daysMask !== undefined && (!isWholeNumber(value.daysMask) || value.daysMask > 127)) return undefined;
-  if (value.snoozeMinutes !== undefined && (!isWholeNumber(value.snoozeMinutes) || value.snoozeMinutes < 1 || value.snoozeMinutes > 60)) return undefined;
+  const { daysMask = 0, vibrate = true, enabled = true, snoozeMinutes = DEFAULT_SNOOZE_MINUTES, missed = false,
+    fireAtMs = null, snoozeUntilMs = null } = value;
+  const phase = normalizeAlarmPhase(value.phase);
+  if (!isWholeNumber(daysMask) || daysMask > 127 || !isWholeNumber(snoozeMinutes) || snoozeMinutes < 1 || snoozeMinutes > 60) return undefined;
+  if (typeof vibrate !== "boolean" || typeof enabled !== "boolean" || typeof missed !== "boolean") return undefined;
+  if ((value.phase !== undefined && phase !== value.phase) || (!enabled && phase !== "idle")) return undefined;
+  if ((fireAtMs !== null && !isWholeNumber(fireAtMs)) || (snoozeUntilMs !== null && !isWholeNumber(snoozeUntilMs))) return undefined;
+  if (phase === "snoozed" && (snoozeUntilMs === null || snoozeUntilMs === 0)) return undefined;
   return {
     id: value.id.trim(),
-    hour: clampInt(value.hour, 0, 23),
-    minute: clampInt(value.minute, 0, 59),
-    daysMask: typeof value.daysMask === "number" && Number.isFinite(value.daysMask) ? clampInt(value.daysMask, 0, 127) : 0,
+    hour: value.hour, minute: value.minute, daysMask,
     label: typeof value.label === "string" ? value.label.trim().slice(0, 200) : "",
     sound: normalizeSound(value.sound),
-    vibrate: typeof value.vibrate === "boolean" ? value.vibrate : true,
-    enabled: typeof value.enabled === "boolean" ? value.enabled : true,
-    snoozeMinutes: typeof value.snoozeMinutes === "number" && Number.isFinite(value.snoozeMinutes) ? clampInt(value.snoozeMinutes, 1, 60) : 9,
-    phase: normalizeAlarmPhase(value.phase),
-    fireAtMs: finiteOrNull(value.fireAtMs),
-    snoozeUntilMs: finiteOrNull(value.snoozeUntilMs),
-    missed: typeof value.missed === "boolean" ? value.missed : false,
+    vibrate, enabled, snoozeMinutes, phase, fireAtMs, snoozeUntilMs, missed,
     revision: value.revision,
     updatedAtMs: value.updatedAtMs,
   };
@@ -499,12 +497,8 @@ function appendTombstone(existing: readonly string[], id: string): string[] {
   return remembered(existing.filter((entry) => entry !== id), [id]);
 }
 
-function hasInvalidClockEntryField(entry: Record<string, unknown>, numericFields: readonly string[]): boolean {
-  for (const field of numericFields) {
-    const value = entry[field];
-    if (value !== undefined && (typeof value !== "number" || !Number.isFinite(value))) return true;
-  }
-  return false;
+function emptyClockEntry(entry: unknown): boolean {
+  return entry === null || (isPlainRecord(entry) && Object.keys(entry).length === 0);
 }
 
 /** Validate and normalize a `PUT /api/alpha/clock` body; returns undefined when malformed. */
@@ -520,9 +514,10 @@ export function parseClockSyncPayload(raw: unknown): ClockSync | undefined {
     if (!Array.isArray(raw.alarms)) return undefined;
     alarms = [];
     for (const entry of raw.alarms) {
-      if (isPlainRecord(entry) && hasInvalidClockEntryField(entry, ["hour", "minute", "revision", "updatedAtMs"])) return undefined;
+      if (emptyClockEntry(entry)) continue;
       const parsed = parseAlarmRecord(entry);
-      if (parsed !== undefined) alarms.push(parsed);
+      if (parsed === undefined) return undefined;
+      alarms.push(parsed);
     }
   }
   let timers: ClockTimerRecord[] | undefined;
@@ -530,9 +525,10 @@ export function parseClockSyncPayload(raw: unknown): ClockSync | undefined {
     if (!Array.isArray(raw.timers)) return undefined;
     timers = [];
     for (const entry of raw.timers) {
-      if (isPlainRecord(entry) && hasInvalidClockEntryField(entry, ["durationMs", "revision", "updatedAtMs"])) return undefined;
+      if (emptyClockEntry(entry)) continue;
       const parsed = parseTimerRecord(entry);
-      if (parsed !== undefined) timers.push(parsed);
+      if (parsed === undefined) return undefined;
+      timers.push(parsed);
     }
   }
   const { worldBaseVersion } = raw;

@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.database.sqlite.transaction
 
 object ClockDbSchema {
     const val DB_NAME = "alpha_clock.db"
@@ -120,15 +121,40 @@ class AlphaClockDatabase(context: Context, ownerScope: String? = null) : SQLiteO
     }
 }
 
-class SqliteClockPersistence(private val dbHelper: AlphaClockDatabase) : ClockPersistence {
+class SqliteClockPersistence private constructor(
+    private val dbHelper: AlphaClockDatabase,
+    private val notificationId: String?,
+    private val kind: RingingAlert.Kind?,
+) : ClockPersistence {
+    constructor(dbHelper: AlphaClockDatabase) : this(dbHelper, null, null)
+
+    private inline fun <T> access(readOrWrite: () -> T): Result<T> =
+        if (notificationId != null) Result.success(readOrWrite()) else runCatching(readOrWrite)
+
+    // spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"
+    internal fun commitNotification(id: String, target: RingingAlert.Kind, edit: (ClockStore) -> Boolean): ClockStore? {
+        return try {
+            dbHelper.writableDatabase.transaction {
+                val store = ClockStore(SqliteClockPersistence(dbHelper, id, target), advanceTimersOnOpen = false)
+                if (!edit(store)) return null
+                store
+            }
+        } catch (_: android.database.SQLException) {
+            null
+        } catch (_: IllegalStateException) {
+            null
+        }
+    }
+
     override fun loadAlarms(): List<AlarmRecord> {
+        if (kind == RingingAlert.Kind.TIMER) return emptyList()
         val result = mutableListOf<AlarmRecord>()
-        runCatching {
+        access {
             dbHelper.readableDatabase.query(
                 ClockDbSchema.TABLE_ALARMS,
                 null,
-                null,
-                null,
+                notificationId?.let { "${ClockDbSchema.COL_ID} = ?" },
+                notificationId?.let { arrayOf(it) },
                 null,
                 null,
                 "${ClockDbSchema.COL_HOUR} ASC, ${ClockDbSchema.COL_MINUTE} ASC",
@@ -171,7 +197,7 @@ class SqliteClockPersistence(private val dbHelper: AlphaClockDatabase) : ClockPe
     }
 
     override fun upsertAlarm(alarm: AlarmRecord) {
-        runCatching {
+        access {
             val values = ContentValues().apply {
                 put(ClockDbSchema.COL_ID, alarm.id)
                 put(ClockDbSchema.COL_HOUR, alarm.hour)
@@ -188,12 +214,13 @@ class SqliteClockPersistence(private val dbHelper: AlphaClockDatabase) : ClockPe
                 put(ClockDbSchema.COL_MISSED, if (alarm.missed) 1 else 0)
                 put(ClockDbSchema.COL_CREATED_AT_MS, alarm.createdAtMs)
             }
-            dbHelper.writableDatabase.insertWithOnConflict(
+            val row = dbHelper.writableDatabase.insertWithOnConflict(
                 ClockDbSchema.TABLE_ALARMS,
                 null,
                 values,
                 SQLiteDatabase.CONFLICT_REPLACE,
             )
+            check(row != -1L)
         }
     }
 
@@ -213,13 +240,14 @@ class SqliteClockPersistence(private val dbHelper: AlphaClockDatabase) : ClockPe
     }
 
     override fun loadTimers(): List<TimerRecord> {
+        if (kind == RingingAlert.Kind.ALARM) return emptyList()
         val result = mutableListOf<TimerRecord>()
-        runCatching {
+        access {
             dbHelper.readableDatabase.query(
                 ClockDbSchema.TABLE_TIMERS,
                 null,
-                null,
-                null,
+                notificationId?.let { "${ClockDbSchema.COL_ID} = ?" },
+                notificationId?.let { arrayOf(it) },
                 null,
                 null,
                 "${ClockDbSchema.COL_CREATED_AT_MS} DESC",
@@ -248,7 +276,7 @@ class SqliteClockPersistence(private val dbHelper: AlphaClockDatabase) : ClockPe
     }
 
     override fun upsertTimer(timer: TimerRecord) {
-        runCatching {
+        access {
             val values = ContentValues().apply {
                 put(ClockDbSchema.COL_ID, timer.id)
                 put(ClockDbSchema.COL_LABEL, timer.label)
@@ -258,12 +286,13 @@ class SqliteClockPersistence(private val dbHelper: AlphaClockDatabase) : ClockPe
                 put(ClockDbSchema.COL_STATUS, timer.status.name)
                 put(ClockDbSchema.COL_CREATED_AT_MS, timer.createdAtMs)
             }
-            dbHelper.writableDatabase.insertWithOnConflict(
+            val row = dbHelper.writableDatabase.insertWithOnConflict(
                 ClockDbSchema.TABLE_TIMERS,
                 null,
                 values,
                 SQLiteDatabase.CONFLICT_REPLACE,
             )
+            check(row != -1L)
         }
     }
 
@@ -278,6 +307,7 @@ class SqliteClockPersistence(private val dbHelper: AlphaClockDatabase) : ClockPe
     }
 
     override fun loadWorldCities(): List<WorldCityRecord> {
+        if (notificationId != null) return emptyList()
         val result = mutableListOf<WorldCityRecord>()
         runCatching {
             dbHelper.readableDatabase.query(
@@ -337,7 +367,7 @@ class SqliteClockPersistence(private val dbHelper: AlphaClockDatabase) : ClockPe
     }
 
     override fun loadMeta(key: String): String? {
-        return runCatching {
+        return access {
             dbHelper.readableDatabase.query(
                 ClockDbSchema.TABLE_SYNC_META,
                 arrayOf(ClockDbSchema.COL_META_VALUE),
@@ -353,17 +383,18 @@ class SqliteClockPersistence(private val dbHelper: AlphaClockDatabase) : ClockPe
     }
 
     override fun putMeta(key: String, value: String) {
-        runCatching {
+        access {
             val values = ContentValues().apply {
                 put(ClockDbSchema.COL_META_KEY, key)
                 put(ClockDbSchema.COL_META_VALUE, value)
             }
-            dbHelper.writableDatabase.insertWithOnConflict(
+            val row = dbHelper.writableDatabase.insertWithOnConflict(
                 ClockDbSchema.TABLE_SYNC_META,
                 null,
                 values,
                 SQLiteDatabase.CONFLICT_REPLACE,
             )
+            check(row != -1L)
         }
     }
 }
