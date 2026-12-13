@@ -589,11 +589,12 @@ public final class AlphaLocalInferenceHost {
             if (raw == null || raw.isBlank()) {
                 throw new IOException("Native PII scan returned no result");
             }
+            JSONObject parsed = parsePiiScanResponse(raw, false);
             if (piiScanCache.size() >= PII_SCAN_CACHE_MAX_ENTRIES) {
                 piiScanCache.clear();
             }
             piiScanCache.put(cacheKey, raw);
-            return parsePiiScanResponse(raw, false);
+            return parsed;
         } finally {
             piiLock.unlock();
         }
