@@ -46,6 +46,20 @@ class AndroidClockAlertScheduler(context: Context, private val ownerScope: Strin
     private val appContext = context.applicationContext
     private val alarmManager = appContext.getSystemService(AlarmManager::class.java)
 
+    // spec/app/clock/alarms.md, "An alarm waiting to ring moves to its wall time in the phone's new time zone"
+    private val zoneChange get() = appContext.getSharedPreferences("clock_zone_change", Context.MODE_PRIVATE)
+
+    internal fun noteZoneChange(zone: ZoneId, now: Long) {
+        if (zoneChangedAt(zone) == null) {
+            zoneChange.edit().putString("zone", zone.id).putLong("since", now).apply()
+        }
+    }
+
+    override fun zoneChangedAt(zone: ZoneId): Long? {
+        val recorded = zoneChange.all
+        return if (recorded["zone"] == zone.id) recorded["since"] as? Long else null
+    }
+
     override fun canScheduleExactAlarms(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
         return alarmManager?.canScheduleExactAlarms() ?: false
@@ -413,7 +427,9 @@ class ClockAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent == null) return
         val action = intent.action ?: return
+        val change = if (action == Intent.ACTION_TIMEZONE_CHANGED) ZoneId.systemDefault() to System.currentTimeMillis() else null
         dispatchAlertWithAgent(context, intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_ID), action) { owner, id, _ ->
+            if (change != null && owner == null) AndroidClockAlertScheduler(context).noteZoneChange(change.first, change.second)
             handle(context.applicationContext, intent, action, owner, id)
         }
     }
@@ -436,10 +452,11 @@ class ClockAlarmReceiver : BroadcastReceiver() {
             val id = itemId
             when (action) {
                 ClockAlertContract.ACTION_ALARM_FIRE -> {
-                    val alarm = persistence.loadAlarms().firstOrNull { it.id == id } ?: return
                     val now = System.currentTimeMillis()
+                    val zone = ZoneId.systemDefault()
+                    val alarm = alarmForDelivery(persistence, scheduler, id, now, zone) ?: return
                     if (alarm.timedOutAt(now)) {
-                        val settled = alarm.finishOccurrence(now, ZoneId.systemDefault(), missed = true)
+                        val settled = alarm.finishOccurrence(now, zone, missed = true)
                         persistence.upsertAlarm(settled)
                         scheduler.cancelAlarm(id)
                         if (settled.enabled) scheduler.scheduleAlarm(settled)
@@ -509,7 +526,7 @@ class ClockAlarmReceiver : BroadcastReceiver() {
     ) {
         val now = System.currentTimeMillis()
         val zone = ZoneId.systemDefault()
-        for (alarm in persistence.loadAlarms()) {
+        for (alarm in persistence.loadAlarmsInZone(now, zone, scheduler)) {
             if (!alarm.enabled) continue
             val snooze = if (clockChanged) persistence.loadMeta(snoozeKey(alarm.id))?.toLongOrNull() else null
             val updated = restoreAlarm(alarm, now, zone, clockChanged, snooze, reboot)
@@ -534,6 +551,13 @@ class ClockAlarmReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        // spec/app/clock/alarms.md, "An alarm waiting to ring moves to its wall time in the phone's new time zone"
+        internal fun alarmForDelivery(
+            persistence: ClockPersistence, scheduler: ClockAlertScheduler, id: String, now: Long, zone: ZoneId,
+        ): AlarmRecord? = persistence.loadAlarmsInZone(now, zone, scheduler) { moved ->
+            if (moved.id != id || moved.nextTriggerEpochMs > now) scheduler.scheduleAlarm(moved)
+        }.firstOrNull { it.id == id }
+
         internal fun shouldFireAlarm(alarm: AlarmRecord?, now: Long): Boolean =
             alarm != null && alarm.enabled && !alarm.isRinging && alarm.nextTriggerEpochMs in 1L..now &&
                 !alarm.timedOutAt(now)

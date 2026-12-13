@@ -13,6 +13,28 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE)
 class ClockNotificationCommitTest {
+    // spec/app/clock/alarms.md, "An alarm waiting to ring moves to its wall time in the phone's new time zone"
+    @Test
+    fun duplicateZoneNoticeDoesNotMoveTheCutoffForAnUnavailableOwner() {
+        val context = RuntimeEnvironment.getApplication()
+        val prefs = context.getSharedPreferences("clock_zone_change", android.content.Context.MODE_PRIVATE)
+        prefs.edit().clear().apply()
+        val phone = AndroidClockAlertScheduler(context)
+        val owner = AndroidClockAlertScheduler(context, "a".repeat(64))
+        val west = java.time.ZoneId.of("America/Los_Angeles")
+        try {
+            phone.noteZoneChange(west, 10_000L)
+            phone.noteZoneChange(west, 20_000L)
+            assertEquals(10_000L, owner.zoneChangedAt(west))
+            assertNull(owner.zoneChangedAt(java.time.ZoneOffset.UTC))
+            phone.noteZoneChange(java.time.ZoneOffset.UTC, 30_000L)
+            assertNull(owner.zoneChangedAt(west))
+            assertEquals(30_000L, owner.zoneChangedAt(java.time.ZoneOffset.UTC))
+        } finally {
+            prefs.edit().clear().apply()
+        }
+    }
+
     // spec/app/clock/alarms.md, "Editing an alarm replaces its wall settings, clears ringing or snooze state, and bumps its revision"
     @Test
     fun failedAlarmEditsRollBackTheAlarmAndItsSnoozeAndKeepTheDraft() {
