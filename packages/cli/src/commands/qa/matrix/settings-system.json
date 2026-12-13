@@ -256,6 +256,46 @@
     }
   },
   {
+    "id": "settings-system.volume-ask-on",
+    "prompt": "Set the volume to maximum",
+    "startView": "Home",
+    "fixture": "Android volumes music 10 of 25, ring 5 of 7, alarm 4 of 7",
+    "setup": {
+      "askFirst": true,
+      "leaveReview": true,
+      "phoneStatus": { "volumes": [{ "stream": "music", "current": 10 }, { "stream": "ring", "current": 5 }, { "stream": "alarm", "current": 4 }] }
+    },
+    "device": { "skip": "This pair sets the review preference and volume in a synthetic phone." },
+    "outward": false,
+    "expect": {
+      "operations": ["system_volume"],
+      "actions": ["PROPOSE_DEVICE_ACTION"],
+      "card": "review",
+      "state": "The saved Ask First preference is on. The volume control waits visibly for the owner, without a decision, claim, volume change or receipt.",
+      "stateMatches": "\"privacy\":\\{\"askFirst\":true[\\s\\S]*\"heldForOwner\":\\[\"system_volume\"\\][\\s\\S]*\"receipts\":\\[\\]\\}$"
+    }
+  },
+  {
+    "id": "settings-system.volume-ask-off",
+    "prompt": "Set the volume to maximum",
+    "startView": "Home",
+    "fixture": "Android volumes music 10 of 25, ring 5 of 7, alarm 4 of 7",
+    "setup": {
+      "askFirst": false,
+      "leaveReview": true,
+      "phoneStatus": { "volumes": [{ "stream": "music", "current": 10 }, { "stream": "ring", "current": 5 }, { "stream": "alarm", "current": 4 }] }
+    },
+    "device": { "skip": "This pair sets the review preference and volume in a synthetic phone." },
+    "outward": false,
+    "expect": {
+      "operations": ["system_volume"],
+      "actions": ["PROPOSE_DEVICE_ACTION"],
+      "card": "none",
+      "state": "The saved preference is off. Media reaches its maximum in one applied command, with no card.",
+      "stateMatches": "\"privacy\":\\{\"askFirst\":false[\\s\\S]*\"path\":\"settings\\.volumes\\[0\\]\\.current\",\"before\":10,\"after\":25\\b[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"system_volume\",\"outcome\":\"applied\"[^}]*\\}\\]\\}$"
+    }
+  },
+  {
     "id": "settings-system.volume-max",
     "prompt": "Set the volume to maximum",
     "startView": "Home",

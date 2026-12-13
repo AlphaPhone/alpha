@@ -291,7 +291,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
     private var disclosure by mutableStateOf<LocationDisclosure?>(null)
     private val access by lazy { getSharedPreferences("maps_permission", MODE_PRIVATE) }
     private var displayedStyle: MapTileStyle? = null
-    private var foregroundVisit: Any? = null
+    private var foregroundVisit by mutableStateOf<Any?>(null)
     private val searchPills = SearchPillFrames<MapsUiState> { it.searchQuery }
     private val placements = MapsPlacements { currentScreen() }
     private val mounted = MutableStateFlow<MapsScreenFrame?>(null)
@@ -323,7 +323,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
         setIntent(Intent(this, MapsActivity::class.java))
 
         setContent {
-            val visit by task.visits.current.collectAsState()
+            val visit = task.visits.current.collectAsState().value
             val themeMode = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
             AlphaAppTheme(themeMode = themeMode) {
                 if (!task.visits.accepts(visit)) {
@@ -390,7 +390,10 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                 }
 
                 val activePlace = uiState.selectedPlace
-                fun samePlace() = active() && activePlace != null && activePlace === store.uiState.value.selectedPlace
+                val pane = foregroundVisit
+                fun placeActions() = active() && pane != null && pane === foregroundVisit && disclosure == null && !task.permissionPending
+                fun samePlace() = placeActions() && store.uiState.value.showsPlace(activePlace)
+                fun mayExport() = placeActions() && store.uiState.value.mayExport(activePlace)
                 val shownRoute = uiState.activeRoute
                 MapsScreen(
                     uiState = uiState,
@@ -419,17 +422,22 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                     onLongPressMap = { if (active()) store.dropPin(it) },
                     onSelectPlace = { if (active()) store.selectPlace(it) },
                     onSelectSavedPlace = { if (active()) store.selectSavedPlace(it) },
-                    onSaveSelectedPlace = { if (samePlace()) store.saveSelectedPlace(it) },
-                    onDeleteSavedPlace = { if (active()) store.deleteSavedPlace(it) },
+                    onSaveSelectedPlace = { if (mayExport()) store.saveSelectedPlace(it) },
+                    onDeleteSavedPlace = {
+                        val current = store.uiState.value
+                        if (placeActions() && current.savedPlaces === shown.savedPlaces &&
+                            current.activeSheet == shown.activeSheet && (shown.activeSheet == MapsSheet.SAVED_PLACES || samePlace())
+                        ) store.deleteSavedPlace(it)
+                    },
                     onRequestDirections = { if (active()) task.directions(activePlace, it) },
                     onStartNavigation = { if (active()) task.guide(shownRoute) },
                     onAdvanceNavigationStep = { if (active()) store.advanceNavigationStep() },
                     onStopNavigation = { if (active()) store.stopNavigation() },
                     onClearDirections = { if (active()) store.clearDirections() },
                     onCloseSheet = { if (active()) store.setActiveSheet(MapsSheet.NONE) },
-                    onShareSelectedPlace = { if (samePlace()) shareSelectedPlace() },
+                    onShareSelectedPlace = { if (mayExport()) shareSelectedPlace() },
                     onCallPhone = { if (samePlace()) dialPlacePhone(it) },
-                    onCopyPhone = { if (samePlace()) copyPlacePhone(it) },
+                    onCopyPhone = { if (mayExport()) copyPlacePhone(it) },
                     onOpenWebsite = { if (samePlace()) openPlaceWebsite(it) },
                     onDismissStatus = { if (active()) task.dismissStatus() },
                     onTryNetwork = {

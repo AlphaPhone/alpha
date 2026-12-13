@@ -2939,7 +2939,6 @@ public final class AlphaFloatingOverlayController implements
         long epoch = uiTurnEpoch.get();
         mainHandler.post(() -> {
             if (epoch != uiTurnEpoch.get() || (!turnInFlight && activeAssistantBubble == null)) return;
-            uiTurnEpoch.incrementAndGet();
             finishCoreScreenReview();
             turnInFlight = false;
             clearAssistantProgress(activeAssistantEntry);
@@ -2966,6 +2965,7 @@ public final class AlphaFloatingOverlayController implements
                     messagesList.removeView(row);
                 }
             }
+            uiTurnEpoch.incrementAndGet();
             activeAssistantBubble = null;
             activeAssistantEntry = null;
             activeTurnDraft = null;
@@ -3499,11 +3499,12 @@ public final class AlphaFloatingOverlayController implements
 
         card.addView(choices, choicesLp);
         screenReviewRow = card;
-        messagesList.addView(card, reviewPosition(request), cardLp);
+        int position = reviewPosition(request);
+        messagesList.addView(card, position, cardLp);
         if (imeBottomInsetPx > 0) {
             syncSettledSheetGeometry(computeSheetBounds());
         }
-        scrollToLatestMessage();
+        if (position < 0) scrollToLatestMessage();
     }
 
     private void updateReviewQueueBadge() {

@@ -162,7 +162,13 @@ internal fun MapsScreen(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        MapsSlippyCanvas(
+        if (uiState.googleMapMissing || uiState.selectedPlace?.unverifiedReference == true) {
+            Text(
+                text = if (uiState.googleMapMissing) "The Google map is missing." else "Map unavailable for this place.",
+                color = colors.onBackground,
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 100.dp),
+            )
+        } else MapsSlippyCanvas(
             uiState = uiState,
             tileStyle = tileStyle,
             tileLoader = tileLoader,
@@ -264,7 +270,8 @@ internal fun MapsScreen(
                         shadowElevation = 2.dp,
                     ) {
                         Text(
-                            text = uiState.searchAttribution.ifBlank { tileStyle.attribution },
+                            text = if (uiState.searchResults.any { it.google }) tileStyle.attribution
+                                else uiState.searchAttribution.ifBlank { tileStyle.attribution },
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.onSurfaceVariant,
                             maxLines = 1,
@@ -487,6 +494,7 @@ private fun MapsSlippyCanvas(
         }
 
         uiState.savedPlaces.forEach { saved ->
+            if (saved.providerId.isGoogleProvider()) return@forEach
             val (sx, sy) = MapsProjection.latLngToScreenOffset(
                 point = saved.point,
                 center = uiState.cameraCenter,
@@ -503,6 +511,7 @@ private fun MapsSlippyCanvas(
         }
 
         uiState.searchResults.forEach { place ->
+            if (!place.canKeepOrShare) return@forEach
             val (sx, sy) = MapsProjection.latLngToScreenOffset(
                 point = place.point,
                 center = uiState.cameraCenter,
@@ -966,9 +975,7 @@ private fun MapsBottomSheetContainer(
             MapsSheet.PLACE_DETAIL -> {
                 val place = uiState.selectedPlace
                 if (place != null) {
-                    val existingSaved = uiState.savedPlaces.firstOrNull {
-                        it.id == place.id || it.point == place.point
-                    }
+                    val existingSaved = uiState.savedEntry(place)
                     PlaceDetailSheet(
                         place = place,
                         placements = placements,
@@ -1190,7 +1197,7 @@ private fun PlaceDetailSheet(
 ) {
     val colors = MaterialTheme.colorScheme
     val hours = remember(place.openingHours) { MapsPlaceContactUtils.formatOpeningHours(place.openingHours) }
-    val dialablePhone = remember(place.phone) { MapsPlaceContactUtils.sanitizeDialablePhone(place.phone) }
+    val dialablePhone = remember(place.phone) { MapsPlaceContactUtils.placeNumber(place.phone) }
     val displayPhone = remember(place.phone) { place.phone?.trim()?.takeIf { it.isNotEmpty() } }
     val safeWebsite = remember(place.website) { MapsPlaceContactUtils.sanitizeWebsiteUrl(place.website) }
     val websiteHost = remember(safeWebsite) { safeWebsite?.let(MapsPlaceContactUtils::formatWebsiteHost) }
@@ -1269,21 +1276,25 @@ private fun PlaceDetailSheet(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Directions")
             }
-            OutlinedButton(
-                onClick = onToggleSave,
-                border = BorderStroke(1.dp, colors.outlineVariant),
-            ) {
-                Icon(
-                    imageVector = if (isSaved) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                    contentDescription = null,
-                    tint = colors.onSurface,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(if (isSaved) "Saved" else "Save", color = colors.onSurface)
+            if (isSaved || place.canKeepOrShare) {
+                OutlinedButton(
+                    onClick = onToggleSave,
+                    border = BorderStroke(1.dp, colors.outlineVariant),
+                ) {
+                    Icon(
+                        imageVector = if (isSaved) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                        contentDescription = null,
+                        tint = colors.onSurface,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(if (isSaved) "Saved" else "Save", color = colors.onSurface)
+                }
             }
-            IconButton(onClick = onShare) {
-                Icon(Icons.Rounded.Share, contentDescription = "Share place", tint = colors.onSurface)
+            if (place.canKeepOrShare) {
+                IconButton(onClick = onShare) {
+                    Icon(Icons.Rounded.Share, contentDescription = "Share place", tint = colors.onSurface)
+                }
             }
             if (safeWebsite != null) {
                 IconButton(onClick = { onOpenWebsite(safeWebsite) }) {
@@ -1317,16 +1328,18 @@ private fun PlaceDetailSheet(
                     modifier = Modifier.weight(1f),
                 )
                 TextButton(
-                    onClick = { onCallPhone(dialablePhone) },
+                    onClick = { onCallPhone(dialablePhone.digits) },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 ) {
-                    Text("Call", fontWeight = FontWeight.SemiBold)
+                    Text(if (dialablePhone.mainOnly) "Call main number" else "Call", fontWeight = FontWeight.SemiBold)
                 }
-                TextButton(
-                    onClick = { onCopyPhone(displayPhone) },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Text("Copy", fontWeight = FontWeight.SemiBold)
+                if (place.canKeepOrShare) {
+                    TextButton(
+                        onClick = { onCopyPhone(displayPhone) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text("Copy", fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }

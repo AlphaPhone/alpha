@@ -1100,6 +1100,15 @@ function getActivePlace(M) {
   return M.places.find((p) => p.id === M.selectedPlaceId) || null;
 }
 
+function mapsPlaceNumber(phone) {
+  if (typeof phone !== "string" || phone.length > 96 || /\p{Cc}/u.test(phone)) return null;
+  const value = phone.trim();
+  const base = value.replace(/(?:ext\.?|x|;ext=)\s*[0-9]{1,10}$/i, "");
+  const digits = base.replace(/[().\s-]/g, "");
+  if (!/^\+?[0-9]{3,15}$/.test(digits) || (base.includes("+") && !base.startsWith("+"))) return null;
+  return { digits, mainOnly: value !== base };
+}
+
 function renderMapSvg(M, darkMap) {
   const activePlace = getActivePlace(M);
   const destPlace = M.places.find((p) => p.id === M.destPlaceId) || activePlace;
@@ -1254,6 +1263,7 @@ function renderMaps(S, ctx) {
   const M = S.maps;
   const savedPlaces = M.places.filter((p) => p.saved);
   const activePlace = getActivePlace(M);
+  const placeNumber = mapsPlaceNumber(activePlace?.phone);
   const destPlace = M.places.find((p) => p.id === M.destPlaceId) || activePlace || M.places[1];
   const routes = (M.mode === "Directions" || M.mode === "Navigating") ? buildRoutes(M.travel, destPlace) : [];
   const activeRoute = routes[M.routeIndex] || routes[0];
@@ -1507,7 +1517,7 @@ function renderMaps(S, ctx) {
               detail: "Phone",
               leading: icon("phone", "ico-sm"),
               trailing: `<div class="mw-inline-row">
-                ${ui.button({ label: "Call", variant: "secondary", size: "sm", act: "maps-call-place", id: "maps-place-call-btn" })}
+                ${placeNumber ? ui.button({ label: placeNumber.mainOnly ? "Call main number" : "Call", variant: "secondary", size: "sm", act: "maps-call-place", id: "maps-place-call-btn" }) : ""}
                 ${ui.button({ label: "Copy", variant: "ghost", size: "sm", act: "maps-copy-phone", id: "maps-place-copy-btn" })}
               </div>`,
               id: "maps-place-phone-row",
@@ -2280,7 +2290,13 @@ P.registerDomain("browser-maps", {
     "maps-open-website": (_S, el, ctx) => {
       ctx.navTo("Browser", { url: el.dataset.url || "https://alpha.local/guide" });
     },
-    "maps-call-place": (_S, _el, ctx) => { ctx.navTo("Phone"); },
+    "maps-call-place": (S, _el, ctx) => {
+      const number = mapsPlaceNumber(getActivePlace(S.maps)?.phone);
+      if (!number) return;
+      S.comms.phoneNumber = number.digits;
+      S.comms.phoneTab = "Keypad";
+      ctx.navTo("Phone");
+    },
     "maps-copy-phone": (_S, _el, ctx) => { ctx.showToast("Number copied"); },
     "maps-open-directions": (S) => {
       S.maps.mode = "Directions";
