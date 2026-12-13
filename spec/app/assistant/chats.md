@@ -447,6 +447,12 @@ pure def canReturnToOriginal(c: Chats, replying: bool, holding: bool): bool =
   not(replying) and not(holding) and not(making(c)) and c.origin > 0
 
 pure def returnToOriginal(c: Chats, replying: bool, holding: bool): Moved = shown(c.origin, 0, 0, c)
+
+pure val eval_witness_canReturnToOriginal = (
+  "browse", ("listed", 1, true, List(1)), ("choose", 1, false, false), ("paged", 1, true, 1),
+  ("fork", 1, false, false), ("made", 1, true, true, 2), ("paged", 2, true, 1),
+  ("returnToOriginal", false, false)
+)
 ```
 
 ### A conversation is asked for once, only while no other is being made, and never while it is unknown whether the last one was
@@ -465,6 +471,11 @@ pure def stepAConversationIsAskedForOnce(before: Chats, via: str, after: Chats, 
 
 ```quint
 pure def sometimesAForkIsShowing(c: Chats): bool = c.origin > 0 and c.page.status == R::Loaded
+
+pure val eval_witness_sometimesAForkIsShowing = (
+  ("start", false, false), ("made", 1, true, true, 1), ("kept", 1),
+  ("fork", 1, false, false), ("made", 2, true, true, 2), ("paged", 2, true, 1)
+)
 ```
 
 ### Making a conversation can be refused, or stay unknown

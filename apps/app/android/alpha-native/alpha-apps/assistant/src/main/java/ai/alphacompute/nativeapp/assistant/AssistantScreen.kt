@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ui.rememberComposerInput
 import ai.alphacompute.ipc.HostedInference
 import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
@@ -689,7 +690,7 @@ internal fun AssistantScreen(
                                         modifier = Modifier.weight(1f),
                                     )
                                     val retryPrompt = uiState.retryablePrompt
-                                    if (!retryPrompt.isNullOrBlank()) {
+                                    if (!retryPrompt.isNullOrBlank() && uiState.canChangeThread) {
                                         TextButton(onClick = onRetryLastPrompt) {
                                             Icon(
                                                 imageVector = Icons.Outlined.Refresh,
@@ -697,7 +698,7 @@ internal fun AssistantScreen(
                                                 modifier = Modifier.size(16.dp),
                                             )
                                             Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Retry")
+                                            Text("Try again")
                                         }
                                     }
                                 }
@@ -1360,6 +1361,7 @@ private fun AssistantBottomDock(
 
                 AssistantBottomComposer(
                     navigation = navigation,
+                    editorVisit = uiState.editorVisit,
                     value = uiState.composerText,
                     hasAttachments = uiState.attachedScreenshots.isNotEmpty(),
                     attachEnabled = !uiState.isSending && uiState.attachmentRead == null && uiState.remainingAttachmentSlots > 0,
@@ -1448,7 +1450,9 @@ internal fun AssistantBottomComposer(
     onSend: () -> Unit,
     onStopSending: () -> Unit,
     onStartVoice: () -> Unit,
+    editorVisit: Long = 0L,
 ) {
+    val input = rememberComposerInput(value, onValueChange, editorVisit)
     Surface(
         shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1498,8 +1502,8 @@ internal fun AssistantBottomComposer(
                     )
                 }
                 BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
+                    value = input.value,
+                    onValueChange = input.change,
                     decorationBox = { field -> AssistantFieldTarget(field) },
                     maxLines = 4,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(

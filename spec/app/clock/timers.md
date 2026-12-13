@@ -31,6 +31,7 @@ type Timer = {
 type Timers = { issued: int, items: List[Timer] }
 
 pure val maxTimers = 16
+pure val minDurationMs = 1000
 pure val maxDurationMs = 86400000
 
 pure val noTimer: Timer = {
@@ -41,10 +42,10 @@ pure val noTimer: Timer = {
 pure val initial: Timers = { issued: 0, items: List() }
 
 pure def validTimer(t: Timer): bool =
-  t.id > 0 and t.durationMs > 0 and t.durationMs <= maxDurationMs
+  t.id > 0 and t.durationMs >= minDurationMs and t.durationMs <= maxDurationMs
     and t.remainingMs >= 0 and t.startedAt >= 0 and t.endAt >= 0 and t.ringStartedAt >= 0 and t.revision >= 0
     and (t.status == Ready implies t.remainingMs == t.durationMs)
-    and (t.status == Running implies (t.endAt >= t.startedAt and t.remainingMs > 0))
+    and (t.status == Running implies (t.endAt > t.startedAt and t.remainingMs > 0))
     and (t.status == Paused implies t.remainingMs > 0)
     and (t.status == Ringing implies t.remainingMs == 0)
 
@@ -70,11 +71,16 @@ pure val syncedValues = Set(
 
 ### Creating a timer adds a ready or running countdown under the limit
 
+The original duration is between one second and 24 hours, inclusive.
+The phone keeps up to 16 timers. Creating one on the phone at the limit
+keeps the draft open. A phone sync that would exceed the limit after
+deletions leaves the stored snapshot unchanged and the edits pending.
+
 ```quint
 pure val weight_create = 5
 
 pure def canCreate(s: Timers, durationMs: int, at: int): bool =
-  s.items.length() < maxTimers and durationMs > 0 and durationMs <= maxDurationMs and at >= 0
+  s.items.length() < maxTimers and durationMs >= minDurationMs and durationMs <= maxDurationMs and at >= 0
 
 pure def create(s: Timers, durationMs: int, autoStart: bool, at: int): Timers =
   val nextId = s.issued + 1
@@ -104,7 +110,8 @@ pure def start(s: Timers, id: int, at: int): Timers =
         remainingMs: t.durationMs, ringStartedAt: 0, revision: t.revision + 1 }) }
 
 pure def pausedRemaining(t: Timer, now: int): int =
-  if (now < t.startedAt) t.endAt - t.startedAt else t.endAt - now
+  val elapsedBound = if (now < t.startedAt) t.endAt - t.startedAt else t.endAt - now
+  if (elapsedBound > t.remainingMs) t.remainingMs else elapsedBound
 
 pure def canPause(s: Timers, id: int, now: int): bool =
   hasTimer(s.items, id) and timerOf(s.items, id).status == Running
@@ -132,6 +139,13 @@ pure def resume(s: Timers, id: int, at: int): Timers =
 
 ### Adding time extends a running or paused timer and restarts a ringing timer
 
+Extra time changes the countdown, including when it passes 24 hours.
+Reset and Dismiss always restore the original duration. Clock preserves
+a fraction of a second left at Pause and never rounds it back to a second
+when reopening. Moving the wall clock back cannot raise the last stored
+remaining time. The phone and agent reject an extension if the new
+countdown or its deadline cannot be stored exactly in milliseconds.
+
 ```quint
 pure val weight_addTime = 3
 
@@ -148,6 +162,10 @@ pure def addTime(s: Timers, id: int, deltaMs: int, at: int): Timers =
       else
         { ...t, status: Running, startedAt: at, endAt: at + deltaMs, remainingMs: deltaMs,
           ringStartedAt: 0, revision: t.revision + 1 }) }
+
+pure def stepExtensionsKeepDuration(before: Timers, via: str, after: Timers): bool =
+  via == "addTime" implies after.items.every(t =>
+    before.items.some(b => b.id == t.id and b.durationMs == t.durationMs and (b == t or t.remainingMs > b.remainingMs)))
 ```
 
 ### A running timer finishes only at or after its end time, and dismissing or resetting returns it to ready
@@ -205,7 +223,7 @@ pure def reopen(s: Timers, now: int): Timers =
   { ...s, items: s.items.listMap(t =>
       if (t.status != Running) t
       else if (now >= t.endAt) { ...t, status: Ringing, remainingMs: 0, ringStartedAt: now }
-      else { ...t, remainingMs: if (now < t.startedAt) t.remainingMs else t.endAt - now }) }
+      else { ...t, remainingMs: pausedRemaining(t, now) }) }
 
 pure def canApplySync(s: Timers, synced: List[Timer], nextIssued: int): bool =
   synced.length() <= maxTimers and synced.every(t => validTimer(t)) and uniqueTimerIds(synced)
@@ -225,7 +243,7 @@ pure def alwaysRemainingBounded(s: Timers): bool =
   s.items.every(t => t.remainingMs >= 0 and (t.status == Ringing implies t.remainingMs == 0))
 
 pure def alwaysRunningHasEndAt(s: Timers): bool =
-  s.items.every(t => t.status == Running implies t.endAt >= t.startedAt)
+  s.items.every(t => t.status == Running implies t.endAt > t.startedAt)
 
 pure def alwaysUniqueTimerIds(s: Timers): bool = uniqueTimerIds(s.items)
 

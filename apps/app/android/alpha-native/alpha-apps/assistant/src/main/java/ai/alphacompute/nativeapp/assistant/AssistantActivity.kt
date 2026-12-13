@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.ipc.AlphaVoiceContinuation
 import ai.alphacompute.ipc.ForegroundAppBar
 import ai.alphacompute.nativeapp.common.ipc.VoiceFinalizer
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
@@ -280,50 +281,60 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                     }
                 }
 
+                val pendingSend = store.pendingSend
+                fun currentEditor() = session === owner && store.currentEditor(uiState)
+
                 AssistantScreen(
                     uiState = uiState,
                     connectionState = connectionState,
                     inferenceProvider = key(owner) { owner?.inferenceProvider?.collectAsState()?.value },
                     navigation = navigation,
-                    onSelectThread = store::selectThread,
-                    onPage = ::readNoticeEdge,
-                    onNewThread = store::startNewThread,
-                    onComposerChange = store::updateComposer,
-                    onSendPrompt = { submitActivePrompt() },
-                    onStopSending = { stopActiveSend() },
-                    onOpenVoice = { handleVoiceMicTap() },
-                    onCloseVoice = store::closeVoiceSheet,
-                    onToggleVoiceMicMuted = store::toggleVoiceMicMuted,
-                    onToggleSpeakerMuted = store::toggleSpeakerMuted,
+                    onSelectThread = { if (currentEditor()) store.selectThread(it) },
+                    onPage = { if (currentEditor()) readNoticeEdge(it) },
+                    onNewThread = { if (currentEditor()) store.startNewThread() },
+                    onComposerChange = { if (currentEditor()) store.updateComposer(it) },
+                    onSendPrompt = { if (currentEditor()) submitActivePrompt() },
+                    onStopSending = {
+                        if (currentEditor() && pendingSend === store.pendingSend &&
+                            uiState.attachmentRead == store.uiState.value.attachmentRead
+                        ) stopActiveSend()
+                    },
+                    onOpenVoice = { if (currentEditor()) handleVoiceMicTap() },
+                    onCloseVoice = { id, state -> currentEditor() && store.closeVoiceSheet(id, state) },
+                    onToggleVoiceMicMuted = { if (currentEditor()) store.toggleVoiceMicMuted() },
+                    onToggleSpeakerMuted = { if (currentEditor()) store.toggleSpeakerMuted() },
                     onVoiceTranscriptChange = { visit, text -> store.updateVoiceTranscript(visit, text) },
                     onSubmitVoiceTranscript = { visit, text ->
                         submitActiveVoiceTranscript(visit, text)
                     },
-                    onAttachSheetOpenChange = store::setAttachSheetOpen,
-                    onPickPhotoLibrary = { launchPhotoLibraryPicker() },
-                    onTakePhoto = { launchCameraCapture() },
-                    onPickFiles = { launchFilesPicker() },
-                    onCaptureScreenshot = { captureCurrentScreenshot() },
-                    onDismissAttachmentNotice = store::clearAttachmentNotice,
-                    onToggleTurnSelection = store::toggleTurnSelection,
-                    onClearTurnSelection = store::clearTurnSelection,
-                    onReplyToTurn = store::startReplyToTurn,
-                    onClearReplyQuote = store::clearReplyQuote,
-                    onEditTurn = store::startEditingTurn,
-                    onCancelEditing = store::cancelEditing,
-                    onForkFromTurn = { turnId -> store.forkConversationFromTurn(turnId) },
-                    onToggleReadAloud = store::toggleReadAloud,
+                    onAttachSheetOpenChange = { if (currentEditor()) store.setAttachSheetOpen(it) },
+                    onPickPhotoLibrary = { if (currentEditor()) launchPhotoLibraryPicker() },
+                    onTakePhoto = { if (currentEditor()) launchCameraCapture() },
+                    onPickFiles = { if (currentEditor()) launchFilesPicker() },
+                    onCaptureScreenshot = { if (currentEditor()) captureCurrentScreenshot() },
+                    onDismissAttachmentNotice = { if (currentEditor()) store.clearAttachmentNotice() },
+                    onToggleTurnSelection = { if (currentEditor()) store.toggleTurnSelection(it) },
+                    onClearTurnSelection = { if (currentEditor()) store.clearTurnSelection() },
+                    onReplyToTurn = { if (currentEditor()) store.startReplyToTurn(it) },
+                    onClearReplyQuote = { if (currentEditor()) store.clearReplyQuote() },
+                    onEditTurn = { if (currentEditor()) store.startEditingTurn(it) },
+                    onCancelEditing = { if (currentEditor()) store.cancelEditing() },
+                    onForkFromTurn = { if (currentEditor()) store.forkConversationFromTurn(it) },
+                    onToggleReadAloud = { if (currentEditor()) store.toggleReadAloud(it) },
                     onSelectChoice = { value ->
-                        submitActivePrompt(explicitPrompt = value, fromVoice = false)
+                        if (currentEditor()) submitActivePrompt(explicitPrompt = value, fromVoice = false)
                     },
-                    onRuntimeSheetOpenChange = { open ->
+                    onRuntimeSheetOpenChange = change@{ open ->
+                        if (!currentEditor()) return@change
                         store.setRuntimeSheetOpen(open)
                         if (open) {
                             lifecycleScope.launch { transport.refreshRuntimeStatus() }
                         }
                     },
-                    onRemoveScreenshot = store::removeScreenshot,
-                    onRetryLastPrompt = { retryActivePrompt() },
+                    onRemoveScreenshot = { if (currentEditor()) store.removeScreenshot(it) },
+                    onRetryLastPrompt = {
+                        if (currentEditor() && uiState.failedTurn === store.uiState.value.failedTurn) retryActivePrompt()
+                    },
                 )
             }
         }
@@ -351,6 +362,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             database?.let { SqliteAssistantPersistence(it) } ?: InMemoryAssistantPersistence(),
             next,
             keepDraft = firstConnection,
+            visible = screenVisit.token != null && AlphaCrossAppIntents.isUnlocked(this),
         )
         if (!picker.ownerChanged(next)) camera.finish(false)
         takeAgentOpen()
@@ -384,6 +396,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private fun leaveScreen() {
+        store.retireWaitingDraft()
         opening?.cancel()
         window.decorView.keepScreenOn = false
         navigation.retire()
@@ -434,9 +447,11 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             finalWords?.close()
             return
         }
-        val route = store.uiState.value.conversationRoute
+        val state = store.uiState.value
+        val route = state.conversationRoute
         val handoff = buildVoiceHandoffIntent("native-assistant", (route as? ConversationRoute.Existing)?.id, heard)
             .putExtra("handoff_new_conversation", route is ConversationRoute.New)
+            .putExtra(AlphaVoiceContinuation.EXTRA_SPEAKER_MUTED, state.isSpeakerMuted)
             .putExtra("handoff_owner_scope", session.ownerScope)
             .putExtra("handoff_epoch", session.epoch)
             .putExtra("requested_elapsed_ms", SystemClock.elapsedRealtime())
@@ -494,15 +509,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private fun retryActivePrompt() {
-        if (!requireOwner() || !AlphaCrossAppIntents.isUnlocked(this) || store.uiState.value.isSending || !canStartScreenThread()) return
-        activeSendJob?.cancel()
-        activeSendJob = lifecycleScope.launch {
-            try {
-                store.retryLastPrompt()
-            } finally {
-                if (activeSendJob === coroutineContext[Job]) activeSendJob = null
-            }
-        }
+        if (requireOwner() && AlphaCrossAppIntents.isUnlocked(this) && canStartScreenThread()) store.retryLastPrompt()
     }
 
     private fun stopActiveSend() {

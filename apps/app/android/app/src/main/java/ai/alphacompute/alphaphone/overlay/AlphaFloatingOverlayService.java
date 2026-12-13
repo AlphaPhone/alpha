@@ -168,6 +168,10 @@ public final class AlphaFloatingOverlayService extends Service {
             || serving != null && AlphaAppAsk.matchesOwner(intent, serving.ownerScope(), serving.epoch(), now);
     }
 
+    private static boolean optionalBoolean(Intent intent, String key) {
+        return !intent.hasExtra(key) || intent.getBooleanExtra(key, false) == intent.getBooleanExtra(key, true);
+    }
+
     static boolean acceptsVoiceHandoff(Intent intent, AlphaAgentService.Session serving, long now) {
         if (serving == null || intent == null || !ACTION_HANDOFF_VOICE.equals(intent.getAction())
             || !freshRequest(intent, now) || serving.epoch() != intent.getLongExtra("handoff_epoch", 0L)
@@ -176,11 +180,11 @@ public final class AlphaFloatingOverlayService extends Service {
         if (!AlphaVoiceContinuation.fromOverlay(source) && !"native-assistant".equals(source)) return false;
         String conversation = intent.getStringExtra(EXTRA_HANDOFF_CONVERSATION);
         if (conversation == null || intent.getStringExtra(EXTRA_HANDOFF_HEARD) == null) return false;
+        if (!optionalBoolean(intent, EXTRA_HANDOFF_NEW_CONVERSATION)
+            || !optionalBoolean(intent, AlphaVoiceContinuation.EXTRA_SPEAKER_MUTED)) return false;
         boolean fresh = intent.getBooleanExtra(EXTRA_HANDOFF_NEW_CONVERSATION, false);
-        if (intent.hasExtra(EXTRA_HANDOFF_NEW_CONVERSATION)
-            && fresh != intent.getBooleanExtra(EXTRA_HANDOFF_NEW_CONVERSATION, true)) return false;
         if (conversation.isEmpty()) return true;
-        return !fresh && conversation.length() <= 256 && conversation.matches("[A-Za-z0-9_-][A-Za-z0-9_.:-]*");
+        return !fresh && AlphaIpcContract.isConversationId(conversation);
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -211,6 +215,7 @@ public final class AlphaFloatingOverlayService extends Service {
                 intent.getStringExtra(EXTRA_HANDOFF_HEARD),
                 intent.getBooleanExtra(EXTRA_HANDOFF_NEW_CONVERSATION, false),
                 finalWords,
+                intent.getBooleanExtra(AlphaVoiceContinuation.EXTRA_SPEAKER_MUTED, false),
                 () -> freshRequest(intent, android.os.SystemClock.elapsedRealtime()) && sameOwner.getAsBoolean(),
                 sameOwner
             );

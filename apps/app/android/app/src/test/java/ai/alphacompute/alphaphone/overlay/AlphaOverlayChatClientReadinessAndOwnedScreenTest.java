@@ -890,6 +890,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                 30L
             );
 
+            client.startNewConversation();
             client.sendPrompt("Ping after restart", null, false, false, null, null);
             assertTrue(listener.settled.await(5, TimeUnit.SECONDS));
 
@@ -1052,6 +1053,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 3_000L, 30L);
             client.setAskBeforeActingSupplierForTest(askFirst::get);
 
+            client.startNewConversation();
             client.sendPrompt("Delete my test note", null, false, false, null, null);
             assertTrue(listener.settled.await(5, TimeUnit.SECONDS));
 
@@ -1092,6 +1094,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             ChannelPolicy.CallerKind.RENDERER,
             "[{\"method\":\"GET\",\"path\":\"/api/status\",\"stream\":false},"
                 + "{\"method\":\"POST\",\"path\":\"/api/conversations\",\"stream\":false},"
+                + "{\"method\":\"GET\",\"path\":\"/api/conversations\",\"stream\":false},"
                 + "{\"method\":\"POST\",\"path\":\"/api/conversations/conv-boot/messages/stream\",\"stream\":true}]"
         ));
         AgentSocketClient socket = new AgentSocketClient(path -> new AgentSocketClient.Link() {
@@ -1107,7 +1110,9 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                     String id = req.getString("id");
                     String reqPath = req.getJSONObject("payload").getString("path");
                     if ("/api/conversations".equals(reqPath) || "/api/status".equals(reqPath)) {
-                        String body = "/api/status".equals(reqPath) ? "{\"serverInstanceId\":\"test-agent\"}" : "{\"conversation\":{\"id\":\"conv-boot\",\"roomId\":\"room-boot\"}}";
+                        String body = "/api/status".equals(reqPath) ? "{\"serverInstanceId\":\"test-agent\"}"
+                            : "GET".equals(req.getJSONObject("payload").getString("method")) ? "{\"conversations\":[]}"
+                            : "{\"conversation\":{\"id\":\"conv-boot\",\"roomId\":\"room-boot\"}}";
                         JSONObject result = new JSONObject()
                             .put("status", 200)
                             .put("bodyBase64", Base64.getEncoder().encodeToString(body.getBytes(StandardCharsets.UTF_8)));

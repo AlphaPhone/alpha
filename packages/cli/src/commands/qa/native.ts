@@ -1212,6 +1212,13 @@ async function confirmWindow(phone: NativePhone, app: LiveApp, matches: Matches,
 const empty = (ui: LiveWindow | undefined) => ui?.field && ui.field.description === "Message Alpha"
   && ["", "Message Alpha"].includes(ui.field.text) && ui.has("Ask Alpha sheet") && ui.has("Talk") && !ui.has("Send");
 
+export function liveDraft(ui: LiveWindow | undefined, prompt: string, text: string) {
+  if (!ui?.field?.attrs.includes('focused="true"') || ui.field.description !== "Message Alpha"
+    || !ui.has("Ask Alpha sheet") || ui.has(prompt)) return undefined;
+  if (text === "") return empty(ui) ? ui : undefined;
+  return ui.field.text === text && ui.button("Send") ? ui : undefined;
+}
+
 /** Wait for the exact owner review, then two consecutive idle observations of this turn's answer. */
 export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }: LiveStep) {
   let phase: "required" | "waiting" | "closed" | undefined = review ? "required" : undefined;
@@ -1288,13 +1295,7 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     if (!await waitFor(keyboardFrame, phone.replyMs)) {
       return fail("No on-screen keyboard. Enable the software keyboard with hardware input on the disposable emulator.");
     }
-    const focusedDraft = async (text: string) => {
-      const ui = await readCore();
-      if (!ui?.field?.attrs.includes('focused="true"') || ui.field.description !== "Message Alpha"
-        || !ui.has("Ask Alpha sheet") || ui.has(prompt)) return undefined;
-      if (text === "") return empty(ui) ? ui : undefined;
-      return ui.field.text === text && ui.button("Send") ? ui : undefined;
-    };
+    const focusedDraft = async (text: string) => liveDraft(await readCore(), prompt, text);
     let prefix = "";
     for (const word of prompt.split(" ")) {
       const part = prefix ? " " + word : word;
@@ -1306,6 +1307,7 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
       prefix += part;
     }
     const draft = await waitFor(() => focusedDraft(prompt), phone.replyMs);
+    if (!draft) return fail("Could not verify the exact focused draft and Send. Check for keyboard corrections. No Send tap was attempted for this turn.");
     const visibleSend = async (ui: LiveWindow | undefined) => {
       const send = ui?.button("Send");
       const keyboard = await keyboardFrame();
@@ -1485,6 +1487,10 @@ const notesOptions: LiveStep = {
 const emptyTrash: Matches = ({ aboveDock, has }) =>
   aboveDock("Close recently deleted") && aboveDock("No recently deleted notes.") && !has("Empty");
 const fileTools: Matches = ({ has }) => has("Filter files") && has("New folder") && has("Open a file") && has("Scan document");
+const filesHome: Matches = ({ has, fields }) => has("Files tools") && has("All files") && has("Internal storage")
+  && fields.length === 0 && !has("Filter files") && !has("Close filter");
+const filesFilter = (query: string): Matches => ({ has, field }) => field?.description === "Search files"
+  && field.text === query && has("Close filter") && has("Clear filter") === (query !== "");
 const signedOutInbox: Matches = ({ has, fields }) => fields.length === 0 && has("Inbox") && has("Sign in to Alpha")
   && has("Gmail reaches Alpha through your Alpha account.") && has("Sign in") && has("Try again");
 const emptyWallet: Matches = ({ has, fields }) => fields.length === 0 && has("Crypto") && has("Passes & Cards") && has("Refresh wallet")
@@ -1503,7 +1509,8 @@ const readyPhoto: Matches = ({ has, buttonEnabled }) => buttonEnabled("Take phot
   && !has("Dismiss detected code") && !has("No camera hardware detected on this device");
 const dualLensPhoto: Matches = (ui) => readyPhoto(ui) && ui.has("Switch camera");
 const photoTimer = (setting: string): Matches => (ui) => readyPhoto(ui) && ui.buttonEnabled("Timer: " + setting, setting) === true;
-const mapWith = (next: "Light map" | "Dark map"): Matches => ({ has, field }) => field?.text === ""
+const mapWith = (next: "Light map" | "Dark map", query = ""): Matches => ({ has, field }) =>
+  field?.description === "Search" && field.text === query && has("Clear search") === (query !== "")
   && has("Zoom in") && has("Zoom out") && has(next) && !has(next === "Dark map" ? "Light map" : "Dark map");
 
 const unlinked: Record<UnlinkedApp, Matches> = {
@@ -1596,12 +1603,14 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
-    id: "live-maps-style", app: "Maps", criterion: "Ask Alpha identifies the map, switches to the light map and restores the dark map",
+    id: "live-maps-style", app: "Maps", criterion: "Ask Alpha identifies the map, changes and restores its style, then fills and clears Search without submitting",
     initial: mapWith("Light map"),
     steps: [
       { prompt: "What controls are visible", reply: /^Maps\s+Visible controls include (?=.*Zoom in)(?=.*Light map)/u, after: mapWith("Light map") },
       { prompt: "Press Light map", reply: /^Done\.$/, after: mapWith("Dark map") },
       { prompt: "Press Dark map", reply: /^Done\.$/, after: mapWith("Light map") },
+      { prompt: "Fill Search with Orchid", reply: /^Done\.$/, after: mapWith("Light map", "Orchid") },
+      { prompt: "Press Clear search", reply: /^Done\.$/, after: mapWith("Light map") },
     ],
   },
   {
@@ -1653,11 +1662,16 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
-    id: "live-files-tools", app: "Files", criterion: "Ask Alpha opens Files tools and identifies the menu without selecting a file",
-    initial: ({ has }) => has("Files tools") && has("All files") && has("Internal storage") && !has("Filter files"),
+    id: "live-files-tools", app: "Files", criterion: "Ask Alpha reads Files tools, fills and clears Search files and closes the filter without opening a file",
+    initial: filesHome,
     steps: [
       { prompt: "Press Files tools", reply: /^Done\.$/, after: fileTools },
       { prompt: "What controls are visible", reply: /^Files tools\s+Visible controls include (?=.*Filter files)(?=.*New folder)/u, after: fileTools },
+      { prompt: "Press Filter files", reply: /^Done\.$/, after: filesFilter("") },
+      { prompt: "What controls are visible", reply: /^Filter files\s+Visible controls include (?=.*Search files)(?=.*Close filter)/u, after: filesFilter("") },
+      { prompt: "Fill Search files with Orchid", reply: /^Done\.$/, after: filesFilter("Orchid") },
+      { prompt: "Press Clear filter", reply: /^Done\.$/, after: filesFilter("") },
+      { prompt: "Press Close filter", reply: /^Done\.$/, after: filesHome },
     ],
   },
   {
@@ -1675,7 +1689,7 @@ export const liveJourneys: readonly LiveJourney[] = [
     steps: [
       { prompt: "Press Runtime status", reply: /^Done\.$/, after: runtimeStatus },
       { prompt: "Which panel is open", reply: /^The Assistant app is showing Runtime status\. Visible controls include Close runtime status\.$/u, after: runtimeStatus },
-      { prompt: "Press Close runtime status", reply: /^Done\.$/, after: assistantChat },
+      { prompt: "Press Close Runtime status", reply: /^Done\.$/, after: assistantChat },
       { prompt: "Fill Message Alpha in the Assistant app with Morning", privateDraft: "Morning", reply: /^Filled Message Alpha in the Assistant app\.$/u,
         after: ({ has, field }) => has("Threads") && has("Runtime status") && has("Send") && !has("Talk") && field?.text === "Morning" },
     ],

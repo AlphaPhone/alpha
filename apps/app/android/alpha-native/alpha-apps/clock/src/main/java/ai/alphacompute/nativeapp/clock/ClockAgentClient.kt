@@ -87,7 +87,12 @@ data class ClockRemoteSnapshot(
     val deletedAlarmIds: List<String>,
     val deletedTimerIds: List<String>,
     val stopwatch: ClockRemoteStopwatch? = null,
-)
+) {
+    internal val isFreshClock: Boolean
+        get() = version == 0 && alarms.isEmpty() && timers.isEmpty() && world.isEmpty() &&
+            deletedAlarmIds.isEmpty() && deletedTimerIds.isEmpty() &&
+            (stopwatch == null || stopwatch.status == "reset" && stopwatch.revision == 0)
+}
 
 internal sealed interface CJsonValue {
     data class Obj(val entries: Map<String, CJsonValue>) : CJsonValue
@@ -264,6 +269,7 @@ object ClockJsonCodec {
         if (!stopwatchOnly && (target.entries["alarms"] !is CJsonValue.Arr ||
                 target.entries["timers"] !is CJsonValue.Arr || target.entries["world"] !is CJsonValue.Arr)
         ) return null
+        if (target.arr("alarms").size > MAX_ALARMS || target.arr("timers").size > MAX_TIMERS) return null
         val alarms = target.arr("alarms").map { parseAlarm(it as? CJsonValue.Obj) ?: return null }
         val timers = target.arr("timers").map { parseTimer(it as? CJsonValue.Obj) ?: return null }
         val world = target.arr("world").mapIndexed { idx, elem ->
@@ -272,14 +278,18 @@ object ClockJsonCodec {
         if (alarms.distinctBy { it.id }.size != alarms.size || timers.distinctBy { it.id }.size != timers.size ||
             world.distinctBy { it.id }.size != world.size
         ) return null
-        val deletedAlarms = target.arr("deletedAlarmIds")
-            .mapNotNull { (it as? CJsonValue.Str)?.value?.takeIf(String::isNotBlank) }
-        val deletedTimers = target.arr("deletedTimerIds")
-            .mapNotNull { (it as? CJsonValue.Str)?.value?.takeIf(String::isNotBlank) }
+        fun deletions(key: String): List<String>? {
+            val field = target.entries[key] ?: return emptyList()
+            val ids = (field as? CJsonValue.Arr)?.items ?: return null
+            return ids.map { (it as? CJsonValue.Str)?.value?.takeIf(String::isNotBlank) ?: return null }
+        }
+        val deletedAlarms = deletions("deletedAlarmIds") ?: return null
+        val deletedTimers = deletions("deletedTimerIds") ?: return null
+        val version = (target.entries["version"] as? CJsonValue.Num)?.raw?.toIntOrNull()?.takeIf { it >= 0 } ?: return null
         val stopwatch = parseStopwatchObj(target.obj("stopwatch"))
-        if (stopwatchOnly && stopwatch == null) return null
+        if (stopwatch == null && (stopwatchOnly || "stopwatch" in target.entries && target.entries["stopwatch"] != CJsonValue.Null)) return null
         return ClockRemoteSnapshot(
-            version = target.int("version") ?: 0,
+            version = version,
             updatedAtMs = target.long("updatedAtMs") ?: 0L,
             alarms = alarms,
             timers = timers,
@@ -337,7 +347,7 @@ object ClockJsonCodec {
 
     fun encodeStringSet(values: Set<String>): String {
         if (values.isEmpty()) return "[]"
-        return values.sorted().joinToString(prefix = "[", postfix = "]") {
+        return values.joinToString(prefix = "[", postfix = "]") {
             "\"${BinderJsonCodec.escape(it)}\""
         }
     }
@@ -380,7 +390,7 @@ object ClockJsonCodec {
         append('{')
         append(""""id":"${BinderJsonCodec.escape(timer.id)}"""")
         append(""","label":"${BinderJsonCodec.escape(timer.label)}"""")
-        append(""","durationMs":${timer.durationMs.coerceAtLeast(1000L)}""")
+        append(""","durationMs":${timer.durationMs}""")
         append(""","startImmediately":${timer.status == TimerStatus.RUNNING}""")
         append('}')
     }
@@ -410,6 +420,9 @@ object ClockJsonCodec {
         timerRevisions: Map<String, Int>,
         nowMs: Long,
         stopwatch: ClockRemoteStopwatch? = null,
+        sounds: Map<String, String?> = emptyMap(),
+        snoozes: Map<String, Long?> = emptyMap(),
+        worldBaseVersion: Int? = null,
     ): String = buildString {
         append('{')
         append(""""version":$version""")
@@ -417,7 +430,14 @@ object ClockJsonCodec {
         alarms.forEachIndexed { idx, alarm ->
             if (idx > 0) append(',')
             val rev = (alarmRevisions[alarm.id] ?: 1).coerceAtLeast(1)
-            val phase = if (alarm.isRinging) "ringing" else "idle"
+            val snooze = snoozes[alarm.id]?.takeIf {
+                it > 0L && it == alarm.nextTriggerEpochMs && alarm.enabled && !alarm.isRinging
+            }
+            val phase = when {
+                alarm.isRinging -> "ringing"
+                snooze != null -> "snoozed"
+                else -> "idle"
+            }
             val fireAt = if (alarm.enabled && alarm.nextTriggerEpochMs > 0L) alarm.nextTriggerEpochMs.toString() else "null"
             append('{')
             append(""""id":"${BinderJsonCodec.escape(alarm.id)}"""")
@@ -425,13 +445,13 @@ object ClockJsonCodec {
             append(""","minute":${alarm.minute.coerceIn(0, 59)}""")
             append(""","daysMask":${alarm.daysMask and 0x7F}""")
             append(""","label":"${BinderJsonCodec.escape(alarm.label)}"""")
-            append(""","sound":"radar"""")
+            append(""","sound":"${BinderJsonCodec.escape(sounds[alarm.id] ?: "radar")}"""")
             append(""","vibrate":${alarm.vibrate}""")
             append(""","enabled":${alarm.enabled}""")
             append(""","snoozeMinutes":${alarm.snoozeMinutes.coerceIn(1, 60)}""")
             append(""","phase":"$phase"""")
             append(""","fireAtMs":$fireAt""")
-            append(""","snoozeUntilMs":null""")
+            append(""","snoozeUntilMs":${snooze?.toString() ?: "null"}""")
             append(""","missed":${alarm.missed}""")
             append(""","revision":$rev""")
             append(""","updatedAtMs":${if (alarm.createdAtMs > 0L) maxOf(alarm.createdAtMs, nowMs) else nowMs}""")
@@ -466,8 +486,8 @@ object ClockJsonCodec {
             append('{')
             append(""""id":"${BinderJsonCodec.escape(timer.id)}"""")
             append(""","label":"${BinderJsonCodec.escape(timer.label)}"""")
-            append(""","durationMs":${timer.durationMs.coerceAtLeast(1000L)}""")
-            append(""","remainingMs":${timer.remainingMs.coerceAtLeast(0L)}""")
+            append(""","durationMs":${timer.durationMs}""")
+            append(""","remainingMs":${timer.remainingMs}""")
             append(""","status":"$wireStatus"""")
             append(""","startedAtMs":$startedAt""")
             append(""","endAtMs":$endAt""")
@@ -479,6 +499,7 @@ object ClockJsonCodec {
         append("]")
         // Omission preserves the resident list. An empty array explicitly removes all cities.
         if (worldCities != null) {
+            if (worldBaseVersion != null) append(""","worldBaseVersion":$worldBaseVersion""")
             append(""","world":[""")
             worldCities.forEachIndexed { idx, city ->
                 if (idx > 0) append(',')
@@ -503,18 +524,23 @@ object ClockJsonCodec {
     private fun parseAlarm(obj: CJsonValue.Obj?): ClockRemoteAlarm? {
         if (obj == null) return null
         val id = obj.str("id")?.takeIf { it.isNotBlank() } ?: return null
-        val hour = obj.int("hour")?.takeIf { it in 0..23 } ?: return null
-        val minute = obj.int("minute")?.takeIf { it in 0..59 } ?: return null
+        fun field(key: String, range: IntRange, default: Int? = null): Int? {
+            val value = obj.entries[key] ?: return default
+            return (value as? CJsonValue.Num)?.raw?.toIntOrNull()?.takeIf { it in range }
+        }
         return ClockRemoteAlarm(
             id = id,
-            hour = hour,
-            minute = minute,
-            daysMask = (obj.int("daysMask") ?: 0) and 0x7F,
+            hour = field("hour", 0..23) ?: return null,
+            minute = field("minute", 0..59) ?: return null,
+            daysMask = field("daysMask", 0..127, 0) ?: return null,
             label = obj.str("label").orEmpty(),
-            sound = obj.str("sound") ?: "radar",
+            sound = when (val sound = obj.str("sound")) {
+                "chime", "pulse", "gentle", "classic" -> sound
+                else -> "radar"
+            },
             vibrate = obj.bool("vibrate") ?: true,
             enabled = obj.bool("enabled") ?: true,
-            snoozeMinutes = (obj.int("snoozeMinutes") ?: 10).coerceIn(1, 60),
+            snoozeMinutes = field("snoozeMinutes", 1..60, 10) ?: return null,
             phase = obj.str("phase")?.lowercase(Locale.ROOT) ?: "idle",
             fireAtMs = obj.long("fireAtMs"),
             snoozeUntilMs = obj.long("snoozeUntilMs"),
@@ -527,16 +553,37 @@ object ClockJsonCodec {
     private fun parseTimer(obj: CJsonValue.Obj?): ClockRemoteTimer? {
         if (obj == null) return null
         val id = obj.str("id")?.takeIf { it.isNotBlank() } ?: return null
-        val durationMs = obj.long("durationMs")?.coerceAtLeast(1000L) ?: return null
+        fun field(key: String): Long? =
+            (obj.entries[key] as? CJsonValue.Num)?.raw?.toLongOrNull()?.takeIf { it in 0L..MAX_CLOCK_WIRE_MS }
+
+        val durationMs = field("durationMs")?.takeIf { it in 1_000L..MAX_TIMER_DURATION_MS } ?: return null
+        val status = if ("status" in obj.entries) (obj.str("status") ?: return null).lowercase(Locale.ROOT) else "ready"
+        val remaining = when {
+            "remainingMs" in obj.entries -> field("remainingMs") ?: return null
+            status == "ringing" -> 0L
+            else -> durationMs
+        }
+        for (key in listOf("endAtMs", "startedAtMs", "ringStartedAtMs")) {
+            if (key in obj.entries && obj.entries[key] != CJsonValue.Null && field(key) == null) return null
+        }
+        val start = field("startedAtMs")
+        val end = field("endAtMs")
+        when (status) {
+            "ready" -> if (remaining != durationMs) return null
+            "running" -> if (remaining == 0L || end != null && (end == 0L || start != null && end < start)) return null
+            "paused" -> if (remaining == 0L) return null
+            "ringing" -> if (remaining != 0L) return null
+            else -> return null
+        }
         return ClockRemoteTimer(
             id = id,
             label = obj.str("label").orEmpty(),
             durationMs = durationMs,
-            remainingMs = (obj.long("remainingMs") ?: durationMs).coerceAtLeast(0L),
-            status = obj.str("status")?.lowercase(Locale.ROOT) ?: "ready",
-            startedAtMs = obj.long("startedAtMs"),
-            endAtMs = obj.long("endAtMs"),
-            ringStartedAtMs = obj.long("ringStartedAtMs"),
+            remainingMs = remaining,
+            status = status,
+            startedAtMs = start,
+            endAtMs = end,
+            ringStartedAtMs = field("ringStartedAtMs"),
             revision = (obj.int("revision") ?: 1).coerceAtLeast(1),
             updatedAtMs = obj.long("updatedAtMs") ?: 0L,
         )
@@ -665,16 +712,23 @@ class ClockAgentClient(
         return ClockJsonCodec.parseSnapshot(resp.bodyJson, requireFull = true)
     }
 
-    suspend fun updateAlarm(alarm: AlarmRecord): ClockRemoteSnapshot? {
+    suspend fun updateAlarm(alarm: AlarmRecord, onMissing: () -> Unit = {}): ClockRemoteSnapshot? {
         if (!probe.isConnected) return null
+        val callId = nextId("clk-alm-upd")
         val resp = probe.request(
             BrokerRequestFrame(
-                callId = nextId("clk-alm-upd"),
+                callId = callId,
                 method = "PATCH",
                 path = ClockApiRoutes.alarm(alarm.id),
                 bodyJson = ClockJsonCodec.encodeUpdateAlarmBody(alarm),
             ),
         ) ?: return null
+        if (resp.callId != callId || resp.errorCode != null) return null
+        if (resp.status == 404) {
+            val body = ClockJsonParser.parse(resp.bodyJson) as? CJsonValue.Obj
+            if (body?.entries == mapOf("error" to CJsonValue.Str("alarm_not_found"))) onMissing()
+            return null
+        }
         if (!resp.isSuccess) return null
         return ClockJsonCodec.parseSnapshot(resp.bodyJson, requireFull = true)
     }

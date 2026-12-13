@@ -125,6 +125,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -1146,7 +1148,8 @@ private fun FilesFilterField(
                     cursorBrush = SolidColor(palette.foreground),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = {}),
-                    modifier = Modifier.fileTarget(FILES_SEARCH_LABEL).fillMaxWidth(),
+                    modifier = Modifier.fileTarget(FILES_SEARCH_LABEL).fillMaxWidth()
+                        .semantics { contentDescription = FILES_SEARCH_LABEL },
                 )
             }
             if (query.isNotEmpty()) {
