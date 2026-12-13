@@ -63,7 +63,7 @@ lemma AppsNotNativeA(i: int)
 }
 
 lemma AppsNotNativeB(i: int)
-  requires 15 <= i < 32
+  requires 15 <= i < 33
   ensures pageRoutesApps[i] !in nativeSpeechRoutes
   ensures pageRoutesApps[i] !in nativeControlRoutes
   ensures pageRoutesApps[i] !in nativeMessagesReviewRoutes
@@ -71,7 +71,7 @@ lemma AppsNotNativeB(i: int)
   if i == 15 { NotNativeSpeechOrControl(pageRoutesApps[15]); } else if i == 16 { NotNativeSpeechOrControl(pageRoutesApps[16]); } else if i == 17 { NotNativeSpeechOrControl(pageRoutesApps[17]); } else if i == 18 { NotNativeSpeechOrControl(pageRoutesApps[18]); } else if i == 19 { NotNativeSpeechOrControl(pageRoutesApps[19]); }
   else if i == 20 { NotNativeSpeechOrControl(pageRoutesApps[20]); } else if i == 21 { NotNativeSpeechOrControl(pageRoutesApps[21]); } else if i == 22 { NotNativeSpeechOrControl(pageRoutesApps[22]); } else if i == 23 { NotNativeSpeechOrControl(pageRoutesApps[23]); } else if i == 24 { NotNativeSpeechOrControl(pageRoutesApps[24]); }
   else if i == 25 { NotNativeSpeechOrControl(pageRoutesApps[25]); } else if i == 26 { NotNativeSpeechOrControl(pageRoutesApps[26]); } else if i == 27 { NotNativeSpeechOrControl(pageRoutesApps[27]); } else if i == 28 { NotNativeSpeechOrControl(pageRoutesApps[28]); } else if i == 29 { NotNativeSpeechOrControl(pageRoutesApps[29]); }
-  else if i == 30 { NotNativeSpeechOrControl(pageRoutesApps[30]); } else { NotNativeSpeechOrControl(pageRoutesApps[31]); }
+  else if i == 30 { NotNativeSpeechOrControl(pageRoutesApps[30]); } else if i == 31 { NotNativeSpeechOrControl(pageRoutesApps[31]); } else { NotNativeSpeechOrControl(pageRoutesApps[32]); }
 }
 
 lemma AppsNotNative(route: Route)
@@ -80,8 +80,8 @@ lemma AppsNotNative(route: Route)
   ensures route !in nativeControlRoutes
   ensures route !in nativeMessagesReviewRoutes
 {
-  assert |pageRoutesApps| == 32;
-  var i :| 0 <= i < 32 && pageRoutesApps[i] == route;
+  assert |pageRoutesApps| == 33;
+  var i :| 0 <= i < 33 && pageRoutesApps[i] == route;
   if i < 15 { AppsNotNativeA(i); } else { AppsNotNativeB(i); }
 }
 

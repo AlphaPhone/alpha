@@ -1440,6 +1440,101 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     ] });
   });
 
+  const reopenPath = "/api/alpha/calendar/reopen-reminder";
+
+  // spec/agent/index.md, "Calendar reopens only the reviewed one-time reminder without an alert"
+  it("reopens the same completed Calendar revision at the owner's 09:00 once and returns only the receipt", async () => {
+    const now = Date.UTC(2028, 1, 29, 13);
+    const store = new AlphaAppsStore({ now: () => now });
+    const timeZone = "America/New_York";
+    const { runtime, tasks } = makeFakeRuntime();
+    const routes = createAlphaAppsPlugin({ store, timeZone, runtime }).plugin.routes!;
+    const id = "task:local_1";
+    const dueDate = "2028-02-29";
+    store.createItem({ id, title: "Keys", dueDate, notes: "Private" });
+    const completed = store.completeItem(id, timeZone)!.item;
+    const body = { id, expectedRevision: completed.revision, dueDate, dueMinute: 540, dueAtMs: Date.UTC(2028, 1, 29, 14) };
+    const post = () => callRoute(routes, "POST", reopenPath, { body });
+    const other = createAlphaAppsPlugin({ store: new AlphaAppsStore({ now: () => now }), timeZone }).plugin.routes!;
+    expect((await callRoute(other, "POST", reopenPath, { body })).status).toBe(404);
+    expect((await callRoute(routes, "POST", reopenPath, { body: { ...body, dueAtMs: Date.UTC(2028, 1, 29, 9) } })).status).toBe(400);
+    expect((await callRoute(routes, "POST", reopenPath, { body: { ...body, dueMinute: 541, dueAtMs: body.dueAtMs + 60_000 } })).status).toBe(409);
+    const results = await Promise.all([post(), post()]);
+    expect(results.map(({ status }) => status).sort()).toEqual([200, 409]);
+    expect(results.find(({ status }) => status === 200)?.body).toEqual({
+      id, revision: completed.revision + 1, dueDate, dueMinute: 540, completed: false, alertMinutes: null,
+    });
+    expect((await post()).status).toBe(409);
+    expect(store.getReminders().items).toMatchObject([{
+      id, completed: false, completedAtMs: null, history: completed.history, notes: "Private", agentTaskId: null,
+    }]);
+    expect(tasks).toEqual([]);
+  });
+
+  // spec/agent/index.md, "Calendar reopens only the reviewed one-time reminder without an alert"
+  it("refuses extra fields, invalid or stale Calendar selections and times that cannot round trip", async () => {
+    const { store, routes } = createRemindersTestHarness(Date.UTC(2028, 1, 29, 12), []);
+    const dueDate = "2028-02-29";
+    const { id } = store.createItem({ title: "Keys", dueDate, dueMinute: 730 });
+    const expectedRevision = store.completeItem(id, "UTC")!.item.revision;
+    const body = { id, expectedRevision, dueDate, dueMinute: 730, dueAtMs: Date.UTC(2028, 1, 29, 12, 10) };
+    const post = (patch: Record<string, unknown>) => callRoute(routes, "POST", reopenPath, { body: { ...body, ...patch } });
+    const saved = store.getReminders();
+    for (const patch of [
+      { id: " bad" }, { id: "x".repeat(129) }, { expectedRevision: 0 }, { expectedRevision: "2" }, { expectedRevision: 1.5 },
+      { dueDate: "2028-02-30" }, { dueMinute: 1440 }, { dueAtMs: undefined }, { dueAtMs: body.dueAtMs + 1 },
+      { dueAtMs: body.dueAtMs + 60_000 }, { alertMinutes: 0 }, { owner: "other" },
+    ]) expect((await post(patch)).status).toBe(400);
+    expect((await callRoute(routes, "POST", reopenPath, { query: { owner: "other" }, body })).status).toBe(400);
+    expect((await post({ expectedRevision: expectedRevision - 1 })).status).toBe(409);
+    expect(store.getReminders()).toBe(saved);
+    const recurring = store.updateItem(id, { recurrence: "daily" })!;
+    expect((await post({ expectedRevision: recurring.revision })).status).toBe(409);
+    const zone = createAlphaAppsPlugin({ store, timeZone: "America/New_York" }).plugin.routes!;
+    const gap = { ...body, dueDate: "2028-03-12", dueMinute: 150, dueAtMs: Date.UTC(2028, 2, 12, 7, 30) };
+    expect((await callRoute(zone, "POST", reopenPath, { body: gap })).status).toBe(400);
+    expect(store.getReminders().items).toEqual([recurring]);
+  });
+
+  // spec/agent/index.md, "Calendar reopens only the reviewed one-time reminder without an alert"
+  it("holds the reviewed minute while dismissing the completed task and refuses stale or expired confirmations", async () => {
+    for (const outcome of ["saved", "refused", "edited", "expired", "aborted"]) {
+      let now = Date.UTC(2028, 1, 29, 12, 0, 30);
+      const store = new AlphaAppsStore({ now: () => now });
+      const { runtime, tasks, replies, refusing } = makeFakeRuntime();
+      const routes = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime }).plugin.routes!;
+      const dueDate = "2028-02-29";
+      const made = await callRoute(routes, "POST", "/api/alpha/reminders/items", { body: { title: "Keys", dueDate, dueMinute: 721, alertMinutes: 0 } });
+      const { id } = made.body.item as ReminderItemRecord;
+      const done = await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/complete", { params: { id } });
+      const completed = done.body.item as ReminderItemRecord;
+      now = Date.UTC(2028, 1, 29, 12, 1, 10);
+      const body = { id, expectedRevision: completed.revision, dueDate, dueMinute: 723, dueAtMs: Date.UTC(2028, 1, 29, 12, 3) };
+      const later = { ...body, dueMinute: 724, dueAtMs: body.dueAtMs + 60_000 };
+      expect((await callRoute(routes, "POST", reopenPath, { body: later })).status).toBe(409);
+      expect(tasks.map((task) => task.status)).toEqual(["Completed"]);
+      now = body.dueAtMs - 20_000;
+      const controller = new AbortController();
+      if (outcome === "refused") refusing.add("Dismiss");
+      replies.beforeAnswer = () => {
+        if (outcome === "edited") store.updateItem(id, { title: "Moved" });
+        if (outcome === "expired") now = body.dueAtMs;
+        if (outcome === "aborted") controller.abort();
+      };
+      const route = routes.find((entry) => entry.method === "POST" && entry.path === reopenPath)!;
+      const result = await route.handler({ body, parameters: new Map(), query: new Map(), headers: new Map(), signal: controller.signal });
+      if (outcome === "saved") {
+        expect(result).toEqual({ status: 200, body: { id, revision: completed.revision + 2, dueDate, dueMinute: 723, completed: false, alertMinutes: null } });
+        expect(store.getReminders().items).toMatchObject([{ id, completed: false, agentTaskId: null, snoozedUntilMs: null, notifiedAtMs: null, alertMinutes: null }]);
+        expect((await callRoute(routes, "POST", reopenPath, { body })).status).toBe(409);
+      } else {
+        expect(result.status).toBe(409);
+        expect(store.getReminders().items).toMatchObject([{ id, title: outcome === "edited" ? "Moved" : "Keys", completed: true, dueMinute: 721 }]);
+      }
+      expect(tasks.map((task) => task.status)).toEqual([outcome === "refused" ? "Completed" : "Dismissed"]);
+    }
+  });
+
   const calendarPath = "/api/alpha/calendar/reminder-days";
 
   // spec/agent/index.md, "Calendar reads only this owner's reminders dated inside its window"
@@ -1589,6 +1684,8 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     expect(gate.admit({ method: "GET", target: "/api/telegram/account/profile?chat=chat%3A20&offset=0&limit=0", streamed: false, body: undefined }).tag).not.toBe("Admitted");
     const bodyOfSize = (bytes: number) => new TextEncoder().encode(JSON.stringify({ padding: "x".repeat(bytes - JSON.stringify({ padding: "" }).length) }));
     expect([8192, 8193].map((bytes) => gate.admit({ method: "POST", target: "/api/client-devices/maps-navigation", streamed: false, body: bodyOfSize(bytes) }).tag)).toEqual(["Admitted", "TooLarge"]);
+    expect([1024, 1025].map((bytes) => gate.admit({ method: "POST", target: reopenPath, streamed: false, body: bodyOfSize(bytes) }).tag)).toEqual(["Admitted", "TooLarge"]);
+    expect(gate.admit({ method: "POST", target: `${reopenPath}?owner=other`, streamed: false, body: undefined }).tag).toBe("RouteRefused");
   });
 
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"

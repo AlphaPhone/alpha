@@ -891,6 +891,35 @@ pure def lawCalendarRemindersStayInsideTheRequestedDays(firstDay: int, afterDay:
     (firstDay <= dueDay and dueDay < afterDay and dueDay - firstDay < 92)
 ```
 
+### Calendar reopens only the reviewed one-time reminder without an alert
+
+After confirmation in `spec/app/calendar/reminderReopen.md`, signed Calendar
+posts only `id`, `expectedRevision`, `dueDate`, `dueMinute` and `dueAtMs`.
+There are no parameters. The current owner's store must still have that
+one completed, dated, nonrepeating reminder at the same positive revision.
+The whole minute must round trip in the owner's time zone. Keep a future
+due time, using 09:00 for a date alone. For an elapsed time Calendar offers
+the first whole minute at least 60 seconds after review. At confirmation
+it can be closer, but it must still be future and less than two minutes away.
+
+Before reopening, confirm detachment of any completed scheduled task and
+recheck the selected row, active request and reviewed time. A refused,
+expired, stale or repeated attempt cannot reopen it. Preserve completion
+history, clear alerts and snooze and create no task. Only a saved change
+returns `id`, its new `revision`, `dueDate`, `dueMinute`, `completed` false
+and `alertMinutes` null.
+
+```quint
+pure val calendarReopenPath = "/api/alpha/calendar/reopen-reminder"
+pure val calendarReopenLimit = 1024
+pure def calendarReopenTime(previous: int, reviewed: int, now: int): bool =
+  reviewed > now and (if (previous > now) reviewed == previous else reviewed < now + 120000)
+pure def lawCalendarReopenKeepsFutureDueTimes(previous: int, reviewed: int, now: int): bool =
+  (previous > now and calendarReopenTime(previous, reviewed, now)) implies reviewed == previous
+pure def lawCalendarReopenNeverUsesAnElapsedMinute(previous: int, reviewed: int, now: int): bool =
+  calendarReopenTime(previous, reviewed, now) implies reviewed > now
+```
+
 ### A timed reminder uses the single clock time the owner said
 
 When creating a timed reminder, Alpha uses the owner's words if eliza can
@@ -1325,6 +1354,7 @@ pure val pageRoutesApps: List[Route] = List(
   { method: Post, path: "/api/alpha/clock/world", stream: false },
   { method: Delete, path: "/api/alpha/clock/world/{id}", stream: false },
   { method: Get, path: calendarReminderPath, stream: false },
+  { method: Post, path: calendarReopenPath, stream: false },
   { method: Get, path: "/api/alpha/reminders", stream: false },
   { method: Post, path: "/api/alpha/reminders/lists", stream: false },
   { method: Patch, path: "/api/alpha/reminders/lists/{id}", stream: false },
@@ -1551,6 +1581,7 @@ pure def concatRoutes(a: List[Route], b: List[Route]): List[Route] = a.concat(b)
 pure val pageRoutesSignal: List[Route] = concatRoutes(pageRoutesSignalAuth, concatRoutes(pageRoutesSignalChat, pageRoutesSignalGroup))
 type RequestBodyLimit = { path: str, bytes: int }
 pure val pageBodyLimits: List[RequestBodyLimit] = List(
+  { path: calendarReopenPath, bytes: calendarReopenLimit },
   { path: "/api/client-devices/maps-navigation", bytes: 8192 },
   { path: "/api/telegram/account/sign-in/phone", bytes: 1024 },
   { path: "/api/telegram/account/sign-in/resend", bytes: 1024 },
