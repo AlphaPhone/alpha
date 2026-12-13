@@ -2236,7 +2236,7 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
-    // spec/app/clock/index.md, "Story: Move between Clock tabs and sheets"; spec/app/clock/world.md, "Adding a city appends it once while under the limit"
+    // spec/app/clock/index.md, "Story: Move between Clock tabs and sheets"; spec/app/clock/world.md, "Adding a city appends it once while under the limit"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test public void keepsNativeClockTimerAndAlarmFieldsOnTheirOwnDrafts() throws Exception {
         var clock = new ComponentName("ai.alphacompute.native.clock", "ai.alphacompute.nativeapp.clock.ClockActivity");
         var search = nativeAction("clock", "clock-add-city", "field", "Search cities");
@@ -2258,6 +2258,36 @@ public final class AlphaFloatingOverlayControllerTest {
             nativeAction("clock", "clock-alarms", "button", "New alarm")), 1);
         assertNotNull(alarms);
         assertTrue(alarms.summary().contains("New alarm"));
+        var single = nativeAction("clock", "clock-alarms", "button", "Edit alarm");
+        var second = nativeAction("clock", "clock-alarms", "button", "Edit alarm in row 2");
+        var last = nativeAction("clock", "clock-alarms", "button", "Edit alarm in row 64");
+        var onlyAlarm = AlphaNativeScreen.Offer.parse(clock, List.of(single), 1);
+        var rows = AlphaNativeScreen.Offer.parse(clock, List.of(second, last), 1);
+        assertNotNull(onlyAlarm);
+        assertNotNull(rows);
+        var edit = new JSONObject().put("lease", "00000000-0000-4000-8000-000000000001")
+            .put("role", "button").put("label", "Edit alarm");
+        assertNotNull(onlyAlarm.measured(AlphaNativeScreen.Operation.parse(edit)));
+        assertNull(rows.measured(AlphaNativeScreen.Operation.parse(edit)));
+        assertNotNull(rows.measured(AlphaNativeScreen.Operation.parse(edit.put("label", "Edit alarm in row 2"))));
+        assertNull(rows.measured(AlphaNativeScreen.Operation.parse(edit.put("role", "field").put("value", "name"))));
+        JSONObject visible = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, rows));
+        var row = visible.getJSONObject("screen").getJSONArray("controls").getJSONObject(1);
+        assertEquals("Edit alarm in row 64", row.getString("label"));
+        assertEquals("button", row.getString("role"));
+        assertEquals(2, row.length());
+        assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(single, second), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(second, single), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(nativeAction("clock", "clock-world", "button", "Edit alarm")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(nativeAction("clock", "clock-alarms", "field", "Edit alarm in row 2")), 1));
+        for (String invalid : List.of("Edit alarm in row 0", "Edit alarm in row 02", "Edit alarm in row 65", "Edit alarm at 09:15",
+            "Pause timer in row 2", "Enable alarm", "Delete alarm", "Save")) {
+            assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(nativeAction("clock", "clock-alarms", "button", invalid)), 1));
+        }
+        last.getExtras().putString("label", "Edit alarm in row 2");
+        assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(second, last), 1));
+        second.getExtras().putString("alarmId", "private");
+        assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(second), 1));
         var running = AlphaNativeScreen.Offer.parse(clock, List.of(
             nativeAction("clock", "clock-stopwatch", "button", "Pause"),
             nativeAction("clock", "clock-stopwatch", "button", "Lap")), 2);
