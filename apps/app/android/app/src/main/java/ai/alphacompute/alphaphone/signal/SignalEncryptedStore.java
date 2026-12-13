@@ -1867,16 +1867,18 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             int budget = 32 * 1024;
             boolean changed = false;
             synchronized (lock) {
-                if (!matchesLinkedDevice(expected)) return original;
-                // Include rows without a picture: a second claim to the same ACI makes it ambiguous.
+                boolean linked = matchesLinkedDevice(expected);
                 Map<String, String> addresses = new LinkedHashMap<>();
-                if (!thumbnails.isEmpty()) {
+                if (linked) {
                     for (ChatRecord chat : chats.values()) indexChat(addresses, chat);
                 }
+                String owner = linked ? contactAci(expected.aci()) : null;
                 for (int i = 0; i < rows.length(); i++) {
                     JSONObject row = rows.optJSONObject(i);
                     if (row == null) continue;
+                    if (row.remove("nativeUniqueDirectName") != null) changed = true;
                     if (row.remove("nativeContactThumbnail") != null) changed = true;
+                    if (!linked) continue;
                     String id = row.optString("chat", row.optString("id", ""));
                     if (!id.equals(row.optString("id", id))) continue;
                     String kind = row.optString("kind", row.optString("type", "direct"));
@@ -1891,10 +1893,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                         if (group || !identity.equals(contactAci(key))) continue;
                     }
                     if (key == null) continue;
-                    SignalThumbnail picture = thumbnails.get(key);
                     ChatRecord stored = chats.get(key);
-                    if (picture == null || stored == null || picture.encoded.length() > budget) continue;
-                    if (group != "group".equals(stored.type())) continue;
+                    if (stored == null || group != "group".equals(stored.type())) continue;
                     String storedAci = contactAci(stored.aci());
                     if (identity != null && (!"direct".equals(stored.type()) || !identity.equals(storedAci))) continue;
                     String aci = optNullableString(row, "aci");
@@ -1902,6 +1902,17 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     String phone = optNullableString(row, "phone");
                     String number = optNullableString(row, "number");
                     if ((phone != null && !phone.equals(stored.number())) || (number != null && !number.equals(stored.number()))) continue;
+                    if (identity != null && owner != null && !owner.equals(identity)
+                        && ("direct".equalsIgnoreCase(kind) || "DirectChat".equalsIgnoreCase(kind)
+                            || "DirectMessage".equalsIgnoreCase(kind))
+                        && !stored.blocked() && !stored.archived() && !"changed".equalsIgnoreCase(getSafetyState(key))
+                        && stored.title() != null && stored.title().equals(row.opt("title"))
+                        && !isRawIdentifierTitle(stored.title(), key, storedAci, stored.number(), null, null, null)) {
+                        row.put("nativeUniqueDirectName", true);
+                        changed = true;
+                    }
+                    SignalThumbnail picture = thumbnails.get(key);
+                    if (picture == null || picture.encoded.length() > budget) continue;
                     row.put("nativeContactThumbnail", picture.encoded);
                     budget -= picture.encoded.length();
                     changed = true;

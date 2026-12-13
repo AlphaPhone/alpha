@@ -544,6 +544,45 @@ class SignalAppTest {
         }
     }
 
+    @Test
+    fun groupSenderUsesOnlyTheCurrentNativeDirectNameAndKeepsTheOriginalAuthor() = runTest {
+        val id = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb"
+        val group = """{"chat":"group:fixture","title":"Book club","kind":"GroupV2"}"""
+        val peer = """{"chat":"aci:$id","title":"Mina","kind":"DirectChat","nativeUniqueDirectName":true}"""
+        val fixture = ListedSignal("$group,$peer")
+        fixture.history = """{"chat":"group:fixture","messages":[
+            {"id":7,"text":"Hello","senderId":"$id","senderName":"ACI:$id","timestamp":7}
+        ]}"""
+        val store = fixture.store
+        store.refreshStatusAndData()
+        store.openChat("group:fixture")
+        val shown = store.uiState.value
+        val message = shown.messages.single()
+        assertEquals("Mina", shown.groupSenderLabel(message))
+        assertEquals("ACI:$id", message.senderName)
+        assertEquals(id, message.senderId)
+        assertEquals("Signal contact", shown.groupSenderLabel(message.copy(senderId = "pni:$id")))
+        assertEquals("Signal contact", shown.groupSenderLabel(message.copy(senderId = "bbbbbbbb-1111-4222-8333-bbbbbbbbbbbb")))
+        assertEquals("Ada", shown.groupSenderLabel(message.copy(senderName = "Ada")))
+        assertEquals("+14155550101", shown.groupSenderLabel(message.copy(senderName = "+14155550101")))
+        assertEquals("Signal contact", shown.copy(listCurrent = false).groupSenderLabel(message))
+        val direct = shown.chats.single { !it.isGroup }
+        val plain = shown.copy(chats = shown.chats.map { it.copy(nativeUniqueDirectName = false) })
+        assertEquals("Signal contact", plain.groupSenderLabel(message))
+        val conflict = shown.copy(chats = shown.chats + direct.copy(id = id))
+        assertEquals("Signal contact", conflict.groupSenderLabel(message))
+        fixture.rows = group
+        store.refreshChats()
+        assertTrue(store.uiState.value.chatsById.containsKey("aci:$id"))
+        assertEquals("Signal contact", store.uiState.value.groupSenderLabel(message))
+        fixture.rows = "$group,$peer"
+        store.refreshChats()
+        assertEquals("Mina", store.uiState.value.groupSenderLabel(message))
+        fixture.revision++
+        store.refreshStatusAndData()
+        assertEquals("Signal contact", store.uiState.value.groupSenderLabel(message))
+    }
+
     // spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread"
     @Test
     fun listedReadsUseOnlyMatchingPositivePreviewIdsInTheDisplayedSearchAndKeepLaterArrivals() = runTest {
