@@ -1321,6 +1321,7 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.preparedReview(clock, withRemove, prepared.replace(detail, longest.replace("x ", "xx "))));
     }
 
+    // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
     @Test public void admitsOnlyTheFixedTimerActionsAlongsideClockNavigation() {
         var policy = AlphaSuitePolicy.defaults();
         var clock = new ThinNotesObservation.Profile(policy.ruleForView("Clock"), ThinNotesObservation.APP_ACTION);
@@ -1365,6 +1366,9 @@ public final class AlphaSuitePolicyTest {
         assertEquals(List.of("Timers", "New timer", "Pause timer in row 1", "Pause timer in row 2", "Resume timer in row 3"),
             rows.controls().stream().map(ThinNotesObservation.Control::label).toList());
         assertNotNull(ThinNotesObservation.offer(clock, template.formatted(first + "," + second + "," + resume)));
+        assertNotNull(ThinNotesObservation.offer(clock, template.formatted(pause + "," + resumeThird)));
+        assertNull(ThinNotesObservation.offer(clock, template.formatted(pause + "," + second)));
+        assertNull(ThinNotesObservation.offer(clock, template.formatted(resumeThird + "," + pause.replace("Pause", "Resume"))));
         assertNotNull(ThinNotesObservation.offer(clock, numbered.replace("row 3", "row 16")));
         assertNull(ThinNotesObservation.offer(clock, numbered.replace("row 3", "row 17")));
         assertNull(ThinNotesObservation.offer(clock, numbered.replace("row 3", "row 2")));

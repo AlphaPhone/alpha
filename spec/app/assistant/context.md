@@ -1077,6 +1077,15 @@ confirms the redrawn choice. With **Snooze duration** open, only its visible
 minute choices and close button are available. The selection returns to
 the same unsaved draft. None of these presses schedules an alarm.
 
+On native Clock's Timers page, **Pause** names the only running timer
+and **Resume** names the only paused one. With several in the same state,
+**Pause timer in row 2** uses the position in the full list. Clock
+requires the entire row and its button to be visible and stationary.
+An expired timer, a changed row or an open draft retires the offer.
+Clock confirms the saved change on the redrawn row. Names, times and
+identifiers stay off the offer. Starting, resetting or deleting a timer
+stays with the owner.
+
 Native Contacts distinguishes the visible phone and email type
 choices on a new contact, including **Phone Work** and **Email Work**.
 Each group reports its selected type. A press changes only its own group

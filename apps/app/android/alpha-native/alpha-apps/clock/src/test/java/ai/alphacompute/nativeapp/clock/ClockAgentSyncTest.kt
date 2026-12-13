@@ -579,9 +579,10 @@ class ClockAgentSyncTest {
         assertNotNull(store.uiState.value.statusBanner)
     }
 
+    // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
     @Test
     fun localTimerAlarmAndWorldMutationsPushToAgentRoutes() = runTest {
-        val nowMs = 1_765_240_000_000L
+        var nowMs = 1_765_240_000_000L
         val remoteTimers = LinkedHashMap<String, String>()
         val remoteAlarms = LinkedHashMap<String, String>()
         val remoteWorld = LinkedHashMap<String, String>()
@@ -597,7 +598,10 @@ class ClockAgentSyncTest {
                 frame.method == "PATCH" && frame.path.startsWith(ClockApiRoutes.TIMERS + "/") -> {
                     val id = frame.path.removePrefix(ClockApiRoutes.TIMERS + "/")
                     val left = if (body.contains("\"pause\"")) 180000 else 240000
-                    remoteTimers[id] = """{"id":"$id","label":"Eggs","durationMs":180000,"remainingMs":$left,"status":"paused","startedAtMs":null,"endAtMs":null,"ringStartedAtMs":null,"revision":2,"updatedAtMs":$nowMs}"""
+                    val state = if (body.contains("\"resume\"")) {
+                        """"status":"running","startedAtMs":$nowMs,"endAtMs":${nowMs + left}"""
+                    } else """"status":"paused","startedAtMs":null,"endAtMs":null"""
+                    remoteTimers[id] = """{"id":"$id","label":"Eggs","durationMs":180000,"remainingMs":$left,$state,"ringStartedAtMs":null,"revision":$version,"updatedAtMs":$nowMs}"""
                 }
                 frame.method == "DELETE" && frame.path.startsWith(ClockApiRoutes.TIMERS + "/") -> {
                     val id = frame.path.removePrefix(ClockApiRoutes.TIMERS + "/")
@@ -647,7 +651,10 @@ class ClockAgentSyncTest {
         assertEquals(ClockApiRoutes.TIMERS, probe.requests.last().path)
 
         assertTrue(store.pauseTimer(timer.id))
+        val paused = store.uiState.value.overview
+        nowMs += 1_000L
         assertTrue(store.pushSyncEvent(events.last()))
+        assertEquals(paused, store.uiState.value.overview)
         assertEquals("PATCH", probe.requests.last().method)
         assertEquals(ClockApiRoutes.timer(timer.id), probe.requests.last().path)
         assertTrue(probe.requests.last().bodyJson.orEmpty().contains("\"pause\""))
@@ -657,6 +664,21 @@ class ClockAgentSyncTest {
         assertTrue(probe.requests.last().bodyJson.orEmpty().contains("\"add_time\""))
         assertEquals(180_000L, store.uiState.value.timers.single().durationMs)
         assertEquals(240_000L, store.uiState.value.timers.single().remainingMs)
+
+        val teaCreated = nowMs - 500L
+        remoteTimers["tea"] = """{"id":"tea","durationMs":60000,"status":"paused","remainingMs":60000,"updatedAtMs":$teaCreated}"""
+        assertTrue(store.syncWithAgent())
+        assertEquals(
+            listOf("tea" to teaCreated, timer.id to timer.createdAtMs),
+            store.uiState.value.timers.map { it.id to it.createdAtMs },
+        )
+        nowMs += 1_000L
+        assertTrue(store.resumeTimer(timer.id))
+        val resumed = store.uiState.value.overview
+        assertTrue(store.pushSyncEvent(events.last()))
+        assertEquals(resumed, store.uiState.value.overview)
+        assertTrue(store.syncWithAgent())
+        assertEquals(resumed, store.uiState.value.overview)
 
         assertTrue(store.deleteTimer(timer.id))
         assertTrue(store.pushSyncEvent(events.last()))

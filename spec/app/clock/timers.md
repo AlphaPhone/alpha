@@ -9,16 +9,24 @@ restart recovery, and sync with the resident agent.
 > As the owner, I want to start multiple countdown timers at once, pause or
 > resume them, add a minute at any time, and stop a ringing timer cleanly.
 
-In the packaged Clock renderer, Ask Alpha can open Timers and its custom
-timer draft, fill Hours, Minutes and Seconds by their labels, fill Timer
-label, and go back to Timers. The owner starts the timer. Ask Alpha can
+Ask Alpha can open Timers and its custom timer draft, fill Timer label,
+and go back to Timers. It can fill Hours, Minutes and Seconds by their
+labels in packaged Clock and press the time steppers in native Clock.
+The owner starts the timer. In both versions Ask Alpha can
 press **Pause** for the only running timer and **Resume** for the only
 paused timer when their rows are fully visible. With several timers in the
 same state, use **Pause timer in row 2** or **Resume timer in row 2**, using
 their positions in the full displayed timer order. Scrolling keeps those
 positions. Clock rechecks that the same row is fully visible in the same
 position before acting and confirms when it shows the requested state.
-The offer keeps timer titles and countdown values on the phone.
+The offer keeps timer titles and countdown values on the phone. In
+native Clock, the countdown advancing keeps the same offer until the
+timer expires. A sync acknowledgement keeps an existing timer's creation
+time so that pausing or resuming it does not move it to the top of the
+list. A changed endpoint, status, row order or visible control
+retires it. **Resume** cannot start an idle timer. Clock confirms the
+new state on the same row after saving it and redrawing the opposite
+control.
 
 ### Timers are bounded and keep positive durations, non-negative remaining times, and coherent endpoints
 

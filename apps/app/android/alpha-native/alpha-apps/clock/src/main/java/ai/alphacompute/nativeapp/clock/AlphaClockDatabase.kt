@@ -147,10 +147,10 @@ class SqliteClockPersistence private constructor(
     }
 
     // spec/app/clock/alarms.md, "Editing an alarm replaces its wall settings, clears ringing or snooze state, and bumps its revision"
-    override fun commitAlarm(id: String, edit: ClockPersistence.() -> Boolean): Boolean {
+    override fun commitRecord(id: String, kind: RingingAlert.Kind, edit: ClockPersistence.() -> Boolean): Boolean {
         return access {
             dbHelper.writableDatabase.transaction {
-                val row = SqliteClockPersistence(dbHelper, id, RingingAlert.Kind.ALARM)
+                val row = SqliteClockPersistence(dbHelper, id, kind)
                 if (!row.edit()) return false
                 true
             }

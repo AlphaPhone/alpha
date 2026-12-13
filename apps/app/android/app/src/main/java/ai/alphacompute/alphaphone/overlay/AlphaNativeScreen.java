@@ -861,7 +861,7 @@ final class AlphaNativeScreen {
             Set<Set<String>> selectedGroups = new HashSet<>();
             Set<Control> seen = new HashSet<>();
             boolean expandedRecent = false;
-            var alarmRows = NATIVE_CLOCK.equals(activity) ? new ThinNotesObservation.ClockRows() : null;
+            var clockRows = NATIVE_CLOCK.equals(activity) ? new ThinNotesObservation.ClockRows() : null;
             boolean cityResult = false;
             boolean reminderRow = false;
             LocalDate earliestDate = null;
@@ -958,9 +958,12 @@ final class AlphaNativeScreen {
                 var recent = RecentPosition.parse(app, place, control);
                 boolean position = calendarDate || recent != null || opensNativeContactPosition(app, place, control)
                     || targetsNativeRow(app, place, control);
-                boolean alarmRow = alarmRows != null && "clock-alarms".equals(place) && "button".equals(control.role())
-                    && alarmRows.addAlarm(label);
-                if ((position || alarmRow ? extras.size() != 6 : !admitted(app, place, control)) || byControl.containsKey(control)) return null;
+                boolean clockRow = clockRows != null && "button".equals(control.role()) && switch (place) {
+                    case "clock-alarms" -> clockRows.addAlarm(label);
+                    case "clock-timer" -> clockRows.addTimer(label);
+                    default -> false;
+                };
+                if ((position || clockRow ? extras.size() != 6 : !admitted(app, place, control)) || byControl.containsKey(control)) return null;
                 if (position && NATIVE_CLOCK.equals(activity)) cityResult = true;
                 if (position && NATIVE_REMINDERS.equals(activity)) reminderRow = true;
                 if (recent != null) {
