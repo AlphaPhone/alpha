@@ -2353,16 +2353,22 @@ describe("on a phone", () => {
 });
 
 describe("in a browser", () => {
-  // spec/app/calendar/editor.md, "When the phone cannot keep the draft, a banner says so and Retry keeps it again"
-  it("retries the current Calendar fields after a failed write and resumes them after restart", async () => {
-    const { alpha, runtime, close, world } = await onBrowserCalendar();
+  async function savedNewEvent(title: string) {
+    const launched = await onBrowserCalendar();
+    const { alpha, runtime } = launched;
     await press("New event");
     await until(alpha, runtime, Editor, (s) => s.shown && s.form === "NewEvent" && s.receipts.status === "Loaded");
-    await fill("Title", "Earlier");
+    await fill("Title", title);
     await until(alpha, runtime, Editor, (s) => s.kept && s.titled);
     const editor = runtime.runSync(Editor);
     const { owner } = await runtime.runPromise(editor.get());
     const key = `alpha.calendar.form.${owner}`;
+    return { ...launched, editor, owner, key };
+  }
+
+  // spec/app/calendar/editor.md, "When the phone cannot keep the draft, a banner says so and Retry keeps it again"
+  it("retries the current Calendar fields after a failed write and resumes them after restart", async () => {
+    const { alpha, runtime, close, world, editor, owner, key } = await savedNewEvent("Earlier");
     const write = localStorage.setItem.bind(localStorage);
     let rejected = 0;
     const full = vi.spyOn(localStorage, "setItem").mockImplementation((name, value) => {
@@ -2403,14 +2409,7 @@ describe("in a browser", () => {
 
   // spec/app/calendar/editor.md, "When another copy replaced the kept draft, the owner keeps theirs or takes the other"
   it("Keep mine replaces the competing Calendar draft with the open form", async () => {
-    const { alpha, runtime, world } = await onBrowserCalendar();
-    await press("New event");
-    await until(alpha, runtime, Editor, (s) => s.shown && s.form === "NewEvent" && s.receipts.status === "Loaded");
-    await fill("Title", "Mine");
-    await until(alpha, runtime, Editor, (s) => s.kept && s.titled);
-    const editor = runtime.runSync(Editor);
-    const { owner } = await runtime.runPromise(editor.get());
-    const key = `alpha.calendar.form.${owner}`;
+    const { alpha, runtime, world, editor, key } = await savedNewEvent("Mine");
     localStorage.setItem(key, JSON.stringify({ ...blank(world.today, world.now), title: "Other copy" }));
     await drawn(() => runtime.runPromise(editor.send({ type: "replacedElsewhere" })));
     await press("Keep mine");
