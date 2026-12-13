@@ -658,6 +658,11 @@ message there (ui/maps/maps-screen.ts:600, 649, 727, 823, 838, 995). Save
 then keeps the pin under that name, as v119's applyName did
 (ui/maps/maps-screen.ts:880-893).
 
+On a native card that offers Rename, Ask Alpha can open the dialog
+and, after review, fill Place name or cancel. The name must have
+nonblank text on one line and fit the field's 300-character limit.
+Neither action applies a new name or saves the place.
+
 ```quint
 pure def isThePin(m: Maps): bool = m.place > 0 and m.place == m.pin
 

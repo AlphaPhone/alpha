@@ -1954,14 +1954,16 @@ public final class AlphaFloatingOverlayControllerTest {
         assertFalse(describedPhone.has("value"));
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test public void readsOnlyFixedPositionsForTheSignedNativeMessagesList() throws Exception {
         var messages = new ComponentName("ai.alphacompute.native.messages", "ai.alphacompute.nativeapp.messages.MessagesActivity");
         String list = "messages-list";
         String position = "Open conversation in position 1";
         var opener = nativeAction("messages", list, "button", position);
+        var conversations = nativeAction("messages", list, "button", "Load earlier conversations");
         var offer = AlphaNativeScreen.Offer.parse(messages, List.of(
             nativeAction("messages", list, "field", "Search messages"), opener,
-            nativeAction("messages", list, "button", "Open conversation in position 61")), 1);
+            nativeAction("messages", list, "button", "Open conversation in position 61"), conversations), 1);
         assertNotNull(offer);
         JSONObject observation = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, offer));
         var control = observation.getJSONObject("screen").getJSONArray("controls").getJSONObject(1);
@@ -1969,6 +1971,12 @@ public final class AlphaFloatingOverlayControllerTest {
         assertEquals("button", control.getString("role"));
         assertFalse(control.has("value"));
         assertFalse(control.has("consequence"));
+        var earlierList = observation.getJSONObject("screen").getJSONArray("controls").getJSONObject(3);
+        assertEquals("Load earlier conversations", earlierList.getString("label"));
+        assertFalse(earlierList.has("consequence"));
+        assertNull(AlphaNativeScreen.Offer.parse(messages, List.of(nativeAction("messages", list, "button", "Load earlier messages")), 1));
+        conversations.getExtras().putString("sender", "private");
+        assertNull(AlphaNativeScreen.Offer.parse(messages, List.of(conversations), 1));
         for (String label : List.of("Open conversation in position 0", "Open conversation in position 01",
             "Open conversation in position 1000000000", "Open conversation in position 1 ", "Open conversation in position 1 private")) {
             assertNull(AlphaNativeScreen.Offer.parse(messages, List.of(nativeAction("messages", list, "button", label)), 1));
@@ -1981,15 +1989,23 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNull(AlphaNativeScreen.Offer.parse(messages, List.of(opener), 1));
 
         String thread = "messages-thread";
+        var earlier = nativeAction("messages", thread, "button", "Load earlier messages");
+        var goBack = nativeAction("messages", thread, "button", "Back");
         var opened = AlphaNativeScreen.Offer.parse(messages, List.of(
-            nativeAction("messages", thread, "button", "Back"), nativeAction("messages", thread, "button", "Attach"),
-            nativeAction("messages", thread, "field", "Text message")), 2);
+            goBack, nativeAction("messages", thread, "button", "Attach"),
+            nativeAction("messages", thread, "field", "Text message"), earlier), 2);
         assertNotNull(opened);
         JSONObject openedObservation = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, opened));
         var openedControls = openedObservation.getJSONObject("screen").getJSONArray("controls");
         assertEquals("destructive", openedControls.getJSONObject(0).getString("consequence"));
         assertFalse(openedControls.getJSONObject(1).has("consequence"));
         assertEquals("destructive", openedControls.getJSONObject(2).getString("consequence"));
+        assertEquals("Load earlier messages", openedControls.getJSONObject(3).getString("label"));
+        assertFalse(openedControls.getJSONObject(3).has("consequence"));
+        assertNull(AlphaNativeScreen.Offer.parse(messages, List.of(goBack,
+            nativeAction("messages", thread, "button", "Load earlier conversations")), 2));
+        earlier.getExtras().putString("thread", "private");
+        assertNull(AlphaNativeScreen.Offer.parse(messages, List.of(goBack, earlier), 2));
         var back = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", "00000000-0000-4000-8000-000000000001")
             .put("role", "button").put("label", "Back"));
         assertNotNull(back);
@@ -2589,8 +2605,8 @@ public final class AlphaFloatingOverlayControllerTest {
             nativeAction("telegram", layer, "button", "Send")), 2));
     }
 
-    // spec/app/maps/index.md, "Story: Move between the screen's modes"
-    @Test public void readsMountedMapResultsByPositionWithoutAcceptingAnAddressOrStartingNavigation() {
+    // spec/app/maps/index.md, "Story: Move between the screen's modes"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test public void readsMountedMapResultsByPositionWithoutAcceptingAnAddressOrStartingNavigation() throws Exception {
         var maps = new ComponentName("ai.alphacompute.native.maps", "ai.alphacompute.nativeapp.maps.MapsActivity");
         var search = nativeAction("maps", "maps-results", "field", "Search");
         var result = nativeAction("maps", "maps-results", "button", "Open result in position 61");
@@ -2602,6 +2618,42 @@ public final class AlphaFloatingOverlayControllerTest {
         }
         assertNull(AlphaNativeScreen.Offer.parse(maps, List.of(nativeAction("maps", "maps-main", "button", "Open result in position 61")), 3));
         assertNotNull(AlphaNativeScreen.Offer.parse(maps, List.of(nativeAction("maps", "maps-place-detail", "button", "Close place detail")), 4));
+        var rename = nativeAction("maps", "maps-place-detail", "button", "Rename");
+        var card = AlphaNativeScreen.Offer.parse(maps, List.of(rename), 4);
+        assertNotNull(card);
+        JSONObject metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, card));
+        assertFalse(metadata.getJSONObject("screen").getJSONArray("controls").getJSONObject(0).has("consequence"));
+        assertNull(AlphaNativeScreen.Offer.parse(maps, List.of(nativeAction("maps", "maps-results", "button", "Rename")), 4));
+
+        String layer = "maps-place-name";
+        var field = nativeAction("maps", layer, "field", "Place name");
+        var cancel = nativeAction("maps", layer, "button", "Cancel");
+        var dialog = AlphaNativeScreen.Offer.parse(maps, List.of(field, cancel), 5);
+        assertEquals("Rename place\n\nVisible controls include Place name, Cancel.", dialog.summary());
+        metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, dialog));
+        var controls = metadata.getJSONObject("screen").getJSONArray("controls");
+        for (int i = 0; i < controls.length(); i++) {
+            assertEquals("destructive", controls.getJSONObject(i).getString("consequence"));
+            assertFalse(controls.getJSONObject(i).has("value"));
+        }
+        var input = new JSONObject().put("lease", "00000000-0000-4000-8000-000000000001").put("role", "field").put("label", "Place name");
+        String name = " " + "a".repeat(298) + " ";
+        var fill = AlphaNativeScreen.Operation.parse(input.put("value", name));
+        assertNotNull(dialog.measured(fill));
+        assertTrue(fill.draftReviewDetail("maps", layer).contains(name));
+        for (String invalid : List.of("", "   ", "\u00a0", "one\ntwo", "one\ttwo", "a".repeat(301))) {
+            assertNull(dialog.measured(AlphaNativeScreen.Operation.parse(input.put("value", invalid))));
+        }
+        input.remove("value");
+        var discard = AlphaNativeScreen.Operation.parse(input.put("role", "button").put("label", "Cancel"));
+        assertNotNull(dialog.measured(discard));
+        assertTrue(discard.draftReviewDetail("maps", layer).contains("discards the unsaved name"));
+        assertNull(AlphaNativeScreen.Offer.parse(maps, List.of(field, cancel, rename), 5));
+        for (String label : List.of("Apply", "Rename", "Close place detail")) {
+            assertNull(AlphaNativeScreen.Offer.parse(maps, List.of(field, cancel, nativeAction("maps", layer, "button", label)), 5));
+        }
+        field.getExtras().putString("value", "private place");
+        assertNull(AlphaNativeScreen.Offer.parse(maps, List.of(field, cancel), 5));
     }
 
     @Test public void keepsNativePreviewCommandsBoundToTheirModeAndOwnerReview() throws Exception {
