@@ -205,8 +205,7 @@ internal object FilesTransfer {
                     if (committing) unsure.add(entry.id)
                     else failed[entry.id] = (problem as? Refused)?.reason ?: "Could not prepare item"
                 } finally {
-                    val cleanup = if (committing) created.take(1) else created.asReversed()
-                    for ((path, key) in cleanup) {
+                    for ((path, key) in created.asReversed()) {
                         runCatching {
                             if (path.toRealPath() == path && path.attrs().fileKey() == key) Files.delete(path)
                         }

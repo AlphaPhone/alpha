@@ -182,6 +182,7 @@ data class FilesUiState(
     val selectedInfoEntry: FileEntry? = null,
     val renameTarget: FileEntry? = null,
     val deleteTarget: FileEntry? = null,
+    val trashAction: FilesTrashAction = FilesTrashAction.TRASH,
     val newFolderDraft: NewFolderDraft? = null,
     val previewState: QuickPreviewState? = null,
     val isOpenDocumentMode: Boolean = false,
@@ -228,6 +229,10 @@ data class FilesUiState(
     internal val canChooseFiles: Boolean
         get() = !needsPermissionGate && !isOpenDocumentMode && !hasOwnerDialog && selectedInfoEntry == null &&
             previewState == null && section != FilesSection.TRASH && listing == FilesListing.READY
+
+    internal val retainSelectionOnResume: Boolean
+        get() = hasAllFilesAccess && listing == FilesListing.READY && !isOpenDocumentMode &&
+            (selection != null || deleteTarget != null)
 
     internal val canStartSelection: Boolean
         get() = canChooseFiles && selection == null && selectionEntries.isNotEmpty()
@@ -489,7 +494,7 @@ class FilesStore(
     }
 
     fun setStorageSummary(summary: StorageSummary?) {
-        _uiState.update { it.copy(storageSummary = summary) }
+        _uiState.update { if (it.retainSelectionOnResume) it else it.copy(storageSummary = summary) }
     }
 
     fun beginSelection(): Boolean {
@@ -525,7 +530,7 @@ class FilesStore(
         if (picked.any { rows[it.id] !== it || it.path.isNullOrBlank() }) return false
         if (operation == FilesSelectionOperation.MOVE && picked.any { !it.canWrite }) return false
         if (operation == FilesSelectionOperation.DELETE && !FilesTrash.eligible(shown)) return false
-        return _uiState.compareAndSet(shown, shown.copy(selectionOperation = operation, statusMessage = null))
+        return _uiState.compareAndSet(shown, shown.copy(selectionOperation = operation, trashAction = FilesTrashAction.TRASH, statusMessage = null))
     }
 
     fun closeSelectionOperation(shown: FilesUiState, problem: String? = null) {
@@ -535,13 +540,16 @@ class FilesStore(
 
     internal fun dismissTrash(shown: FilesUiState, problem: String? = null) {
         if (_uiState.value !== shown || !shown.reviewingTrash) return
-        _uiState.value = shown.copy(selectionOperation = null, deleteTarget = null, statusMessage = problem)
+        _uiState.value = shown.copy(selectionOperation = null, deleteTarget = null, trashAction = FilesTrashAction.TRASH, statusMessage = problem)
     }
 
     fun leaveSelection() {
         _uiState.update { state ->
-            if (state.selection == null) state
-            else state.copy(selection = null, selectionOperation = null, selectedInfoEntry = null, renameTarget = null, deleteTarget = null)
+            if (state.selection == null && state.deleteTarget == null) state
+            else state.copy(
+                selection = null, selectionOperation = null, selectedInfoEntry = null, renameTarget = null,
+                deleteTarget = null, trashAction = FilesTrashAction.TRASH,
+            )
         }
     }
 
@@ -748,7 +756,7 @@ class FilesStore(
     }
 
     fun openInfo(entry: FileEntry) {
-        _uiState.update { it.copy(selectedInfoEntry = entry, menu = null) }
+        _uiState.update { it.copy(selectedInfoEntry = entry, menu = null, statusMessage = null) }
     }
 
     fun closeInfo() {
@@ -764,11 +772,26 @@ class FilesStore(
     }
 
     fun openDeleteDialog(entry: FileEntry) {
-        _uiState.update { it.copy(selectedInfoEntry = null, menu = null, deleteTarget = entry) }
+        _uiState.update { state ->
+            state.copy(
+                selectedInfoEntry = null, menu = null, deleteTarget = entry,
+                trashAction = if (state.section == FilesSection.TRASH) FilesTrashAction.ERASE else FilesTrashAction.TRASH,
+            )
+        }
+    }
+
+    internal fun openRestoreDialog(entry: FileEntry) {
+        _uiState.update { state ->
+            if (state.section != FilesSection.TRASH || state.selectedInfoEntry !== entry || !FilesTrash.canManage(entry) ||
+                state.hasOwnerDialog || state.previewState != null || state.visibleEntries.none { it === entry }
+            ) state else state.copy(
+                selectedInfoEntry = null, menu = null, deleteTarget = entry, trashAction = FilesTrashAction.RESTORE,
+            )
+        }
     }
 
     fun closeDeleteDialog() {
-        _uiState.update { it.copy(deleteTarget = null) }
+        _uiState.update { it.copy(deleteTarget = null, trashAction = FilesTrashAction.TRASH) }
     }
 
     fun updateFolderName(name: String) {

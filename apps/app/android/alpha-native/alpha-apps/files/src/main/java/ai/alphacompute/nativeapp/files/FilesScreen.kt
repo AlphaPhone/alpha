@@ -268,6 +268,7 @@ fun FilesScreen(
     onConfirmRename: (FileEntry, String) -> Unit,
     onDismissRename: () -> Unit,
     onRequestDelete: (FileEntry) -> Unit,
+    onRequestRestore: (FileEntry) -> Unit,
     onConfirmDelete: (FileEntry) -> Unit,
     onDismissDelete: () -> Unit,
     onOpenNewFolder: () -> Unit,
@@ -318,8 +319,9 @@ fun FilesScreen(
             onConfirmRename = onConfirmRename,
             onDismissRename = onDismissRename,
             onRequestDelete = onRequestDelete,
+            onRequestRestore = onRequestRestore,
             onConfirmDelete = onConfirmDelete,
-            deleteReady = !selectionBusy && (uiState.section == FilesSection.TRASH || trashReady),
+            deleteReady = !selectionBusy && trashReady,
             onDismissDelete = onDismissDelete,
             onFolderNameChange = onFolderNameChange,
             onConfirmNewFolder = onConfirmNewFolder,
@@ -424,28 +426,6 @@ fun FilesScreen(
                     )
                 }
 
-                uiState.statusMessage?.let { status ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 4.dp),
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = palette.iconWell,
-                            border = BorderStroke(1.dp, palette.border),
-                        ) {
-                            Text(
-                                text = status,
-                                color = palette.foreground,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                            )
-                        }
-                    }
-                }
-
                 if (atHome && marked == null) {
                     FilesHomeContent(
                         palette = palette,
@@ -473,6 +453,30 @@ fun FilesScreen(
                             )
                         }
                     }
+                }
+            }
+        }
+        uiState.statusMessage?.let { status ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = if (marked == null) DockBottomClearance else DockBottomClearance + 88.dp),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = palette.iconWell,
+                    border = BorderStroke(1.dp, palette.border),
+                ) {
+                    Text(
+                        text = status,
+                        color = palette.foreground,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    )
                 }
             }
         }
@@ -517,8 +521,9 @@ fun FilesScreen(
         onConfirmRename = onConfirmRename,
         onDismissRename = onDismissRename,
         onRequestDelete = onRequestDelete,
+        onRequestRestore = onRequestRestore,
         onConfirmDelete = onConfirmDelete,
-        deleteReady = !selectionBusy && (uiState.section == FilesSection.TRASH || trashReady),
+        deleteReady = !selectionBusy && trashReady,
         onDismissDelete = onDismissDelete,
         onFolderNameChange = onFolderNameChange,
         onConfirmNewFolder = onConfirmNewFolder,
@@ -663,7 +668,7 @@ private fun FilesDestinationDialog(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            error = "Can’t open this folder"
+            error = "Can't open this folder"
         }
     }
     val candidate = name
@@ -695,7 +700,7 @@ private fun FilesDestinationDialog(
                     scope.launch {
                         try {
                             val folder = create(destination, candidate.trim())
-                            if (folder == null) error = "Couldn’t create the folder" else path = folder
+                            if (folder == null) error = "Couldn't create the folder" else path = folder
                         } finally {
                             creating = false
                         }
@@ -1837,6 +1842,7 @@ private fun RenderFilesDialogs(
     onConfirmRename: (FileEntry, String) -> Unit,
     onDismissRename: () -> Unit,
     onRequestDelete: (FileEntry) -> Unit,
+    onRequestRestore: (FileEntry) -> Unit,
     onConfirmDelete: (FileEntry) -> Unit,
     deleteReady: Boolean,
     onDismissDelete: () -> Unit,
@@ -1862,6 +1868,8 @@ private fun RenderFilesDialogs(
                 onOpenExternal = { onOpenExternal(infoEntry) },
                 onShare = { onShare(infoEntry) },
                 onRename = { onRequestRename(infoEntry) },
+                inTrash = uiState.section == FilesSection.TRASH && !uiState.atHome,
+                onRestore = { onRequestRestore(infoEntry) },
                 onDelete = { onRequestDelete(infoEntry) },
                 onClose = onCloseInfo,
             )
@@ -1881,7 +1889,7 @@ private fun RenderFilesDialogs(
         DeleteEntryDialog(
             palette = palette,
             entry = target,
-            permanent = uiState.section == FilesSection.TRASH,
+            action = uiState.trashAction,
             ready = deleteReady,
             onConfirm = { onConfirmDelete(target) },
             onDismiss = onDismissDelete,
@@ -1909,6 +1917,8 @@ private fun FileInfoSheetContent(
     onOpenExternal: () -> Unit,
     onShare: () -> Unit,
     onRename: () -> Unit,
+    inTrash: Boolean,
+    onRestore: () -> Unit,
     onDelete: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -1957,44 +1967,57 @@ private fun FileInfoSheetContent(
             modifier = Modifier.padding(vertical = 14.dp),
         )
 
-        if (!isAlreadyPreviewing && FilesOrganizer.supportsBuiltInPreview(entry)) {
-            SheetActionRow(
-                palette = palette,
-                icon = Icons.Rounded.Visibility,
-                label = FILES_PREVIEW_LABEL,
-                onClick = onPreview,
-            )
-        }
-        if (!entry.isDirectory) {
-            SheetActionRow(
-                palette = palette,
-                icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                label = "Open in another app",
-                onClick = onOpenExternal,
-            )
-            SheetActionRow(
-                palette = palette,
-                icon = Icons.Rounded.Share,
-                label = FILES_SHARE_LABEL,
-                onClick = onShare,
-            )
-        }
-        if (entry.canWrite) {
-            SheetActionRow(
-                palette = palette,
-                icon = Icons.Rounded.DriveFileRenameOutline,
-                label = FILES_RENAME_LABEL,
-                onClick = onRename,
-            )
-        }
-        if (entry.canWrite && !entry.isDirectory) {
-            SheetActionRow(
-                palette = palette,
-                icon = Icons.Rounded.DeleteOutline,
-                label = FILES_DELETE_LABEL,
-                destructive = true,
-                onClick = onDelete,
-            )
+        if (inTrash) {
+            if (FilesTrash.canManage(entry)) {
+                SheetActionRow(
+                    palette = palette, icon = Icons.Rounded.Refresh,
+                    label = "Restore", onClick = onRestore,
+                )
+                SheetActionRow(
+                    palette = palette, icon = Icons.Rounded.DeleteOutline,
+                    label = "Delete forever", destructive = true, onClick = onDelete,
+                )
+            }
+        } else {
+            if (!isAlreadyPreviewing && FilesOrganizer.supportsBuiltInPreview(entry)) {
+                SheetActionRow(
+                    palette = palette,
+                    icon = Icons.Rounded.Visibility,
+                    label = FILES_PREVIEW_LABEL,
+                    onClick = onPreview,
+                )
+            }
+            if (!entry.isDirectory) {
+                SheetActionRow(
+                    palette = palette,
+                    icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                    label = "Open in another app",
+                    onClick = onOpenExternal,
+                )
+                SheetActionRow(
+                    palette = palette,
+                    icon = Icons.Rounded.Share,
+                    label = FILES_SHARE_LABEL,
+                    onClick = onShare,
+                )
+            }
+            if (entry.canWrite) {
+                SheetActionRow(
+                    palette = palette,
+                    icon = Icons.Rounded.DriveFileRenameOutline,
+                    label = FILES_RENAME_LABEL,
+                    onClick = onRename,
+                )
+            }
+            if (entry.canWrite && !entry.isDirectory) {
+                SheetActionRow(
+                    palette = palette,
+                    icon = Icons.Rounded.DeleteOutline,
+                    label = FILES_DELETE_LABEL,
+                    destructive = true,
+                    onClick = onDelete,
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -2663,18 +2686,26 @@ private fun NewFolderDialog(
 private fun DeleteEntryDialog(
     palette: FilesPalette,
     entry: FileEntry,
-    permanent: Boolean,
+    action: FilesTrashAction,
     ready: Boolean,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     FilesCardDialog(
         palette = palette,
-        title = if (permanent) "Delete forever?" else "Move to Trash?",
+        title = when (action) {
+            FilesTrashAction.TRASH -> "Move to Trash?"
+            FilesTrashAction.RESTORE -> "Restore file?"
+            FilesTrashAction.ERASE -> "Delete forever?"
+        },
         message = entry.name,
-        confirmLabel = FILES_DELETE_LABEL,
+        confirmLabel = when (action) {
+            FilesTrashAction.TRASH -> FILES_DELETE_LABEL
+            FilesTrashAction.RESTORE -> "Restore"
+            FilesTrashAction.ERASE -> "Delete forever"
+        },
         confirmEnabled = ready,
-        destructive = true,
+        destructive = action != FilesTrashAction.RESTORE,
         onDismiss = onDismiss,
         onConfirm = onConfirm,
     )

@@ -414,7 +414,7 @@ object AndroidFilesRepository {
 
     private fun loadTrash(context: Context): List<FileEntry> {
         val merged = LinkedHashMap<String, FileEntry>()
-        for (entry in queryTrashedFiles(context, limit = 200)) {
+        for (entry in queryTrashedFiles(context)) {
             merged[entry.uriString ?: entry.path ?: entry.id] = entry
         }
         val externalRoot = runCatching { Environment.getExternalStorageDirectory() }.getOrNull()
@@ -436,7 +436,7 @@ object AndroidFilesRepository {
     }
 
     @Suppress("DEPRECATION")
-    private fun queryTrashedFiles(context: Context, limit: Int): List<FileEntry> {
+    private fun queryTrashedFiles(context: Context): List<FileEntry> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptyList()
         val collection = MediaStore.Files.getContentUri("external")
         val projection = arrayOf(
@@ -447,6 +447,9 @@ object AndroidFilesRepository {
             MediaStore.MediaColumns.DATE_MODIFIED,
             MediaStore.MediaColumns.DATA,
             MediaStore.MediaColumns.RELATIVE_PATH,
+            MediaStore.MediaColumns.VOLUME_NAME,
+            MediaStore.MediaColumns.GENERATION_ADDED,
+            MediaStore.MediaColumns.GENERATION_MODIFIED,
         )
         val queryArgs = Bundle().apply {
             putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_ONLY)
@@ -464,7 +467,10 @@ object AndroidFilesRepository {
                 val dataIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
                 val relIdx = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
 
-                while (cursor.moveToNext() && results.size < limit) {
+                val volumeIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.VOLUME_NAME)
+                val addedIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.GENERATION_ADDED)
+                val generationIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.GENERATION_MODIFIED)
+                while (cursor.moveToNext()) {
                     val id = cursor.getLong(idIdx)
                     val rawName = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
                     val cleanName = stripTrashedPrefix(rawName)
@@ -475,10 +481,13 @@ object AndroidFilesRepository {
                     val relPath = if (relIdx >= 0) cursor.getString(relIdx) else null
                     val rawMime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
                     val mime = FilesOrganizer.inferMimeType(cleanName, rawMime)
-                    val contentUri = ContentUris.withAppendedId(collection, id)
+                    val volume = cursor.getString(volumeIdx)?.takeIf { it.isNotBlank() } ?: continue
+                    val contentUri = ContentUris.withAppendedId(MediaStore.Files.getContentUri(volume), id)
+                    val added = cursor.getLong(addedIdx)
+                    val generation = cursor.getLong(generationIdx)
 
                     results += FileEntry(
-                        id = "ms-trash:$contentUri",
+                        id = "ms-trash:$contentUri@$added:$generation",
                         name = cleanName,
                         path = rawPath?.takeIf { it.isNotBlank() } ?: relPath?.let { "$it$cleanName" },
                         uriString = contentUri.toString(),

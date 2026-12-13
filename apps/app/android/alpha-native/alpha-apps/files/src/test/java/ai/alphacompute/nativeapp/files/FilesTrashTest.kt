@@ -23,7 +23,7 @@ class FilesTrashTest {
     private fun target(item: FileEntry, id: Long, inode: Long = id, generation: Long = 3): FilesTrashTarget {
         val path = requireNotNull(item.path)
         val file = FilesReviewedEntry(path, item, FilesEntryIdentity(1, inode, 12, 5, 123, 5, 123))
-        val row = FilesTrashRow(id, generation, path, 12, 5, FileColumns.MEDIA_TYPE_DOCUMENT, download = true)
+        val row = FilesTrashRow(id, generation, path, 12, 5, FileColumns.MEDIA_TYPE_DOCUMENT, download = true, added = 1)
         return FilesTrashTarget(item, file, row)
     }
 
@@ -153,26 +153,162 @@ class FilesTrashTest {
         assertFalse(confirmed.claim(review()))
     }
 
+    private fun trashed(row: FilesTrashRow): FilesTrashRow = row.copy(
+        path = "$root/Download/.trashed-100-${row.path.substringAfterLast('/')}",
+        generation = row.generation + 1,
+        trashed = true,
+    )
+
+    private fun trashEntry(row: FilesTrashRow): FileEntry {
+        val uri = "content://media/external_primary/file/${row.id}"
+        return first.copy(
+            id = "ms-trash:$uri@${row.added}:${row.generation}", uriString = uri,
+            path = row.path, isMediaStore = true, lastModifiedMs = row.modifiedSeconds * 1000,
+        )
+    }
+
+    private fun manage(
+        action: FilesTrashAction,
+        row: FilesTrashRow = trashed(target(first, 1).row),
+        state: FilesUiState? = null,
+    ): FilesTrashReview {
+        val item = state?.deleteTarget ?: trashEntry(row)
+        val frozen = state ?: shown.copy(
+            section = FilesSection.TRASH, selectionOperation = null, selection = null,
+            entries = listOf(item), deleteTarget = item, trashAction = action,
+        )
+        return FilesTrashReview(frozen, "v1", listOf(FilesTrashTarget(item, target(item, row.id).file, row)), action)
+    }
+
     // spec/app/files/trash.md, "Only items the phone confirmed are reported done, and only items the job asked about"
     @Test
-    fun anApprovalAloneDoesNotProveThatAllRequestedItemsAreVisibleInTrash() {
-        fun trashed(item: FileEntry, id: Long): FileEntry {
-            val uri = "content://media/external/file/$id"
-            return item.copy(
-                id = "ms-trash:$uri", uriString = uri, isMediaStore = true,
-                path = "$root/Download/.trashed-100-${item.name}",
-            )
-        }
+    fun aPauseRetainsThePickerButStoppingOrRevokingAccessRetiresEveryConfirmation() {
+        val model = FilesStore(shown.copy(selectionOperation = FilesSelectionOperation.MOVE))
+        val open = model.uiState.value
+        assertTrue(open.retainSelectionOnResume)
+        model.setStorageSummary(StorageSummary(1000, 600))
+        assertTrue(open === model.uiState.value)
+        model.leaveSelection()
+        assertFalse(model.uiState.value.retainSelectionOnResume)
+        val trash = manage(FilesTrashAction.ERASE)
+        val target = requireNotNull(trash.shown.deleteTarget)
+        val store = FilesStore(trash.shown.copy(deleteTarget = null, trashAction = FilesTrashAction.TRASH))
+        store.openInfo(target)
+        store.openRestoreDialog(target.copy())
+        assertNull(store.uiState.value.deleteTarget)
+        store.openRestoreDialog(target)
+        assertEquals(FilesTrashAction.RESTORE, store.uiState.value.trashAction)
+        assertTrue(store.uiState.value.retainSelectionOnResume)
+        store.closeDeleteDialog()
+        store.openInfo(target)
+        store.openDeleteDialog(target)
+        assertEquals(FilesTrashAction.ERASE, store.uiState.value.trashAction)
+        store.leaveSelection()
+        assertNull(store.uiState.value.deleteTarget)
+        assertEquals(FilesTrashAction.TRASH, store.uiState.value.trashAction)
+        store.openInfo(target)
+        store.openRestoreDialog(target)
+        assertTrue(store.setPermissions(false, emptySet(), reselected = false))
+        assertFalse(store.uiState.value.retainSelectionOnResume)
+        assertNull(store.uiState.value.deleteTarget)
+    }
+
+    // spec/app/files/trash.md, "Only items the phone confirmed are reported done, and only items the job asked about"
+    @Test
+    fun verificationBindsOnlyTheRequestedIdsRegardlessOfOtherTrashRows() {
         val receipt = review()
-        val one = trashed(first, 1)
-        val two = trashed(second, 2)
+        val one = trashed(receipt.targets[0].row)
+        val two = trashed(receipt.targets[1].row)
         val both = listOf(two, one)
-        assertFalse(receipt.visibleInTrash("v1", both))
+        assertFalse(receipt.verifiedRows("v1", both))
         assertTrue(receipt.claim(review()))
-        assertFalse(receipt.visibleInTrash("v1", listOf(one)))
-        assertFalse(receipt.visibleInTrash("v1", listOf(one, two.copy(path = "$root/Documents/second.pdf"))))
-        assertFalse(receipt.visibleInTrash("v1", listOf(one, trashed(second, 3))))
-        assertFalse(receipt.visibleInTrash("v2", both))
-        assertTrue(receipt.visibleInTrash("v1", both))
+        assertFalse(receipt.verifiedRows("v1", listOf(one)))
+        assertFalse(receipt.verifiedRows("v1", listOf(one, two.copy(path = "$root/Documents/.trashed-100-second.pdf"))))
+        assertFalse(receipt.verifiedRows("v1", listOf(one, two.copy(id = 3))))
+        assertFalse(receipt.verifiedRows("v1", listOf(one, two.copy(added = 4))))
+        assertFalse(receipt.verifiedRows("v1", listOf(one, two.copy(trashed = false))))
+        assertFalse(receipt.verifiedRows("v1", listOf(one, two.copy(generation = 3))))
+        assertFalse(receipt.verifiedRows("v2", both))
+        val ids = FilesTrash.requestedIds(listOf(1L, 2L))!!.toList()
+        val unrelated = (3L..1003L).map { one.copy(id = it) }
+        assertTrue(receipt.verifiedRows("v1", (unrelated + both).filter { it.id.toString() in ids }))
+        assertNull(FilesTrash.requestedIds(emptyList()))
+        assertNull(FilesTrash.requestedIds(listOf(0L)))
+        assertNull(FilesTrash.requestedIds(listOf(1L, 1L)))
+        assertNull(FilesTrash.requestedIds((1L..201L).toList()))
+    }
+
+    // spec/app/files/trash.md, "Confirming erases exactly the entries shown"
+    @Test
+    fun eraseRequiresCurrentIndexedPrimaryItemAndOneSuccessfulConditionalWrite() {
+        val confirmed = manage(FilesTrashAction.ERASE)
+        val row = confirmed.targets.single().row
+        val item = confirmed.entries.single()
+        assertTrue(confirmed.matches(confirmed.shown))
+        assertTrue(row.matchesTrash(item, root))
+        assertFalse(row.copy(generation = 99).matchesTrash(item, root))
+        assertFalse(row.copy(trashed = false).matchesTrash(item, root))
+        assertFalse(row.matchesTrash(item.copy(path = first.path), root))
+        assertFalse(row.matchesTrash(item.copy(name = "../escape"), root))
+        assertFalse(row.matchesTrash(item, "/storage/emulated/10"))
+        for (uri in listOf("content://media/external/file/1", "content://media/external_primary/file/1?extra=1",
+            "content://other/external_primary/file/1", "content://media/external_primary/downloads/1")) {
+            assertFalse(FilesTrash.canManage(item.copy(id = "ms-trash:$uri@1:4", uriString = uri)))
+        }
+        assertFalse(FilesTrash.canManage(first))
+        assertFalse(FilesTrash.canManage(item.copy(isDirectory = true)))
+        assertFalse(confirmed.claim(manage(FilesTrashAction.RESTORE, state = confirmed.shown)))
+        assertFalse(confirmed.claim(manage(FilesTrashAction.ERASE, state = confirmed.shown.copy())))
+        assertFalse(confirmed.recordWrite(1))
+        assertTrue(confirmed.claim(manage(FilesTrashAction.ERASE, state = confirmed.shown)))
+        assertFalse(confirmed.recordWrite(0))
+        assertFalse(confirmed.verifiedRows("v1", emptyList()))
+        assertTrue(confirmed.recordWrite(1))
+        assertFalse(confirmed.recordWrite(1))
+        assertFalse(confirmed.verifiedRows("v1", listOf(row.copy(trashed = false))))
+        assertFalse(confirmed.verifiedRows("v2", emptyList()))
+        assertTrue(confirmed.verifiedRows("v1", emptyList()))
+    }
+
+    @Test
+    fun mediaGrantDoesNotAuthorizeAnItemThatChangedOrWasRestoredDuringThePrompt() {
+        val media = trashed(target(first, 1).row.copy(mediaType = FileColumns.MEDIA_TYPE_IMAGE))
+        for (replacement in listOf(media.copy(generation = 5), media.copy(added = 3), media.copy(trashed = false))) {
+            val before = manage(FilesTrashAction.ERASE, media)
+            val same = manage(FilesTrashAction.ERASE, media, before.shown)
+            assertTrue(before.claim(same))
+            assertTrue(before.awaitGrant())
+            assertFalse(before.claimGranted(manage(FilesTrashAction.ERASE, replacement, before.shown)))
+            assertFalse(before.claimGranted(same))
+        }
+    }
+
+    // spec/app/files/trash.md, "The owner restores a listed item before its time, from a list read since the last job"
+    @Test
+    fun restoreRequiresOriginalVacantPathAndTheSameIndexedRowAfterwards() {
+        val restore = manage(FilesTrashAction.RESTORE)
+        val before = restore.targets.single().row
+        assertEquals(first.path, before.original(root))
+        assertNull(before.copy(path = "$root/../.trashed-100-first.txt").original(root))
+        assertNull(before.copy(path = "$root/.trashed-100-..").original(root))
+        assertTrue(restore.claim(manage(FilesTrashAction.RESTORE, state = restore.shown)))
+        val after = target(first, 1).row.copy(generation = 5)
+        assertFalse(restore.verifiedRows("v1", listOf(after)))
+        assertTrue(restore.recordWrite(1))
+        assertTrue(restore.verifiedRows("v1", listOf(after)))
+        assertFalse(restore.verifiedRows("v1", listOf(after.copy(path = "$root/Download/first (1).txt"))))
+        assertFalse(restore.verifiedRows("v1", listOf(before)))
+        assertFalse(restore.verifiedRows("v1", listOf(after.copy(added = 4))))
+        val directory = java.nio.file.Files.createTempDirectory("files-trash").toRealPath().toFile()
+        val occupied = directory.resolve("first.txt")
+        try {
+            assertTrue(FilesTrash.vacant(occupied))
+            occupied.writeText("existing fixture")
+            assertFalse(FilesTrash.vacant(occupied))
+            assertEquals("existing fixture", occupied.readText())
+        } finally {
+            occupied.delete()
+            directory.delete()
+        }
     }
 }

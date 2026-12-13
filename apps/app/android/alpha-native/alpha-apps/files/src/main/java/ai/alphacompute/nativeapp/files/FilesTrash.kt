@@ -2,7 +2,9 @@ package ai.alphacompute.nativeapp.files
 
 import android.app.PendingIntent
 import android.content.ContentProviderOperation
+import android.content.ContentResolver
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.os.Build
 import android.os.Environment
@@ -11,6 +13,8 @@ import android.provider.MediaStore
 import android.provider.MediaStore.Files.FileColumns
 import android.provider.MediaStore.MediaColumns
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -18,8 +22,36 @@ import kotlinx.coroutines.withContext
 
 private const val MAX_TRASH_SELECTION = 200
 
+enum class FilesTrashAction { TRASH, RESTORE, ERASE }
+
 internal val FilesUiState.reviewingTrash: Boolean
-    get() = selectionOperation == FilesSelectionOperation.DELETE || deleteTarget != null && section != FilesSection.TRASH
+    get() = selectionOperation == FilesSelectionOperation.DELETE ||
+        deleteTarget != null && (section != FilesSection.TRASH || FilesTrash.canManage(deleteTarget))
+
+private val primaryTrashUri = Regex("content://media/external_primary/file/([1-9][0-9]*)")
+private val trashPath = Regex("""[.]trashed-[0-9]+-(.+)""")
+
+private fun FileEntry.primaryTrashId(): Long? {
+    if (!isMediaStore || isDirectory || kind == FileKind.DIRECTORY || path.isNullOrBlank()) return null
+    val uri = uriString ?: return null
+    val row = primaryTrashUri.matchEntire(uri)?.groupValues?.get(1)?.toLongOrNull() ?: return null
+    if (trashPath.matchEntire(File(path).name)?.groupValues?.get(1) != name) return null
+    if (!id.startsWith("ms-trash:$uri@")) return null
+    val parts = id.removePrefix("ms-trash:$uri@").split(':')
+    if (parts.size != 2 || parts.any { (it.toLongOrNull() ?: 0) <= 0 }) return null
+    return row
+}
+
+private fun FilesUiState.reviewItems(action: FilesTrashAction): List<FileEntry>? {
+    if (action == FilesTrashAction.TRASH) return trashSelection()
+    val item = deleteTarget ?: return null
+    if (section != FilesSection.TRASH || isHomeScreen || isOpenDocumentMode || !hasAllFilesAccess ||
+        listing != FilesListing.READY || selection != null || selectionOperation != null || selectedInfoEntry != null ||
+        menu != null || renameTarget != null || isNewFolderDialogOpen || previewState != null ||
+        !FilesTrash.canManage(item) || visibleEntries.singleOrNull { it.id == item.id } !== item
+    ) return null
+    return listOf(item)
+}
 
 internal fun FilesUiState.trashSelection(): List<FileEntry>? {
     if (selectionOperation != null && selectionOperation != FilesSelectionOperation.DELETE) return null
@@ -53,15 +85,36 @@ internal data class FilesTrashRow(
     val modifiedSeconds: Long,
     val mediaType: Int,
     val download: Boolean,
+    val added: Long,
+    val trashed: Boolean = false,
 ) {
+    fun original(root: String): String? {
+        if (!trashed || added <= 0 || generation <= 0 || id <= 0 || !path.startsWith("$root/")) return null
+        val name = trashPath.matchEntire(File(path).name)?.groupValues?.get(1) ?: return null
+        val folder = path.substringBeforeLast('/')
+        val candidate = "$folder/$name"
+        val relative = candidate.removePrefix("$root/")
+        if (relative.split('/').any { it.startsWith('.') } || relative.substringBefore('/') == "Trash") return null
+        return candidate.takeIf { resolveFilesPath(root, relative) == candidate }
+    }
+
+    fun matchesTrash(item: FileEntry, root: String): Boolean {
+        val destination = original(root) ?: return false
+        return item.primaryTrashId() == id && item.id == "ms-trash:${item.uriString}@$added:$generation" &&
+            item.path == path && item.name == File(destination).name && item.sizeBytes == bytes &&
+            item.lastModifiedMs == modifiedSeconds * 1000
+    }
+
     fun matches(item: FileEntry, file: FilesReviewedEntry): Boolean {
-        if (id <= 0 || generation <= 0 || path != item.path || path != file.path || file.entry.isDirectory ||
+        if (trashed || id <= 0 || generation <= 0 || added <= 0 || path != item.path || path != file.path || file.entry.isDirectory ||
             item.name != file.entry.name || bytes != item.sizeBytes || bytes != file.entry.sizeBytes ||
             modifiedSeconds != file.entry.lastModifiedMs / 1000
         ) return false
         if (!item.isMediaStore) return item == file.entry
         if (item.lastModifiedMs != modifiedSeconds * 1000) return false
-        val base = "content://media/external"
+        val base = if (item.uriString?.startsWith("content://media/external_primary/") == true) {
+            "content://media/external_primary"
+        } else "content://media/external"
         return when (item.uriString) {
             "$base/file/$id" -> true
             "$base/downloads/$id" -> download
@@ -94,37 +147,55 @@ internal class FilesTrashReview(
     internal val shown: FilesUiState,
     internal val version: String,
     internal val targets: List<FilesTrashTarget>,
+    val action: FilesTrashAction = FilesTrashAction.TRASH,
 ) {
     val entries: List<FileEntry> = java.util.Collections.unmodifiableList(targets.map { it.item })
     private val consumed = AtomicBoolean()
+    private val awaitingGrant = AtomicBoolean()
+    private val applied = AtomicBoolean()
 
     fun matches(current: FilesUiState): Boolean {
-        if (current !== shown || !current.reviewingTrash) return false
-        val picked = current.trashSelection() ?: return false
+        if (current !== shown || current.trashAction != action || !current.reviewingTrash) return false
+        val picked = current.reviewItems(action) ?: return false
         return picked.size == entries.size && picked.indices.all { picked[it] === entries[it] }
     }
 
-    internal fun claim(fresh: FilesTrashReview): Boolean =
-        fresh.shown === shown && matches(shown) && version == fresh.version &&
+    private fun unchanged(fresh: FilesTrashReview): Boolean =
+        fresh.shown === shown && action == fresh.action && matches(shown) && version == fresh.version &&
             targets.size == fresh.targets.size && targets.indices.all { i ->
                 val before = targets[i]
                 val after = fresh.targets[i]
                 before.item === after.item && before.row == after.row && before.file.matches(after.file)
-            } && consumed.compareAndSet(false, true)
+            }
 
-    internal fun visibleInTrash(versionNow: String, trash: List<FileEntry>): Boolean {
+    internal fun claim(fresh: FilesTrashReview) = unchanged(fresh) && consumed.compareAndSet(false, true)
+    internal fun awaitGrant() = consumed.get() && action != FilesTrashAction.TRASH &&
+        targets.singleOrNull()?.row?.supportsMediaPrompt == true && awaitingGrant.compareAndSet(false, true)
+    internal fun claimGranted(fresh: FilesTrashReview) = awaitingGrant.compareAndSet(true, false) && unchanged(fresh)
+    internal fun recordWrite(count: Int): Boolean {
+        if (action == FilesTrashAction.TRASH || !consumed.get() || count != 1) return false
+        return applied.compareAndSet(false, true)
+    }
+
+    internal fun verifiedRows(versionNow: String, rows: List<FilesTrashRow>): Boolean {
         if (!consumed.get() || versionNow != version || targets.isEmpty()) return false
+        if (action == FilesTrashAction.ERASE) return applied.get() && rows.isEmpty()
+        if (action == FilesTrashAction.RESTORE && !applied.get()) return false
+        if (rows.size != targets.size) return false
         return targets.all { target ->
-            val uri = "content://media/external/file/${target.row.id}"
-            val found = trash.singleOrNull { it.uriString == uri } ?: return@all false
-            found.id == "ms-trash:$uri" && found.isMediaStore && !found.isDirectory &&
-                found.name == target.item.name && found.sizeBytes == target.item.sizeBytes &&
-                found.path?.substringBeforeLast('/') == target.row.path.substringBeforeLast('/')
+            val before = target.row
+            val after = rows.singleOrNull { it.id == before.id } ?: return@all false
+            before.added > 0 && after.added == before.added && after.generation > before.generation &&
+                after.bytes == before.bytes && after.mediaType == before.mediaType &&
+                if (action == FilesTrashAction.TRASH) after.original(shown.rootPath) == before.path
+                else !after.trashed && after.path == before.original(shown.rootPath)
         }
     }
 }
 
 internal object FilesTrash {
+    fun canManage(item: FileEntry) = item.primaryTrashId() != null
+
     fun eligible(shown: FilesUiState): Boolean =
         Build.VERSION.SDK_INT >= 30 && shown.trashSelection() != null
 
@@ -136,26 +207,35 @@ internal object FilesTrash {
         null
     }
 
-    suspend fun prepare(context: Context, shown: FilesUiState): FilesTrashReview? = safely {
-        if (Build.VERSION.SDK_INT < 30 || !shown.reviewingTrash ||
-            !Environment.isExternalStorageManager() || shown.rootPath != AndroidFilesRepository.externalRootPath()
-        ) return@safely null
-        val selection = shown.trashSelection() ?: return@safely null
+    private fun enabled(shown: FilesUiState) = Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager() &&
+        shown.rootPath == AndroidFilesRepository.externalRootPath()
+
+    suspend fun prepare(
+        context: Context,
+        shown: FilesUiState,
+        action: FilesTrashAction = FilesTrashAction.TRASH,
+    ): FilesTrashReview? = safely {
+        if (!enabled(shown) || action != shown.trashAction || !shown.reviewingTrash) return@safely null
+        val selection = shown.reviewItems(action) ?: return@safely null
         val version = MediaStore.getVersion(context, MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        val onlyTrash = Bundle().apply { putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_ONLY) }
-        val existing = context.contentResolver.query(
-            MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL), arrayOf(MediaColumns._ID), onlyTrash, null,
-        )?.use { it.count } ?: return@safely null
-        if (existing > MAX_TRASH_SELECTION - selection.size) return@safely null
         val seen = mutableSetOf<Long>()
         val targets = selection.map { item ->
             val path = item.path ?: return@safely null
             val file = AndroidFilesRepository.reviewEntry(path) ?: return@safely null
-            val row = lookup(context, path) ?: return@safely null
-            if (!seen.add(row.id) || !row.matches(item, file)) return@safely null
+            val row = if (action == FilesTrashAction.TRASH) {
+                lookup(context, path)?.takeIf { it.matches(item, file) }
+            } else {
+                val id = item.primaryTrashId() ?: return@safely null
+                readRows(context, listOf(id), MediaStore.MATCH_ONLY)?.singleOrNull()?.takeIf {
+                    it.matchesTrash(item, shown.rootPath) && !file.entry.isDirectory &&
+                        file.entry.sizeBytes == it.bytes && file.entry.lastModifiedMs / 1000 == it.modifiedSeconds
+                }
+            } ?: return@safely null
+            if (!seen.add(row.id)) return@safely null
             FilesTrashTarget(item, file, row)
         }
-        FilesTrashReview(shown, version, targets)
+        if (targets.any { it.row.supportsMediaPrompt } && targets.any { !it.row.supportsMediaPrompt }) return@safely null
+        FilesTrashReview(shown, version, targets, action)
     }
 
     sealed interface Submission {
@@ -166,11 +246,20 @@ internal object FilesTrash {
     @Suppress("DEPRECATION")
     suspend fun submit(context: Context, review: FilesTrashReview, current: () -> Boolean): Submission? {
         if (!current()) return null
-        val fresh = prepare(context, review.shown) ?: return null
+        val fresh = prepare(context, review.shown, review.action) ?: return null
         if (!current() || !review.claim(fresh)) return null
         return safely {
             if (Build.VERSION.SDK_INT < 30 || !Environment.isExternalStorageManager() || !current()) return@safely null
             val resolver = context.contentResolver
+            if (MediaStore.getVersion(context, MediaStore.VOLUME_EXTERNAL_PRIMARY) != review.version) return@safely null
+            if (review.action != FilesTrashAction.TRASH) {
+                val row = fresh.targets.single().row
+                if (row.supportsMediaPrompt) {
+                    val grant = MediaStore.createWriteRequest(resolver, listOf(row.requestUri()))
+                    return@safely if (current() && review.awaitGrant()) Submission.Consent(grant) else null
+                }
+                return@safely if (writeReviewed(context, review, current)) Submission.CheckTrash else null
+            }
             if (fresh.targets.all { it.row.supportsMediaPrompt }) {
                 val uris = fresh.targets.map { it.row.requestUri() }
                 return@safely Submission.Consent(MediaStore.createTrashRequest(resolver, uris, true))
@@ -195,32 +284,108 @@ internal object FilesTrash {
         }
     }
 
-    suspend fun verified(context: Context, review: FilesTrashReview): Boolean = safely {
-        if (Build.VERSION.SDK_INT < 30 || !Environment.isExternalStorageManager() ||
-            review.shown.rootPath != AndroidFilesRepository.externalRootPath()
-        ) return@safely false
-        val trash = AndroidFilesRepository.loadSection(context, FilesSection.TRASH, review.shown.rootPath)
-        review.visibleInTrash(MediaStore.getVersion(context, MediaStore.VOLUME_EXTERNAL_PRIMARY), trash)
-    } == true
+    suspend fun finishConsent(context: Context, review: FilesTrashReview, current: () -> Boolean): Boolean {
+        if (!current() || review.action == FilesTrashAction.TRASH) return false
+        val fresh = prepare(context, review.shown, review.action) ?: return false
+        if (!current() || !review.claimGranted(fresh)) return false
+        if (safely { writeReviewed(context, review, current) } != true) return false
+        return current() && verified(context, review)
+    }
 
     @Suppress("DEPRECATION")
-    private fun lookup(context: Context, path: String): FilesTrashRow? {
+    private fun writeReviewed(context: Context, review: FilesTrashReview, current: () -> Boolean): Boolean {
+        val target = review.targets.singleOrNull() ?: return false
+        val row = target.row
+        if (!enabled(review.shown) || !row.matchesTrash(target.item, review.shown.rootPath) || !current()) return false
+        val query = Bundle().apply {
+            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_ONLY)
+            putString(ContentResolver.QUERY_ARG_SQL_SELECTION,
+                "${MediaColumns._ID} = ? AND ${MediaColumns.DATA} = ? AND ${MediaColumns.GENERATION_ADDED} = ? AND " +
+                    "${MediaColumns.GENERATION_MODIFIED} = ? AND ${MediaColumns.IS_PENDING} = 0 AND ${MediaColumns.IS_TRASHED} = 1")
+            putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
+                arrayOf(row.id.toString(), row.path, row.added.toString(), row.generation.toString()))
+        }
+        val resolver = context.contentResolver
+        val uri = row.requestUri()
+        val latest = readRows(context, listOf(row.id), MediaStore.MATCH_ONLY)?.singleOrNull()
+        if (latest != row || MediaStore.getVersion(context, MediaStore.VOLUME_EXTERNAL_PRIMARY) != review.version) return false
+        if (review.action == FilesTrashAction.RESTORE) {
+            val destination = row.original(review.shown.rootPath)?.let(::File) ?: return false
+            if (!vacant(destination)) return false
+        }
+        if (!current() || !enabled(review.shown)) return false
+        val count = when (review.action) {
+            FilesTrashAction.RESTORE -> resolver.update(uri, ContentValues().apply { put(MediaColumns.IS_TRASHED, 0) }, query)
+            FilesTrashAction.ERASE -> resolver.delete(uri, query)
+            FilesTrashAction.TRASH -> return false
+        }
+        return review.recordWrite(count)
+    }
+
+    internal fun vacant(destination: File): Boolean {
+        val parent = destination.parentFile ?: return false
+        return parent.canonicalFile == parent.absoluteFile && parent.isDirectory &&
+            Files.notExists(destination.toPath(), LinkOption.NOFOLLOW_LINKS)
+    }
+
+    suspend fun verified(context: Context, review: FilesTrashReview): Boolean = safely {
+        if (!enabled(review.shown)) return@safely false
+        val mode = when (review.action) {
+            FilesTrashAction.TRASH -> MediaStore.MATCH_ONLY
+            FilesTrashAction.RESTORE -> MediaStore.MATCH_EXCLUDE
+            FilesTrashAction.ERASE -> MediaStore.MATCH_INCLUDE
+        }
+        val rows = readRows(context, review.targets.map { it.row.id }, mode) ?: return@safely false
+        review.verifiedRows(MediaStore.getVersion(context, MediaStore.VOLUME_EXTERNAL_PRIMARY), rows) && enabled(review.shown)
+    } == true
+
+    internal fun requestedIds(ids: List<Long>): Array<String>? =
+        ids.takeIf { it.size in 1..MAX_TRASH_SELECTION && it.all { id -> id > 0 } && it.distinct().size == it.size }
+            ?.map { it.toString() }?.toTypedArray()
+
+    private fun readRows(context: Context, ids: List<Long>, mode: Int): List<FilesTrashRow>? {
+        val args = requestedIds(ids) ?: return null
+        return queryRows(context, "${MediaColumns._ID} IN (${args.joinToString(",") { "?" }})", args, mode)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun lookup(context: Context, path: String): FilesTrashRow? =
+        queryRows(context, "${MediaColumns.DATA} = ?", arrayOf(path), MediaStore.MATCH_EXCLUDE)?.singleOrNull()
+
+    @Suppress("DEPRECATION")
+    private fun queryRows(context: Context, where: String, args: Array<String>, mode: Int): List<FilesTrashRow>? {
         val columns = arrayOf(
             MediaColumns._ID, MediaColumns.GENERATION_MODIFIED, MediaColumns.DATA, MediaColumns.SIZE,
             MediaColumns.DATE_MODIFIED, FileColumns.MEDIA_TYPE, MediaColumns.IS_DOWNLOAD, MediaColumns.DISPLAY_NAME,
+            MediaColumns.GENERATION_ADDED, MediaColumns.IS_TRASHED, MediaColumns.IS_PENDING, MediaColumns.VOLUME_NAME,
         )
+        val query = Bundle().apply {
+            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, mode)
+            putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+            putString(ContentResolver.QUERY_ARG_SQL_SELECTION, where)
+            putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, args)
+        }
         return context.contentResolver.query(
-            MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), columns,
-            "${MediaColumns.DATA} = ? AND ${MediaColumns.IS_PENDING} = 0 AND ${MediaColumns.IS_TRASHED} = 0",
-            arrayOf(path), null,
+            MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), columns, query, null,
         )?.use { cursor ->
-            if (cursor.count != 1 || !cursor.moveToFirst() || columns.indices.any { it != 6 && cursor.isNull(it) } ||
-                cursor.getString(7) != File(path).name
-            ) return@use null
-            FilesTrashRow(
-                cursor.getLong(0), cursor.getLong(1), cursor.getString(2), cursor.getLong(3),
-                cursor.getLong(4), cursor.getInt(5), !cursor.isNull(6) && cursor.getInt(6) == 1,
-            )
+            if (cursor.count > args.size) return@use null
+            val rows = mutableListOf<FilesTrashRow>()
+            while (cursor.moveToNext()) {
+                if (columns.indices.any { it != 6 && cursor.isNull(it) } || cursor.getInt(10) != 0 ||
+                    cursor.getString(11) != MediaStore.VOLUME_EXTERNAL_PRIMARY) return@use null
+                val path = cursor.getString(2)
+                val hidden = cursor.getInt(9) == 1
+                val name = cursor.getString(7)
+                val actual = File(path).name
+                if (name != actual && (!hidden || name != trashPath.matchEntire(actual)?.groupValues?.get(1))) return@use null
+                if (mode == MediaStore.MATCH_ONLY && !hidden || mode == MediaStore.MATCH_EXCLUDE && hidden) return@use null
+                rows += FilesTrashRow(
+                    cursor.getLong(0), cursor.getLong(1), path, cursor.getLong(3),
+                    cursor.getLong(4), cursor.getInt(5), !cursor.isNull(6) && cursor.getInt(6) == 1,
+                    cursor.getLong(8), hidden,
+                )
+            }
+            rows
         }
     }
 }
