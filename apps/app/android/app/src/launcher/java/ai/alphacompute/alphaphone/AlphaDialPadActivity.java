@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone;
 
+import ai.alphacompute.ipc.AlphaDialHandoff;
 import ai.eliza.plugins.phone.TelecomDial;
 import android.app.Activity;
 import android.content.Intent;
@@ -86,17 +87,37 @@ public final class AlphaDialPadActivity extends Activity {
   accept(intent);
  }
 
+ // spec/app/phone/index.md, "A number handed to Phone opens the keypad with it filled in, and never dials"
+ static String suppliedNumber(Intent intent) {
+  if (intent == null || !Intent.ACTION_DIAL.equals(intent.getAction())) return null;
+  Uri data = intent.getData();
+  if (data == null) return "";
+  if (!"tel".equalsIgnoreCase(data.getScheme()) || data.getEncodedFragment() != null) return null;
+  String part = data.getEncodedSchemeSpecificPart();
+  if (part == null || part.isEmpty()) return "";
+  String value = AlphaDialHandoff.fromEncodedPart(part);
+  return isCallable(value) ? value : null;
+ }
+
  private void accept(Intent intent) {
-  Uri data = intent == null ? null : intent.getData();
-  String supplied = data != null && "tel".equals(data.getScheme()) ? data.getSchemeSpecificPart() : "";
+  String supplied = suppliedNumber(intent);
   number.setText(supplied == null ? "" : supplied);
   number.setSelection(number.getText().length());
-  notice.setText("");
+  notice.setText(supplied == null ? "Couldn’t open this number. Check it and try again." : "");
+ }
+
+ private static boolean isCallable(String value) {
+  return value.matches("\\+?[0-9*#]+");
+ }
+
+ static String callableNumber(String typed) {
+  String value = AlphaDialHandoff.dialText(typed);
+  return isCallable(value) ? value : "";
  }
 
  private void place() {
-  String value = number.getText().toString().replaceAll("[\\s().-]", "");
-  if (!value.matches("\\+?[0-9*#]{1,40}")) { notice.setText(ENTER_NUMBER); return; }
+  String value = callableNumber(number.getText().toString());
+  if (value.isEmpty()) { notice.setText(ENTER_NUMBER); return; }
   switch (TelecomDial.originate(this, Uri.fromParts("tel", value, null))) {
    case PLACED: notice.setText(CALLING); break;
    case REFUSED: notice.setText(REFUSED); break;

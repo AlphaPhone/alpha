@@ -95,6 +95,8 @@ data class FileEntry(
     val childCount: Int? = null,
     val canWrite: Boolean = true,
     val isMediaStore: Boolean = false,
+    val trashOrigin: String? = null,
+    val trashRevision: String? = null,
 ) {
     val displayLocation: String
         get() = path?.takeIf { it.isNotBlank() } ?: uriString.orEmpty()
@@ -186,6 +188,9 @@ data class FilesUiState(
     val mediaSections: Set<FilesSection> = emptySet(),
     val storageSummary: StorageSummary? = null,
     val statusMessage: String? = null,
+    val undoTrashId: String? = null,
+    val trashMarked: Set<String> = emptySet(),
+    val reviewingErase: Boolean = false,
     val isHomeScreen: Boolean = true,
     val layoutMode: FilesLayoutMode = FilesLayoutMode.LIST,
     val categoryCounts: Map<FilesSection, Int> = emptyMap(),
@@ -208,7 +213,7 @@ data class FilesUiState(
         get() = newFolderDraft != null
 
     val hasOwnerDialog: Boolean
-        get() = renameTarget != null || deleteTarget != null || isNewFolderDialogOpen
+        get() = renameTarget != null || deleteTarget != null || isNewFolderDialogOpen || reviewingErase
 
     val visibleEntries: List<FileEntry>
         get() = FilesOrganizer.filterAndSort(
@@ -494,7 +499,13 @@ class FilesStore(
     }
 
     fun setLoading(loading: Boolean) {
-        _uiState.update { it.copy(listing = if (loading) FilesListing.LOADING else FilesListing.READY) }
+        _uiState.update {
+            it.copy(
+                listing = if (loading) FilesListing.LOADING else FilesListing.READY,
+                trashMarked = emptySet(),
+                reviewingErase = false,
+            )
+        }
     }
 
     fun setOpenDocumentMode(enabled: Boolean) {
@@ -520,6 +531,8 @@ class FilesStore(
     private fun FilesUiState.home() = copy(
         isHomeScreen = true,
         section = FilesSection.RECENTS,
+        trashMarked = emptySet(),
+        reviewingErase = false,
         currentDirectoryPath = rootPath,
         entries = emptyList(),
         searchQuery = "",
@@ -561,6 +574,9 @@ class FilesStore(
         _uiState.update { state ->
             state.copy(
                 section = section,
+                entries = if (section == FilesSection.TRASH || state.section == FilesSection.TRASH) emptyList() else state.entries,
+                reviewingErase = false,
+                trashMarked = emptySet(),
                 isHomeScreen = false,
                 filterOpen = state.searchQuery.isNotEmpty(),
                 kindFilter = null,
@@ -597,7 +613,25 @@ class FilesStore(
     }
 
     fun replaceEntries(entries: List<FileEntry>) {
-        _uiState.update { it.copy(entries = entries, listing = FilesListing.READY) }
+        _uiState.update {
+            it.copy(entries = entries, listing = FilesListing.READY, trashMarked = emptySet(), reviewingErase = false)
+        }
+    }
+
+    // spec/app/files/trash.md, "The owner is shown what will be erased, one item, the marked items or everything listed, and a change to the list voids the confirmation"
+    fun markTrash(shown: FilesUiState, marks: Set<String>) {
+        if (shown.section != FilesSection.TRASH || shown.listing != FilesListing.READY || shown.reviewingErase ||
+            !shown.hasAllFilesAccess || shown.isOpenDocumentMode || shown.visibleEntries.count { it.id in marks } != marks.size
+        ) return
+        if (uiState.value === shown) _uiState.value = shown.copy(trashMarked = marks)
+    }
+
+    fun reviewErase(shown: FilesUiState, open: Boolean) {
+        if (open && (shown.trashMarked.isEmpty() || shown.section != FilesSection.TRASH ||
+                shown.listing != FilesListing.READY || !shown.hasAllFilesAccess ||
+                shown.visibleEntries.count { it.id in shown.trashMarked } != shown.trashMarked.size)
+        ) return
+        if (uiState.value === shown) _uiState.value = shown.copy(reviewingErase = open)
     }
 
     // spec/app/files/index.md, "The place showing is read again when asked, and only its newest answer is taken; a folder that no longer exists brings the owner back to the top and says so, never that the storage is unavailable"
@@ -633,7 +667,7 @@ class FilesStore(
     }
 
     fun updateSearch(query: String) {
-        _uiState.update { it.copy(searchQuery = query) }
+        _uiState.update { it.copy(searchQuery = query, trashMarked = emptySet(), reviewingErase = false) }
     }
 
     fun openFilter() {
@@ -756,6 +790,7 @@ class FilesStore(
         _uiState.update { state ->
             state.copy(
                 entries = state.entries.filterNot { it.id == entryId },
+                recentFiles = state.recentFiles.filterNot { it.id == entryId },
                 deleteTarget = null,
                 selectedInfoEntry = state.selectedInfoEntry?.takeUnless { it.id == entryId },
                 statusMessage = null,
@@ -775,8 +810,8 @@ class FilesStore(
         }
     }
 
-    fun setStatusMessage(message: String?) {
-        _uiState.update { it.copy(statusMessage = message) }
+    fun setStatusMessage(message: String?, undoTrashId: String? = null) {
+        _uiState.update { it.copy(statusMessage = message, undoTrashId = undoTrashId) }
     }
 }
 

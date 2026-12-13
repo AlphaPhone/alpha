@@ -29,6 +29,7 @@ import ai.eliza.os.agent.inference.InferenceHost;
 import ai.eliza.os.agent.inference.InferencePolicy;
 import ai.eliza.voice.LocalInferenceHost;
 import ai.eliza.voice.VoiceAssets;
+import ai.eliza.plugins.securestore.nativeonly.JsonCredentialSlots;
 import ai.eliza.plugins.securestore.nativeonly.NativeSecureStore;
 import ai.eliza.plugins.signin.CredentialPolicy;
 import ai.eliza.plugins.signin.DeviceCredentialStore;
@@ -48,6 +49,9 @@ import android.content.pm.PackageInstaller;
 import android.content.pm.Signature;
 import android.content.pm.SigningInfo;
 import android.os.UserManager;
+import androidx.work.Configuration;
+import androidx.work.testing.SynchronousExecutor;
+import androidx.work.testing.WorkManagerTestInitHelper;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -732,9 +736,15 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertTrue(runner.isActive());
         var retired = new AtomicBoolean();
         var checked = new AtomicBoolean();
-        var receiver = AlphaApplication.userTransitions(() -> retired.set(true), () -> checked.set(true));
+        var timeChanges = new AtomicLong();
+        var receiver = AlphaApplication.userTransitions(() -> retired.set(true), () -> checked.set(true), timeChanges::incrementAndGet);
         receiver.onReceive(app, new Intent(Intent.ACTION_TIME_CHANGED));
         assertTrue(checked.get());
+        receiver.onReceive(app, new Intent(Intent.ACTION_TIMEZONE_CHANGED));
+        receiver.onReceive(app, new Intent(Intent.ACTION_DATE_CHANGED));
+        receiver.onReceive(app, new Intent(Intent.ACTION_USER_PRESENT));
+        assertEquals(3, timeChanges.get());
+        assertFalse(retired.get());
         setUserForeground(false);
         receiver.onReceive(app, new Intent(Intent.ACTION_USER_BACKGROUND));
         assertTrue(retired.get());
@@ -932,6 +942,88 @@ public final class AlphaAgentServiceLocalHandoffTest {
             assertTrue(AlphaPreferencesProvider.removeForCore(app, AlphaIpcContract.KEY_LOCAL_MODEL));
             assertTrue(AlphaPreferencesProvider.removeForCore(app, AlphaIpcContract.KEY_VOICE_MODE));
         }
+    }
+
+    @Implements(value = JsonCredentialSlots.class, isInAndroidSdk = false)
+    public static final class DigestSlots {
+        private final Map<String, String> values = new LinkedHashMap<>();
+
+        boolean failActivationRetirement;
+
+        @Implementation protected String read(String key) { return values.get(key); }
+        @Implementation protected void write(String key, String value) { values.put(key, value); }
+        @Implementation protected void remove(String key) {
+            if (failActivationRetirement && key.equals("hosted-digests:v2:activation")) {
+                throw new IllegalStateException("Test storage unavailable");
+            }
+            values.remove(key);
+        }
+    }
+
+    // spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
+    @Test
+    @Config(application = Application.class, manifest = Config.NONE, shadows = DigestSlots.class, instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
+    public void immediateReturnAfterSignOutRetiresDigestActivationAndTapButKeepsPreference() throws Exception {
+        WorkManagerTestInitHelper.initializeTestWorkManager(app,
+            new Configuration.Builder().setExecutor(new SynchronousExecutor()).build());
+        var credentials = new Journal().open(System::currentTimeMillis);
+        signIn(credentials, "alice", "first");
+        var delivery = HostedDigestDelivery.start(app, credentials);
+        HostedDigestStore store = ReflectionHelpers.getField(delivery, "store");
+        HostedDigestNotices notices = ReflectionHelpers.getField(delivery, "notices");
+        String digest = ResidentDigestChannel.scopeDigest("alice", "agent");
+        var scope = new ResidentDigestChannel.Scope("alice", "agent", digest);
+        var activation = new HostedDigestStore.Activation("d7babf55-dcee-4691-a1b3-07d87575b415", digest);
+        store.setEnabled(scope, true);
+        store.setActivation(activation);
+        notices.authorise(scope);
+        String key = "b".repeat(64);
+        String ledger = "hosted-notices:v1";
+        String pending = "hosted-notices:pending:v1";
+        var entry = new JSONObject().put("origin", ResidentDigestChannel.ORIGIN).put("ownerId", "alice")
+            .put("agentId", "agent").put("scope", digest).put("key", key).put("opaqueVersion", 2)
+            .put("createdAt", System.currentTimeMillis()).put("phase", "posted")
+            .put("dispatchId", "b76db9b0-57a3-44d3-8718-40a5ecb043e5");
+        store.writeNotice(ledger, new JSONObject().put(key, entry).toString());
+        store.writeNotice(pending, new JSONObject().put("key", key).toString());
+        var current = credentials.current();
+        delivery.custodyChanged(new CredentialPolicy.Notice.Announce(current.version(), current.account()));
+        delivery.submit(() -> null).get(5, TimeUnit.SECONDS);
+        assertEquals(activation, store.activation());
+        assertEquals(key, new JSONObject(store.readNotice(pending)).getString("key"));
+
+        var resume = new CountDownLatch(1);
+        var blocked = delivery.submit(() -> resume.await(5, TimeUnit.SECONDS));
+        try (var subscription = credentials.listen(delivery::custodyChanged)) {
+            credentials.signOut();
+            signIn(credentials, "alice", "first");
+            assertEquals(current.account(), credentials.current().account());
+        } finally {
+            resume.countDown();
+        }
+        assertTrue(blocked.get(5, TimeUnit.SECONDS));
+        delivery.submit(() -> null).get(5, TimeUnit.SECONDS);
+        assertNull(store.activation());
+        assertTrue(store.enabled(scope));
+        assertEquals(0, new JSONObject(store.readNotice(pending)).length());
+        assertEquals("owner-withdrawn", new JSONObject(store.readNotice(ledger)).getJSONObject(key).getString("phase"));
+
+        notices.authorise(scope);
+        store.setActivation(activation);
+        store.writeNotice(pending, new JSONObject().put("key", key).toString());
+        JsonCredentialSlots raw = ReflectionHelpers.getField(store, "slots");
+        DigestSlots slots = org.robolectric.shadow.api.Shadow.extract(raw);
+        slots.failActivationRetirement = true;
+        delivery.custodyChanged(new CredentialPolicy.Notice.ExpiredNotice());
+        delivery.submit(() -> null).get(5, TimeUnit.SECONDS);
+        assertEquals(activation, store.activation());
+        assertEquals(0, new JSONObject(store.readNotice(pending)).length());
+        slots.failActivationRetirement = false;
+        var renewed = credentials.current();
+        delivery.custodyChanged(new CredentialPolicy.Notice.Announce(renewed.version(), renewed.account()));
+        delivery.submit(() -> null).get(5, TimeUnit.SECONDS);
+        assertNull(store.activation());
+        assertTrue(store.enabled(scope));
     }
 
     @Test
@@ -1174,6 +1266,29 @@ public final class AlphaAgentServiceLocalHandoffTest {
             channel.retire(channel.policy().servingEpoch());
             assertTrue(runner.stopAndAwait(5_000L));
         }
+    }
+
+    @Test
+    public void calendarUpdatesExposeOnlyARevisionToTheOriginatingPackageAndSession() throws Exception {
+        var session = new AlphaAgentService.Session(17L, "a".repeat(64));
+        String assistant = "ai.alphacompute.native.assistant";
+        var status = new JSONObject();
+        AlphaAgentService.calendarReplyReady(assistant, session);
+        AlphaAgentService.describeCalendarChange(status, session, assistant);
+        long first = status.getLong("calendarCompletionRevision");
+        assertTrue(first > 0);
+        assertEquals(1, status.length());
+        AlphaAgentService.calendarReplyReady(assistant, session);
+        AlphaAgentService.describeCalendarChange(status, session, assistant);
+        assertEquals(first + 1, status.getLong("calendarCompletionRevision"));
+        AlphaAgentService.describeCalendarChange(status, session, "ai.alphacompute.os.overlay");
+        assertEquals(0, status.length());
+        AlphaAgentService.describeCalendarChange(status, new AlphaAgentService.Session(17L, "b".repeat(64)), assistant);
+        assertEquals(0, status.length());
+        AlphaAgentService.describeCalendarChange(status, new AlphaAgentService.Session(18L, session.ownerScope()), assistant);
+        assertEquals(0, status.length());
+        AlphaAgentService.describeCalendarChange(status, null, assistant);
+        assertEquals(0, status.length());
     }
 
     @Test

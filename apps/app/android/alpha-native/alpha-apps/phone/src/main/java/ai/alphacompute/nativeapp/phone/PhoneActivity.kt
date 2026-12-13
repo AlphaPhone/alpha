@@ -229,7 +229,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
                         onDialBackspace = store::backspaceDial,
                         onDialClear = store::clearDial,
                         onStartCall = { phoneNumber, displayName ->
-                            if (isActivityResumed && store.uiState.value === uiState) {
+                            if (isActivityResumed && store.canCallFromScreen(uiState, phoneNumber, displayName)) {
                                 voicemailPlayer.stop()
                                 store.updateVoicemailPlayback(voicemailPlayer.pollState())
                                 store.startCall(phoneNumber, displayName)
@@ -394,11 +394,10 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
             if (pendingOpen.waitForRead()) requestRefresh()
             return
         }
-        if (tab != null) store.selectTab(tab)
         if (dialing) {
-            val rawNumber = intent.data?.encodedSchemeSpecificPart ?: intent.data?.schemeSpecificPart
-            store.openDialIntent(intent.action, intent.data?.scheme, rawNumber)
-        }
+            val data = intent.data
+            store.openDialIntent(intent.action, data?.scheme, data?.encodedSchemeSpecificPart, data?.encodedFragment != null)
+        } else if (tab != null) store.selectTab(tab)
     }
 
     companion object {

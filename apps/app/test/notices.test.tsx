@@ -288,6 +288,37 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     await until(alpha, runtime, Collection, (c) => c.owner === 2 && !c.on && c.kept === 0 && c.rows === 0);
   });
 
+  // spec/app/notices/collection.md, "Story: See and dismiss Alpha's own notices"
+  // spec/app/notices/posting.md, "When the owner's tap on it is spent, nothing is posted after that"
+  it("dismisses only the chosen Alpha notice and keeps the other available after a repeated dismissal", async () => {
+    const { alpha } = await open(scene(), noticesMounts());
+    const runtime = noticesArea.runtime(alpha);
+    const rows = [
+      { id: 51, title: "Monday brief", text: "Ready", at: 10 },
+      { id: 52, title: "Tuesday brief", text: "Ready", at: 20 },
+    ];
+    const gate = { notifications: true, channelBlocked: false, groupBlocked: false };
+    await drawn(() => runtime.runPromise(switchCollectionOwner(1)));
+    for (const row of rows) {
+      await drawn(() => runtime.runPromise(queueNotice({ id: row.id, title: row.title, body: row.text, channel: "MailOrBriefChannel", owner: 1 })));
+      await drawn(() => runtime.runPromise(deliverNotice(row.id, gate, 1)));
+      await until(alpha, runtime, Posting, (p) => PostingGen.held(p, row.id).attempt.outcome === "Confirmed");
+    }
+    await drawn(() => runtime.runPromise(showOwnNotices(rows, true)));
+    await until(alpha, runtime, Collection, (c) => c.own === rows.length && !c.on);
+    await drawn(() => runtime.runPromise(openShade));
+    await press("Dismiss Tuesday brief");
+    await until(alpha, runtime, Posting, (p) => PostingGen.held(p, 52).closed && !PostingGen.held(p, 51).closed);
+    expect(button("Dismiss Tuesday brief")).toBeUndefined();
+    expect(await runtime.runPromise(dismissOwnRow(52, From.owner))).toBe(false);
+    expect(await runtime.runPromise(deliverNotice(52, gate, 1))).toBe(false);
+    expect(runtime.runSync(ShadeShelf).snapshot().ownRows.map((row) => row.id)).toEqual([51]);
+    await press("Dismiss Monday brief");
+    await until(alpha, runtime, Posting, (p) => PostingGen.held(p, 51).closed);
+    expect(runtime.runSync(PostingDesk).snapshot().posted).toEqual([51, 52]);
+    expect(button("Dismiss Monday brief")).toBeUndefined();
+  });
+
   // spec/app/notices/index.md, "Story: Open what I tapped"; spec/app/notices/index.md, "Story: Ask Alpha about a notice"; spec/app/notices/index.md, "Story: Change owner or restart with a tap in hand"
   it("Routes taps with single-use token spending and Ask Alpha excerpt review (spec/app/notices/index.md, \"Story: Open what I tapped\"; spec/app/notices/index.md, \"Story: Ask Alpha about a notice\"; spec/app/notices/index.md, \"Story: Change owner or restart with a tap in hand\")", async () => {
     const { alpha } = await open(scene(), noticesMounts());

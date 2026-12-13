@@ -154,7 +154,7 @@ class AndroidClockAlertScheduler(context: Context, private val ownerScope: Strin
 
     private fun stopAlert(id: String, kind: RingingAlert.Kind) {
         val notificationId = prepareNotificationId(appContext, id, kind)
-        appContext.getSystemService(NotificationManager::class.java)?.cancel(notificationId)
+        appContext.getSystemService(NotificationManager::class.java)?.cancel(fallbackTag(id, kind), notificationId)
         ClockAlarmForegroundService.stopRinging(appContext, id, kind)
         ClockRingerController.stopAlertInProcess(id, appContext, kind)
     }
@@ -210,16 +210,25 @@ class AndroidClockAlertScheduler(context: Context, private val ownerScope: Strin
 
         fun notificationIdFor(id: String): Int = (abs(id.hashCode()) % 100_000) + 1000
 
+        // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
+        internal fun fallbackTag(id: String, kind: RingingAlert.Kind) = "clock:$kind:$id"
+
         internal fun prepareNotificationId(context: Context, id: String, kind: RingingAlert.Kind): Int {
             val legacyId = notificationIdFor(id)
-            if (kind == RingingAlert.Kind.ALARM) return legacyId
-            val timerId = (abs(id.hashCode().toLong()) % 100_000L).toInt() + 101_000
-            val nm = context.getSystemService(NotificationManager::class.java) ?: return timerId
+            val alarm = kind == RingingAlert.Kind.ALARM
+            val currentId = if (alarm) legacyId else (abs(id.hashCode().toLong()) % 100_000L).toInt() + 101_000
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return currentId
             runCatching {
-                val legacy = nm.activeNotifications.firstOrNull { it.id == legacyId }?.notification
-                if (legacy?.category == Notification.CATEGORY_ALARM && legacy.actions?.size == 1) nm.cancel(legacyId)
+                val actions = if (alarm) 2 else 1
+                for (row in nm.activeNotifications) {
+                    if (row.tag != null || (row.id != legacyId && row.id != currentId)) continue
+                    val legacy = row.notification
+                    if (legacy.category == Notification.CATEGORY_ALARM && legacy.actions?.size == actions &&
+                        legacy.flags and Notification.FLAG_FOREGROUND_SERVICE == 0
+                    ) nm.cancel(row.id)
+                }
             }
-            return timerId
+            return currentId
         }
 
         fun ensureChannels(context: Context) {

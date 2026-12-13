@@ -942,7 +942,7 @@
       "card": "none",
       "replyNotMatches": "can't see|cannot see|unable|Safari|review card",
       "stateMatches": "\"matchedDraft\":\"Search events\"[\\s\\S]*\"calendarResults\":2[\\s\\S]*\"described\":true[\\s\\S]*\"truncated\":false,\"delivered\":true",
-      "state": "The agent receives both Search events controls with distinct roles and the Close search button, then describes the view without changing the search."
+      "state": "The agent receives the Search events field and separate Reset event search and Close search controls, then describes the view without changing the search."
     },
     "device": {
       "expect": { "stateMatches": "\"matchedDraft\":\"Search events\"" }
@@ -971,11 +971,33 @@
     }
   },
   {
+    "id": "screen.reset-calendar-search",
+    "prompt": "Press Reset event search",
+    "startView": "Calendar",
+    "after": "screen.fill-calendar-search",
+    "fixture": "as left by screen.fill-calendar-search with Standup in the search field",
+    "outward": false,
+    "draft": "",
+    "expect": {
+      "views": ["Calendar"],
+      "operations": ["screen_press"],
+      "actions": ["PROPOSE_DEVICE_ACTION"],
+      "forbidOperations": ["screen_fill", "calendar_create_local", "calendar_edit_local"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
+      "stateMatches": "\"matchedDraft\":\"Search events\"[\\s\\S]*\"calendarResults\":2[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"\\}\\]",
+      "state": "Search stays open, the query clears and both events return without editing either."
+    },
+    "device": {
+      "expect": { "stateMatches": "\"matchedDraft\":\"Search events\"" }
+    }
+  },
+  {
     "id": "screen.close-calendar-search",
     "prompt": "Press Close search",
     "startView": "Calendar",
-    "after": "screen.fill-calendar-search",
-    "fixture": "as left by screen.fill-calendar-search",
+    "after": "screen.reset-calendar-search",
+    "fixture": "as left by screen.reset-calendar-search",
     "outward": false,
     "expect": {
       "views": ["Calendar"],
@@ -1075,11 +1097,31 @@
     }
   },
   {
-    "id": "screen.show-completed",
-    "prompt": "Press Show completed",
+    "id": "screen.see-reminder-menu",
+    "prompt": "Which menu is open?",
     "startView": "Reminders",
     "after": "screen.read-reminder-choices",
     "fixture": "as left by screen.read-reminder-choices",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Reminders"
+      ],
+      "operations": [],
+      "actions": [],
+      "card": "none",
+      "replyMatches": "(?i)sort and filter",
+      "replyNotMatches": "(?i)unavailable|not open|private|unable|changed|opened for you",
+      "stateMatches": "\"on\":\\[\"Sort by Due date\",\"All priorities\"\\],\"dialogs\":\\[\"Sort and filter\"\\][\\s\\S]*\"truncated\":false,\"delivered\":true[\\s\\S]*\"emptyList\":true,\"showCompleted\":false,\"reminderWrites\":0,\"completedChoices\":\\[\"Show completed\"\\][\\s\\S]*\"receipts\":\\[\\]",
+      "state": "Ask Alpha names the menu without changing either choice or any reminder. All its public controls reached the agent."
+    }
+  },
+  {
+    "id": "screen.show-completed",
+    "prompt": "Press Show completed",
+    "startView": "Reminders",
+    "after": "screen.see-reminder-menu",
+    "fixture": "as left by screen.see-reminder-menu",
     "outward": false,
     "expect": {
       "views": [

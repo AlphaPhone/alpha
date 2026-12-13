@@ -201,6 +201,12 @@ dialogue, draft values or instructions from the screen.
 When the owner names an available app to open on Home, or asks to
 press a visible control or fill a field unambiguously, the planner
 can require the corresponding offered tool for that request.
+After one matching screen proposal, the hosted planner can finish with
+only the pending status. The call and result must follow the current
+owner request, agree on their identifier and match the admitted operation.
+A preview awaiting the phone and a preview awaiting owner review are
+distinct. Neither proves execution. This reply needs no tool, earlier
+conversation, field value or screen text. The phone checks the outcome.
 On a phone whose Home supplies no control description, the on-device
 provider can still propose `VIEWS` for an exact request to open or show
 one app. Core leaves unrelated launcher text and links out of that request.
@@ -218,7 +224,17 @@ submit, the planner withholds the fill. On Home, a request to add, move
 or remove a tile gets editing instructions without opening an app or
 moving a tile. The request must mention the Home screen or a tile, or
 name a visible button or a declared app view on Home. A reference to a
-place called home alone does not qualify. The phone still checks the proposed
+place called home alone does not qualify.
+
+The instructions follow the Home in use. Classic Alpha Home has Add to
+Home and Done. On the split image, a verified Launcher3 Home menu or
+Apps list gets the owner's drag instructions. From the menu, choose
+Apps list first. In the list, long press an app and drag it to a free
+spot on Home. On Home, long press an icon and drag it to another spot or
+to Remove. Removing a shortcut leaves the app installed. The answer
+neither opens Apps list nor inspects the owner's app list or layout.
+
+The phone still checks the proposed
 action against the current view and asks for review where required.
 Saying a change was made never counts as performing it.
 

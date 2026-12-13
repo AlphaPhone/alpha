@@ -6,6 +6,8 @@ import ai.alphacompute.os.overlay.ui.assist.AssistSheetInlineSearchBar
 import ai.alphacompute.os.overlay.ui.assist.AssistSheetScreen
 import ai.alphacompute.os.overlay.ui.assist.AttachMediaOverlaySheet
 import ai.alphacompute.os.overlay.ui.assist.OgVoiceDockRow
+import ai.alphacompute.os.overlay.voice.VoiceCaptureReducer
+import ai.alphacompute.os.overlay.voice.VoiceCaptureState
 import android.os.Looper
 import android.view.View
 import androidx.activity.ComponentActivity
@@ -15,6 +17,7 @@ import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -35,6 +38,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -49,6 +53,32 @@ import org.robolectric.annotation.GraphicsMode
 class VoiceDockAccessibilityTest {
     private fun SemanticsNode.walk(): List<SemanticsNode> = listOf(this) + children.flatMap { it.walk() }
     private fun SemanticsNode.label() = config.getOrNull(SemanticsProperties.ContentDescription)?.singleOrNull()
+
+    // spec/app/voice/index.md, "Starting asks for the microphone the first time, opens it once it is allowed, and holds the speech engine while talking"
+    @Test
+    fun onlyTheForegroundOwnersActiveVoiceCaptureHoldsTheSheetWindow() {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val decor = controller.get().window.decorView
+            val idle = VoiceCaptureState()
+            val live = VoiceCaptureReducer.onMicToggle(idle, speechAvailable = true, hasAudioPermission = true)
+            val finalizing = VoiceCaptureReducer.onEndOfSpeech(live)
+            for (state in listOf(live, VoiceCaptureReducer.onPause(live), finalizing)) {
+                decor.syncVoiceCaptureHold(state.phase, ownerInFront = true)
+                assertTrue(decor.keepScreenOn)
+                decor.syncVoiceCaptureHold(state.phase, ownerInFront = false)
+                assertFalse(decor.keepScreenOn)
+            }
+            for (end in listOf(
+                VoiceCaptureReducer.onFinalTranscript(finalizing, "yes"),
+                VoiceCaptureReducer.onStopOrError(live),
+                VoiceCaptureReducer.onMicToggle(idle, speechAvailable = false, hasAudioPermission = false),
+            )) {
+                decor.syncVoiceCaptureHold(live.phase, ownerInFront = true)
+                decor.syncVoiceCaptureHold(end.phase, ownerInFront = true)
+                assertFalse(decor.keepScreenOn)
+            }
+        }
+    }
 
     // spec/app/assistant/dock.md, "The composer sits on the bottom of the canvas frame, which ends at the keyboard while it covers the composer, and is never lifted again"
     @Test
@@ -162,10 +192,11 @@ class VoiceDockAccessibilityTest {
             screen.setParentCompositionContext(recomposer)
             controller.get().setContentView(screen)
             val actions = mutableListOf<String>()
+            val state = mutableStateOf(AssistSheetState(composerText = "Draft"))
             screen.setContent {
                 CompositionLocalProvider(LocalDensity provides Density(1f, scale)) {
                     AssistSheetScreen(
-                        state = AssistSheetState(composerText = "Draft"),
+                        state = state.value,
                         onComposerChanged = {},
                         onSubmitPrompt = { actions.add("send") },
                         onToggleVoice = { actions.add("voice") },
@@ -176,20 +207,25 @@ class VoiceDockAccessibilityTest {
             }
             val runner = CoroutineScope(context).launch { recomposer.runRecomposeAndApplyChanges() }
             try {
-                screen.measure(
-                    View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
-                )
-                screen.layout(0, 0, 640, 320)
-                val root = screen.getChildAt(0) as ViewRootForTest
                 val main = shadowOf(Looper.getMainLooper())
-                repeat(40) { index ->
-                    Snapshot.sendApplyNotifications()
-                    main.idle()
-                    frames.sendFrame((index + 1) * 16_666_667L)
-                    main.idle()
-                    root.measureAndLayoutForTest()
+                var frame = 0L
+                fun resize(height: Int): ViewRootForTest {
+                    screen.measure(
+                        View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+                    )
+                    screen.layout(0, 0, 640, height)
+                    val root = screen.getChildAt(0) as ViewRootForTest
+                    repeat(40) {
+                        Snapshot.sendApplyNotifications()
+                        main.idle()
+                        frames.sendFrame(++frame * 16_666_667L)
+                        main.idle()
+                        root.measureAndLayoutForTest()
+                    }
+                    return root
                 }
+                val root = resize(320)
                 val nodes = root.semanticsOwner.rootSemanticsNode.walk()
                 val retry = nodes.single { it.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text == "Reconnect" }
                 val editor = nodes.single { it.label() == "Message Alpha" }
@@ -212,6 +248,21 @@ class VoiceDockAccessibilityTest {
                 }.assertTextFits("Reconnect", scale)
                 assertTrue(retry.config[SemanticsActions.OnClick].action!!.invoke())
                 assertEquals(listOf("reconnect"), actions)
+
+                val draft = "Can you look through this draft? ".repeat(12)
+                state.value = AssistSheetState(brokerConnected = true, composerText = draft)
+                val short = resize(170).semanticsOwner.rootSemanticsNode.walk()
+                val field = short.single { it.label() == "Message Alpha" }
+                assertEquals(draft, field.config[SemanticsProperties.EditableText].text)
+                val layout = mutableListOf<TextLayoutResult>()
+                assertTrue(field.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layout))
+                assertEquals(1, layout.single().lineCount)
+                val send = short.single { it.label() == "Send" }
+                val bounds = send.touchBoundsInRoot
+                assertTrue("$bounds", bounds.height >= 48 && bounds.top >= 0 && bounds.bottom <= 170)
+                assertFalse(bounds.overlaps(field.touchBoundsInRoot))
+                assertTrue(send.config[SemanticsActions.OnClick].action!!.invoke())
+                assertEquals(listOf("reconnect", "send"), actions)
             } finally {
                 screen.disposeComposition()
                 recomposer.cancel()

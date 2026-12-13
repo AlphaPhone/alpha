@@ -211,6 +211,8 @@ reminder records intact. Clear completed stays in the app.
 In the standalone overview, Ask Alpha can fill Search reminders and press
 the visible Clear button. It confirms the search after the current query's
 results draw on the same loaded overview. Clear restores its smart lists.
+At the 200-reminder limit, New reminder stays disabled. The standalone app
+still offers search, Clear and fully visible results to Ask Alpha.
 The query and matching reminders stay on the phone, with the reminder
 records and schedules intact.
 

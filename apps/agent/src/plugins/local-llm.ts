@@ -878,7 +878,7 @@ type ScreenTarget = { readonly turn: DeviceTurn; readonly tool: Record<string, u
 
 async function screenTarget(
   runtime: IAgentRuntime, request: string, tools: readonly unknown[], provider: "local" | "hosted", signal?: AbortSignal, roomId?: string,
-): Promise<ScreenTarget | UnavailableControl | { readonly type: "home-edit" } | undefined> {
+): Promise<ScreenTarget | UnavailableControl | { readonly type: "home-edit"; readonly instructions: string } | undefined> {
   const blankNote = /^open (notes) and (?:press|tap|click) (?:the )?new note(?: button)?[.!]?$/iu.exec(request)?.[1];
   const opening = blankNote ?? /^(?:open|show) (?:my )?([\p{L}\p{N} ]{1,80})[.!]?$/iu.exec(request)?.[1]
     ?? /^go (home)[.!]?$/iu.exec(request)?.[1];
@@ -898,12 +898,16 @@ async function screenTarget(
   if (observation?.sensitive === true && /^fill /iu.test(request) && /^fill /iu.test(turn.ownerText)) return withheldFill;
   if (observation?.sensitive !== false) return undefined;
   if (homeEdit) {
-    if (screen?.view !== "home" || screen.layer !== undefined || turn.ownerText !== request || turn.message.content.text !== request) return undefined;
+    if (!screen || turn.ownerText !== request || turn.message.content.text !== request) return undefined;
+    const launcher = screen.view === "launcher" && !screen.truncated
+      && (screen.layer === "launcher-home-menu" || screen.layer === "launcher-apps")
+      && nativePanelTitles.get("launcher")?.get(screen.layer) === screen.text ? screen.layer : undefined;
+    if (!launcher && (screen.view !== "home" || screen.layer !== undefined)) return undefined;
     const target = homeEdit.toLowerCase();
     const tile = /\bhome screen[.!]?$/iu.test(request) || /\btiles?\b/u.test(target)
       || screen.controls.some(({ role, label }) => role === "button" && label.toLowerCase() === target)
       || serviceOf(runtime, viewHostServiceKey)?.declaredNames?.().includes(target);
-    return tile ? { type: "home-edit" } : undefined;
+    return tile ? { type: "home-edit", instructions: homeTileInstructions(request, launcher) } : undefined;
   }
   const schema = asRecord(tool.parameters);
   const properties = asRecord(schema.properties);
@@ -993,11 +997,12 @@ async function screenTarget(
 async function planScreenTurn(runtime: IAgentRuntime, params: Record<string, unknown>, roomId?: string) {
   if (params.toolChoice !== "auto" || params.responseSchema !== undefined || !Array.isArray(params.tools)
     || !Array.isArray(params.messages) || (Array.isArray(params.attachments) && params.attachments.length)) return;
-  const messages: readonly unknown[] = params.messages;
-  const latest = asRecord(messages.at(-1));
+  const messages = params.messages.map(asRecord);
+  const latest = messages.at(-1);
+  if (!latest) return;
   const request = ownerPrefix(latest);
   const signal = params.signal instanceof AbortSignal ? params.signal : undefined;
-  const owner = request ? latest : params.messages.map(asRecord).findLast((message) => ownerPrefix(message) !== "");
+  const owner = request ? latest : messages.findLast((message) => ownerPrefix(message) !== "");
   const question = ownerPrefix(owner);
   const read = screenReadKind(question);
   if (owner && read) {
@@ -1027,13 +1032,23 @@ async function planScreenTurn(runtime: IAgentRuntime, params: Record<string, unk
   if (!target) return;
   if ("type" in target) {
     const content = target.type === "home-edit"
-      ? `Give only these instructions. No action was taken. ${homeTileInstructions(question)}` : unavailableControlPrompt(target);
+      ? `Give only these instructions. No action was taken. ${target.instructions}` : unavailableControlPrompt(target);
     params.messages = [{ role: "user", content }];
     params.tools = [];
     params.toolChoice = "none";
     return;
   }
-  if (!request) return;
+  if (!request) {
+    if (!owner || !("operation" in target)) return;
+    const exchange = screenToolExchange(messages);
+    if (!exchange || exchange.owner !== owner) return;
+    const pending = pendingScreenReply(exchange, target.turn, target.operation);
+    if (!pending) return;
+    params.messages = [{ role: "user", content: "The phone has not reported execution. Reply with exactly these words.\n" + pending }];
+    params.tools = [];
+    params.toolChoice = "none";
+    return;
+  }
   const { tool } = target;
   const schema = asRecord(tool.parameters);
   const properties = asRecord(schema.properties);
@@ -1249,6 +1264,8 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["calendar-event-detail", "Event details"],
     ["calendar-month", "Month picker"],
     ["calendar-search", "Search events"],
+    ["calendar-reminder-draft", "Calendar reminder draft"],
+    ["calendar-reminder-discard", "Discard calendar draft?"],
   ])],
   ["camera", new Map([
     ["camera-permission", "Allow camera access"],
@@ -1263,9 +1280,11 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["clock-snooze", "Snooze duration"],
     ["clock-stopwatch", "Stopwatch"],
     ["clock-timer", "Timers"],
+    ["clock-timers", "Timers"],
     ["clock-world", "World Clock"],
   ])],
   ["contacts", new Map([
+    ["contacts-access", "Contacts access"],
     ["contacts-favorites", "Contacts"],
     ["contacts-list", "Contacts"],
     ["contacts-permission", "Contacts off"],
@@ -1277,6 +1296,10 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["files-library", "Files"],
     ["files-preview", "File preview"],
     ["files-preview-actions", "File actions"],
+    ["files-preview-audio", "Audio preview"],
+    ["files-preview-video", "Video preview"],
+    ["files-scan-links", "Scanned links"],
+    ["files-share", "Share"],
     ["files-tools", "Files tools"],
   ])],
   ["inbox", new Map([
@@ -1295,6 +1318,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ["messages", new Map([
     ["messages-list", "Messages"],
     ["messages-new-conversation", "New conversation"],
+    ["messages-search", "Search conversations"],
     ["messages-thread", "Conversation"],
   ])],
   ["notes", new Map([
@@ -1305,6 +1329,11 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["notes-folder-draft", "New folder"],
     ["notes-list", "Notes"],
     ["notes-list-options", "Notes options"],
+    ["notes-link-remove-review", "Remove web source?"],
+    ["notes-previous-failed", "Couldn't load previous notes"],
+    ["notes-recording-active", "Voice recording"],
+    ["notes-recording-discard-review", "Discard this recording?"],
+    ["notes-trash-empty-review", "Delete all?"],
   ])],
   ["phone", new Map([
     ["phone-contacts", "Phone contacts"],
@@ -1322,7 +1351,12 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["photos-album", "Album"],
     ["photos-albums", "Albums"],
     ["photos-all", "Photo library"],
+    ["photos-camera-photo", "Camera photo"],
+    ["photos-camera-video", "Camera video"],
     ["photos-info", "Photo info"],
+    ["photos-scan-return", "Photos"],
+    ["photos-scan-searchable-review", "Review text"],
+    ["photos-scan-text", "Scan text"],
     ["photos-tools", "Photos tools"],
     ["photos-videos", "Videos"],
     ["photos-viewer", "Photo viewer"],
@@ -1373,6 +1407,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ])],
   ["workflows", new Map([
     ["workflows-add", "Add to Workflows"],
+    ["workflows-add-more", "Add to Workflows"],
     ["workflows-detail", "Workflow details"],
     ["workflows-editor", "New workflow"],
     ["workflows-filters", "Workflow filters"],
@@ -1390,7 +1425,14 @@ function screenTitles(screen: ScreenDescription) {
     return { view, panel: screen.tab };
   }
   const native = screen.layer === undefined ? undefined : nativePanelTitles.get(screen.view)?.get(screen.layer);
-  if (native === screen.text) return { view, panel: native };
+  if (native === screen.text) {
+    const quote = native.endsWith("?") || native === "Couldn't load previous notes";
+    return { view, panel: quote ? `“${native}”` : native };
+  }
+  if (screen.view === "reminders" && screen.layer === "Sort and filter" && screen.text === ""
+    && screen.controls.some(({ role, label }) => role === "option" && label === "Sort by Due date")) {
+    return { view, panel: screen.layer };
+  }
   const panels = screenPanelTitles.get(screen.view);
   const title = screen.layer === undefined ? undefined : panels?.get(screen.layer);
   const drawn = screen.layer && panels && [...panels.values()].includes(screen.layer) && screen.text.split("\n").includes(screen.layer);
@@ -1399,7 +1441,7 @@ function screenTitles(screen: ScreenDescription) {
 
 const menuTitles = new Set([
   "Home menu", "Browser menu", "Photos tools", "Chat options", "Notes options", "Note actions", "Files tools", "File actions",
-  "Mail options", "Note options", "Telegram options", "Slack options", "City options",
+  "Mail options", "Note options", "Telegram options", "Slack options", "City options", "Sort and filter",
 ]);
 
 function publicControlState(screen: ScreenDescription, panel: string | undefined, { role, label, value, disabled, consequence }: ScreenControl) {
@@ -1476,6 +1518,7 @@ function screenReadKind(request: string) {
 
 // spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all"
 function screenFacts(screen: ScreenDescription, read: NonNullable<ReturnType<typeof screenReadKind>>, shared?: string) {
+  if (read === "menu") return { facts: [sharedScreenText(screen, true)], partial: screen.truncated };
   const { view, panel } = screenTitles(screen);
   const requested = screen.controls.flatMap((control) => {
     const { role, label, disabled } = control;
@@ -1585,11 +1628,11 @@ function screenToolExchange(messages: LocalModelParams["messages"]) {
   const tool = afterCue ? messages?.at(-2) : last;
   const answer = messages?.at(afterCue ? -3 : -2);
   if (tool?.role !== "tool" || tool.name !== PROPOSE_DEVICE_ACTION || typeof tool.toolCallId !== "string"
-    || !tool.toolCallId.startsWith(EXACT_SCREEN_CALL) || answer?.role !== "assistant"
+    || !tool.toolCallId.trim() || answer?.role !== "assistant"
     || !Array.isArray(answer.toolCalls) || answer.toolCalls.length !== 1) return undefined;
   const call = asRecord(answer.toolCalls[0]);
   return call.id === tool.toolCallId && call.name === PROPOSE_DEVICE_ACTION
-    ? { id: tool.toolCallId, arguments: call.arguments, result: tool.content, contactKinds } : undefined;
+    ? { id: tool.toolCallId, arguments: call.arguments, result: tool.content, contactKinds, owner: messages?.at(afterCue ? -4 : -3) } : undefined;
 }
 
 async function completeExactScreenTool(
@@ -1597,28 +1640,34 @@ async function completeExactScreenTool(
 ): Promise<LocalGenerateResult | undefined> {
   if (runtime === undefined || params.responseSchema !== undefined || (params.toolChoice !== "auto" && params.toolChoice !== "none")) return undefined;
   const exchange = screenToolExchange(params.messages);
-  if (exchange === undefined) return undefined;
+  if (!exchange?.id.startsWith(EXACT_SCREEN_CALL)) return undefined;
   const turn = await liveDeviceTurn(runtime, params.signal);
   if (turn === undefined) return undefined;
   const sent = calls.get(turn);
   if (sent?.id !== exchange.id) return undefined;
   calls.delete(turn);
+  const pending = pendingScreenReply(exchange, turn, sent.operation);
+  return pending ? { text: "[answer] " + pending, toolCalls: [], finishReason: "stop" } : undefined;
+}
+
+function pendingScreenReply(
+  exchange: NonNullable<ReturnType<typeof screenToolExchange>>, turn: DeviceTurn, expected: NamedScreenOperation,
+) {
   if (exchange.contactKinds !== undefined) {
     const known = new Set(turn.swapped.filter(contactReference).map(({ placeholder, kind }) => `${placeholder}: ${kind}`));
     if (!exchange.contactKinds.endsWith(".") || !exchange.contactKinds.slice(0, -1).split(", ").every((item) => known.has(item))) return undefined;
   }
-  const operation = turn.admit(asRecord(exchange.arguments).operation)?.operation;
-  if (operation?.type !== sent.operation.type || operation.label !== sent.operation.label
-    || (operation.type === "screen_fill" && (sent.operation.type !== "screen_fill" || operation.value !== sent.operation.value))) return undefined;
+  const args = typeof exchange.arguments === "string" ? parseJsonRecord(exchange.arguments) : asRecord(exchange.arguments);
+  const operation = turn.admit(args?.operation)?.operation;
+  if (operation?.type !== expected.type || operation.label !== expected.label
+    || (operation.type === "screen_fill" && (expected.type !== "screen_fill" || operation.value !== expected.value))) return undefined;
   const result = pendingScreenResult(exchange.result);
   if (Option.isNone(result) || result.value.effects.length !== 1
     || result.value.effects[0]?.operation !== `device.${operation.type}`) return undefined;
   const { data } = result.value;
   const direct = !data.approvalRequired && data.directRequest === true && data.awaitingDeviceExecution === true && data.awaitingUserInput !== true;
   const review = data.approvalRequired && data.awaitingUserInput === true && data.directRequest !== true && data.awaitingDeviceExecution !== true;
-  return direct || review
-    ? { text: review ? "[answer] Review this action on your phone." : "[answer] I’ve prepared that action.", toolCalls: [], finishReason: "stop" }
-    : undefined;
+  return review ? "Review this action on your phone." : direct ? "I’ve prepared that action." : undefined;
 }
 
 function unavailableControlPrompt({ action, label }: UnavailableControl) {
@@ -1640,7 +1689,7 @@ async function exactScreenTool(
   const target = await screenTarget(runtime, request, tools.map((tool) => tool.function), "local", params.signal);
   if (!target) return undefined;
   if ("type" in target) return target.type === "home-edit"
-    ? { text: "[answer] " + homeTileInstructions(request), finishReason: "stop", toolCalls: [] }
+    ? { text: "[answer] " + target.instructions, finishReason: "stop", toolCalls: [] }
     : { text: "[answer] That control isn’t available to Ask Alpha on this screen.", finishReason: "stop", toolCalls: [] };
   const id = `${EXACT_SCREEN_CALL}${randomUUID().replaceAll("-", "")}`;
   if (target.name === "INBOX_COMPOSE_EMAIL") {

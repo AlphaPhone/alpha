@@ -181,6 +181,7 @@ data class CalendarDraft(
     val writeNonce: String = UUID.randomUUID().toString(),
     val unconfirmedKey: String? = null,
     val approvalPending: Boolean = false,
+    internal val agentEdit: Boolean = false,
 ) {
     fun matchesCalendar(calendar: CalendarAccount): Boolean =
         calendar.selectionKey == targetCalendarKey &&
@@ -808,7 +809,7 @@ class CalendarStore(
                 calendars = deviceCalendarsCache,
                 events = deviceEventsCache,
                 panel = if (changedOwner && state.panel is CalendarPanel.Search) CalendarPanel.Closed else state.panel,
-                draft = state.draft?.takeIf { it.targetSource == CalendarSource.DEVICE },
+                draft = state.draft?.takeIf { it.targetSource == CalendarSource.DEVICE && !it.agentEdit },
                 selectedEventId = state.selectedEventId?.takeIf { id -> deviceEventsCache.any { it.id == id } },
                 pendingDeletion = null,
                 statusBanner = null,
@@ -912,6 +913,30 @@ class CalendarStore(
             invalidateSnapshot()
             return null
         }
+        return publishSnapshot(result)
+    }
+
+    internal suspend fun refreshForEdit(day: LocalDate, zone: ZoneId, isCurrent: () -> Boolean): CalendarUiState? {
+        val initial = uiState.value
+        val client = remoteSyncClient
+        val month = YearMonth.from(day)
+        val (start, end) = CalendarDateMath.queryWindowForMonth(month, zone)
+        val snapshot = client.fetchRemoteSnapshot(start, end, zone)
+        currentCoroutineContext().ensureActive()
+        if (!isCurrent() || client !== remoteSyncClient || zone != zoneProvider() ||
+            uiState.value.navigationRevision != initial.navigationRevision || !stillOnPage(initial) ||
+            snapshot.incomplete || !snapshot.sourcesChecked ||
+            (!phoneOnly && !snapshot.agentConnected && !snapshot.cloudConnected) ||
+            (initial.syncStatus.agentConnected && !snapshot.agentConnected) ||
+            (initial.syncStatus.cloudConnected && !snapshot.cloudConnected)
+        ) return null
+        invalidateSnapshot()
+        selectDate(day)
+        if (initial.visibleMonth == month) refreshLocalCalendar()
+        return publishSnapshot(snapshot).takeUnless { it.syncStatus.deviceIncomplete }
+    }
+
+    private fun publishSnapshot(result: CalendarRemoteSnapshot): CalendarUiState {
         val perms = systemProvider.permissionsSnapshot()
         if (perms != _uiState.value.permissions) refreshLocalCalendar()
         remoteCalendarsCache = dedupeCalendars(result.calendars)
@@ -980,6 +1005,8 @@ class CalendarStore(
 
     internal fun today(): LocalDate = todayProvider()
 
+    internal fun currentZone(): ZoneId = zoneProvider()
+
     // spec/app/calendar/index.md, "When the date changes, a calendar on today moves to the new today, and any other day stays the same date"
     /** Returns true when a change of civil day needs a fresh feed for the new anchor. */
     internal fun refreshDate(forceRead: Boolean = false): Boolean {
@@ -1046,9 +1073,12 @@ class CalendarStore(
         return true
     }
 
-    internal fun stillOnPage(initial: CalendarUiState): Boolean {
+    internal fun stillOnPage(initial: CalendarUiState, allowExistingDraft: Boolean = false): Boolean {
         val state = _uiState.value
-        return state.draft == null && state.pendingDeletion == null && state.selectedDate == initial.selectedDate &&
+        val unchanged = if (allowExistingDraft) {
+            state.draft === initial.draft && state.pendingDeletion === initial.pendingDeletion
+        } else state.draft == null && state.pendingDeletion == null
+        return unchanged && state.selectedDate == initial.selectedDate &&
             state.selectedEventId == initial.selectedEventId && state.viewMode == initial.viewMode && state.panel == initial.panel
     }
 
@@ -1199,6 +1229,20 @@ class CalendarStore(
 
     fun openEditEventDraft(eventId: String): Long? {
         val event = _uiState.value.events.firstOrNull { it.id == eventId && it.supportsEditing } ?: return null
+        val draft = editDraft(event) ?: return null
+        updateScreen { it.copy(draft = draft, pendingDeletion = null, statusBanner = null) }
+        return draft.visit
+    }
+
+    internal fun showAgentEdit(expected: CalendarUiState, draft: CalendarDraft): Boolean {
+        updateScreen {
+            if (it !== expected || it.draft != null || it.pendingDeletion != null) it
+            else it.copy(draft = draft, panel = CalendarPanel.Closed, selectedEventId = null, statusBanner = null)
+        }
+        return uiState.value.draft === draft
+    }
+
+    internal fun editDraft(event: CalendarEvent): CalendarDraft? {
         if (!CalendarDateMath.supportsEpoch(event.startEpochMs) || !CalendarDateMath.supportsEpoch(event.endEpochMs)) return null
         val zone = zoneProvider()
         val visit = nextDraftVisit++
@@ -1229,32 +1273,25 @@ class CalendarStore(
         val account = _uiState.value.calendars.singleOrNull {
             it.id == event.calendarId && it.source == event.source && it.origin == event.origin && it.grantId == event.grantId
         }
-        updateScreen {
-            it.copy(
-                draft = CalendarDraft(
-                    visit = visit,
-                    editingEvent = event,
-                    title = event.title,
-                    location = event.location,
-                    description = event.description,
-                    startDate = startDate,
-                    startHour = startHour,
-                    startMinute = startMinute,
-                    endDate = endDate,
-                    endHour = endHour,
-                    endMinute = endMinute,
-                    isAllDay = event.isAllDay,
-                    targetCalendarId = event.calendarId,
-                    targetCalendarKey = account?.selectionKey,
-                    targetGrantId = event.grantId,
-                    targetOrigin = event.origin,
-                    targetSource = event.source,
-                ),
-                pendingDeletion = null,
-                statusBanner = null,
-            )
-        }
-        return visit
+        return CalendarDraft(
+            visit = visit,
+            editingEvent = event,
+            title = event.title,
+            location = event.location,
+            description = event.description,
+            startDate = startDate,
+            startHour = startHour,
+            startMinute = startMinute,
+            endDate = endDate,
+            endHour = endHour,
+            endMinute = endMinute,
+            isAllDay = event.isAllDay,
+            targetCalendarId = event.calendarId,
+            targetCalendarKey = account?.selectionKey,
+            targetGrantId = event.grantId,
+            targetOrigin = event.origin,
+            targetSource = event.source,
+        )
     }
 
     private fun editableDraft(visit: Long): CalendarDraft? = _uiState.value.draft?.takeIf {
@@ -1754,8 +1791,12 @@ object CalendarAgentOpenHandler {
         zone: ZoneId = ZoneId.systemDefault(),
         brokerWaitTimeoutMs: Long = CalendarStore.COLD_OPEN_BROKER_WAIT_MS,
         syncTimeoutMs: Long = CalendarStore.COLD_OPEN_SYNC_TIMEOUT_MS,
+        confirmDraft: suspend (CalendarDraft) -> Boolean = { false },
         isCurrent: () -> Boolean = { true },
     ): Boolean {
+        if (verified.uri == ai.alphacompute.ipc.AlphaCalendarEdit.URI) {
+            return CalendarAgentEdit.open(store, verified, zone, syncTimeoutMs, confirmDraft, isCurrent)
+        }
         fun refuse(): Boolean {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
             return false

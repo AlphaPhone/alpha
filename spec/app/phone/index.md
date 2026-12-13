@@ -404,7 +404,11 @@ pure def numberClassified(s: Phone, ticket: int, kind: DialNumberKind): Phone = 
 
 Contacts' Call and other keypad handoffs give Phone
 a number, also before Phone shows. The phone judges it and looks it up as
-if it had been typed.
+if it had been typed. A handoff may include spaces, parentheses, periods
+and dashes. After removing these separators the whole number must fit
+the keypad. A phone number with an extension, conflicting destinations
+or more than forty dial characters is refused. Phone never substitutes a
+shorter number. A request for an empty keypad opens it blank.
 
 ```quint
 pure def canPrefill(s: Phone, digits: int, typed: Typed): bool = 0 < digits and digits <= maxDigits and typed != Blank

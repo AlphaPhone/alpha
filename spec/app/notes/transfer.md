@@ -41,7 +41,9 @@ pure val initial: Transfer = {
 
 To open the picker for a file to read or a place to save, to make a text
 note of the file read, to write a note or a draft to the file chosen, and
-to tell the editor its draft was saved out.
+to tell the editor its draft was saved out. A saved note exports the same
+text as Share, with its title included once. Saving out a draft keeps
+the draft's own words.
 
 ```quint
 type Effect =
