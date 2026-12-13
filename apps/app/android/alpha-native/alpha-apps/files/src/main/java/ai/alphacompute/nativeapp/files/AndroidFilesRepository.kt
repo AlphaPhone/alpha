@@ -1,6 +1,5 @@
 package ai.alphacompute.nativeapp.files
 
-import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
@@ -9,14 +8,14 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
-import android.os.Build
-import android.os.Bundle
 import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.os.StatFs
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
+import androidx.core.graphics.createBitmap
+import androidx.core.net.toUri
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -41,12 +40,6 @@ data class TextPreviewLoaded(
     val text: String,
     val truncated: Boolean,
 )
-
-sealed interface DeleteOutcome {
-    data object Deleted : DeleteOutcome
-    data class NeedsSystemConsent(val uri: Uri) : DeleteOutcome
-    data class Failed(val message: String) : DeleteOutcome
-}
 
 object AndroidFilesRepository {
     private const val MAX_TEXT_PREVIEW_BYTES = 256 * 1024
@@ -76,7 +69,6 @@ object AndroidFilesRepository {
             queryMediaCollection(context, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, limit = 500)
         }.getOrDefault(emptyList())
         val documents = runCatching { loadDocuments(context) }.getOrDefault(emptyList())
-        val trash = runCatching { loadTrash(context) }.getOrDefault(emptyList())
         val recents = runCatching { loadRecents(context).take(8) }.getOrDefault(emptyList())
         FilesHomeOverview(
             categoryCounts = mapOf(
@@ -86,7 +78,6 @@ object AndroidFilesRepository {
                 FilesSection.AUDIO to audio.size,
                 FilesSection.DOCUMENTS to documents.size,
             ),
-            trashCount = trash.size,
             recentFiles = recents,
         )
     }
@@ -95,6 +86,7 @@ object AndroidFilesRepository {
         context: Context,
         section: FilesSection,
         directoryPath: String,
+        current: () -> Boolean = { false },
     ): List<FileEntry> = withContext(Dispatchers.IO) {
         when (section) {
             FilesSection.RECENTS -> loadRecents(context)
@@ -104,7 +96,7 @@ object AndroidFilesRepository {
             FilesSection.AUDIO -> queryMediaCollection(context, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI)
             FilesSection.DOCUMENTS -> loadDocuments(context)
             FilesSection.BROWSE -> listDirectory(File(directoryPath))
-            FilesSection.TRASH -> loadTrash(context)
+            FilesSection.TRASH -> FilesTrash.access(context, current) { list(System.currentTimeMillis()) }
         }
     }
 
@@ -176,7 +168,7 @@ object AndroidFilesRepository {
     fun shareableUri(context: Context, entry: FileEntry): Uri? {
         val rawUri = entry.uriString?.takeIf { it.isNotBlank() }
         if (rawUri != null && rawUri.startsWith("content://", ignoreCase = true)) {
-            return runCatching { Uri.parse(rawUri) }.getOrNull()
+            return runCatching { rawUri.toUri() }.getOrNull()
         }
         val filePath = entry.path?.takeIf { it.isNotBlank() } ?: return null
         val file = File(filePath)
@@ -253,7 +245,7 @@ object AndroidFilesRepository {
                     val safeIndex = requestedPage.coerceIn(0, count - 1)
                     renderer.openPage(safeIndex).use { page ->
                         val (renderW, renderH) = pdfPreviewSize(page.width, page.height, maxWidthPx)
-                        val bitmap = Bitmap.createBitmap(renderW, renderH, Bitmap.Config.ARGB_8888)
+                        val bitmap = createBitmap(renderW, renderH)
                         bitmap.eraseColor(Color.WHITE)
                         page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                         PdfRenderedPage(bitmap = bitmap, pageIndex = safeIndex, pageCount = count)
@@ -303,7 +295,7 @@ object AndroidFilesRepository {
                 val values = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, cleanName)
                 }
-                context.contentResolver.update(Uri.parse(uriStr), values, null, null) > 0
+                context.contentResolver.update(uriStr.toUri(), values, null, null) > 0
             }.getOrDefault(false)
             if (ok) {
                 val mime = FilesOrganizer.inferMimeType(cleanName, entry.mimeType)
@@ -318,32 +310,6 @@ object AndroidFilesRepository {
         }
         Result.failure(IllegalStateException("Unable to rename ${entry.name}"))
     }
-
-    suspend fun deleteEntry(context: Context, entry: FileEntry): DeleteOutcome =
-        withContext(Dispatchers.IO) {
-            val filePath = entry.path?.takeIf { it.isNotBlank() }
-            if (filePath != null) {
-                val file = File(filePath)
-                if (file.exists()) {
-                    val deleted = runCatching {
-                        if (file.isDirectory) file.deleteRecursively() else file.delete()
-                    }.getOrDefault(false)
-                    if (deleted) return@withContext DeleteOutcome.Deleted
-                }
-            }
-            val uriStr = entry.uriString
-            if (!uriStr.isNullOrBlank() && uriStr.startsWith("content://", ignoreCase = true)) {
-                val uri = Uri.parse(uriStr)
-                val outcome = runCatching {
-                    val rows = context.contentResolver.delete(uri, null, null)
-                    if (rows > 0) DeleteOutcome.Deleted else DeleteOutcome.NeedsSystemConsent(uri)
-                }.getOrElse {
-                    DeleteOutcome.NeedsSystemConsent(uri)
-                }
-                return@withContext outcome
-            }
-            DeleteOutcome.Failed("Unable to delete ${entry.name}")
-        }
 
     suspend fun createFolder(parentPath: String, folderName: String, authorized: (() -> Boolean)? = null): Result<FileEntry> =
         withContext(Dispatchers.IO) {
@@ -409,99 +375,6 @@ object AndroidFilesRepository {
             }
         }
         return merged.values.sortedByDescending { it.lastModifiedMs }
-    }
-
-    private fun loadTrash(context: Context): List<FileEntry> {
-        val merged = LinkedHashMap<String, FileEntry>()
-        for (entry in queryTrashedFiles(context, limit = 200)) {
-            merged[entry.uriString ?: entry.path ?: entry.id] = entry
-        }
-        val externalRoot = runCatching { Environment.getExternalStorageDirectory() }.getOrNull()
-        if (externalRoot != null) {
-            for (folderName in listOf(".Trash", "Trash")) {
-                val trashDir = File(externalRoot, folderName)
-                if (trashDir.exists() && trashDir.isDirectory) {
-                    val children = runCatching { trashDir.listFiles()?.toList().orEmpty() }.getOrDefault(emptyList())
-                    for (file in children) {
-                        if (file.isFile) {
-                            val entry = fileToEntry(file)
-                            merged.putIfAbsent(entry.path ?: entry.id, entry)
-                        }
-                    }
-                }
-            }
-        }
-        return merged.values.sortedByDescending { it.lastModifiedMs }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun queryTrashedFiles(context: Context, limit: Int): List<FileEntry> {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptyList()
-        val collection = MediaStore.Files.getContentUri("external")
-        val projection = arrayOf(
-            MediaStore.MediaColumns._ID,
-            MediaStore.MediaColumns.DISPLAY_NAME,
-            MediaStore.MediaColumns.MIME_TYPE,
-            MediaStore.MediaColumns.SIZE,
-            MediaStore.MediaColumns.DATE_MODIFIED,
-            MediaStore.MediaColumns.DATA,
-            MediaStore.MediaColumns.RELATIVE_PATH,
-        )
-        val queryArgs = Bundle().apply {
-            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_ONLY)
-            putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, arrayOf(MediaStore.MediaColumns.DATE_MODIFIED))
-            putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
-        }
-        val results = mutableListOf<FileEntry>()
-        runCatching {
-            context.contentResolver.query(collection, projection, queryArgs, null)?.use { cursor ->
-                val idIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
-                val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
-                val mimeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
-                val sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
-                val modIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
-                val dataIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
-                val relIdx = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
-
-                while (cursor.moveToNext() && results.size < limit) {
-                    val id = cursor.getLong(idIdx)
-                    val rawName = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
-                    val cleanName = stripTrashedPrefix(rawName)
-                    if (cleanName.isBlank()) continue
-                    val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
-                    val modSec = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
-                    val rawPath = if (dataIdx >= 0) cursor.getString(dataIdx) else null
-                    val relPath = if (relIdx >= 0) cursor.getString(relIdx) else null
-                    val rawMime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
-                    val mime = FilesOrganizer.inferMimeType(cleanName, rawMime)
-                    val contentUri = ContentUris.withAppendedId(collection, id)
-
-                    results += FileEntry(
-                        id = "ms-trash:$contentUri",
-                        name = cleanName,
-                        path = rawPath?.takeIf { it.isNotBlank() } ?: relPath?.let { "$it$cleanName" },
-                        uriString = contentUri.toString(),
-                        isDirectory = false,
-                        sizeBytes = size,
-                        lastModifiedMs = modSec * 1_000L,
-                        mimeType = mime,
-                        canWrite = true,
-                        isMediaStore = true,
-                    )
-                }
-            }
-        }
-        return results
-    }
-
-    private fun stripTrashedPrefix(rawName: String): String {
-        val trimmed = rawName.trim()
-        if (!trimmed.startsWith(".trashed-")) return trimmed
-        val rest = trimmed.removePrefix(".trashed-")
-        val dash = rest.indexOf('-')
-        if (dash <= 0 || dash + 1 >= rest.length) return trimmed
-        val candidate = rest.substring(dash + 1).trim()
-        return candidate.ifEmpty { trimmed }
     }
 
     // spec/app/files/index.md, "A place is called empty only after the phone read all of it; a reading cut short keeps what it read"
@@ -582,6 +455,9 @@ object AndroidFilesRepository {
                     val modSec = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
                     val rawPath = if (dataIdx >= 0) cursor.getString(dataIdx) else null
                     val relPath = if (relIdx >= 0) cursor.getString(relIdx) else null
+                    if (rawPath?.contains("/.Trash-alpha/", ignoreCase = true) == true ||
+                        relPath?.startsWith(".Trash-alpha/", ignoreCase = true) == true
+                    ) continue
                     val rawMime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
                     val mime = FilesOrganizer.inferMimeType(name, rawMime)
                     val contentUri = ContentUris.withAppendedId(collection, id)
@@ -606,7 +482,7 @@ object AndroidFilesRepository {
 
     private fun openInputStream(context: Context, entry: FileEntry) =
         entry.uriString?.takeIf { it.startsWith("content://", ignoreCase = true) }?.let { raw ->
-            runCatching { context.contentResolver.openInputStream(Uri.parse(raw)) }.getOrNull()
+            runCatching { context.contentResolver.openInputStream(raw.toUri()) }.getOrNull()
         } ?: entry.path?.let { path ->
             val file = File(path)
             if (file.isFile && file.canRead()) runCatching { file.inputStream() }.getOrNull() else null
@@ -614,7 +490,7 @@ object AndroidFilesRepository {
 
     private fun openReadOnlyPfd(context: Context, entry: FileEntry): ParcelFileDescriptor? =
         entry.uriString?.takeIf { it.startsWith("content://", ignoreCase = true) }?.let { raw ->
-            runCatching { context.contentResolver.openFileDescriptor(Uri.parse(raw), "r") }.getOrNull()
+            runCatching { context.contentResolver.openFileDescriptor(raw.toUri(), "r") }.getOrNull()
         } ?: entry.path?.let { path ->
             val file = File(path)
             if (file.isFile && file.canRead()) {

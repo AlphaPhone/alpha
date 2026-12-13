@@ -283,14 +283,17 @@ describe("startup", () => {
     const kept = await second.alpha.runtime.runPromise(Access.use((access) => access.get()));
     expect([AccessGen.choiceOf(kept, "Notifications"), AccessGen.choiceOf(kept, "Microphone")]).toEqual(["Allowed", "Skipped"]);
 
-    // spec/app/startup/access.md, "A connection error or a sign-in needing attention that arrives after a quiet finish, before the sign-in has settled, shows \"All set\" saying so"
+    // spec/app/startup/access.md, "A connection error or a sign-in needing attention that arrives after a quiet finish, before the sign-in has settled, shows "All set" saying so"
     await until(second.alpha, second.alpha.runtime, Startup, (s) => s.connection === "Unreachable");
     while (!AccessGen.completed(await second.alpha.runtime.runPromise(Access.use((access) => access.get())))) {
       await until(second.alpha, second.alpha.runtime, Access, (s) => AccessGen.completed(s) || AccessGen.canSkip(s, "Owner"));
       if (button("Skip")) await press("Skip");
     }
+    // spec/app/startup/access.md, "Story: Hear that all is set"
     // spec/app/startup/finish.md, "Story: Hear that all is set"
     await until(second.alpha, second.alpha.runtime, Access, (s) => AccessGen.panel(s) === "AllSet" && s.finish.trouble === "ConnectionFailed");
+    const finished = await second.alpha.runtime.runPromise(Access.use((access) => access.get()));
+    expect(AccessGen.completed(finished) && AccessGen.canDone(finished, "Owner")).toBe(true);
     expect(document.body.textContent).toContain("All set");
     expect(document.body.textContent).toContain("Connection failed");
     await press("Done");

@@ -9,6 +9,7 @@ import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -23,7 +24,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-// spec/app/drive/index.md, "Story: Browse my Google Drive"; spec/app/drive/viewer.md, "Story: View PDF, media, images, text and sandboxed HTML safely"
 @OptIn(ExperimentalCoroutinesApi::class)
 class DriveTest {
     private val google = "/api/v1/eliza/google"
@@ -89,31 +89,46 @@ class DriveTest {
         var ownerCurrent = true
         var published = 0
         var visible = false
+        val reports = mutableListOf<Long>()
+        val releases = mutableListOf<Boolean>()
         val lease = DriveContextLease(publish = {
+            reports.add(it)
             published++
             visible = true
-        }, clear = { visible = false })
+        }, clear = {
+            releases.add(it)
+            visible = false
+        })
         lease.bind { ownerCurrent }
         assertFalse(visible)
-        lease.setTopResumed(true)
-        lease.setTopResumed(true)
+        lease.setTopResumed(true, 7L)
+        lease.setTopResumed(true, 8L)
         assertTrue(visible)
         assertEquals(1, published)
         lease.setTopResumed(false)
         assertFalse(visible)
         lease.renew()
         assertEquals(1, published)
-        lease.setTopResumed(true)
+        lease.setTopResumed(true, 9L)
         assertEquals(2, published)
+        assertEquals(listOf(7L, 9L), reports)
         ownerCurrent = false
         lease.renew()
         assertFalse(visible)
         lease.setTopResumed(false)
-        lease.setTopResumed(true)
+        lease.setTopResumed(true, 10L)
         assertEquals(2, published)
         lease.bind(null)
         ownerCurrent = true
         lease.renew()
+        assertFalse(visible)
+        assertFalse(releases.last())
+        lease.bind { ownerCurrent }
+        assertEquals(listOf(7L, 9L, 10L), reports)
+        lease.bind(null)
+        assertFalse(releases.last())
+        lease.setTopResumed(false)
+        assertTrue(releases.last())
         assertFalse(visible)
     }
 
@@ -130,6 +145,7 @@ class DriveTest {
         assertFalse(validDriveOpen(uri, payload, null))
     }
 
+    // spec/app/drive/index.md, "Story: Browse my Google Drive"
     @Test fun requiresVerifiedGoogleAccountAndRealReadCapability() = runTest {
         val cloud = Cloud()
         cloud.roster.put(grant(other)).put(grant().put("connected", false))
@@ -171,6 +187,7 @@ class DriveTest {
         assertFalse(nested.query(null).containsKey("fullTextContains"))
     }
 
+    // spec/app/drive/index.md, "Story: Browse my Google Drive"
     @Test fun refusesInvalidIdsMalformedListsAndRepeatedPages() = runTest {
         val cloud = Cloud()
         for (bad in listOf(page(entry("../x")), page(entry("a?b")), page(entry().put("trashed", "false")),
@@ -224,6 +241,87 @@ class DriveTest {
         assertEquals(other, store.state.value.account)
         store.close()
         assertEquals(DriveState(), store.state.value)
+    }
+
+    // spec/app/drive/index.md, "Shared Google account or connectivity changes update readiness, flag narrowed write consent, refresh on recovery, and cut off disallowed work"
+    @Test fun relinkingTheSameGoogleIdentityRetiresRowsAndNeverReleasesEarlierTrash() = runTest {
+        val original = grant().put("linkedAt", "2026-01-01T00:00:00.000Z")
+        val relinked = grant().put("linkedAt", "2026-01-01T00:00:00.001Z")
+        for (pendingTrash in listOf(true, false)) {
+            val cloud = Cloud()
+            cloud.roster = JSONArray().put(original)
+            cloud.current = original
+            val store = connect(cloud)
+            store.open(store.state.value, store.state.value.items.single())
+            runCurrent()
+            store.review(store.state.value, DriveAction.TRASH)
+            val shown = store.state.value
+            assertTrue(shown.review != null)
+            if (pendingTrash) store.confirm(shown, "")
+            cloud.current = relinked
+            cloud.roster = JSONArray().put(relinked)
+            advanceTimeBy(if (pendingTrash) 5_001L else 30_001L)
+            store.confirm(shown, "")
+            runCurrent()
+            assertTrue(store.state.value.accounts.isEmpty())
+            assertNull(store.state.value.account)
+            assertTrue(store.state.value.items.isEmpty())
+            assertNull(store.state.value.review)
+            assertTrue(cloud.writes.isEmpty())
+            store.close()
+        }
+    }
+
+    @Test fun navigatingCannotReplaceAnUnfinishedGoogleAccountCheck() = runTest {
+        val cloud = Cloud()
+        cloud.roster.put(grant(other))
+        val gate = CompletableDeferred<Unit>()
+        cloud.special = { frame, _ ->
+            if (frame.path == "$google/status") {
+                gate.await()
+                grant().put("linkedAt", "malformed")
+            } else null
+        }
+        val store = connect(cloud)
+        store.choose(store.state.value, account)
+        runCurrent()
+        val checking = store.state.value
+        assertTrue(checking.busy)
+        assertNull(checking.account)
+        store.navigate(checking, DriveLocation(DriveSection.FILES))
+        gate.complete(Unit)
+        runCurrent()
+        assertFalse(store.state.value.busy)
+        assertNull(store.state.value.account)
+        assertTrue(store.state.value.accounts.isEmpty())
+        assertTrue(cloud.sent.none { it.path == files })
+        store.close()
+    }
+
+    @Test fun identicalRefreshStillDeliversTheLiveActionSnapshotToASlowCollector() = runTest {
+        val store = connect(Cloud())
+        val gate = CompletableDeferred<Unit>()
+        val rendered = mutableListOf<DriveState>()
+        backgroundScope.launch {
+            store.state.collect {
+                rendered.add(it)
+                if (rendered.size == 1) gate.await()
+            }
+        }
+        runCurrent()
+        val old = rendered.single()
+        store.navigate(old, old.location)
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(rendered.last() === store.state.value)
+        store.select(old, old.items.single())
+        assertTrue(store.state.value.selection.isEmpty())
+        val current = rendered.last()
+        store.select(current, current.items.single())
+        assertEquals(setOf("file_1"), store.state.value.selection)
+        store.close()
+        assertFalse(store.active())
     }
 
     @Test fun revocationOrNarrowingClearsVisibleFilesAndDisarmsAnOpenReview() = runTest {
@@ -350,6 +448,7 @@ class DriveTest {
         assertEquals("new", cloud.api.commit(review).id)
     }
 
+    // spec/app/drive/viewer.md, "Story: View PDF, media, images, text and sandboxed HTML safely"
     @Test fun previewsCheckFileIdentityDigestAndEveryRangeBound() = runTest {
         val cloud = Cloud()
         val target = cloud.api.list(account, DriveLocation(), null).items.single()
@@ -374,6 +473,7 @@ class DriveTest {
         assertEquals(DrivePreviewKind.PDF, cloud.api.preview(account, document).kind)
     }
 
+    // spec/app/drive/index.md, "Only the newest listing ticket's answer updates the view"
     @Test fun replacingAnIdenticalPendingNavigationPublishesOnlyTheLatestPage() = runTest {
         val cloud = Cloud()
         val store = connect(cloud)

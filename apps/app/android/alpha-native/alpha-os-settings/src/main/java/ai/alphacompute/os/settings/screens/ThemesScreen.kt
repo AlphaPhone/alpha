@@ -17,7 +17,6 @@ import ai.alphacompute.nativeui.theme.AlphaThemeRegistry
 import ai.alphacompute.nativeui.theme.hexColor
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -45,12 +45,21 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 private const val MATERIAL_ROW = "dynamic_group"
 private const val CURATED_ROWS = "curated_grid"
 private const val NAVIGATION_ROWS = "nav_group"
+
+// spec/app/settings/index.md, "A row opens only an admitted page that hangs from the page showing, at its top"
+internal fun ThemesAndNavState.overlaySummary(): String {
+    if (activeThemeMode == AlphaThemeMode.MaterialYou) return "Alpha apps use Android colors. System overlays stay unchanged."
+    if (!osOverlaysSupported) return "This phone saves the theme for Alpha apps only."
+    if (rroTargets.isEmpty()) return "Android could not confirm the system overlays for this theme."
+    val missing = rroTargets.filterNot { it.activeOnSystem }
+    return if (missing.isEmpty()) "Android confirmed all four system overlays."
+    else "Android could not confirm this theme for ${missing.joinToString { it.displayName }}."
+}
 
 /**
  * Screen 5: Themes & Navigation - Android Wallpaper & Style inspired selector offering
@@ -150,42 +159,38 @@ internal fun ThemesScreen(
                             .padding(horizontal = 20.dp, vertical = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
                                 text = "System appearance",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
-                            StatusPill(
-                                label = if (state.osOverlaysSupported) {
-                                    "${state.activeSystemOverlayCount}/4 active"
-                                } else {
-                                    "Saved locally"
-                                },
-                                tone = if (state.osOverlaysSupported) StatusTone.Ok else StatusTone.Active,
-                            )
-                        }
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            state.rroTargets.forEach { target ->
+                            if (state.rroTargets.isNotEmpty()) {
                                 StatusPill(
-                                    label = target.displayName,
-                                    tone = if (target.activeOnSystem) StatusTone.Active else StatusTone.Neutral,
+                                    label = "${state.activeSystemOverlayCount}/${state.rroTargets.size} active",
+                                    tone = if (state.rroTargets.all { it.activeOnSystem }) StatusTone.Ok else StatusTone.Warn,
                                 )
                             }
                         }
+                        if (state.rroTargets.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                state.rroTargets.forEach { target ->
+                                    StatusPill(
+                                        label = target.displayName,
+                                        tone = if (target.activeOnSystem) StatusTone.Active else StatusTone.Neutral,
+                                    )
+                                }
+                            }
+                        }
                         Text(
-                            text = if (state.activeThemeMode == AlphaThemeMode.MaterialYou) {
-                                "Follows your wallpaper color palette across the system."
-                            } else {
-                                "Applied across Alpha apps and system surfaces."
-                            },
+                            text = state.overlaySummary(),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -217,7 +222,7 @@ internal fun ThemesScreen(
         item(key = "themes_footer") {
             SettingsInfoBanner(
                 icon = Icons.Rounded.Info,
-                text = "System themes apply across apps, Home, and system surfaces with automatic fallback if unavailable.",
+                text = "System appearance and navigation changes depend on Android support.",
             )
         }
 
@@ -243,7 +248,7 @@ private fun ThemePackCard(
     }
 
     Surface(
-        modifier = modifier.clickable(role = Role.RadioButton, onClick = onClick),
+        modifier = modifier.selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
         shape = RoundedCornerShape(22.dp),
         color = cardColor,
         border = border,
@@ -268,7 +273,7 @@ private fun ThemePackCard(
                 if (selected) {
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = "Selected",
+                        contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(20.dp),
                     )
@@ -281,14 +286,11 @@ private fun ThemePackCard(
                     modifier = titleModifier,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = if (palette.isDark) "Dark · OKLCH" else "Light · OKLCH",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
                 )
             }
         }

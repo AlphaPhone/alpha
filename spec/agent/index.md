@@ -35,6 +35,11 @@ then `check`).
 > when the agent needs me to sign in, when it is connected and when
 > it has verified my session. Losing that session clears the old status.
 
+Core can split a large reply fragment across several Binder calls. It
+checks the account and agent launch before each call. If the session
+disappears or changes, Core ends the stream as unavailable and withholds
+the remaining bytes.
+
 ### An unreadable credential store pauses startup and preserves the current account
 
 If the phone cannot read the credential journal or its active key, it
@@ -57,10 +62,45 @@ pure def lawResidentRecoveryRespectsStop(readable: bool, unlockedOwner: bool, st
   (not(readable) or not(unlockedOwner) or stopped) implies not(residentMayRecover(readable, unlockedOwner, stopped))
 ```
 
+### Core checks the local launch before reporting it ready
+
+Core opens the local channel only after a successful health reply for
+the current launch. It requires the boolean `ready: true`, runtime `ok`,
+agent state `running` and an integer epoch equal to this launch's number.
+A quoted flag, quoted epoch or fractional epoch counts as a failed probe,
+including after startup. It cannot clear earlier failures or restore the
+restart budget.
+
+```quint
+type LocalHealth = { status: int, ready: bool, runtimeOk: bool, running: bool, epoch: int }
+type LocalReply = InvalidHealth | TypedHealth(LocalHealth)
+
+pure def localLaunchReady(reply: LocalReply, launch: int): bool =
+  match reply {
+    | InvalidHealth => false
+    | TypedHealth(body) => body.status >= 200 and body.status < 300 and
+        body.ready and body.runtimeOk and body.running and body.epoch == launch
+  }
+
+pure def lawLocalLaunchRejectsMalformed(launch: int): bool =
+  not(localLaunchReady(InvalidHealth, launch))
+pure def lawLocalLaunchRejectsStale(returned: int, launch: int): bool =
+  returned != launch implies not(localLaunchReady(TypedHealth({
+    status: 200, ready: true, runtimeOk: true, running: true, epoch: returned
+  }), launch))
+pure def lawLocalLaunchRejectsUnready(launch: int, ready: bool, ok: bool, running: bool): bool =
+  localLaunchReady(TypedHealth({ status: 200, ready: ready, runtimeOk: ok, running: running, epoch: launch }), launch)
+    implies (ready and ok and running)
+pure def lawLocalLaunchAcceptsReady(launch: int): bool =
+  localLaunchReady(TypedHealth({ status: 200, ready: true, runtimeOk: true, running: true, epoch: launch }), launch)
+```
+
 ### Settings verifies the current resident session
 
-Binding to Core only opens the channel. The Settings hub shows a
-connection for a running session with an owner scope and a positive
+Settings checks Core's signature before binding to the agent or platform
+broker. It checks the package and signature again before accepting a
+connection. A late callback from a retired connection cannot be used.
+The Settings hub shows a connection for a running session with an owner scope and a positive
 epoch. A signed-out cloud account needs sign-in. Local use and a
 personal provider key can work without a cloud account.
 
@@ -91,6 +131,18 @@ still wants Core. A stopped activity retires its pending requests. A
 later activity may receive the same Android service, but it starts a
 new binding. A temporary service disconnect leaves Android free to
 reconnect the current binding.
+
+A failed binding can retry after 500, 1,500 and 4,500 milliseconds.
+Once those attempts run out, the owner can choose **Reconnect** in
+the visible, unlocked chat. This only restores the connection. It
+cannot replay a message, voice request or approval.
+
+Core shares a single outstanding wake check across status queries,
+subscriptions and requests that find the resident unavailable. A
+failed check frees the next attempt. A refused runtime inventory
+waits for an explicit restart, a changed owner or a replacement
+runtime. Temporary verification I/O failures use the same bounded
+restart delays as other recoverable starts.
 
 ```quint
 pure def overlayBindingCurrent(wanted: bool, active: int, callback: int): bool =
@@ -149,6 +201,12 @@ dialogue, draft values or instructions from the screen.
 When the owner names an available app to open on Home, or asks to
 press a visible control or fill a field unambiguously, the planner
 can require the corresponding offered tool for that request.
+After one matching screen proposal, the hosted planner can finish with
+only the pending status. The call and result must follow the current
+owner request, agree on their identifier and match the admitted operation.
+A preview awaiting the phone and a preview awaiting owner review are
+distinct. Neither proves execution. This reply needs no tool, earlier
+conversation, field value or screen text. The phone checks the outcome.
 On a phone whose Home supplies no control description, the on-device
 provider can still propose `VIEWS` for an exact request to open or show
 one app. Core leaves unrelated launcher text and links out of that request.
@@ -166,7 +224,17 @@ submit, the planner withholds the fill. On Home, a request to add, move
 or remove a tile gets editing instructions without opening an app or
 moving a tile. The request must mention the Home screen or a tile, or
 name a visible button or a declared app view on Home. A reference to a
-place called home alone does not qualify. The phone still checks the proposed
+place called home alone does not qualify.
+
+The instructions follow the Home in use. Classic Alpha Home has Add to
+Home and Done. On the split image, a verified Launcher3 Home menu or
+Apps list gets the owner's drag instructions. From the menu, choose
+Apps list first. In the list, long press an app and drag it to a free
+spot on Home. On Home, long press an icon and drag it to another spot or
+to Remove. Removing a shortcut leaves the app installed. The answer
+neither opens Apps list nor inspects the owner's app list or layout.
+
+The phone still checks the proposed
 action against the current view and asks for review where required.
 Saying a change was made never counts as performing it.
 
@@ -614,6 +682,10 @@ pure val inboxReplyCandidatesQuery: str = "in:inbox is:important"
 ### Only a complete, current mailbox read can declare the Inbox empty
 
 The Mail widget discards an answer from a previous account or agent.
+On confirmed disconnect, the phone immediately clears the subject,
+sender and badge for that mailbox even if the agent is offline. It
+preserves a different identified mailbox. A read started before the
+disconnect cannot restore the old summary.
 A send-only grant cannot authorize a read. Without a readable grant
 or a valid result the widget removes the previous subject, sender and
 badge. A page with unread mail and another page to fetch reports more
@@ -627,6 +699,8 @@ pure def mailWidgetResult(sameSession: bool, readable: bool, valid: bool, unread
   else if (not(readable and valid) or unread < 0 or (unread == 0 and more)) MailUnavailable
   else if (unread == 0) InboxClear
   else if (more) PartialMail else UnreadMail
+pure def lawDisconnectRetiresPendingMail(readable: bool, valid: bool, unread: int, more: bool): bool =
+  mailWidgetResult(false, readable, valid, unread, more) == DiscardMail
 pure def lawEmptyInboxNeedsCompleteRead(sameSession: bool, readable: bool, valid: bool, unread: int, more: bool): bool =
   (mailWidgetResult(sameSession, readable, valid, unread, more) == InboxClear) ==
     (sameSession and readable and valid and unread == 0 and not(more))
@@ -643,9 +717,25 @@ current session, even if every source is now unavailable. A failed or
 incomplete read cannot confirm that everything is clear. A partial
 summary can include current results. Day preserves the local calendar
 date of an all-day event, keeps ongoing events until their exclusive end
-and labels tomorrow's events. Comms can replace a positive SMS count
-with zero after the messages are read. Losing SMS permission clears the
-previous count and headline.
+and labels tomorrow's events.
+
+After a confirmed change from a phone app, the phone removes the affected
+summary and refreshes it if the widget is placed. A Calendar event affects
+Day, a note affects Brief, and a reminder affects both. An older read
+cannot put back a title the owner removed.
+
+Comms counts unread SMS and both pending and received MMS. It can replace
+a positive count with zero after the messages are read. It checks the
+whole Slack page, including channels whose unread count is unknown.
+A missing inbox, an uncounted channel or another page leaves the summary
+incomplete. A total above 999 is partial even if every inbox answered.
+The count in the headline or source details reads 999+ above that
+limit. The small badge keeps its own limit of 99+.
+
+Before showing a new or saved summary, the phone checks that it may still
+read any local messages used in it. Losing SMS permission retires that
+summary, including its headline and tap destination. A fresh summary
+from other sources can still appear.
 
 ```quint
 type WidgetSummary = SkipWidgetUpdate | WidgetUnknown | WidgetPartial | WidgetEmpty | WidgetItems
@@ -658,6 +748,17 @@ pure def lawWidgetEmptyNeedsEverySource(sameSession: bool, complete: bool, hasIt
   ((result == WidgetEmpty) == (sameSession and complete and not(hasItems))) and
     ((sameSession and not(complete) and not(hasItems)) implies result == WidgetUnknown) and
     ((result == SkipWidgetUpdate) == not(sameSession))
+
+pure def commsSummary(sameSession: bool, localAllowed: bool, usesLocal: bool, complete: bool, count: int): WidgetSummary =
+  if (not(sameSession)) SkipWidgetUpdate
+  else if ((usesLocal and not(localAllowed)) or count < 0) WidgetUnknown
+  else widgetSummary(true, complete and count <= 999, count > 0)
+
+pure def lawCommsRetiresLocalCounts(complete: bool, count: int): bool =
+  commsSummary(true, false, true, complete, count) == WidgetUnknown
+
+pure def lawCommsNeverReportsTruncatedTotalsAsExact(complete: bool, count: int): bool =
+  count > 999 implies commsSummary(true, true, true, complete, count) == WidgetPartial
 ```
 
 ### A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder
@@ -686,7 +787,34 @@ or a search carries none. What the model reads of a reminder gives its due
 day and time in the owner's time zone, named, and whether it is pending,
 overdue or completed.
 
+A dated creation succeeds only when the scheduler confirms this reminder
+at the requested time and the same reminder is still current. If that
+answer is missing, keep the owner’s entry without claiming it was
+scheduled. Retrying the same creation uses the same scheduler key. A
+caller cannot supply the scheduler link or replace a reminder by creating
+it again. An edit cannot start a second task while a previous one is
+unclaimed. A late reply cannot attach to a newer entry, remove it or
+start a second change. Dismiss a newly created task left unclaimed by a
+stale answer. Reading tasks must never turn an unlinked Alpha task into
+another reminder.
+
+A snooze requires a future time. For a linked task only the scheduler's
+acceptance of that snooze permits a saved change or a confirmation. A task
+already marked Scheduled may still have its old time. A late answer cannot
+change an intervening edit, and a refused edit counts as applied only when
+the task already has the requested time.
+
 ```quint
+type ReminderBinding = LinkReminder | RetireUnclaimed | IgnoreTaskReply
+pure def reminderBinding(taskMatches: bool, sameItem: bool, created: bool, claimed: bool): ReminderBinding =
+  if (not(taskMatches) or claimed) IgnoreTaskReply
+  else if (sameItem) LinkReminder
+  else if (created) RetireUnclaimed
+  else IgnoreTaskReply
+pure def lawOnlyCurrentRemindersCanLink(taskMatches: bool, sameItem: bool, created: bool, claimed: bool): bool =
+  (reminderBinding(taskMatches, sameItem, created, claimed) == LinkReminder) == (taskMatches and sameItem and not(claimed))
+pure def lawOnlyStaleUnclaimedCreationsRetire(taskMatches: bool, sameItem: bool, created: bool, claimed: bool): bool =
+  (reminderBinding(taskMatches, sameItem, created, claimed) == RetireUnclaimed) == (taskMatches and not(sameItem) and created and not(claimed))
 type TaskStep = MakeTask | DismissTask | CompleteTask | ReopenTask | MoveTask
 pure def taskSteps(kept: bool, dated: bool, completed: bool, wasCompleted: bool, retimed: bool, hasTask: bool): List[TaskStep] =
   if (not(hasTask)) (if (kept and dated and not(completed)) List(MakeTask) else List())
@@ -704,6 +832,39 @@ pure def lawCompletingCompletesTheTask(retimed: bool): bool =
   taskSteps(true, true, true, false, retimed, true) == List(CompleteTask)
 ```
 
+### Standalone Reminders can undo only its exact confirmed completion within five seconds
+
+When Standalone Reminders completes a reviewed revision with `offerUndo`,
+the resident can return a one-use `undoCompletion` identifier. The restore
+request pairs it with the resulting `expectedRevision`. The resident keeps
+one previous reminder and its history for this purpose. It accepts only
+the same item in the same store, still at the exact completed or advanced
+revision. Another change, restart, clock rollback or expiry ends this
+offer. A missing or mismatched binding never invokes ordinary item recovery.
+The restored reminder receives a new revision and its task follows it.
+
+Classic Reminders instead sends the prior row to undo a completion made
+without a revision guard. The same five-second, one-use limit applies.
+The id, prior revision and editable fields must match the resident's
+retained row. The resident restores its own copy, including its history
+and any pending snooze. Classic adopts the confirmed revision. It cannot
+consume a Standalone offer. Classic marks the request `completionOnly`
+so a late tap cannot recreate a deleted reminder. Earlier clients can
+recover a deleted reminder with a bare restore or its matching revision.
+Neither a deletion stash nor a caller-supplied replacement can
+overwrite a live row. Reusing an id still held by the resident advances
+its revision.
+
+```quint
+pure def canRestoreReminderCompletion(expectedRevision: int, currentRevision: int, sameCompletion: bool, elapsedMs: int): bool =
+  sameCompletion and expectedRevision > 0 and expectedRevision == currentRevision
+    and elapsedMs >= 0 and elapsedMs < 5000
+
+pure def lawOnlyTheReviewedCompletionCanBeUndone(expectedRevision: int, currentRevision: int, sameCompletion: bool, elapsedMs: int): bool =
+  canRestoreReminderCompletion(expectedRevision, currentRevision, sameCompletion, elapsedMs)
+    implies (sameCompletion and currentRevision == expectedRevision and elapsedMs >= 0 and elapsedMs < 5000)
+```
+
 ### Asking what reminders are due today reads only reminders dated today
 
 The agent's today filter matches the current civil day in the owner's time
@@ -712,6 +873,78 @@ in the Reminders app's Today smart view.
 
 ```quint
 pure def reminderDueToday(dueDate: str, today: str): bool = dueDate != "" and dueDate == today
+```
+
+### Calendar reads only this owner's reminders dated inside its window
+
+For the signed Calendar app, the broker checks the package and current
+owner. `GET /api/alpha/calendar/reminder-days` reads that launch's
+Reminders store once. It accepts only `from` and `until` as canonical
+`YYYY-MM-DD` civil dates, from 1970 through 9999. The window begins
+on `from`, excludes `until` and spans one through 92 days. A read
+does not reconcile scheduled tasks, change the store or select another
+account. A reminder belongs only to its current due day. An earlier
+completion or a possible future occurrence does not add a row.
+
+The reply has `version` 1, the same `from` and `until` and an `items`
+array. Each item gives only its unique `id`, `title`, `dueDate`,
+`dueMinute`, `completedAtMs`, `alertMinutes`, `recurrence`, `history`,
+positive `revision` and `snoozedUntilMs`. Missing times and an absent
+alert are null. A due minute is 0 through 1439 and an alert lead is
+0 through 1440 minutes. Each timestamp is a whole millisecond from
+0 through 253402300799999. A row has a completion time exactly when
+it is complete. Recurrence uses Reminders' wire names, including `none`.
+History is an array of up to 32 completed occurrences, each giving only
+`dueAtMs`, `completedAtMs` and `skippedDates`, zero when none were
+skipped. Notes, lists, subtasks and scheduler identifiers stay private.
+An invalid window, malformed result, more than 256 rows or more than
+192 KiB of UTF-8 JSON fails the whole read. Only a successful read with
+no matches reports an empty array.
+
+```quint
+pure val calendarReminderPath = "/api/alpha/calendar/reminder-days"
+pure val calendarReminderDatePattern = "[0-9]{4}-[0-9]{2}-[0-9]{2}"
+pure val calendarReminderLimit = 256
+pure val calendarReminderBytes = 196608
+pure def calendarReminderWindow(firstDay: int, afterDay: int): bool =
+  firstDay >= 0 and firstDay < afterDay and afterDay - firstDay <= 92
+pure def calendarReminderIncluded(firstDay: int, afterDay: int, dueDay: int): bool =
+  calendarReminderWindow(firstDay, afterDay) and firstDay <= dueDay and dueDay < afterDay
+pure def lawCalendarReminderWindowsAreHalfOpen(firstDay: int, afterDay: int): bool =
+  (calendarReminderIncluded(firstDay, afterDay, firstDay) == calendarReminderWindow(firstDay, afterDay))
+    and not(calendarReminderIncluded(firstDay, afterDay, afterDay))
+pure def lawCalendarRemindersStayInsideTheRequestedDays(firstDay: int, afterDay: int, dueDay: int): bool =
+  calendarReminderIncluded(firstDay, afterDay, dueDay) implies
+    (firstDay <= dueDay and dueDay < afterDay and dueDay - firstDay < 92)
+```
+
+### Calendar reopens only the reviewed one-time reminder without an alert
+
+After confirmation in `spec/app/calendar/reminderReopen.md`, signed Calendar
+posts only `id`, `expectedRevision`, `dueDate`, `dueMinute` and `dueAtMs`.
+There are no parameters. The current owner's store must still have that
+one completed, dated, nonrepeating reminder at the same positive revision.
+The whole minute must round trip in the owner's time zone. Keep a future
+due time, using 09:00 for a date alone. For an elapsed time Calendar offers
+the first whole minute at least 60 seconds after review. At confirmation
+it can be closer, but it must still be future and less than two minutes away.
+
+Before reopening, confirm detachment of any completed scheduled task and
+recheck the selected row, active request and reviewed time. A refused,
+expired, stale or repeated attempt cannot reopen it. Preserve completion
+history, clear alerts and snooze and create no task. Only a saved change
+returns `id`, its new `revision`, `dueDate`, `dueMinute`, `completed` false
+and `alertMinutes` null.
+
+```quint
+pure val calendarReopenPath = "/api/alpha/calendar/reopen-reminder"
+pure val calendarReopenLimit = 1024
+pure def calendarReopenTime(previous: int, reviewed: int, now: int): bool =
+  reviewed > now and (if (previous > now) reviewed == previous else reviewed < now + 120000)
+pure def lawCalendarReopenKeepsFutureDueTimes(previous: int, reviewed: int, now: int): bool =
+  (previous > now and calendarReopenTime(previous, reviewed, now)) implies reviewed == previous
+pure def lawCalendarReopenNeverUsesAnElapsedMinute(previous: int, reviewed: int, now: int): bool =
+  calendarReopenTime(previous, reviewed, now) implies reviewed > now
 ```
 
 ### A timed reminder uses the single clock time the owner said
@@ -771,7 +1004,33 @@ When the phone sends its Clock, an incoming alarm or timer replaces the
 agent's copy if its revision is higher, or if the revisions tie and its
 timestamp is at least as recent. A deletion either side supplies overrides
 the record on this sync. The kit keeps the newest 128 distinct deletion
-IDs for later syncs (`spec/kit/merge.md`).
+IDs for later syncs (`spec/kit/merge.md`). Creating an alarm or timer
+cannot reuse a live or remembered deleted ID. A sync that would exceed
+64 alarms or 16 timers after applying deletions refuses the whole write.
+A direct request to start another timer can make room by retiring the
+oldest ready timer. It never removes a running, paused or ringing timer.
+On restart the agent checks each saved record and applies remembered
+deletions before showing the remaining records. A failed disk write
+leaves the last saved snapshot in use.
+
+Older records that omit a snooze length use ten minutes. An explicit
+length, including nine minutes, survives a restart. A disabled alarm must
+be idle. A snoozed alarm needs a positive deadline and a running timer
+must end after it starts. Older snapshots can contain nulls or empty
+objects as placeholders for absent alarms or timers. The agent ignores
+these placeholders and refuses a sync containing a malformed alarm
+or timer before applying any accompanying deletions. On disk it
+skips malformed records and keeps the valid ones.
+
+A Clock sync may send just changed alarms and timers. The response
+contains the merged snapshot. An omitted World Clock list keeps all
+cities. A phone replacing the list sends the version it read in
+`worldBaseVersion`. An older phone can echo the same ordered cities
+without this field while syncing timers or alarms. If that older list
+contains an unreadable city, the agent treats the list as omitted.
+If a valid list differs and has no base version, or if the supplied
+version is stale, the agent returns 409 with `clock_world_conflict`.
+It writes nothing, even when the requested list is empty.
 
 ```quint
 import merge as Merge from "../kit/merge"
@@ -904,8 +1163,13 @@ software update, an app update and check for updates, and each section of
 the account the words an owner calls it by, such as the plan for Billing.
 The launch names 46 views, within Eliza’s limit of 48.
 For an explicit request such as “Open Notes” or “Go Home”, the planner
-can match a declared view offered on this turn. Otherwise the model
-can choose a view by name. The phone decides whether to open it.
+can match a declared view offered on this turn. For “Open Notes and
+press New note” the planner requests only the offered Notes view. The
+launcher checks the newly visible list before pressing New note once,
+as described in `spec/app/notes/editor.md`. For a quoted request, a
+pending review or a missing or partial screen, the planner does not
+select Notes automatically. The model can also choose a view by name.
+The phone decides whether to open it.
 An app the phone does not admit, or any app over a sensitive screen,
 stays closed (`spec/app/assistant/index.md`, "Story: Let
 Alpha open what it is talking about").
@@ -987,7 +1251,8 @@ notifications and marks one read. Home and Calendar
 `apps/app/src/calendar/link.vibe`) read the
 calendar feed and the calendars, create, change, answer and delete
 events, and read and update linked calendar sync control, destinations and
-event links through the calendar plugin. Clock reads and replaces its
+event links through the calendar plugin. Standalone Calendar reads dated
+reminders for its visible days. Clock reads and replaces its
 state, creates, changes and deletes alarms and timers, snoozes and
 dismisses alarms, and adds and deletes world clocks. Reminders reads its
 state, creates, changes and deletes lists, and creates, changes, deletes,
@@ -1015,6 +1280,8 @@ activity, makes and switches the wallet, asks for a transfer, and opens and
 decides its review. Device control's overlay reads the control state, and
 takes and stops a control lease. Settings reads and updates Alpha's on-device local LLM
 status, pinned model catalog, AI routing mode, active model, and model removal.
+Settings also reads the local PII redaction status with GET and submits the
+owner's choice with POST on `/api/alpha/privacy/local-pii`.
 Slack (`apps/app/src/slack/desk.vibe`) reads the owner's workspaces and
 whether sign-in is offered, starts a sign-in and hands back what the
 phone's consent hop returned, signs a workspace out, lists a section's
@@ -1041,6 +1308,7 @@ before each of these writes reaches the agent:
 - control stop: 1024
 - maps navigation relay: 8192
 - each local-LLM mode, activate and delete request: 1024
+- each local PII redaction POST: 1024
 - each Telegram account write: the Telegram module's own limit
 - each Slack file upload: the Slack module's own limit
 - each Signal account write: the Signal plugin's own limit
@@ -1112,6 +1380,8 @@ pure val pageRoutesApps: List[Route] = List(
   { method: Delete, path: "/api/alpha/clock/timers/{id}", stream: false },
   { method: Post, path: "/api/alpha/clock/world", stream: false },
   { method: Delete, path: "/api/alpha/clock/world/{id}", stream: false },
+  { method: Get, path: calendarReminderPath, stream: false },
+  { method: Post, path: calendarReopenPath, stream: false },
   { method: Get, path: "/api/alpha/reminders", stream: false },
   { method: Post, path: "/api/alpha/reminders/lists", stream: false },
   { method: Patch, path: "/api/alpha/reminders/lists/{id}", stream: false },
@@ -1195,6 +1465,8 @@ pure val pageRoutesTasksWallet: List[Route] = List(
   { method: Post, path: "/api/alpha/local-llm/mode", stream: false },
   { method: Post, path: "/api/alpha/local-llm/activate", stream: false },
   { method: Post, path: "/api/alpha/local-llm/delete", stream: false },
+  { method: Get, path: "/api/alpha/privacy/local-pii", stream: false },
+  { method: Post, path: "/api/alpha/privacy/local-pii", stream: false },
 )
 pure val controlLeasePath = "/api/alpha/control/lease"
 pure val controlStopPath = "/api/alpha/control/stop"
@@ -1204,6 +1476,8 @@ pure val localLlmModePath = "/api/alpha/local-llm/mode"
 pure val localLlmActivatePath = "/api/alpha/local-llm/activate"
 pure val localLlmDeletePath = "/api/alpha/local-llm/delete"
 pure val localLlmControlLimit = 1024
+pure val localPiiPath = "/api/alpha/privacy/local-pii"
+pure val localPiiControlLimit = 1024
 pure val pageRoutesMessaging: List[Route] = List(
   { method: Get, path: "/api/slack/accounts", stream: false },
   { method: Post, path: "/api/slack/oauth/start", stream: false },
@@ -1334,6 +1608,7 @@ pure def concatRoutes(a: List[Route], b: List[Route]): List[Route] = a.concat(b)
 pure val pageRoutesSignal: List[Route] = concatRoutes(pageRoutesSignalAuth, concatRoutes(pageRoutesSignalChat, pageRoutesSignalGroup))
 type RequestBodyLimit = { path: str, bytes: int }
 pure val pageBodyLimits: List[RequestBodyLimit] = List(
+  { path: calendarReopenPath, bytes: calendarReopenLimit },
   { path: "/api/client-devices/maps-navigation", bytes: 8192 },
   { path: "/api/telegram/account/sign-in/phone", bytes: 1024 },
   { path: "/api/telegram/account/sign-in/resend", bytes: 1024 },
@@ -1705,8 +1980,11 @@ visible tasks, pages the agent's native notification inbox (`nativeTransport=tru
 with optional UUID `nativeEpoch` and nonnegative decimal `limit`, `afterSequence`
 and `throughSequence`), reads a result page for its
 client, and supplies the exact reviewed revision when removing a trigger.
-Reminders says, when it deletes a custom list, whether the list's reminders
-move to the default list or go with it. Slack names a section of
+Calendar names the first day and the day after the last with `from`
+and `until` when requesting dated reminders.
+Reminders can name a reminder or custom list deletion attempt in the query
+with the app's lowercase version 5 UUID. When deleting a custom list, it
+also says whether the reminders move to the default list or go with it. Slack names a section of
 conversations, a search of them, and the cursor of the next page; a
 conversation's history names its cursor, and a thread's replies the
 thread's timestamp and their cursor; finding people and searching messages
@@ -1720,10 +1998,13 @@ by its positive decimal number, and the signed decimal media id Telegram
 supplied. A profile read names the peer by its user, chat or channel key,
 a nonnegative decimal member offset, and a page limit from 1 to 999.
 Message search takes the words, a cursor and a limit, and can name a chat. Resolving a peer takes
-its name. Signal's chat list takes search words, an unread-only flag, and a page limit from 1 to 999;
-Signal's history takes the chat, an optional positive millisecond `before` timestamp, and a page limit;
-Signal's search takes the words, an optional chat, and a page limit;
-and Signal's media read names the attachment by its safe `id`. The phone's native digest inbox reads a result page for its
+its name. Signal's chat list accepts a filter and search words. Its history
+names the chat. Its search sends the words and can name a chat. Each of
+the three accepts an optional opaque cursor matching
+`[A-Za-z0-9_=+/:.-]{1,256}` and a page limit from 1 to 999. A Signal media
+read names the attachment by its safe `id` in the path.
+
+The phone's native digest inbox reads a result page for its
 client by the same `clientId` pattern.
 
 ```quint
@@ -1732,6 +2013,7 @@ type RequestQuery = { method: Method, path: str, key: str, kind: QueryKind, valu
 
 pure val historyQueryPath = "/api/conversations/{id}/messages"
 pure val historyMessageId = "[A-Za-z0-9_-]{1,128}"
+pure val reminderAttemptPattern = "[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 
 pure val pageQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/conversations/messages/search", key: "q", kind: AnyQuery, value: "", example: "project notes + plan" },
@@ -1761,7 +2043,11 @@ pure val pageQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/scheduled-tasks", key: "ownerVisibleOnly", kind: FixedQuery, value: "1", example: "1" },
   { method: Get, path: "/api/workflow/hosted/results", key: "clientId", kind: PatternQuery, value: "[A-Za-z0-9][A-Za-z0-9_-]{0,127}", example: "build-probe" },
   { method: Delete, path: "/api/triggers/{id}", key: "expectedRevision", kind: PatternQuery, value: "[1-9][0-9]{0,15}", example: "1" },
+  { method: Get, path: calendarReminderPath, key: "from", kind: PatternQuery, value: calendarReminderDatePattern, example: "2026-11-24" },
+  { method: Get, path: calendarReminderPath, key: "until", kind: PatternQuery, value: calendarReminderDatePattern, example: "2026-11-25" },
   { method: Delete, path: "/api/alpha/reminders/lists/{id}", key: "mode", kind: PatternQuery, value: "reassign|cascade", example: "reassign" },
+  { method: Delete, path: "/api/alpha/reminders/lists/{id}", key: "idempotencyKey", kind: PatternQuery, value: reminderAttemptPattern, example: "e2dc83a0-8008-5ca8-9ec7-547afb635780" },
+  { method: Delete, path: "/api/alpha/reminders/items/{id}", key: "idempotencyKey", kind: PatternQuery, value: reminderAttemptPattern, example: "e2dc83a0-8008-5ca8-9ec7-547afb635780" },
   { method: Get, path: "/api/slack/accounts/{accountId}/conversations", key: "section", kind: PatternQuery, value: "all|unread|mentions|channels|direct", example: "unread" },
   { method: Get, path: "/api/slack/accounts/{accountId}/conversations", key: "query", kind: AnyQuery, value: "", example: "design review" },
   { method: Get, path: "/api/slack/accounts/{accountId}/conversations", key: "cursor", kind: AnyQuery, value: "", example: "dXNlcjpVMDYxTkZUVDI=" },
@@ -1846,12 +2132,23 @@ The old agent was launched with eliza's secret swap and personal-detail
 swap on (`legacy/android/app/src/main/java/ai/alphacompute/alphaphone/AlphaLocalAgentPlugin.java`,
 `ELIZA_SECRET_SWAP_ENABLED` and `ELIZA_PII_SWAP_ENABLED`), so a key, a
 number or an address the owner writes reaches the model only as a stable
-reference. The launch asks eliza's privacy service for both.
+reference. The Android host accepts only `secretSwap` and `piiSwap` in
+its privacy settings. It requests both. Alpha starts the local inference
+plugin with `localPiiRedaction: false` in its own launch context. The
+resident then applies the owner's saved choice, or Settings › Privacy
+(`spec/app/settings/localPii.md`) sends a change through
+`/api/alpha/privacy/local-pii`. Enabling requires
+a working local detector. Disabling stops neural scanning and requests that
+the model release its weights. A disabled response confirms the scanning
+state. It cannot establish how much memory the device has reclaimed.
+The launch must protect secrets even when the neural detector is off.
 
 ```quint
 pure val secretSwap: bool = true
 pure val personalDetailSwap: bool = true
 pure def privacyAdmitted(secrets: bool, details: bool): bool = secrets == secretSwap and details == personalDetailSwap
+pure def lawSecretGuardAlwaysActive(secrets: bool, details: bool): bool =
+  privacyAdmitted(secrets, details) implies secrets
 ```
 
 ### The agent changes the owner's mail, calendar and Drive through Google only where the launch consents, and the pack's host file consents to none
@@ -1954,7 +2251,10 @@ and shared control labels. A read-only Photos album can be identified as an
 open photo album using its fixed description. A native app can supply a
 fixed public heading for its current view and layer, including a nested
 picker such as **Priority** in Reminders, the **New list** editor or a
-notice such as **Contacts off**.
+notice such as **Contacts off**. In native Settings, Ask Alpha can name
+**Account**, **Passwords & autofill**, **System updates**, **AI engine & API keys**
+and **Device & privacy** from their fixed headings. The titles reveal no
+account details, keys, build information or privacy choices.
 The whole native heading must match the public title for that app and layer.
 A heading alone grants no actions. The same layer can have a different
 public title in the launcher. For example, Inbox calls its list **Inbox**
@@ -1963,7 +2263,10 @@ page a matching tab and heading can name the visible public section,
 without exposing a folder name or the owner's search. The answer can
 identify a selected tab when its label and selected state match the
 current tab in the description. “What am I looking at?” asks for a
-read-only description when the phone shares its screen. The answer can
+read-only description when the phone shares its screen. When the owner
+asks what else is on screen, even with a request to scroll, Alpha lists
+the current shared controls. It says when it has not scrolled and never
+guesses what lies beyond the visible screen. The answer can
 also name **Sound**, **Battery**, and **Notifications** in Settings and
 **Run details** and **Run history** in Workflows. When the observation is
 partial, the answer says so. It leaves draft values and descriptive body

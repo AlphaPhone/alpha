@@ -96,6 +96,13 @@ data class ReminderList(
     val updatedAtMs: Long = 0L,
 )
 
+data class ReminderCompletion(
+    val revision: Int,
+    val dueAtMs: Long,
+    val completedAtMs: Long,
+    val skippedDates: Int = 0,
+)
+
 data class ReminderItem(
     val id: String,
     val listId: String = DEFAULT_REMINDER_LIST_ID,
@@ -116,6 +123,7 @@ data class ReminderItem(
     val revision: Int = 1,
     val createdAtMs: Long = 0L,
     val updatedAtMs: Long = 0L,
+    val history: List<ReminderCompletion> = emptyList(),
 )
 
 data class RemindersSnapshot(
@@ -163,14 +171,21 @@ data class ReminderEditorDraft(
     val originalRevision: Int? = null,
     val changed: Boolean = false,
     val error: String? = null,
-)
+) {
+    internal fun edited(transform: (ReminderEditorDraft) -> ReminderEditorDraft): ReminderEditorDraft {
+        val next = transform(this)
+        return next.copy(changed = changed || this != next, error = null)
+    }
+}
 
 enum class ReminderEditorPage(val title: String) {
     FORM(""),
     REPEAT("Repeat"),
     ALERT("Alert"),
     LIST("List"),
-    PRIORITY("Priority"),
+    PRIORITY("Priority");
+
+    internal val layer get() = if (this == FORM) "reminders-editor" else "reminders-editor-${name.lowercase()}"
 }
 
 data class RemindersTabCounts(
@@ -224,6 +239,8 @@ data class RemindersUiState(
     val lastSyncedAtMs: Long? = null,
     val statusNotice: String? = null,
     val recentlyDeleted: ReminderItem? = null,
+    val completionOffer: CompletionOffer? = null,
+    val completionProblem: String? = null,
     val tabCounts: RemindersTabCounts = RemindersTabCounts(),
     val smartCounts: RemindersSmartCounts = RemindersSmartCounts(),
 )
@@ -331,8 +348,46 @@ object ReminderTimeMath {
         return true
     }
 
-    fun advanceRecurrenceDate(dueDate: String, recurrence: ReminderRecurrence): String? {
-        val parsed = parseCivilDate(dueDate) ?: return null
+    // spec/app/reminders/index.md, "Completing a reminder holds a five-second Undo snapshot and advances a repeating reminder to its next due day"
+    fun nextFutureDate(item: ReminderItem, now: Long, zone: ZoneId): String? =
+        nextOccurrence(item, now, zone)?.first
+
+    internal fun nextOccurrence(item: ReminderItem, now: Long, zone: ZoneId): Pair<String, Int>? {
+        val due = parseCivilDate(item.dueDate) ?: return null
+        val minute = (item.dueMinute ?: 540).takeIf { it in 0..1439 } ?: return null
+        val cutoff = Instant.ofEpochMilli(now).plusSeconds((item.alertMinutes ?: 0).coerceIn(0, 1440) * 60L)
+        val today = cutoff.atZone(zone).toLocalDate()
+        if (today.year > supportedYears.last) return null
+        val step = when (item.recurrence) {
+            ReminderRecurrence.DAILY, ReminderRecurrence.WEEKDAYS, ReminderRecurrence.WEEKENDS -> 1L
+            ReminderRecurrence.WEEKLY -> 7L
+            ReminderRecurrence.BIWEEKLY -> 14L
+            else -> null
+        }
+        val elapsed = (today.toEpochDay() - due.toEpochDay() - 1).coerceAtLeast(0)
+        val jumps = if (step == null) 0L else elapsed / step
+        var cursor = due.plusDays(jumps * (step ?: 0L))
+        var skipped = when (item.recurrence) {
+            ReminderRecurrence.WEEKDAYS, ReminderRecurrence.WEEKENDS -> {
+                val weekdays = item.recurrence == ReminderRecurrence.WEEKDAYS
+                val full = (jumps / 7).toInt() * if (weekdays) 5 else 2
+                full + (1L..(jumps % 7)).count { (due.plusDays(it).dayOfWeek.value <= 5) == weekdays }
+            }
+            else -> jumps.toInt()
+        }
+        while (true) {
+            cursor = advance(cursor, item.recurrence) ?: return null
+            if (cursor > today || (cursor == today &&
+                    cursor.atTime(minute / 60, minute % 60).atZone(zone).toInstant() > cutoff)
+            ) return cursor.toString() to skipped
+            skipped++
+        }
+    }
+
+    fun advanceRecurrenceDate(dueDate: String, recurrence: ReminderRecurrence): String? =
+        parseCivilDate(dueDate)?.let { advance(it, recurrence) }?.toString()
+
+    private fun advance(parsed: LocalDate, recurrence: ReminderRecurrence): LocalDate? {
         val next = when (recurrence) {
             ReminderRecurrence.NONE -> return null
             ReminderRecurrence.DAILY -> parsed.plusDays(1)
@@ -357,7 +412,7 @@ object ReminderTimeMath {
             ReminderRecurrence.HALFYEARLY -> parsed.plusMonths(6)
             ReminderRecurrence.YEARLY -> parsed.plusYears(1)
         }
-        return next.takeIf { it.year in supportedYears }?.toString()
+        return next.takeIf { it.year in supportedYears }
     }
 
     fun formatMinute(minuteOfDay: Int): String {

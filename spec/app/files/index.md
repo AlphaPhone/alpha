@@ -250,6 +250,15 @@ pure def stepTheAgentIsAnswered(before: Files, after: Files, out: List[Effect]):
 
 ### Arriving at a place reads it afresh with nothing selected, and the filter on is asked again there, only while Files is open and allowed
 
+When the phone turns during ordinary browsing, the same unlocked task
+keeps its place, filter, sort, layout and any unfinished folder name in
+memory. Files checks the storage root and access again before showing
+them. A changed root or changed access drops the old place and drafts.
+With access limited to selected photos or videos, Files cannot confirm
+that the selection is unchanged. It starts fresh on each access check.
+The new screen reads the rows again and issues fresh controls. No file
+selection, pending confirmation or preview travels with the place.
+
 ```quint
 pure def entered(trail: List[int], inCategory: bool, category: F::Kind, s: Files): Moved =
   val listing = R::ask(s.listing)
@@ -1031,6 +1040,20 @@ After review Ask Alpha can fill the visible Folder name field with a valid
 name, clear it or press Cancel on that same draft. Changing the draft,
 closing the dialog or leaving the listing invalidates the offer. Neither the draft
 nor its path is shared. Only the owner can press Create in this dialog.
+
+In native Files, Rename opened from the listing offers the visible **Name**
+field and **Cancel** for review. Ask Alpha can set or clear the draft name.
+It confirms the edit when the same dialog draws the requested value. A
+change of item, listing or draft retires the offer. The item, path and
+draft stay private. Cancel returns without changing storage. Only the
+owner can confirm Rename. A draft opened through a private preview stays
+private even if that preview closes.
+
+In native Files, I can scroll to read a long filename and the deletion
+warning before I decide. Delete, Rename and New folder keep both choices
+readable and reachable at twice the usual text size, including in landscape
+and right-to-left layouts. Long button labels wrap onto separate lines
+without shrinking the touch targets. Scrolling never confirms a change.
 
 ### A change the agent proposes while Files is not on screen shows a notice to open Files, and its card is built in Files, for Files as it then shows
 

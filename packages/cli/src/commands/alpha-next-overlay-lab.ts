@@ -15,6 +15,12 @@ const ASSISTANT = "ai.alphacompute.native.assistant";
 const NOTES = "ai.alphacompute.native.notes";
 const CLOCK = "com.android.deskclock";
 const SHEET = "AskAlphaOverlaySheet";
+const GOOGLE_ACCOUNT_SETUP = new Set([
+  "com.google.android.gms/com.google.android.gms.auth.uiflows.addaccount.AccountIntroActivity",
+  "com.google.android.gms/com.google.android.gms.auth.uiflows.addaccount.PreAddAccountActivity",
+  "com.google.android.gms/com.google.android.gms.auth.uiflows.addaccount.WrapperControlledActivity",
+  "com.google.android.gms/com.google.android.gms.auth.uiflows.minutemaid.MinuteMaidActivity",
+]);
 const STEPS = ["preflight", "rapid-back-restore", "screen-denied", "screen-handoff", "restore-consent", "voice-cross-app"] as const;
 
 type Stage = typeof STEPS[number];
@@ -31,6 +37,14 @@ class OwnerChanged extends LabFailure {}
 
 function requireEvidence(ok: boolean, message: string): void {
   if (!ok) throw new LabFailure(message);
+}
+
+function checkSurface(component: string) {
+  const full = component.replace(/^([\w.]+)\/\./, "$1/$1.");
+  if (GOOGLE_ACCOUNT_SETUP.has(full)) {
+    throw new MissingPrerequisite("Google Play Services account setup is active. No input was sent to it");
+  }
+  return full;
 }
 
 function center(bounds: string): [number, number] {
@@ -128,7 +142,7 @@ function labDevice(adb: Adb, avd: string) {
   const verifyDevice = () => verifyEmulator(adb, shell, avd);
   const displays = () => shell("dumpsys", "window", "displays");
   const focusedWindow = (dump = displays()) => dump.match(/mCurrentFocus=Window\{\S+ u0 ([^}]+)\}/);
-  const focus = () => focusedWindow()?.[1] ?? "";
+  const focus = () => checkSurface(focusedWindow()?.[1] ?? "");
   let owner: string | OwnerChanged | undefined;
   const live = () => {
     if (owner instanceof OwnerChanged) throw owner;
@@ -156,7 +170,7 @@ function labDevice(adb: Adb, avd: string) {
         return on(window, host);
       }, "Focus timeout", 10_000);
     } catch (error) {
-      if (!(error instanceof LabFailure)) throw error;
+      if (!(error instanceof LabFailure) || error instanceof MissingPrerequisite) throw error;
       const known = [...components.keys(), SETTINGS, ASSISTANT, SHEET, "ai.alphacompute.os.overlay"].find(pkg => on(last, pkg));
       const observed = known ?? (last.includes("VoiceInteractionSession") ? "system voice session"
         : last.includes("permissioncontroller") ? "permission prompt" : last ? "another window" : "no focused window");
@@ -223,7 +237,10 @@ function labDevice(adb: Adb, avd: string) {
   }
   function tap(host: string, bounds: string, expectedWindow?: string, beforeInput?: () => void) {
     const { x, y, window, covered } = tapTarget(host, bounds, expectedWindow);
-    if (covered) throw new LabFailure("The keyboard covers the control. No tap was sent");
+    if (covered) {
+      const label = host === SETTINGS ? "See screen" : host === SHEET ? "sheet" : "voice";
+      throw new LabFailure("The keyboard covers the " + label + " control. No tap was sent");
+    }
     beforeInput?.();
     shell("input", "tap", String(x), String(y));
     return window;
@@ -232,12 +249,34 @@ function labDevice(adb: Adb, avd: string) {
     const xml = shell('f=$(mktemp /data/local/tmp/alpha-overlay.XXXXXX) || exit 1; trap \'rm -f "$f"\' EXIT; uiautomator dump "$f" >/dev/null && cat "$f"');
     return findControl(xml, host, label);
   }
+  async function consentControl(enabled: boolean) {
+    const windowId = focusedWindow()?.[0];
+    if (!windowId) throw new LabFailure("Missing Settings window");
+    const row = control(SETTINGS, "See screen");
+    requireEvidence(["true", "false"].includes(row.checked), "See screen must expose its checked state");
+    const target = () => tapTarget(SETTINGS, row.bounds, windowId);
+    if (target().covered && row.checked !== String(enabled)) {
+      await waitFor(target, current => !current.covered, "The keyboard covers the See screen control. No tap was sent");
+      verifyDevice();
+      live();
+      const fresh = control(SETTINGS, "See screen");
+      requireEvidence(fresh.checked === row.checked && fresh.bounds === row.bounds, "See screen changed while the keyboard closed");
+    }
+    return { row, windowId };
+  }
+  function assist(activity: string) {
+    live();
+    const top = shell("dumpsys", "activity", "activities").match(/^\s*topResumedActivity=ActivityRecord\{\S+ u0 ([\w.$]+\/[\w.$]+) /m)?.[1] ?? "";
+    const resumed = checkSurface(top);
+    requireEvidence(focus() === activity && resumed === activity, "The activity changed before Assist");
+    const start = Date.now();
+    key("ASSIST");
+    return start;
+  }
   async function open(host: string) {
     const activity = await launch(host);
     await sleepMs(1700);
-    requireEvidence(focus() === activity, "The screen changed before asking for its contents");
-    live();
-    key("ASSIST");
+    assist(activity);
     await focused(SHEET);
   }
   async function closeIdleSheet() {
@@ -251,7 +290,7 @@ function labDevice(adb: Adb, avd: string) {
       key("BACK");
       await sleepMs(400);
     }
-    requireEvidence(!on(focus(), SHEET), "Assistant sheet stayed open after Back");
+    await waitFor(focus, current => !on(current, SHEET), "Assistant sheet stayed open after Back");
   }
   async function dismiss(host: string) {
     requireEvidence(on(focus(), SHEET), "Sheet lost focus before Back");
@@ -260,28 +299,31 @@ function labDevice(adb: Adb, avd: string) {
     await waitFor(live, state => state.mode !== "SHEET" && state.sheet === "none", "Sheet remained mounted after Back");
   }
   async function capture(settled: Readout, clock: string, expectedWindow: string | undefined) {
-    requireEvidence(settled.seeScreen === "true" && settled.captureEnabled === "true" && settled.screenCurrent === "true"
-      && settled.composerBusy === "false" && settled.attachments === "0", "Screen or draft changed before capture");
-    const window = tap(SHEET, settled.capture, expectedWindow);
+    verifyScreenshotAction(settled, settled);
+    const window = tap(SHEET, settled.capture, expectedWindow, () => verifyScreenshotAction(live(), settled));
     const next = await waitFor(live, state => state.attachments !== "0" || state.screenshotChoice?.startsWith("["),
       "Explicit screenshot or screenshot choice missing");
     if (next.attachments === "0") {
       const choice = next.screenshotChoice;
-      verifyScreenshotChoice(next, settled, choice);
+      verifyScreenshotAction(next, settled, choice);
       await sleepMs(650);
       verifyDevice();
-      verifyScreenshotChoice(live(), settled, choice);
+      verifyScreenshotAction(live(), settled, choice);
       const top = shell("dumpsys", "activity", "activities").match(/topResumedActivity=[^\n]* u0 ([\w.]+)\//)?.[1];
       requireEvidence(top === clock, "Clock changed before choosing screenshot");
-      tap(SHEET, choice, window, () => verifyScreenshotChoice(live(), settled, choice));
+      tap(SHEET, choice, window, () => verifyScreenshotAction(live(), settled, choice));
     }
     return window;
   }
-  return { shell, key, verifyDevice, focus, live, on, focused, launcher, components, launch, settleOverlay, tap, control, open, closeIdleSheet, dismiss, capture };
+  return { shell, assist, verifyDevice, focus, live, on, focused, launcher, components, launch, settleOverlay, tap, control, consentControl, open, closeIdleSheet, dismiss, capture };
 }
 
-function verifyScreenshotChoice(state: Readout, original: Readout, bounds: string): void {
-  requireEvidence(state.screenshotChoice === bounds && state.mode === "SHEET" && state.seeScreen === "true"
+function verifyScreenshotAction(state: Readout, original: Readout, choice?: string): void {
+  if (state.residentServing !== "true" || !/^[1-9]\d*$/.test(state.servingEpoch)) {
+    throw new MissingPrerequisite("A serving resident agent is required to attach a screenshot");
+  }
+  const current = choice === undefined ? state.capture === original.capture : state.screenshotChoice === choice;
+  requireEvidence(current && state.mode === "SHEET" && state.seeScreen === "true"
     && state.screenCurrent === "true" && state.screenOwned === "false" && state.captureEnabled === "true"
     && state.composerBusy === "false" && state.attachments === "0" && state.composerRevision === original.composerRevision
     && state.turnInFlight === "false" && state.voiceListening === "false" && state.voiceSpeaking === "false"
@@ -303,7 +345,7 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
   const adb = execute ?? ((...args) => execFileSync(path.join(resolveAndroidSdkRoot(), "platform-tools/adb"),
     ["-s", serial, ...args], { encoding: "utf8", timeout: 20_000, maxBuffer: 4_194_304, stdio: ["ignore", "pipe", "pipe"] }));
   const {
-    shell, key, verifyDevice, focus, live, on, focused, launcher, components, launch, settleOverlay, tap, control, open, closeIdleSheet, dismiss, capture,
+    shell, assist, verifyDevice, focus, live, on, focused, launcher, components, launch, settleOverlay, tap, control, consentControl, open, closeIdleSheet, dismiss, capture,
   } = labDevice(adb, avd);
   let staged: { window: string; revision: string } | undefined;
   async function tapOverlay(key: OverlayKey, host = SHEET, read = live) {
@@ -371,8 +413,7 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
         const activity = await launch(host);
         const cycles = host === clock || host === NOTES ? 2 : 1;
         for (let cycle = 0; cycle < cycles; cycle++) {
-          const start = Date.now();
-          key("ASSIST");
+          const start = assist(activity);
           await focused(SHEET);
           entry.openMs.push(Date.now() - start);
           const state = live();
@@ -398,13 +439,11 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
     verifyDevice();
     live();
     await launch(SETTINGS, true);
-    const row = control(SETTINGS, "See screen");
-    requireEvidence(["true", "false"].includes(row.checked), "See screen must expose its checked state");
+    const { row, windowId } = await consentControl(enabled);
     if (!changed) requireEvidence(row.checked === String(original), "Settings and the overlay disagree on initial consent");
     if (row.checked !== String(enabled)) {
       live();
-      changed = true;
-      tap(SETTINGS, row.bounds);
+      tap(SETTINGS, row.bounds, windowId, () => { changed = true; });
       await sleepMs(250);
       requireEvidence(control(SETTINGS, "See screen").checked === String(enabled), "See screen did not change");
     }
@@ -460,12 +499,8 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
     if (steps.every(step => step.status === "passed")) await check("voice-cross-app", async () => {
       if (live().residentServing !== "true") throw new MissingPrerequisite("Resident agent is not serving");
       for (const pkg of [ASSISTANT, CORE]) {
-        const dump = shell("dumpsys", "package", pkg);
-        const ipcProblem = agentIpcIssue(pkg, dump);
-        if (ipcProblem) throw new MissingPrerequisite(ipcProblem);
-        if (!/android\.permission\.RECORD_AUDIO: granted=true/.test(dump)) {
-          throw new MissingPrerequisite("Microphone permission required for " + pkg);
-        }
+        const problem = agentIpcIssue(pkg, shell("dumpsys", "package", pkg), { requireMicrophone: true });
+        if (problem) throw new MissingPrerequisite(problem);
       }
       await launch(ASSISTANT);
       const talk = control(ASSISTANT, "Talk");

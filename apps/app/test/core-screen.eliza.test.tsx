@@ -44,11 +44,13 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     { view: "maps", label: "Place name", layer: "maps-place-name", noun: "place name" },
     { view: "messages", label: "Message (optional)", layer: "messages-new-conversation", noun: "message" },
     { view: "files", label: "Folder name", layer: "files-folder-draft", noun: "folder name" },
+    { view: "files", label: "Name", layer: "files-rename-draft", noun: "rename" },
     { view: "calendar", label: "Title", layer: "calendar-new-event", noun: "event" },
     { view: "contacts", label: "Name", layer: "contacts-new", noun: "contact" },
     { view: "reminders", label: "Title", layer: "reminders-editor", noun: "reminder" },
     { view: "reminders", label: "List name", layer: "reminders-new-list", noun: "list" },
     { view: "clock", label: "Alarm label", layer: "clock-new-alarm", noun: "alarm" },
+    { view: "clock", label: "Alarm label", layer: "clock-edit-alarm", noun: "alarm" },
     { view: "clock", label: "Timer label", layer: "clock-new-timer", noun: "timer" },
     { view: "wallet", label: "Pass title", layer: "wallet-add-pass", noun: "pass" },
   ] as const;
@@ -307,7 +309,8 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
       card = undefined;
       const previous = `Private ${noun} draft`;
       draft = previous;
-      const value = app === "messages" ? "Bring a jacket, then meet at the station" : `Reviewed ${app} ${noun}`;
+      const value = app === "messages" ? "Bring a jacket, then meet at the station"
+        : layer === "clock-edit-alarm" ? "Reviewed existing alarm" : `Reviewed ${app} ${noun}`;
       const request = `Fill the ${label} with ${value}`;
       const count = actions.length;
       await prompt(layer, request, { type: "screen_fill", label, value });

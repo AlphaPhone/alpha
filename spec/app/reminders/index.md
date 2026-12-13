@@ -211,6 +211,8 @@ reminder records intact. Clear completed stays in the app.
 In the standalone overview, Ask Alpha can fill Search reminders and press
 the visible Clear button. It confirms the search after the current query's
 results draw on the same loaded overview. Clear restores its smart lists.
+At the 200-reminder limit, New reminder stays disabled. The standalone app
+still offers search, Clear and fully visible results to Ask Alpha.
 The query and matching reminders stay on the phone, with the reminder
 records and schedules intact.
 
@@ -288,6 +290,10 @@ the visible **New list** heading without reading the draft or other lists.
 change to the name, color or icon invalidates that approval, as does
 reopening the editor. Closing returns to the overview without a write.
 Only the owner saves, edits an existing list or uses a list menu.
+Screen readers identify the selected list color and icon by name in
+separate groups.
+With large type, list dialogs keep their action labels readable and
+allow scrolling to both choices when deleting a list with reminders.
 
 In the standalone Reminders app, Ask Alpha can press the current list
 editor's close button while no save is underway. This dismisses the
@@ -361,11 +367,23 @@ In a new or edited reminder, the owner reviews a request to switch
 changes the draft. These presses apply only to the same visit and day.
 Turning Date off also clears the draft's time, repeat and alert.
 Ask Alpha can choose a fully visible Priority, Repeat or Alert option
-and checks the setting when the same draft returns. Android pickers
-and the choice of list stay with the owner. **Back** from
+and checks the setting when the same draft returns, even on the first edit.
+In List, Ask Alpha can choose a fully visible list by position after review,
+even without a date. The position counts from the start of this list picker.
+Only the position is shared. Changing the lists or leaving the picker retires
+the offer. Android date and time pickers stay with the owner. **Back** from
 one of those pages returns to the same draft. **Back** from the form or
 a list waits for the owner's review because it can discard edits. The
 owner uses Reminders to add, save, complete or delete an item.
+
+In standalone Reminders, screen readers announce each Date or Time row
+and its pill as one labelled switch with its current value. They announce
+which presets are selected and the checked state of each reminder and
+subtask. Pressing a checkbox toggles only its own item without opening
+the editor. In Priority, Repeat, Alert and List, each choice keeps its name
+when selected and reports its selection independently of the check mark.
+A long list name leaves its field label visible. Back and forward arrows
+follow the reading direction, and Save and Delete fit the owner's text size.
 
 ### Creating, updating and moving a reminder validates its list, due time and recurrence and sends one write at a time
 
@@ -434,7 +452,9 @@ pure def clearCompleted(s: Reminders): Moved =
 ### A dated reminder with no time comes due at nine in the morning of its date
 
 Its alert, when it has one, rings then, and its alert lead time counts back
-from then.
+from then. Without a time, the reminder stays on the Home agenda as an
+all-day item through its local date. It becomes overdue when the next
+local day begins, or when a later snooze ends.
 
 ```quint
 pure val morningMinute = 540
@@ -458,7 +478,12 @@ only show the completion information still present in their saved record.
 
 Completing an uncompleted repeating reminder keeps it active on the next due day
 whose alert is after completion. A repeating reminder with no alert advances
-to its next future due time. Calendar shows how many elapsed repeat dates
+to its next future due time. Standalone Reminders applies the same rule to
+completions from the app and from the banner, using the phone's time zone.
+Each skipped month advances from the previous clamped date. Completing
+a January 31 monthly repeat in early March of a non-leap year sets March 28
+as the next due date. The next occurrence starts with unchecked subtasks.
+Calendar shows how many elapsed repeat dates
 were skipped with the occurrence that was completed. Undo keeps the prior
 due day. Completing a one-off reminder marks it completed. Toggling a
 completed reminder reopens it.
@@ -510,6 +535,12 @@ pure def adoptReopened(s: Reminders, itemId: int, dueDay: int, dueMinute: int): 
 
 ### Deleting a reminder hides it immediately and holds it for five seconds before committing the deletion
 
+When the hold ends, the launcher sends the delete attempt's key in the
+`idempotencyKey` query parameter. The phone accepts a bodyless delete
+with that query. Clear Completed gives each item its own key. Deleting
+a list carries the list's key alongside the chosen `mode`. Undo during
+the hold sends no delete.
+
 ```quint
 pure def canDeleteItem(s: Reminders, itemId: int): bool =
   not(writing(s)) and not(undoHeld(s)) and hasItem(s.items, itemId) and itemId != s.hiddenId
@@ -527,6 +558,19 @@ pure def deleteItem(s: Reminders, itemId: int, at: int): Moved =
 ```
 
 ### Undo within five seconds restores a hidden deletion or reverts the completed reminder's exact prior state
+
+Standalone Reminders shows dated completion history, including skipped dates,
+in the reminder editor. It retains the last 32 occurrences in the selected
+source's private database. Older rows keep their recorded completion time
+without inventing past due dates. The original due instant excludes a snooze.
+
+An in-app completion on the device or while offline holds the previous
+occurrence and its history in that same source for five seconds. Reopening
+the app or rotating the screen never restarts this time. An online completion
+offers Undo only after the resident confirms the exact item and returns its
+one-use identifier. Changing the item or the active signed session invalidates
+the corresponding online offer. A refused or uncertain answer remains visible
+until dismissed. An uncertain Undo is never sent again automatically.
 
 ```quint
 pure def canUndoAction(s: Reminders, now: int): bool =

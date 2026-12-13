@@ -21,7 +21,7 @@ import { useMachine as useChanges } from "../../gen/app__calendar__agent.react.t
 import * as Editor from "../../gen/app__calendar__editor.ts";
 import * as Link from "../../gen/app__calendar__link.ts";
 import { useMachine as useLink } from "../../gen/app__calendar__link.react.ts";
-import { LinkCache, chooseAndLink, setUp } from "./link.vibe";
+import { LinkCache, pauseShown, setUp, writableDestination } from "./link.vibe";
 import { isIOS } from "../platform/index.vibe";
 import { shallow, useStore, useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
@@ -46,9 +46,10 @@ import { Machine as CalendarMachine } from "../../gen/app__calendar.effect.vibe"
 import { Machine as EditorMachine } from "../../gen/app__calendar__editor.effect.vibe";
 import { type Calendared, openColumn } from "./calendar.vibe";
 import { confirmDelete } from "./deletions.vibe";
-import { type Fields, confirmCalendarReschedule, kept, readKept, rowFields, saveCalendarReminder, saveEvent, startForm, takeSaved, typed } from "./editor.vibe";
+import { type Fields, confirmCalendarReschedule, keepShownDraft, kept, readKept, resumeDraft, rowFields, saveCalendarReminder, saveEvent, startForm, takeOtherDraft, takeSaved, typed } from "./editor.vibe";
+import { OwnerReady } from "./owner.vibe";
 import { type Row, type ShownStore, daysOf, onDay, searchText, searchWords } from "./shown.ts";
-import { Requests, Shown } from "./stores.vibe";
+import { Requests, Shown, isolatedOwner } from "./stores.vibe";
 import { type CalendarRow, calendarRowKey, datedReminders } from "./reminders.ts";
 import { RemindersShelf } from "../reminders/shelf.vibe";
 import { ReminderPage } from "./ReminderPage.tsx";
@@ -172,14 +173,14 @@ const selectLayout = (c: Canvas | undefined) => (c === undefined ? undefined : {
 
 /** What the days read of the editor: whether its form covers them, whether a change waits for approval, and whether a new event can start on `day`. */
 const coveringOn = (day: number) => (e: Editor.Editor | undefined) => (e === undefined ? undefined
-  : { shown: e.shown, filed: e.filed, starts: Editor.enabled(e, { type: "newEvent", day }) });
+  : { owner: e.owner, shown: e.shown, formKey: [e.owner, e.form, e.target, e.draftId].join("/"), filed: e.filed, starts: Editor.enabled(e, { type: "newEvent", day }) });
 
 /** Resetting a slot the phone cannot read, as this build may: only a development build resets it. */
 const slotReset = (): Editor.Event => ({ type: "resetSlot", development: testMocks() });
 
 /** What the draft banner draws, and each of its actions the editor allows now: none of what the owner types into the form. */
 const draftsShown = (e: Editor.Editor | undefined) => (e === undefined ? undefined : {
-  unreadable: e.unreadable, banner: e.banner, form: e.form, day: e.day, revision: e.revision,
+  owner: e.owner, draftId: e.draftId, unreadable: e.unreadable, banner: e.banner, form: e.form, day: e.day, revision: e.revision,
   reset: Editor.enabled(e, slotReset()), restore: Editor.enabled(e, { type: "restore", revision: e.revision }),
   askDiscard: Editor.enabled(e, { type: "askDiscard" }), discard: Editor.enabled(e, { type: "discard" }), callOff: Editor.enabled(e, { type: "callOff" }),
 });
@@ -542,6 +543,17 @@ function timelineEventControl(
   };
 }
 
+function bindSearchReset(button: HTMLButtonElement | null) {
+  if (!button) return undefined;
+  return thinScreenDestination(button, () => {
+    const layer = button.closest("[data-alpha-thin-layer='calendar-search']");
+    const input = layer?.querySelector<HTMLInputElement>("[role='search'] input");
+    if (!layer || !input) return undefined;
+    return (arrived) => arrived === layer && !input.isConnected
+      && layer.querySelector<HTMLInputElement>("[role='search'] input")?.value === "";
+  });
+}
+
 function bindDrawnDay(element: HTMLButtonElement | null, { current, target, label }: {
   readonly current: string;
   readonly target: string;
@@ -564,7 +576,9 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
   const s = view.state;
   const anchor = s?.anchor ?? 0;
   const today = s?.today ?? 0;
-  const editor = useEditor(runtime, useMemo(() => coveringOn(anchor), [anchor]), shallow).state;
+  const confirmed = useStore(useMemo(() => runtime.runSync(OwnerReady).confirmed, [runtime]));
+  const form = useEditor(runtime, useMemo(() => coveringOn(anchor), [anchor]), shallow).state;
+  const editor = form?.owner === confirmed && s?.owner === confirmed ? form : undefined;
   const hiding = useHeld(runtime, selectHiding, shallow).state;
   const shown = useShown(runtime);
   const layout = useCanvas(runtime, selectLayout, shallow).state;
@@ -599,9 +613,11 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
   const openedReminder = reminders.find((row) => row.id === s?.reminder);
   const dayReminders = reminders.filter((row) => onDay(row, anchor)).length;
   const retryGuardRef = useRef<((latest: View.Calendar) => boolean) | undefined>(undefined);
-  if (!s) return <section aria-label="Calendar" aria-busy className={cn("absolute inset-0 flex flex-col overflow-hidden leading-plain", launcherTop)}>
-    <CalendarHeader title="" className="pr-2 pl-2" leading={alpha ? <AppBack alpha={alpha} firstPage className="size-13 [&_svg]:size-5.5" /> : null} />
+  const busy = s?.front ? null : <section aria-label="Calendar" aria-busy className={cn("absolute inset-0 flex flex-col overflow-hidden leading-plain", launcherTop)}>
+    <CalendarHeader title="Calendar" className="pr-2 pl-2" leading={alpha ? <AppBack alpha={alpha} firstPage className="size-13 [&_svg]:size-5.5" /> : null} />
+    <div className="flex flex-1 items-center justify-center"><Spinner label="Opening Calendar" /></div>
   </section>;
+  if (!s) return busy;
   const send = (event: View.Event) => () => void view.send(event);
   const open = s.open === 0 ? undefined : shown.find(s.open);
   const cut = s.connected && (s.googleLimited || shown.partial("Google"));
@@ -651,9 +667,10 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
         && timeline.getAttribute("data-alpha-calendar-phone-read") === expected && phoneDayReadVisit(read()) === expected;
     }, retryVisit, "read");
   };
-  return (
-    <div ref={surface} data-alpha-calendar-root="" data-alpha-thin-ready={returnDay}
-      data-alpha-thin-layer={month || pageCovered ? undefined : searching ? "calendar-search" : "calendar-day"} className={cn("absolute inset-0 flex flex-col overflow-hidden leading-plain", launcherTop)}>
+  const page = (
+    <div ref={surface} data-alpha-calendar-root="" hidden={!s.front} inert={!s.front} data-alpha-thin-ready={s.front ? returnDay : undefined}
+      data-alpha-thin-layer={!s.front || month || pageCovered ? undefined : searching ? "calendar-search" : "calendar-day"}
+      className={cn("absolute inset-0 flex-col overflow-hidden leading-plain", s.front ? "flex" : "hidden", launcherTop)}>
       <div className="relative shrink-0">
         <CalendarHeader inert={pageCovered} title={title} titleRef={dateButtonRef} titleLayer={month ? undefined : "calendar-date"} expanded={month} onTitle={month ? send({ type: "closeOverlay" }) : view.can({ type: "openMonth" }) ? send({ type: "openMonth" }) : undefined}
           className="pr-2 pl-2" leading={alpha ? <AppBack alpha={alpha} firstPage className="size-13 [&_svg]:size-5.5" /> : null}>
@@ -664,7 +681,11 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
             </CalendarHeaderAction>
           ) : null}
           {!month && s.wide && (searching || view.can({ type: "openSearch" })) ? (
-            <CalendarHeaderAction aria-label="Search events" data-alpha-thin-control={searching ? undefined : "calendar-search"} onClick={() => { setSearchRound(searchRound + 1); if (!searching) void view.send({ type: "openSearch" }); }}><Search aria-hidden /></CalendarHeaderAction>
+            <CalendarHeaderAction aria-label={searching ? "Reset event search" : "Search events"} data-alpha-thin-control="calendar-search"
+              data-consequence={searching ? "none" : undefined}
+              ref={searching ? bindSearchReset : undefined} onClick={() => { setSearchRound(searchRound + 1); if (!searching) void view.send({ type: "openSearch" }); }}>
+              <Search aria-hidden />
+            </CalendarHeaderAction>
           ) : null}
           {!month && !s.wide && (s.owner > 0 || allows(s.access)) && (s.overlay === "CalendarsSheet" || view.can({ type: "openCalendars" })) ? (
             <CalendarHeaderAction key={calendarsKey} aria-label="Calendars" {...calendarsControl}><Layers aria-hidden /></CalendarHeaderAction>
@@ -693,7 +714,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
         ) : null}
         {editor?.filed ? <CalendarNotice>Awaiting approval</CalendarNotice> : null}
         <PausedDeletion runtime={runtime} />
-        <Drafts runtime={runtime} day={s.anchor} />
+        {editor ? <Drafts runtime={runtime} day={s.anchor} /> : null}
         <Proposal runtime={runtime} />
         <ShownDays runtime={runtime} schedule={schedule} invites={invites} count={count} largeAgenda={largeAgenda} disconnected={disconnected} free={free}
           dayReminders={dayReminders} month={month} thinDays={thinDays} />
@@ -703,10 +724,11 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
       {open === undefined ? null : <EventPage runtime={runtime} row={open} today={s.today} inert={editor?.shown === true} />}
       {openedReminder && alpha ? <ReminderPage alpha={alpha} runtime={runtime} row={openedReminder}
         returnDay={s.front && s.overlay === "NoOverlay" && !s.review && !editor?.shown ? returnDay : undefined} /> : null}
-      {editor?.shown ? <Form runtime={runtime} day={s.anchor} today={s.today} connected={s.connected} viewOwner={s.owner} /> : null}
-      <DeleteReview runtime={runtime} />
+      {editor?.shown ? <Form key={editor.formKey} runtime={runtime} day={s.anchor} today={s.today} connected={s.connected} viewOwner={s.owner} /> : null}
+      {s.front ? <DeleteReview runtime={runtime} /> : null}
     </div>
   );
+  return <>{busy}{page}</>;
 }
 
 // spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"
@@ -1199,7 +1221,7 @@ function EventPage({ runtime, row, today, inert }: CalendarProps & { row: Row; t
       privateScreenDetails
       backLayer={thinDetail ? "calendar-day" : undefined} when={interval(row)} day={dayName(civilDay(row.begin), today)}
       source={row.source === "Phone" ? "Phone calendar" : calendarName(shown.calendarLabel(row.calendarId, row.grantId, row.accountEmail, row.calendarSummary))} repeat={row.repeat} dot={stripe(row)} notes={row.notes}
-      actions={menu ? (
+      actions={s.front && menu ? (
         <CalendarEventMenu thinLayer={thinEdit ? "calendar-event-actions" : undefined} items={[
           ...(editing ? [{ label: "Edit", name: "Edit event", thinDestination: thinEdit ? "calendar-edit-event" : undefined, onSelect: () => void runtime.runPromise(startForm(edit, civilDay(row.begin), row)) }] : []),
           ...deletes.flatMap(({ label, act }) => (act ? [{ label, onSelect: act }] : [])),
@@ -1339,7 +1361,7 @@ function Drafts({ runtime, day }: CalendarProps & { day: number }) {
   if (!d || d.banner !== "Available") return null;
   return (
     <CalendarNotice actions={<>
-      {d.restore ? <CalendarNoticeAction aria-label="Resume event draft" onClick={() => void send({ type: "restore", revision: d.revision })}>Resume</CalendarNoticeAction> : null}
+      {d.restore ? <CalendarNoticeAction aria-label="Resume event draft" onClick={() => void runtime.runPromise(resumeDraft(d.owner, d.draftId, d.revision))}>Resume</CalendarNoticeAction> : null}
       {d.askDiscard ? <CalendarNoticeAction aria-label="Discard event draft" onClick={() => void send({ type: "askDiscard" })}><X aria-hidden /></CalendarNoticeAction> : null}
       {d.discard ? <CalendarNoticeAction onClick={() => void send({ type: "discard" })}>Discard it</CalendarNoticeAction> : null}
       {d.callOff ? <CalendarNoticeAction onClick={() => void send({ type: "callOff" })}>Keep it</CalendarNoticeAction> : null}
@@ -1350,22 +1372,23 @@ function Drafts({ runtime, day }: CalendarProps & { day: number }) {
 }
 
 /** Banners over the event form for storage failures, draft clashes, event conflicts, and doubtful creations. */
-function FormBanners({ e, editor, onReload, onTakeSaved, wallError, reminder }: {
+function FormBanners({ e, editor, onKeep, onReload, onTakeSaved, wallError, reminder }: {
+  onKeep: (choice: "retryKeeping" | "keepMyDraft") => void;
   e: Editor.Editor; editor: ReturnType<typeof useEditor>; onReload: () => void; onTakeSaved: () => void; wallError: string; reminder: boolean;
 }) {
   return (
     <>
       {wallError ? <CalendarNotice tone="caution" className="mx-6">{wallError}</CalendarNotice> : null}
       {e.banner === "Failed" ? (
-        <CalendarNotice tone="caution" className="mx-6" actions={editor.can({ type: "retryKeeping" }) ? <CalendarNoticeAction onClick={() => void editor.send({ type: "retryKeeping" })}><Undo2 aria-hidden />Retry</CalendarNoticeAction> : null}>
+        <CalendarNotice tone="caution" className="mx-6" actions={editor.can({ type: "retryKeeping" }) ? <CalendarNoticeAction onClick={() => onKeep("retryKeeping")}><Undo2 aria-hidden />Retry</CalendarNoticeAction> : null}>
           Not saved on this phone
         </CalendarNotice>
       ) : null}
       {e.banner === "Conflict" ? (
         <CalendarNotice className="mx-6" actions={<>
-          {editor.can({ type: "keepMyDraft" }) ? <CalendarNoticeAction onClick={() => void editor.send({ type: "keepMyDraft" })}>Keep mine</CalendarNoticeAction> : null}
+          {editor.can({ type: "keepMyDraft" }) ? <CalendarNoticeAction onClick={() => onKeep("keepMyDraft")}>Keep mine</CalendarNoticeAction> : null}
           {editor.can({ type: "askReplace" }) ? <CalendarNoticeAction onClick={() => void editor.send({ type: "askReplace" })}>Use the other</CalendarNoticeAction> : null}
-          {editor.can({ type: "takeOtherDraft" }) ? <CalendarNoticeAction onClick={() => { onReload(); void editor.send({ type: "takeOtherDraft" }); }}>Replace mine</CalendarNoticeAction> : null}
+          {editor.can({ type: "takeOtherDraft" }) ? <CalendarNoticeAction onClick={onReload}>Replace mine</CalendarNoticeAction> : null}
           {editor.can({ type: "callOff" }) ? <CalendarNoticeAction onClick={() => void editor.send({ type: "callOff" })}>Cancel</CalendarNoticeAction> : null}
         </>}>Draft changed elsewhere</CalendarNotice>
       ) : null}
@@ -1539,25 +1562,35 @@ function FormPeopleCard({ people, picking, canEdit, typedEmail, addable, thin, s
   );
 }
 
-/** The days the form offers to start on, today and three weeks around the event's own day, each with the start and end the event would move to there. */
-function dayChips(begin: number, end: number, wholeDays: boolean, today: number) {
+/** Preserve whole calendar days for all-day events and elapsed time for timed events. */
+function moveToDay(begin: number, end: number, wholeDays: boolean) {
   const startDay = civilDay(begin);
-  const inclusiveEndDay = Math.max(startDay, civilDay(Math.max(begin, end - 1)));
+  const spanDays = wholeDays ? Math.max(0, civilDay(Math.max(begin, end - 1)) - startDay) + 1 : 0;
+  return (target: number) => {
+    const moved = wholeDays ? undefined : shiftDays(begin, target - startDay);
+    const nextBegin = moved?.ms ?? dayStart(target);
+    const nextEnd = wholeDays ? dayStart(target + spanDays) : nextBegin + (end - begin);
+    const error = moved === undefined ? "" : civilDay(moved.ms) !== target ? wallMessage("WallMissing") : wallMessage(moved.kind);
+    return { nextBegin, nextEnd, error, valid: moved !== undefined && wallTimeSavable(moved.kind) && error === "" };
+  };
+}
+
+/** The days the form offers to start on, today and three weeks around the event's own day, each with the start and end the event would move to there. */
+function dayChips(startDay: number, move: ReturnType<typeof moveToDay>, today: number) {
   const off = startDay - today;
   const firstChip = off === 0 ? 1 : off > 0 ? Math.max(1, off - 3) : off - 3;
   return [0, ...Array.from({ length: 21 }, (_, at) => firstChip + at).filter((at) => at !== 0)].map((at) => {
     const target = today + at;
     const date = dateOf(target);
-    const nextBegin = wholeDays ? dayStart(target) : shiftDays(begin, target - startDay).ms;
-    const nextEnd = wholeDays ? dayStart(target + Math.max(0, inclusiveEndDay - startDay) + 1) : nextBegin + end - begin;
-    return { key: target, top: at === 0 ? "Today" : shortDay.format(date), date: date.getDate(), label: dayName(target, today), chosen: target === startDay, nextBegin, nextEnd };
+    const { nextBegin, nextEnd, valid } = move(target);
+    return { key: target, top: at === 0 ? "Today" : shortDay.format(date), date: date.getDate(), label: dayName(target, today), chosen: target === startDay, nextBegin, nextEnd, valid };
   });
 }
 
 const toDay = (value: string) => (/^\d{4}-\d{2}-\d{2}$/.test(value) ? civilDay(new Date(`${value}T12:00`).getTime()) : NaN);
 
 const newEventLayer = "calendar-new-event";
-const editorReady = (state: Editor.Editor) => JSON.stringify([state.owner, state.form, state.target, state.revision, state.draft.edits, state.draft.base]);
+const editorReady = (state: Editor.Editor) => JSON.stringify([state.owner, state.draftId, state.form, state.target, state.revision, state.draft.edits, state.draft.base]);
 
 type RepeatChoice = NonNullable<Fields["repeat"]>;
 type RepeatDraft = {
@@ -1612,9 +1645,10 @@ type TimingDraft = {
   readonly day: number;
   readonly ready: string;
   readonly fields: Pick<Fields, "begin" | "end">;
+  readonly targetDay?: number;
 };
 
-function bindTimingStep(button: HTMLButtonElement | null, { runtime, day, ready, fields }: TimingDraft, edit: TimingEdit) {
+function bindTimingStep(button: HTMLButtonElement | null, { runtime, day, ready, fields, targetDay }: TimingDraft, edit: TimingEdit) {
   if (!button) return undefined;
   const readEditor = () => runtime.runSync(Effect.flatMap(EditorMachine, (machine) => machine.get()));
   return thinScreenDestination(button, () => {
@@ -1624,6 +1658,10 @@ function bindTimingStep(button: HTMLButtonElement | null, { runtime, day, ready,
     if (!form || !drawn || form.getAttribute("data-alpha-thin-ready") !== ready || !drawn(fields)
       || editorReady(before) !== ready || before.day !== day || before.allDay || before.extras || before.unreadable
       || before.banner !== "NoBanner" || !Editor.enabled(before, edit)) return undefined;
+    if (targetDay !== undefined) {
+      const moved = shiftDays(fields.begin, targetDay - civilDay(fields.begin));
+      if (!wallTimeSavable(moved.kind) || moved.ms !== edit.start || civilDay(moved.ms) !== targetDay) return undefined;
+    }
     const expected = editorReady(Editor.setTiming(before, edit.start, edit.end));
     return (arrived) => {
       if (arrived !== form || form.getAttribute("data-alpha-thin-ready") !== expected || !drawn({ begin: edit.start, end: edit.end })) return false;
@@ -1631,7 +1669,7 @@ function bindTimingStep(button: HTMLButtonElement | null, { runtime, day, ready,
       return editorReady(after) === expected && after.day === before.day && after.kept
         && after.start === edit.start && after.end === edit.end;
     };
-  }, JSON.stringify([ready, fields.begin, fields.end]));
+  }, JSON.stringify([ready, fields.begin, fields.end, edit.start, edit.end, targetDay]));
 }
 
 function timingStep(edit: TimingEdit, press: () => void, draft?: TimingDraft): CalendarTimingStep {
@@ -1764,19 +1802,37 @@ function buildCalendarLocalChoice({
   };
 }
 
+// spec/app/calendar/editor.md, "When the phone cannot keep the draft, a banner says so and Retry keeps it again"; spec/app/calendar/editor.md, "When another copy replaced the kept draft, the owner keeps theirs or takes the other"
+function useDraftFields(runtime: CalendarProps["runtime"], day: number, state: Editor.Editor | undefined, viewOwner: number) {
+  const [fields, setFields] = useState<Fields>(() => runtime.runSync(kept(day, state?.owner ?? 0, state?.draftId)));
+  const formRef = useRef<HTMLDivElement>(null);
+  const revisionRef = useRef(0);
+  const replace = (next: Fields) => {
+    revisionRef.current += 1;
+    setFields(next);
+  };
+  const onKeep = (choice: "retryKeeping" | "keepMyDraft") => {
+    const form = formRef.current;
+    if (!form || state?.owner !== viewOwner) return;
+    const revision = revisionRef.current;
+    void runtime.runPromise(keepShownDraft(choice, fields, state, () => form.isConnected && formRef.current === form && revisionRef.current === revision));
+  };
+  return { fields, setFields: replace, formRef, onKeep };
+}
+
 // spec/app/calendar/editor.md, "Story: Write an event"; spec/app/calendar/editor.md, "Story: Hand Android Calendar what Alpha cannot write"; spec/app/calendar/editor.md, "Story: Never create an event twice"; spec/app/calendar/writing.md, "A missing or repeated wall time is refused, and nothing is saved"; spec/app/calendar/writing.md, "An existing event whose timing cannot be shown as a wall-clock span keeps its original time"
 function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { day: number; today: number; connected: boolean; viewOwner: number }) {
   const editor = useEditor(runtime);
   const shown = useShown(runtime);
   const view = useView(runtime);
   const standalone = useStandaloneAppSurface();
-  const [fields, setFields] = useState<Fields>(() => runtime.runSync(kept(day, editor.state?.owner ?? 0)));
+  const { fields, setFields, formRef: reminderFormRef, onKeep } = useDraftFields(runtime, day, editor.state, viewOwner);
   const [picking, setPicking] = useState<string | undefined>(undefined);
   const [wallError, setWallError] = useState("");
   const saveButtonRef = useRef<HTMLElement | null>(null);
-  const reminderFormRef = useRef<HTMLDivElement>(null);
   const reminder = fields.calendar === "Reminders";
-  const chipDays = useMemo(() => dayChips(fields.begin, fields.end, fields.allDay && !reminder, today), [fields.begin, fields.end, fields.allDay, reminder, today]);
+  const move = useMemo(() => moveToDay(fields.begin, fields.end, fields.allDay && !reminder), [fields.begin, fields.end, fields.allDay, reminder]);
+  const chipDays = useMemo(() => dayChips(civilDay(fields.begin), move, today), [fields.begin, move, today]);
   const people = useMemo(() => fields.people.split(",").map((one) => one.trim()).filter((one) => one !== ""), [fields.people]);
   const e = editor.state;
   if (!e) return null;
@@ -1821,14 +1877,9 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const inclusiveEndDay = Math.max(startDay, civilDay(Math.max(fields.begin, fields.end - 1)));
   const moveStartTo = (targetDay: number) => {
     if (locked || !canEdit || !Number.isFinite(targetDay)) return;
-    if (fields.allDay && !reminder) {
-      const spanDays = Math.max(0, inclusiveEndDay - startDay);
-      retime(dayStart(targetDay), dayStart(targetDay + spanDays + 1));
-      return;
-    }
-    const moved = shiftDays(fields.begin, targetDay - startDay);
-    if (!wallTimeSavable(moved.kind)) { setWallError(wallMessage(moved.kind)); return; }
-    retime(moved.ms, moved.ms + length);
+    const { nextBegin, nextEnd, error } = move(targetDay);
+    if (error) { setWallError(error); return; }
+    retime(nextBegin, nextEnd);
   };
   const setWall = (base: number, value: string, apply: (ms: number) => void) => {
     if (locked || !canEdit) return;
@@ -1856,9 +1907,14 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
     const changesEnd = dateValue(edit.end) !== dateValue(fields.end) || timeValue(edit.end) !== timeValue(fields.end);
     return timingStep(edit, () => retime(edit.start, edit.end), changesEnd ? timingDraft : undefined);
   };
-  const chips = chipDays.map(({ nextBegin, nextEnd, ...chip }) => ({
-    ...chip, onPick: !locked && canEdit && editor.can(timing(nextBegin, nextEnd)) ? () => moveStartTo(chip.key) : undefined,
-  }));
+  // spec/app/calendar/writing.md, "The duration is at least one minute, and an end at or before the start is refused"
+  const chips = chipDays.map(({ nextBegin, nextEnd, valid, ...chip }) => {
+    const edit = timing(nextBegin, nextEnd);
+    if (locked || !canEdit || !editor.can(edit)) return chip;
+    const draft = valid && !chip.chosen && timingDraft ? { ...timingDraft, targetDay: chip.key } : undefined;
+    const { press, thin } = timingStep(edit, () => moveStartTo(chip.key), draft);
+    return { ...chip, onPick: press, thin };
+  });
   const extrasEdit = (next: Fields, fallback: Editor.Event = plain): Editor.Event => {
     const extras = next.people.trim() !== "" || next.video === true || next.alert !== undefined;
     return extras === e.extras ? fallback : { type: "setExtras", extras };
@@ -1924,7 +1980,13 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
     saveButtonRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     void runtime.runPromise(saveCalendarReminder());
   };
-  const reloadFromStore = () => { setWallError(""); setFields(runtime.runSync(kept(day, e.owner))); };
+  const reloadFromStore = () => {
+    void runtime.runPromise(takeOtherDraft(e)).then((other) => {
+      if (other === undefined) { setWallError("Calendar couldn't use the other draft."); return; }
+      setWallError("");
+      setFields(other);
+    });
+  };
   const handleTakeSaved = () => {
     const saved = editingRow ? rowFields(editingRow) : fields;
     setWallError(""); setPicking(undefined); setFields(saved); void runtime.runPromise(takeSaved(saved));
@@ -1960,7 +2022,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
         <DiscardReminderDraft runtime={runtime} state={e} formRef={reminderFormRef} thin={reminderDraft}
           onDiscard={() => void editor.send({ type: "discard" })} onCancel={() => void editor.send({ type: "callOff" })} />
       </> : null}
-      <FormBanners e={e} editor={editor} onReload={reloadFromStore} onTakeSaved={handleTakeSaved} wallError={wallError} reminder={reminder} />
+      <FormBanners e={e} editor={editor} onKeep={onKeep} onReload={reloadFromStore} onTakeSaved={handleTakeSaved} wallError={wallError} reminder={reminder} />
       <CalendarFormTitle value={fields.title} data-alpha-thin-control={thinDraft ? "" : undefined} disabled={!editor.can({ type: "editTitle", blank: false })}
         onChange={(input) => change({ ...fields, title: input.target.value }, { type: "editTitle", blank: input.target.value.trim() === "" })} />
       {reminder && e.form === "NewEvent" ? <div aria-label="Selected event date" aria-live="polite" className="px-6 pt-2 text-sm text-muted-foreground">{fullDate.format(dateOf(startDay))}</div> : null}
@@ -2161,13 +2223,12 @@ function GoogleRow({ runtime }: CalendarProps) {
   const view = useView(runtime);
   const cache = useLinkCache(runtime);
   const l = link.state;
-  if (!l || !view.state || l.owner === 0) return null;
+  if (!l || !view.state || l.owner === 0 || isolatedOwner(l.owner) || l.owner !== view.state.owner) return null;
   const running = l.phase !== "Idle" && l.phase !== "Done";
   const row = Link.rowOf(l);
   const label = running ? "Checking…" : rowWords[row];
-  const writableEmails = new Set(cache.accounts.filter((account) => account.write && account.email !== "").map((account) => account.email));
   const pickable = l.said === "ChoosePrimary" && link.can({ type: "start" })
-    ? cache.candidates.filter((candidate) => candidate.accountEmail !== null && writableEmails.has(candidate.accountEmail.toLowerCase()))
+    ? cache.candidates.filter((candidate) => writableDestination(candidate, cache.accounts))
     : [];
   const connectedEmails = cache.accounts.map((account) => account.email).filter((email) => email !== "");
   return (
@@ -2186,13 +2247,8 @@ function GoogleRow({ runtime }: CalendarProps) {
             const email = candidate.accountEmail ?? "";
             const title = candidate.summary?.trim() || candidate.providerCalendarId;
             const key = `${candidate.connectorAccountId}:${candidate.grantId ?? ""}:${candidate.providerCalendarId}`;
-            const destination = {
-              connectorAccountId: candidate.connectorAccountId,
-              providerCalendarId: candidate.providerCalendarId,
-              ...(candidate.grantId ? { grantId: candidate.grantId } : {}),
-            };
             return (
-              <Button key={key} size="sm" variant="outline" onClick={() => void runtime.runPromise(chooseAndLink(destination))}>
+              <Button key={key} size="sm" variant="outline" onClick={() => void runtime.runPromise(setUp(l.owner, cache, candidate))}>
                 {email !== "" && !title.toLowerCase().includes(email.toLowerCase()) ? `Link ${title} (${email})` : `Link ${title}`}
               </Button>
             );
@@ -2200,9 +2256,9 @@ function GoogleRow({ runtime }: CalendarProps) {
         </div>
       ) : null}
       <div className="flex flex-wrap gap-2 p-2">
-        {link.can({ type: "start" }) ? <Button size="sm" variant={l.ending === "Synced" ? "secondary" : "primary"} onClick={() => void runtime.runPromise(setUp())}>{l.ending === "NoOutcome" ? "Link Google Calendar" : "Check again"}</Button> : null}
+        {link.can({ type: "start" }) ? <Button size="sm" variant={l.ending === "Synced" ? "secondary" : "primary"} onClick={() => void runtime.runPromise(setUp(l.owner, cache))}>{l.ending === "NoOutcome" ? "Link Google Calendar" : "Check again"}</Button> : null}
         {link.can({ type: "cancel" }) ? <Button size="sm" variant="secondary" onClick={() => void link.send({ type: "cancel" })}>Cancel</Button> : null}
-        {link.can({ type: "pauseAsked" }) ? <Button size="sm" variant="secondary" onClick={() => void link.send({ type: "pauseAsked" })}>Pause sync</Button> : null}
+        {link.can({ type: "pauseAsked" }) ? <Button size="sm" variant="secondary" onClick={() => void runtime.runPromise(pauseShown(l, cache))}>Pause sync</Button> : null}
       </div>
       {l.pause === "PauseConfirmed" ? <p className="px-4 text-sm text-muted-foreground">Paused</p> : l.pause === "PauseUnknown" ? <p className="px-4 text-sm text-muted-foreground">Pause unconfirmed</p> : null}
     </ListGroup>

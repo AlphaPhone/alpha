@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.signal
 
 import ai.alphacompute.nativeapp.chatkit.AgentHttpResult
+import ai.alphacompute.nativeapp.chatkit.JsonNumber
 import ai.alphacompute.nativeapp.chatkit.JsonObject
 import ai.alphacompute.nativeapp.chatkit.JsonString
 import ai.alphacompute.nativeapp.chatkit.JsonWriter
@@ -14,7 +15,7 @@ import java.util.UUID
 sealed interface SignalApiResult<out T> {
     data class Ok<T>(val value: T) : SignalApiResult<T>
     data object NotOffered : SignalApiResult<Nothing>
-    data class Error(val message: String, val code: String = "") : SignalApiResult<Nothing>
+    data class Error(val message: String, val code: String = "", val httpStatus: Int? = null) : SignalApiResult<Nothing>
     data class Unreachable(val message: String) : SignalApiResult<Nothing>
 }
 
@@ -187,7 +188,7 @@ class SignalApiClient(
                 if (res.status == 404 || res.status == 405 || res.status == 501) {
                     SignalApiResult.NotOffered
                 } else {
-                    SignalApiResult.Error(res.message, res.code)
+                    SignalApiResult.Error(res.message, res.code, res.status)
                 }
             }
             is AgentHttpResult.Unreachable -> {
@@ -502,8 +503,15 @@ class SignalApiClient(
         }
     }
 
-    suspend fun markRead(chatId: String, upTo: Long): SignalApiResult<Int> {
-        if (upTo <= 0L) return SignalApiResult.Ok(0)
+    suspend fun markRead(
+        chatId: String,
+        upTo: Long,
+        listed: SignalChat? = null,
+        timestamp: Long? = listed?.lastMessageAt,
+    ): SignalApiResult<Int> {
+        if (upTo <= 0L || (listed != null && (listed.id != chatId || !listed.accepted || listed.listedMessageId != upTo))) {
+            return SignalApiResult.Error("Missing Signal message.")
+        }
         val body = JsonWriter.obj {
             put("chat", chatId)
             put("upTo", upTo)
@@ -512,13 +520,18 @@ class SignalApiClient(
             is AgentHttpResult.Success -> {
                 val json = res.json ?: return SignalApiResult.Error("Missing read receipt.")
                 val chat = json.nonBlankStringOrNull("chat") ?: json.nonBlankStringOrNull("chatId")
-                val unread = json.intOrNull("unread") ?: if (json.boolOrNull("ok") == true) 0 else -1
-                if (unread < 0 || (chat != null && chat != chatId)) {
+                val unread = (json.fields["unread"] as? JsonNumber)?.raw?.toIntOrNull()
+                    ?: if (listed == null && json.boolOrNull("ok") == true) 0 else -1
+                val through = (json.fields["readUpTo"] as? JsonNumber)?.raw?.toLongOrNull()
+                val wrongTarget = "readUpTo" in json.fields &&
+                    (through == null || through <= 0 || (through != upTo && through != timestamp))
+                val incomplete = listed != null && (chat == null || through == null)
+                if (wrongTarget || incomplete || unread < 0 || (chat != null && chat != chatId) || json.boolOrNull("ok") == false) {
                     return SignalApiResult.Error("Signal could not confirm this read receipt.")
                 }
                 SignalApiResult.Ok(unread)
             }
-            is AgentHttpResult.HttpError -> SignalApiResult.Error(res.message, res.code)
+            is AgentHttpResult.HttpError -> SignalApiResult.Error(res.message, res.code, res.status)
             is AgentHttpResult.Unreachable -> SignalApiResult.Unreachable(res.reason)
         }
     }
@@ -1030,6 +1043,7 @@ class SignalApiClient(
             } else {
                 json.nonBlankStringOrNull("lastMessage")
             }
+            val previewId = (lastMessageObj?.fields?.get("id") as? JsonNumber)?.raw?.toLongOrNull()
             val lastMessageAt = lastMessageObj?.longOrNull("timestamp")?.takeIf { it > 0L }
                 ?: json.longOrNull("lastMessageAt")
             val members = json.arrayOrNull("members")
@@ -1044,6 +1058,10 @@ class SignalApiClient(
                 aci = json.nonBlankStringOrNull("aci"),
                 lastMessage = lastMessage,
                 lastMessageAt = lastMessageAt,
+                listedMessageId = previewId?.takeIf {
+                    it in 1L..9_007_199_254_740_991L && !lastMessage.isNullOrBlank() &&
+                        json.stringOrNull("requestState") == "Accepted" && lastMessageObj?.stringOrNull("chat") == id
+                },
                 unreadCount = (json.intOrNull("unread") ?: json.intOrNull("unreadCount") ?: 0).coerceAtLeast(0),
                 pinned = json.boolOrNull("pinned") ?: false,
                 muted = json.boolOrNull("muted") ?: false,

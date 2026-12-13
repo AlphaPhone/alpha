@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone.ipc;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
+import ai.alphacompute.alphaphone.AlphaLocalPiiChoice;
 import ai.alphacompute.alphaphone.overlay.AlphaOverlayReset;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
@@ -49,14 +50,17 @@ public final class AlphaPreferencesProvider extends ContentProvider {
         if (callingPkg == null) {
             throw new SecurityException("Unauthorized AlphaPreferences caller UID " + Binder.getCallingUid());
         }
-        if (AlphaOverlayReset.PREPARE.equals(method) || AlphaOverlayReset.CONFIRM.equals(method)) {
+        boolean privacy = AlphaIpcContract.LOCAL_PII_READ.equals(method) || AlphaIpcContract.LOCAL_PII_CHOOSE.equals(method);
+        if (privacy || AlphaOverlayReset.PREPARE.equals(method) || AlphaOverlayReset.CONFIRM.equals(method)) {
             if (!"ai.alphacompute.os.settings".equals(callingPkg) || !callingPkg.equals(getCallingPackage())
                 || !Binder.getCallingUserHandle().equals(Process.myUserHandle())) {
-                throw new SecurityException("Only Settings may reset Ask Alpha");
+                throw new SecurityException("This operation requires Alpha Settings");
             }
             String token = extras == null ? null : extras.getString("token");
             long identity = Binder.clearCallingIdentity();
             try {
+                if (privacy && !ai.alphacompute.alphaphone.BuildConfig.ALPHA_CORE_HEADLESS) return null;
+                if (privacy) return AlphaLocalPiiChoice.offline(context, AlphaIpcContract.LOCAL_PII_CHOOSE.equals(method), extras);
                 return AlphaOverlayReset.request(context, method, token);
             } finally {
                 Binder.restoreCallingIdentity(identity);

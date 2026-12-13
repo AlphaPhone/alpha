@@ -3,8 +3,15 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { runInNewContext } from "node:vm";
+import { Window } from "happy-dom";
 import { afterEach, describe, expect, test } from "vitest";
-import { coverage, coverageLines, deviceReports } from "../src/commands/qa/coverage.ts";
+import { coverage, coverageLines, deviceReports, readQaList } from "../src/commands/qa/coverage.ts";
+import type { Serial } from "../src/commands/qa/device-adb.ts";
+import { actOnPrompt, insertPrompt, openPage, pageReader } from "../src/commands/qa/device-page.ts";
+import { type DeviceCaseResult, shotsOf } from "../src/commands/qa/device-run.ts";
+import type { StoreTurn } from "../src/commands/qa/device-store.ts";
+import { deviceRunEvidence, dropScreenshots, earlierResults } from "../src/commands/qa/device.ts";
 import type { QaCase } from "../src/commands/qa/matrix.ts";
 import {
   computeCaseJsonHash,
@@ -16,6 +23,7 @@ import {
   recordScriptedPasses,
   scriptedCacheKey,
 } from "../src/commands/qa/run.ts";
+import { locked, locks, LockBusy } from "../src/commands/qa/shell.ts";
 import { builtFrom } from "../src/commands/qa/services.ts";
 import { commands, defineCommand, runCli } from "../src/index.ts";
 import { asRecord } from "../src/runner.ts";
@@ -564,6 +572,24 @@ describe("pnpm cli qa story-driven commands", () => {
     expect(data?.next).toContain("qa trace");
   });
 
+  test("lists the blank Browser address steps and the local Sent read without counting voice or device checks as typed prompts", () => {
+    const qa = path.resolve(import.meta.dirname, "../src/commands/qa");
+    const found = coverage(readQaList(path.join(qa, "qa-list.json"), []), path.join(qa, "matrix"), [], []);
+    expect(found.problems).toEqual([]);
+    expect(found.unlisted).toEqual([]);
+    const ids = (line: string) => found.lines.find((item) => item.line === line)?.cases.map((one) => one.id);
+    expect(ids("Open the browser (the steps that follow it)")).toEqual(expect.arrayContaining([
+      "browser.edit-blank", "browser.fill-blank", "browser.clear-blank", "browser.cancel-blank",
+    ]));
+    expect(ids("Tap Sent (local test mailbox only)")).toEqual(["inbox.sent-folder"]);
+    expect(ids("Agent should be able to fill in any labeled value and press any button on screen in any view")).toContain("screen.reset-calendar-search");
+    const untyped = found.uncovered.join("\n");
+    expect(untyped).toContain("Home: Stop (while Alpha is talking)");
+    for (const number of [10, 11, 12, 13, 23, 24, 30, 31]) {
+      expect(untyped).toContain(`Owner bugs: #${String(number)} `);
+    }
+  });
+
   test("surfaces spec story coverage in qa coverage when rootDir is provided while keeping legacy calls intact", () => {
     const root = createMiniSpecProject();
     const matrixDir = path.join(root, "matrix");
@@ -642,6 +668,137 @@ describe("pnpm cli qa story-driven commands", () => {
       expect(await runCli({ argv, commands, rootDir: root, cwd: root, io: rec.io })).toBe(2);
       expect(parseJson(rec.out()).ok).toBe(false);
     }
+  });
+
+  test("QA readers share a lock, a writer times out and a failed command releases its lock", async () => {
+    const name = `test-${crypto.randomUUID()}.lock`;
+    try {
+      await locked(name, true, async () => {
+        await expect(locked(name, true, () => Promise.resolve("read"), 1)).resolves.toBe("read");
+        await expect(locked(name, false, () => Promise.resolve("write"), 0)).rejects.toBeInstanceOf(LockBusy);
+      });
+      await expect(locked(name, false, async () => {
+        await expect(locked(name, true, () => Promise.resolve("read"), 0.1)).rejects.toBeInstanceOf(LockBusy);
+        throw new Error("test failure");
+      }, 2)).rejects.toThrow("test failure");
+      await expect(locked(name, false, () => Promise.resolve("recovered"), 2)).resolves.toBe("recovered");
+    } finally {
+      fs.rmSync(path.join(locks, name), { force: true });
+    }
+  });
+
+  test("device QA releases its ADB port when the WebView has no launcher page", async () => {
+    await withHttpServer((_, res) => res.end("[]"), async (origin) => {
+      const port = new URL(origin).port;
+      const requests: string[][] = [];
+      const adb = {
+        serial: "emulator-5554" as Serial,
+        shell: () => Promise.resolve("123"),
+        host: (args: readonly string[]) => {
+          requests.push([...args]);
+          return Promise.resolve(port);
+        },
+      };
+      await expect(openPage(adb)).rejects.toThrow("no page");
+      expect(requests).toEqual([
+        ["forward", "tcp:0", "localabstract:webview_devtools_remote_123"],
+        ["forward", "--remove", "tcp:" + port],
+      ]);
+    });
+  });
+
+  test("device QA retires only its own generated screenshots from the same phone", () => {
+    const dir = makeTempDir("alpha-qa-owned-");
+    const other = makeTempDir("alpha-qa-other-");
+    const file = path.join(dir, "report.json");
+    const image = "note.2026-12-13T09-00-00-003Z.view.png";
+    const device = { screenshot: path.join(dir, "notes.png"), viewScreenshot: path.join(dir, image), reviewScreenshot: path.join(other, image) };
+    for (const target of Object.values(device)) fs.writeFileSync(target, "test");
+    fs.writeFileSync(file, JSON.stringify({ serial: "first", results: [{ id: "note", status: "pass", device }] }));
+    const dangling = path.join(dir, "dangling");
+    fs.symlinkSync(path.join(dir, "missing"), dangling);
+    expect(() => earlierResults(dangling, "first")).toThrow("regular file");
+    expect(() => earlierResults(file, "second")).toThrow("different or unknown device");
+    const [prior] = earlierResults(file, "first");
+    if (!prior) throw new Error("missing previous QA record");
+    dropScreenshots(prior, dir);
+    expect(Object.values(device).map((target) => fs.existsSync(target))).toEqual([true, false, true]);
+  });
+
+  test("an aborted QA attempt removes only its own screenshots, even after a partial capture", () => {
+    const dir = makeTempDir("alpha-qa-device-");
+    const capture = (keep: boolean) => {
+      using attempt = shotsOf(dir, "note", 0);
+      const file = attempt.shot("png");
+      fs.writeFileSync(file, "image");
+      if (keep) attempt.keep();
+      else throw new Error("aborted");
+      return file;
+    };
+    expect(() => capture(false)).toThrow("aborted");
+    expect(fs.readdirSync(dir)).toEqual([]);
+    const kept = capture(true);
+    expect(() => capture(false)).toThrow(/EEXIST/);
+    expect(fs.readFileSync(kept, "utf8")).toBe("image");
+    expect(fs.statSync(kept).mode & 0o077).toBe(0);
+  });
+
+  test("qa device accounts for writes on every branch while keeping only the first selected screenshot and score", () => {
+    const dir = makeTempDir("alpha-qa-device-");
+    using run = deviceRunEvidence(new Set(["note", "first", "second"]), dir);
+    let sequence = 0;
+    function result(id: string, turn: Partial<StoreTurn>): DeviceCaseResult {
+      const screenshot = path.join(dir, `${id}.2026-12-13T09-00-00-00${++sequence}Z.png`);
+      fs.writeFileSync(screenshot, "private picture");
+      return {
+        id, area: "notes", prompt: "private prompt", status: "pass", checks: [],
+        device: {
+          outward: false, typedWith: "adb-input", settled: true, waitedMs: 500, startedOn: "Home", startedIn: [], viewAtAsk: "Home", focus: "Home",
+          shownReplies: [], screenshot, viewScreenshot: undefined, reviewScreenshot: undefined, agentLog: ["private log"],
+          turn: { messageId: String(sequence), viewAtAsk: "Home", reply: "private reply", actions: [], steps: [], operations: [], failureKind: "", modelCalls: [], ...turn },
+        },
+      };
+    }
+    const selected = result("note", { steps: [{ action: "NOTES_CREATE", outcome: "RecordedDone", args: { title: "torch" } }] });
+    run.add(result("seed", {
+      actions: ["CLOCK_TIMER"], steps: [{ action: "NOTES_UPDATE", outcome: "RecordedPartly", args: { text: "private note" } }],
+    }), "first");
+    run.add(selected, "first");
+    expect(run.lit()).toBe(false);
+    run.add({ id: "first", area: "notes", prompt: "read", status: "error", checks: [] }, "first");
+    run.add(result("seed", {
+      operations: [{ type: "set_flashlight", phase: "Applied", proposalId: "p", settled: true, reviewed: true, operation: "private request", result: "private receipt" }],
+    }), "second");
+    run.add({ ...result("note", {
+      steps: [{ action: "NOTES_CREATE", outcome: "RecordedDone", args: { title: "private repeat" } }],
+    }), status: "fail" }, "second");
+    run.add(result("second", {}), "second");
+    expect(run.lit()).toBe(true);
+    expect(fs.readdirSync(dir).sort()).toEqual(["note.2026-12-13T09-00-00-001Z.png", "second.2026-12-13T09-00-00-005Z.png"]);
+    expect([...run.results.keys()]).toEqual(["note", "first", "second"]);
+    expect(run.results.get("note")).toEqual(selected);
+    expect(run.attempts).toEqual([
+      { attempt: 1, id: "seed", forCase: "first", role: "prerequisite", status: "pass", leftovers: ["NOTES_UPDATE (RecordedPartly)", "CLOCK_TIMER ran with no step recorded; what it wrote is unknown"] },
+      { attempt: 2, id: "note", forCase: "first", role: "selected", status: "pass", leftovers: ["NOTES_CREATE (RecordedDone)"] },
+      { attempt: 3, id: "first", forCase: "first", role: "selected", status: "error" },
+      { attempt: 4, id: "seed", forCase: "second", role: "prerequisite", status: "pass", leftovers: ["set_flashlight applied on the phone"] },
+      { attempt: 5, id: "note", forCase: "second", role: "repeat", status: "fail", leftovers: ["NOTES_CREATE (RecordedDone)"] },
+      { attempt: 6, id: "second", forCase: "second", role: "selected", status: "pass", leftovers: [] },
+    ]);
+    expect(run.sideEffects).toEqual([
+      { attempt: 1, id: "seed", what: "NOTES_UPDATE (RecordedPartly)", detail: undefined },
+      { attempt: 2, id: "note", what: "NOTES_CREATE", detail: { title: "torch" } },
+      { attempt: 4, id: "seed", what: "set_flashlight (Applied)", detail: undefined },
+      { attempt: 5, id: "note", what: "NOTES_CREATE", detail: undefined },
+    ]);
+    expect(JSON.stringify([run.attempts, run.sideEffects])).not.toContain("private");
+    const pending = result("later", {});
+    {
+      using aborted = deviceRunEvidence(new Set(["later"]), dir);
+      aborted.add(pending, "later");
+    }
+    expect(fs.existsSync(pending.device!.screenshot)).toBe(false);
+    expect(fs.existsSync(selected.device!.screenshot)).toBe(true);
   });
 
   test("detects staleness in builtFrom for .vibe, vibestack/emulate, and vibestack/redact edits and filters tmpdir deviceReports", () => {
@@ -775,5 +932,215 @@ describe("pnpm cli qa story-driven commands", () => {
         availableAreas,
       ),
     ).toEqual(["calendar", "camera-photos", "chat-apps", "phone", "wallet"]);
+  });
+});
+
+function deviceWebView(markup: string) {
+  const window = new Window();
+  const { document } = window;
+  document.body.innerHTML = markup;
+  const pressed: string[] = [];
+  for (const button of document.querySelectorAll("button")) {
+    button.addEventListener("click", () => pressed.push(button.innerText));
+  }
+  const controls = [...document.querySelectorAll("*")];
+  controls.forEach((node, i) => {
+    node.getBoundingClientRect = () => new window.DOMRect(0, i * 10, 80, 10);
+  });
+  const visible = (_x: number, y: number) => controls[Math.floor(y / 10)] ?? null;
+  const commands: string[] = [];
+  Object.assign(document, {
+    hasFocus: () => true, elementFromPoint: visible,
+    execCommand: (command: string) => { commands.push(command); return true; },
+  });
+  const page = {
+    evaluate: (source: string): Promise<unknown> => Promise.resolve<unknown>(runInNewContext(source, {
+      document, Node: window.Node, innerWidth: 360, innerHeight: 640, devicePixelRatio: 1,
+      getComputedStyle: window.getComputedStyle.bind(window),
+      visualViewport: { scale: 1, offsetLeft: 0, offsetTop: 0 },
+    })),
+  };
+  return { window, document, page, pressed, commands };
+}
+
+describe("device QA preserves the owner's drafts and reviews", () => {
+  test('Clock reports the active chooser and only the requested sound after it closes (spec/app/clock/alarms.md, "Story: Manage my alarms")', async () => {
+    const { window, document, page } = deviceWebView(
+      '<main data-alpha-view="Clock"></main>' +
+      '<div role="dialog" style="visibility:visible" data-alpha-thin-layer="clock-alarm-draft" data-state="open"><h2>New alarm</h2>' +
+      '<input aria-label="Label" value="private label"><button role="combobox" aria-label="Alarm sound" aria-expanded="false" aria-controls="options">private sound</button></div>' +
+      '<div role="dialog" style="visibility:visible" id="options" data-alpha-thin-layer="clock-alarm-sound" data-state="closed" hidden><h2>Alarm sound</h2>' +
+      '<div role="listbox" aria-label="Alarm sound options"><button role="option">Chime</button></div></div>',
+    );
+    try {
+      const look = pageReader(page.evaluate);
+      const alarm = async (prompt: string) => (await look(prompt, [])).alarm;
+      const draft = document.querySelector('[role="dialog"]');
+      const sound = document.querySelector('[role="combobox"]');
+      const options = document.getElementById("options");
+      if (!draft || !sound || !options) throw new Error("Missing Clock draft or chooser");
+      const initial = await look("Press Add alarm", []);
+      expect(initial.alarm).toEqual({ panel: "New alarm" });
+      expect(JSON.stringify(initial)).not.toContain("private");
+      draft.setAttribute("aria-hidden", "true");
+      sound.setAttribute("aria-expanded", "true");
+      options.removeAttribute("hidden");
+      options.setAttribute("data-state", "open");
+      expect(await alarm("Press Alarm sound")).toEqual({ panel: "Alarm sound" });
+      sound.textContent = "Chime";
+      expect(await alarm("Press Chime")).toEqual({ panel: "Alarm sound" });
+      options.setAttribute("hidden", "");
+      options.setAttribute("data-state", "closed");
+      draft.removeAttribute("aria-hidden");
+      sound.setAttribute("aria-expanded", "false");
+      expect(await alarm("Press Chime")).toEqual({ panel: "New alarm", selectedSound: "Chime" });
+      expect(await alarm("Fill Alarm sound with Pulse")).toEqual({ panel: "New alarm" });
+      sound.textContent = "Pulse";
+      expect(await alarm("Fill Alarm sound with Pulse")).toEqual({ panel: "New alarm", selectedSound: "Pulse" });
+    } finally {
+      await window.happyDOM.close();
+    }
+  });
+
+  test('Calendar search requires a wide view before typing (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
+    const { window, document, page, commands } = deviceWebView(
+      '<div data-alpha-view="Calendar"></div><section aria-label="Ask Alpha"><div><textarea data-alpha-composer></textarea></div></section>',
+    );
+    try {
+      document.querySelector("textarea")!.focus();
+      const insert = () => insertPrompt(page, { id: "screen.press-calendar-search", prompt: "Press Search events" }, []);
+      expect(await insert()).toBe("narrow-calendar");
+      expect(commands).toEqual([]);
+      document.documentElement.setAttribute("data-alpha-wide", "");
+      expect(await insert()).toBe(true);
+      expect(commands).toEqual(["insertText"]);
+    } finally {
+      await window.happyDOM.close();
+    }
+  });
+
+  test('only private Signal onboarding receives the withheld question (spec/app/signal/index.md, "Story: Link and use my Signal account on my phone")', async () => {
+    const { window, document, page, commands } = deviceWebView(
+      '<div data-alpha-view="Signal"><div data-alpha-sensitive="true"></div></div>' +
+      '<section aria-label="Ask Alpha"><span data-alpha-unavailable="sensitive"></span><div><textarea data-alpha-composer></textarea></div></section>',
+    );
+    try {
+      document.querySelector("textarea")!.focus();
+      const insert = () => insertPrompt(page, { id: "screen.see-signal-signed-out", prompt: "What is on screen?" }, []);
+      const hub = document.querySelector("[data-alpha-sensitive]")!;
+      expect(await insert()).toBe("no-signal-onboarding");
+      hub.setAttribute("data-signal-surface", "chats");
+      expect(await insert()).toBe("no-signal-onboarding");
+      hub.setAttribute("data-signal-surface", "onboarding");
+      hub.removeAttribute("data-alpha-sensitive");
+      expect(await insert()).toBe(false);
+      hub.setAttribute("data-alpha-sensitive", "true");
+      const reason = document.querySelector("[data-alpha-unavailable]")!;
+      reason.setAttribute("data-alpha-unavailable", "away");
+      expect(await insert()).toBe(false);
+      expect(commands).toEqual([]);
+      reason.setAttribute("data-alpha-unavailable", "sensitive");
+      expect(await insert()).toBe(true);
+      expect(commands).toEqual(["insertText"]);
+    } finally {
+      await window.happyDOM.close();
+    }
+  });
+
+  test('a replacement draft or conversation never receives a QA submission (spec/app/assistant/index.md, "Story: Ask Alpha something")', async () => {
+    const { window, document, page, pressed } = deviceWebView(
+      '<section aria-label="Ask Alpha"><div><textarea data-alpha-composer></textarea><button aria-label="Send">Send</button></div></section>',
+    );
+    try {
+      const field = document.querySelector("textarea")!;
+      field.focus();
+      for (const markup of ['<div role="group" aria-label="Attached"></div>', '<button aria-label="Stop editing"></button>', '<button aria-label="Remove quote"></button>']) {
+        const context = document.createElement("div");
+        context.innerHTML = markup;
+        document.querySelector("section")!.appendChild(context);
+        field.value = "";
+        expect(await insertPrompt(page, { id: "test", prompt: "test" }, [])).toBe(false);
+        field.value = "test";
+        expect(await actOnPrompt(page, "test", [], "submit")).toBe(false);
+        expect(await actOnPrompt(page, "test", [], "clear")).toBe(false);
+        context.remove();
+      }
+      field.value = "owner";
+      expect(await actOnPrompt(page, "test", [], "submit")).toBe(false);
+      expect(await actOnPrompt(page, "test", [], "clear")).toBe(false);
+      expect(field.value).toBe("owner");
+      field.value = "test";
+      expect(await actOnPrompt(page, "test", ["missing"], "submit")).toBe(false);
+      expect(await actOnPrompt(page, "test", [], "submit")).toBe(true);
+      expect(pressed).toEqual(["Send"]);
+    } finally {
+      await window.happyDOM.close();
+    }
+  });
+
+  test('a new review in an existing message blocks Send (spec/app/assistant/index.md, "Story: Ask Alpha something")', async () => {
+    const { window, document, page, pressed } = deviceWebView(
+      '<section aria-label="Ask Alpha"><div><textarea data-alpha-composer>test</textarea><button aria-label="Send">Send</button></div></section>' +
+      '<div role="log" aria-label="Conversation"><div data-alpha-message-id="known"><div data-alpha-review="late"><button>Decline</button></div></div></div>',
+    );
+    try {
+      expect(await actOnPrompt(page, "test", ["known"], "submit")).toBe(false);
+      document.querySelector("[data-alpha-review]")!.remove();
+      expect(await actOnPrompt(page, "test", ["known"], "submit")).toBe(true);
+      expect(pressed).toEqual(["Send"]);
+    } finally {
+      await window.happyDOM.close();
+    }
+  });
+
+  test('only a phone number choice inside the active turn may open a review (spec/app/assistant/index.md, "Story: Ask Alpha something")', async () => {
+    const { window, document, page, pressed } = deviceWebView(
+      '<div role="log" aria-label="Conversation"><div data-alpha-message-id="qa"><span aria-label="You">test</span></div>' +
+      '<div data-alpha-message-id="answer" aria-label="Options"><div role="group" aria-label="Choose payment"><button>First</button></div></div></div>',
+    );
+    try {
+      const control = { label: "First", at: { x: 1, y: 1 }, sends: true, chooses: true };
+      const card = { proposal: "", messageId: "answer", kind: "review" as const, label: "Options", text: "First", controls: [control] };
+      const choose = () => actOnPrompt(page, "test", [], { messageId: "qa", control, card });
+      expect(await choose()).toBe(false);
+      document.querySelector('[role="group"]')!.setAttribute("aria-label", "Choose a phone number");
+      expect(await choose()).toBe(true);
+      expect(pressed).toEqual(["First"]);
+    } finally {
+      await window.happyDOM.close();
+    }
+  });
+
+  test('a changed or covered QA review is left untouched (spec/app/assistant/index.md, "Story: Ask Alpha something")', async () => {
+    const { window, document, page, pressed } = deviceWebView(
+      '<div role="log" aria-label="Conversation"><div data-alpha-message-id="qa"><span aria-label="You">test</span></div>' +
+      '<div data-alpha-message-id="answer" data-alpha-review="first" aria-label="Review"><button>Decline</button></div></div>',
+    );
+    try {
+      const control = { label: "Decline", at: { x: 1, y: 1 }, sends: false, chooses: false };
+      const card = { proposal: "first", messageId: "answer", label: "Review", kind: "review" as const, text: "Decline", controls: [control] };
+      const press = (messageId: string) => actOnPrompt(page, "test", [], { card, control, messageId });
+      const button = document.querySelector("button")!;
+      expect(await press("old")).toBe(false);
+      const row = button.parentElement!;
+      row.setAttribute("data-alpha-review", "replacement");
+      expect(await press("qa")).toBe(false);
+      row.setAttribute("data-alpha-review", "first");
+      row.setAttribute("data-alpha-message-id", "other");
+      expect(await press("qa")).toBe(false);
+      row.setAttribute("data-alpha-message-id", "answer");
+      button.setAttribute("data-alpha-review-send", "");
+      expect(await press("qa")).toBe(false);
+      button.removeAttribute("data-alpha-review-send");
+      expect(await press("qa")).toBe(true);
+      button.textContent = "Approve";
+      expect(await press("qa")).toBe(false);
+      button.textContent = "Decline";
+      Object.assign(document, { elementFromPoint: () => document.body });
+      expect(await press("qa")).toBe(false);
+      expect(pressed).toEqual(["Decline"]);
+    } finally {
+      await window.happyDOM.close();
+    }
   });
 });

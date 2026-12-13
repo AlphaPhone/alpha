@@ -1469,6 +1469,12 @@ public final class ThinNotesObservation {
         return profile != null && "maps".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
     }
 
+    // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
+    public static boolean resizesMapsSheet(Profile profile, String layer, String role, String label) {
+        return maps(profile) && "button".equals(role) && (("maps-place".equals(layer) && "Resize place sheet".equals(label))
+            || ("maps-directions".equals(layer) && "Resize directions sheet".equals(label)));
+    }
+
     private static boolean mapsControl(Profile profile, String layer, String role, String label) {
         return switch (layer) {
             case "maps-browse" -> maps(profile) && "button".equals(role)
@@ -1610,14 +1616,34 @@ public final class ThinNotesObservation {
             || ("photos-still-editor".equals(layer) && "toggle".equals(role) && label != null && ("Crop".equals(label) || STILL_FILTERS.contains(label)));
     }
 
-    private static final class ClockRows {
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    public static final class ClockRows {
         private final Map<String, Boolean> numberedFamilies = new HashMap<>();
         private final Set<Integer> positions = new HashSet<>();
 
-        boolean add(String family, int position) {
+        public boolean addAlarm(String label) {
+            return "Edit alarm".equals(label) ? add(label, 0) : addNumbered(label, false);
+        }
+
+        public boolean addTimer(String label) {
+            if ("Pause".equals(label) || "Resume".equals(label)) return add(label + " timer", 0);
+            return addNumbered(label, true);
+        }
+
+        private boolean addNumbered(String label, boolean timers) {
+            var row = CLOCK_ROW_LABEL.matcher(label);
+            if (!row.matches()) return false;
+            String family = row.group(1);
+            int position = Integer.parseInt(row.group(2));
+            return (timers ? !"Edit alarm".equals(family) && position <= MAX_CLOCK_TIMERS
+                : "Edit alarm".equals(family) && position <= MAX_CLOCK_ALARMS) && add(family, position);
+        }
+
+        private boolean add(String family, int position) {
             boolean numbered = position > 0;
             Boolean prior = numberedFamilies.putIfAbsent(family, numbered);
-            return (prior == null || prior == numbered) && (!numbered || positions.add(position));
+            if (!numbered) return prior == null;
+            return !Boolean.FALSE.equals(prior) && positions.add(position);
         }
     }
 
@@ -1629,16 +1655,9 @@ public final class ThinNotesObservation {
             case "World", "Alarms", "Timers", "Stopwatch" -> "tab".equals(role);
             case "New timer" -> timers && button;
             case "Add alarm" -> !timers && button;
-            case "Pause", "Resume" -> timers && action && rows.add(label + " timer", 0);
-            case "Edit alarm" -> !timers && action && rows.add(label, 0);
             default -> false;
         }) return true;
-        var row = CLOCK_ROW_LABEL.matcher(label);
-        if (!action || !row.matches()) return false;
-        String family = row.group(1);
-        int position = Integer.parseInt(row.group(2));
-        return (timers ? !"Edit alarm".equals(family) && position <= MAX_CLOCK_TIMERS
-            : "Edit alarm".equals(family) && position <= MAX_CLOCK_ALARMS) && rows.add(family, position);
+        return action && (timers ? rows.addTimer(label) : rows.addAlarm(label));
     }
 
     private static boolean phoneVoicemailPlayback(Profile profile, String layer) {

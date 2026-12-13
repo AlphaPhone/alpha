@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
 import ai.alphacompute.nativeapp.common.screen.showsGroup
 import ai.alphacompute.nativeapp.common.screen.showsItem
+import ai.alphacompute.nativeapp.common.ui.rememberAppBarOwnerInsets
 import ai.alphacompute.nativeapp.common.ui.rememberOwnerIme
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
@@ -26,11 +27,11 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -38,13 +39,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
@@ -92,6 +94,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -129,7 +132,7 @@ internal val CLOCK_ASK_ALPHA_DOCK_CLEARANCE = 108.dp
 
 internal val LocalClockScreenMounts = staticCompositionLocalOf<ClockScreenMounts?> { null }
 
-internal class ClockControlMount(val label: String, val result: CityResult?, val current: State<Boolean>?)
+internal class ClockControlMount(val label: String, val row: ClockRow?, val current: State<Boolean>?)
 
 internal class ClockScreenMounts(private val changed: () -> Unit) {
     private val controls = mutableMapOf<ClockControlMount, LayoutCoordinates>()
@@ -147,8 +150,10 @@ internal class ClockScreenMounts(private val changed: () -> Unit) {
             val inWindow = placement.size.width > 0 && placement.size.height > 0 &&
                 bounds.width + 1 >= placement.size.width && bounds.height + 1 >= placement.size.height
             if (!inWindow) continue
-            if (token.result != null) {
-                if (bounds.bottom > rowBottom || token.result.picker != page || token.result.label != label) continue
+            val row = token.row
+            if (row != null) {
+                if (bounds.bottom > rowBottom || row.page != page) continue
+                if (row.label != label && (row !is TimerRow || row.cardKey != label)) continue
                 if (put(label, token to bounds) != null) {
                     clear()
                     return@buildMap
@@ -206,7 +211,7 @@ private class DrawnPlacement {
 @Composable
 private fun Modifier.clockControl(
     label: String,
-    result: CityResult? = null,
+    row: ClockRow? = null,
     drawing: Any? = null,
     current: (() -> Boolean)? = null,
 ): Modifier {
@@ -216,7 +221,7 @@ private fun Modifier.clockControl(
         remember { derivedStateOf { check.value() } }
     }
     if (visible?.value == false) return this
-    val token = remember(label, result, drawing, visible) { ClockControlMount(label, result, visible) }
+    val token = remember(label, row, drawing, visible) { ClockControlMount(label, row, visible) }
     DisposableEffect(mounts, token) {
         onDispose { mounts.remove(token) }
     }
@@ -326,9 +331,9 @@ internal fun ClockScreen(
     onSelectTab: (ClockTab) -> Unit,
     onNewAlarm: () -> Unit,
     onEditAlarm: (String) -> Unit,
-    onToggleAlarm: (String) -> Unit,
+    onToggleAlarm: (AlarmRecord) -> Unit,
     onAcknowledgeMissed: (AlarmRecord) -> Unit,
-    onDeleteAlarm: (String) -> Unit,
+    onDeleteAlarm: (AlarmDeletion) -> Unit,
     onDraftTimeChange: (Long, Int, Int) -> Unit,
     onDraftToggleDay: (Long, Int) -> Unit,
     onDraftSetDaysMask: (Long, Int) -> Unit,
@@ -340,6 +345,8 @@ internal fun ClockScreen(
     onFinishSnooze: (Long, Int?) -> Unit,
     onCloseAlarmDraft: (Long) -> Unit,
     onSaveAlarmDraft: (Long) -> Unit,
+    ringMuted: Boolean,
+    onMuteRinging: () -> Unit,
     onDismissRinging: () -> Unit,
     onSnoozeRinging: () -> Unit,
     onOpenTimerCreator: () -> Unit,
@@ -369,7 +376,7 @@ internal fun ClockScreen(
 ) {
     val palette = rememberOgClockPalette()
     val snackbarHostState = remember { SnackbarHostState() }
-    val showNewTimerPage = uiState.selectedTab == ClockTab.TIMER && uiState.timerCreatorVisit != null
+    val timerVisit = uiState.timerCreatorVisit?.takeIf { uiState.selectedTab == ClockTab.TIMER }
 
     LaunchedEffect(uiState.statusBanner) {
         val message = uiState.statusBanner ?: return@LaunchedEffect
@@ -383,7 +390,7 @@ internal fun ClockScreen(
         onDismissStatusBanner()
     }
 
-    BackHandler(enabled = showNewTimerPage && uiState.ringingAlert == null &&
+    BackHandler(enabled = timerVisit != null && uiState.ringingAlert == null &&
         uiState.alarmDraft == null && !uiState.showAddCitySheet,
         onBack = onCloseTimerCreator,
     )
@@ -392,16 +399,20 @@ internal fun ClockScreen(
     val alarmDraft = uiState.alarmDraft
     val picker = uiState.cityPicker
 
+    BackHandler(enabled = ringing != null && uiState.hasOpenEditor) {}
+
     when {
         ringing != null -> RingingAlertScreen(
             alert = if (privateRing) ringing.copy(
                 title = if (ringing.kind == RingingAlert.Kind.ALARM) "Alpha alarm" else "Alpha timer",
             ) else ringing,
-            palette = palette,
+            muted = ringMuted,
+            onMute = onMuteRinging,
             onDismiss = onDismissRinging,
             onSnooze = onSnoozeRinging,
         )
-        showNewTimerPage && alarmDraft == null && !uiState.showAddCitySheet -> NewTimerPage(
+        timerVisit != null && alarmDraft == null && !uiState.showAddCitySheet -> NewTimerPage(
+            visit = timerVisit,
             uiState = uiState,
             palette = palette,
             onUpdateCreator = onUpdateTimerCreator,
@@ -412,7 +423,6 @@ internal fun ClockScreen(
             ClockMainShell(
                 uiState = uiState,
                 palette = palette,
-                snackbarHostState = snackbarHostState,
                 onSelectTab = onSelectTab,
                 onNewAlarm = onNewAlarm,
                 onEditAlarm = onEditAlarm,
@@ -451,8 +461,7 @@ internal fun ClockScreen(
                     onSilentRingtone = { onDraftSilentRingtone(alarmDraft.visit) },
                     onOpenSnooze = { onOpenSnooze(alarmDraft.visit) },
                     onDelete = {
-                        alarmDraft.editingAlarmId?.let(onDeleteAlarm)
-                        onCloseAlarmDraft(alarmDraft.visit)
+                        alarmDraft.original?.let { onDeleteAlarm(AlarmDeletion(it, alarmDraft.visit)) }
                     },
                     onClose = { onCloseAlarmDraft(alarmDraft.visit) },
                     onSave = { onSaveAlarmDraft(alarmDraft.visit) },
@@ -468,6 +477,23 @@ internal fun ClockScreen(
                     onQueryChange = onCitySearchChange,
                     onSelectCity = onAddCity,
                     onClose = onCloseAddCity,
+                )
+            }
+        }
+    }
+    if (ringing == null && snackbarHostState.currentSnackbarData != null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE),
+            ) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = palette.secondary,
+                    contentColor = palette.foreground,
                 )
             }
         }
@@ -517,13 +543,12 @@ private fun ClockAccessRow(
 private fun ClockMainShell(
     uiState: ClockUiState,
     palette: OgClockPalette,
-    snackbarHostState: SnackbarHostState,
     onSelectTab: (ClockTab) -> Unit,
     onNewAlarm: () -> Unit,
     onEditAlarm: (String) -> Unit,
-    onToggleAlarm: (String) -> Unit,
+    onToggleAlarm: (AlarmRecord) -> Unit,
     onAcknowledgeMissed: (AlarmRecord) -> Unit,
-    onDeleteAlarm: (String) -> Unit,
+    onDeleteAlarm: (AlarmDeletion) -> Unit,
     onOpenNewTimerPage: () -> Unit,
     onStartPresetTimer: (Long, String) -> Unit,
     onPauseTimer: (String) -> Unit,
@@ -544,21 +569,6 @@ private fun ClockMainShell(
     Scaffold(
         containerColor = palette.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = {
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier
-                    .navigationBarsPadding()
-                    .padding(bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE),
-            ) { data ->
-                Snackbar(
-                    snackbarData = data,
-                    shape = RoundedCornerShape(16.dp),
-                    containerColor = palette.secondary,
-                    contentColor = palette.foreground,
-                )
-            }
-        },
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -1017,13 +1027,14 @@ private fun AlarmsTabContent(
     uiState: ClockUiState,
     palette: OgClockPalette,
     onEditAlarm: (String) -> Unit,
-    onToggleAlarm: (String) -> Unit,
+    onToggleAlarm: (AlarmRecord) -> Unit,
     onAcknowledgeMissed: (AlarmRecord) -> Unit,
-    onDeleteAlarm: (String) -> Unit,
+    onDeleteAlarm: (AlarmDeletion) -> Unit,
     onNewAlarm: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val list = rememberLazyListState()
+    val page = uiState.overview
     LazyColumn(
         state = list,
         contentPadding = PaddingValues(
@@ -1114,14 +1125,16 @@ private fun AlarmsTabContent(
                 }
             }
 
-            items(uiState.alarms, key = { it.id }) { alarm ->
+            itemsIndexed(page.alarms, key = { _, alarm -> alarm.id }) { index, alarm ->
+                val row = AlarmRow(page, index)
                 OgAlarmCard(
                     alarm = alarm,
                     palette = palette,
+                    modifier = Modifier.clockControl(row.label, row, drawing = row) { list.showsItem(alarm.id, index + 1) },
                     onClick = { onEditAlarm(alarm.id) },
-                    onToggle = { onToggleAlarm(alarm.id) },
+                    onToggle = { onToggleAlarm(alarm) },
                     onAcknowledgeMissed = { onAcknowledgeMissed(alarm) },
-                    onDelete = { onDeleteAlarm(alarm.id) },
+                    onDelete = { onDeleteAlarm(AlarmDeletion(alarm)) },
                 )
             }
         }
@@ -1132,6 +1145,7 @@ private fun AlarmsTabContent(
 private fun OgAlarmCard(
     alarm: AlarmRecord,
     palette: OgClockPalette,
+    modifier: Modifier,
     onClick: () -> Unit,
     onToggle: () -> Unit,
     onAcknowledgeMissed: () -> Unit,
@@ -1149,13 +1163,13 @@ private fun OgAlarmCard(
     val detailLine = listOf(if (alarm.missed) "Missed alarm" else "", alarm.label.trim(), repeatText, customSound)
         .filter { it.isNotEmpty() }
         .joinToString(" \u00B7 ")
-    var menuExpanded by remember { mutableStateOf(false) }
+    var menuExpanded by remember(alarm) { mutableStateOf(false) }
     ClockMenuCover(menuExpanded)
 
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = palette.secondary,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
     ) {
         Row(
             modifier = Modifier
@@ -1280,6 +1294,7 @@ private fun TimerTabContent(
     modifier: Modifier = Modifier,
 ) {
     val list = rememberLazyListState()
+    val page = uiState.overview
     LazyColumn(
         state = list,
         contentPadding = PaddingValues(
@@ -1355,10 +1370,12 @@ private fun TimerTabContent(
                 )
             }
         } else {
-            items(uiState.timers, key = { it.id }) { timer ->
+            itemsIndexed(uiState.timers, key = { _, timer -> timer.id }) { index, timer ->
                 OgTimerCard(
                     timer = timer,
                     palette = palette,
+                    row = page.timerRow(index),
+                    visible = { list.showsItem(timer.id, index + 1) },
                     onPause = { onPause(timer.id) },
                     onResume = { onResume(timer.id) },
                     onReset = { onReset(timer.id) },
@@ -1374,6 +1391,8 @@ private fun TimerTabContent(
 private fun OgTimerCard(
     timer: TimerRecord,
     palette: OgClockPalette,
+    row: TimerRow?,
+    visible: () -> Boolean,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onReset: () -> Unit,
@@ -1393,10 +1412,15 @@ private fun OgTimerCard(
         TimerStatus.IDLE -> palette.mutedForeground
     }
 
+    val actions = rememberScrollState()
+    val card = if (row == null) Modifier else Modifier.clockControl(row.cardKey, row, drawing = row, current = visible)
+    val toggle = if (row == null) Modifier else Modifier.clockControl(row.label, row, drawing = row) {
+        visible() && !actions.isScrollInProgress && actions.value == 0
+    }
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = palette.secondary,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = card.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -1502,7 +1526,7 @@ private fun OgTimerCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                    .horizontalScroll(actions),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1515,7 +1539,7 @@ private fun OgTimerCard(
                             contentColor = palette.foreground,
                         ),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                        modifier = Modifier.height(44.dp),
+                        modifier = toggle.height(44.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Pause,
@@ -1523,7 +1547,7 @@ private fun OgTimerCard(
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Pause", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text(timer.status.buttonLabel, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     }
                     TimerStatus.PAUSED, TimerStatus.IDLE -> Button(
                         onClick = onResume,
@@ -1533,7 +1557,7 @@ private fun OgTimerCard(
                             contentColor = Color.White,
                         ),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                        modifier = Modifier.height(44.dp),
+                        modifier = toggle.height(44.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.PlayArrow,
@@ -1542,7 +1566,7 @@ private fun OgTimerCard(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (timer.status == TimerStatus.PAUSED) "Resume" else "Start",
+                            text = timer.status.buttonLabel,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -1557,7 +1581,7 @@ private fun OgTimerCard(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
                         modifier = Modifier.height(44.dp),
                     ) {
-                        Text("Stop", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text(timer.status.buttonLabel, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
 
@@ -1608,6 +1632,7 @@ private fun OgTimerCard(
 
 @Composable
 private fun NewTimerPage(
+    visit: Long,
     uiState: ClockUiState,
     palette: OgClockPalette,
     onUpdateCreator: (Int?, Int?, Int?, String?) -> Unit,
@@ -1629,7 +1654,7 @@ private fun NewTimerPage(
                 .padding(innerPadding)
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .imePadding(),
+                .windowInsetsPadding(rememberAppBarOwnerInsets(visit)),
         ) {
             Row(
                 modifier = Modifier
@@ -2110,13 +2135,17 @@ private fun AlarmEditorSheetOverlay(
     val splitParts = timeDigits.split(":")
     val hourText = splitParts.getOrNull(0) ?: "7"
     val minuteText = splitParts.getOrNull(1) ?: "00"
-    val nextFireMs = AlarmScheduleCalculator.computeNextTriggerEpochMs(
-        hour = draft.hour,
-        minute = draft.minute,
-        daysMask = draft.daysMask,
-        afterEpochMs = nowEpochMs,
-    )
-    val countdown = AlarmScheduleCalculator.formatCountdownUntil(nextFireMs, nowEpochMs)
+    val countdown = if (draft.original?.enabled == false) {
+        "This alarm will stay off."
+    } else {
+        val nextFireMs = AlarmScheduleCalculator.computeNextTriggerEpochMs(
+            hour = draft.hour,
+            minute = draft.minute,
+            daysMask = draft.daysMask,
+            afterEpochMs = nowEpochMs,
+        )
+        AlarmScheduleCalculator.formatCountdownUntil(nextFireMs, nowEpochMs)
+    }
     fun adjustTime(unit: AlarmDraftUnit, increase: Boolean) {
         val (hour, minute) = unit.adjust(draft, increase)
         onTimeChange(hour, minute)
@@ -2514,7 +2543,7 @@ private fun AlarmEditorSheetOverlay(
                         modifier = Modifier
                             .weight(1f)
                             .height(50.dp)
-                            .clockControl(CANCEL_ALARM_LABEL),
+                            .clockControl(CANCEL_ALARM_LABEL, drawing = draft.visit),
                     ) {
                         Text(
                             text = CANCEL_ALARM_LABEL,
@@ -2606,7 +2635,7 @@ private fun AddWorldCitySheetOverlay(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .imePadding()
+                    .windowInsetsPadding(rememberOwnerIme(picker.visit))
                     .padding(bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE - 20.dp),
             ) {
                 Box(
@@ -2748,97 +2777,105 @@ private fun AddWorldCitySheetOverlay(
     }
 }
 
+// spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
 @Composable
-private fun RingingAlertScreen(
+internal fun RingingAlertScreen(
     alert: RingingAlert,
-    palette: OgClockPalette,
+    muted: Boolean,
+    onMute: () -> Unit,
     onDismiss: () -> Unit,
     onSnooze: () -> Unit,
-) {
-    Surface(
-        color = Color.Black,
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
+) = key(alert.kind, alert.id, alert.occurrenceMs) {
+    Surface(color = Color.Black, modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(
+            Modifier.fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 28.dp, vertical = 32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween,
+                .displayCutoutPadding()
+                .padding(bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE),
         ) {
-            Spacer(modifier = Modifier.height(24.dp))
-
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
-                    modifier = Modifier
-                        .size(84.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF151515)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.NotificationsActive,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(36.dp),
-                    )
+            val compact = maxHeight < 400.dp
+            val showIcon = !compact && maxHeight >= 420.dp * LocalDensity.current.fontScale
+            val padding = if (maxWidth < 380.dp) 16.dp else 28.dp
+            val gap = if (compact) 8.dp else 12.dp
+            val actions: @Composable (Modifier) -> Unit = { modifier ->
+                val button = modifier.heightIn(min = 54.dp)
+                val inset = PaddingValues(horizontal = if (compact) 4.dp else 12.dp, vertical = 6.dp)
+                @Composable
+                fun AlertAction(label: String, onClick: () -> Unit, primary: Boolean = false, enabled: Boolean = true) {
+                    Button(
+                        onClick = onClick,
+                        enabled = enabled,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (primary) AlphaElectricBlue else Color(0xFF151515),
+                            disabledContainerColor = Color(0xFF151515),
+                        ),
+                        shape = CircleShape,
+                        contentPadding = inset,
+                        modifier = button,
+                    ) {
+                        BasicText(
+                            text = label,
+                            style = TextStyle(
+                                color = if (enabled) Color.White else Color(0xFF9A9A9A),
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 16.sp),
+                            maxLines = 1,
+                        )
+                    }
                 }
-                Spacer(modifier = Modifier.height(24.dp))
-                Text(
-                    text = alert.subtitle,
-                    fontSize = 52.sp,
-                    fontWeight = FontWeight.Light,
-                    color = Color.White,
-                    style = TextStyle(fontFeatureSettings = "tnum"),
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = alert.title,
-                    fontFamily = FontFamily.Default,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 20.sp,
-                    letterSpacing = (-0.2).sp,
-                    color = Color(0xFF9A9A9A),
-                )
+                AlertAction(DISMISS_ALERT_LABEL, onDismiss, primary = true)
+                AlertAction(if (alert.kind == RingingAlert.Kind.ALARM) SNOOZE_ALERT_LABEL else "+1 min", onSnooze)
+                AlertAction(if (muted) "Muted" else "Mute", onMute, enabled = !muted)
             }
-
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize().padding(horizontal = padding, vertical = if (compact) 8.dp else 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(gap),
             ) {
-                Button(
-                    onClick = onDismiss,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = AlphaElectricBlue,
-                        contentColor = Color.White,
-                    ),
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp),
+                Column(
+                    modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                 ) {
-                    Text(DISMISS_ALERT_LABEL, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Button(
-                    onClick = onSnooze,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF151515),
-                        contentColor = Color.White,
-                    ),
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp),
-                ) {
-                    Text(
-                        text = if (alert.kind == RingingAlert.Kind.ALARM) SNOOZE_ALERT_LABEL else "+1 min",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
+                    if (showIcon) {
+                        Box(
+                            modifier = Modifier.size(84.dp).clip(CircleShape).background(Color(0xFF151515)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.NotificationsActive,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(36.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(24.dp))
+                    }
+                    BasicText(
+                        text = alert.subtitle,
+                        style = TextStyle(fontWeight = FontWeight.Light, color = Color.White, fontFeatureSettings = "tnum"),
+                        autoSize = TextAutoSize.StepBased(minFontSize = 20.sp, maxFontSize = if (compact) 28.sp else 52.sp),
+                        maxLines = 1,
                     )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = alert.title,
+                        fontFamily = FontFamily.Default,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 20.sp,
+                        letterSpacing = (-0.2).sp,
+                        textAlign = TextAlign.Center,
+                        color = Color(0xFF9A9A9A),
+                    )
+                }
+                if (compact) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        actions(Modifier.weight(1f))
+                    }
+                } else {
+                    actions(Modifier.fillMaxWidth())
                 }
             }
         }

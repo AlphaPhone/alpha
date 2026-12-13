@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.common.ipc
 
 import ai.alphacompute.ipc.AlphaIpcContract
+import ai.alphacompute.ipc.AlphaSuitePolicy
 import ai.alphacompute.ipc.IAlphaAgentBroker
 import ai.alphacompute.ipc.IAlphaRequestCallback
 import ai.alphacompute.ipc.PfdStreams
@@ -28,6 +29,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 
 /**
  * Binder IPC constants aligned with `ai.alphacompute.ipc.AlphaIpcContract` and `IAlphaAgentBroker.aidl`.
@@ -59,9 +61,11 @@ object AlphaBinderContract {
 
     const val PATH_CONVERSATIONS = "/api/conversations"
     const val PATH_CHAT = "/api/chat"
+    const val PATH_LOCAL_PII = "/api/alpha/privacy/local-pii"
 
     internal fun requiresInteractiveScreen(path: String): Boolean =
-        path == PATH_CHAT || path == PATH_CONVERSATIONS || path.startsWith("$PATH_CONVERSATIONS/")
+        path == PATH_LOCAL_PII || path == AlphaSuitePolicy.CALENDAR_REOPEN || path == PATH_CHAT ||
+            path == PATH_CONVERSATIONS || path.startsWith("$PATH_CONVERSATIONS/")
     const val PATH_CONTROL_STATE = "/api/alpha/control/state"
     const val PATH_NOTIFICATIONS_STATUS = "/api/alpha/notifications/status"
     const val PATH_NOTES_ASK = "/api/notes/ask"
@@ -116,11 +120,16 @@ sealed interface ConversationRoute {
     data class Existing(val id: String) : ConversationRoute
 }
 
+// spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit"
+data class CalendarSubmission(val clientMessageId: String, val ownerInput: Boolean)
+
 data class AssistantAgentReply(
     val text: String,
     val receipts: List<ToolCallReceipt> = emptyList(),
     val modelLabel: String = AlphaBinderContract.DEFAULT_LOCAL_MODEL,
     val conversationId: String? = null,
+    val calendarOrigin: CalendarOrigin? = null,
+    val messageId: String? = null,
 )
 
 data class CallAgentInsight(
@@ -304,6 +313,7 @@ object BinderJsonCodec {
         attachments: List<String> = emptyList(),
         images: List<ChatImageAttachment> = emptyList(),
         askBeforeActing: Boolean = false,
+        clientMessageId: String? = null,
     ): String {
         val safeRefs = attachments
             .map { it.trim() }
@@ -343,6 +353,7 @@ object BinderJsonCodec {
             append("""{"text":"""")
             append(escape(prompt))
             append('"')
+            if (clientMessageId != null) append(""","clientMessageId":"""").append(escape(clientMessageId)).append('"')
             if (images.isNotEmpty()) {
                 append(""","images":[""")
                 images.forEachIndexed { index, img ->
@@ -360,58 +371,16 @@ object BinderJsonCodec {
         }
     }
 
-    fun extractConversationId(json: String?): String? {
+    fun extractConversationId(json: String?, creating: Boolean = false): String? {
         if (json.isNullOrBlank()) return null
         val root = runCatching { org.json.JSONObject(json) }.getOrNull() ?: return null
         val conversation = when {
+            creating && root.has("conversations") -> return null
             root.has("conversation") -> root.optJSONObject("conversation")
             root.has("conversations") -> root.optJSONArray("conversations")?.optJSONObject(0)
             else -> root
         }
-        return (conversation?.opt("id") as? String)?.trim()?.takeIf { it.isNotEmpty() }
-    }
-
-    fun buildChatRequestBody(
-        prompt: String,
-        threadId: String? = null,
-        attachments: List<String> = emptyList(),
-        images: List<ChatImageAttachment> = emptyList(),
-        askBeforeActing: Boolean = false,
-    ): String {
-        val cleanAttachments = attachments.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        return buildString {
-            append("""{"message":"""")
-            append(escape(prompt))
-            append('"')
-            if (!threadId.isNullOrBlank()) {
-                append(""","threadId":"""")
-                append(escape(threadId))
-                append('"')
-            }
-            if (cleanAttachments.isNotEmpty()) {
-                append(""","attachments":[""")
-                cleanAttachments.forEachIndexed { index, item ->
-                    if (index > 0) append(',')
-                    append('"').append(escape(item)).append('"')
-                }
-                append(']')
-            }
-            if (images.isNotEmpty()) {
-                append(""","images":[""")
-                images.forEachIndexed { index, img ->
-                    if (index > 0) append(',')
-                    append("""{"data":"""").append(escape(img.base64Data))
-                    append("""","mimeType":"""").append(escape(img.mimeType))
-                    append("""","name":"""").append(escape(img.name))
-                    append(""""}""")
-                }
-                append(']')
-            }
-            if (askBeforeActing) {
-                append(""","metadata":{"askBeforeActing":true}""")
-            }
-            append(""","source":"native-assistant"}""")
-        }
+        return (conversation?.opt("id") as? String)?.takeIf(AlphaIpcContract::isConversationId)
     }
 
     fun buildNoteAskRequestBody(title: String, body: String, uncheckedItems: List<String>): String {
@@ -534,10 +503,137 @@ object AntiSlopGuard {
     }
 }
 
+// spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"
+enum class AssistantSendProblem(val explanation: String, val canReview: Boolean) {
+    OFFLINE("Alpha Core is offline. Reconnect before sending.", true),
+    UNAVAILABLE("Could not open this conversation. No message was sent to another chat.", true),
+    REFUSED("Alpha could not accept this message. Review it before sending again.", true),
+    BUSY("Alpha is busy. Wait a moment before trying again.", true),
+    SIGN_IN("Sign in to Alpha to continue.", false),
+    ACCOUNT("Cloud access is unavailable. Check your account in Alpha Settings.", false),
+    NO_PROVIDER("Choose an AI provider in Alpha Settings.", false),
+    CAPABILITY("The current AI engine does not support this request.", false),
+    APPLIED("Done · reply cut off", false),
+    UNKNOWN("Alpha couldn’t confirm the outcome. Check this chat before trying again.", false),
+}
+
+class AssistantSendFailure(
+    val problem: AssistantSendProblem,
+    val receipts: List<ToolCallReceipt> = emptyList(),
+) : IllegalStateException(problem.explanation)
+
+// spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+// spec/app/assistant/reply.md, "Story: Know what my agent changed"
+class AssistantReplyEnvelope(private val root: JSONObject, private val status: Int = 200) {
+    constructor(raw: String?, status: Int) : this(
+        kotlin.runCatching { JSONObject(raw.orEmpty()) }.getOrElse { JSONObject() },
+        status,
+    )
+
+    private val reply = root.optJSONObject("reply")
+
+    private fun JSONObject.field(vararg keys: String): String? = keys.firstNotNullOfOrNull { key ->
+        (opt(key) as? String)?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    val text: String?
+        get() = root.field("fullText") ?: reply?.field("fullText", "text", "content")
+            ?: root.field("reply", "text", "message", "content")
+
+    val problem: AssistantSendProblem?
+        get() {
+            if (root.opt("cutOffEffect") == "applied" || reply?.opt("cutOffEffect") == "applied") {
+                return AssistantSendProblem.APPLIED
+            }
+            if (status == 404) return AssistantSendProblem.UNKNOWN
+            val reports = listOfNotNull(root, reply, root.optJSONObject("error"), reply?.optJSONObject("error"))
+            val codes = reports.flatMap { item ->
+                val code = item.field("code")?.takeUnless { item.opt("ok") == true || item.opt("success") == true }
+                listOfNotNull(item.field("failureKind"), item.field("cloudCode"), item.field("error"), code)
+            }.map { it.lowercase() }
+            return when {
+                status == 402 || codes.any { it in account } || reports.any { it.field("planAction")?.lowercase() == "funding" } ->
+                    AssistantSendProblem.ACCOUNT
+                status == 401 || status == 403 || codes.any { it in auth } || reports.any { it.field("planAction")?.lowercase() == "sign-in" } ->
+                    AssistantSendProblem.SIGN_IN
+                codes.any { it in provider } -> AssistantSendProblem.NO_PROVIDER
+                "missing_capability" in codes -> AssistantSendProblem.CAPABILITY
+                status !in 200..299 || reports.any { it.failed() } -> AssistantSendProblem.UNKNOWN
+                else -> null
+            }
+        }
+
+    private fun JSONObject.failed(): Boolean =
+        field("type")?.lowercase() == "error" || opt("ok") == false || opt("success") == false ||
+            (!isNull("error") && opt("error") != false && opt("error") != "") ||
+            failureKeys.any { !isNull(it) && opt(it) != "" }
+
+    val refusal: AssistantSendProblem?
+        get() {
+            if (failureKeys.any { root.has(it) } || root.has("reply") || root.has("receipts") || root.has("messageId") ||
+                root.has("effectReceipts") || root.has("actionResults")) return null
+            return when {
+                status == 429 || (status == 503 && root.opt("error") == "vision_busy") -> AssistantSendProblem.BUSY
+                status == 400 || status == 413 || status == 422 -> AssistantSendProblem.REFUSED
+                else -> null
+            }
+        }
+
+    data class Receipt(
+        val id: String?,
+        val title: String,
+        val summary: String,
+        val tier: String?,
+        val readback: Int?,
+        val verified: Boolean,
+    )
+
+    fun receipts(onlyVerified: Boolean, trustLegacyFlag: Boolean = false): List<Receipt> = buildList {
+        fun retain(item: JSONObject, legacy: Boolean) {
+            val readback = (item.opt("readbackSnapId") as? Int)?.takeIf { it in 1 until Int.MAX_VALUE }
+            val verified = item.opt("verified") == true &&
+                (readback != null || trustLegacyFlag && legacy && !item.has("readbackSnapId"))
+            if (onlyVerified && !verified) return
+            val title = if (legacy) item.field("toolTitle", "actionTitle") else item.field("toolLabel", "title", "tool")
+            val summary = if (legacy) item.field("toolSummary", "actionSummary") else item.field("detail", "summary")
+            if (title == null && summary == null) return
+            if (onlyVerified && (title == null || summary == null)) return
+            add(Receipt(
+                if (legacy) null else item.field("id"), title.orEmpty(), summary.orEmpty(),
+                item.field("executionTier", "tier"), readback, verified,
+            ))
+        }
+        val items = root.optJSONArray("receipts") ?: reply?.optJSONArray("receipts")
+        if (items != null) {
+            for (index in 0 until items.length()) items.optJSONObject(index)?.let { retain(it, false) }
+        }
+        if (isEmpty()) retain(root, true)
+        if (isEmpty() && reply != null) retain(reply, true)
+    }
+
+    companion object {
+        val headers: String = JSONObject().put("x-eliza-device-cut-off-effect", "applied").toString()
+        private val failureKeys = listOf("failureKind", "cloudCode", "abortCause", "planAction", "cutOffEffect")
+        private val account = setOf(
+            "insufficient_credits", "allowance_exhausted", "out_of_funds", "credit_exhausted",
+            "insufficient_quota", "billing_hard_limit_reached",
+        )
+        private val auth = setOf(
+            "credential_invalid", "unauthenticated", "unauthorized", "authentication_error", "invalid_api_key",
+            "auth_required", "cloud_unauthorized",
+        )
+        private val provider = setOf(
+            "no_provider", "missing_api_key", "model_unavailable", "no_model", "provider_not_configured", "no_ai_provider",
+        )
+    }
+}
+
 /**
  * Pure-Kotlin interface for all flagship apps to speak independently to the background Alpha agent.
  */
 interface AlphaAgentTransport {
+    fun retireChatTurn() = Unit
+
     val ownerSession: StateFlow<ResidentSession?>
         get() = ResidentSession.unavailable
 
@@ -565,6 +661,8 @@ interface AlphaAgentTransport {
         images: List<ChatImageAttachment>,
         attachments: List<String> = emptyList(),
         route: ConversationRoute = ConversationRoute.Latest,
+        calendarRequest: (String) -> CalendarSubmission? = { null },
+        admitDestination: (String?) -> Boolean = { true },
     ): AssistantAgentReply {
         check(ownerSession.value === session)
         return if (images.isEmpty() && attachments.isEmpty()) sendAssistantPrompt(prompt, threadId)
@@ -578,6 +676,8 @@ interface AlphaAgentTransport {
  * Low-level Binder probe abstraction so Binder request/response framing & fallback are 100% JVM unit-testable.
  */
 interface BinderBrokerProbe {
+    fun retireChatTurn(callId: String, leavePage: Boolean) = Unit
+
     val ownerSession: StateFlow<ResidentSession?>
         get() = ResidentSession.unavailable
 
@@ -621,6 +721,41 @@ class LocalFirstAgentBackend(
     }
 }
 
+// spec/app/assistant/index.md, "Every message asked is posted exactly once, under a new ticket, whoever gave the text, with the screen showing and never a sensitive one"
+class ChatTurnTickets(private val retire: (String, Boolean) -> Unit) {
+    private var active: Any? = null
+    private var issued: String? = null
+
+    @Synchronized
+    fun start(): () -> String {
+        val token = Any()
+        issued?.let { retire(it, false) }
+        active = token
+        return {
+            val id = "msg-" + UUID.randomUUID()
+            synchronized(this) {
+                if (active === token) issued = id else retire(id, false)
+            }
+            id
+        }
+    }
+
+    @Synchronized
+    fun leave() {
+        active = null
+        val id = issued
+        issued = null
+        if (id != null) retire(id, true)
+    }
+
+    companion object {
+        fun retire(binder: IBinder?, callId: String, leavePage: Boolean) {
+            if (binder == null) return
+            runCatching { IAlphaAgentBroker.Stub.asInterface(binder)?.retireChatTurn(callId, leavePage) }
+        }
+    }
+}
+
 class ResilientAlphaAgentTransport(
     private val probe: BinderBrokerProbe,
     private val localBackend: LocalFirstAgentBackend = LocalFirstAgentBackend(),
@@ -636,6 +771,9 @@ class ResilientAlphaAgentTransport(
     override val connectionState: StateFlow<AgentConnectionState> = _connectionState.asStateFlow()
     @Volatile
     private var cachedConversation: Pair<ResidentSession?, String>? = null
+    private val chatTurns = ChatTurnTickets(probe::retireChatTurn)
+    override fun retireChatTurn() = chatTurns.leave()
+
     override val ownerSession: StateFlow<ResidentSession?>
         get() = probe.ownerSession
     override val conversationId: String?
@@ -674,6 +812,7 @@ class ResilientAlphaAgentTransport(
     }
 
     override fun disconnect() {
+        retireChatTurn()
         cachedConversation = null
         runCatching { probe.unbind() }
         _connectionState.value = AgentConnectionState(
@@ -724,133 +863,112 @@ class ResilientAlphaAgentTransport(
         images: List<ChatImageAttachment>,
         attachments: List<String>,
         route: ConversationRoute,
+        calendarRequest: (String) -> CalendarSubmission?,
+        admitDestination: (String?) -> Boolean,
     ): AssistantAgentReply {
-        if (_connectionState.value.mode == TransportMode.BINDER_LIVE) {
-            val sender = when {
-                session != null -> probe.forSession(session)
-                ownerSession === ResidentSession.unavailable -> probe
-                else -> throw IllegalStateException("Alpha is still connecting to your account.")
-            }
-            val askBeforeActing = askBeforeActingProvider()
-            trySendViaConversations(sender, session, route, prompt, threadId, attachments, images, askBeforeActing)?.let { return it }
-            if (route != ConversationRoute.Latest) {
-                throw IllegalStateException("Could not open this conversation. No message was sent to another chat.")
-            }
-            val frame = BrokerRequestFrame(
-                callId = nextCallId("chat"),
-                method = "POST",
-                path = AlphaBinderContract.PATH_CHAT,
-                bodyJson = BinderJsonCodec.buildChatRequestBody(prompt, threadId, attachments, images, askBeforeActing),
-            )
-            val response = sender.request(frame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
-                ?: throw IllegalStateException("Alpha Core did not confirm the outcome. Check before trying again.")
-            return requireLiveConversationReply(frame.callId, response)
+        if (_connectionState.value.mode != TransportMode.BINDER_LIVE) throw AssistantSendFailure(AssistantSendProblem.OFFLINE)
+        val sender = when {
+            session != null -> probe.forSession(session)
+            ownerSession === ResidentSession.unavailable -> probe
+            else -> throw AssistantSendFailure(AssistantSendProblem.OFFLINE)
         }
-        throw IllegalStateException("Alpha Core is offline. Reconnect to send this message.")
-    }
-
-    private suspend fun trySendViaConversations(
-        sender: BinderBrokerProbe,
-        session: ResidentSession?,
-        route: ConversationRoute,
-        prompt: String,
-        threadId: String?,
-        attachments: List<String>,
-        images: List<ChatImageAttachment>,
-        askBeforeActing: Boolean,
-    ): AssistantAgentReply? {
+        val call = chatTurns.start()
+        val askBeforeActing = askBeforeActingProvider()
         val convId = when (route) {
-            ConversationRoute.Latest -> resolveConversationId(sender, session)
-            is ConversationRoute.New -> createConversation(sender, session)
-            is ConversationRoute.Existing -> route.id.takeIf { it.isNotBlank() }
-        } ?: return null
+            ConversationRoute.Latest -> resolveConversationId(sender, admitDestination)
+            is ConversationRoute.New -> createConversation(sender)
+            is ConversationRoute.Existing -> route.id.takeIf(AlphaIpcContract::isConversationId)
+        } ?: throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
+        if (!admitDestination(convId)) throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
         cachedConversation = session to convId
         val history = (route as? ConversationRoute.New)?.earlierTurns.orEmpty()
         val wirePrompt = if (history.isBlank()) prompt else "Earlier in this chat:\n$history\n\n$prompt"
         val encodedId = java.net.URLEncoder.encode(convId, "UTF-8").replace("+", "%20")
+        val calendar = if (session != null && session === ownerSession.value) calendarRequest(convId) else null
+        val clientMessageId = calendar?.clientMessageId
         val frame = BrokerRequestFrame(
-            callId = nextCallId("msg"),
+            callId = call(),
             method = "POST",
             path = "${AlphaBinderContract.PATH_CONVERSATIONS}/$encodedId/messages",
-            bodyJson = BinderJsonCodec.buildConversationMessageBody(wirePrompt, threadId, attachments, images, askBeforeActing),
+            headersJson = if (calendar == null) AssistantReplyEnvelope.headers else {
+                JSONObject(AssistantReplyEnvelope.headers).apply {
+                    put("X-Alpha-Calendar-Completion", "1")
+                    if (calendar.ownerInput && !askBeforeActing && history.isBlank() && attachments.isEmpty() && images.isEmpty()) {
+                        put("X-Alpha-Calendar-Owner", "1")
+                    }
+                }.toString()
+            },
+            bodyJson = BinderJsonCodec.buildConversationMessageBody(
+                wirePrompt, threadId, attachments, images, askBeforeActing, clientMessageId,
+            ),
         )
         val response = sender.request(frame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
-        if (response == null) {
-            throw IllegalStateException("Alpha Core did not respond before timing out.")
-        }
-        if (response.status == 404) {
-            cachedConversation = null
-            if (route != ConversationRoute.Latest) return null
-            val refreshed = resolveConversationId(sender, session, forceRefresh = true)
-            if (refreshed != null && refreshed != convId) {
-                val retryEncoded = java.net.URLEncoder.encode(refreshed, "UTF-8").replace("+", "%20")
-                val retryFrame = BrokerRequestFrame(
-                    callId = nextCallId("msg"),
-                    method = "POST",
-                    path = "${AlphaBinderContract.PATH_CONVERSATIONS}/$retryEncoded/messages",
-                    bodyJson = BinderJsonCodec.buildConversationMessageBody(wirePrompt, threadId, attachments, images, askBeforeActing),
-                )
-                val retryResp = sender.request(retryFrame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
-                    ?: throw IllegalStateException("Alpha Core did not respond before timing out.")
-                if (!isRouteUnsupported(retryResp)) {
-                    return requireLiveConversationReply(retryFrame.callId, retryResp).copy(conversationId = refreshed)
-                }
-            }
-            return null
-        }
-        if (isRouteUnsupported(response)) {
-            cachedConversation = null
-            return null
-        }
-        return requireLiveConversationReply(frame.callId, response).copy(conversationId = convId)
+        if (response == null) throw AssistantSendFailure(AssistantSendProblem.UNKNOWN)
+        return requireLiveConversationReply(frame.callId, response, session, convId, clientMessageId)
     }
 
     private fun requireLiveConversationReply(
         callId: String,
         response: BrokerResponseFrame,
+        session: ResidentSession?,
+        conversationId: String,
+        clientMessageId: String?,
     ): AssistantAgentReply {
-        if (response.errorCode != null) {
-            val detail = response.errorMessage?.trim()?.takeIf { it.isNotEmpty() }
-                ?: "Alpha Core could not complete the request (${response.errorCode})."
-            throw IllegalStateException(detail)
+        if (response.errorCode != null || response.callId != callId) throw AssistantSendFailure(AssistantSendProblem.UNKNOWN)
+        val terminal = runCatching { JSONObject(response.bodyJson) }.getOrElse { JSONObject() }
+        val envelope = AssistantReplyEnvelope(terminal, response.status)
+        val problem = envelope.problem
+        val receipts = envelope.receipts(onlyVerified = problem != null, trustLegacyFlag = problem == null).mapIndexedNotNull { index, item ->
+            if (item.title.isEmpty() || item.summary.isEmpty()) return@mapIndexedNotNull null
+            ToolCallReceipt(
+                id = item.id ?: "rcpt-live-$callId-$index",
+                category = inferReceiptCategory(item.title),
+                title = item.title,
+                summary = item.summary,
+                executionTier = item.tier ?: "Binder IPC",
+                verified = item.verified,
+            )
         }
-        if (response.status !in 200..299) {
-            val errorDetail = BinderJsonCodec.extractStringField(response.bodyJson, "error", "message")
-            val detail = if (!errorDetail.isNullOrBlank()) {
-                "Alpha Core returned HTTP ${response.status} ($errorDetail)."
-            } else {
-                "Alpha Core returned HTTP ${response.status}."
-            }
-            throw IllegalStateException(detail)
+        if (problem != null) {
+            val reason = if (problem == AssistantSendProblem.UNKNOWN && receipts.isEmpty()) envelope.refusal ?: problem else problem
+            throw AssistantSendFailure(reason, receipts)
         }
-        return parseLiveAssistantReply(callId, response)
-            ?: throw IllegalStateException("Alpha Core returned an empty response.")
+        val text = envelope.text
+        if (text.isNullOrBlank() || AntiSlopGuard.containsCannedAck(text)) throw AssistantSendFailure(AssistantSendProblem.UNKNOWN)
+        val origin = if (response.status == 200 && session != null && session === ownerSession.value && clientMessageId != null) {
+            CalendarOrigin.confirmed(session, conversationId, clientMessageId, terminal)
+        } else null
+        return AssistantAgentReply(
+            text = text, receipts = receipts, modelLabel = _connectionState.value.modelLabel, conversationId = conversationId,
+            calendarOrigin = origin, messageId = origin?.let { terminal.getString("messageId") },
+        )
     }
 
     private suspend fun resolveConversationId(
         sender: BinderBrokerProbe,
-        session: ResidentSession?,
-        forceRefresh: Boolean = false,
-    ): String? {
-        if (!forceRefresh) {
-            conversationId?.takeIf { it.isNotBlank() }?.let { return it }
-        }
+        admitDestination: (String?) -> Boolean,
+    ): String {
+        conversationId?.let { return it }
         val listResp = sender.request(
             BrokerRequestFrame(
                 callId = nextCallId("conv-list"),
                 method = "GET",
                 path = AlphaBinderContract.PATH_CONVERSATIONS,
             ),
-        ) ?: return null
-        if (!listResp.isSuccess) return null
-        BinderJsonCodec.extractConversationId(listResp.bodyJson)?.let { existing ->
-            cachedConversation = session to existing
-            return existing
+        ) ?: throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
+        if (!listResp.isSuccess) throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
+        val entries = runCatching { org.json.JSONObject(listResp.bodyJson.orEmpty()).getJSONArray("conversations") }.getOrNull()
+            ?: throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
+        if (entries.length() == 0) {
+            if (!admitDestination(null)) throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
+            return createConversation(sender)
         }
-        return createConversation(sender, session)
+        val existing = (entries.optJSONObject(0)?.opt("id") as? String)?.takeIf(AlphaIpcContract::isConversationId)
+            ?: throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
+        return existing
     }
 
-    private suspend fun createConversation(sender: BinderBrokerProbe, session: ResidentSession?): String? {
+    private suspend fun createConversation(sender: BinderBrokerProbe): String {
         val createResp = sender.request(
             BrokerRequestFrame(
                 callId = nextCallId("conv-new"),
@@ -858,52 +976,11 @@ class ResilientAlphaAgentTransport(
                 path = AlphaBinderContract.PATH_CONVERSATIONS,
                 bodyJson = BinderJsonCodec.buildConversationCreateBody(),
             ),
-        ) ?: return null
-        if (!createResp.isSuccess) return null
-        return BinderJsonCodec.extractConversationId(createResp.bodyJson)?.also { cachedConversation = session to it }
-    }
-
-    private fun isRouteUnsupported(response: BrokerResponseFrame): Boolean {
-        val code = response.errorCode.orEmpty().uppercase()
-        return response.status == 404 || response.status == 405 || code == "ROUTE_REFUSED" || code == "ROUTEREFUSED"
-    }
-
-    private fun parseLiveAssistantReply(
-        callId: String,
-        response: BrokerResponseFrame?,
-    ): AssistantAgentReply? {
-        if (response?.isSuccess != true) return null
-        val replyText = BinderJsonCodec.extractStringField(
-            response.bodyJson,
-            "fullText",
-            "reply",
-            "text",
-            "message",
-            "content",
-        )
-        if (replyText.isNullOrBlank() || AntiSlopGuard.containsCannedAck(replyText)) return null
-        val toolTitle = BinderJsonCodec.extractStringField(response.bodyJson, "toolTitle", "actionTitle")
-        val toolSummary = BinderJsonCodec.extractStringField(response.bodyJson, "toolSummary", "actionSummary")
-        val tier = BinderJsonCodec.extractStringField(response.bodyJson, "executionTier", "tier") ?: "Binder IPC"
-        val receipts = if (!toolTitle.isNullOrBlank() && !toolSummary.isNullOrBlank()) {
-            listOf(
-                ToolCallReceipt(
-                    id = "rcpt-live-$callId",
-                    category = inferReceiptCategory(toolTitle),
-                    title = toolTitle,
-                    summary = toolSummary,
-                    executionTier = tier,
-                    verified = runCatching { org.json.JSONObject(response.bodyJson).opt("verified") == true }.getOrDefault(false),
-                ),
-            )
-        } else {
-            emptyList()
-        }
-        return AssistantAgentReply(
-            text = replyText,
-            receipts = receipts,
-            modelLabel = _connectionState.value.modelLabel,
-        )
+        ) ?: throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
+        if (!createResp.isSuccess) throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
+        val created = BinderJsonCodec.extractConversationId(createResp.bodyJson, creating = true)
+            ?: throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
+        return created
     }
 
     override suspend fun lookupCallerOrVoicemail(phoneNumber: String, displayName: String?): CallAgentInsight? = null
@@ -1206,6 +1283,23 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
         }
         val rebound = awaitLiveBinder(minOf(timeoutMs, 2_000L)) ?: return null
         return executeTransact(rebound, frame, timeoutMs)
+    }
+
+    override fun retireChatTurn(callId: String, leavePage: Boolean) =
+        ChatTurnTickets.retire(remoteBinder, callId, leavePage)
+
+    suspend fun collectCalendarCompletion(
+        session: ResidentSession,
+        origin: CalendarOrigin,
+        current: () -> Boolean,
+        persist: suspend (CalendarCompletion) -> Boolean,
+    ): Boolean {
+        if (!origin.matches(session)) return false
+        val binder = remoteBinder ?: return false
+        val broker = IAlphaAgentBroker.Stub.asInterface(binder) ?: return false
+        return pullCalendarCompletion(broker, origin, {
+            remoteBinder === binder && ownerSession.value === session && current() && AlphaCrossAppIntents.isUnlocked(context)
+        }, persist)
     }
 
     internal suspend fun requestInSession(

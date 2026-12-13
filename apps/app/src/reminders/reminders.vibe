@@ -12,8 +12,8 @@ import { Said, offer, say, withdraw } from "../notices/index.vibe"
 import { Agent } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
 import { PhoneReminders } from "../platform/index.vibe"
-import { type Outcome, ask, attempted, attemptedWith, withDomainRefreshes, isIOS, outcomeOf } from "../platform/index.vibe"
-import { Attempts, fresh } from "../runtime/index.vibe"
+import { type Outcome, ask, attemptedWith, withDomainRefreshes, isIOS, outcomeOf } from "../platform/index.vibe"
+import { Attempts, attemptKey, fresh } from "../runtime/index.vibe"
 import { type Job, answer, applying, contained, due, fieldsOf, filledStore, hearing, reacting, started, stop, together, untimed, withFields, withoutFields } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { buildMachineSyncArgs, reminderAlerts, syncAlertsWithSnapshot } from "./alerts.vibe"
@@ -316,17 +316,19 @@ function buildWriteRequest(req: Exclude<PendingRequest, { readonly kind: "clearC
     case "reopenItem":
       return HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post(`/api/alpha/reminders/items/${encodeURIComponent(req.id)}/reopen`), { idempotencyKey: key })
     case "restoreItem":
-      return HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post(`/api/alpha/reminders/items/${encodeURIComponent(req.id)}/restore`), { item: req.item, idempotencyKey: key })
+      return HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post(`/api/alpha/reminders/items/${encodeURIComponent(req.id)}/restore`), { item: req.item, completionOnly: true, idempotencyKey: key })
     case "snoozeItem":
       return HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post(`/api/alpha/reminders/items/${encodeURIComponent(req.id)}/snooze`), { snoozedUntilMs: req.snoozedUntilMs, idempotencyKey: key })
     case "deleteItem":
-      return HttpClientRequest.setHeader(HttpClientRequest.delete(`/api/alpha/reminders/items/${encodeURIComponent(req.id)}`), "idempotency-key", key)
+      return HttpClientRequest.delete(`/api/alpha/reminders/items/${encodeURIComponent(req.id)}`, { urlParams: { idempotencyKey: key } })
     case "createList":
       return HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post("/api/alpha/reminders/lists"), { ...req.list, idempotencyKey: key })
     case "updateList":
       return HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.patch(`/api/alpha/reminders/lists/${encodeURIComponent(req.list.id)}`), { ...req.list, idempotencyKey: key })
     case "deleteList":
-      return HttpClientRequest.setHeader(HttpClientRequest.delete(`/api/alpha/reminders/lists/${encodeURIComponent(req.id)}`, { urlParams: { mode: req.mode === "CascadeItems" ? "cascade" : "reassign" } }), "idempotency-key", key)
+      return HttpClientRequest.delete(`/api/alpha/reminders/lists/${encodeURIComponent(req.id)}`, {
+        urlParams: { mode: req.mode === "CascadeItems" ? "cascade" : "reassign", idempotencyKey: key },
+      })
   }
 }
 
@@ -341,12 +343,10 @@ effect function flushWrite(
   if (pending.kind === "clearCompleted") {
     let allConfirmed = true
     let allKnown = true
+    const prefix = try (try Attempts).key(attemptId)
     for (const id of pending.ids) {
-      const outcome = try attemptedWith(
-        Agent,
-        (key) => HttpClientRequest.setHeader(HttpClientRequest.delete(`/api/alpha/reminders/items/${encodeURIComponent(id)}`), "idempotency-key", `${key}:${id}`),
-        attemptId,
-      )
+      const key = try attemptKey(`${prefix}:${id}`)
+      const outcome = try attemptedWith(Agent, () => buildWriteRequest({ kind: "deleteItem", id }, key), attemptId)
       if (!outcome.confirmed) allConfirmed = false
       if (!outcome.known) allKnown = false
     }
@@ -354,6 +354,21 @@ effect function flushWrite(
     return try concluded(attemptId, { confirmed: allConfirmed, known: allKnown })
   }
   const outcome = try attemptedWith(Agent, (key) => buildWriteRequest(pending, key), attemptId)
+  if (outcome.confirmed && pending.kind === "restoreItem") {
+    const decoded = Schema.decodeUnknownOption(ItemReplySchema)(outcome.body)
+    const item = Option.isSome(decoded) ? decoded.value.item : undefined
+    const now = try (try Time).now()
+    const state = try (try Reminders.Machine).get()
+    const view = (try RemindersShelf).store.snapshot()
+    const local = view.snapshot.items.find(({ id }) => id === pending.id)
+    if (item?.id !== pending.id || !Number.isSafeInteger(item.revision) || item.revision <= pending.item.revision
+      || local === undefined || item.revision < local.revision || item.completed || view.hiddenIds.has(pending.id)
+      || state.write.id !== attemptId || view.snapshot !== ledger.shown.get(attemptId)?.wrote) {
+      return try concluded(attemptId, { confirmed: false, known: false })
+    }
+    try persistAndBroadcast(replaceItemInSnapshot(view.snapshot, item, now), now, state.nextListId, state.nextItemId)
+    try say(`Restored “${item.title}”`)
+  }
   if (outcome.confirmed) filed()
   if (outcome.confirmed && (pending.kind === "createItem" || pending.kind === "updateItem" || pending.kind === "completeItem")) {
     const decoded = Schema.decodeUnknownOption(ItemReplySchema)(outcome.body)
@@ -380,28 +395,29 @@ effect function commitDeleteWrite(
   const ledger = try RemindersLedger
   const store = (try RemindersShelf).store
   const held = ledger.getActiveUndo()
-  if (held !== undefined && held.kind === "delete") {
+  let id: string
+  if (held?.kind === "delete") {
+    id = held.itemId
     ledger.setActiveUndo(undefined)
     try withdraw("reminders", held.about)
     store.setHidden(new Set())
-    const now = try (try Time).now()
-    const current = store.snapshot().snapshot
-    const next: RemindersSnapshot = {
-      ...current,
-      version: current.version + 1,
-      updatedAtMs: now,
-      items: current.items.filter((item) => item.id !== held.itemId),
-    }
-    const state = try (try Reminders.Machine).get()
-    try showChange(attemptId, now, (store) => store.replace(next, null, state.nextListId, state.nextItemId))
-    const outcome = try attempted(Agent, HttpClientRequest.delete(`/api/alpha/reminders/items/${encodeURIComponent(held.itemId)}`), attemptId)
-    if (outcome.confirmed) fileReceipt("app__reminders", "CommitDelete", proof)
-    return try concluded(attemptId, outcome)
+  } else {
+    try Deferred.await(ledger.hydrated)
+    const found = store.findItemBySpecId(itemSpecId)
+    if (found === undefined) return { type: "writeAnswered", attemptId, confirmed: false, known: true }
+    id = found.id
   }
-  try Deferred.await(ledger.hydrated)
-  const found = store.findItemBySpecId(itemSpecId)
-  if (found === undefined) return { type: "writeAnswered", attemptId, confirmed: false, known: true }
-  const outcome = try attempted(Agent, HttpClientRequest.delete(`/api/alpha/reminders/items/${encodeURIComponent(found.id)}`), attemptId)
+  const now = try (try Time).now()
+  const current = store.snapshot().snapshot
+  const next: RemindersSnapshot = {
+    ...current,
+    version: current.version + 1,
+    updatedAtMs: now,
+    items: current.items.filter((item) => item.id !== id),
+  }
+  const state = try (try Reminders.Machine).get()
+  try showChange(attemptId, now, (store) => store.replace(next, null, state.nextListId, state.nextItemId))
+  const outcome = try attemptedWith(Agent, (key) => buildWriteRequest({ kind: "deleteItem", id }, key), attemptId)
   if (outcome.confirmed) fileReceipt("app__reminders", "CommitDelete", proof)
   return try concluded(attemptId, outcome)
 }
@@ -515,11 +531,10 @@ effect function undoHeldAction(): void!!RemindersEnv {
     ...current,
     version: current.version + 1,
     updatedAtMs: now,
-    items: current.items.map((item) => (item.id === held.itemId ? { ...held.prior, updatedAtMs: now } : item)),
+    items: current.items.map((item) => (item.id === held.itemId ? { ...held.prior, revision: item.revision + 1, updatedAtMs: now } : item)),
   }
   const after = try machine.get()
   try showChange(nextAttempt, now, (store) => store.replace(next, null, after.nextListId, after.nextItemId))
-  try say(`Restored “${held.prior.title}”`)
 }
 
 effect function captureUndo(): (void!!)!!RemindersEnv {

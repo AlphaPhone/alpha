@@ -1,9 +1,8 @@
 package ai.alphacompute.nativeapp.photos
 
-import android.content.ClipData
 import android.content.ContentUris
 import android.content.Context
-import android.content.Intent
+import android.database.Cursor
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
@@ -13,7 +12,9 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.LruCache
 import android.util.Size
+import androidx.core.net.toUri
 import androidx.exifinterface.media.ExifInterface
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -34,7 +35,7 @@ class PhotoThumbnailCache(
         cache.get(key)?.let { return it }
         val read = generation
         val decoded = withContext(decodeDispatcher) {
-            decodeThumbnail(context, Uri.parse(item.uriString), targetPx)
+            decodeThumbnail(context, item.uriString.toUri(), targetPx)
         }
         if (read != generation) return null
         if (decoded != null) {
@@ -48,7 +49,7 @@ class PhotoThumbnailCache(
         cache.get(key)?.let { return it }
         val read = generation
         val decoded = withContext(decodeDispatcher) {
-            decodeBoundedBitmap(context, Uri.parse(item.uriString), maxEdgePx)
+            decodeBoundedBitmap(context, item.uriString.toUri(), maxEdgePx)
         }
         if (read != generation) return null
         if (decoded != null) {
@@ -56,6 +57,25 @@ class PhotoThumbnailCache(
         }
         return decoded
     }
+
+    // spec/app/photos/viewer.md, "Story: Share what I am looking at"
+    internal suspend fun readForDraft(context: Context, item: PhotoItem, shown: Bitmap): ByteArray? =
+        withContext(decodeDispatcher) {
+            runCatching {
+                if (!MediaStorePhotosRepository.stillCurrent(context, item)) return@runCatching null
+                val fresh = decodeBoundedBitmap(context, item.uriString.toUri(), 2048) ?: return@runCatching null
+                try {
+                    if (fresh.width > 2048 || fresh.height > 2048 || !fresh.sameAs(shown)) return@runCatching null
+                    val bytes = ByteArrayOutputStream()
+                    if (!fresh.compress(Bitmap.CompressFormat.JPEG, 95, bytes) ||
+                        !MediaStorePhotosRepository.stillCurrent(context, item)
+                    ) return@runCatching null
+                    bytes.toByteArray()
+                } finally {
+                    fresh.recycle()
+                }
+            }.getOrNull()
+        }
 
     fun evictAll() {
         generation++
@@ -139,6 +159,12 @@ object MediaStorePhotosRepository {
         (images + videos).sortedByDescending { it.dateTakenMs }
     }
 
+    private fun Cursor.mediaDateMs(taken: Int, added: Int): Long {
+        if (taken >= 0 && !isNull(taken)) getLong(taken).takeIf { it > 0L }?.let { return it }
+        val seconds = if (added >= 0 && !isNull(added)) getLong(added) else 0L
+        return if (seconds in 1..Long.MAX_VALUE / 1_000L) seconds * 1_000L else 0L
+    }
+
     suspend fun resolveExternalUri(
         context: Context,
         uri: Uri,
@@ -159,10 +185,18 @@ object MediaStorePhotosRepository {
         }
         var name = uri.lastPathSegment?.substringAfterLast('/') ?: "Media item"
         var size = 0L
+        var date = 0L
+        val mediaItem = uri.authority == MediaStore.AUTHORITY && uri.pathSegments.let {
+            it.size == 4 && (it[1] == "video" || it[1] == "images") && it[2] == "media" && it[3].toLongOrNull() != null
+        }
+        val common = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+        val projection = if (mediaItem) {
+            common + arrayOf(MediaStore.MediaColumns.DATE_TAKEN, MediaStore.MediaColumns.DATE_ADDED)
+        } else common
         runCatching {
-            context.contentResolver.query(
+            resolver.query(
                 uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                projection,
                 null,
                 null,
                 null,
@@ -176,6 +210,12 @@ object MediaStorePhotosRepository {
                     if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
                         size = cursor.getLong(sizeIdx)
                     }
+                    if (mediaItem) {
+                        date = cursor.mediaDateMs(
+                            cursor.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN),
+                            cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED),
+                        )
+                    }
                 }
             }
         }
@@ -185,7 +225,7 @@ object MediaStorePhotosRepository {
             displayName = name,
             mimeType = resolvedMime,
             kind = kind,
-            dateTakenMs = System.currentTimeMillis(),
+            dateTakenMs = date,
             sizeBytes = size,
             bucketId = "external",
             bucketName = "Opened externally",
@@ -207,7 +247,7 @@ object MediaStorePhotosRepository {
                 )
             }
             runCatching {
-                context.contentResolver.openInputStream(Uri.parse(item.uriString))?.use { stream ->
+                context.contentResolver.openInputStream(item.uriString.toUri())?.use { stream ->
                     val exif = ExifInterface(stream)
                     val width = exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, item.width)
                         .takeIf { it > 0 } ?: item.width
@@ -249,6 +289,21 @@ object MediaStorePhotosRepository {
                 megapixelsLabel = baseMp,
             )
         }
+
+    internal fun stillCurrent(context: Context, item: PhotoItem): Boolean {
+        if (item.kind != MediaKind.IMAGE || item.modifiedVersion <= 0 || item.sizeBytes <= 0) return false
+        val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, item.id)
+        if (uri.toString() != item.uriString) return false
+        val version = if (Build.VERSION.SDK_INT >= 30) MediaStore.MediaColumns.GENERATION_MODIFIED
+            else MediaStore.MediaColumns.DATE_MODIFIED
+        val fields = arrayOf(version, MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.IS_PENDING)
+        val projection = if (Build.VERSION.SDK_INT >= 30) fields + MediaStore.MediaColumns.IS_TRASHED else fields
+        return context.contentResolver.query(uri, projection, null, null, null)?.use {
+            it.count == 1 && it.moveToFirst() && projection.indices.none(it::isNull) &&
+                it.getLong(0) == item.modifiedVersion && it.getLong(1) == item.sizeBytes &&
+                it.getInt(2) == 0 && (projection.size == 3 || it.getInt(3) == 0)
+        } == true
+    }
 
     private fun queryCollection(
         context: Context,
@@ -306,17 +361,6 @@ object MediaStorePhotosRepository {
                     } else {
                         if (kind == MediaKind.VIDEO) "video/mp4" else "image/jpeg"
                     }
-                    val takenMs = if (dateTakenIdx >= 0 && !cursor.isNull(dateTakenIdx)) {
-                        cursor.getLong(dateTakenIdx)
-                    } else {
-                        0L
-                    }
-                    val addedMs = if (dateAddedIdx >= 0 && !cursor.isNull(dateAddedIdx)) {
-                        cursor.getLong(dateAddedIdx) * 1_000L
-                    } else {
-                        0L
-                    }
-                    val resolvedDate = if (takenMs > 0L) takenMs else addedMs
                     val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
                     val width = if (widthIdx >= 0 && !cursor.isNull(widthIdx)) cursor.getInt(widthIdx) else 0
                     val height = if (heightIdx >= 0 && !cursor.isNull(heightIdx)) cursor.getInt(heightIdx) else 0
@@ -331,7 +375,7 @@ object MediaStorePhotosRepository {
                         displayName = displayName.ifBlank { if (kind == MediaKind.VIDEO) "Video_$id" else "Photo_$id" },
                         mimeType = mimeType,
                         kind = kind,
-                        dateTakenMs = resolvedDate,
+                        dateTakenMs = cursor.mediaDateMs(dateTakenIdx, dateAddedIdx),
                         sizeBytes = size,
                         width = width,
                         height = height,
@@ -344,36 +388,5 @@ object MediaStorePhotosRepository {
                 }
             }
         }
-    }
-}
-
-object AskAlphaPhotoLauncher {
-    const val OVERLAY_PACKAGE = "ai.alphacompute.os.overlay"
-    const val ASSISTANT_PACKAGE = "ai.alphacompute.native.assistant"
-
-    fun buildSendIntent(targetPackage: String, item: PhotoItem): Intent {
-        val uri = Uri.parse(item.uriString)
-        val prompt = PhotosOrganizer.buildAskAlphaPrompt(item)
-        return Intent(Intent.ACTION_SEND).apply {
-            setPackage(targetPackage)
-            type = item.mimeType.ifBlank { "image/*" }
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_TEXT, prompt)
-            putExtra("prompt", prompt)
-            putExtra(Intent.EXTRA_SUBJECT, item.displayName)
-            clipData = ClipData.newRawUri(item.displayName, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-    }
-
-    fun launch(context: Context, item: PhotoItem): Boolean {
-        val targets = listOf(OVERLAY_PACKAGE, ASSISTANT_PACKAGE)
-        for (pkg in targets) {
-            val intent = buildSendIntent(pkg, item)
-            if (runCatching { context.startActivity(intent); true }.getOrDefault(false)) {
-                return true
-            }
-        }
-        return false
     }
 }

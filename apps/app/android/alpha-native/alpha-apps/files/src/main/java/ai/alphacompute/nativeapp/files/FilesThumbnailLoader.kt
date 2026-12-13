@@ -2,8 +2,8 @@ package ai.alphacompute.nativeapp.files
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -11,8 +11,9 @@ import android.os.ParcelFileDescriptor
 import android.util.Size
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.createBitmap
+import androidx.core.net.toUri
 import java.io.File
-import java.io.InputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -38,8 +39,9 @@ object FilesThumbnailPolicy {
     fun computeSampleSize(width: Int, height: Int, targetPx: Int): Int {
         if (width <= 0 || height <= 0 || targetPx <= 0) return 1
         var sample = 1
-        val safeTarget = targetPx.coerceAtLeast(32)
-        while ((width / (sample * 2)) >= safeTarget && (height / (sample * 2)) >= safeTarget) {
+        val safeTarget = targetPx.coerceAtLeast(32).toLong()
+        val edgeLimit = maxOf(GRID_THUMBNAIL_PX.toLong(), 2 * safeTarget)
+        while (minOf(width, height) >= 2 * safeTarget * sample || maxOf(width, height) > edgeLimit * sample) {
             sample *= 2
         }
         return sample
@@ -119,21 +121,20 @@ class FilesThumbnailLoader internal constructor(
         return try {
             val loaded = decoder(entry, targetPx)
             synchronized(lock) {
-                inFlight.remove(key)
+                if (!inFlight.remove(key, deferred)) return null
                 cache[key] = if (loaded != null) CacheEntry.Hit(loaded) else CacheEntry.Miss
             }
             deferred.complete(loaded)
             loaded
         } catch (ce: CancellationException) {
             synchronized(lock) {
-                inFlight.remove(key)
+                inFlight.remove(key, deferred)
             }
             deferred.cancel(ce)
             throw ce
         } catch (_: Throwable) {
             synchronized(lock) {
-                inFlight.remove(key)
-                cache[key] = CacheEntry.Miss
+                if (inFlight.remove(key, deferred)) cache[key] = CacheEntry.Miss
             }
             deferred.complete(null)
             null
@@ -141,11 +142,11 @@ class FilesThumbnailLoader internal constructor(
     }
 
     fun clear() {
-        synchronized(lock) {
+        val retired = synchronized(lock) {
             cache.clear()
-            inFlight.values.forEach { it.cancel() }
-            inFlight.clear()
+            inFlight.values.toList().also { inFlight.clear() }
         }
+        retired.forEach { it.complete(null) }
     }
 }
 
@@ -165,30 +166,19 @@ private class AndroidFilesThumbnailDecoder(
 
     private fun decodeImageThumbnail(entry: FileEntry, targetPx: Int): Bitmap? {
         loadContentResolverThumbnail(entry, targetPx)?.let { return it }
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        try {
-            openStream(entry)?.use { input ->
-                BitmapFactory.decodeStream(input, null, bounds)
-            } ?: return null
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
-            return null
-        }
-        val w = bounds.outWidth
-        val h = bounds.outHeight
-        if (w <= 0 || h <= 0) return null
-        val sample = FilesThumbnailPolicy.computeSampleSize(w, h, targetPx)
         return try {
-            openStream(entry)?.use { input ->
-                BitmapFactory.decodeStream(
-                    input,
-                    null,
-                    BitmapFactory.Options().apply {
-                        inSampleSize = sample
-                        inPreferredConfig = Bitmap.Config.RGB_565
-                    },
-                )
+            val uri = contentUriOf(entry)
+            val source = if (uri != null) {
+                ImageDecoder.createSource(appContext.contentResolver, uri)
+            } else {
+                val file = File(entry.path ?: return null)
+                if (!file.isFile || !file.canRead()) return null
+                ImageDecoder.createSource(file)
+            }
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.memorySizePolicy = ImageDecoder.MEMORY_POLICY_LOW_RAM
+                decoder.setTargetSampleSize(FilesThumbnailPolicy.computeSampleSize(info.size.width, info.size.height, targetPx))
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -240,7 +230,7 @@ private class AndroidFilesThumbnailDecoder(
                             pageHeight = page.height,
                             targetPx = targetPx,
                         )
-                        val bitmap = Bitmap.createBitmap(renderW, renderH, Bitmap.Config.ARGB_8888)
+                        val bitmap = createBitmap(renderW, renderH)
                         bitmap.eraseColor(Color.WHITE)
                         page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                         bitmap
@@ -268,33 +258,11 @@ private class AndroidFilesThumbnailDecoder(
     private fun contentUriOf(entry: FileEntry): Uri? =
         entry.uriString?.takeIf { it.startsWith("content://", ignoreCase = true) }?.let { raw ->
             try {
-                Uri.parse(raw)
+                raw.toUri()
             } catch (_: Throwable) {
                 null
             }
         }
-
-    private fun openStream(entry: FileEntry): InputStream? {
-        contentUriOf(entry)?.let { uri ->
-            try {
-                return appContext.contentResolver.openInputStream(uri)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                return null
-            }
-        }
-        val path = entry.path?.takeIf { it.isNotBlank() } ?: return null
-        val file = File(path)
-        if (!file.isFile || !file.canRead()) return null
-        return try {
-            file.inputStream()
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
-            null
-        }
-    }
 
     private fun openReadOnlyPfd(entry: FileEntry): ParcelFileDescriptor? {
         contentUriOf(entry)?.let { uri ->

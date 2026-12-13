@@ -25,6 +25,8 @@ import ai.alphacompute.os.settings.screens.SandboxedPlayScreen
 import ai.alphacompute.os.settings.screens.SystemUpdatesScreen
 import ai.alphacompute.os.settings.screens.ThemesScreen
 import ai.alphacompute.os.settings.screens.VisibleSettingsChoices
+import ai.alphacompute.os.settings.vault.PasswordVaultUiState
+import ai.alphacompute.os.settings.vault.VaultClipboard
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -49,10 +51,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -80,6 +84,16 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
     companion object {
         const val EXTRA_ROUTE = "ai.alphacompute.os.settings.EXTRA_ROUTE"
         const val EXTRA_THEME = "ai.alphacompute.os.settings.EXTRA_THEME"
+
+        internal fun shouldConsumeLaunch(flags: Int, restored: Boolean = false): Boolean =
+            !restored && (flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+
+        internal fun shortcutRoute(page: String?, theme: String?): String? = when {
+            DevicePrivacyRoute.matches(page) -> DevicePrivacyRoute.ROUTE
+            !page.isNullOrBlank() -> AlphaSettingsRoute.normalize(page)
+            AlphaThemeMode.fromId(theme) != null -> AlphaSettingsRoute.THEMES
+            else -> null
+        }
     }
 
     private val viewModel: AlphaOsSettingsViewModel by viewModels()
@@ -93,7 +107,9 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
         enableEdgeToEdge()
         devicePrivacyController = DevicePrivacyController(AndroidDevicePrivacyAdapter(applicationContext))
         devicePrivacyController.refresh()
-        applyLaunchIntent(intent)
+        if (shouldConsumeLaunch(intent?.flags ?: 0, restored = savedInstanceState != null)) {
+            applyLaunchIntent(intent)
+        }
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -123,6 +139,7 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
                 AlphaSettingsNavApp(
                     viewModel = viewModel,
                     devicePrivacyController = devicePrivacyController,
+                    foregroundVisit = { foregroundVisitToken },
                     requestedRoute = requestedRoute,
                     routeRequestNonce = routeRequestNonce,
                     routeFrames = routeFrames,
@@ -138,8 +155,14 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (!shouldConsumeLaunch(intent.flags)) return
         setIntent(intent)
         applyLaunchIntent(intent)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) VaultClipboard.expire(applicationContext)
     }
 
     override fun onResume() {
@@ -164,17 +187,11 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
     }
 
     private fun applyLaunchIntent(launchIntent: Intent?) {
-        val requestedTheme = AlphaThemeMode.fromId(launchIntent?.getStringExtra(EXTRA_THEME))
-        if (requestedTheme != null) {
-            viewModel.selectThemeMode(requestedTheme)
-        }
-        val rawRoute = launchIntent?.getStringExtra(EXTRA_ROUTE)
-        if (!rawRoute.isNullOrBlank()) {
-            requestedRoute = if (DevicePrivacyRoute.matches(rawRoute)) {
-                DevicePrivacyRoute.ROUTE
-            } else {
-                AlphaSettingsRoute.normalize(rawRoute)
-            }
+        shortcutRoute(
+            launchIntent?.getStringExtra(EXTRA_ROUTE),
+            launchIntent?.getStringExtra(EXTRA_THEME),
+        )?.let { route ->
+            requestedRoute = route
             routeRequestNonce += 1
         }
     }
@@ -184,6 +201,7 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
 private fun AlphaSettingsNavApp(
     viewModel: AlphaOsSettingsViewModel,
     devicePrivacyController: DevicePrivacyController,
+    foregroundVisit: () -> Any?,
     requestedRoute: String?,
     routeRequestNonce: Int,
     routeFrames: SettingsRouteFrames<NavBackStackEntry>,
@@ -197,7 +215,7 @@ private fun AlphaSettingsNavApp(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val accountState by viewModel.accountState.collectAsStateWithLifecycle()
     val updatesState by viewModel.updatesState.collectAsStateWithLifecycle()
-    val vaultState by viewModel.vaultState.collectAsStateWithLifecycle()
+    val vaultState by viewModel.vaultState.collectAsState()
     val providerKeysState by viewModel.providerKeysState.collectAsStateWithLifecycle()
     val devicePrivacyState by devicePrivacyController.state.collectAsStateWithLifecycle()
     val seeScreenEnabled by viewModel.seeScreenEnabled.collectAsStateWithLifecycle()
@@ -310,11 +328,27 @@ private fun AlphaSettingsNavApp(
             LaunchedEffect(entry) {
                 entry.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.observeSystemUpdates() }
             }
-            SettingsDetail(SettingsHubSection.UPDATES, entry, navController, onRouteRendered) { back ->
+            val refresh = remember(entry, navController) {
+                UpdateRefreshVisit(
+                    foreground = { foregroundVisit().takeIf { navController.presents(entry) } },
+                    live = { viewModel.updatesState.value },
+                    refresh = viewModel::refreshSystemUpdates,
+                )
+            }
+            DisposableEffect(refresh) { onDispose { refresh.retire() } }
+            val drawnUpdates = updatesState
+            SideEffect { refresh.rendered(drawnUpdates) }
+            SettingsDetail(
+                SettingsHubSection.UPDATES, entry, navController, onRouteRendered,
+                covered = refresh::covered, readButtons = refresh::buttons,
+            ) { back ->
                 SystemUpdatesScreen(
-                    state = updatesState,
+                    state = drawnUpdates,
                     onBack = back,
-                    onRefresh = viewModel::refreshSystemUpdates,
+                    onRefresh = { viewModel.refreshSystemUpdates() },
+                    refreshModifier = Modifier.onGloballyPositioned { coordinates ->
+                        refresh.placed(coordinates::fullyVisibleInWindow)
+                    },
                     onCheckForUpdates = viewModel::checkForSystemUpdates,
                     onInstallUpdate = viewModel::installAvailableUpdate,
                     onContinueUpdate = { id ->
@@ -334,12 +368,22 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(AlphaSettingsRoute.PASSWORDS) { entry ->
-            LaunchedEffect(Unit) {
-                viewModel.refreshPasswordVaultStatus()
+            val session by viewModel.residentSession.collectAsStateWithLifecycle()
+            val owner = session
+            val signIn = accountState.signIn
+            val current = remember(entry, owner, signIn.signedIn, signIn.credentialId) {
+                {
+                    val live = viewModel.accountState.value.signIn
+                    navController.currentBackStackEntry === entry && owner === viewModel.residentSession.value &&
+                        signIn.signedIn == live.signedIn && signIn.credentialId == live.credentialId
+                }
             }
             SettingsDetail(SettingsHubSection.PASSWORDS, entry, navController, onRouteRendered) { back ->
                 PasswordVaultScreen(
-                    state = vaultState,
+                    state = if (vaultState.unlocked && !viewModel.vaultVisible(vaultState.unlockVisit)) {
+                        PasswordVaultUiState()
+                    } else vaultState,
+                    current = current,
                     onBack = back,
                     onRefresh = viewModel::refreshPasswordVaultStatus,
                     onUnlockAuthenticated = viewModel::onVaultUnlockAuthenticated,
@@ -518,12 +562,27 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(DevicePrivacyRoute.ROUTE) { entry ->
+            val scope = rememberCoroutineScope()
+            val owner by viewModel.residentSession.collectAsStateWithLifecycle()
+            val visit = foregroundVisit()
+            val account = accountState.signIn
+            val pii = remember(entry, owner, visit, account) {
+                viewModel.localPiiVisit(scope, owner) {
+                    visit != null && foregroundVisit() === visit && navController.presents(entry) &&
+                        account == viewModel.accountState.value.signIn
+                }
+            }
+            LifecycleResumeEffect(pii) {
+                pii.resume()
+                onPauseOrDispose { pii.pause() }
+            }
             LaunchedEffect(Unit) {
                 devicePrivacyController.refresh()
             }
             SettingsDetail(SettingsHubSection.DEVICE_PRIVACY, entry, navController, onRouteRendered) { back ->
                 DevicePrivacyScreen(
                     state = devicePrivacyState,
+                    pii = pii,
                     onBack = back,
                     onSmoothDisplayToggle = { devicePrivacyController.setSmoothDisplay(it) },
                     onAdaptiveBrightnessToggle = { devicePrivacyController.setAdaptiveBrightness(it) },
@@ -586,6 +645,13 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(AlphaSettingsRoute.LINUX_TERMINAL) { entry ->
+            val visit = foregroundVisit()
+            val owner = viewModel.residentSession.collectAsStateWithLifecycle().value
+            val account = accountState.signIn
+            val bridge = state.linuxBridge
+            LifecycleResumeEffect(entry, visit, Triple(owner, account, bridge)) {
+                onPauseOrDispose { viewModel.retireLinuxSetupCopy() }
+            }
             LaunchedEffect(Unit) {
                 if (state.linuxBridge.brokerConnected) {
                     viewModel.refreshLinuxBridgeStatus()
@@ -608,7 +674,13 @@ private fun AlphaSettingsNavApp(
                     onLaunchLinuxTerminal = viewModel::launchLinuxTerminal,
                     onToggleLinuxBridge = viewModel::setLinuxBridgeEnabled,
                     onRotateToken = viewModel::rotateLinuxBridgeToken,
-                    onCopySetupCommand = viewModel::copyLinuxBridgeSetupCommand,
+                    onCopySetupCommand = {
+                        viewModel.copyLinuxBridgeSetupCommand {
+                            visit != null && foregroundVisit() === visit && navController.presents(entry) &&
+                                owner === viewModel.residentSession.value && account == viewModel.accountState.value.signIn &&
+                                bridge === viewModel.uiState.value.linuxBridge
+                        }
+                    },
                     refreshModifier = Modifier.onGloballyPositioned { coordinates ->
                         refresh.placed(coordinates::fullyVisibleInWindow)
                     },

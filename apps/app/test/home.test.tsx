@@ -27,6 +27,8 @@ import { savedKey, written } from "../src/home/saved.vibe";
 import { waiting } from "../src/home/waiting.vibe";
 import * as From from "../src/runtime/senders.auth.vibe";
 import { fromAreas } from "../src/home/cards.vibe";
+import { civilDateAt, formatCivilDate } from "../src/reminders/recurrence.ts";
+import { pushToHomeAgenda } from "../src/reminders/snapshot.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
 import { digestScope } from "../src/workflows/brief.vibe";
 import workflows from "../src/workflows/index.tsx";
@@ -108,6 +110,9 @@ describe("Home on a phone", () => {
       waiting.tell("Notes", "1 shared");
     });
     expect([button("Inbox3 unread") !== undefined, button("Telegram") !== undefined, button("Slack") !== undefined, button("Wallet") !== undefined, button("Notes") !== undefined]).toEqual([true, true, true, false, true]);
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    expect(seeScreen(document)?.controls.find(({ element }) => element === tileButton("view:Inbox"))?.control)
+      .toEqual({ role: "button", label: "Inbox", value: "3 unread" });
 
     // spec/app/home/index.md, "A long press on bare Home or beside the quiet landscape Ask sheet starts editing, only on the phone and once the tiles are read"
     await drawn(() => button("Notes")?.dispatchEvent(pointer("pointerdown", 80, 330)));
@@ -532,6 +537,13 @@ describe("Home on a phone", () => {
     expect(tiles()).toContain(`app:${clockKey}`);
   });
 
+  const agendaReminder = (title: string, at: number, datedOnly = false): Scene["reminders"]["items"][number] => ({
+    id: String(at), listId: "default", title, notes: "", dueDate: formatCivilDate(civilDateAt(at)),
+    dueMinute: datedOnly ? null : new Date(at).getHours() * 60 + new Date(at).getMinutes(), alertMinutes: null,
+    recurrence: "none", priority: "none", flagged: false, subtasks: [], completed: false, completedAtMs: null,
+    snoozedUntilMs: null, notifiedAtMs: null, agentTaskId: null, revision: 1, createdAtMs: at, updatedAtMs: at,
+  });
+
   const agendaScene = (calendars: { id: string; name: string }[], events: { id: string; calendarId: string; title: string; startHour: number; endHour: number }[]) => {
     const hour = 3_600_000;
     const day = 10 * 86_400_000;
@@ -573,7 +585,8 @@ describe("Home on a phone", () => {
     expect(agendaHeard()).toMatch(/^\S+ \d+Standup/);
     expect(readCard()).toContain("Standup");
     expect(readCard()).not.toContain("Dentist");
-    await drawn(() => fromAreas.reminders([{ due: day + 7 * hour, overdue: true, done: false, title: "Call the bank" }, { due: day, overdue: true, done: true, title: "Paid rent" }]));
+    const items = [agendaReminder("Call the bank", day + 7 * hour), { ...agendaReminder("Paid rent", day), completed: true }];
+    await drawn(() => pushToHomeAgenda({ ...world.reminders, items }, new Set(), world.now));
     // spec/app/home/cards.md, "Under an overdue reminder the card also names the next item that is not overdue, so the reminder never hides it"
     expect(agendaHeard()).toMatch(/^1 overdueCall the bank/);
     expect(agenda()?.textContent).toMatch(/^Call the bank.*Standup/);
@@ -666,6 +679,26 @@ describe("Home on a phone", () => {
     expect(seenThere.map(({ card, utcDay }, at) => [wanted[at]?.every((part) => card.includes(part)) ?? false, utcDay])).toEqual(seenThere.map(() => [true, false]));
     const owners = `${marked(new Date(1970, 0, 11).getTime())}HolidayAll day`;
     expect(allDay.map((said) => said.slice(0, owners.length))).toEqual([owners, owners]);
+  });
+
+  it('A date-only reminder stays on Home after nine and becomes overdue at local midnight without a sync (spec/app/home/cards.md, "Story: The agenda card"; spec/app/reminders/index.md, "Smart-list counts stay mathematically consistent across Overdue, Today, Scheduled, All and Completed")', async () => {
+    const { world } = agendaScene([], []);
+    world.now = new Date(2026, 10, 1, 23, 41).getTime();
+    const midnight = new Date(2026, 10, 2).getTime();
+    const { alpha } = await open(world, only("home"));
+    await until(alpha, home.runtime(alpha), Cards.Machine, (c) => c.calendar.source === "Ready");
+    const items = [
+      agendaReminder("Send plans", world.now, true),
+      { ...agendaReminder("Check mail", world.now - 60_000), snoozedUntilMs: midnight + 60_000 },
+    ];
+    await drawn(() => pushToHomeAgenda({ ...world.reminders, items }, new Set(), world.now));
+    expect(agendaHeard()).toMatch(/^\S+ \d+Send plans.*All day/);
+    await later(alpha, midnight - world.now - 1);
+    expect(agendaHeard()).toMatch(/^\S+ \d+Send plans/);
+    await later(alpha, 1);
+    await vi.waitFor(() => expect(agendaHeard()).toMatch(/^1 overdueSend plans/));
+    await later(alpha, 60_000);
+    await vi.waitFor(() => expect(agendaHeard()).toMatch(/^2 overdueSend plans/));
   });
 
   it('Agenda advances once an event ends and a partial agent feed keeps prior titles (spec/app/home/cards.md, "An item stays on the card until it ends: a timed item through its last minute, an all-day item until its day is over, an overdue reminder until it is handled"; spec/app/home/cards.md, "An answer replaces what the calendar had; one whose access is off or has no account leaves nothing behind, and one that failed, could not reach it or ran out keeps what was read before, as not up to date")', async () => {

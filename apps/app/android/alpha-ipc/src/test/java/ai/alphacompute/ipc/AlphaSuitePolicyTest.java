@@ -1321,6 +1321,7 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.preparedReview(clock, withRemove, prepared.replace(detail, longest.replace("x ", "xx "))));
     }
 
+    // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
     @Test public void admitsOnlyTheFixedTimerActionsAlongsideClockNavigation() {
         var policy = AlphaSuitePolicy.defaults();
         var clock = new ThinNotesObservation.Profile(policy.ruleForView("Clock"), ThinNotesObservation.APP_ACTION);
@@ -1365,6 +1366,9 @@ public final class AlphaSuitePolicyTest {
         assertEquals(List.of("Timers", "New timer", "Pause timer in row 1", "Pause timer in row 2", "Resume timer in row 3"),
             rows.controls().stream().map(ThinNotesObservation.Control::label).toList());
         assertNotNull(ThinNotesObservation.offer(clock, template.formatted(first + "," + second + "," + resume)));
+        assertNotNull(ThinNotesObservation.offer(clock, template.formatted(pause + "," + resumeThird)));
+        assertNull(ThinNotesObservation.offer(clock, template.formatted(pause + "," + second)));
+        assertNull(ThinNotesObservation.offer(clock, template.formatted(resumeThird + "," + pause.replace("Pause", "Resume"))));
         assertNotNull(ThinNotesObservation.offer(clock, numbered.replace("row 3", "row 16")));
         assertNull(ThinNotesObservation.offer(clock, numbered.replace("row 3", "row 17")));
         assertNull(ThinNotesObservation.offer(clock, numbered.replace("row 3", "row 2")));
@@ -4601,6 +4605,20 @@ public final class AlphaSuitePolicyTest {
 
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/auth/me"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/alpha/local-llm/status"));
+        String settings = "ai.alphacompute.os.settings";
+        String pii = "/api/alpha/privacy/local-pii";
+        byte[] choice = "{\"enabled\":false}".getBytes(StandardCharsets.UTF_8);
+        assertTrue(policy.isAgentUnaryRequestAllowed(settings, "GET", pii, null, false));
+        assertTrue(policy.isAgentUnaryRequestAllowed(settings, "POST", pii, choice, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(settings, "POST", pii, new byte[1025], false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(settings, "POST", pii, null, true));
+        assertFalse(policy.isAgentUnaryRequestAllowed(settings, "GET", pii, choice, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(settings, "DELETE", pii, null, false));
+        assertFalse(policy.isAgentRouteAllowed(settings, pii + "/other"));
+        assertFalse(policy.isAgentRouteAllowed(settings, pii + "?enabled=true"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.settings", pii));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/alpha/privacy/local-pii-other"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.notes", "/api/alpha/privacy/local-pii"));
         assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/approvals"));
         assertTrue(policy.isCloudRouteAllowed("ai.alphacompute.os.settings", "/api/v1/billing/limits"));
         assertTrue(policy.isCloudRouteAllowed("ai.alphacompute.os.settings", "/api/v1/subscriptions/plans"));
@@ -4729,6 +4747,50 @@ public final class AlphaSuitePolicyTest {
         assertFalse(policy.isAgentUnaryRequestAllowed("ai.alphacompute.os.settings", "POST", lease, resume, false));
         assertFalse(policy.isAgentUnaryRequestAllowed("com.example.untrusted", "POST", lease, resume, false));
         assertTrue(policy.isAgentUnaryRequestAllowed(AlphaIpcContract.CORE_PACKAGE, "POST", lease, grant, false));
+    }
+
+    // spec/app/calendar/index.md, "Calendar shows the reminders it is told of for the day it shows, among that day's events"
+    @Test public void datedReminderRowsAreForOneCalendarReadOnly() {
+        var policy = AlphaSuitePolicy.defaults();
+        String app = "ai.alphacompute.native.calendar";
+        String base = "/api/alpha/calendar/reminder-days";
+        String days = base + "?from=2026-06-01&until=2026-09-01";
+        assertTrue(policy.isAgentUnaryRequestAllowed(app, "GET", days, null, false));
+        assertFalse(policy.isAgentRouteAllowed(app, days));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "POST", days, null, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "GET", days, new byte[1], false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "GET", days, null, true));
+        for (String other : java.util.List.of("ai.alphacompute.native.reminders", "ai.alphacompute.os.overlay",
+            "ai.alphacompute.calendar", "other.app")) {
+            assertFalse(policy.isAgentUnaryRequestAllowed(other, "GET", days, null, false));
+        }
+        for (String target : java.util.List.of(base, base + "/extra", days + "&owner=another", days + "&from=2026-06-01",
+            days.replace("09-01", "09-02"), days.replace("06-01", "06-31"), days.replace("09-01", "06-01"),
+            days.replace("09-01", "05-01"), "/api/alpha/reminders")) {
+            assertFalse(policy.isAgentUnaryRequestAllowed(app, "GET", target, null, false));
+        }
+    }
+
+    // spec/app/calendar/reminderReopen.md, "Confirm submits only the same reviewed reminder once"
+    @Test public void reviewedReopenUsesAnExactBoundedCalendarPostOnly() {
+        var policy = AlphaSuitePolicy.defaults();
+        String app = "ai.alphacompute.native.calendar";
+        String route = "/api/alpha/calendar/reopen-reminder";
+        byte[] bytes = new byte[1024];
+        assertTrue(policy.isAgentUnaryRequestAllowed(app, "POST", route, bytes, false));
+        assertFalse(policy.isAgentRouteAllowed(app, route));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "GET", route, bytes, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "POST", route, bytes, true));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "POST", route, null, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "POST", route, new byte[0], false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "POST", route, new byte[1025], false));
+        for (String target : java.util.List.of(route + "?id=other", route + "/extra", "/api/alpha/reminders/items/a/reopen")) {
+            assertFalse(policy.isAgentUnaryRequestAllowed(app, "POST", target, bytes, false));
+        }
+        for (String other : java.util.List.of("ai.alphacompute.native.reminders", "ai.alphacompute.os.overlay",
+            "ai.alphacompute.calendar", "other.app")) {
+            assertFalse(policy.isAgentUnaryRequestAllowed(other, "POST", route, bytes, false));
+        }
     }
 
     @Test public void nativeOverlayCanReadNotificationsFeedWithoutMarkingRead() {

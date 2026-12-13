@@ -25,7 +25,8 @@ import inbox from "../src/inbox/index.tsx";
 import { asleep, button, closeAll, drawn, fill, hardware, later, only, open, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
 import { Effect, Exit } from "effect";
 import { Letters, begin, nothing } from "../src/inbox/composer.vibe";
-import { Mail } from "../src/inbox/gmail.vibe";
+import { Mail, operate, recorded } from "../src/inbox/gmail.vibe";
+import { Attempts, attemptsOf } from "../src/runtime/attempts.vibe";
 import { Cloud } from "../src/platform/cloud.vibe";
 import { untimed } from "../src/runtime/reactor.vibe";
 import { type InboxNoticeScene, letter } from "./fakes/inbox.ts";
@@ -1289,6 +1290,79 @@ it(`Reports SaveNotFound when an unsure ReplaceDraft did not change Gmail's copy
   const settled = await runtime.runPromise(Writing.use((m) => m.get()));
   expect([settled.notice, settled.letter.draft.sync, settled.letter.gmail !== 0, told().includes("Your save did not reach Gmail")])
     .toEqual(["SaveNotFound", "Edited", true, true]);
+});
+
+it(`Does not confirm a send from a retired account generation (spec/app/inbox/drafts.md, "Story: Find out whether a send went")`, async () => {
+  const { runtime, world } = await openInboxWorld();
+  const mail = await runtime.runPromise(Mail);
+  const { client } = await runtime.runPromise(Cloud);
+  const account = (await runtime.runPromise(List.use((m) => m.get()))).selected.account;
+  const attempts = attemptsOf({ id: "alpha-inbox-test", launch: "first" }, "generation");
+  const key = await Effect.runPromise(attempts.key(1));
+  const generation = mail.generation.bind(mail);
+  let renewals = 0;
+  const clock = vi.spyOn(mail, "generation").mockImplementation((id) => generation(id) + (id === account ? renewals : 0));
+  const send = client.gmailDispatch.bind(client);
+  const read = client.gmailReceipt.bind(client);
+  const dispatch = vi.spyOn(client, "gmailDispatch").mockImplementationOnce(async (args, opts) => {
+    const answer = await send(args, opts);
+    renewals++;
+    return answer;
+  });
+  const lookup = vi.spyOn(client, "gmailReceipt").mockImplementationOnce(async (args, opts) => {
+    const answer = await read(args, opts);
+    renewals++;
+    return answer;
+  });
+  try {
+    const sent = await runtime.runPromise(Effect.provideService(operate(1, account, {
+      kind: "send", mode: "compose", to: ["pat@example.test"], cc: [], bcc: [], subject: "Receipt test", bodyText: "Only once",
+    }), Attempts, attempts));
+    const first = await runtime.runPromise(recorded(account, key, "send"));
+    const next = await runtime.runPromise(recorded(account, key, "send"));
+    expect([sent.known, sent.done, first.known, first.done, next.known, next.done]).toEqual([false, false, false, false, true, true]);
+    expect([renewals, dispatch.mock.calls.length, lookup.mock.calls.length, world.inbox.changes.length]).toEqual([2, 1, 2, 1]);
+  } finally {
+    clock.mockRestore();
+    dispatch.mockRestore();
+    lookup.mockRestore();
+  }
+});
+
+it(`Refuses a missing or replaced Gmail copy at dispatch (spec/app/inbox/sending.md, "Story: Send a draft I reviewed")`, async () => {
+  const { alpha, runtime } = await openInboxWorld();
+  await saveReplyDraft(alpha, runtime, "Keep the reviewed Gmail identity");
+  const letters = await alpha.runtime.runPromise(Letters);
+  const cloud = await runtime.runPromise(Cloud);
+  const draft = (await runtime.runPromise(Writing.use((m) => m.get()))).letter;
+  const saved = letters.copy(draft.gmail);
+  if (!saved) throw new Error("Expected a Gmail draft copy");
+  const prepare = vi.spyOn(cloud.client, "gmailPrepare");
+  const dispatch = vi.spyOn(cloud.client, "gmailDispatch");
+  try {
+    for (const copy of [undefined, { ...saved, account: saved.account + 1 }, { ...saved, digest: "" }, { ...saved, id: "" }]) {
+      await press("Send email");
+      await until(alpha, runtime, Changes, (s) => s.review.showing && s.kind === "Send");
+      const lookup = vi.spyOn(letters, "copy").mockReturnValue(copy);
+      try {
+        await confirm("Send");
+        await until(alpha, runtime, Changes, (s) => s.kind === "Send" && !s.review.showing &&
+          ["Confirmed", "Refused", "Unknown"].includes(s.attempt.outcome));
+        const ended = await runtime.runPromise(Effect.flatMap(Changes, (m) => m.get()));
+        expect(ended.attempt.outcome).toBe("Refused");
+        await until(alpha, runtime, Writing, (s) => s.letter.sending === 0);
+        const current = await runtime.runPromise(Effect.flatMap(Writing, (m) => m.get()));
+        expect([current.open, current.letter.id, current.letter.gmail]).toEqual([true, draft.id, draft.gmail]);
+        expect(prepare).not.toHaveBeenCalled();
+        expect(dispatch).not.toHaveBeenCalled();
+      } finally {
+        lookup.mockRestore();
+      }
+    }
+  } finally {
+    prepare.mockRestore();
+    dispatch.mockRestore();
+  }
 });
 
 it(`Sends a draft saved in Gmail with its draftId (spec/app/inbox/sending.md, "A draft's operation is reviewed as the draft is, on its From account, once it is wholly kept on the phone, while nothing else is under way and no unknown outcome is unseen")`, async () => {

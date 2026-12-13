@@ -78,6 +78,7 @@ function createSettingsState() {
       appearance: "light", // system | light | dark
       brightness: 74,
       legibleText: false,
+      peakHz: 60,
       notice: null,
     },
     notifications: {
@@ -132,6 +133,7 @@ function createSettingsState() {
       notes: "Improves on-device Gemma 4 startup, Wallet NFC tap reliability, and offline calendar sync.",
     },
     privacy: {
+      rebootHours: 0,
       permissions: [
         { id: "camera", label: "Camera", status: "Allowed" },
         { id: "mic", label: "Microphone", status: "Allowed" },
@@ -142,6 +144,8 @@ function createSettingsState() {
         { id: "notifications", label: "Notifications", status: "Allowed", opens: "PrivacyNotifications" },
       ],
       askBefore: { web: true, files: true, comms: true, calendar: true },
+      seeScreen: true,
+      localPii: new Map(),
       locationForAlpha: false,
       browserForAlpha: true,
       inboxLoadImages: false,
@@ -1409,9 +1413,47 @@ const NATIVE_PAGES = {
   Top: "Alpha OS", LocalAI: "Local AI", Summaries: "Notifications", Play: "Sandboxed Play", Linux: "Linux Terminal",
 };
 
+const devicePreferenceStory = 'spec/app/settings/preferences.md, "Story: Check which device settings took effect"';
+const rebootChoices = [0, 12, 18, 24, 72];
+
+const localPiiStory = 'spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"';
+
+function localPiiState(S) {
+  const account = S.account;
+  const checking = S.scenario === "loading" || account.signIn.step !== "Closed" || account.profileStatus !== "ready";
+  const owner = checking ? null : account.signedIn ? account.email : "device";
+  const offline = S.scenario === "offline" || account.records.agentState !== "Ready";
+  return { owner, offline, saved: S.sys.privacy.localPii.get(owner) };
+}
+
+function localPiiRows(S) {
+  const { owner, offline, saved } = localPiiState(S);
+  const title = "Local PII redaction";
+  const attrs = { "data-story": localPiiStory, "data-quint": "setEnabled" };
+  if (!owner) return [ui.listRow({ title, detail: "Checking the setting…", attrs: { role: "status" } })];
+  if (offline && !saved) return [
+    ui.listRow({ title, detail: "Alpha is offline. Choose what happens when it reconnects." }),
+    ui.listRow({ title: "Turn on local redaction", id: "os-pii-on", act: "os-pii", attrs: { ...attrs, "data-on": "true" } }),
+    ui.listRow({ title: "Leave local redaction off", id: "os-pii-off", act: "os-pii", attrs: { ...attrs, "data-on": "false" } }),
+  ];
+  if (!offline && saved?.pending) return [ui.listRow({ title, detail: "Updating the setting…", attrs: { role: "status" } })];
+  const enabled = saved?.enabled ?? true;
+  const detail = offline ? (saved.pending ? "Saved. Change pending until Alpha reconnects." : "Saved preference. Alpha is offline.")
+    : saved?.unconfirmed ? "Local protection hasn’t been confirmed."
+    : enabled ? "Hides personal details on this phone before cloud requests." : "Local scanning is off. Secret protection stays on.";
+  const rows = [ui.listRow({
+    title, detail, attrs: { "aria-live": "polite" },
+    trailing: ui.switchEl({ checked: enabled, ariaLabel: title, act: "os-pii", id: "os-pii-switch", attrs: { ...attrs, "data-on": String(!enabled) } }),
+  })];
+  if (!offline && saved?.unconfirmed) rows.push(ui.listRow({
+    title: "Retry loading the model", id: "os-pii-retry", act: "os-pii", attrs: { ...attrs, "data-on": "true" },
+  }));
+  return rows;
+}
+
 function renderNativeSettings(S, ctx) {
   const sys = S.sys;
-  const page = sys.page;
+  const page = sys.page === "Privacy" ? "DevicePrivacy" : sys.page;
   const title = NATIVE_PAGES[page] || HUB.find(([id]) => id === page)?.[1];
   if (!title) return;
   const top = page === "Top";
@@ -1436,6 +1478,13 @@ function renderNativeSettings(S, ctx) {
     ]);
   } else if (page === "PhoneUse") {
     body = group([
+      ui.listRow({
+        id: "os-see-screen-row", title: "See screen", detail: "Let Alpha read the current screen when you ask for help",
+        trailing: ui.switchEl({
+          checked: sys.privacy.seeScreen, ariaLabel: "See screen", act: "sys-priv-toggle", id: "os-see-screen",
+          attrs: { "data-key": "seeScreen", "data-story": 'spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"', "data-quint": "screenStepAllowed" },
+        }),
+      }),
       row("Accessibility fallback", "os-owner-control", { role: "switch", "aria-checked": "false", disabled: true }),
       choice("Foreground display", true), choice("Background VirtualDisplay", false),
       ...["Focus Mode", "Recording Mode"].map(mode => row("Preview diff for " + mode, "os-preview", { "data-mode": mode })),
@@ -1448,13 +1497,46 @@ function renderNativeSettings(S, ctx) {
     });
   } else if (page === "Play") {
     body = group([row("Install Play services", "os-owner-control", { disabled: true })]);
-  } else if (page === "LocalAI" || page === "Linux") {
-    body = group([row(page === "Linux" ? "Refresh status" : "Refresh local AI status", "os-status")])
+  } else if (["SystemUpdates", "LocalAI", "Linux"].includes(page)) {
+    const refresh = { SystemUpdates: "Refresh update status", Linux: "Refresh status", LocalAI: "Refresh local AI status" };
+    body = group([row(refresh[page], "os-status")])
       + ui.banner({ text: sys.statusChecked ? "No device connected to this prototype." : "Device status unavailable." });
   } else if (page === "Account" || page === "Passwords") {
     body = renderSettingsSubPage(S, ctx);
   } else if (page === "DevicePrivacy") {
-    body = renderSettingsSubPage({ ...S, sys: { ...sys, page: "Privacy" } }, ctx);
+    const limit = S.scenario === "display-60" ? 60 : 90;
+    const peak = S.scenario === "device-unconfirmed" ? null : Math.min(sys.display.peakHz, limit);
+    const hours = sys.privacy.rebootHours;
+    const displayRows = [ui.listRow({
+      title: "Smooth display", id: "os-peak",
+      detail: limit < 90 ? `This display reports up to ${limit} Hz.`
+        : peak === null ? `Peak setting unavailable. This display supports up to ${limit} Hz.`
+        : `Peak refresh rate set to ${peak} Hz`,
+      trailing: ui.switchEl({
+        checked: peak !== null && peak >= 90, disabled: limit < 90, ariaLabel: "Smooth display",
+        id: "os-smooth", act: "os-smooth",
+        attrs: { "data-story": devicePreferenceStory, "data-quint": "requestedPeak" },
+      }),
+    })];
+    if (S.scenario === "display-access") displayRows.unshift(ui.listRow({
+      title: "Modify system settings", id: "os-display-access", act: "os-smooth", trailing: ui.icon("external"),
+      attrs: { "data-story": devicePreferenceStory, "data-quint": "requestedPeak" },
+    }));
+    body = ui.listGroup({ id: "os-local-pii", heading: "Privacy", rows: localPiiRows(S) })
+      + ui.listGroup({ id: "os-display", heading: "Display", rows: displayRows })
+      + ui.listGroup({ id: "os-reboot", heading: "Auto-reboot", rows: [
+        ui.listRow({
+          title: "Inactivity reboot timer", id: "os-reboot-status", trailing: hours ? "Saved" : "Off",
+          detail: "Preference only. This build does not restart your phone after inactivity.",
+        }),
+        ...rebootChoices.map(value => ui.listRow({
+          title: value ? `${value} hours` : "Off", selected: value === hours,
+          id: `os-reboot-${value}`, act: "os-reboot", trailing: value === hours ? ui.icon("check") : "",
+          attrs: { "aria-pressed": String(value === hours), "data-hours": value,
+            "data-story": devicePreferenceStory, "data-quint": "rebootPreferenceSaved" },
+        })),
+      ] })
+      + renderSettingsSubPage({ ...S, sys: { ...sys, page: "Privacy" } }, ctx);
   } else {
     body = ui.banner({ text: page === "ProviderKeys" ? "Manage provider access on your phone. This prototype collects no keys."
       : "Check for updates on your phone." });
@@ -1551,6 +1633,16 @@ P.registerDomain("settings-account", {
       Object.assign(S.account.billing, { plan: null, creditsUsd: "0.00", invoices: [] });
       ctx.navTo("Settings", { settingsPage: "Account", accountTab: "billing" });
     },
+    "display-60": (_S, ctx) => ctx.navTo("Settings", { settingsPage: "DevicePrivacy" }),
+    "display-access": (_S, ctx) => ctx.navTo("Settings", { settingsPage: "DevicePrivacy" }),
+    "device-unconfirmed": (_S, ctx) => ctx.navTo("Settings", { settingsPage: "DevicePrivacy" }),
+    "pii-retry": (S, ctx) => {
+      if (!P.nativeSuite) return;
+      S.account.records.agentState = "Ready";
+      const { owner } = localPiiState(S);
+      if (owner) S.sys.privacy.localPii.set(owner, { enabled: true, unconfirmed: true });
+      ctx.navTo("Settings", { settingsPage: "DevicePrivacy" });
+    },
     "model-memory": (S) => {
       S.view = "Settings";
       S.sys.page = "Account";
@@ -1601,6 +1693,7 @@ P.registerDomain("settings-account", {
       S.sys.network.joinId = null;
       S.sys.passwords.adding = false;
       if (name !== "signed-out") {
+        if (!S.account.signedIn) S.account.records.agentState = "Ready";
         S.account.signedIn = true;
         S.account.notice = null;
       }
@@ -1638,6 +1731,13 @@ P.registerDomain("settings-account", {
     const B = S.account.billing;
     const visit = B.visit;
     let dirty = false;
+    if (P.nativeSuite) {
+      const { owner, offline, saved } = localPiiState(S);
+      if (owner && !offline && saved?.pending) {
+        saved.pending = false;
+        dirty = true;
+      }
+    }
     if (visit) {
       const now = Date.now();
       const elapsed = now - visit.started;
@@ -1742,6 +1842,26 @@ P.registerDomain("settings-account", {
     "acct-sheet-open": (S) => { S.account.sheetOpen = true; },
     "acct-sheet-close": (S) => { closeBillingReview(S.account.billing); S.account.sheetOpen = false; },
 
+    "os-smooth": (S, _el, ctx) => {
+      if (S.scenario === "display-60") return;
+      if (S.scenario === "display-access") return ctx.showToast("Allow Modify system settings to adjust display refresh rate.");
+      if (S.scenario === "device-unconfirmed") return ctx.showToast("Could not confirm the display refresh rate.");
+      S.sys.display.peakHz = S.sys.display.peakHz >= 90 ? 60 : 90;
+    },
+    "os-reboot": (S, el, ctx) => {
+      const hours = Number(el.dataset.hours);
+      if (!rebootChoices.includes(hours)) return;
+      if (S.scenario === "device-unconfirmed" && S.sys.privacy.rebootHours !== hours) {
+        return ctx.showToast("Could not confirm the saved reboot preference.");
+      }
+      S.sys.privacy.rebootHours = hours;
+    },
+    "os-pii": (S, el) => {
+      const { owner, offline, saved } = localPiiState(S);
+      if (owner && (offline || !saved?.pending)) {
+        S.sys.privacy.localPii.set(owner, { enabled: el.dataset.on === "true", pending: true });
+      }
+    },
     "os-bundles": (S) => { S.sys.smartBundles = S.sys.smartBundles === false; },
     "os-preview": (S, el) => { S.sys.preview = el.dataset.mode; },
     "os-cancel": (S) => { S.sys.preview = null; },

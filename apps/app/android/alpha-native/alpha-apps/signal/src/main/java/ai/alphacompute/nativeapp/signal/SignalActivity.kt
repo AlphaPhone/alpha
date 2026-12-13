@@ -450,6 +450,9 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     contactPhotoLoader = contactPhotoLoader,
                     onRetryStatus = { submit { refreshStatusAndData() } },
                     onSyncFromPhone = { submit { syncFromPhone() } },
+                    onMarkListedRead = {
+                        if (sessions.ownsScreen(store, uiState)) submit { markListedRead(uiState) }
+                    },
                     onSelectOnboardingChoice = store::selectOnboardingChoice,
                     onDeviceNameChange = store::updateDeviceName,
                     onStartLink = { submit { startDeviceLinking() } },

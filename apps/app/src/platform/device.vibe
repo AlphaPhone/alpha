@@ -120,6 +120,14 @@ export effect function takeBillingReturn(): (string | null)!! {
 /** The host received a return while it already had an activity. */
 export const billReturned = Stream.suspend(() => Stream.as(Stream.fromEventListener(page(), "alpha-billing-return"), true))
 
+// spec/app/account/session.md, "A sign-in or sign-out the phone made outside Alpha is read back only while nothing is under way"
+export function accountInvalidations(key: string): Stream.Stream<void> {
+  return Stream.suspend(() => registered("ElizaSignIn")
+    ? Stream.as(Stream.fromEventListener(page(), "alpha-credential-retired"), undefined)
+    : Stream.as(Stream.filter(Stream.fromEventListener<StorageEvent>(page(), "storage"),
+        (event) => event.key === null || event.key === key), undefined))
+}
+
 /** A screenshot or image staged from SystemUI Add to chat or Android share into Ask Alpha. */
 export interface PendingScreenshot {
   readonly id: string

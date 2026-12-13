@@ -130,6 +130,7 @@ lemma PermissionCamera(s: Camera, grant: kit__permission_Grant, now: int, by_: a
   reveal accessIs, kit__permission_observe, kit__permission_allows, mayStart, starting, blocking,
     retiring, answering, holds, emit, recording;
   reveal alwaysNoCameraWithoutAccess, alwaysNothingHeldAway, alwaysRecordingHoldsThePreview,
+    app__camera__recording_interrupted, app__camera__recording_canStop,
     app__camera__recording_recording, app__camera__recording_opening, app__camera__recording_stop,
     app__camera__recording_stopping, app__camera__recording_alwaysWithinLimits,
     app__camera__recording_alwaysSavedIsWhole;
@@ -677,7 +678,7 @@ lemma recordingEnded_ensures(s: Camera, ok: bool, video: int, now: int, by_: app
     assert !app__camera__recording_recording(ended) && !ended.stage.Running?
       && app__camera__recording_alwaysWithinLimits(ended) && app__camera__recording_alwaysSavedIsWhole(ended) by {
       reveal inv, canRecordingEnded, alwaysRecordingHoldsThePreview,
-        app__camera__recording_canEnded, app__camera__recording_ended,
+        app__camera__recording_canEnded, app__camera__recording_ended, app__camera__recording_needsCheck,
         app__camera__recording_recording, app__camera__recording_opening,
         app__camera__recording_alwaysWithinLimits, app__camera__recording_alwaysSavedIsWhole;
     }
@@ -1065,7 +1066,7 @@ lemma recordingStarted_ensures(s: Camera, ok: bool, now: int, by_: app__photos__
   hide *;
   if inv(s) && canRecordingStarted(s, by_) {
     var begun := app__camera__recording_started(s.film, ok, now);
-    var held := if begun.stage.Running? && !holds(s) then app__camera__recording_stop(begun, now) else begun;
+    var held := if begun.stage.Running? && !holds(s) then app__camera__recording_interrupted(begun, now) else begun;
     assert recordingStarted(s, ok, now, by_) == filming(held, now, s) by {
       reveal recordingStarted;
     }
@@ -1074,6 +1075,7 @@ lemma recordingStarted_ensures(s: Camera, ok: bool, now: int, by_: app__photos__
       && (held.stage.Running? ==> holds(s)) by {
       reveal inv, canRecordingStarted, alwaysRecordingHoldsThePreview, recording,
         app__camera__recording_canStarted, app__camera__recording_started,
+        app__camera__recording_interrupted, app__camera__recording_canStop,
         app__camera__recording_stop, app__camera__recording_stopping,
         app__camera__recording_recording, app__camera__recording_opening,
         app__camera__recording_alwaysWithinLimits, app__camera__recording_alwaysSavedIsWhole,
@@ -1150,6 +1152,7 @@ lemma recordingInterrupted_ensures(s: Camera, now: int, by_: app__photos__actor_
       && !stopped.stage.Running? by {
       reveal inv, canRecordingInterrupted, alwaysRecordingHoldsThePreview, recording,
         app__camera__recording_canInterrupted, app__camera__recording_interrupted,
+        app__camera__recording_canStop, app__camera__recording_stop,
         app__camera__recording_stopping, app__camera__recording_recording, app__camera__recording_opening,
         app__camera__recording_alwaysWithinLimits, app__camera__recording_alwaysSavedIsWhole;
     }

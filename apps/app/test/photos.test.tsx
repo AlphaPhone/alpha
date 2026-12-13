@@ -287,7 +287,7 @@ it('Recover a photo, let a deletion expire, then delete forever (spec/app/photos
     await press("Delete");
     await until(alpha, runtime, Trash, (bin) => bin.confirm.showing && bin.prepared.length === 1);
   };
-  // spec/app/photos/trash.md, "Once prepared, \"Delete photos forever\" shows the owner what will go"
+  // spec/app/photos/trash.md, "Once prepared, "Delete photos forever" shows the owner what will go"
   await deletingAll();
   await drawn(() => expect(document.body.textContent).toContain("1 item"));
   // spec/app/photos/trash.md, "A confirmation not given in time expires, and says to review the trash again": the phone's prepared deletion is cancelled with it

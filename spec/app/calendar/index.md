@@ -245,6 +245,13 @@ pure def sometimesAReadFailed(s: Calendar): bool = s.phone.status == R::Failed a
 > dialog, come back with Today, and see the agenda always start today, even
 > when the screen stays on past midnight.
 
+In standalone Calendar, Previous month points toward the start of the row
+and Next month toward the end. Swiping the week strip toward the start
+moves forward one week, keeping the same weekday. That means swiping
+left in a left-to-right layout and right in a right-to-left layout. Swiping
+the other way goes back one week. Previous week and Next week keep their
+meaning for screen readers in either layout.
+
 Ask Alpha is available inside the open month dialog. It can fill Calendar
 month or Calendar year and press a named day. In the standalone app it can
 also press Previous month or Next month. The press confirms the exact month
@@ -686,7 +693,9 @@ pure def sometimesTheFormsCalendarNamed(s: Calendar): bool = sourceGiven(s)
 ### Back closes one layer at a time: the form, the delete review, the event, then the overlay
 
 The editor's form and the delete review are closed by their own machines;
-the event and the overlay never show together.
+the event and the overlay never show together. In standalone Calendar the
+arrows to leave the event and cancel an edit point toward the start of
+the row, on the right in a right-to-left layout.
 
 ```quint
 type BackLayer = BackForm | BackReview | BackEvent | BackReminder | BackOverlay | BackOut
@@ -830,7 +839,12 @@ and names the window from the first of last month through the end of next
 month. Empty standalone Search without a connected calendar says Not connected
 with or without a query. The Calendars sheet lists the agent's calendar and the
 phone's, each with its switch. A wide screen offers Search in the header and
-Calendars with its layouts in the date chooser. On a narrow screen Calendars
+Calendars with its layouts in the date chooser. While search is open, the
+field keeps the name **Search events** and the header button becomes
+**Reset event search**. Ask Alpha can fill that field, reset the query
+without closing search, or press **Close search** to return to the same day.
+None of those actions changes an event.
+On a narrow screen Calendars
 appears in the day header when the owner is signed in or phone calendar access
 is granted. Ask Alpha can open Calendars from either visible button and use
 Close calendars in the sheet. It confirms the same owner, day and layout on
@@ -886,6 +900,19 @@ read is dropped with its rows. The new owner's account is
 told afterwards, and only then is Google read for it, so an answer read for
 the owner before is refused. A list returned by the agent can name or connect
 calendars only while the requesting account is still signed in.
+
+Calendar checks the owner before refreshing on return, even when the
+shell remains on Calendar. Until that check finishes, the previous
+screen and its actions stay hidden. A form waiting for a save remains
+mounted. A change of account in the account area or a
+new sign-in in a standalone Calendar also triggers a check. A change
+without a matching cloud confirmation isolates the new visit.
+
+A cloud timeout alone leaves the last confirmed owner in place. If the phone
+knows who signed in but cannot verify that account’s storage, it clears
+the previous owner’s rows and hidden choices. The phone calendar stays
+available. An isolated visit has no Google connection and saves no hidden
+choices. A later successful read restores the verified owner’s slot.
 
 ```quint
 pure def canOwnerChanged(s: Calendar, owner: int, hidden: Set[int]): bool = owner != s.owner and owner >= 0
@@ -1033,7 +1060,9 @@ pure def openOn(s: Calendar, day: int): Viewed =
 
 ### The assistant is given the open event only while it shows, and the day shown only on a plain, current day
 
-The event is given while its detail shows with no form over it, never
+Calendar gives no event or calendar source while hidden or checking the
+owner on return. The event is given while its detail shows with no form
+over it, never
 while it is away in Maps or Android Calendar or read again; one of the
 phone's only once the phone's newest inspection answered, at the revision
 it said. Closing it, another owner signing in, or a read that shows it
@@ -1049,9 +1078,9 @@ it from the phone through the agenda read rather than from its own calendar.
 
 ```quint
 pure def selectedEvent(s: Calendar): int =
-  if (s.open != 0 and s.detail == Showing and s.form == NoFormShown and (not(s.local) or s.inspection.status == R::Loaded)) s.open else 0
+  if (s.front and s.open != 0 and s.detail == Showing and s.form == NoFormShown and (not(s.local) or s.inspection.status == R::Loaded)) s.open else 0
 
-pure def sourceGiven(s: Calendar): bool = s.form == NewFormShown and P::allows(s.access) and s.inspection.status == R::Loaded
+pure def sourceGiven(s: Calendar): bool = s.front and s.form == NewFormShown and P::allows(s.access) and s.inspection.status == R::Loaded
 
 pure def ready(s: Calendar): bool =
   canRefresh(s) and not(reading(s))
@@ -1061,7 +1090,8 @@ pure def dayGiven(s: Calendar): bool =
   s.front and not(s.covered) and uncovered(s) and s.open == 0 and s.reminder == 0 and s.overlay == NoOverlay and not(s.writing) and s.owner > 0 and ready(s)
 
 pure def alwaysTheSelectionIsWhatShows(s: Calendar): bool =
-  (selectedEvent(s) != 0 implies (s.open == selectedEvent(s) and s.detail == Showing and s.form == NoFormShown))
+  (selectedEvent(s) != 0 implies (s.front and s.open == selectedEvent(s) and s.detail == Showing and s.form == NoFormShown))
+    and (sourceGiven(s) implies s.front)
     and not(dayGiven(s) and (selectedEvent(s) != 0 or sourceGiven(s)))
     and not(sourceGiven(s) and selectedEvent(s) != 0)
 ```

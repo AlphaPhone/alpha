@@ -18,6 +18,7 @@ import java.util.Locale
 
 enum class VoiceCaptureMode {
     IDLE,
+    STOPPED,
     PREPARING,
     LISTENING_SPEECH_API,
     MANUAL_FALLBACK,
@@ -49,6 +50,7 @@ enum class VoiceUiPhase {
 }
 
 interface AssistantVoiceBridge {
+    val hasPendingCapture: Boolean get() = false
     fun hasMicPermission(): Boolean
     fun isRecognizerAvailable(): Boolean
     fun beginCapture(
@@ -65,7 +67,7 @@ interface AssistantVoiceBridge {
         onAudioEnded: () -> Unit = {},
     ): VoiceCaptureMode = beginCapture(onPartial, onFinal, onEnded)
     fun endCapture()
-    fun finishForHandoff(): VoiceFinalizer.Ticket? {
+    fun finishForHandoff(onUnclaimed: (String?) -> Unit): VoiceFinalizer.Ticket? {
         endCapture()
         return null
     }
@@ -120,6 +122,8 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
     private var recognizer: SpeechRecognizer? = null
     private var finalizer: VoiceFinalizer? = null
     private var outgoing: VoiceFinalizer.Ticket? = null
+
+    override val hasPendingCapture: Boolean get() = recognizer != null && finalizer != null
 
     override fun hasMicPermission(): Boolean {
         return ContextCompat.checkSelfPermission(
@@ -197,11 +201,11 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
         return if (active) VoiceCaptureMode.PREPARING else VoiceCaptureMode.MANUAL_FALLBACK
     }
 
-    override fun finishForHandoff(): VoiceFinalizer.Ticket? {
+    override fun finishForHandoff(onUnclaimed: (String?) -> Unit): VoiceFinalizer.Ticket? {
         val capture = finalizer ?: return null
         recognizer = null
         finalizer = null
-        return capture.detach().also { outgoing = it }
+        return capture.detach { onUnclaimed(it) }.also { outgoing = it }
     }
 
     override fun endCapture() {

@@ -6,7 +6,8 @@ The rest of the area:
 
 - [Android](./android.md): the hand-over to Android's own settings pages
 - [Facts](./facts.md): what the phone reports, read fresh and never guessed, and Set as Home
-- [Preferences](./preferences.md): appearance, text size, Ask before Alpha acts and loading images in Inbox
+- [Preferences](./preferences.md): appearance, text size, Ask before Alpha acts, loading images in Inbox, and the separate Settings app’s display and reboot choices
+- [Local PII redaction](./localPii.md): loading and unloading the on-device PII redaction model from Settings › Privacy
 - [Activity](./activity.md): the agent's recovery and the phone actions it took or proposed
 - [Licences](./licences.md): the licences shipped with Alpha
 - [Developer](./developer.md): the Problem log, diagnostics and recovery tools of a development build
@@ -48,6 +49,13 @@ holds Permissions and the three apps with something of their own to set: Inbox,
 Calendar and Password manager. There is no page listing the apps. About holds
 Agent activity and the Licences. Developer and its Problem log hang from
 the first page.
+
+A shortcut opens its requested Settings page once. A recognized theme
+shortcut without an explicit page opens Themes & navigation. Only a choice
+on the page changes the theme. Opening a shortcut cannot select one for
+the owner. Turning the phone leaves the owner on the page they reached.
+Restoring the task from Recents never reapplies an old shortcut. A fresh
+shortcut can open its own page again.
 
 ```quint
 
@@ -141,6 +149,19 @@ pure def alwaysEveryPageShownIsAdmitted(s: Settings): bool = admitted(s, s.page)
 ```
 
 ### A row opens only an admitted page that hangs from the page showing, at its top
+
+In the launcher's General page, the owner can ask Alpha to press Carrier & SIM
+setup by its title. On a phone, the same goes for Wi-Fi, Bluetooth and Mobile
+data. The titles stay the same as the readings change. Each press takes the
+same route as a tap, including the handoff to Android for those three rows.
+Carrier identifiers stay private.
+
+The native Settings header draws its actions with the same foreground
+color as Back so that Refresh is visible in light and dark themes.
+Theme names wrap at large text sizes, and screen readers announce the
+selected choice. The selection describes the theme for Alpha apps. Settings
+counts only the system overlays Android confirms for that theme and names
+any it could not confirm. Material You leaves system overlays unchanged.
 
 On the standalone phone, Ask Alpha can use the Privacy row in Settings and
 the Permissions row in Privacy. In Privacy it can describe the fixed page

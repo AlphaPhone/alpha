@@ -11,7 +11,7 @@ import { findTimeoutMs, holding, networkGraceMs, retryMs, tileRetryInMs } from "
 import type { Wait } from "../../gen/app__maps__connection.effect.vibe"
 import { bandOf, judged, maxFixAgeMs, maxFixAheadMs } from "../../gen/app__maps__navigation.effect.vibe"
 import type { Offer, Origin, Travel } from "../../gen/app__maps__navigation.effect.vibe"
-import { type Saved, maxSaved } from "../../gen/app__maps__places.effect.vibe"
+import { type Saved, maxSaved, servedHere } from "../../gen/app__maps__places.effect.vibe"
 import { stands } from "../../gen/app__platform.effect.vibe"
 import type { Grant as Allowed } from "../../gen/kit__permission.effect.vibe"
 import { Machine as Shell, homeShowing, showing } from "../../gen/app__shell.effect.vibe"
@@ -20,7 +20,7 @@ import { type CloudClient, Cloud, Device, type LocationGrant as Grant, Location,
 import { type Job, Time, answer, due, following, reacting, run, started, stream, together, untimed } from "../runtime/index.vibe"
 import { Atlas, type AtlasStore, type Coverage, type Spot, type FirstAnswer, type TileAnswer, type View, type Way, atlasLayer, withoutDetails } from "./atlas.vibe"
 import { type Point, coordinateOf, measured, meters, normalizeLng, openingOf, pointOf, tileUnder } from "./geometry.ts"
-import { dropHandedQuery, handedQuery, offerHandedQuery, watchHandoff } from "./handoff.ts"
+import { dropHandedQuery, handedQuery, offerHandedQuery, placeNumber, watchHandoff } from "./handoff.ts"
 
 type CloudPlace = Awaited<ReturnType<CloudClient["mapsPlacesSearch"]>>["places"][number]
 
@@ -113,7 +113,36 @@ effect function askedUnder<A>(call: (client: CloudClient, signal: AbortSignal) =
   return try Effect.tapError(sent, (failure) => hold(failure.cause, link.account))
 }
 
-const asked = <A>(call: (client: CloudClient, signal: AbortSignal) => Promise<A>) => askedUnder(call, held)
+// spec/app/maps/connection.md, "Google's content is drawn only on Google's own map, whose only credit is the Google Maps badge"
+type ProviderAnswer = Awaited<ReturnType<CloudClient["mapsPlacesSearch" | "mapsPlaceDetails" | "mapsRoutes" | "mapsGeocode" | "mapsViewport"]>>
+type Credited = Pick<CloudPlace, "providerId" | "attribution">
+
+function googleContent(part: Credited): boolean {
+  return isGoogleProvider(part.providerId) || /^google(?:[._-]|maps$|places$)/.test(part.providerId) || /\bGoogle Maps\b/i.test(part.attribution)
+}
+
+function matchesProvider(answer: ProviderAnswer, serving: Coverage): boolean {
+  if (!serving.available || answer.providerId !== serving.providerId) return false
+  const googleMap = isGoogle(serving)
+  const accepted = (part: Credited) => part.providerId === answer.providerId && (googleMap || !googleContent(part))
+  if ("attribution" in answer && !accepted(answer)) return false
+  if ("places" in answer) return answer.places.every(accepted)
+  if ("routes" in answer) return answer.routes.every(accepted)
+  return !("place" in answer) || answer.place === null || accepted(answer.place)
+}
+
+// spec/app/maps/connection.md, "A provider serves only the signed-in account"
+effect function asked<A extends ProviderAnswer>(call: (client: CloudClient, signal: AbortSignal) => Promise<A>): A!Unanswered!(Cloud | Time | Screen.Machine | Atlas) {
+  const screen = try Screen.Machine
+  const store = try Atlas
+  const serving = coverageOf(try screen.get(), store)
+  if (serving?.available !== true) throw new Unanswered({ cause: "Maps has no provider" })
+  const found = try askedUnder(call, held)
+  if (coverageOf(try screen.get(), store) !== serving || !matchesProvider(found, serving)) {
+    throw new Unanswered({ cause: "The answer does not belong to the current Maps provider" })
+  }
+  return found
+}
 
 /** The first tile of a coverage's map asked of Cloud through `client`, with when Cloud answered it. */
 effect function firstTile(client: CloudClient, tile: ReturnType<typeof tileUnder>, hold: typeof held): FirstAnswer!Unanswered!(Cloud | Time | Screen.Machine) {
@@ -128,7 +157,7 @@ function offerOf(coverage: Coverage): Offer {
 }
 
 export function isGoogle(coverage: Coverage): boolean {
-  return coverage.available && (isGoogleProvider(coverage.providerId) || coverage.sources.data === "Google Maps")
+  return coverage.available && (googleContent(coverage) || coverage.sources.data === "Google Maps")
 }
 
 /** The coverage of the provider the machine installed, or none. */
@@ -184,7 +213,7 @@ function spotOf(raw: CloudPlace): Spot {
   const categories = "categories" in raw ? (raw as { readonly categories?: unknown }).categories : undefined
   const category = Array.isArray(categories) && typeof categories[0] === "string" ? categories[0] : ""
   return {
-    name: raw.name, category, at: pointOf(raw.coordinate), providerId: raw.providerId, id: raw.id, google: isGoogleProvider(raw.providerId),
+    name: raw.name, category, at: pointOf(raw.coordinate), providerId: raw.providerId, id: raw.id, google: googleContent(raw),
     ...(raw.address !== undefined ? { address: raw.address } : {}),
     ...(raw.phone !== undefined ? { phone: raw.phone } : {}),
     ...(raw.website !== undefined ? { website: raw.website } : {}),
@@ -267,6 +296,9 @@ effect function searched(ticket: number, query: string): Ev!!(Cloud | Time | Loc
   return effect {
     const around = try nearPhone()
     const found = try asked((client, signal) => client.mapsPlacesSearch({ query, limit: 10, ...around }, { signal }))
+    if (!Screen.canAnswerSearch(try (try Screen.Machine).get(), ticket, true, found.places.length)) {
+      throw new Unanswered({ cause: "The Maps search retired" })
+    }
     const places = store.numberAll(found.places.map(spotOf))
     store.found(places)
     return { type: "answerSearch", ticket, ok: true, found: places.length }
@@ -281,6 +313,9 @@ effect function foundOrigins(ticket: number, query: string): Ev!!(Cloud | Time |
   return effect {
     const around = try nearPhone(fallback)
     const found = try asked((client, signal) => client.mapsPlacesSearch({ query, limit: 5, ...around }, { signal }))
+    if (!Screen.canAnswerOrigins(try (try Screen.Machine).get(), ticket, true, found.places.length)) {
+      throw new Unanswered({ cause: "The starting point search retired" })
+    }
     const places = store.numberAll(found.places.map(spotOf))
     store.originsFound(places)
     return { type: "answerOrigins", ticket, ok: true, found: places.length }
@@ -304,7 +339,10 @@ effect function detailed(ticket: number, place: number): Ev!!(Cloud | Time | Scr
     if (spot === undefined || spot.id === "") throw new Unanswered({ cause: "a pin has no provider details" })
     if (serving?.available !== true || serving.providerId !== spot.providerId) throw new Unanswered({ cause: "another provider named the place" })
     const found = try asked((client, signal) => client.mapsPlaceDetails({ id: spot.id }, { signal }))
-    if (found.place === null) throw new Unanswered({ cause: "the provider no longer knows the place" })
+    const current = try (try Screen.Machine).get()
+    if (found.place === null || found.place.id !== spot.id || current.place !== place || !Screen.canAnswerDetails(current, ticket, true)) {
+      throw new Unanswered({ cause: "The details do not belong to the place on screen" })
+    }
     store.numberOf(spotOf(found.place))
     return { type: "answerDetails", ticket, ok: true }
   } catch () => ({ type: "answerDetails", ticket, ok: false })
@@ -325,18 +363,24 @@ effect function planned(ticket: number, origin: Origin, travel: Travel, place: n
   const to = store.spot(place)
   return effect {
     if (from === undefined || to === undefined) throw new Unanswered({ cause: "the route has no start or no end" })
-    const found = try asked((client, signal) => client.mapsRoutes({ from: coordinateOf(from), to: coordinateOf(to.at), mode: travelModes[travel] }, { signal }))
-    const ways: Way[] = found.routes
-      .filter((route) => route.geometry.length > 0)
-      .slice(0, 3)
-      .map((route) => ({
-        mode: route.mode, providerId: route.providerId, attribution: route.attribution, traffic: route.traffic,
-        meters: Math.round(route.distanceMeters), seconds: Math.round(route.durationSeconds), line: route.geometry.map(pointOf),
-        turns: route.steps.map((step) => ({ instruction: step.instruction, at: pointOf(step.coordinate), meters: Math.round(step.distanceMeters), ...(step.maneuver === undefined ? {} : { maneuver: step.maneuver }) })),
-      }))
-    const first = ways[0]
-    if (first === undefined) throw new Unanswered({ cause: "the provider returned no route" })
-    const turns = Math.max(1, first.turns.length)
+    const request = { from: coordinateOf(from), to: coordinateOf(to.at), mode: travelModes[travel] } as const
+    const found = try asked((client, signal) => client.mapsRoutes(request, { signal }))
+    // spec/app/maps/index.md, "The route's answer is the trip's, and a new route is put to the owner when the agent proposed it"
+    if (found.routes.some((route) => route.mode !== request.mode ||
+      route.from.latitude !== request.from.latitude || route.from.longitude !== request.from.longitude ||
+      route.to.latitude !== request.to.latitude || route.to.longitude !== request.to.longitude ||
+      route.distanceMeters <= 0 || route.durationSeconds <= 0 || route.steps.length === 0)) {
+      throw new Unanswered({ cause: "The directions do not describe the requested trip" })
+    }
+    const ways: Way[] = found.routes.map((route) => ({
+      mode: route.mode, providerId: route.providerId, attribution: route.attribution, traffic: route.traffic,
+      meters: Math.round(route.distanceMeters), seconds: Math.round(route.durationSeconds), line: route.geometry.map(pointOf),
+      turns: route.steps.map((step) => ({ instruction: step.instruction, at: pointOf(step.coordinate), meters: Math.round(step.distanceMeters), ...(step.maneuver === undefined ? {} : { maneuver: step.maneuver }) })),
+    }))
+    if (ways.some(({ line }) => !line.some((p) => p.lat !== line[0]?.lat || p.lng !== line[0]?.lng))) {
+      throw new Unanswered({ cause: "The route has no usable line" })
+    }
+    const turns = ways[0]?.turns.length ?? 0
     const current = try (try Screen.Machine).get()
     if (!Screen.canAnswerRoute(current, ticket, true, turns, ways.length)) {
       return { type: "answerRoute", ticket, ok: false, turns: 0, routes: 0 }
@@ -350,7 +394,7 @@ export function allowedOf(grant: Grant): Allowed {
   return grant === "precise" ? "Granted" : grant === "approximate" ? "Limited" : grant === "denied" ? "Denied" : "Unasked"
 }
 
-// spec/app/maps/index.md, "A fix goes to whoever holds the location"; spec/app/maps/navigation.md, "A fix moves guidance only when it is precise, fresh and close: arrival within 25 meters, a turn passed within 40 meters or after two fixes beyond 60, the route left beyond 75"; spec/app/maps/connection.md, "\"Use my location\" gives up after 15 seconds without a fix"
+// spec/app/maps/index.md, "A fix goes to whoever holds the location"; spec/app/maps/navigation.md, "A fix moves guidance only when it is precise, fresh and close: arrival within 25 meters, a turn passed within 40 meters or after two fixes beyond 60, the route left beyond 75"; spec/app/maps/connection.md, ""Use my location" gives up after 15 seconds without a fix"
 function located(session: number, once: boolean): Stream.Stream<Ev, never, Location | NetworkLocation | Time | Screen.Machine | Atlas> {
   return Stream.unwrap(effect {
     const location = try Location
@@ -564,22 +608,27 @@ effect function handed(place: number, kind: HandOff): void!!(Screen.Machine | Ti
   const where = `${spot.at.lat / 1e6},${spot.at.lng / 1e6}`
   const link = `https://www.openstreetmap.org/?mlat=${spot.at.lat / 1e6}&mlon=${spot.at.lng / 1e6}#map=17/${spot.at.lat / 1e6}/${spot.at.lng / 1e6}`
   const text = `${spot.name}${spot.address === undefined ? "" : `, ${spot.address}`}\n${link}`
-  const { trip, chosen } = try (try Screen.Machine).get()
-  const way = store.way(trip.route, chosen)
-  const arrival = way === undefined ? "" : new Date((try (try Time).now()) + way.seconds * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
   try ignore(match (kind) {
     when "SharePlace": tryPromise(() => shared(spot.name, text));
     when "EmailPlace": sync(() => opened(`mailto:?subject=${encodeURIComponent(spot.name)}&body=${encodeURIComponent(text)}`));
     when "CopyLink": tryPromise(() => copied(link));
-    when "EtaShare": tryPromise(() => shared(spot.name, `On my way to ${spot.name}${arrival === "" ? "" : `, arriving around ${arrival}`}`));
+    when "EtaShare": effect {
+      const state = try (try Screen.Machine).get()
+      const way = store.way(state.trip.route, state.chosen)
+      if (state.place !== place || !Screen.canHandOn(state, "EtaShare") || way === undefined) return
+      const arrival = new Date((try (try Time).now()) + way.seconds * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+      const title = spot.google ? "Arrival time" : spot.name
+      const message = spot.google ? `Arriving around ${arrival}` : `On my way to ${spot.name}, arriving around ${arrival}`
+      try tryPromise(() => shared(title, message))
+    };
     when "Website": sync(() => {
       const target = spot.website === undefined ? undefined : safeWebUrl(spot.website)
       if (target !== undefined) opened(target)
     });
     when "MapsApp": sync(() => opened(`geo:${where}?q=${encodeURIComponent(`${where}(${spot.name})`)}`));
     when "Call": sync(() => {
-      const digits = spot.phone?.replace(/[^+0-9]/g, "") ?? ""
-      if (/\d/.test(digits)) opened(`tel:${digits}`)
+      const number = placeNumber(spot.phone)
+      if (number !== undefined) opened(`tel:${number.digits}`)
     });
     when "CopyNumber": Effect.void;
   })
@@ -905,7 +954,7 @@ const opening = started(effect {
   })
 }, "opening Maps")
 
-// spec/app/maps/index.md, "Leaving Maps keeps guidance with its service and ends it without; a pending \"Use my location\" and the Calendar return end"; spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation"; spec/app/maps/index.md, "The notification of this journey opens Maps on its guidance, or stops it"; spec/app/maps/index.md, "A place's details are read from its provider once it is on the card, and shown only while it still is"
+// spec/app/maps/index.md, "Leaving Maps keeps guidance with its service and ends it without; a pending "Use my location" and the Calendar return end"; spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation"; spec/app/maps/index.md, "The notification of this journey opens Maps on its guidance, or stops it"; spec/app/maps/index.md, "A place's details are read from its provider once it is on the card, and shown only while it still is"
 const presence = started(effect {
   const shell = try Shell
   const device = try Device
@@ -978,13 +1027,29 @@ const notificationWords = started(effect {
   })
 }, "writing guidance's notification")
 
+// spec/app/maps/index.md, "Saved places open from the map or the search"
+// spec/app/maps/places.md, "A saved provider place is used only with the open-data provider that served it"
+export function savedChoice(state: State, store: AtlasStore, place: number, spot: Spot) {
+  const coverage = coverageOf(state, store)
+  const serving = coverage?.available ? coverage.providerId : ""
+  const restricted = !servedHere(spot.providerId, serving, state.link.google)
+  return { type: "pickSaved" as const, place, ticket: Screen.savedTicket(state), restricted }
+}
+
 const detailsReader = started(effect {
   const screen = try Screen.Machine
   const store = try Atlas
-  const facts = screen.changes |> Stream.map(%, (state) => [state.place, state.details.status, state.trip.away, state.directions, state.trip.guidance] as const)
-  try Stream.runForEach(Stream.changesWith(facts, (a, b) => a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3] && a[4] === b[4]), effect ([place, status, away, directions, guidance]) => {
-    if (away || directions || guidance !== "Stopped" || status !== "Idle" || (store.spot(place)?.id ?? "") === "") return
-    try ignore(screen.send({ type: "readDetails", place }))
+  const facts = screen.changes |> Stream.map(%, (state) => [state.place, state.details.status, state.trip.away, state.directions, state.trip.guidance, state.restricted, state.link.provider] as const)
+  try Stream.runForEach(Stream.changesWith(facts, (a, b) => a.every((x, i) => x === b[i])), effect ([place, status, away, directions, guidance, restricted, provider]) => {
+    if (away || directions || guidance !== "Stopped" || status !== "Idle" || provider === 0) return
+    const spot = store.spot(place)
+    if (spot === undefined) return
+    if (restricted) {
+      const pick = savedChoice(try screen.get(), store, place, spot)
+      if (!pick.restricted) try ignore(screen.send({ type: "verifySaved", place, ticket: pick.ticket }))
+      return
+    }
+    if (spot.id !== "") try ignore(screen.send({ type: "readDetails", place }))
   })
 }, "reading place details")
 

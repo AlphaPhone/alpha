@@ -1,12 +1,19 @@
 package ai.alphacompute.os.overlay.storage
 
+import ai.alphacompute.nativeapp.common.ipc.CalendarCompletion
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import android.content.Context
 import android.content.SharedPreferences
 import ai.alphacompute.os.overlay.model.AntiSlopPolicy
 import ai.alphacompute.os.overlay.model.AssistToolReceipt
 import ai.alphacompute.os.overlay.model.AssistTurn
+import ai.alphacompute.os.overlay.model.CalendarTurn
 import ai.alphacompute.os.overlay.model.ControlLadderTier
+import ai.alphacompute.os.overlay.model.withCalendarResult
+import androidx.core.content.edit
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -15,6 +22,7 @@ interface OverlayKeyValueStore {
     fun getString(key: String): String?
     fun putString(key: String, value: String)
     fun remove(key: String)
+    suspend fun flush(): Boolean
 }
 
 /** Real Android `SharedPreferences` backing for durable cross-launch persistence. */
@@ -24,11 +32,15 @@ class SharedPreferencesOverlayStore(
     override fun getString(key: String): String? = preferences.getString(key, null)
 
     override fun putString(key: String, value: String) {
-        preferences.edit().putString(key, value).apply()
+        preferences.edit { this.putString(key, value) }
     }
 
     override fun remove(key: String) {
-        preferences.edit().remove(key).apply()
+        preferences.edit { this.remove(key) }
+    }
+
+    override suspend fun flush(): Boolean = withContext(Dispatchers.IO) {
+        preferences.edit().putString("receipt_checkpoint", UUID.randomUUID().toString()).commit()
     }
 }
 
@@ -45,6 +57,8 @@ class InMemoryOverlayStore : OverlayKeyValueStore {
     override fun remove(key: String) {
         map.remove(key)
     }
+
+    override suspend fun flush(): Boolean = true
 }
 
 /**
@@ -54,6 +68,7 @@ class InMemoryOverlayStore : OverlayKeyValueStore {
 class OverlayReceiptStore(
     private val backing: OverlayKeyValueStore,
     private val maxRetainedTurns: Int = DEFAULT_MAX_TURNS,
+    private val session: ResidentSession? = null,
 ) {
     data class SavedConversation(
         val id: String?,
@@ -72,15 +87,23 @@ class OverlayReceiptStore(
     }
 
     private fun decodeConversation(wrapper: JSONObject): SavedConversation? {
-        val turns = decodeTurns(wrapper.optJSONArray("turns") ?: return null) ?: return null
         val id = (wrapper.opt("conversation") as? String)?.takeIf { it.isNotBlank() }
+        val turns = decodeTurns(wrapper.optJSONArray("turns") ?: return null, session, id) ?: return null
         return SavedConversation(id, turns)
     }
 
     fun loadTurns(): List<AssistTurn>? = loadConversation()?.turns
 
     fun saveTurns(turns: List<AssistTurn>, conversationId: String? = null, original: SavedConversation? = null) {
-        val snapshot = encodeConversation(turns, conversationId) ?: return
+        save(encodeConversation(turns, conversationId) ?: return, original)
+    }
+
+    // spec/app/assistant/chats.md, "The conversation showing, and the one a fork came from, are remembered through a restart and read again"
+    internal fun saveFresh(turns: List<AssistTurn>, original: SavedConversation?) {
+        save(encodeConversation(turns, null) ?: JSONObject().put("turns", JSONArray()), original)
+    }
+
+    private fun save(snapshot: JSONObject, original: SavedConversation?) {
         if (original != null) snapshot.put("original", encodeConversation(original.turns, original.id))
         backing.putString(KEY_RECENT_TURNS_JSON, snapshot.toString())
     }
@@ -89,8 +112,19 @@ class OverlayReceiptStore(
         val trimmed = turns.filter { !it.isPending && !it.isError && !it.isLocal }.takeLast(maxRetainedTurns)
         if (trimmed.isEmpty()) return null
         return JSONObject()
-            .put("turns", encodeTurns(trimmed))
+            .put("turns", encodeTurns(trimmed, session, conversationId))
             .put("conversation", conversationId)
+    }
+
+    internal suspend fun commitCalendar(result: CalendarCompletion, publish: () -> Unit): Boolean {
+        val saved = loadConversation() ?: return false
+        if (saved.id != result.origin.conversationId) return false
+        val merged = saved.turns.withCalendarResult(result) ?: return false
+        if (merged !== saved.turns) saveTurns(merged, saved.id, saved.original)
+        publish()
+        if (!backing.flush()) return false
+        val committed = loadConversation() ?: return false
+        return committed.id == saved.id && committed.turns.withCalendarResult(result) === committed.turns
     }
 
     /** Clears persisted turns cleanly. */
@@ -105,13 +139,13 @@ class OverlayReceiptStore(
 
         fun create(context: Context, session: ResidentSession): OverlayReceiptStore {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME + "-" + session.ownerScope, Context.MODE_PRIVATE)
-            return OverlayReceiptStore(SharedPreferencesOverlayStore(prefs))
+            return OverlayReceiptStore(SharedPreferencesOverlayStore(prefs), session = session)
         }
 
         /** Encodes [turns] into compact deterministic JSON with canned-ack sanitization. */
         fun encodeTurnsJson(turns: List<AssistTurn>): String = encodeTurns(turns).toString()
 
-        private fun encodeTurns(turns: List<AssistTurn>): JSONArray {
+        private fun encodeTurns(turns: List<AssistTurn>, session: ResidentSession? = null, id: String? = null): JSONArray {
             val array = JSONArray()
             for (turn in turns) {
                 val receiptsArray = JSONArray()
@@ -135,6 +169,9 @@ class OverlayReceiptStore(
                 if (!turn.quotedText.isNullOrBlank()) {
                     obj.put("quotedText", turn.quotedText)
                 }
+                if (session != null) turn.calendar?.takeIf {
+                    it.origin.conversationId == id && it.origin.matches(session)
+                }?.let { obj.put("calendar", it.encode()) }
                 array.put(obj)
             }
             return array
@@ -142,9 +179,9 @@ class OverlayReceiptStore(
 
         /** Decodes persisted JSON back into [AssistTurn]s; returns null on malformed payload. */
         fun decodeTurnsJson(rawJson: String): List<AssistTurn>? =
-            runCatching { JSONArray(rawJson) }.getOrNull()?.let(::decodeTurns)
+            runCatching { JSONArray(rawJson) }.getOrNull()?.let { decodeTurns(it, null, null) }
 
-        private fun decodeTurns(array: JSONArray): List<AssistTurn>? = runCatching {
+        private fun decodeTurns(array: JSONArray, session: ResidentSession?, id: String?): List<AssistTurn>? = runCatching {
             val result = ArrayList<AssistTurn>(array.length())
             for (i in 0 until array.length()) {
                 val obj = array.getJSONObject(i)
@@ -177,6 +214,9 @@ class OverlayReceiptStore(
                             receipts = receipts,
                             answer = answer,
                             quotedText = quoted,
+                            calendar = if (session != null && id != null) {
+                                obj.optJSONObject("calendar")?.let { CalendarTurn.decode(it, session, id) }
+                            } else null,
                         ),
                     )
                 }

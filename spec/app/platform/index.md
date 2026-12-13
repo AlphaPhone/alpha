@@ -515,11 +515,22 @@ keeps which account's notices may be up across restarts, so a start finds
 and takes down what an account no longer signed in left. A step that fails,
 taking notices down or showing them, is tried again at the next change of
 account and each time Alpha comes to the front. With no account signed in,
-nothing is shown.
+nothing is shown. If the same account returns before the phone has taken
+its earlier notices down, those notices must still come down. Until that
+finishes the phone rejects taps and posts no new notices for that visit.
 
 ```quint
 pure def agentNoticesShownFor(shown: int, signedIn: int, retired: bool): int =
   if (signedIn == shown) shown else if (retired) signedIn else 0
+
+pure def agentNoticeVisit(shown: int, signedIn: int, ended: bool, retired: bool): int =
+  if (ended and not(retired)) 0 else agentNoticesShownFor(shown, signedIn, retired)
+
+pure def lawReturningToTheSameAccountWaitsForRetirement(owner: int): bool =
+  agentNoticeVisit(owner, owner, true, false) == 0
+
+pure def lawRenewingALiveVisitKeepsItsNotices(owner: int): bool =
+  agentNoticeVisit(owner, owner, false, false) == owner
 
 pure def lawAgentNoticesShowOnlyTheAccountSignedIn(shown: int, signedIn: int, retired: bool): bool =
   agentNoticesShownFor(shown, signedIn, retired) == 0 or agentNoticesShownFor(shown, signedIn, retired) == signedIn

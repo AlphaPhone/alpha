@@ -6,6 +6,7 @@ import ai.alphacompute.ipc.IAlphaCloudCallback
 import ai.alphacompute.ipc.IAlphaEventCallback
 import ai.alphacompute.ipc.IAlphaPlatformBroker
 import ai.alphacompute.ipc.PfdStreams
+import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
@@ -16,9 +17,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.net.Uri
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import androidx.core.net.toUri
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArraySet
@@ -110,25 +111,108 @@ interface SettingsPlatformBridge {
     fun observePlatformEvents(listener: (eventName: String, payloadJson: String) -> Unit): () -> Unit
 }
 
+internal class SettingsCoreBinding<T : Any>(
+    private val trusted: () -> Boolean,
+    private val bind: (SettingsCoreBinding<T>.Connection) -> Boolean,
+    private val unbind: (ServiceConnection) -> Unit,
+    private val resolve: (IBinder) -> T?,
+    private val observe: (T) -> Unit = {},
+    private val retire: (T) -> Unit = {},
+) {
+    private var active: Connection? = null
+    private var closed = false
+
+    val connected: Boolean get() = synchronized(this) { active?.broker != null }
+
+    private fun trustedCore() = runCatching(trusted).getOrDefault(false)
+
+    fun start() {
+        request()
+    }
+
+    @Synchronized
+    private fun request(): CompletableDeferred<T?>? {
+        if (closed) return null
+        active?.let { return it.signal }
+        if (!trustedCore()) return null
+        val link = Connection()
+        active = link
+        if (!runCatching { bind(link) }.getOrDefault(false)) {
+            release(link)
+            return null
+        }
+        return link.signal
+    }
+
+    suspend fun await(timeoutMs: Long): T? {
+        val signal = request() ?: return null
+        val broker = withTimeoutOrNull(timeoutMs) { signal.await() } ?: return null
+        return synchronized(this) { broker.takeIf { !closed && active?.signal === signal } }
+    }
+
+    fun disconnect() = release(synchronized(this) { active })
+
+    fun close() {
+        synchronized(this) { closed = true }
+        disconnect()
+    }
+
+    private fun release(link: Connection?) {
+        if (link == null) return
+        val broker = synchronized(this) {
+            if (active !== link) return
+            active = null
+            link.signal.complete(null)
+            link.broker
+        }
+        if (broker != null) runCatching { retire(broker) }
+        runCatching { unbind(link) }
+    }
+
+    inner class Connection : ServiceConnection {
+        var signal = CompletableDeferred<T?>()
+            private set
+        var broker: T? = null
+            private set
+
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) =
+            deliver(name?.packageName) { service?.let(resolve) }
+
+        fun deliver(packageName: String?, read: () -> T?) {
+            val proxy = synchronized(this@SettingsCoreBinding) {
+                if (closed || active !== this || broker != null) return
+                if (packageName == AlphaIpcContract.CORE_PACKAGE && trustedCore()) runCatching(read).getOrNull() else null
+            } ?: return release(this)
+            runCatching { observe(proxy) }
+            synchronized(this@SettingsCoreBinding) {
+                if (!closed && active === this) {
+                    broker = proxy
+                    signal.complete(proxy)
+                    return
+                }
+            }
+            runCatching { retire(proxy) }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            synchronized(this@SettingsCoreBinding) {
+                if (active !== this) return
+                broker = null
+                if (signal.isCompleted) signal = CompletableDeferred()
+            }
+        }
+
+        override fun onBindingDied(name: ComponentName?) = release(this)
+        override fun onNullBinding(name: ComponentName?) = release(this)
+    }
+}
+
 class AndroidSettingsPlatformBridge(
     context: Context,
     private val agentProbe: BinderBrokerProbe = AndroidBinderBrokerProbe(context.applicationContext),
 ) : SettingsPlatformBridge {
     private val appContext = context.applicationContext
     private val eventListeners = CopyOnWriteArraySet<(String, String) -> Unit>()
-    private val bindLock = Any()
-
-    @Volatile
-    private var platformBroker: IAlphaPlatformBroker? = null
-
-    @Volatile
-    private var platformBound: Boolean = false
-
-    @Volatile
-    private var agentLifecycleBroker: IAlphaAgentBroker? = null
-
-    @Volatile
-    private var agentLifecycleBound: Boolean = false
 
     @Volatile
     private var agentStarted: Boolean = false
@@ -136,11 +220,8 @@ class AndroidSettingsPlatformBridge(
     @Volatile
     private var closed: Boolean = false
 
-    private var connectSignal: CompletableDeferred<IAlphaPlatformBroker?> = CompletableDeferred()
-    private var agentConnectSignal: CompletableDeferred<IAlphaAgentBroker?> = CompletableDeferred()
-
     override val isPlatformConnected: Boolean
-        get() = platformBroker != null
+        get() = platform.connected
 
     override val residentSession get() = agentProbe.ownerSession
 
@@ -157,83 +238,49 @@ class AndroidSettingsPlatformBridge(
         }
     }
 
-    private val platformConnection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            val proxy = IAlphaPlatformBroker.Stub.asInterface(service)
-            platformBroker = proxy
-            if (proxy != null) {
-                runCatching { proxy.registerSignInObserver(platformEventCallback) }
-            }
-            synchronized(bindLock) {
-                if (!connectSignal.isCompleted) {
-                    connectSignal.complete(proxy)
-                }
-            }
-        }
+    private fun <T : Any> coreBinding(
+        action: String,
+        flags: Int,
+        resolve: (IBinder) -> T?,
+        observe: (T) -> Unit = {},
+        retire: (T) -> Unit = {},
+    ) = SettingsCoreBinding(
+        trusted = { AlphaIpcContract.hasSameSignatureAsCore(appContext) },
+        bind = { connection ->
+            val intent = Intent(action).setPackage(AlphaIpcContract.CORE_PACKAGE)
+            appContext.bindService(intent, connection, flags)
+        },
+        unbind = { appContext.unbindService(it) },
+        resolve = resolve,
+        observe = observe,
+        retire = retire,
+    )
 
-        override fun onServiceDisconnected(name: ComponentName?) {
-            platformBroker = null
-            resetConnectSignal()
-        }
-
-        override fun onBindingDied(name: ComponentName?) {
-            unbindPlatformBroker()
-            resetConnectSignal()
-        }
-
-        override fun onNullBinding(name: ComponentName?) {
-            unbindPlatformBroker()
-            synchronized(bindLock) {
-                if (!connectSignal.isCompleted) {
-                    connectSignal.complete(null)
-                }
-            }
-        }
-    }
-
-    private val agentLifecycleConnection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            val proxy = IAlphaAgentBroker.Stub.asInterface(service)
-            agentLifecycleBroker = proxy
-            synchronized(bindLock) {
-                if (!agentConnectSignal.isCompleted) {
-                    agentConnectSignal.complete(proxy)
-                }
-            }
-        }
-
-        override fun onServiceDisconnected(name: ComponentName?) {
-            agentLifecycleBroker = null
-            resetAgentConnectSignal()
-        }
-
-        override fun onBindingDied(name: ComponentName?) {
-            unbindAgentLifecycleBroker()
-            resetAgentConnectSignal()
-        }
-
-        override fun onNullBinding(name: ComponentName?) {
-            unbindAgentLifecycleBroker()
-            synchronized(bindLock) {
-                if (!agentConnectSignal.isCompleted) {
-                    agentConnectSignal.complete(null)
-                }
-            }
-        }
-    }
+    private val platform = coreBinding(
+        action = AlphaIpcContract.ACTION_PLATFORM_BROKER,
+        flags = Context.BIND_AUTO_CREATE,
+        resolve = IAlphaPlatformBroker.Stub::asInterface,
+        observe = { it.registerSignInObserver(platformEventCallback) },
+        retire = { it.unregisterSignInObserver(platformEventCallback) },
+    )
+    private val lifecycle = coreBinding(
+        action = AlphaIpcContract.ACTION_AGENT_BROKER,
+        flags = AlphaBinderContract.agentBrokerBindFlags(),
+        resolve = IAlphaAgentBroker.Stub::asInterface,
+    )
 
     override fun start() {
         if (closed) return
         ensureAgentBound()
-        ensureAgentLifecycleBound()
-        ensurePlatformBound()
+        lifecycle.start()
+        platform.start()
     }
 
     override fun close() {
         closed = true
         eventListeners.clear()
-        unbindPlatformBroker()
-        unbindAgentLifecycleBroker()
+        platform.close()
+        lifecycle.close()
         if (agentStarted) {
             runCatching { agentProbe.unbind() }
             agentStarted = false
@@ -242,18 +289,17 @@ class AndroidSettingsPlatformBridge(
 
     override fun reconnectAgent() {
         if (closed) return
-        unbindAgentLifecycleBroker()
-        resetAgentConnectSignal()
+        lifecycle.disconnect()
         if (agentStarted) {
             runCatching { agentProbe.unbind() }
             agentStarted = false
         }
         ensureAgentBound()
-        ensureAgentLifecycleBound()
+        lifecycle.start()
     }
 
     override suspend fun agentLifecycle(command: String): SettingsBrokerReply = withContext(Dispatchers.IO) {
-        val broker = awaitAgentLifecycleBroker(2_000L)
+        val broker = lifecycle.await(2_000L)
             ?: return@withContext SettingsBrokerReply(
                 status = 0,
                 errorCode = "disconnected",
@@ -278,7 +324,7 @@ class AndroidSettingsPlatformBridge(
     }
 
     override suspend fun agentStatusJson(): String? = withContext(Dispatchers.IO) {
-        val broker = awaitAgentLifecycleBroker(1_500L) ?: return@withContext null
+        val broker = lifecycle.await(1_500L) ?: return@withContext null
         runCatching { broker.getStatusJson() }.getOrNull()
     }
 
@@ -327,7 +373,7 @@ class AndroidSettingsPlatformBridge(
         expectedCredentialId: String?,
         timeoutMs: Long,
     ): SettingsBrokerReply = withContext(Dispatchers.IO) {
-        val broker = awaitPlatformBroker(2_000L)
+        val broker = platform.await(2_000L)
             ?: return@withContext SettingsBrokerReply(
                 status = 0,
                 errorCode = "disconnected",
@@ -411,7 +457,7 @@ class AndroidSettingsPlatformBridge(
     }
 
     override suspend fun signInCall(method: String, argsJson: String): String? = withContext(Dispatchers.IO) {
-        val broker = awaitPlatformBroker(2_000L) ?: return@withContext null
+        val broker = platform.await(2_000L) ?: return@withContext null
         runCatching { broker.signInCall(method, argsJson) }.getOrNull()
     }
 
@@ -420,7 +466,7 @@ class AndroidSettingsPlatformBridge(
         method: String,
         argsJson: String,
     ): CorePluginReply = withContext(Dispatchers.IO) {
-        val broker = awaitPlatformBroker(2_000L)
+        val broker = platform.await(2_000L)
             ?: return@withContext CorePluginReply(
                 ok = false,
                 errorCode = "DISCONNECTED",
@@ -439,7 +485,7 @@ class AndroidSettingsPlatformBridge(
 
     override suspend fun setAgentGoogleConsent(gmailChanges: Boolean, calendarEdits: Boolean): Boolean =
         withContext(Dispatchers.IO) {
-            val broker = awaitPlatformBroker(2_000L) ?: return@withContext false
+            val broker = platform.await(2_000L) ?: return@withContext false
             val direct = runCatching { broker.setAgentGoogleConsent(gmailChanges, calendarEdits) }.getOrNull()
             if (direct == true) return@withContext true
             val payload = SettingsJson.obj(
@@ -456,19 +502,19 @@ class AndroidSettingsPlatformBridge(
         expectedCredentialId: String, gmailChanges: Boolean, calendarEdits: Boolean, driveChanges: Boolean,
     ): Boolean = withContext(Dispatchers.IO) {
         if (expectedCredentialId.isBlank()) return@withContext false
-        val broker = awaitPlatformBroker(2_000L) ?: return@withContext false
+        val broker = platform.await(2_000L) ?: return@withContext false
         runCatching {
             broker.setAgentGoogleConsentForAccount(expectedCredentialId, gmailChanges, calendarEdits, driveChanges)
         }.getOrDefault(false)
     }
 
     override suspend fun diagnosticsFactsJson(): String? = withContext(Dispatchers.IO) {
-        val broker = awaitPlatformBroker(2_000L) ?: return@withContext null
+        val broker = platform.await(2_000L) ?: return@withContext null
         runCatching { broker.diagnosticsFactsJson() }.getOrNull()
     }
 
     override fun openExternalUrl(url: String): Boolean {
-        val parsed = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+        val parsed = runCatching { url.toUri() }.getOrNull() ?: return false
         if (!"https".equals(parsed.scheme, ignoreCase = true) || parsed.host.isNullOrBlank()) {
             return false
         }
@@ -494,101 +540,6 @@ class AndroidSettingsPlatformBridge(
                 onConnected = {},
                 onDisconnected = {},
             )
-        }
-    }
-
-    private fun ensureAgentLifecycleBound(): Boolean {
-        if (closed) return false
-        if (agentLifecycleBroker != null) return true
-        if (agentLifecycleBound) return true
-        val intent = Intent(AlphaIpcContract.ACTION_AGENT_BROKER)
-            .setPackage(AlphaIpcContract.CORE_PACKAGE)
-        val bindFlags = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-            Context.BIND_AUTO_CREATE or Context.BIND_INCLUDE_CAPABILITIES
-        } else {
-            Context.BIND_AUTO_CREATE
-        }
-        val bound = runCatching {
-            appContext.bindService(intent, agentLifecycleConnection, bindFlags)
-        }.getOrDefault(false)
-        agentLifecycleBound = bound
-        if (!bound) {
-            synchronized(bindLock) {
-                if (!agentConnectSignal.isCompleted) {
-                    agentConnectSignal.complete(null)
-                }
-            }
-        }
-        return bound
-    }
-
-    private suspend fun awaitAgentLifecycleBroker(timeoutMs: Long): IAlphaAgentBroker? {
-        agentLifecycleBroker?.let { return it }
-        if (!ensureAgentLifecycleBound()) return null
-        val signal = synchronized(bindLock) { agentConnectSignal }
-        return withTimeoutOrNull(timeoutMs) { signal.await() } ?: agentLifecycleBroker
-    }
-
-    private fun resetAgentConnectSignal() {
-        synchronized(bindLock) {
-            if (agentConnectSignal.isCompleted) {
-                agentConnectSignal = CompletableDeferred()
-            }
-        }
-    }
-
-    private fun unbindAgentLifecycleBroker() {
-        agentLifecycleBroker = null
-        if (agentLifecycleBound) {
-            runCatching { appContext.unbindService(agentLifecycleConnection) }
-            agentLifecycleBound = false
-        }
-    }
-
-    private fun ensurePlatformBound(): Boolean {
-        if (closed) return false
-        if (platformBroker != null) return true
-        if (platformBound) return true
-        val intent = Intent(AlphaIpcContract.ACTION_PLATFORM_BROKER)
-            .setPackage(AlphaIpcContract.CORE_PACKAGE)
-        val bound = runCatching {
-            appContext.bindService(intent, platformConnection, Context.BIND_AUTO_CREATE)
-        }.getOrDefault(false)
-        platformBound = bound
-        if (!bound) {
-            synchronized(bindLock) {
-                if (!connectSignal.isCompleted) {
-                    connectSignal.complete(null)
-                }
-            }
-        }
-        return bound
-    }
-
-    private suspend fun awaitPlatformBroker(timeoutMs: Long): IAlphaPlatformBroker? {
-        platformBroker?.let { return it }
-        if (!ensurePlatformBound()) return null
-        val signal = synchronized(bindLock) { connectSignal }
-        return withTimeoutOrNull(timeoutMs) { signal.await() } ?: platformBroker
-    }
-
-    private fun resetConnectSignal() {
-        synchronized(bindLock) {
-            if (connectSignal.isCompleted) {
-                connectSignal = CompletableDeferred()
-            }
-        }
-    }
-
-    private fun unbindPlatformBroker() {
-        val current = platformBroker
-        if (current != null) {
-            runCatching { current.unregisterSignInObserver(platformEventCallback) }
-        }
-        platformBroker = null
-        if (platformBound) {
-            runCatching { appContext.unbindService(platformConnection) }
-            platformBound = false
         }
     }
 

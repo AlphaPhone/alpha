@@ -94,7 +94,7 @@ public final class NativeAppScreensTest {
             assertNull(AlphaNativeScreen.Offer.parse(component(view), actions, 1));
             String fieldName = "telegram-conversation".equals(layer) ? "Search messages in chat" : "Search Telegram";
             actions.add(action(view, layer, field(fieldName)));
-        } else if ("photos-viewer".equals(layer) && field("Video position").equals(control)) {
+        } else if ("photos".equals(view) && field("Video position").equals(control)) {
             var photos = component(view);
             assertNull(AlphaNativeScreen.Offer.parse(photos, actions, 1));
             var pause = action(view, layer, button("Pause"));

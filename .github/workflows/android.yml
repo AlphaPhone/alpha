@@ -327,7 +327,8 @@ jobs:
             throw new Error("Core replay needs the Clock APK");
           }
           const settings = native + "/alpha-os-settings/build/outputs/apk/debug/alpha-os-settings-debug.apk";
-          for (const file of [settings, ...companions]) {
+          const overlay = native + "/alpha-overlay/build/outputs/apk/debug/alpha-overlay-debug.apk";
+          for (const file of [settings, overlay, ...companions]) {
             if (readSingleApkSignerSha256(file, verifier) !== core.signerSha256) {
               throw new Error(file + " and Core have different debug signers");
             }
@@ -339,6 +340,15 @@ jobs:
         with:
           name: alpha-native-settings-debug-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: apps/app/android/alpha-native/alpha-os-settings/build/outputs/apk/debug/alpha-os-settings-debug.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - name: Archive the Phone Use HUD for a Core device replay
+        if: github.event_name == 'workflow_dispatch' && inputs.flavor == 'core'
+        uses: actions/upload-artifact@v5
+        with:
+          name: alpha-native-overlay-debug-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: apps/app/android/alpha-native/alpha-overlay/build/outputs/apk/debug/alpha-overlay-debug.apk
           if-no-files-found: error
           compression-level: 0
           retention-days: 3

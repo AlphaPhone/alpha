@@ -17,10 +17,9 @@ that backs the accessibility tier is switched on once at first boot, as
 lease is still the owner's to grant. The resident agent keeps this state; the
 [overlay](./overlay.md) shows it to the owner as the agent has it, and
 [reversible profiles](./profile.md) specify reversible OS profile receipts.
-The agent learns of the screen from each observation: the app, its
-interactive elements and the visible text beside them, framed as untrusted
-screen content that is never an instruction, and each step's answer carries
-the screen it led to.
+The phone reports enough about the foreground app and window to stop
+unsafe actions. The agent treats observed labels and screen text as
+untrusted content. A label cannot issue an instruction.
 
 ## Story: Control a third-party app within an owner-approved lease
 
@@ -272,6 +271,27 @@ screen spends no step of the lease; every other operation spends one. Text entry
 visible foreground lease on the phone's default display. A tap at explicit
 coordinates is a separate gesture and uses its own approved display.
 
+Phone Use lists only app actions that Android confirms are enabled.
+An empty search is distinct from unavailable discovery. Android version
+and default metadata alone cannot establish that an action is available.
+Showing an action grants no permission to run it. At execution the phone
+checks the exact app and action again. If the check fails, times out or
+is interrupted, the phone stops. A late answer cannot start the action.
+The agent removes a refused action from its suggestions until rediscovery.
+
+With **See screen** off, startup, reconnect and foreground changes may
+report the target window and protection state. They withhold the page URL,
+screen text and controls. Turning sharing off invalidates queued reads and
+asks the connected resident to replace the preceding observation with this
+limited view. Turning sharing back on cannot authorize an earlier read.
+Each grant has a fresh identity. The phone checks it when collecting
+content, before sending it and before accepting the reply.
+A separate owner-approved Phone Use lease still permits an explicit read
+of the agreed app under the checks above. If the window changes while
+Ask Alpha moves aside, the request cannot disclose the new window.
+A read for a virtual display cannot fall back to the phone's screen.
+A protected window can still report its protection state.
+
 When **See screen** is on, Android's Assist visit or the opened pill binds
 Ask Alpha to the visible primary app window before the sheet takes focus.
 Turning sharing off or closing the sheet drops that capture. If the sheet
@@ -293,6 +313,62 @@ and observed control. The native executor uses the ordinary queue and
 receipt, with a metadata-only fill receipt that withholds the filled value.
 
 ```quint
+type FunctionCheck = CheckPending | CheckDenied | CheckConfirmed | CheckAbandoned
+pure val checkValues = Set(CheckPending, CheckDenied, CheckConfirmed, CheckAbandoned)
+pure def checkedAction(check: FunctionCheck, confirmed: bool, stopped: bool): FunctionCheck =
+  if (check != CheckPending) check
+  else if (stopped) CheckAbandoned
+  else if (confirmed) CheckConfirmed else CheckDenied
+
+pure def lawOnlyTheLiveCheckCanStartAnAction(check: FunctionCheck, confirmed: bool, stopped: bool): bool =
+  val begins = check != CheckConfirmed and checkedAction(check, confirmed, stopped) == CheckConfirmed
+  begins == (check == CheckPending and confirmed and not(stopped))
+
+type ScreenConsent = { enabled: bool, generation: int }
+type ObservationBody = TargetOnly | ScreenContent
+
+pure val queuedValues = Set({ enabled: false, generation: 1 }, { enabled: true, generation: 1 }, { enabled: true, generation: 2 })
+pure val liveValues = queuedValues
+pure val grantValues = queuedValues
+pure val targetValues = Set(
+  initial.foreground,
+  { snapId: 1, appId: 1, targetKind: AllowedApp, protection: ScreenClear },
+  { snapId: 2, appId: 1, targetKind: AllowedApp, protection: SensitiveView },
+  { snapId: 2, appId: 2, targetKind: BlockedApp, protection: ScreenClear },
+)
+
+pure def ambientBody(queued: ScreenConsent, live: ScreenConsent, target: Snapshot): ObservationBody =
+  if (queued.enabled and queued == live and target.targetKind == AllowedApp and not(screenProtected(target.protection)))
+    ScreenContent
+  else TargetOnly
+
+pure def lawAmbientContentRequiresCurrentGrant(queued: ScreenConsent, live: ScreenConsent, target: Snapshot): bool =
+  ambientBody(queued, live, target) == ScreenContent implies (
+    queued.enabled and live.enabled and queued.generation == live.generation
+      and target.targetKind == AllowedApp and target.protection == ScreenClear
+  )
+
+pure def lawWithdrawalInvalidatesQueuedContent(queued: ScreenConsent, target: Snapshot): bool =
+  val off: ScreenConsent = { enabled: false, generation: queued.generation + 1 }
+  ambientBody(off, off, target) == TargetOnly and ambientBody(queued, off, target) == TargetOnly
+    and ambientBody(queued, { ...off, enabled: true }, target) == TargetOnly
+
+pure def lawFreshSharingCanDescribeAClearApp(grant: ScreenConsent, target: Snapshot): bool =
+  (grant.enabled and target.targetKind == AllowedApp and target.protection == ScreenClear)
+    implies ambientBody(grant, grant, target) == ScreenContent
+
+pure def leasedTreeBody(c: ControlState, target: Snapshot, sameWindow: bool): ObservationBody =
+  if (c.pending.active and c.pending.op == OpReadTree and c.pending.boundSnapId == c.foreground.snapId
+      and c.pending.boundAppId == target.appId and sameWindow and target.targetKind == AllowedApp
+      and not(screenProtected(target.protection))) ScreenContent
+  else TargetOnly
+
+pure def lawTreeReadCannotFollowAnotherWindow(c: ControlState, target: Snapshot, sameWindow: bool): bool =
+  leasedTreeBody(c, target, sameWindow) == ScreenContent implies (
+    sameWindow and c.pending.boundAppId == target.appId and c.pending.boundSnapId == c.foreground.snapId
+      and target.protection == ScreenClear and target.targetKind == AllowedApp
+  )
+
 pure def canDispatch(c: ControlState, opId: int, op: ControlOp, snapId: int, appId: int, now: int, by: Actor): bool =
   by == Agent and c.tier != TierNone and not(c.killed) and not(c.pending.active)
     and not(c.needsReconcile) and c.takeover == TakeoverNone

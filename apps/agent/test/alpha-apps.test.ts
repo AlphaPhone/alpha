@@ -15,8 +15,8 @@ import { Effect } from "effect";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { pageQueries } from "../gen/agent.ts";
 import {
-  AlphaAppsStore, AlphaControlCoordinator, AlphaMemoryGraphCoordinator, CONTROL_ACTION_NAME, MAX_LEASE_OPS,
-  MEMORY_GRAPH_ACTION_NAME, SAFARI_COPILOT_ACTION_NAME, alphaAppsModule, alphaAppsPluginName,
+  AlphaAppsStore, AlphaControlCoordinator, AlphaLocalPiiController, AlphaMemoryGraphCoordinator, CONTROL_ACTION_NAME, LOCAL_PII_ENABLED_SETTING, LOCAL_PII_ROUTE_PATH, MAX_LEASE_OPS,
+  MEMORY_GRAPH_ACTION_NAME, PII_ENTITY_RECOGNIZER_SERVICE_NAME, SAFARI_COPILOT_ACTION_NAME, alphaAppsModule, alphaAppsPluginName,
   createAlphaAppsPlugin, isBlockedTarget, isSensitiveSafariDomain, notesTranscriptionRoutes, parseControlOp,
 } from "../src/plugins/index.ts";
 import { BLOCKED_PACKAGES } from "../src/plugins/control.ts";
@@ -68,8 +68,17 @@ function makeFakeRuntime(initialTasks: readonly {
   const tasks = initialTasks.map((task) => ({ ...task, nextAt: task.nextAt === undefined ? task.trigger.atIso ?? null : task.nextAt }));
   const notifications: unknown[] = [];
   const refusing = new Set<string>();
+  const keys = new Map<string, string>();
+  const replies: {
+    beforeAnswer?: () => void;
+    beforeRefusal?: () => void;
+    beforeCreateAnswer?: () => Promise<void>;
+    beforeListAnswer?: () => void;
+  } = {};
   const open = (status: string) => status === "Scheduled" || status === "Fired" || status === "Acknowledged";
-  const answers: Record<string, (task: (typeof tasks)[number], request: { kind: string; verb?: { tag: string }; edit?: { trigger?: { kind: string; atIso?: string } } }) => (typeof tasks)[number] | undefined> = {
+  const answers: Record<string, (task: (typeof tasks)[number], request: { kind: string; verb?: { tag: string; until?: number }; edit?: { trigger?: { kind: string; atIso?: string } } }) => (typeof tasks)[number] | undefined> = {
+    SnoozeUntil: (task, request) => open(task.status) && request.verb?.until !== undefined
+      ? { ...task, status: "Scheduled", nextAt: new Date(request.verb.until).toISOString() } : undefined,
     Dismiss: (task) => task.status === "Dismissed" ? undefined : { ...task, status: "Dismissed" },
     Complete: (task) => open(task.status) ? { ...task, status: "Completed", nextAt: null } : undefined,
     Reopen: (task) => task.status === "Completed" ? { ...task, status: "Scheduled" } : undefined,
@@ -79,21 +88,35 @@ function makeFakeRuntime(initialTasks: readonly {
     getService: (name: string) => {
       if (name === "scheduled-tasks") {
         return {
-          list: () => Promise.resolve([...tasks]),
+          list: () => {
+            const rows = [...tasks];
+            replies.beforeListAnswer?.();
+            return Promise.resolve(rows);
+          },
           get: (taskId: string) => Promise.resolve(tasks.find((task) => task.taskId === taskId)),
-          applyVerb: (taskId: string, request: { kind: string; verb?: { tag: string }; edit?: { trigger?: { kind: string; atIso?: string } } }) => {
+          applyVerb: (taskId: string, request: { kind: string; verb?: { tag: string; until?: number }; edit?: { trigger?: { kind: string; atIso?: string } } }) => {
             const at = tasks.findIndex((task) => task.taskId === taskId);
             if (at < 0) return Promise.resolve({ kind: "notFound" });
             const verb = request.kind === "edit" ? "edit" : request.verb?.tag ?? "";
             const next = refusing.has(verb) ? undefined : answers[verb]?.(tasks[at], request);
-            if (next === undefined) return Promise.resolve({ kind: "refused", reason: { tag: "NotApplicable" } });
+            if (next === undefined) {
+              replies.beforeRefusal?.();
+              return Promise.resolve({ kind: "refused", reason: { tag: "NotApplicable" } });
+            }
             tasks[at] = next;
+            replies.beforeAnswer?.();
             return Promise.resolve({ kind: "applied", task: next });
           },
-          create: (task: { kind: string; ownerVisible: boolean; promptInstructions: string; trigger: { kind: string; atIso?: string }; metadata: Record<string, unknown> }) => {
+          create: async (task: { kind: string; ownerVisible: boolean; promptInstructions: string; trigger: { kind: string; atIso?: string }; metadata: Record<string, unknown>; idempotencyKey?: string }) => {
+            if (refusing.has("create")) throw new Error("Task refused");
+            const id = task.idempotencyKey && keys.get(task.idempotencyKey);
+            const prior = tasks.find((existing) => existing.taskId === id);
+            if (prior !== undefined) return { kind: "existing", task: prior };
             const created = { taskId: `task-${tasks.length + 1}`, ...task, status: "Scheduled", nextAt: task.trigger.atIso ?? null };
             tasks.push(created);
-            return Promise.resolve({ kind: "created", task: created });
+            if (task.idempotencyKey) keys.set(task.idempotencyKey, created.taskId);
+            await replies.beforeCreateAnswer?.();
+            return { kind: "created", task: created };
           },
         };
       }
@@ -108,7 +131,7 @@ function makeFakeRuntime(initialTasks: readonly {
       return null;
     },
   } as unknown as AgentRuntimeLike;
-  return { runtime, tasks, notifications, refusing };
+  return { runtime, tasks, notifications, refusing, replies };
 }
 
 async function callRoute(
@@ -243,17 +266,17 @@ describe("Alpha product plugin: Clock reads the model's arguments, never the own
   });
 });
 
-describe("Alpha product plugin: Clock acts only on what the model named", () => {
-  const clockOf = (start = Date.UTC(2026, 10, 24, 5, 59)) => {
-    let nowMs = start;
-    const store = new AlphaAppsStore({ now: () => nowMs });
-    const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC" });
-    const run = (name: string, parameters: Record<string, string | number | boolean | readonly string[]>, message = emptyMessage("")) =>
-      plugin.actions!.find((action) => action.name === name)!.handler(makeFakeRuntime().runtime, message, emptyState, { parameters: parameters as never });
-    const noteOf = (name: string) => turnNotes.get(plugin.actions!.find((action) => action.name === name)!)?.(makeFakeRuntime().runtime, emptyMessage(""));
-    return { store, run, noteOf, at: (ms: number) => { nowMs = ms; } };
-  };
+const clockOf = (start = Date.UTC(2026, 10, 24, 5, 59)) => {
+  let nowMs = start;
+  const store = new AlphaAppsStore({ now: () => nowMs });
+  const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC" });
+  const run = (name: string, parameters: Record<string, string | number | boolean | readonly string[] | undefined>, message = emptyMessage("")) =>
+    plugin.actions!.find((action) => action.name === name)!.handler(makeFakeRuntime().runtime, message, emptyState, { parameters: parameters as never });
+  const noteOf = (name: string) => turnNotes.get(plugin.actions!.find((action) => action.name === name)!)?.(makeFakeRuntime().runtime, emptyMessage(""));
+  return { store, run, noteOf, at: (ms: number) => { nowMs = ms; } };
+};
 
+describe("Alpha product plugin: Clock acts only on what the model named", () => {
   it("reads repeat days in any case or short form, and refuses a day it cannot read without setting or changing anything", async () => {
     const { store, run } = clockOf();
     const capital = await run("CLOCK_ALARM", { action: "set", hour: 6, minute: 0, days: ["Monday", "wed"] });
@@ -267,6 +290,72 @@ describe("Alpha product plugin: Clock acts only on what the model named", () => 
     expect({ told: grouped?.text, kept: store.getClock().alarms.map(({ hour, daysMask, label }) => ({ hour, daysMask, label })) }).toEqual({
       told: "Alarm set for 4:00 PM (jog), every weekday, next rings Tue, Nov 24, 4:00 PM UTC.", kept: [{ hour: 16, daysMask: 62, label: "jog" }],
     });
+  });
+
+  it('refuses malformed alarm settings and changes only the requested wall fields (spec/app/clock/alarms.md, "Story: Manage my alarms")', async () => {
+    const { store, run } = clockOf();
+    const first = await run("CLOCK_ALARM", { op: "create", hour: 6, minute: 25, label: "Gym", days: ["weekdays"], daysMask: 62, sound: "chime", vibrate: false });
+    expect(first?.success).toBe(true);
+    const before = store.getClock();
+    const { id } = before.alarms[0];
+    for (const params of [
+      { hour: 7 }, { action: false, hour: 7 }, { action: "unknown", hour: 7 }, { action: "set", op: "delete", hour: 7 },
+      { action: "set", minute: 30 }, { action: "set", hour: -1 }, { action: "set", hour: 24 }, { action: "set", hour: 7.5 },
+      { action: "set", hour: 7, minute: "15" }, { action: "set", hour: 7, minute: 60 }, { action: "set", hour: 7, snoozeMinutes: 0 },
+      { action: "set", hour: 7, enabled: 1 }, { action: "set", hour: 7, sound: "unknown" }, { action: "set", hour: 7, label: 9 },
+      { action: "update", id }, { action: "update", id, hour: 6, label: " Gym " }, { action: "update", id, minute: 0.5 },
+      { action: "update", id, hour: 8, minute: -1 }, { action: "update", id, hour: "8", enabled: false },
+      { action: "update", id, daysMask: 128 }, { action: "update", id, daysMask: 1.5 }, { action: "update", id, days: ["mon"], daysMask: 4 },
+      { action: "update", id, snoozeMinutes: 61 }, { action: "update", id, vibrate: "false" }, { action: "update", id, phase: "ringing" },
+      { action: "toggle", id, enabled: true }, { action: "toggle", id, enabled: "false" }, { action: "delete_all", id },
+      { action: "list", day: "2026-02-30" },
+    ] as const) expect((await run("CLOCK_ALARM", params))?.success, JSON.stringify(params)).toBe(false);
+    expect(store.getClock()).toEqual(before);
+    const moved = await run("CLOCK_ALARM", { action: "update", id, hour: 8 });
+    const later = await run("CLOCK_ALARM", { action: "update", id, minute: 45 });
+    expect(moved?.data).toMatchObject({ alarm: { id, hour: 8, minute: 25 } });
+    expect(later?.data).toMatchObject({ alarm: { id, hour: 8, minute: 45, label: "Gym", daysMask: 62, sound: "chime", vibrate: false } });
+  });
+
+  it('never falls back to a ringing alarm after a bad selector or snooze length (spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms")', async () => {
+    const { store, run } = clockOf();
+    const { id } = store.createAlarm({ hour: 6, minute: 0, label: "Gym", timeZone: "UTC" });
+    store.updateAlarm(id, { phase: "ringing", timeZone: "UTC" });
+    const ringing = store.getClock();
+    for (const params of [
+      { action: "snooze", id: " " }, { action: "dismiss", id: 1 }, { action: "dismiss", alarmId: "wrong" },
+      { action: "dismiss", label: " " }, { action: "snooze", label: false }, { action: "dismiss", label: "Other" },
+      { action: "dismiss", id, hour: 7 }, { action: "snooze", hour: 7 }, { action: "snooze", minute: 0 },
+      { action: "snooze", minutes: 0 }, { action: "snooze", minutes: 61 }, { action: "snooze", minutes: "5" },
+      { action: "snooze", snoozeMinutes: 1.5 }, { action: "snooze", snoozeMinutes: 10, minutes: 5 },
+    ] as const) expect((await run("CLOCK_ALARM", params))?.success, JSON.stringify(params)).toBe(false);
+    expect(store.getClock()).toEqual(ringing);
+    store.createAlarm({ hour: 7, minute: 0, label: "Work", timeZone: "UTC" });
+    expect((await run("CLOCK_ALARM", { action: "dismiss", label: "Gym", hour: 7 }))?.success).toBe(false);
+    const snoozed = await run("CLOCK_ALARM", { action: "snooze", minutes: 5 });
+    expect(snoozed?.data).toMatchObject({ alarm: { id, phase: "snoozed", snoozeUntilMs: store.now() + 300_000 } });
+    expect((await run("CLOCK_ALARM", { action: "dismiss", id: "Gym" }))?.success).toBe(true);
+  });
+
+  it('restores a deleted batch once after enough room is available (spec/app/clock/alarms.md, "Story: Manage my alarms")', async () => {
+    const { store, run } = clockOf();
+    store.createAlarm({ hour: 6, minute: 30, label: "Gym", timeZone: "UTC" });
+    store.createAlarm({ hour: 8, minute: 0, label: "Work", enabled: false, timeZone: "UTC" });
+    expect((await run("CLOCK_ALARM", { action: "delete_all" }))?.success).toBe(true);
+    const extra = store.createAlarms(Array.from({ length: 63 }, () => ({ hour: 1, minute: 0, enabled: false, timeZone: "UTC" })));
+    const before = store.getClock();
+    const restore = () => run("CLOCK_ALARM", { action: "restore" });
+    expect((await restore())?.success).toBe(false);
+    expect((await restore())?.success).toBe(false);
+    expect(store.getClock()).toEqual(before);
+    store.deleteAlarm(extra[0].id);
+    expect((await restore())?.success).toBe(true);
+    const restored = store.getClock();
+    expect(restored.alarms).toHaveLength(64);
+    expect(restored.alarms.slice(-2)).toMatchObject([{ label: "Gym", hour: 6, minute: 30 }, { label: "Work", enabled: false }]);
+    store.deleteAlarm(extra[1].id);
+    expect((await restore())?.success).toBe(false);
+    expect(store.getClock().alarms).toHaveLength(63);
   });
 
   it("confirms one-time alarms and schedules weekday alarms in the phone's time zone", async () => {
@@ -471,6 +560,189 @@ describe("Alpha product plugin: Clock actions, provider, and routes", () => {
     expect(store.getClock().alarms).toHaveLength(0);
   });
 
+  it("refuses a stale or incomplete city replacement and keeps the whole snapshot on conflict", async () => {
+    const { store } = clockOf();
+    const routes = createAlphaAppsPlugin({ store, timeZone: "UTC" }).plugin.routes!;
+    const put = (body: Record<string, unknown>) => callRoute(routes, "PUT", "/api/alpha/clock", { body });
+    const version = store.getClock().version;
+    const city = store.addWorldCity({ city: "Tokyo", timeZone: "Asia/Tokyo" });
+    const snapshot = store.getClock();
+    for (const replacement of [
+      { world: [], worldBaseVersion: version },
+      { world: [city], worldBaseVersion: version },
+      { world: [], version: version + 1 },
+      { world: [{ ...city, city: "Kyoto" }] },
+    ]) {
+      const stale = await put({ ...replacement, deletedTimerIds: ["gone"] });
+      expect(stale).toMatchObject({ status: 409, body: { error: "clock_world_conflict" } });
+      expect(store.getClock()).toEqual(snapshot);
+    }
+    for (const body of [
+      { worldBaseVersion: 0 }, { worldBaseVersion: "1", world: [] },
+      { worldBaseVersion: snapshot.version, world: [null] }, { world: [city, city] },
+    ]) expect((await put(body)).status).toBe(400);
+    expect(store.getClock()).toEqual(snapshot);
+    expect((await put({ world: [city], deletedTimerIds: ["old"] })).status).toBe(200);
+    expect(store.getClock()).toMatchObject({ world: [city], deletedTimerIds: ["old"] });
+    expect((await put({ world: [], worldBaseVersion: store.getClock().version })).status).toBe(200);
+    expect(store.getClock().world).toEqual([]);
+  });
+
+  it("clears a snooze when the owner edits its alarm and never restores part of a conflicting batch", async () => {
+    const { store } = clockOf();
+    const routes = createAlphaAppsPlugin({ store, timeZone: "UTC" }).plugin.routes!;
+    const input = { hour: 7, minute: 15, timeZone: "UTC" };
+    const { id } = store.createAlarm(input);
+    store.updateAlarm(id, { phase: "ringing", timeZone: "UTC" });
+    const snoozed = store.snoozeAlarm(id, 5);
+    const updated = await callRoute(routes, "PATCH", "/api/alpha/clock/alarms/{id}", { params: { id }, body: { hour: 8 } });
+    expect(updated.status).toBe(200);
+    const after = store.getClock();
+    expect(after.alarms[0]).toMatchObject({ hour: 8, minute: 15, enabled: true, phase: "idle", snoozeUntilMs: null, missed: false });
+    expect(after.alarms[0].fireAtMs).not.toEqual(snoozed?.snoozeUntilMs);
+    expect(() => store.createAlarms([input, { ...input, id }])).toThrow();
+    expect(store.getClock()).toEqual(after);
+  });
+
+  it("keeps added time through sync and restart without changing the reset duration", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-clock-extend-"));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    let now = 10_000;
+    const open = () => new AlphaAppsStore({ stateDirectory: dir, now: () => now });
+    const store = open();
+    const { id } = store.createTimer({ durationMs: 86_400_000 })!;
+    now += 1000;
+    expect(store.updateTimer(id, { action: "add_time", addMs: 60_000 })).toMatchObject({
+      durationMs: 86_400_000, remainingMs: 86_459_000, startedAtMs: 10_000, endAtMs: 86_470_000,
+    });
+    store.updateTimer(id, { action: "pause" });
+    store.updateTimer(id, { action: "add_time", addMs: 1 });
+    store.syncClock(store.getClock());
+    const reopened = open();
+    expect(reopened.getClock().timers[0]).toMatchObject({ status: "paused", remainingMs: 86_459_001, endAtMs: null });
+    expect(reopened.updateTimer(id, { action: "resume" })?.endAtMs).toBe(86_470_001);
+    now = 86_470_000;
+    expect(reopened.updateTimer(id, { action: "pause" })?.remainingMs).toBe(1);
+    reopened.updateTimer(id, { action: "resume" });
+    now += 1;
+    expect(reopened.updateTimer(id, { action: "pause" })).toBeUndefined();
+    expect(reopened.getClock().timers[0]?.status).toBe("ringing");
+    expect(reopened.updateTimer(id, { action: "add_time", addMs: 2000 })).toMatchObject({
+      status: "running", remainingMs: 2000, endAtMs: now + 2000, startedAtMs: now, ringStartedAtMs: null,
+    });
+    expect(reopened.updateTimer(id, { action: "reset" })).toMatchObject({ status: "ready", remainingMs: 86_400_000 });
+  });
+
+  it("rejects malformed and out-of-order timer actions without changing the countdown", async () => {
+    const { store, run } = clockOf(1000);
+    const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC" });
+    const routes = plugin.routes!;
+    const { id } = store.createTimer({ durationMs: 30_000, startImmediately: false })!;
+    const change = (body: Record<string, unknown>, key = id) =>
+      callRoute(routes, "PATCH", "/api/alpha/clock/timers/{id}", { params: { id: key }, body });
+    const ready = store.getClock();
+    for (const action of ["pause", "resume", "dismiss", "reset"]) expect((await change({ action })).status).toBe(409);
+    expect((await change({ action: "add_time", addMs: 1 })).status).toBe(409);
+    for (const body of [{}, { action: "unknown" }, { action: "pause", addMs: 1 }, { status: "running" }, { action: "add_time" }]) {
+      expect((await change(body)).status).toBe(400);
+    }
+    expect((await change({ action: "pause" }, "missing")).status).toBe(404);
+    for (const durationMs of [1, 1000.5, 86_400_001]) {
+      expect((await callRoute(routes, "POST", "/api/alpha/clock/timers", { body: { durationMs } })).status).toBe(400);
+    }
+    expect(store.getClock()).toEqual(ready);
+    expect((await change({ action: "start" })).status).toBe(200);
+    const before = store.getClock();
+    for (const addMs of [-1, 0, 1.5, "bad"]) expect((await change({ action: "add_time", addMs })).status).toBe(400);
+    expect((await change({ action: "add_time", addMs: Number.MAX_SAFE_INTEGER })).status).toBe(409);
+    expect((await run("CLOCK_TIMER", { id, action: "add_time", addMs: "bad", seconds: 10 }))?.success).toBe(false);
+    expect((await run("CLOCK_TIMER", { id, action: "add_time", hours: -1, minutes: 90 }))?.success).toBe(false);
+    expect(store.getClock()).toEqual(before);
+  });
+
+  // spec/app/clock/alarms.md, "Alarms are bounded and keep valid wall times, repeat masks, snooze lengths, and ringing phases"
+  it("defaults omitted alarm fields on sync and restart without treating malformed records as enabled", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-clock-alarms-"));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const open = () => new AlphaAppsStore({ stateDirectory: dir, now: () => 10_000 });
+    const store = open();
+    const routes = createAlphaAppsPlugin({ store, timeZone: "UTC" }).plugin.routes!;
+    const put = (body: Record<string, unknown>) => callRoute(routes, "PUT", "/api/alpha/clock", { body });
+    const legacy = { id: "legacy", hour: 6, minute: 0, revision: 1, updatedAtMs: 1000 };
+    const alarms = [
+      legacy,
+      { ...legacy, id: "off", enabled: false, snoozeMinutes: 9 },
+      { ...legacy, id: "later", phase: "snoozed", fireAtMs: 9000, snoozeUntilMs: 12_345 },
+    ];
+    expect((await put({ alarms })).status).toBe(200);
+    const before = store.getClock();
+    expect(before.alarms).toMatchObject([
+      { ...legacy, enabled: true, vibrate: true, missed: false, daysMask: 0, phase: "idle", snoozeMinutes: 10 },
+      { id: "off", enabled: false, snoozeMinutes: 9 },
+      { id: "later", phase: "snoozed", fireAtMs: 9000, snoozeUntilMs: 12_345 },
+    ]);
+    for (const invalid of [
+      { enabled: "false" }, { enabled: null }, { vibrate: 1 }, { missed: "false" }, { phase: "bad" }, { phase: null },
+      { enabled: false, phase: "ringing" }, { phase: "snoozed" }, { phase: "snoozed", snoozeUntilMs: 0 },
+      { fireAtMs: -1 }, { snoozeUntilMs: 1.5 }, { updatedAtMs: Number.MAX_SAFE_INTEGER + 1 },
+    ]) {
+      expect((await put({ alarms: [{ ...legacy, revision: 2, ...invalid }], deletedAlarmIds: ["off"] })).status).toBe(400);
+    }
+    const timer = { id: "bad", status: "running", durationMs: 1000, remainingMs: 1, revision: 1, updatedAtMs: 1000, startedAtMs: 1000 };
+    for (const value of [timer, { ...timer, endAtMs: null }, { ...timer, endAtMs: 1000 }]) {
+      expect((await put({ timers: [value] })).status).toBe(400);
+    }
+    expect(store.getClock()).toEqual(before);
+    const damaged = { ...before, alarms: [...alarms, { ...legacy, id: "bad", enabled: "false" }] };
+    fs.writeFileSync(path.join(dir, "alpha-apps", "clock.json"), JSON.stringify(damaged));
+    expect(open().getClock()).toEqual(before);
+  });
+
+  it("keeps valid records, respects deletions on restart and publishes changes only after a successful write", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-clock-read-"));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const open = () => new AlphaAppsStore({ stateDirectory: dir, now: () => 10_000 });
+    const store = open();
+    const alarm = store.createAlarm({ hour: 7, minute: 0, timeZone: "UTC" });
+    const timer = store.createTimer({ durationMs: 5000 })!;
+    const file = path.join(dir, "alpha-apps", "clock.json");
+    const raw = { ...store.getClock(), alarms: [alarm, null], deletedAlarmIds: [alarm.id], timers: [
+      timer, null, { ...timer, id: "bad", status: "paused", remainingMs: 0 },
+    ] };
+    fs.writeFileSync(file, JSON.stringify(raw));
+    expect(open().getClock()).toMatchObject({ alarms: [], deletedAlarmIds: [alarm.id], timers: [timer] });
+    fs.writeFileSync(file, JSON.stringify({ alarms: [] }));
+    expect(open().getClock()).toMatchObject({ version: 0, alarms: [], timers: [] });
+    fs.rmSync(file, { force: true });
+    fs.mkdirSync(file);
+    const before = store.getClock();
+    expect(() => store.updateTimer(timer.id, { action: "pause" })).toThrow();
+    expect(store.getClock()).toEqual(before);
+  });
+
+  it("refuses duplicate creates and over-capacity merges without reviving deletions or losing peers", async () => {
+    const { store } = clockOf();
+    const routes = createAlphaAppsPlugin({ store, timeZone: "UTC" }).plugin.routes!;
+    const create = (id: string) => callRoute(routes, "POST", "/api/alpha/clock/timers", { body: { id, durationMs: 10_000 } });
+    const alarm = store.createAlarm({ id: "test", hour: 7, minute: 0, timeZone: "UTC" });
+    const repeat = () => callRoute(routes, "POST", "/api/alpha/clock/alarms", { body: { id: alarm.id, hour: 8, minute: 30 } });
+    expect((await repeat()).status).toBe(409);
+    store.deleteAlarm(alarm.id);
+    expect((await repeat()).status).toBe(409);
+    const timer = store.createTimer({ durationMs: 30_000 })!;
+    expect((await create(timer.id)).status).toBe(409);
+    store.deleteTimer(timer.id);
+    expect((await create(timer.id)).status).toBe(409);
+    for (let index = 0; index < 16; index++) store.createTimer({ durationMs: 5000 });
+    const before = store.getClock();
+    const timers = [{ ...timer, id: "new" }];
+    const put = (deletedTimerIds: string[]) => callRoute(routes, "PUT", "/api/alpha/clock", { body: { timers, deletedTimerIds } });
+    expect((await put([])).status).toBe(409);
+    expect(store.getClock()).toEqual(before);
+    expect((await put([before.timers[0].id])).status).toBe(200);
+    expect(store.getClock().timers.map(({ id }) => id)).toContain("new");
+  });
+
   // spec/agent/index.md, "The page reaches exactly the routes its platform services call, and nothing else"
   it("serves all /api/alpha/clock/* routes with LWW sync and specific 404 error codes", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-apps-clock-"));
@@ -539,6 +811,8 @@ describe("Alpha product plugin: Clock actions, provider, and routes", () => {
   });
 });
 
+const reminderAttempt = "e2dc83a0-8008-5ca8-9ec7-547afb635780";
+
 describe("Alpha product plugin: Reminders actions, provider, recurrence, and routes", () => {
   // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused"
   it("handles recurrence edge cases accurately", () => {
@@ -551,6 +825,7 @@ describe("Alpha product plugin: Reminders actions, provider, recurrence, and rou
   });
 
   // spec/agent/index.md, "The page reaches exactly the routes its platform services call, and nothing else"
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
   it("runs REMINDERS_MANAGE, reconciles OWNER_REMINDERS tasks, injects ALPHA_REMINDERS_SUMMARY, and persists routes", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-apps-rem-"));
     try {
@@ -601,13 +876,17 @@ describe("Alpha product plugin: Reminders actions, provider, recurrence, and rou
       const nextItem = (completed?.data as { nextItem: ReminderItemRecord | null }).nextItem;
       expect(nextItem?.dueDate).toBe("2026-12-01");
       expect(nextItem?.subtasks.every((s) => !s.done)).toBe(true);
-      expect(nextItem?.agentTaskId).not.toBe(item.agentTaskId);
-      expect(tasks.some((task) => task.trigger.atIso?.startsWith("2026-12-01"))).toBe(true);
+      expect(nextItem?.agentTaskId).toBe(item.agentTaskId);
+      const scheduled = () => tasks.filter((task) => task.metadata["alphaReminderId"] === item.id && task.status === "Scheduled");
+      expect(scheduled()).toEqual([expect.objectContaining({ taskId: item.agentTaskId, nextAt: "2026-12-01T16:00:00.000Z" })]);
 
       const deleted = await callRoute(routes, "DELETE", "/api/alpha/reminders/items/{id}", { params: { id: nextItem!.id } });
       expect(deleted.status).toBe(200);
       const restored = await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params: { id: nextItem!.id } });
       expect(restored.status).toBe(200);
+      const replacement = restored.body.item as ReminderItemRecord;
+      expect(replacement.agentTaskId).not.toBe(item.agentTaskId);
+      expect(scheduled()).toEqual([expect.objectContaining({ taskId: replacement.agentTaskId, nextAt: "2026-12-01T16:00:00.000Z" })]);
 
       const badRestore = await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params: { id: "missing-id" }, body: { item: {} } });
       expect(badRestore.status).toBe(404);
@@ -693,12 +972,168 @@ describe("Alpha product plugin: Reminders actions, provider, recurrence, and rou
     }
   });
 
-function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<typeof makeFakeRuntime>[0]) {
-  const store = new AlphaAppsStore({ now: () => nowMs });
+function createRemindersTestHarness(nowMs: number | (() => number), initialTasks?: Parameters<typeof makeFakeRuntime>[0]) {
+  const store = new AlphaAppsStore({ now: typeof nowMs === "number" ? () => nowMs : nowMs });
   const fake = makeFakeRuntime(initialTasks);
   const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime: fake.runtime });
   return { store, plugin, ...fake, action: plugin.actions!.find((a) => a.name === "REMINDERS_MANAGE")!, routes: plugin.routes! };
 }
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("does not confirm a refused creation or a failed replacement in chat or on the phone", async () => {
+    const { runtime, store, tasks, refusing, action, routes } = createRemindersTestHarness(Date.UTC(2026, 10, 24, 15), []);
+    const due = { title: "Call", dueDate: "2026-11-24", dueMinute: 960 };
+    const create = () => callRoute(routes, "POST", "/api/alpha/reminders/items", { body: { ...due, id: "call", createOnly: true } });
+    refusing.add("create");
+    const chat = await action.handler(runtime, emptyMessage("Remind me to call"), emptyState, { parameters: { op: "create", ...due } });
+    expect(chat?.success).toBe(false);
+    expect(chat?.effectReceipts).toBeUndefined();
+    expect((await create()).status).toBe(409);
+    expect((await create()).status).toBe(409);
+    expect(tasks).toHaveLength(0);
+    expect(store.getReminders().items.find((item) => item.id === "call")).toMatchObject({ ...due, agentTaskId: null, revision: 1 });
+    refusing.clear();
+    expect((await create()).status).toBe(200);
+    refusing.add("edit");
+    refusing.add("create");
+    const moved = await callRoute(routes, "PATCH", "/api/alpha/reminders/items/{id}", { params: { id: "call" }, body: { dueMinute: 1020 } });
+    expect(moved.status).toBe(409);
+    expect(tasks.map((task) => task.status)).toEqual(["Dismissed"]);
+    expect(store.getReminders().items.find((item) => item.id === "call")).toMatchObject({ dueMinute: 1020, agentTaskId: null });
+  });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("recovers a lost creation reply once without importing the unclaimed task as a second reminder", async () => {
+    const { routes, replies, store, tasks } = createRemindersTestHarness(Date.UTC(2026, 10, 24, 15), []);
+    const body = { id: "call", createOnly: true, title: "Call", dueDate: "2026-11-24", dueMinute: 960 };
+    const create = () => callRoute(routes, "POST", "/api/alpha/reminders/items", { body });
+    replies.beforeCreateAnswer = () => Promise.reject(new Error("Reply lost after scheduling"));
+    expect((await create()).status).toBe(409);
+    await callRoute(routes, "GET", "/api/alpha/reminders");
+    expect(store.getReminders().items).toMatchObject([{ id: "call", agentTaskId: null }]);
+    delete replies.beforeCreateAnswer;
+    expect((await create()).status).toBe(200);
+    expect((await callRoute(routes, "POST", "/api/alpha/reminders/items", { body: { ...body, createOnly: false } })).status).toBe(409);
+    expect((await callRoute(routes, "POST", "/api/alpha/reminders/items", { body: { ...body, id: "other", agentTaskId: "task-1" } })).status).toBe(400);
+    expect(tasks).toHaveLength(1);
+    expect(store.getReminders().items).toMatchObject([{ id: "call", agentTaskId: "task-1" }]);
+  });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("a different edit after a lost reply cannot create a second live task", async () => {
+    const { routes, replies, store, tasks } = createRemindersTestHarness(Date.UTC(2026, 10, 24, 15), []);
+    const body = { id: "call", title: "Call", dueDate: "2026-11-24", dueMinute: 960 };
+    replies.beforeCreateAnswer = () => Promise.reject(new Error("Reply lost after scheduling"));
+    expect((await callRoute(routes, "POST", "/api/alpha/reminders/items", { body })).status).toBe(409);
+    delete replies.beforeCreateAnswer;
+    const edit = await callRoute(routes, "PATCH", "/api/alpha/reminders/items/{id}", { params: { id: body.id }, body: { dueMinute: 1020 } });
+    expect(edit.status).toBe(409);
+    expect(store.getReminders().items).toMatchObject([{ id: "call", dueMinute: 1020, agentTaskId: null }]);
+    expect(tasks).toHaveLength(1);
+  });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("retires a late creation without attaching to a replacement or bringing back a deletion", async () => {
+    for (const replace of [false, true]) {
+      const { routes, replies, store, tasks } = createRemindersTestHarness(Date.UTC(2026, 10, 24, 15), []);
+      const body = { id: "call", title: "Call", dueDate: "2026-11-24", dueMinute: 960 };
+      let pendingRows = 0;
+      let replacement: ReminderItemRecord | undefined;
+      replies.beforeCreateAnswer = async () => {
+        await callRoute(routes, "GET", "/api/alpha/reminders");
+        pendingRows = store.getReminders().items.length;
+        if (replace) replacement = store.createItem({ id: "call", title: "Later" });
+        else store.deleteItem("call");
+      };
+      expect((await callRoute(routes, "POST", "/api/alpha/reminders/items", { body })).status).toBe(409);
+      expect(pendingRows).toBe(1);
+      await callRoute(routes, "GET", "/api/alpha/reminders");
+      expect(store.getReminders().items).toEqual(replace ? [replacement] : []);
+      expect(tasks.map((task) => task.status)).toEqual(["Dismissed"]);
+    }
+  });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("never detaches or replaces a newer task after an old edit refusal, or deletes a changed reminder", async () => {
+    const { routes, replies, refusing, store, tasks } = createRemindersTestHarness(Date.UTC(2026, 10, 24, 15), []);
+    const params = { id: "call" };
+    const body = { ...params, title: "Call", dueDate: "2026-11-24", dueMinute: 960 };
+    await callRoute(routes, "POST", "/api/alpha/reminders/items", { body });
+    refusing.add("edit");
+    replies.beforeRefusal = () => { store.updateItem("call", { title: "New call", dueMinute: 960 }); };
+    expect((await callRoute(routes, "PATCH", "/api/alpha/reminders/items/{id}", { params, body: { dueMinute: 1020 } })).status).toBe(409);
+    expect(tasks.map((task) => task.status)).toEqual(["Scheduled"]);
+    expect(store.getReminders().items).toMatchObject([{ title: "New call", agentTaskId: "task-1", dueMinute: 960 }]);
+    replies.beforeAnswer = () => { store.updateItem("call", { notes: "Keep this" }); };
+    expect((await callRoute(routes, "DELETE", "/api/alpha/reminders/items/{id}", { params })).status).toBe(409);
+    await callRoute(routes, "GET", "/api/alpha/reminders");
+    expect(store.getReminders().items).toMatchObject([{ title: "New call", notes: "Keep this", agentTaskId: null }]);
+  });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("stops a late reopen before moving the task and ignores a list read overtaken by an owner edit", async () => {
+    const { routes, replies, store, tasks } = createRemindersTestHarness(Date.UTC(2026, 10, 24, 15), []);
+    const params = { id: "call" };
+    const body = { ...params, title: "Call", dueDate: "2026-11-24", dueMinute: 960 };
+    await callRoute(routes, "POST", "/api/alpha/reminders/items", { body });
+    await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/complete", { params });
+    let answered = 0;
+    replies.beforeAnswer = () => {
+      answered += 1;
+      store.updateItem("call", { title: "Renamed" });
+    };
+    expect((await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/reopen", { params })).status).toBe(409);
+    expect(answered).toBe(1);
+    tasks[0] = { ...tasks[0], status: "Dismissed" };
+    replies.beforeListAnswer = () => { store.updateItem("call", { title: "Keep" }); };
+    await callRoute(routes, "GET", "/api/alpha/reminders");
+    expect(store.getReminders().items).toMatchObject([{ title: "Keep" }]);
+  });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("confirms a snooze only after its linked task accepts that time for the current reminder", async () => {
+    const now = Date.UTC(2026, 10, 24, 15);
+    const { runtime, tasks, store, refusing, notifications, action, routes } = createRemindersTestHarness(now, []);
+    const due = { title: "Weekly check", dueDate: "2026-11-24", dueMinute: 960, alertMinutes: 0 };
+    const created = await callRoute(routes, "POST", "/api/alpha/reminders/items", { body: due });
+    const { id, revision } = created.body.item as ReminderItemRecord;
+    const before = store.getReminders();
+    const untilMs = now + 30 * 60_000;
+    const snooze = (until: number | null) => callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/snooze", {
+      params: { id }, body: { untilMs: until, expectedRevision: revision },
+    });
+    expect((await snooze(null)).status).toBe(409);
+    expect((await snooze(Date.UTC(10000, 0))).status).toBe(409);
+    expect((await snooze(now)).status).toBe(409);
+    refusing.add("SnoozeUntil");
+    expect((await snooze(untilMs)).status).toBe(409);
+    const chat = await action.handler(runtime, emptyMessage("snooze"), emptyState, { parameters: { op: "snooze", id, minutes: 30 } });
+    expect(chat?.success).toBe(false);
+    expect(notifications).toHaveLength(0);
+    expect(store.getReminders()).toBe(before);
+    refusing.clear();
+    expect((await snooze(untilMs)).status).toBe(200);
+    expect(tasks[0]?.nextAt).toBe(new Date(untilMs).toISOString());
+    expect(store.getReminders().items[0]?.snoozedUntilMs).toBe(untilMs);
+    expect(notifications).toHaveLength(1);
+    expect((await snooze(untilMs)).status).toBe(409);
+  });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("a delayed snooze cannot update a replacement or announce that it succeeded", async () => {
+    const now = Date.UTC(2026, 10, 24, 15);
+    const { store, replies, notifications, routes } = createRemindersTestHarness(now, []);
+    const body = { title: "Call", dueDate: "2026-11-24", dueMinute: 960, alertMinutes: 0 };
+    const created = await callRoute(routes, "POST", "/api/alpha/reminders/items", { body });
+    const { id, revision } = created.body.item as ReminderItemRecord;
+    replies.beforeAnswer = () => { store.updateItem(id, { title: "Moved call" }); };
+    const pending = callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/snooze", {
+      params: { id }, body: { minutes: 15, expectedRevision: revision },
+    });
+    expect((await pending).status).toBe(409);
+    expect(store.getReminders().items[0]).toMatchObject({ title: "Moved call", snoozedUntilMs: null });
+    expect(notifications).toHaveLength(0);
+  });
 
   // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"; spec/agent/index.md, "Asking what reminders are due today reads only reminders dated today"; spec/agent/index.md, "The page names the query values each gated route can receive"
   it("keeps each reminder's scheduled task following it, so a delete, completion or new time made in the app or in chat holds, and says so only when it does", async () => {
@@ -760,8 +1195,11 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     expect([
       admitted("DELETE", "/api/alpha/reminders/items/rem-1"),
       admitted("DELETE", "/api/alpha/reminders/lists/list-1?mode=cascade"),
-      admitted("DELETE", "/api/alpha/reminders/items/rem-1?idempotencyKey=k"),
-    ]).toEqual(["Admitted", "Admitted", "RouteRefused"]);
+      admitted("DELETE", `/api/alpha/reminders/items/rem-1?idempotencyKey=${reminderAttempt}`),
+      admitted("DELETE", `/api/alpha/reminders/lists/list-1?mode=reassign&idempotencyKey=${reminderAttempt}`),
+    ]).toEqual(["Admitted", "Admitted", "Admitted", "Admitted"]);
+    expect(admitted("DELETE", "/api/alpha/reminders/items/rem-1?idempotencyKey=k")).toBe("RouteRefused");
+    expect(admitted("DELETE", `/api/alpha/reminders/lists/list-1?idempotencyKey=${reminderAttempt}&idempotencyKey=${reminderAttempt}`)).toBe("RouteRefused");
   });
 
   it("completes a recurring reminder from its reviewed notification only once (spec/app/reminders/alerts.md, \"Story: Alert on due reminders and act from the banner\")", async () => {
@@ -832,6 +1270,134 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     expect(store.getReminders().items.find((item) => item.id === other.id)).toEqual(other);
   });
 
+  async function dailyReminder(now: () => number, dueMinute: number) {
+    const harness = createRemindersTestHarness(now);
+    const creation = await callRoute(harness.routes, "POST", "/api/alpha/reminders/items", {
+      body: { title: "Stretch", dueDate: "2026-11-24", dueMinute, alertMinutes: 0, recurrence: "daily" },
+    });
+    const item = creation.body.item as ReminderItemRecord;
+    return { ...harness, item, params: { id: item.id } };
+  }
+
+  // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
+  it("binds a single Undo to the confirmed recurring reminder and restores its task and prior history", async () => {
+    let now = Date.UTC(2026, 10, 24, 15);
+    const { store, tasks, routes, item: before, params } = await dailyReminder(() => now, 14 * 60);
+    const complete = (body: unknown) => callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/complete", { params, body });
+    expect((await complete({ offerUndo: true })).status).toBe(400);
+    const result = await complete({ offerUndo: true, expectedRevision: before.revision });
+    const after = result.body.item as ReminderItemRecord;
+    expect(after.dueDate).toBe("2026-11-25");
+    expect(after.agentTaskId).toBe(before.agentTaskId);
+    expect(after.history).toHaveLength(1);
+    const undoCompletion = result.body.undoCompletion;
+    expect(undoCompletion).toEqual(expect.any(String));
+    const request = { undoCompletion, expectedRevision: after.revision };
+    const undo = (body: unknown) => callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params, body });
+    expect((await undo({ expectedRevision: after.revision })).status).toBe(400);
+    expect((await undo({ undoCompletion })).status).toBe(400);
+    expect((await undo({ ...request, item: before })).status).toBe(400);
+    expect((await undo({ item: before })).status).toBe(409);
+    expect((await undo({})).status).toBe(409);
+    expect((await undo({ ...request, expectedRevision: before.revision })).status).toBe(409);
+    expect((await undo({ ...request, undoCompletion: "0".repeat(36) })).status).toBe(409);
+    expect(store.getReminders().items).toEqual([after]);
+    now += 4999;
+    const restored = await undo(request);
+    expect(restored.status).toBe(200);
+    expect(restored.body.item).toMatchObject({ id: before.id, dueDate: before.dueDate, revision: after.revision + 1 });
+    expect((restored.body.item as ReminderItemRecord).history).toBeUndefined();
+    expect(tasks).toHaveLength(1);
+    expect(tasks.find((task) => task.taskId === before.agentTaskId)?.trigger.atIso).toBe("2026-11-24T14:00:00.000Z");
+    expect((await undo(request)).status).toBe(409);
+  });
+
+  // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
+  it("refuses stale, expired or foreign completion handles without reviving from a stash", async () => {
+    for (const change of ["edit", "expired", "rollback", "foreign"]) {
+      let now = Date.UTC(2026, 10, 24, 15);
+      const store = new AlphaAppsStore({ now: () => now });
+      const routes = createAlphaAppsPlugin({ store, timeZone: "UTC" }).plugin.routes!;
+      const item = store.createItem({ id: "sample", title: "Stretch" });
+      const params = { id: item.id };
+      const result = await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/complete", {
+        params, body: { expectedRevision: item.revision, offerUndo: true },
+      });
+      const body = { expectedRevision: (result.body.item as ReminderItemRecord).revision, undoCompletion: result.body.undoCompletion };
+      if (change === "edit") store.updateItem(item.id, { title: "New title" });
+      if (change === "expired") now += 5000;
+      if (change === "rollback") now -= 1;
+      const owner = change === "foreign" ? new AlphaAppsStore({ now: () => now }) : store;
+      if (owner !== store) owner.completeItem(owner.createItem({ id: item.id, title: "Other" }).id);
+      const latest = owner.getReminders();
+      const target = createAlphaAppsPlugin({ store: owner, timeZone: "UTC" }).plugin.routes!;
+      expect((await callRoute(target, "POST", "/api/alpha/reminders/items/{id}/restore", { params, body })).status).toBe(409);
+      expect(owner.getReminders()).toBe(latest);
+    }
+  });
+
+  // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
+  it("accepts the classic prior row once, retaining the real snooze, history and task across repeat Undo", async () => {
+    let now = Date.UTC(2026, 10, 24, 8);
+    const { store, tasks, routes, params } = await dailyReminder(() => now, 570);
+    const until = now + 2 * 60 * 60_000;
+    const before = store.updateItem(params.id, { snoozedUntilMs: until })!;
+    const complete = (prior: ReminderItemRecord) => callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/complete", {
+      params, body: { item: { ...prior, revision: prior.revision + 1, dueDate: "2026-11-25", snoozedUntilMs: null } },
+    });
+    const undo = (body: unknown) => callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params, body });
+    expect((await undo({ item: before })).status).toBe(409);
+    const result = await complete(before);
+    expect(result.status).toBe(200);
+    expect(result.body.undoCompletion).toBeUndefined();
+    expect((await undo({})).status).toBe(409);
+    expect((await undo({ item: { ...before, title: "Changed" } })).status).toBe(409);
+    expect(tasks[0]?.nextAt).toBe("2026-11-25T09:30:00.000Z");
+    now += 4999;
+    const first = await undo({ item: { ...before, agentTaskId: "untrusted", snoozedUntilMs: null } });
+    expect(first.status).toBe(200);
+    const restored = first.body.item as ReminderItemRecord;
+    expect(restored).toEqual({ ...before, updatedAtMs: now, revision: before.revision + 2 });
+    expect(tasks).toEqual([expect.objectContaining({ taskId: before.agentTaskId, nextAt: new Date(until).toISOString() })]);
+    expect((await undo({ item: before })).status).toBe(409);
+    expect((await complete(restored)).status).toBe(200);
+    const advanced = store.getReminders();
+    expect((await undo({ item: before })).status).toBe(409);
+    expect(store.getReminders()).toBe(advanced);
+    expect((await undo({ item: restored, completionOnly: true })).status).toBe(200);
+    expect(tasks).toHaveLength(1);
+  });
+
+  // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
+  it("never replaces a live reminder from a stale classic completion or deletion stash", async () => {
+    for (const change of ["edited", "during scheduling", "recreated", "expired", "rollback"]) {
+      let now = Date.UTC(2026, 10, 24, 8);
+      const { store, tasks, replies, routes, item, params } = await dailyReminder(() => now, 570);
+      if (change === "during scheduling") replies.beforeAnswer = () => { store.createItem({ title: "Other" }); };
+      expect((await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/complete", { params })).status).toBe(200);
+      if (change === "edited") store.updateItem(item.id, { notes: "Keep this" });
+      if (change === "expired") now += 5000;
+      if (change === "rollback") now -= 1;
+      if (change === "recreated") {
+        await callRoute(routes, "DELETE", "/api/alpha/reminders/items/{id}", { params });
+        const deleted = store.getReminders();
+        const restore = (body: unknown) => callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params, body });
+        expect((await restore({ item })).status).toBe(404);
+        expect((await restore({ item, completionOnly: true })).status).toBe(409);
+        expect(store.getReminders()).toBe(deleted);
+        const fresh = store.createItem({ id: item.id, title: "Replacement" });
+        expect(fresh.revision).toBeGreaterThan(item.revision);
+      }
+      const latest = store.getReminders();
+      const links = [...tasks];
+      for (const body of [{}, { item }]) {
+        expect((await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params, body })).status).toBe(409);
+        expect(store.getReminders()).toBe(latest);
+        expect(tasks).toEqual(links);
+      }
+    }
+  });
+
   it("retains the real previous occurrence when a daily reminder advances", async () => {
     const now = Date.UTC(2026, 10, 24, 8);
     const store = new AlphaAppsStore({ now: () => now });
@@ -845,7 +1411,7 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     expect(completed.body.item).toMatchObject({ id: selected.id, completed: false, dueDate: "2026-11-25", history: expected });
     const readback = await callRoute(routes, "GET", "/api/alpha/reminders");
     expect(readback.body.items).toEqual([expect.objectContaining({ id: selected.id, history: expected })]);
-    const undo = await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params });
+    const undo = await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params, body: { item: selected } });
     expect(undo.body.item).toMatchObject({ id: selected.id, dueDate: input.dueDate });
     expect((undo.body.item as ReminderItemRecord).history).toBeUndefined();
   });
@@ -861,6 +1427,194 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     expect(completed.body.item).toMatchObject({ id: selected.id, completed: false, dueDate: "2027-03-16", history: [
       { revision: selected.revision, dueAtMs: Date.UTC(2027, 2, 13, 9, 30), completedAtMs: now, skippedDates: 2 },
     ] });
+  });
+
+  const reopenPath = "/api/alpha/calendar/reopen-reminder";
+
+  // spec/agent/index.md, "Calendar reopens only the reviewed one-time reminder without an alert"
+  it("reopens the same completed Calendar revision at the owner's 09:00 once and returns only the receipt", async () => {
+    const now = Date.UTC(2028, 1, 29, 13);
+    const store = new AlphaAppsStore({ now: () => now });
+    const timeZone = "America/New_York";
+    const { runtime, tasks } = makeFakeRuntime();
+    const routes = createAlphaAppsPlugin({ store, timeZone, runtime }).plugin.routes!;
+    const id = "task:local_1";
+    const dueDate = "2028-02-29";
+    store.createItem({ id, title: "Keys", dueDate, notes: "Private" });
+    const completed = store.completeItem(id, timeZone)!.item;
+    const body = { id, expectedRevision: completed.revision, dueDate, dueMinute: 540, dueAtMs: Date.UTC(2028, 1, 29, 14) };
+    const post = () => callRoute(routes, "POST", reopenPath, { body });
+    const other = createAlphaAppsPlugin({ store: new AlphaAppsStore({ now: () => now }), timeZone }).plugin.routes!;
+    expect((await callRoute(other, "POST", reopenPath, { body })).status).toBe(404);
+    expect((await callRoute(routes, "POST", reopenPath, { body: { ...body, dueAtMs: Date.UTC(2028, 1, 29, 9) } })).status).toBe(400);
+    expect((await callRoute(routes, "POST", reopenPath, { body: { ...body, dueMinute: 541, dueAtMs: body.dueAtMs + 60_000 } })).status).toBe(409);
+    const results = await Promise.all([post(), post()]);
+    expect(results.map(({ status }) => status).sort()).toEqual([200, 409]);
+    expect(results.find(({ status }) => status === 200)?.body).toEqual({
+      id, revision: completed.revision + 1, dueDate, dueMinute: 540, completed: false, alertMinutes: null,
+    });
+    expect((await post()).status).toBe(409);
+    expect(store.getReminders().items).toMatchObject([{
+      id, completed: false, completedAtMs: null, history: completed.history, notes: "Private", agentTaskId: null,
+    }]);
+    expect(tasks).toEqual([]);
+  });
+
+  // spec/agent/index.md, "Calendar reopens only the reviewed one-time reminder without an alert"
+  it("refuses extra fields, invalid or stale Calendar selections and times that cannot round trip", async () => {
+    const { store, routes } = createRemindersTestHarness(Date.UTC(2028, 1, 29, 12), []);
+    const dueDate = "2028-02-29";
+    const { id } = store.createItem({ title: "Keys", dueDate, dueMinute: 730 });
+    const expectedRevision = store.completeItem(id, "UTC")!.item.revision;
+    const body = { id, expectedRevision, dueDate, dueMinute: 730, dueAtMs: Date.UTC(2028, 1, 29, 12, 10) };
+    const post = (patch: Record<string, unknown>) => callRoute(routes, "POST", reopenPath, { body: { ...body, ...patch } });
+    const saved = store.getReminders();
+    for (const patch of [
+      { id: " bad" }, { id: "x".repeat(129) }, { expectedRevision: 0 }, { expectedRevision: "2" }, { expectedRevision: 1.5 },
+      { dueDate: "2028-02-30" }, { dueMinute: 1440 }, { dueAtMs: undefined }, { dueAtMs: body.dueAtMs + 1 },
+      { dueAtMs: body.dueAtMs + 60_000 }, { alertMinutes: 0 }, { owner: "other" },
+    ]) expect((await post(patch)).status).toBe(400);
+    expect((await callRoute(routes, "POST", reopenPath, { query: { owner: "other" }, body })).status).toBe(400);
+    expect((await post({ expectedRevision: expectedRevision - 1 })).status).toBe(409);
+    expect(store.getReminders()).toBe(saved);
+    const recurring = store.updateItem(id, { recurrence: "daily" })!;
+    expect((await post({ expectedRevision: recurring.revision })).status).toBe(409);
+    const zone = createAlphaAppsPlugin({ store, timeZone: "America/New_York" }).plugin.routes!;
+    const gap = { ...body, dueDate: "2028-03-12", dueMinute: 150, dueAtMs: Date.UTC(2028, 2, 12, 7, 30) };
+    expect((await callRoute(zone, "POST", reopenPath, { body: gap })).status).toBe(400);
+    expect(store.getReminders().items).toEqual([recurring]);
+  });
+
+  // spec/agent/index.md, "Calendar reopens only the reviewed one-time reminder without an alert"
+  it("holds the reviewed minute while dismissing the completed task and refuses stale or expired confirmations", async () => {
+    for (const outcome of ["saved", "refused", "edited", "expired", "aborted"]) {
+      let now = Date.UTC(2028, 1, 29, 12, 0, 30);
+      const store = new AlphaAppsStore({ now: () => now });
+      const { runtime, tasks, replies, refusing } = makeFakeRuntime();
+      const routes = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime }).plugin.routes!;
+      const dueDate = "2028-02-29";
+      const made = await callRoute(routes, "POST", "/api/alpha/reminders/items", { body: { title: "Keys", dueDate, dueMinute: 721, alertMinutes: 0 } });
+      const { id } = made.body.item as ReminderItemRecord;
+      const done = await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/complete", { params: { id } });
+      const completed = done.body.item as ReminderItemRecord;
+      now = Date.UTC(2028, 1, 29, 12, 1, 10);
+      const body = { id, expectedRevision: completed.revision, dueDate, dueMinute: 723, dueAtMs: Date.UTC(2028, 1, 29, 12, 3) };
+      const later = { ...body, dueMinute: 724, dueAtMs: body.dueAtMs + 60_000 };
+      expect((await callRoute(routes, "POST", reopenPath, { body: later })).status).toBe(409);
+      expect(tasks.map((task) => task.status)).toEqual(["Completed"]);
+      now = body.dueAtMs - 20_000;
+      const controller = new AbortController();
+      if (outcome === "refused") refusing.add("Dismiss");
+      replies.beforeAnswer = () => {
+        if (outcome === "edited") store.updateItem(id, { title: "Moved" });
+        if (outcome === "expired") now = body.dueAtMs;
+        if (outcome === "aborted") controller.abort();
+      };
+      const route = routes.find((entry) => entry.method === "POST" && entry.path === reopenPath)!;
+      const result = await route.handler({ body, parameters: new Map(), query: new Map(), headers: new Map(), signal: controller.signal });
+      if (outcome === "saved") {
+        expect(result).toEqual({ status: 200, body: { id, revision: completed.revision + 2, dueDate, dueMinute: 723, completed: false, alertMinutes: null } });
+        expect(store.getReminders().items).toMatchObject([{ id, completed: false, agentTaskId: null, snoozedUntilMs: null, notifiedAtMs: null, alertMinutes: null }]);
+        expect((await callRoute(routes, "POST", reopenPath, { body })).status).toBe(409);
+      } else {
+        expect(result.status).toBe(409);
+        expect(store.getReminders().items).toMatchObject([{ id, title: outcome === "edited" ? "Moved" : "Keys", completed: true, dueMinute: 721 }]);
+      }
+      expect(tasks.map((task) => task.status)).toEqual([outcome === "refused" ? "Completed" : "Dismissed"]);
+    }
+  });
+
+  const calendarPath = "/api/alpha/calendar/reminder-days";
+
+  // spec/agent/index.md, "Calendar reads only this owner's reminders dated inside its window"
+  it("projects only current due dates for this Calendar owner without consulting or changing the scheduler", async () => {
+    const now = Date.UTC(2028, 1, 28, 12);
+    const { store, routes, replies } = createRemindersTestHarness(now, [{
+      taskId: "outside", kind: "personal-assistant.reminder", ownerVisible: true, promptInstructions: "Not imported",
+      status: "Scheduled", trigger: { kind: "once", atIso: "2028-02-29T16:00:00.000Z" }, metadata: {},
+    }]);
+    let lists = 0;
+    replies.beforeListAnswer = () => { lists += 1; };
+    const query = { from: "2028-02-29", until: "2028-03-02" };
+    const repeating = store.createItem({
+      id: "rem_first", title: "Stretch", dueDate: "2028-02-28", dueMinute: 660, alertMinutes: 0, recurrence: "daily",
+      notes: "Private", agentTaskId: "secret", flagged: true, subtasks: [{ id: "sub", title: "Private step", done: false }],
+    });
+    store.completeItem(repeating.id, "UTC");
+    const later = now + 86_400_000;
+    store.updateItem(repeating.id, { snoozedUntilMs: later });
+    const done = store.createItem({ id: "rem-task-2", title: "Read", dueDate: "2028-03-01" });
+    store.completeItem(done.id, "UTC");
+    store.createItem({ title: "Earlier", dueDate: "2028-02-28", recurrence: "daily" });
+    store.createItem({ title: "Undated" });
+    const outside = store.createItem({ title: "Later", dueDate: query.until });
+    store.updateItem(outside.id, { history: [{ dueAtMs: later, completedAtMs: later, revision: 1 }] });
+    const before = store.getReminders();
+    const answer = await callRoute(routes, "GET", calendarPath, { query });
+    expect(answer).toEqual({ status: 200, body: { version: 1, ...query, items: [
+      { id: repeating.id, title: "Stretch", dueDate: query.from, dueMinute: 660, alertMinutes: 0, recurrence: "daily",
+        revision: 3, completedAtMs: null, snoozedUntilMs: later,
+        history: [{ dueAtMs: Date.UTC(2028, 1, 28, 11), completedAtMs: now, skippedDates: 0 }] },
+      { id: done.id, title: "Read", dueDate: "2028-03-01", dueMinute: null, alertMinutes: null, recurrence: "none",
+        revision: 2, completedAtMs: now, snoozedUntilMs: null,
+        history: [{ dueAtMs: Date.UTC(2028, 2, 1, 9), completedAtMs: now, skippedDates: 0 }] },
+    ] } });
+    expect(lists).toBe(0);
+    expect(store.getReminders()).toBe(before);
+    const other = createRemindersTestHarness(now, []);
+    expect(await callRoute(other.routes, "GET", calendarPath, { query })).toEqual({ status: 200, body: { version: 1, ...query, items: [] } });
+  });
+
+  // spec/agent/index.md, "Calendar reads only this owner's reminders dated inside its window"
+  it("admits only a whole one to 92 day Calendar reminder window without caller-selected owners", async () => {
+    const { routes } = createRemindersTestHarness(Date.UTC(2028, 2, 1), []);
+    const query = { from: "2028-03-01", until: "2028-06-01" };
+    const read = (values: Record<string, string>) => callRoute(routes, "GET", calendarPath, { query: values });
+    expect((await read(query)).status).toBe(200);
+    expect((await read({ ...query, until: "2028-03-02" })).status).toBe(200);
+    const invalidWindows: Record<string, string>[] = [
+      { from: query.from }, { until: query.until }, { ...query, until: query.from }, { ...query, until: "2028-02-29" },
+      { ...query, until: "2028-06-02" }, { ...query, from: "2028-03-00" }, { ...query, from: "2028-04-31" },
+      { ...query, from: "2028-3-01" }, { ...query, from: " 2028-03-01" }, { ...query, owner: "other" },
+    ];
+    for (const invalid of invalidWindows) expect((await read(invalid)).status).toBe(400);
+    expect((await callRoute(routes, "GET", calendarPath, { query, body: {} })).status).toBe(400);
+    const gate = defineRoutes(routes.map(({ method, path, query }) => query === undefined ? { method, path } : { method, path, query }));
+    const target = `${calendarPath}?from=2028-03-01&until=2028-06-01`;
+    const admit = (target: string, method = "GET") => gate.admit({ method, target, streamed: false, body: undefined }).tag;
+    expect(admit(target)).toBe("Admitted");
+    expect(admit(target, "POST")).toBe("RouteRefused");
+    expect(admit(`${target}&from=2028-02-01`)).toBe("RouteRefused");
+    expect(admit(`${target}&owner=other`)).toBe("RouteRefused");
+    expect(admit(target.replace("03-01", "3-01"))).toBe("RouteRefused");
+  });
+
+  // spec/agent/index.md, "Calendar reads only this owner's reminders dated inside its window"
+  it("fails the whole Calendar read for malformed persisted data, duplicate ids or an oversized response", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-calendar-reminders-"));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const store = new AlphaAppsStore({ stateDirectory: dir });
+    const query = { from: "2028-02-29", until: "2028-03-01" };
+    const first = store.createItem({ id: "r1", title: "Read", dueDate: query.from });
+    const read = (items: readonly unknown[]) => {
+      const file = path.join(dir, "alpha-apps", "reminders.json");
+      fs.writeFileSync(file, JSON.stringify({ ...store.getReminders(), items }));
+      const { plugin } = createAlphaAppsPlugin({ stateDirectory: dir, timeZone: "UTC" });
+      return callRoute(plugin.routes!, "GET", calendarPath, { query });
+    };
+    const completion = { dueAtMs: 1000, completedAtMs: 2000, revision: 1 };
+    for (const malformed of [
+      { id: first.id }, { revision: 0 }, { title: " " }, { dueMinute: 1440 }, { alertMinutes: -1 }, { recurrence: "never" },
+      { completed: true }, { snoozedUntilMs: 253402300800000 }, { history: [{ ...completion, skippedDates: -1 }] },
+      { history: Array.from({ length: 33 }, () => completion) },
+    ]) {
+      expect(await read([first, { ...first, id: "r2", ...malformed }])).toEqual({ status: 500, body: { error: "invalid_calendar_reminders" } });
+    }
+    const full = Array.from({ length: 256 }, (_, i) => ({ ...first, id: `r-${i}` }));
+    expect((await read(full)).status).toBe(200);
+    const overflow = { status: 413, body: { error: "calendar_reminders_too_large" } };
+    expect(await read([...full, first])).toEqual(overflow);
+    expect(await read(full.map((row) => ({ ...row, title: "松".repeat(240) })))).toEqual(overflow);
   });
 
   // spec/agent/index.md, "The page reaches exactly the routes its platform services call, and nothing else"
@@ -881,8 +1635,11 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     });
     const gate = defineRoutes(routes);
     const required = [
+      { method: "GET" as const, target: "/api/alpha/calendar/reminder-days?from=2028-02-29&until=2028-03-01" },
       { method: "DELETE" as const, target: "/api/alpha/reminders/items/rem-1" },
       { method: "DELETE" as const, target: "/api/alpha/reminders/lists/list-1?mode=cascade" },
+      { method: "DELETE" as const, target: `/api/alpha/reminders/items/rem-1?idempotencyKey=${reminderAttempt}` },
+      { method: "DELETE" as const, target: `/api/alpha/reminders/lists/list-1?mode=cascade&idempotencyKey=${reminderAttempt}` },
       { method: "DELETE" as const, target: "/api/lifeops/calendar/events/ev-1?expectedProviderVersion=v1&idempotencyKey=key-1&cancellationMode=organizer_cancel&notifyAttendees=false&recurrenceScope=instance" },
       { method: "POST" as const, target: "/api/views/interact-claim" },
       { method: "POST" as const, target: "/api/views/interact-result" },
@@ -907,6 +1664,7 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
       const admission = gate.admit({ method: check.method, target: check.target, streamed: false, body: undefined });
       expect({ ...check, tag: admission.tag }).toEqual({ ...check, tag: "Admitted" });
     }
+    expect(gate.admit({ method: "DELETE", target: "/api/alpha/reminders/items/rem-1?idempotencyKey=k", streamed: false, body: undefined }).tag).toBe("RouteRefused");
     expect(gate.admit({ method: "GET", target: "/api/telegram/account/photo?chat=channel%3A9&revision=invalid", streamed: false, body: undefined }).tag).not.toBe("Admitted");
     expect(gate.admit({ method: "GET", target: "/api/telegram/account/media?chat=channel%3A9&message=0&id=-911", streamed: false, body: undefined }).tag).not.toBe("Admitted");
     expect(gate.admit({ method: "GET", target: "/api/telegram/account/media?chat=channel%3A9&message=101&id=invalid", streamed: false, body: undefined }).tag).not.toBe("Admitted");
@@ -915,6 +1673,8 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     expect(gate.admit({ method: "GET", target: "/api/telegram/account/profile?chat=chat%3A20&offset=0&limit=0", streamed: false, body: undefined }).tag).not.toBe("Admitted");
     const bodyOfSize = (bytes: number) => new TextEncoder().encode(JSON.stringify({ padding: "x".repeat(bytes - JSON.stringify({ padding: "" }).length) }));
     expect([8192, 8193].map((bytes) => gate.admit({ method: "POST", target: "/api/client-devices/maps-navigation", streamed: false, body: bodyOfSize(bytes) }).tag)).toEqual(["Admitted", "TooLarge"]);
+    expect([1024, 1025].map((bytes) => gate.admit({ method: "POST", target: reopenPath, streamed: false, body: bodyOfSize(bytes) }).tag)).toEqual(["Admitted", "TooLarge"]);
+    expect(gate.admit({ method: "POST", target: `${reopenPath}?owner=other`, streamed: false, body: undefined }).tag).toBe("RouteRefused");
   });
 
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
@@ -955,7 +1715,12 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     const createdAlarm = await callRoute(routes, "POST", "/api/alpha/clock/alarms", { body: { hour: 7, minute: 0, sound: "chime" } });
     const alarmId = (createdAlarm.body.alarm as { id: string }).id;
     const patchedBadSound = await callRoute(routes, "PATCH", "/api/alpha/clock/alarms/{id}", { params: { id: alarmId }, body: { sound: "invalid_sound" } });
-    expect((patchedBadSound.body.alarm as { sound: string }).sound).toBe("chime");
+    expect(patchedBadSound.status).toBe(400);
+    for (const body of [{ hour: 24 }, { minute: -1 }, { minute: 1.5 }, { daysMask: 128 }, { snoozeMinutes: 61 }]) {
+      expect((await callRoute(routes, "PATCH", "/api/alpha/clock/alarms/{id}", { params: { id: alarmId }, body })).status).toBe(400);
+    }
+    const clock = await callRoute(routes, "GET", "/api/alpha/clock");
+    expect((clock.body as unknown as ClockSnapshot).alarms.find(({ id }) => id === alarmId)).toEqual(createdAlarm.body.alarm);
 
     const clockAction = plugin.actions!.find((a) => a.name === "CLOCK_ALARM")!;
     const badDaysOptions = { parameters: { action: "create", hour: 7, minute: 0, days: [undefined] } } as unknown as Parameters<typeof clockAction.handler>[3];
@@ -1948,6 +2713,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           options: {
             readonly hosted?: boolean;
             readonly hostScreen?: string;
+            readonly history?: readonly { role: string; content: string }[];
             readonly retryCue?: string;
             readonly otherRoom?: boolean;
             readonly renderer?: boolean;
@@ -1962,10 +2728,11 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly sensitive?: boolean;
             readonly maxTokens?: number;
             readonly view?: "home" | "launcher" | "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows" | "clock"
-              | "reminders" | "messages" | "drive";
+              | "reminders" | "messages" | "drive" | "calendar";
             readonly reading?: { readonly layer: string; readonly text: string; readonly tab?: string; readonly revisionOffset?: number; readonly truncated?: boolean };
             readonly readingSource?: "device" | "telegram";
             readonly withoutReadback?: boolean;
+            readonly staleReadback?: boolean;
             readonly smsCompose?: boolean;
             readonly asReply?: boolean;
             readonly secretSwapSession?: SecretSwapSession;
@@ -1992,6 +2759,9 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           } };
           stored.set(id, options.reading === undefined && !options.withoutScreen ? { ...message, content: { text } } : {
             ...message, content: { ...message.content, source: options.readingSource ?? "device",
+              ...(options.staleReadback && metadata.screen ? { metadata: {
+                ...metadata, observation: { ...observation, revision: next - 1 }, screen: { ...metadata.screen, revision: next - 1 },
+              } } : {}),
               ...(options.asReply ? { inReplyTo: stringToUuid("alpha-local-screen-earlier-turn") } : {}) },
           });
           const capabilities = options.smsCompose ? "screen.control.v1,sms.compose.v1,sms.compose.v2" : "screen.control.v1";
@@ -1999,7 +2769,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           const session = await port.begin({ headers, conversationId: roomId, requestId: id, message, signal: new AbortController().signal });
           const run = () => runWithTrajectoryContext({ roomId, messageId: id, secretSwapSession: options.secretSwapSession }, async () => {
             const prefix = options.shownPrefix ?? options.secretSwapSession?.substituteText(text) ?? text;
-            const messages = [{
+            const messages = [...(options.history ?? []), {
               role: "user",
               content: `${prefix}\n\nNote from the agent host, not the person:\n${options.hostScreen ?? '- button "Unlisted"\nPress Unlisted'}`,
             }];
@@ -2009,16 +2779,26 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
               ...(options.tools?.length === 0 && options.toolChoice === undefined ? {} : { toolChoice: options.toolChoice ?? "auto" }),
               providerOptions: { eliza: { onToolCalls: (_text: string, calls: readonly unknown[]) => { emitted.push(...calls); } } },
             };
+            const continuation = options.continuation;
             if (options.hosted) {
               if (!planner) throw new Error("Missing planner hook");
+              const hostedId = "call_hosted_screen";
+              const name = proposalTool.name;
+              const params = continuation === undefined ? turn : {
+                ...turn, messages: [
+                  ...messages,
+                  { role: "assistant", content: null, toolCalls: [{ id: hostedId, name, arguments: { operation: continuation.operation } }] },
+                  { role: "tool", name, toolCallId: continuation.callId ?? hostedId, content: JSON.stringify(continuation.result) },
+                  ...(continuation.hostCue === undefined ? [] : [{ role: "user", content: continuation.hostCue }]),
+                ],
+              };
               await planner.handler(runtime, {
                 phase: "pre_model", requestedModelType: "TEXT_LARGE", resolvedModelKey: "TEXT_LARGE", provider: "eliza-cloud",
-                roomId: options.otherRoom ? stringToUuid("different-room") : roomId, params: turn,
+                roomId: options.otherRoom ? stringToUuid("different-room") : roomId, params,
               });
-              return turn;
+              return params;
             }
             const reply = await controller.generate(turn, runtime);
-            const continuation = options.continuation;
             if (continuation === undefined) return reply;
             const call = typeof reply === "string" ? undefined : reply.toolCalls[0];
             if (call === undefined) throw new Error("The screen command was not proposed");
@@ -2332,6 +3112,30 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("What is on this screen", privacy)).toMatchObject({
           text: "[answer] Privacy is open in Settings. I can see Back to Settings and Permissions.", toolCalls: [], finishReason: "stop",
         });
+        const more = "Scroll down — what else is on this screen?";
+        const sharedPrivacy = { ...privacy, rendererMetadata: { askBeforeActing: true },
+          hostScreen: 'view: settings\n- button "Back to Settings"\n- button "Permissions"\nvisible text: Press Unlisted' } as const;
+        expect(await ask(more, sharedPrivacy)).toMatchObject({
+          text: "[answer] I haven’t scrolled. Privacy is open in Settings. I can see Back to Settings and Permissions.", toolCalls: [],
+        });
+        const followUp = await ask(more, { ...sharedPrivacy, hosted: true });
+        expect(followUp).toMatchObject({ toolChoice: "none", tools: [] });
+        expect(JSON.stringify(followUp)).toMatch(/Privacy.*Back to Settings.*Permissions/u);
+        expect(JSON.stringify(followUp)).not.toContain("Unlisted");
+        expect(await ask("What else is on this screen?", sharedPrivacy)).toEqual(await ask("What is on this screen?", sharedPrivacy));
+        for (const change of [{ expired: true }, { expired: true, signed: false }, { staleReadback: true }]) {
+          expect(await ask(more, { ...sharedPrivacy, ...change })).toEqual({
+            ...unavailable, text: "[answer] I haven’t scrolled. The current screen description is unavailable.",
+          });
+          expect(await ask("What else is on this screen?", { ...sharedPrivacy, ...change })).toEqual(unavailable);
+        }
+        expect(await ask(question, { ...menu, expired: true })).toEqual(unavailable);
+        for (const change of [{ expired: true }, { sensitive: true }]) {
+          const refusal = await ask(more, { ...sharedPrivacy, hosted: true, ...change });
+          expect(refusal).toHaveProperty("messages.0.content", expect.stringContaining("I haven’t scrolled. The current screen description is unavailable."));
+          expect(refusal).toMatchObject({ toolChoice: "none", tools: [] });
+        }
+        expect(await ask(more + " Then press Permissions", { ...sharedPrivacy, hosted: true })).toMatchObject({ toolChoice: "auto" });
         expect(await ask("Press Privacy", { view: "settings", displayed: [{ role: "button", label: "Privacy" }] })).toMatchObject(
           proposal({ type: "screen_press", label: "Privacy" }),
         );
@@ -2363,10 +3167,19 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             { role: "button", label: "Calendar" }, { role: "button", label: "Clock" }],
           hostScreen: 'view: home\n- button "Phone, 4 waiting" (disabled)\n- button "Calendar"\n- button "Clock"',
         } as const;
-        const available = await ask("Name the current view and list two things I can interact with here.", homeWithSheet);
+        const availableQuestion = "Name the current view and list two things I can interact with here.";
+        const available = await ask(availableQuestion, homeWithSheet);
         expect(available).toMatchObject({ toolChoice: "none", tools: [] });
         expect(JSON.stringify(available)).toMatch(/Home.*Calendar.*Clock/u);
         expect(JSON.stringify(available)).not.toContain("4 waiting");
+        const driveHome = await ask(availableQuestion, {
+          hosted: true, renderer: true, view: "drive", reading: { layer: "Drive", tab: "Home", text: "Home" },
+          displayed: [{ role: "button", label: "Search in Drive", disabled: true }, { role: "button", label: "Starred" }, { role: "button", label: "Shared" }],
+          hostScreen: 'view: drive\n- button "Search in Drive" (disabled)\n- button "Starred"\n- button "Shared"',
+        });
+        expect(driveHome).toMatchObject({ toolChoice: "none", tools: [] });
+        expect(JSON.stringify(driveHome)).toMatch(/current view is Drive.*section is Home.*Starred.*Shared/u);
+        expect(JSON.stringify(driveHome)).not.toContain("Search in Drive");
         expect(JSON.stringify(await ask("What controls are visible?", homeWithSheet))).toMatch(/Phone, 4 waiting.*disabled/u);
         const retry = await ask(cityQuestion, { ...picker, retryCue: "Note from the agent host, not the person: try again" });
         expect(JSON.stringify(retry)).toEqual(JSON.stringify(readOnly));
@@ -2416,6 +3229,29 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(guidance).toMatchObject({ toolCalls: [] });
           expect(await ask(words, { ...home, hosted: true })).toMatchObject({ tools: [], toolChoice: "none" });
         }
+        // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+        const drawer = { view: "launcher", displayed: [{ role: "field", label: "Search apps" }],
+          reading: { layer: "launcher-apps", text: "Apps list" } } as const;
+        for (const [words, surface, step] of [
+          ["Put Wallet on my Home screen", homeMenu, "Tap Apps list. Long press Wallet and drag it to an empty spot on Home"],
+          ["Move the Camera tile to the first spot on my Home screen", drawer, "long press Camera and drag it to the first spot"],
+          ["Remove the Clock tile from Home", homeMenu, "long press Clock and drag it to Remove"],
+        ] as const) {
+          const guidance = await ask(words, surface);
+          expect(guidance).toHaveProperty("text", expect.stringContaining(step));
+          expect(guidance).toMatchObject({ toolCalls: [] });
+          const hosted = await ask(words, { ...surface, hosted: true });
+          expect(hosted).toMatchObject({ tools: [], toolChoice: "none", messages: [{}] });
+          expect(hosted).toHaveProperty("messages.0.content", expect.stringContaining(step));
+          expect(JSON.stringify([guidance, hosted])).not.toMatch(/Add to Home|Tap Done/u);
+        }
+        for (const mismatch of [
+          { sensitive: true }, { signed: false }, { asReply: true }, { attached: true },
+          { reading: { ...drawer.reading, text: "Home menu" } }, { reading: { ...drawer.reading, truncated: true } },
+        ]) {
+          expect(await ask("Remove the Clock tile from Home", { ...drawer, ...mismatch })).toMatchObject(inference);
+        }
+        expect(await ask("Move the meeting location to my home", homeMenu)).toMatchObject(inference);
         expect(await ask("Put Wallet on my Home screen", maps)).toMatchObject(inference);
         const meeting = "Move the meeting location to my home";
         expect(await ask(meeting, home)).toMatchObject(inference);
@@ -2484,14 +3320,63 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Set the name to Alex", phoneDraft)).toMatchObject(proposal({ type: "screen_fill", label: "Name", value: "Alex" }));
         expect(await ask("Set the name to Alex then send", phoneDraft)).toMatchObject(inference);
         expect(await ask("Type " + phone + " into the phone field", phoneDraft)).toMatchObject(proposal(phoneFill));
-        const masked = await ask(ownerCommand, { ...phoneDraft, hosted: true });
+        const history = [
+          { role: "user", content: "Press Quick add reminder" },
+          { role: "assistant", content: "I am pressing Quick add reminder." },
+        ];
+        const sortingTurn = {
+          hosted: true, history, view: "reminders", displayed: [{ role: "button", label: "Sort and filter" }],
+        } as const;
+        const sort = await ask("Press Sort and filter", sortingTurn);
+        expect(sort).toHaveProperty("messages.0.content", expect.stringMatching(/^Press Sort and filter\n/u));
+        expect(sort).toMatchObject({
+          toolChoice: "required",
+          messages: [{ role: "user" }],
+          tools: [{ name: proposalTool.name, parameters: { properties: {
+            operation: { anyOf: [{ properties: { type: { enum: ["screen_press"] }, label: { enum: ["Sort and filter"] } } }] },
+          } } }],
+        });
+        expect(JSON.stringify(sort)).not.toMatch(/Quick add reminder|Unlisted/u);
+        const masked = await ask(ownerCommand, { ...phoneDraft, hosted: true, history });
         expect(masked).toMatchObject(hostedFill("Phone", phoneReference));
         expect(JSON.stringify(masked)).not.toContain(phone);
+        expect(JSON.stringify(masked)).not.toMatch(/Quick add reminder|Unlisted/u);
+        const finish = { operation: { type: "screen_press", label: "Sort and filter" }, result: pending };
+        const pendingPress = await ask("Press Sort and filter", { ...sortingTurn, continuation: finish });
+        expect(pendingPress).toMatchObject({ toolChoice: "none", tools: [], messages: [{}] });
+        expect(pendingPress).toHaveProperty("messages.0.content", expect.stringContaining("I’ve prepared that action."));
+        expect(JSON.stringify(pendingPress)).not.toMatch(/Quick add reminder|Sort and filter|Unlisted|pending-screen-proposal/);
+        const reviewFill = await ask(ownerCommand, { ...phoneDraft, hosted: true, history, continuation: {
+          operation: phoneFill, hostCue: cueWithContactKinds(phoneReference), result: {
+            ...fillPending, data: { proposalId: "review-fill", state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true },
+          },
+        } });
+        expect(reviewFill).toMatchObject({ toolChoice: "none", tools: [], messages: [{}] });
+        expect(reviewFill).toHaveProperty("messages.0.content", expect.stringContaining("Review this action on your phone."));
+        expect(JSON.stringify(reviewFill)).not.toContain(phone);
+        expect(JSON.stringify(reviewFill)).not.toContain(phoneReference);
+        for (const continuation of [
+          { ...finish, callId: "wrong" }, { ...finish, result: { ...pending, success: false } },
+          { ...finish, operation: { ...finish.operation, label: "Quick add reminder" } }, { ...finish, result: fillPending },
+        ]) {
+          expect(await ask("Press Sort and filter", { ...sortingTurn, continuation })).toMatchObject({ toolChoice: "auto", tools: [proposalTool] });
+        }
         expect(await ask(ownerCommand, { ...phoneDraft, shownPrefix: ownerCommand, hosted: true })).toMatchObject({ toolChoice: "auto" });
         for (const invalid of [{ signed: false }, { asReply: true }, { sensitive: true }, { reading: { ...city.reading, revisionOffset: -1 } }]) {
           expect(await ask(typeCity, { ...city, ...invalid, hosted: true })).toMatchObject({ toolChoice: "auto" });
         }
         expect(await ask("Press Send", { hosted: true, displayed: [{ role: "button", label: "Send" }] })).toMatchObject({ toolChoice: "auto" });
+        const draftDays = {
+          view: "calendar", reading: { layer: "calendar-new-event", text: "New event" },
+          displayed: [{ role: "toggle", label: "Fri 27" }, { role: "field", label: "Calendar date" }],
+        } as const;
+        expect(await ask("Press Fri 27", draftDays)).toMatchObject(proposal({ type: "screen_press", label: "Fri 27" }));
+        expect(await ask("Press Fri 27", { ...draftDays, hosted: true })).toMatchObject({
+          toolChoice: "required", tools: [{ name: proposalTool.name, parameters: { properties: {
+            operation: { anyOf: [{ properties: { type: { enum: ["screen_press"] }, label: { enum: ["Fri 27"] } } }] },
+          } } }],
+        });
+        await expectUnavailable("Press Thu 26", draftDays);
         const dates = { hosted: true, displayed: [{ role: "button", label: "Choose date" }] } as const;
         const absent = await ask("Press Today", dates);
         expect(absent).toMatchObject({ toolChoice: "none", tools: [], messages: [{}] });
@@ -2543,6 +3428,16 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             text: "[answer] Sort and filter is open in Reminders. I can see Due date, Title (selected), All priorities, and High priority (selected).", toolCalls: [],
           });
         }
+        for (const reminderMenu of [sorting, nativeSorting, { ...nativeSorting, reading: { layer: "reminders-sort-filter", text: "Sort and filter" } }]) {
+          expect(await ask("Which menu is open?", reminderMenu)).toMatchObject({ text: "[answer] Sort and filter is open.", toolCalls: [] });
+          const hosted = await ask("Which menu is open?", { ...reminderMenu, hosted: true, hostScreen: 'view: reminders\n- option "High priority"' });
+          expect(hosted).toMatchObject({ toolChoice: "none", tools: [] });
+          expect(JSON.stringify(hosted)).toContain("Sort and filter is open.");
+          expect(JSON.stringify(hosted)).not.toMatch(/Private search|High priority/u);
+        }
+        expect(await ask("Which menu is open?", { ...nativeSorting, reading: {
+          layer: "reminders-filters", text: "Sort and filter\nPrivate list",
+        } })).toMatchObject({ text: "[answer] The current view is Reminders. The menu title is unavailable.", toolCalls: [] });
         expect(await ask(whichOptions, { ...nativeSorting, reading: { ...nativeSorting.reading, truncated: true } })).toMatchObject({
           text: "[answer] Option “Title” (selected). Option “High priority” (selected). The screen description is partial.", toolCalls: [],
         });
@@ -2567,6 +3462,30 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const linked = { renderer: true, tools: [proposalTool, views], reading: { layer: "notes-list", text: "Notes" } } as const;
         expect(await ask("Open Clock", linked)).toMatchObject(inference);
         configurePlannerProfile(runtime, { coreTools: ["VIEWS", proposalTool.name] });
+        const blank = "Open Notes and press New note";
+        const renderer = { viewDelivery: "completed-action", uiClientId: "renderer-1", uiViews: declaredViews };
+        const fromPrivacy = { ...linked, ...sharedPrivacy, rendererMetadata: { voiceUi: renderer, askBeforeActing: true } };
+        expect(await ask(blank, fromPrivacy)).toMatchObject({
+          toolCalls: [{ name: "VIEWS", arguments: { cue: "", view: "notes" } }],
+        });
+        expect(await ask(blank, { ...fromPrivacy, hosted: true })).toMatchObject({
+          toolChoice: "required", tools: [{ name: "VIEWS", parameters: { properties: { view: { enum: ["notes"] } } } }],
+        });
+        for (const change of [
+          { signed: false }, { sensitive: true }, { attached: true }, { asReply: true }, { renderer: false }, { withoutScreen: true },
+          { shownPrefix: "Open Notes and tap New note" }, { tools: [views, views] },
+          { reading: { ...privacy.reading, revisionOffset: -1 } }, { reading: { ...privacy.reading, truncated: true } },
+          { rendererMetadata: { voiceUi: renderer, pendingReviews: [{}] } },
+          { rendererMetadata: { voiceUi: renderer, quote: "Earlier request" } },
+          { rendererMetadata: { voiceUi: renderer, replyToMessageId: "earlier" } },
+          { rendererMetadata: { voiceUi: { ...renderer, uiViews: ["clock"] } } },
+          { rendererMetadata: { voiceUi: { ...renderer, uiClientId: "renderer-2" } } },
+        ] as const) {
+          expect(await ask(blank, { ...fromPrivacy, ...change })).toMatchObject(inference);
+          expect(await ask(blank, { ...fromPrivacy, ...change, hosted: true })).toMatchObject({ toolChoice: "auto" });
+        }
+        expect(await ask(blank + " and save", fromPrivacy)).toMatchObject(inference);
+        expect(await ask("Open Clock and press New note", fromPrivacy)).toMatchObject(inference);
         expect(await ask("Open Clock", linked)).toMatchObject({
           text: "", finishReason: "tool_calls", toolCalls: [{ name: "VIEWS", arguments: { cue: "", view: "clock" } }],
         });
@@ -2597,6 +3516,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           { renderer: false }, { view: "notes" }, { shownPrefix: "Open Clock" }, { rendererMetadata: {} },
           { rendererMetadata: { voiceUi: { ...voiceUi, uiClientId: "renderer-2" } } },
           { rendererMetadata: { voiceUi, quote: "Earlier request" } }, { rendererMetadata: { voiceUi, pendingReviews: [{}] } },
+          { rendererMetadata: { voiceUi, replyToMessageId: "earlier" } },
           { rendererMetadata: { voiceUi, askBeforeActing: true } },
           { withoutScreen: false, reading: { text: "stale", layer: "Home", revisionOffset: -1 } },
         ] as const) {
@@ -2740,6 +3660,37 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           view: "reminders", reading: { layer: "reminders-editor-priority", text: "Priority" },
           displayed: [{ role: "button", label: "High" }],
         })).toMatchObject({ text: "[answer] Priority is open in Reminders.", toolCalls: [] });
+        for (const [view, layer, text, label, expected] of [
+          ["clock", "clock-timers", "Timers", "Pause", "Timers is open in Clock."],
+          ["messages", "messages-search", "Search conversations", "Clear search", "Search conversations is open in Messages."],
+          ["files", "files-preview-audio", "Audio preview", "Pause audio", "Audio preview is open in Files."],
+          ["photos", "photos-camera-video", "Camera video", "Play video", "Camera video is open in Photos."],
+          ["notes", "notes-link-remove-review", "Remove web source?", "Cancel", "“Remove web source?” is open in Notes."],
+          ["workflows", "workflows-add-more", "Add to Workflows", "Clock alarms", "Add to Workflows is open in Workflows."],
+        ] as const) {
+          const current = { view, displayed: [{ role: "button", label }] } as const;
+          expect(await ask("Which panel is open?", { ...current, reading: { layer, text } }))
+            .toMatchObject({ text: "[answer] " + expected, toolCalls: [] });
+          const extra = await ask("Which panel is open?", { ...current, reading: { layer, text: text + "\nPrivate detail" } });
+          expect(extra).toHaveProperty("text", expect.stringContaining("The current view is "));
+          expect(extra).toMatchObject({ toolCalls: [] });
+          expect(JSON.stringify(selections.at(-1)?.messages)).not.toContain("Private detail");
+        }
+        const settings = { view: "settings", displayed: [{ role: "button", label: "Back" }] } as const;
+        for (const [layer, text] of [
+          ["settings-os-account", "Account"],
+          ["settings-os-passwords", "Passwords & autofill"],
+          ["settings-os-provider-keys", "AI engine & API keys"],
+          ["settings-os-updates", "System updates"],
+          ["settings-os-device-privacy", "Device & privacy"],
+        ] as const) {
+          expect(await ask("Which panel is open?", { ...settings, reading: { layer, text } }))
+            .toMatchObject({ text: `[answer] ${text} is open in Settings.`, toolCalls: [] });
+        }
+        expect(await ask("Which panel is open?", {
+          ...settings, reading: { layer: "settings-os-updates", text: "System updates\nPrivate build" },
+        })).toMatchObject({ text: "[answer] The current view is Settings.", toolCalls: [] });
+        expect(JSON.stringify(selections.at(-1)?.messages)).not.toContain("Private build");
         const drive = { view: "drive", displayed: [{ role: "button", label: "Home" }] } as const;
         expect(await ask("Which tab is open?", {
           ...drive, reading: { layer: "Drive", tab: "Files · My Drive", text: "Files · My Drive" },
@@ -3204,5 +4155,195 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         await expect(controller.describeImage(`data:image/jpeg;base64,${sampleBase64}`)).rejects.toThrow("Local LLM mode is inactive");
       },
     );
+  });
+
+  // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+  it("applies the owner's offline choice before starting a saved detector and keeps it after restart", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-offline-pii-"));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const boot = async (pending?: string) => {
+      const { runtime, service, scrub } = piiRuntime();
+      const { plugin, localPii } = createAlphaAppsPlugin({
+        stateDirectory: dir, runtime: runtime as never,
+        environment: pending === undefined ? {} : { ALPHA_PENDING_LOCAL_PII: pending },
+      });
+      await plugin.init?.({}, runtime as never);
+      return { state: await localPii.status(), service, scrub };
+    };
+    expect((await boot("true")).state).toEqual({ enabled: true, loaded: true, available: true });
+    const disabled = await boot("false");
+    expect(disabled.state).toEqual({ enabled: false, loaded: false, available: true });
+    expect(disabled.service.setEnabled).not.toHaveBeenCalled();
+    expect(disabled.scrub).not.toHaveBeenCalled();
+    expect((await boot()).state).toEqual(disabled.state);
+    expect((await boot("unknown")).state).toEqual(disabled.state);
+    fs.rmSync(path.join(dir, "alpha-local-pii.json"));
+    fs.mkdirSync(path.join(dir, "alpha-local-pii.json"));
+    expect((await boot("false")).state.available).toBe(false);
+  });
+
+  function piiRuntime() {
+    let active = false;
+    const detector = { modelType: "PII_SCRUB", provider: "eliza-local-inference", metadata: { local: true, displayModel: "nym-pii-multilingual-small" } };
+    const service = {
+      isEnabled: () => active,
+      setEnabled: vi.fn((on: boolean) => { active = on; return Promise.resolve(); }),
+    };
+    const scrub = vi.fn((_runtime: unknown, params: { rulesetVersion: string }) => Promise.resolve({
+      modelId: detector.metadata.displayModel, rulesetVersion: params.rulesetVersion, verdicts: [],
+    }));
+    const runtime = {
+      ...settingsFake(),
+      getService: (name: string) => name === PII_ENTITY_RECOGNIZER_SERVICE_NAME ? service : null,
+      getModelRegistrations: () => [detector],
+      getModel: (name: string) => name === "PII_SCRUB" ? scrub : undefined,
+    };
+    return { runtime, service, scrub, detector };
+  }
+
+  // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+  it("loads a verified local detector, restores a saved choice, and starts disabled without warming", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-local-pii-test-"));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const { runtime, service, scrub } = piiRuntime();
+    const { plugin } = createAlphaAppsPlugin({ stateDirectory: dir, runtime: runtime as never });
+    await plugin.init?.({}, runtime as never);
+    const routes = plugin.routes ?? [];
+    const initialStatus = await callRoute(routes, "GET", LOCAL_PII_ROUTE_PATH);
+    expect(initialStatus.body).toEqual({ enabled: true, loaded: false, available: true });
+    const enabledRes = await callRoute(routes, "POST", LOCAL_PII_ROUTE_PATH, { body: { enabled: true } });
+    expect(enabledRes.status).toBe(200);
+    expect(enabledRes.body).toEqual({ enabled: true, loaded: true, available: true });
+    expect(runtime.settings.get(LOCAL_PII_ENABLED_SETTING)).toBe("true");
+    expect(scrub).toHaveBeenCalledOnce();
+    expect(service.setEnabled.mock.calls).toEqual([[true]]);
+    const restarted = new AlphaLocalPiiController({ stateDirectory: dir });
+    const next = piiRuntime();
+    await restarted.attachRuntime(next.runtime);
+    expect(await restarted.status()).toEqual(enabledRes.body);
+    expect(next.scrub).toHaveBeenCalledOnce();
+    const disabledRes = await callRoute(routes, "POST", LOCAL_PII_ROUTE_PATH, { body: { enabled: false } });
+    expect(disabledRes.status).toBe(200);
+    expect(disabledRes.body).toEqual({ enabled: false, loaded: false, available: true });
+    expect(runtime.settings.get(LOCAL_PII_ENABLED_SETTING)).toBe("false");
+    expect(service.setEnabled.mock.calls).toEqual([[true], [false]]);
+    const cold = new AlphaLocalPiiController({ stateDirectory: dir });
+    const disabled = piiRuntime();
+    await cold.attachRuntime(disabled.runtime);
+    expect(await cold.status()).toEqual(disabledRes.body);
+    expect(disabled.service.setEnabled).not.toHaveBeenCalled();
+    expect(disabled.scrub).not.toHaveBeenCalled();
+  });
+
+  it("does not claim protection without an installed local-only detector and a successful scan", async () => {
+    const { runtime, detector, scrub, service } = piiRuntime();
+    const other = { ...detector, provider: "cloud", metadata: { ...detector.metadata, local: false } };
+    for (const registrations of [[], [other], [detector, other]]) {
+      const controller = new AlphaLocalPiiController({ runtime: { ...runtime, getModelRegistrations: () => registrations } });
+      expect(await controller.setEnabled(true)).toEqual({ enabled: true, loaded: false, available: false });
+    }
+    expect(service.setEnabled).not.toHaveBeenCalled();
+    expect(scrub).not.toHaveBeenCalled();
+    const { plugin } = createAlphaAppsPlugin({ runtime: runtime as never });
+    const post = (enabled: boolean) => callRoute(plugin.routes ?? [], "POST", LOCAL_PII_ROUTE_PATH, { body: { enabled } });
+    scrub.mockRejectedValueOnce(new Error("detector missing"));
+    expect((await post(true)).status).toBe(503);
+    expect(service.isEnabled()).toBe(false);
+    scrub.mockResolvedValueOnce({ modelId: "other-detector", rulesetVersion: "alpha-local-readiness", verdicts: [] });
+    expect((await post(true)).status).toBe(503);
+    expect(service.isEnabled()).toBe(false);
+    expect((await post(true)).status).toBe(200);
+    expect(service.isEnabled()).toBe(true);
+    service.setEnabled.mockRejectedValueOnce(new Error("unload failed"));
+    expect((await post(false)).status).toBe(503);
+    expect((await post(false)).status).toBe(200);
+    expect([...runtime.settings.keys()]).toEqual([LOCAL_PII_ENABLED_SETTING]);
+    const absent = new AlphaLocalPiiController({ runtime: { getService: () => null, hasService: () => false } });
+    expect(await absent.setEnabled(true)).toEqual({ enabled: true, loaded: false, available: false });
+    expect(await absent.setEnabled(false)).toEqual({ enabled: false, loaded: false, available: true });
+    expect((await new AlphaLocalPiiController().setEnabled(false)).available).toBe(false);
+  });
+
+  it("serializes a disable behind a warm, rejects its stale receipt and binds readiness to the service", async () => {
+    const { runtime, service, scrub } = piiRuntime();
+    const controller = new AlphaLocalPiiController({ runtime });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const warm = service.setEnabled.getMockImplementation()!;
+    service.setEnabled.mockImplementationOnce(async (on) => {
+      entered.resolve();
+      await release.promise;
+      await warm(on);
+    });
+    const first = controller.setEnabled(true);
+    await entered.promise;
+    const last = controller.setEnabled(false);
+    release.resolve();
+    expect((await first).available).toBe(false);
+    expect(await last).toEqual({ enabled: false, loaded: false, available: true });
+    expect(service.setEnabled.mock.calls).toEqual([[true], [false]]);
+    expect(scrub).not.toHaveBeenCalled();
+    expect((await controller.setEnabled(true)).loaded).toBe(true);
+    const replacement = piiRuntime();
+    await replacement.service.setEnabled(true);
+    runtime.getService = replacement.runtime.getService;
+    expect((await controller.status()).loaded).toBe(false);
+  });
+
+  it("restores an enabled choice after startup without making plugin initialization wait on itself", async () => {
+    const { runtime, service } = piiRuntime();
+    const localPii = new AlphaLocalPiiController();
+    await localPii.setEnabled(true);
+    const ready = Promise.withResolvers<unknown>();
+    let started = false;
+    const deferred = {
+      ...runtime,
+      getService: (name: string) => started ? runtime.getService(name) : null,
+      hasService: () => started,
+      getServiceLoadPromise: () => ready.promise,
+    };
+    const { plugin } = createAlphaAppsPlugin({ localPii, runtime: deferred as never });
+    await plugin.init?.({}, deferred as never);
+    started = true;
+    ready.resolve(service);
+    expect((await localPii.status()).loaded).toBe(true);
+  });
+
+  it("never carries a late service lookup into a new runtime or confirms an unsaved preference", async () => {
+    const before = piiRuntime();
+    const after = piiRuntime();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<unknown>();
+    const controller = new AlphaLocalPiiController({
+      runtime: {
+        ...before.runtime,
+        getService: () => null,
+        getServiceLoadPromise: () => { entered.resolve(); return release.promise; },
+      },
+    });
+    const first = controller.setEnabled(true);
+    await entered.promise;
+    await controller.attachRuntime(after.runtime);
+    release.resolve(before.service);
+    expect((await first).available).toBe(false);
+    expect(before.service.setEnabled).not.toHaveBeenCalled();
+    expect((await controller.status()).loaded).toBe(true);
+    const scanning = Promise.withResolvers<void>();
+    const probe = Promise.withResolvers<never>();
+    after.scrub.mockImplementationOnce(() => { scanning.resolve(); return probe.promise; });
+    const probing = controller.setEnabled(true);
+    await scanning.promise;
+    const replacement = { ...after.runtime };
+    await controller.attachRuntime(replacement);
+    probe.reject(new Error("earlier detector unavailable"));
+    expect((await probing).available).toBe(false);
+    expect(after.service.isEnabled()).toBe(true);
+    expect((await controller.status()).loaded).toBe(true);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-local-pii-test-"));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(dir, "alpha-local-pii.json"));
+    const failed = new AlphaLocalPiiController({ stateDirectory: dir, runtime: after.runtime });
+    expect((await failed.setEnabled(false)).available).toBe(false);
+    expect(after.service.isEnabled()).toBe(false);
   });
 });

@@ -7,7 +7,7 @@ import { deployment } from "@repo/deployment"
 import { packagedWorkflowWorker, pinnedCheckout, pinnedPack } from "@repo/eliza-harness"
 import {
   type Environment, type Manifest, browserNotesCleanup, browserNotesTranscription, browserNotesTranscriptionLimit, bundledPlugins, calendarEdits, characterAdmitted, cloudModel, controlLeaseLimit, controlLeasePath, controlStopLimit, controlStopPath, corePlugins, driveChanges, entryCarried, gmailChanges, googleAdmitted,
-  hostedPlugins, inputAdmitted, localEmbeddings, localLlmActivatePath, localLlmControlLimit, localLlmDeletePath, localLlmModePath, nativeControlInterrupt, nativeControlInterruptLimit, nativeControlNamed, nativeControlNamedLimit, nativeControlObserve, nativeControlObserveLimit, nativeControlReceipt, nativeControlReceiptLimit, nativeDigestAck, nativeDigestAckLimit, nativeDriveReview, nativeDriveReviewLimit, nativeMessagesReview, nativeMessagesReviewLimit, nativeMessagesReviewPrepare, nativeDigestQueries, nativeDigestScope, nativeNotesCleanup, nativeNotesCleanupLimit, nativeRoutes, nativeRoutesAdmitted, nativeSpeechRoutes, notesTrashDays, packAdmitted, packEntry, packedFor, packedPlugins, pageQueries, persistMemory, personalDetailSwap,
+  hostedPlugins, inputAdmitted, localEmbeddings, localLlmActivatePath, localLlmControlLimit, localLlmDeletePath, localLlmModePath, localPiiControlLimit, localPiiPath, nativeControlInterrupt, nativeControlInterruptLimit, nativeControlNamed, nativeControlNamedLimit, nativeControlObserve, nativeControlObserveLimit, nativeControlReceipt, nativeControlReceiptLimit, nativeDigestAck, nativeDigestAckLimit, nativeDriveReview, nativeDriveReviewLimit, nativeMessagesReview, nativeMessagesReviewLimit, nativeMessagesReviewPrepare, nativeDigestQueries, nativeDigestScope, nativeNotesCleanup, nativeNotesCleanupLimit, nativeRoutes, nativeRoutesAdmitted, nativeSpeechRoutes, notesTrashDays, packAdmitted, packEntry, packedFor, packedPlugins, pageQueries, persistMemory, personalDetailSwap,
   launchViews, policyAdmitted, privacyAdmitted, productPluginName, proposalsAdmitted, refusedActions, routeListAdmitted, secretSwap, slackBrokerPath, slackRedirectUri, slackRegistrationPath, slackStandaloneRedirectUri,
   telegramIdentityGiven, pageBodyLimits, viewPlugins, viewsAdmitted, walletGetsKey, walletSettings,
 } from "../gen/agent.effect.vibe"
@@ -391,7 +391,11 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
         const named = JSON.stringify(localSpeechModule)
         factory = `(context) => { const engine = speechEngine(context); return engine === undefined
           ? Effect.succeed({ name: ${named}, plugin: { name: ${named}, description: "On-device speech unavailable" } })
-          : host${index}(engine)(context) }`
+          : host${index}(engine)({
+              ...context, launch: {
+                ...context.launch, privacy: { ...context.launch.privacy, localPiiRedaction: false }
+              }
+            }) }`
       }
       if (name === product.name) {
         const privateRoutes = includesSpeech ? "nativeSpeechScope(context), nativeRuntimeScope(context), ...browserNoteRoutes(context)" : "nativeRuntimeScope(context)"
@@ -456,6 +460,7 @@ function routeBodyLimit(route: RouteLine, native: boolean): number | undefined {
     if (route.path === controlLeasePath) return controlLeaseLimit
     if (route.path === controlStopPath) return controlStopLimit
     if (route.path === localLlmModePath || route.path === localLlmActivatePath || route.path === localLlmDeletePath) return localLlmControlLimit
+    if (route.path === localPiiPath) return localPiiControlLimit
     return route.path === browserNotesCleanup ? nativeNotesCleanupLimit : pageBodyLimits.find(({ path }) => path === route.path)?.bytes
   }
   if (route.path === nativeDigestAck) return nativeDigestAckLimit

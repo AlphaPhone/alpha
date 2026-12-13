@@ -25,7 +25,7 @@ import { navigated } from "../src/maps/relay.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
 import { cloudPlace, cloudRoute, gallery, harbour, move, speech } from "./fakes/maps.ts";
-import { scene } from "./fakes/scene.ts";
+import { alphaImage, scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import { submitTyped } from "./review-support.tsx";
 
@@ -307,6 +307,114 @@ describe("Maps on a phone", () => {
     const log = () => document.querySelector("section[aria-label='Ask Alpha'] [role=log]")?.textContent ?? "";
     await drawn(() => vi.waitFor(() => expect(log()).toContain(prompt)));
     expect([log().includes("“coffee shop” near you"), document.querySelector("section[aria-label=Maps]"), world.maps.asked]).toEqual([true, null, []]);
+  });
+
+  it("Refuses mismatched Cloud places before they reach the map or saved places (spec/app/maps/connection.md, \"Google's content is drawn only on Google's own map, whose only credit is the Google Maps badge\"; spec/app/maps/index.md, \"Only the newest search's answer is shown: results, none, or a failure\")", async () => {
+    const world = scene();
+    const { alpha, runtime } = await openMaps(world);
+    const store = await runtime.runPromise(Atlas);
+    const open = { providerId: harbour.providerId, attribution: harbour.attribution };
+    const google = { providerId: "google", attribution: "Google Maps" };
+    const replies = [
+      { ...google, places: [{ ...harbour, ...google }] },
+      { ...open, places: [harbour, { ...gallery, ...google }] },
+      { ...open, places: [{ ...gallery, attribution: google.attribution }] },
+      { ...open, providerId: "other-open", places: [harbour] },
+    ];
+    for (const [index, reply] of replies.entries()) {
+      world.maps.reply = (_, url) => url.pathname === "/api/v1/maps/places/search" ? Response.json(reply) : undefined;
+      const query = "harbour " + index;
+      await typeMapSearch(query);
+      await enter("Search Maps");
+      await until(alpha, runtime, Screen, (s) => s.query === query && s.search.status === "Failed" && s.results === 0);
+      expect(results()).toEqual([]);
+      expect(store.snapshot().spots.size).toBe(0);
+    }
+    delete world.maps.reply;
+    await searchFor(alpha, runtime, "harbour");
+    expect(results()).toEqual(["Harbour Cafe", "Harbour Gallery"]);
+  });
+
+  it("Rejects details for a different place and a mixed set of alternatives (spec/app/maps/index.md, \"A place's details are read from its provider once it is on the card, and shown only while it still is\"; spec/app/maps/index.md, \"The provider's routes are listed in order, and choosing one shows it and sends no new request\")", async () => {
+    const world = { ...scene(), phone: true };
+    const direct = cloudRoute("fast", { latitude: 43.73, longitude: 7.42 }, harbour.coordinate, 400, 3);
+    world.maps.routes = [direct];
+    const { alpha, runtime } = await openMaps(world);
+    await searchFor(alpha, runtime, "harbour");
+    const store = await runtime.runPromise(Atlas);
+    const before = store.snapshot().spots;
+    const open = { providerId: harbour.providerId, attribution: harbour.attribution };
+    world.maps.reply = (_, url) => url.pathname === "/api/v1/maps/places/details"
+      ? Response.json({ ...open, place: { ...gallery, name: "Another place" } }) : undefined;
+    await press("Harbour Cafe");
+    await until(alpha, runtime, Screen, (s) => s.place !== 0 && s.details.status === "Failed");
+    expect(store.snapshot().spots).toEqual(before);
+    expect(button("Directions")).toBeUndefined();
+    await press("Close place");
+    await until(alpha, runtime, Screen, (s) => s.place === 0 && s.results === 2);
+    world.maps.reply = (_, url) => {
+      if (url.pathname === "/api/v1/maps/routes") return Response.json({
+        ...open, routes: [direct, { ...direct, id: "alternate", providerId: "google", attribution: "Google Maps" }],
+      });
+      return undefined;
+    };
+    await press("Harbour Cafe");
+    await until(alpha, runtime, Screen, (s) => s.place !== 0 && s.details.status === "Loaded");
+    await press("Directions");
+    await until(alpha, runtime, Screen, (s) => s.trip.plan.status === "Failed" && s.trip.route === 0);
+    expect(store.snapshot().ways.size).toBe(0);
+    delete world.maps.reply;
+    await press("Walk");
+    await until(alpha, runtime, Screen, (s) => s.trip.travel === "Walk" && s.trip.plan.status === "Loaded");
+  });
+
+  it("Rejects directions for another trip without losing the last usable route (spec/app/maps/index.md, \"The route's answer is the trip's, and a new route is put to the owner when the agent proposed it\"; spec/app/maps/navigation.md, \"A failed request keeps the route already shown\")", async () => {
+    const world = { ...scene(), phone: true };
+    const direct = cloudRoute("direct", { latitude: 43.73, longitude: 7.42 }, harbour.coordinate, 600, 3);
+    const walking = { ...direct, mode: "walk" } as const;
+    const { alpha, runtime } = await openMaps(world);
+    const store = await runtime.runPromise(Atlas);
+    const trip = async () => (await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).trip;
+    function reply(routes: readonly (typeof direct)[]) {
+      world.maps.reply = (_, url) => url.pathname === "/api/v1/maps/routes"
+        ? Response.json({ providerId: direct.providerId, attribution: direct.attribution, routes }) : undefined;
+    }
+    await searchFor(alpha, runtime, "harbour");
+    await press("Harbour Cafe");
+    await until(alpha, runtime, Screen, (s) => s.details.status === "Loaded");
+    reply([{ ...direct, to: gallery.coordinate }]);
+    await press("Directions");
+    await until(alpha, runtime, Screen, (s) => s.trip.plan.status === "Failed" && s.trip.route === 0);
+    expect(store.snapshot().ways.size).toBe(0);
+    reply([walking]);
+    await press("Walk");
+    await until(alpha, runtime, Screen, (s) => s.trip.travel === "Walk" && s.trip.plan.status === "Loaded");
+    const shown = (await trip()).route;
+    const original = store.way(shown, 0);
+    expect(original?.turns).toHaveLength(3);
+    for (const [travel, routes] of [
+      ["Drive", [{ ...direct, from: gallery.coordinate }]],
+      ["Walk", [direct]],
+      ["Drive", [direct, { ...direct, id: "other", to: gallery.coordinate }]],
+      ["Walk", [walking, { ...walking, id: "empty", steps: [] }]],
+      ["Drive", [{ ...direct, distanceMeters: 0 }]],
+      ["Walk", [{ ...walking, durationSeconds: 0 }]],
+      ["Drive", [{ ...direct, geometry: [direct.from, direct.from] }]],
+      ["Walk", [{ ...walking, steps: [] }]],
+    ] as const) {
+      reply(routes);
+      await press(travel);
+      await until(alpha, runtime, Screen, (s) => s.trip.travel === travel && s.trip.plan.status === "Failed");
+      const failed = await trip();
+      expect(failed.route).toBe(shown);
+      expect(store.way(failed.plan.ticket, 0)).toBeUndefined();
+      expect(store.way(shown, 0)).toBe(original);
+    }
+    delete world.maps.reply;
+    await press("Drive");
+    await until(alpha, runtime, Screen, (s) => s.trip.route !== shown && s.trip.plan.status === "Loaded");
+    await press("Start");
+    await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Going");
   });
 
   it("Search for a place, get directions and navigate (spec/app/maps/index.md, \"Story: Search for a place\"; spec/app/maps/index.md, \"Story: Get directions\"; spec/app/maps/index.md, \"Story: Navigate\")", async () => {
@@ -744,6 +852,31 @@ describe("Maps in a browser", () => {
     await until(second.alpha, again, Screen, (s) => s.directions);
     await fill("Starting point", "Off");
     expect([document.querySelector("input[aria-label='Starting point']")?.getAttribute("placeholder"), Boolean(button("From Office"))]).toEqual(["My location", true]);
+    const office = { latitude: 43.7401, longitude: 7.4262 };
+    const route = cloudRoute("to-gallery", office, gallery.coordinate, 600, 3);
+    world.maps.routes = [route];
+    await press("From Office");
+    await until(second.alpha, again, Screen, (s) => s.trip.route !== 0);
+    const shared: ShareData[] = [];
+    const previousShare = Object.getOwnPropertyDescriptor(navigator, "share");
+    Object.defineProperty(navigator, "share", {
+      configurable: true,
+      value: (data: ShareData) => { shared.push(data); return Promise.resolve(); },
+    });
+    onTestFinished(() => {
+      if (previousShare) Object.defineProperty(navigator, "share", previousShare);
+      else Reflect.deleteProperty(navigator, "share");
+    });
+    await press("Share route");
+    const arrival = new Date(world.now + route.durationSeconds * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    await expect.poll(() => shared).toEqual([{ title: "Arrival time", text: `Arriving around ${arrival}` }]);
+
+    const galleryTrip = await again.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
+    world.maps.routes = [cloudRoute("to-office", gallery.coordinate, office, 600, 3)];
+    await press("Swap starting point and destination");
+    await until(second.alpha, again, Screen, (s) => s.place === galleryTrip.startPlace && s.trip.route !== 0);
+    await press("Share route");
+    await expect.poll(() => shared[1]).toEqual({ title: "Office", text: `On my way to Office, arriving around ${arrival}` });
   });
 
   it("A dropped pin is named before it is saved, and a place found never offers Rename (spec/app/maps/index.md, \"Story: Look at a place\")", async () => {
@@ -764,11 +897,10 @@ describe("Maps in a browser", () => {
     const route = await runtime.runPromise(mapsSelected());
     expect(route?.kind).toBe("map-route");
     // spec/app/maps/index.md, "Approving hands the agent the place shown, as a read sent once under its question's number, or starts guidance on the route shown": the route from a place is read as that route
-    const available = world.maps.routes;
     world.maps.routes = [];
     await press("Walk");
     await until(alpha, runtime, Screen, (s) => s.trip.travel === "Walk" && s.trip.plan.status === "Failed");
-    world.maps.routes = available;
+    world.maps.routes = [cloudRoute("back", { latitude: 43.73, longitude: 7.42 }, harbour.coordinate, 300, 2)];
     const toldRoute = route && await runtime.runPromise(readSelected({ type: "maps_read_selected", target: { kind: route.kind, id: route.id, revision: route.revision } }, () => Promise.resolve(true)));
     expect(toldRoute).toMatchObject({ kind: "applied", result: { fields: { kind: "map-route", mode: "drive" } } });
     await press("Swap starting point and destination");
@@ -818,6 +950,44 @@ describe("Maps in a browser", () => {
     expect([document.body.textContent?.includes("Outside Test data coverage"), Boolean(button("Directions"))]).toEqual([true, true]);
   });
 
+  it.each([
+    ["+1 (415) 555-0100", "+14155550100", "Call +1 (415) 555-0100"],
+    ["415-555-0100 ext. 23", "4155550100", "Call main number 4155550100"],
+    ["415-555-0100;ext=23", "4155550100", "Call main number 4155550100"],
+    ["415+5550100", "", ""],
+    ["415-555-0100,23", "", ""],
+    ["415-555-0100 or 555-0101", "", ""],
+  ])('Hands only the main number to Phone for %s (spec/app/maps/index.md, "Story: Search for a place")', async (phone, expected, label) => {
+    // spec/app/maps/index.md, "The card shares the place or the arrival time, opens its website, or opens it in the phone's maps app"
+    const world = alphaImage();
+    const cloudNumber = /^[+0-9() .-]{3,80}$/.test(phone);
+    world.maps.places = [cloudNumber ? { ...harbour, phone } : harbour];
+    const opened = vi.spyOn(globalThis, "open").mockReturnValue(null);
+    onTestFinished(() => { opened.mockRestore(); });
+    const { alpha, runtime } = await openMaps(world, (s) => s.link.provider !== 0 && s.dialer);
+    await searchFor(alpha, runtime, "harbour");
+    await press("Harbour Cafe");
+    await until(alpha, runtime, Screen, (s) => s.place !== 0 && s.details.status === "Loaded");
+    const place = (await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).place;
+    const store = runtime.runSync(Atlas);
+    const spot = store.spot(place);
+    if (spot === undefined) throw new Error("expected the selected place");
+    if (!cloudNumber) await drawn(() => { store.numberOf({ ...spot, phone }); });
+    expect(store.spot(place)?.phone).toBe(phone);
+    expect(document.body.textContent).toContain(phone);
+    expect(opened).not.toHaveBeenCalled();
+    if (expected === "") {
+      expect(button(/^Call /)).toBeUndefined();
+      await act(async () => { await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.send({ type: "handOn", kind: "Call" }))); });
+      await later(alpha, 10);
+      expect(opened).not.toHaveBeenCalled();
+      return;
+    }
+    await press(label);
+    await drawn(() => vi.waitFor(() => expect(opened).toHaveBeenCalledTimes(1)));
+    expect(opened).toHaveBeenCalledWith("tel:" + expected, "_blank", "noopener,noreferrer");
+  });
+
   it("Search as I type, start from a place by its name and swap the ends (spec/app/maps/index.md, \"Story: Search for a place\"; spec/app/maps/index.md, \"Story: Get directions\")", async () => {
     const world = scene();
     world.maps.routes = [cloudRoute("there", harbour.coordinate, gallery.coordinate, 300, 2)];
@@ -847,6 +1017,7 @@ describe("Maps in a browser", () => {
 
     // spec/app/maps/index.md, "Swapping the ends keeps each end's place and plans the reverse route"
     const before = await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
+    world.maps.routes = [cloudRoute("back", gallery.coordinate, harbour.coordinate, 300, 2)];
     await press("Swap starting point and destination");
     await until(alpha, runtime, Screen, (s) => s.place === before.startPlace && s.startPlace === before.place && s.trip.route !== 0);
     expect(world.maps.asked.at(-1)?.body).toMatchObject({ from: gallery.coordinate, to: harbour.coordinate });
@@ -973,7 +1144,7 @@ describe("Maps in a browser", () => {
     const secondStore = await second.runtime.runPromise(Atlas);
     expect(secondStore).not.toBe(store);
     expect(secondStore.spot(place)).toBeUndefined();
-    expect(document.body.textContent).toContain("Map unavailable");
+    expect(document.body.textContent).toContain("The Google map is missing.");
   });
 
   it('Takes a quiet fix on open that fails silently and clears one-shot GPS watches (spec/app/maps/index.md, "Opening Maps with location already allowed and nothing chosen takes one fix quietly, once a visit"; spec/app/maps/index.md, "A fix goes to whoever holds the location")', async () => {
@@ -1027,7 +1198,7 @@ describe("Maps in a browser", () => {
     const googleWorld = scene();
     const second = await openGoogleMaps(googleWorld, { tiles: false });
     expect(button("Google Maps")).toBeUndefined();
-    expect(document.body.textContent).toContain("Map unavailable");
+    expect(document.body.textContent).toContain("The Google map is missing.");
     expect(document.querySelector("[role=application]")).toBeNull();
 
     const account = (await second.runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).link.account;
@@ -1082,9 +1253,12 @@ describe("Maps in a browser", () => {
     const world = { ...scene(), phone: true };
     const { alpha, runtime } = await startHarbourGuidance(world);
     expect(button("Share arrival")).toBeDefined();
-
-    const stepOne = world.maps.routes[0]?.steps[1]?.coordinate;
-    if (!stepOne) throw new Error("missing route step");
+    const route = world.maps.routes[0];
+    const stepOne = route?.steps[1]?.coordinate;
+    if (!route || !stepOne) throw new Error("missing route step");
+    await press("Share arrival");
+    const arrival = new Date(world.now + route.durationSeconds * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    await expect.poll(() => navigator.clipboard.readText()).toBe(`On my way to ${harbour.name}, arriving around ${arrival}`);
     move(world.maps, stepOne.latitude, stepOne.longitude, 8, world.now);
     await until(alpha, runtime, Screen, (s) => s.trip.turn === 1);
     expect(document.body.textContent).toMatch(/(?:400 m|0\.2 mi)/);
@@ -1104,11 +1278,58 @@ describe("Maps in a browser", () => {
     expect(plans()).toHaveLength(original);
     move(world.maps, stepOne.latitude, stepOne.longitude, 8, world.now);
     await until(alpha, runtime, Screen, (s) => !s.imprecise);
-    world.maps.routes = [cloudRoute("replacement", stepOne, harbour.coordinate, 500, 2)];
+    world.maps.routes = [cloudRoute("replacement", coordinateOf(pointOf(stepOne)), harbour.coordinate, 500, 2)];
     await reroute();
     await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Going" && !s.trip.rerouting && plans().length > original);
     expect(plans().at(-1)?.body).toMatchObject({ from: coordinateOf(pointOf(stepOne)), to: harbour.coordinate });
     expect(plans()).toHaveLength(original + 1);
+  });
+
+  it("Keeps a previous provider’s saved card removable without sharing or routing it (spec/app/maps/places.md, \"A saved provider place is used only with the open-data provider that served it\"; spec/app/maps/index.md, \"Saved places open from the map or the search\")", async () => {
+    localStorage.setItem("alpha/maps/saved@1", JSON.stringify([
+      { name: "Former gallery", spot: { name: gallery.name, at: pointOf(gallery.coordinate), providerId: "former-open", id: gallery.id } },
+      { name: "Office", spot: { name: "Office", at: pointOf(harbour.coordinate), providerId: "", id: "" } },
+    ]));
+    const world = scene();
+    const { alpha, runtime } = await openMaps(world, (s) => s.link.provider !== 0 && s.keepable && s.saved.length === 2);
+    await press("Former gallery");
+    await until(alpha, runtime, Screen, (s) => s.restricted && s.place !== 0);
+    expect(button("Remove from saved")).toBeDefined();
+    expect([button("Rename place"), button("Share")]).toEqual([undefined, undefined]);
+    expect(world.maps.asked.some((r) => r.path.endsWith("/details"))).toBe(false);
+    expect(button("Directions")).toBeUndefined();
+    await press("Remove from saved");
+    await until(alpha, runtime, Screen, (s) => s.saved.length === 1 && s.notice === "PlaceRemoved");
+    expect([button("Save"), button("Rename place"), button("Share")]).toEqual([undefined, undefined, undefined]);
+    await press("Close place");
+    await until(alpha, runtime, Screen, (s) => s.place === 0 && !s.restricted);
+    await press("Search");
+    await until(alpha, runtime, Screen, (s) => s.searching);
+    await press("Office");
+    await until(alpha, runtime, Screen, (s) => s.place !== 0 && !s.restricted);
+    expect(button("Rename place")).toBeDefined();
+    expect(button("Share")).toBeDefined();
+  });
+
+  it("Rechecks a saved card when its own provider arrives late (spec/app/maps/index.md, \"Saved places open from the map or the search\")", async () => {
+    localStorage.setItem("alpha/maps/saved@1", JSON.stringify([
+      { name: "Morning stop", spot: { name: harbour.name, at: pointOf(harbour.coordinate), providerId: harbour.providerId, id: harbour.id } },
+    ]));
+    const world = scene();
+    const pending = Promise.withResolvers<void>();
+    onTestFinished(() => pending.resolve());
+    world.maps.coverageAnswer = pending.promise;
+    const { alpha, runtime } = await openMaps(world, (s) => s.link.known && s.link.provider === 0 && s.saved.length === 1);
+    await press("Search");
+    await until(alpha, runtime, Screen, (s) => s.searching);
+    await press("Morning stop");
+    await until(alpha, runtime, Screen, (s) => s.place !== 0 && s.restricted);
+    expect(button("Share")).toBeUndefined();
+    pending.resolve();
+    await until(alpha, runtime, Screen, (s) => !s.restricted && s.details.status === "Loaded");
+    expect(button("Share")).toBeDefined();
+    expect(button("Rename place")).toBeDefined();
+    expect(button("Directions")).toBeDefined();
   });
 
   it(`Strips provider details from saved storage, enforces legacy 200-place limit, forgets details on leave, and blocks cross-provider saved origins (spec/app/maps/places.md, "A saved place keeps its name, its coordinates and the provider's identity of it, and nothing else"; spec/app/maps/places.md, "A saved provider place is used only with the open-data provider that served it"; spec/app/maps/index.md, "A place's details are read from its provider once it is on the card, and shown only while it still is")`, async () => {
@@ -1193,7 +1414,7 @@ describe("Maps in a browser", () => {
     await press("Continue");
     await until(alpha, runtime, Screen, (s) => s.link.disclosed && !s.link.prompting && s.link.location.grant === "Denied");
     expect(world.maps.watches.size).toBe(0);
-    // spec/app/maps/index.md, "Settings opens only once Android has said no"; spec/app/maps/index.md, "\"Use my location\" locates once when allowed, asks when it may, and otherwise opens Settings"
+    // spec/app/maps/index.md, "Settings opens only once Android has said no"; spec/app/maps/index.md, ""Use my location" locates once when allowed, asks when it may, and otherwise opens Settings"
     expect(button("Location settings")).toBeUndefined();
     await press("My location");
     await until(alpha, runtime, Screen, () => world.settings.opened.includes("location"));
@@ -1208,7 +1429,7 @@ describe("Maps in a browser", () => {
     const { alpha, runtime } = await onMaps(world);
     // spec/app/maps/index.md, "Opening Maps with location already allowed and nothing chosen takes one fix quietly, once a visit"
     await until(alpha, runtime, Screen, (s) => s.link.provider !== 0 && s.quiet && s.quietDone);
-    // spec/app/maps/connection.md, "\"Use my location\" gives up after 15 seconds without a fix"
+    // spec/app/maps/connection.md, ""Use my location" gives up after 15 seconds without a fix"
     await later(alpha, 16_000);
     await until(alpha, runtime, Screen, (s) => !s.quiet && s.link.locator === "Nobody");
     expect([document.body.textContent?.includes("No location fix"), world.maps.watches.size]).toEqual([false, 0]);
@@ -1375,6 +1596,14 @@ describe("Maps in a browser", () => {
     await until(cold.alpha, coldRuntime, Screen, (s) => s.trip.route !== 0 && s.question === "StartTrip" && s.trip.guidance === "Stopped");
     expect((await coldRuntime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).link.location).toEqual({ grant: "Granted", asked: false });
     expect(coldWorld.maps.asked.at(-1)?.body).toMatchObject({ from: start, to: harbour.coordinate, mode: "drive" });
+    const other = { ...cafe, providerPlaceId: gallery.id, name: gallery.name, coordinates: gallery.coordinate };
+    const preview = await coldRuntime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
+    expect(await askFrom(coldRuntime, { kind: "start", request: { destination: other, travelMode: "drive" } })).toMatchObject({
+      failed: { code: "MAPS_DEVICE_UNAVAILABLE" },
+    });
+    expect(await coldRuntime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).toMatchObject({
+      place: preview.place, trip: { route: preview.trip.route }, question: "StartTrip", review: preview.review,
+    });
     await cold.close();
 
     // spec/app/maps/index.md, "What Android reports about location is taken at once; guidance without it ends": re-entering Maps from Home after Android grants location observes it without prompting
@@ -1401,6 +1630,30 @@ describe("Maps in a browser", () => {
       status: { state: "awaiting-location", placeName: "Harbour Cafe" },
     });
     expect((await unaskedRuntime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).link.location).toEqual({ grant: "Unasked", asked: false });
+
+    // spec/app/maps/index.md, "Another account hides every route, place and search of the last one, and ends its guidance": a permission read cannot carry the agent's destination across accounts
+    const reading = Promise.withResolvers<void>();
+    const permission = Promise.withResolvers<void>();
+    onTestFinished(() => permission.resolve());
+    promptWorld.maps.allowed = "granted";
+    promptWorld.maps.permissionRead = () => {
+      reading.resolve();
+      return permission.promise;
+    };
+    const late = unaskedRuntime.runPromise(navigated({ kind: "start", request: { destination: other, travelMode: "drive" } }, true));
+    await reading.promise;
+    delete promptWorld.maps.permissionRead;
+    promptWorld.maps.allowed = "prompt";
+    promptWorld.signedIn = false;
+    await hardware("home");
+    await until(unasked.alpha, unasked.alpha.runtime, Shell, (s) => s.trail.length === 0);
+    await showMaps(unasked.alpha);
+    await until(unasked.alpha, unaskedRuntime, Screen, (s) => s.link.account === 0 && !s.trip.away);
+    permission.resolve();
+    expect(await late).toMatchObject({ failed: { code: "MAPS_DEVICE_UNAVAILABLE" } });
+    expect(await unaskedRuntime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).toMatchObject({
+      place: 0, question: "NoQuestion", link: { location: { grant: "Unasked" } },
+    });
     await unasked.close();
   });
 

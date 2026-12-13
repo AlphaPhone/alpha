@@ -31,17 +31,18 @@ export function seededWorld(): Scene {
   telephony.people.push({
     id: shaw.id, displayName: shaw.name, givenName: "Shaw", familyName: "Walters", phoneNumbers: [{ number: shaw.number, type: "mobile" }], emailAddresses: [], notes: "", starred: true, revision: 1,
   });
-  const earlier = Math.max(todayAt(now, 0, 5), now - 95 * minute);
+  const earlier = Math.max(todayAt(now, 0), now - 95 * minute);
+  const seconds = Math.min(312, Math.floor((now - earlier) / 1_000));
   telephony.calls.unshift(
     { id: 21, number: shaw.number, name: shaw.name, date: now - 25 * minute, type: "missed", seconds: 0 },
-    { id: 22, number: shaw.number, name: shaw.name, date: earlier, type: "outgoing", seconds: 312 },
+    { id: 22, number: shaw.number, name: shaw.name, date: earlier, type: "outgoing", seconds },
   );
   const texts: ReadonlyArray<readonly [boolean, string, number]> = [
     [false, "Are you free for lunch tomorrow?", 80], [true, "Yes, noon works", 78], [false, "Great. Bring the Alpha phone, I want to see the new build", 40],
   ];
   const last = Math.max(0, ...telephony.texts.map((text) => text.id));
   telephony.texts.push(...texts.map(([mine, body, ago], index) => ({
-    id: last + index + 1, thread: 6, address: shaw.number, box: mine ? "sent" as const : "inbox" as const, date: Math.max(todayAt(now, 0, 1) + index, now - ago * minute), body, read: mine || index < texts.length - 1,
+    id: last + index + 1, thread: 6, address: shaw.number, box: mine ? "sent" as const : "inbox" as const, date: Math.min(now, Math.max(todayAt(now, 0) + index, now - ago * minute)), body, read: mine || index < texts.length - 1,
   })));
   const world: Scene = { ...scene(), phone: true, image: true, telephony };
   Object.defineProperty(world, "now", { get: () => Date.now(), set: () => undefined, enumerable: true, configurable: true });
@@ -118,6 +119,7 @@ const walletShown = /^Wallet showing a balance and an address$/i;
 
 /** Clauses the running phone checks before the owner's prompt. */
 export const checkedFixtures = {
+  badgedMessages: "Home with unread messages, the Messages tile showing its badge and Home outside edit mode",
   drive: "No Google account connected",
   signal: "Signal signed out",
   tiles: "Home with its default tiles: every admitted app but Wallet and Contacts",
@@ -262,6 +264,43 @@ export async function seed(world: Scene, agentSays: AgentSays, { fixture, setup 
     );
   }
   return unmet;
+}
+
+export function unmetOnPhone(world: Scene, clauses: readonly string[]): string[] {
+  const { telephony, files } = world;
+  const digits = (number: string) => number.replace(/\D/g, "").replace(/^1(?=\d{10}$)/, "");
+  const names = (number: string) => telephony.people.filter((person) => person.phoneNumbers.some((entry) => digits(entry.number) === digits(number)));
+  const texts = (number: string) => telephony.texts.filter((text) => digits(text.address) === digits(number));
+  const stored = (volume: string, path: string) => files.volumes.some((disk) => disk.id === volume)
+    && files.stored.some((item) => !item.directory && item.volume === volume && item.path === path);
+  return clauses.filter((clause) => {
+    if (clause.startsWith("the lever's seeded phone: contact ")) {
+      const now = world.now;
+      const today = texts(shaw.number).filter((text) => text.date >= todayAt(now, 0) && text.date <= now);
+      const [person, other] = names(shaw.number);
+      const thread = today[0]?.thread;
+      return !clause.includes(`${shaw.name} ${shaw.number}`) || person?.displayName !== shaw.name || other !== undefined ||
+        today.length < 3 || !today.every((text) => text.thread === thread) || today.at(-1)?.box !== "inbox" || today.at(-1)?.read !== false ||
+        [...clause.matchAll(/(in and unread|in|out) "([^"]+)"/gu)].some(([, direction, body]) =>
+          !today.some((text) => text.box === (direction === "out" ? "sent" : "inbox") && text.body === body));
+    }
+    const missingNumber = /^no contact and no conversation for (\d+)$/.exec(clause)?.[1];
+    if (missingNumber) return names(missingNumber).length !== 0 || texts(missingNumber).length !== 0;
+    switch (clause) {
+      case "SMS and address-book access granted": return telephony.sms !== "granted" || !telephony.contacts;
+      case "SMS access granted": return telephony.sms !== "granted";
+      case "all files access granted": return files.access !== "granted";
+      case "internal storage holds a Download folder (lease.pdf, beach.jpg) and a Documents folder (notes.txt)":
+        return !["Download/lease.pdf", "Download/beach.jpg", "Documents/notes.txt"].every((path) => stored("primary", path));
+      case "an SD card holds song.mp3": return !stored("card", "song.mp3");
+      case "the Files Trash is empty": return files.trash.length !== 0;
+      case "camera permission granted": return world.camera.permission !== "granted";
+      case "camera and microphone permission granted": return world.camera.permission !== "granted" || world.camera.microphone !== "granted";
+      case "a back lens with a flash and a front lens": return world.camera.directions !== undefined &&
+        (!world.camera.directions.includes("back") || !world.camera.directions.includes("front"));
+      default: return false;
+    }
+  });
 }
 
 /** The clauses of a case's `fixture` that the seeded phone and a fresh agent already meet, as their words begin. */

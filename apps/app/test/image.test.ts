@@ -15,6 +15,7 @@ import { alphaPrivileged, firstBootGrants, launcherAccess, signerRecordAdmitted 
 import * as Channel from "../gen/release.ts";
 import { aosp, otaArguments, place, reviewedFieldUpdater, reviewedPixelEnrollment, reviewedPixelQualification, stageCameraSource, stageKeyboardAndNavigationDefaults, stageStallionVerifiedBoot, writeProductionImageProvisioning, writeTelephonyDefaults } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
+import { NATIVE_SUITE_APKS } from "../scripts/native-suite-apks.ts";
 import { pixelImagePatches, pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
   type Adb, type ChannelPort, type Observed, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, launcherLedger, ledger, manifestUrl, osArchiveUrl, osBuildOf,
@@ -458,7 +459,7 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     const directory = scratch();
     const held = staged(directory);
     const out = join(directory, "out");
-    const resourceApk = (to: string, manifest: string, values: Readonly<Record<string, string>>) => {
+    const resourceApk = (to: string, manifest: string, values: Readonly<Record<string, string>>, versionCode?: number) => {
       const work = mkdtempSync(join(directory, "resources-"));
       mkdirSync(join(work, "res/values"), { recursive: true });
       writeFileSync(join(work, "AndroidManifest.xml"), manifest);
@@ -469,7 +470,8 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       writeFileSync(join(work, "res/values/values.xml"), ["<resources>", ...entries, "</resources>"].join("\n"));
       execFileSync(tools.aapt2, ["compile", "--dir", join(work, "res"), "-o", join(work, "res.zip")], { stdio: "pipe" });
       mkdirSync(dirname(join(out, to)), { recursive: true });
-      execFileSync(tools.aapt2, ["link", "--manifest", join(work, "AndroidManifest.xml"), "-I", tools.androidJar, "-o", join(out, to), join(work, "res.zip")], { stdio: "pipe" });
+      const version = versionCode === undefined ? [] : ["--version-code", String(versionCode)];
+      execFileSync(tools.aapt2, ["link", ...version, "--manifest", join(work, "AndroidManifest.xml"), "-I", tools.androidJar, "-o", join(out, to), join(work, "res.zip")], { stdio: "pipe" });
     };
     const overlay = (name: string, target: string, priority: number) => `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="example.${name}">\n    <overlay android:targetPackage="${target}" android:isStatic="true" android:priority="${priority}" />\n</manifest>\n`;
     const alpha = { config_defaultAssistant: ALPHA, config_defaultDialer: ALPHA, config_defaultSms: ALPHA, config_defaultAutofillService: `${ALPHA}/ai.eliza.plugins.passwords.ElizaPasswordAutofillService`, config_defaultListenerAccessPackages: ALPHA, config_defaultDndAccessPackages: `com.android.camera2:${ALPHA}` };
@@ -497,13 +499,14 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     writeProductProp("ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural\n");
     writeLatinIme("4", "#101010");
     const pilot = JSON.parse(readFileSync(place("aosp/pilot-system-update-enrollment.json"), "utf8")) as { product: string; device: string; manifestUrl: string; hosts: string[]; otaCertificateSha256: string };
+    const updaterManifest = readFileSync(new URL(import.meta.resolve("@elizaos/os/aosp/system-updater/AndroidManifest.xml")), "utf8");
     const pilotUpdater = (enabled: boolean, versionCode = 219148658) => resourceApk("product/priv-app/ElizaSystemUpdater/ElizaSystemUpdater.apk",
-      `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ai.eliza.systemupdater" android:versionCode="${versionCode}"/>`, {
-        "bool/os_update_enabled": String(enabled), os_update_product: pilot.product, os_update_device: pilot.device,
+      updaterManifest, {
+        os_update_name: "Updater", "bool/os_update_enabled": String(enabled), os_update_product: pilot.product, os_update_device: pilot.device,
         os_update_manifest: pilot.manifestUrl, os_update_ota_certificate: pilot.otaCertificateSha256,
         os_update_owner_certificate: new X509Certificate(readFileSync(place("aosp/signing/public/releasekey.x509.pem"))).raw.toString("base64"),
         "string-array/os_update_hosts": pilot.hosts.map(host => "<item>" + host + "</item>").join(""),
-      });
+      }, versionCode);
     pilotUpdater(true);
     const pilotTargets = join(directory, "pilot-target-files.zip");
     const checkPilot = async () => {
@@ -519,6 +522,18 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       ].join("\n"), out, pilotTargets]);
       return run("pilot-input-check", "--target-files", pilotTargets, "--aapt2", tools.aapt2);
     };
+    const keyboardOverride = "product/overlay/LightKeyboard.apk";
+    resourceApk(keyboardOverride, overlay("light", "com.android.inputmethod.latin", 99), { "integer/config_default_keyboard_theme": "3" });
+    const lightTheme = { ok: false, problems: [expect.stringContaining("config_default_keyboard_theme is 3")] };
+    const overriddenPilot = await checkPilot();
+    rmSync(join(out, keyboardOverride));
+    expect(await run("sign-input-check", "--target-files", pilotTargets)).toMatchObject(lightTheme);
+    expect(overriddenPilot).toMatchObject(lightTheme);
+    gestureMode("0");
+    const threeButtons = { ok: false, problems: [expect.stringContaining("must select Android navigation mode 2")] };
+    expect(await checkPilot()).toMatchObject(threeButtons);
+    expect(await run("sign-input-check", "--target-files", pilotTargets)).toMatchObject(threeButtons);
+    gestureMode("2");
     const admittedPilot = await checkPilot();
     expect(admittedPilot, admittedPilot.ok ? undefined : admittedPilot.said).toMatchObject({ ok: true, value: { verified: true } });
     pilotUpdater(true, 37);
@@ -1274,7 +1289,7 @@ const candidateRow = (overrides: Record<string, unknown> = {}) => ({
 });
 
 describe("Build a candidate and sign it (spec/release/index.md, \"Story: Build a candidate\"; spec/release/index.md, \"Story: Sign a release\")", () => {
-  it('opens one versioned draft and resumes its protected stages (spec/release/index.md, "A successful main push CI run opens or resumes the draft for its exact source and launcher version")', () => {
+  function releaseDraft() {
     const directory = scratch();
     const sha = "a".repeat(40);
     const repository = { id: 1396333361 };
@@ -1420,16 +1435,111 @@ else:
     else: raise AssertionError(endpoint)
 `, { mode: 0o700 });
     const archive = join(directory, "candidate.zip");
-    let buildAttempt = "1";
-    let controller = sha;
-    let signerProduct = sha;
+    const job = { buildAttempt: "1", controller: sha, signerProduct: sha };
     const python = (args: readonly string[]) => execFileSync("python3", args, {
-      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GITHUB_SHA: controller, PIXEL_SOURCE: signerProduct, GITHUB_RUN_ID: "40", GITHUB_RUN_ATTEMPT: buildAttempt, GH_ARCHIVE: archive, GH_FIXTURE: path, PATH: `${directory}:${process.env.PATH}` },
+      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GITHUB_SHA: job.controller, PIXEL_SOURCE: job.signerProduct, GITHUB_RUN_ID: "40", GITHUB_RUN_ATTEMPT: job.buildAttempt, GH_ARCHIVE: archive, GH_FIXTURE: path, PATH: `${directory}:${process.env.PATH}` },
     });
     const invoke = (...args: string[]) => python([place("../../scripts/ci/app_update_producer.py"), ...args]);
     const register = (run = "20", attempt = "1") => invoke("launcher-register", run, attempt).trim();
     const resume = () => invoke("launcher-resume", "30", "1");
     const manual = (): unknown => JSON.parse(invoke("launcher-admit-build", "30", "1", "", "1"));
+    function prepare(state: ReturnType<typeof read>) {
+      const planFile = write(directory, "plan.json", { number: 1410, attempt: 1 });
+      const planDigest = digestOf(readFileSync(planFile));
+      const unsignedReceipt = {
+        pushRun: "30", pushAttempt: "1", sourceSha: sha, version: 1410, prepareRun: "40", prepareAttempt: "1",
+        bucket: "alpha-aosp-lab-20261024-private-apks", object: "unsigned/launcher/30-1/40-1/alpha-phone-1410-unsigned.apk",
+        generation: "100", bytes: 250, sha256: "e".repeat(64), planSha256: planDigest,
+      };
+      write(directory, "unsigned-receipt.json", unsignedReceipt);
+      execFileSync("zip", ["-q", archive, "plan.json", "unsigned-receipt.json"], { cwd: directory });
+      const prepared = { ...state, runs: [{ ...run(40, "release", "workflow_dispatch"), display_title: "Launcher prepare for CI 20" }], artifact: {
+        id: 88, name: "release-candidate-40-1", expired: false, size_in_bytes: statSync(archive).size, digest: `sha256:${digestOf(readFileSync(archive))}`,
+        workflow_run: { id: 40, repository_id: repository.id, head_repository_id: repository.id, head_branch: "main", head_sha: sha },
+      } };
+      return { prepared, planDigest, unsignedReceipt };
+    }
+    return { directory, sha, repository, run, read, save, job, python, invoke, register, resume, manual, prepare };
+  }
+
+  function pixelDelivery() {
+    const { directory, sha, run, read, save, job, invoke, register, resume, prepare } = releaseDraft();
+    register();
+    resume();
+    const { prepared, unsignedReceipt } = prepare(read());
+    const handoff = (candidateRunId: number, unsignedCandidate?: typeof unsignedReceipt, ciRun = "", ciAttempt = "", purpose = "release"): unknown =>
+      JSON.parse(invoke("launcher-pixel-source", write(directory, "delivery.json", { number: 1410, candidateRunId, unsignedCandidate }), purpose, ciRun, ciAttempt));
+    const osSource = "b".repeat(40);
+    const controller = "c".repeat(40);
+    job.controller = controller;
+    const osCI = { ...run(21, "ci", "push"), head_sha: osSource };
+    const published = { ...prepared, history: [sha, osSource, controller], osCI };
+    const legacy = { era: "legacy", launcher: sha, source: controller };
+    return { directory, sha, save, job, invoke, unsignedReceipt, handoff, osSource, controller, osCI, published, legacy };
+  }
+
+  it("binds legacy and versioned Pixel signing to the admitted product and its successful main CI", () => {
+    // spec/release/index.md, "The versioned release opens to downloads only for the signed launcher and production Pixel files it identifies"
+    const { directory, sha, save, job, invoke, unsignedReceipt, handoff, osSource, controller, osCI, published, legacy } = pixelDelivery();
+    save({ ...published, reservationJob: "candidate" });
+    expect(handoff(30)).toEqual(legacy);
+    save({ ...published, reservationJob: "queue-candidate" });
+    expect(handoff(40, unsignedReceipt)).toEqual(legacy);
+    expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/versioned production release/);
+    save(published);
+    expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: sha });
+    job.signerProduct = osSource;
+    const signerDelivery = write(directory, "signer-delivery.json", { number: 1410, candidateRunId: 40, unsignedCandidate: unsignedReceipt });
+    const verifySigner = (): unknown => JSON.parse(invoke("launcher-pixel-signing-source", signerDelivery, "release", "", ""));
+    save({ ...published, canReadDrafts: false, ciRuns: [osCI] });
+    expect(verifySigner()).toEqual({ era: "versioned", launcher: sha, source: osSource });
+    job.signerProduct = controller;
+    expect(verifySigner).toThrow(/admitted Pixel product and successful main CI differ/);
+    job.signerProduct = osSource;
+    save({ ...published, canReadDrafts: false, ciRuns: [] });
+    expect(verifySigner).toThrow(/has no successful main push CI/);
+  });
+
+  it("selects a successful main build with matching inputs after Pixel image or launcher changes", () => {
+    // spec/release/index.md, "The versioned release opens to downloads only for the signed launcher and production Pixel files it identifies"
+    const { sha, save, unsignedReceipt, handoff, osSource, osCI, published } = pixelDelivery();
+    for (const input of [
+      "apps/app/aosp/branding/pixel-image-patches.json",
+      "apps/app/aosp/branding/usb-debugging/alpha-usb-debugging.patch",
+      "apps/app/aosp/branding/usb-debugging/manifest.json",
+      "apps/app/scripts/pixel-source.ts",
+      ".nvmrc",
+    ]) {
+      save({ ...published, pixelInputs: { [sha]: { [input]: { sha: "earlier input" } } }, ciRuns: [osCI] });
+      expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: osSource });
+    }
+    save({ ...published, rawInputs: { [sha]: { "package.json": { packageManager: "pnpm@10.23.0" } } }, ciRuns: [osCI] });
+    expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: osSource });
+  });
+
+  it("checks Pixel pins, CI results and main history before handing off the OS build", () => {
+    // spec/release/index.md, "The versioned release opens to downloads only for the signed launcher and production Pixel files it identifies"
+    const { sha, save, unsignedReceipt, handoff, osSource, controller, osCI, published, legacy } = pixelDelivery();
+    const olderPin = { "eliza.lock.json": { sha: "older pin" }, "apps/app/aosp/pixel10a-enrollment.json": null };
+    save({ ...published, pixelInputs: { [sha]: olderPin }, ciRuns: [osCI] });
+    expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: osSource });
+    save({ ...published, pixelInputs: { [sha]: olderPin, [osSource]: olderPin }, ciRuns: [osCI] });
+    expect(() => handoff(40, unsignedReceipt)).toThrow(/controller's Pixel inputs/);
+    expect(handoff(40, unsignedReceipt, "21", "1")).toEqual({ era: "versioned", launcher: sha, source: osSource });
+    expect(handoff(40, unsignedReceipt, "", "", "qualification")).toEqual({ ...legacy, era: "versioned" });
+    expect(() => handoff(40, unsignedReceipt, "21", "1", "qualification")).toThrow(/versioned production release/);
+    expect(() => handoff(40, unsignedReceipt, "21")).toThrow(/both OS CI coordinates/);
+    expect(() => handoff(30)).toThrow(/Unexpected launcher receipt/);
+    save({ ...published, osCI: { ...osCI, status: "in_progress", conclusion: null } });
+    expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/has not completed/);
+    save({ ...published, osCI: { ...osCI, conclusion: "failure" } });
+    expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/did not succeed/);
+    save({ ...published, history: [sha, controller, osSource] });
+    expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/outside main history/);
+  });
+
+  it('opens one versioned draft and resumes its protected stages (spec/release/index.md, "A successful main push CI run opens or resumes the draft for its exact source and launcher version")', () => {
+    const { directory, sha, repository, run, read, save, job, python, invoke, register, resume, manual, prepare } = releaseDraft();
     const initial = read();
     save({ ...initial, ci: { ...initial.ci, conclusion: "failure" } });
     expect(manual).toThrow(/draft has not been registered/);
@@ -1459,81 +1569,15 @@ else:
     save({ ...read(), canReadDrafts: false });
     invoke("launcher-auto-deliver", "30", "1", "20", "1", "40", "1", "d".repeat(64));
     expect(read().dispatched[1]).toEqual({ operation: "deliver", "ci-run": "20", "ci-attempt": "1", candidate: "40", attempt: "1", "plan-sha256": "d".repeat(64) });
-    const planFile = write(directory, "plan.json", { number: 1410, attempt: 1 });
-    const planDigest = digestOf(readFileSync(planFile));
-    const unsignedReceipt = {
-      pushRun: "30", pushAttempt: "1", sourceSha: sha, version: 1410, prepareRun: "40", prepareAttempt: "1",
-      bucket: "alpha-aosp-lab-20261024-private-apks", object: "unsigned/launcher/30-1/40-1/alpha-phone-1410-unsigned.apk",
-      generation: "100", bytes: 250, sha256: "e".repeat(64), planSha256: planDigest,
-    };
-    write(directory, "unsigned-receipt.json", unsignedReceipt);
-    execFileSync("zip", ["-q", archive, "plan.json", "unsigned-receipt.json"], { cwd: directory });
-    const prepared = { ...state, runs: [{ ...run(40, "release", "workflow_dispatch"), display_title: "Launcher prepare for CI 20" }], artifact: {
-      id: 88, name: "release-candidate-40-1", expired: false, size_in_bytes: statSync(archive).size, digest: `sha256:${digestOf(readFileSync(archive))}`,
-      workflow_run: { id: 40, repository_id: repository.id, head_repository_id: repository.id, head_branch: "main", head_sha: sha },
-    } };
-    const handoff = (candidateRunId: number, unsignedCandidate?: typeof unsignedReceipt, ciRun = "", ciAttempt = "", purpose = "release"): unknown =>
-      JSON.parse(invoke("launcher-pixel-source", write(directory, "delivery.json", { number: 1410, candidateRunId, unsignedCandidate }), purpose, ciRun, ciAttempt));
-    const osSource = "b".repeat(40);
-    controller = "c".repeat(40);
-    const osCI = { ...run(21, "ci", "push"), head_sha: osSource };
-    const published = { ...prepared, history: [sha, osSource, controller], osCI };
-    const legacy = { era: "legacy", launcher: sha, source: controller };
-    save({ ...published, reservationJob: "candidate" });
-    expect(handoff(30)).toEqual(legacy);
-    save({ ...published, reservationJob: "queue-candidate" });
-    expect(handoff(40, unsignedReceipt)).toEqual(legacy);
-    expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/versioned production release/);
-    save(published);
-    expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: sha });
-    // spec/release/index.md, "The versioned release opens to downloads only for the signed launcher and production Pixel files it identifies": a launcher whose Pixel inputs moved since builds on the newest green main commit that matches the controller.
-    signerProduct = osSource;
-    const signerDelivery = write(directory, "signer-delivery.json", { number: 1410, candidateRunId: 40, unsignedCandidate: unsignedReceipt });
-    const verifySigner = (): unknown => JSON.parse(invoke("launcher-pixel-signing-source", signerDelivery, "release", "", ""));
-    save({ ...published, canReadDrafts: false, ciRuns: [osCI] });
-    expect(verifySigner()).toEqual({ era: "versioned", launcher: sha, source: osSource });
-    signerProduct = controller;
-    expect(verifySigner).toThrow(/admitted Pixel product and successful main CI differ/);
-    signerProduct = osSource;
-    save({ ...published, canReadDrafts: false, ciRuns: [] });
-    expect(verifySigner).toThrow(/has no successful main push CI/);
-    for (const input of [
-      "apps/app/aosp/branding/pixel-image-patches.json",
-      "apps/app/aosp/branding/usb-debugging/alpha-usb-debugging.patch",
-      "apps/app/aosp/branding/usb-debugging/manifest.json",
-      "apps/app/scripts/pixel-source.ts",
-      ".nvmrc",
-    ]) {
-      save({ ...published, pixelInputs: { [sha]: { [input]: { sha: "earlier input" } } }, ciRuns: [osCI] });
-      expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: osSource });
-    }
-    save({ ...published, rawInputs: { [sha]: { "package.json": { packageManager: "pnpm@10.23.0" } } }, ciRuns: [osCI] });
-    expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: osSource });
-    const olderPin = { "eliza.lock.json": { sha: "older pin" }, "apps/app/aosp/pixel10a-enrollment.json": null };
-    save({ ...published, pixelInputs: { [sha]: olderPin }, ciRuns: [osCI] });
-    expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: osSource });
-    save({ ...published, pixelInputs: { [sha]: olderPin, [osSource]: olderPin }, ciRuns: [osCI] });
-    expect(() => handoff(40, unsignedReceipt)).toThrow(/controller's Pixel inputs/);
-    expect(handoff(40, unsignedReceipt, "21", "1")).toEqual({ era: "versioned", launcher: sha, source: osSource });
-    expect(handoff(40, unsignedReceipt, "", "", "qualification")).toEqual({ ...legacy, era: "versioned" });
-    expect(() => handoff(40, unsignedReceipt, "21", "1", "qualification")).toThrow(/versioned production release/);
-    expect(() => handoff(40, unsignedReceipt, "21")).toThrow(/both OS CI coordinates/);
-    expect(() => handoff(30)).toThrow(/Unexpected launcher receipt/);
-    save({ ...published, osCI: { ...osCI, status: "in_progress", conclusion: null } });
-    expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/has not completed/);
-    save({ ...published, osCI: { ...osCI, conclusion: "failure" } });
-    expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/did not succeed/);
-    save({ ...published, history: [sha, controller, osSource] });
-    expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/outside main history/);
-    controller = sha;
+    const { prepared, planDigest } = prepare(state);
     save(prepared);
     resume();
     expect(read().dispatched[1]).toMatchObject({ operation: "deliver", candidate: "40", "plan-sha256": planDigest });
     const delivered = read();
-    buildAttempt = "2";
+    job.buildAttempt = "2";
     save(waiting); invoke("launcher-auto-deliver", "30", "1", "20", "1", "40", "1", planDigest);
     expect(read().dispatched[1]).toMatchObject({ operation: "prepare", candidate: "30" });
-    buildAttempt = "1";
+    job.buildAttempt = "1";
     const signed = { ...delivered, runs: [{ ...run(50, "release", "workflow_dispatch"), display_title: "Launcher deliver for CI 20" }] };
     save(signed); resume();
     save({ ...signed, runs: [{ ...signed.runs[0], conclusion: "failure" }] }); resume();
@@ -2230,11 +2274,22 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     buildTimestamp: 2, sizeBytes: 1900, sha256: digest("update.zip"),
   });
   const report = evidenceFile("drill-report", { result: "test receipt" });
+  const inputOn = (fingerprint: string, bootIdSha256: string) => ({
+    schemaVersion: 1, stage: "public-launcher-ask-input", ok: true, fingerprint, bootIdSha256,
+    home: "ai.alphacompute.alphaphone/.MainActivity", conversationSheet: true, activeIme: "com.android.inputmethod.latin/.LatinIME",
+    frame: [0, 1526, 1080, 2424], densityDpi: 420, keyboardHeightDp: 898 * 160 / 420, button: [916, 1354, 1034, 1475],
+    keyboard: { theme: 4, width: 1080, height: 667 }, configuredTheme: 4, contactsNotice: false,
+    navigation: "2", promptSubmitted: true, buttonAboveKeyboard: true,
+  });
+  const signedUpdate = evidenceFile("public-update", { bootIdSha256: digest("production boot"), input: inputOn(fingerprint(2), digest("production boot")) });
   const approval = {
     schema: 1, ledger: ledgerRef, knownGood, manifest, sourceLockSha256, productMakefileSha256: digest("makefile"),
     publication: { run: "42", attempt: "1", commit: "a".repeat(40) },
-    evidence: Object.fromEntries([...Object.keys(drills), ...Object.keys(gates)].map((name) => [name, report])),
+    evidence: Object.fromEntries([...Object.keys(drills), ...Object.keys(gates)].map((name) => [name, name === "signed-update" ? signedUpdate : report])),
   };
+  const stale = evidenceFile("stale-input", { bootIdSha256: digest("another boot"), input: inputOn(fingerprint(2), digest("production boot")) });
+  write(directory, "aosp/pixel10a-enrollment.json", { ...approval, evidence: { ...approval.evidence, "signed-update": stale } });
+  expect(() => reviewedPixelEnrollment(directory)).toThrow("observed production boot");
   const approvalFile = write(directory, "aosp/pixel10a-enrollment.json", approval);
   expect(reviewedPixelEnrollment(directory)).toEqual({
     qualificationSha256: digestOf(readFileSync(approvalFile)), productMakefileSha256: approval.productMakefileSha256,
@@ -2251,12 +2306,24 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   const fieldSource = { fingerprint: "Alpha/alpha_stallion_phone/stallion:17/cp2a/alpha.41.1:user/release-keys", versionCode: 37, sha256: digest("original updater") };
   const fieldObservation = { schema: 1, source: fieldSource, previousInput: { keyboard: { theme: 3 }, navigation: "0" }, installedUpdaterSha256: updater.sha256, confirmation: "OwnerConfirmed", osInstall: "NativeUnattended",
     targetFingerprint: fieldTarget, appliedOtaSha256: digest("field target"), markerBefore: digest("marker"), markerAfter: digest("marker"),
-    input: { stage: "public-launcher-ask-input", ok: true, fingerprint: fieldTarget, activeIme: "com.android.inputmethod.latin/.LatinIME",
-      keyboard: { theme: 4 }, navigation: "2", promptSubmitted: true, buttonAboveKeyboard: true } };
+    bootIdSha256: digest("field boot"), input: inputOn(fieldTarget, digest("field boot")) };
   const stageField = (result: typeof fieldObservation) => write(directory, "aosp/pixel10a-field-update.json",
     { schema: 1, tag: "alpha-v1400", publication: fieldPublication, evidence: [evidenceFile("physical-input", result)] });
   stageField(fieldObservation);
   expect(reviewedFieldUpdater(directory)?.offer).toEqual({ schema: 1, ...updater, sources: [fieldSource] });
+  const another = { ...fieldObservation, source: { ...fieldSource, fingerprint: fieldSource.fingerprint.replace("41.1", "40.1") } };
+  write(directory, "aosp/pixel10a-field-update.json", { schema: 1, tag: "alpha-v1400", publication: fieldPublication,
+    evidence: [evidenceFile("physical-input", fieldObservation), evidenceFile("second-input", another)] });
+  expect(() => reviewedFieldUpdater(directory)).toThrow("Field evidence");
+  for (const change of [
+    { bootIdSha256: digest("unrelated boot") },
+    { frame: [0, 1525, 1080, 2424], keyboardHeightDp: 899 * 160 / 420 },
+    { frame: [0, 1480, 1080, 2424] }, { densityDpi: 0 }, { button: [916, 1406, 1034, 1527] },
+    { configuredTheme: 3 }, { contactsNotice: true }, { keyboard: { ...fieldObservation.input.keyboard, height: 0 } },
+  ]) {
+    stageField({ ...fieldObservation, input: { ...fieldObservation.input, ...change } });
+    expect(() => reviewedFieldUpdater(directory)).toThrow();
+  }
   for (const previousInput of [{ ...fieldObservation.previousInput, keyboard: { theme: 4 } }, { ...fieldObservation.previousInput, navigation: "2" }]) {
     stageField({ ...fieldObservation, previousInput });
     expect(() => reviewedFieldUpdater(directory)).toThrow();
@@ -2517,8 +2584,8 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   };
   const corrected = complete("200","1800000000"), successor = complete("201","1800000100");
   const ci = identity(corrected.pkg), next = identity(successor.pkg);
-  const origin = (at: number) => observe(at,ci.fingerprint,"SlotA");
-  const destination = (at: number) => observe(at,next.fingerprint,"SlotB");
+  const origin = (at: number) => ({ ...observe(at,ci.fingerprint,"SlotA"), bootIdSha256: digest("source " + at) });
+  const destination = (at: number) => ({ ...observe(at,next.fingerprint,"SlotB"), bootIdSha256: digest("target " + at) });
   const fullBoot = { before:origin(10000),after:destination(16000) };
   const native = { ...journal, state:{phase:"Verified",start:{installedBuild:ci.fingerprint,candidateBuild:next.fingerprint,originalSlot:"SlotA"}},
     binding:{ ...journal.binding, channel:sdkChannel.sha256, installedRecord:ci.recordSha256,candidateRecord:next.recordSha256,ota:next.otaSha256 },
@@ -2538,9 +2605,13 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     codeReferences:[{symbol:"PostinstallRunnerAction::PerformAction",pc:"0x1104",instruction:"ADRP+ADD"}],
     compilerObjects:{symbols:capture(compiler.recoveryEvidence.symbols),postinstallSource:capture(compiler.recoveryEvidence.postinstallSource)},
     archives:{ factory:capture(f.image),ota:capture(f.ota),signedTargetFiles:capture(f.targetFiles),compilerTargetFiles:capture(compiler.targetFiles)} });
-  const cable = evidenceFile("cable-full",{ mechanism:"recovery-sideload-full",from:corrected.link,to:successor.link,device:fullBoot,
+  const sourceInput = inputOn(ci.fingerprint, fullBoot.before.bootIdSha256);
+  const input = inputOn(next.fingerprint, fullBoot.after.bootIdSha256);
+  const cable = evidenceFile("cable-full",{ mechanism:"recovery-sideload-full",from:corrected.link,to:successor.link,device:fullBoot,sourceInput,input,
     journal:journalFile("corrected-sideload",native),channel:sdkChannel,recoveryAttestationSha256:recovery.sha256 });
-  const scheduled = { mechanism:"android-scheduled-update-engine-full",from:corrected.link,to:successor.link,device:{before:origin(20000),after:destination(30000)},
+  const scheduledBoot = { before:origin(20000),after:destination(30000) };
+  const scheduled = { mechanism:"android-scheduled-update-engine-full",from:corrected.link,to:successor.link,device:scheduledBoot,
+    sourceInput:inputOn(ci.fingerprint, scheduledBoot.before.bootIdSha256),input:inputOn(next.fingerprint, scheduledBoot.after.bootIdSha256),
     enrollment:written,systemJob:{component:"ai.eliza.systemupdater/.SystemUpdateJob",jobId:20851,schedulerStartedAt:"22000",engineCompletedAt:"28000",
       archiveSha256:next.otaSha256,manifestUrl,schedulerHistorySha256:digest("scheduler"),originTransferLogSha256:digest("transfer"),engineStatusEvidenceSha256:digest("engine"),
       enteredRecovery:false,manuallyRequested:false,engineStatus:"UPDATED_NEED_REBOOT"} };
@@ -2554,6 +2625,12 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     return reviewedPixelEnrollment(directory);
   };
   expect(admit(scheduled).historical?.signers.map(s => s.run)).toEqual(["100","200","201"]);
+  expect(() => admit({ ...scheduled, input: { ...scheduled.input, fingerprint: ci.fingerprint } })).toThrow("scheduled keyboard");
+  expect(() => admit({ ...scheduled, input })).toThrow("scheduled keyboard");
+  expect(() => admit({ ...scheduled, sourceInput })).toThrow("scheduled keyboard");
+  expect(() => admit({ ...scheduled, input, device: { ...scheduledBoot, after: { ...scheduledBoot.after, bootIdSha256: input.bootIdSha256 } } })).toThrow("scheduled keyboard");
+  expect(() => admit({ ...scheduled, input: { ...scheduled.input, navigation: "0" } })).toThrow();
+  expect(() => admit({ ...scheduled, sourceInput: { ...scheduled.sourceInput, promptSubmitted: false } })).toThrow();
   expect(() => admit({...scheduled,systemJob:{...scheduled.systemJob,manuallyRequested:true}})).toThrow();
   expect(() => admit({...scheduled,enrollment:{...written,sha256:digest("unrelated enablement")}})).toThrow("protected enrollment receipt");
   expect(() => admit({...scheduled,systemJob:{...scheduled.systemJob,archiveSha256:incremental.otaSha256}})).toThrow("separate complete full update");
@@ -3041,11 +3118,15 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     return { apksDir, source: frameworksSource(directory) };
   };
 
+  const launcherSuite = (tools: NonNullable<typeof sdkTools>) => {
+    const directory = scratch();
+    return { directory, ...fixtureSuiteApks(directory, (dir) => fixtureLauncher(dir, tools)) };
+  };
+
   it.skipIf(sdkTools === undefined)('stages the suite around Alpha\'s launcher, staged and checked as `pnpm aosp stage` stages it, with Launcher3 only a way back (spec/app/image/index.md, "Both staging commands stage the same launcher policy, and refuse a launcher that is not a product priv-app or misses a grant"; spec/app/image/index.md, "The image assigns Home and communication roles to the installed handlers and gives Core its service defaults")', async () => {
     const tools = sdkTools;
     if (tools === undefined) return;
-    const directory = scratch();
-    const { apksDir, source } = fixtureSuiteApks(directory, (dir) => fixtureLauncher(dir, tools));
+    const { directory, apksDir, source } = launcherSuite(tools);
     const output = join(directory, "staged-cf");
     const result = await run("suite", "stage", "--target", "cuttlefish", "--output", output, "--apks-dir", apksDir, "--aosp-source", source,
       "--aapt", tools.aapt, "--apksigner", tools.apksigner, "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play", "--with-themes");
@@ -3187,6 +3268,35 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     }
   });
 
+  it.skipIf(sdkTools === undefined)('keeps Home Core as the only dialer and SMS default alongside native apps (spec/app/image/index.md, "Headless Core requires Launcher3 and delegates dialer and SMS to Phone and Messages on the native suite")', async () => {
+    const tools = sdkTools;
+    if (tools === undefined) return;
+    const { directory, apksDir, source } = launcherSuite(tools);
+    const core = join(apksDir, "launcher-debug.apk");
+    const nativeDir = join(directory, "native-apks");
+    mkdirSync(nativeDir);
+    for (const { apkName } of NATIVE_SUITE_APKS) copyFileSync(core, join(nativeDir, apkName));
+    const output = join(directory, "home-native");
+    const staged = await run("suite", "stage", "--target", "cuttlefish", "--output", output,
+      "--apks-dir", apksDir, "--native-apks-dir", nativeDir, "--aosp-source", source,
+      "--aapt", tools.aapt, "--apksigner", tools.apksigner, "--with-native-ui");
+    expect(staged).toMatchObject({ ok: true, value: {
+      launcher: { headlessCore: false, problems: [] },
+      apps: [{ id: "core", defaultRoles: ["ROLE_HOME", "ROLE_ASSISTANT", "ROLE_DIALER", "ROLE_SMS", "ROLE_CREDENTIAL_MANAGER"] }],
+      roleOverrides: { BROWSER: "ai.alphacompute.native.browser", NOTES: "ai.alphacompute.native.notes", SYSTEM_GALLERY: "ai.alphacompute.native.photos" },
+    } });
+    expect(JSON.parse(readFileSync(join(output, "roles/roles-overrides.json"), "utf8"))).toEqual({
+      schemaVersion: 1,
+      roles: { BROWSER: "ai.alphacompute.native.browser", NOTES: "ai.alphacompute.native.notes", SYSTEM_GALLERY: "ai.alphacompute.native.photos" },
+    });
+    const roles = readFileSync(join(output, "roles/res/values/config.xml"), "utf8");
+    expect(roles).not.toMatch(/config_default(?:Dialer|Sms)/);
+    const policy = readFileSync(join(output, "launcher-features/telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml"), "utf8");
+    for (const key of ["config_defaultDialer", "config_defaultSms"]) expect(policy).toContain(`<string name="${key}" translatable="false">${ALPHA}</string>`);
+    expect(await run("launcher-check", "--staged", output, "--apk", core, "--aosp-source", source, "--aapt", tools.aapt))
+      .toMatchObject({ ok: true, value: { problems: [] } });
+  });
+
   const writeFakeHeadlessCoreAapt = (directory: string): string => {
     const badging = [`package: name='${ALPHA}' versionCode='1' versionName='1.0'`, ...launcherRequests.map((name) => `uses-permission: name='${name}'`)].join("\n");
     const xmltree = [
@@ -3282,6 +3392,14 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     });
     const checked = await run("launcher-check", "--staged", output, "--apk", join(apksDir, "core-debug.apk"), "--aosp-source", source, "--aapt", fakeAapt);
     expect(checked).toMatchObject({ ok: true, value: { problems: [] } });
+
+    // spec/app/image/index.md, "A fresh native installation sets up the keyboard and protects private notifications"
+    expect(await run("suite", "validate")).toMatchObject({ ok: true, value: { modules: { heliboard: { enabled: true } } } });
+    const pixel = join(directory, "staged-headless-pixel");
+    const staged = await run("suite", "stage", "--target", "pixel10a", "--output", pixel, "--apks-dir", apksDir, "--aosp-source", source,
+      "--aapt", fakeAapt, "--apksigner", fakeApksigner);
+    expect(staged).toMatchObject({ ok: true, value: { modules: { heliboard: { enabled: false } } } });
+    expect(existsSync(join(pixel, "heliboard"))).toBe(false);
 
     const refusedOutput = join(directory, "staged-headless-no-launcher3");
     const refused = await run("suite", "stage", "--target", "cuttlefish", "--output", refusedOutput, "--apks-dir", apksDir, "--aosp-source", source,

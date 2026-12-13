@@ -69,6 +69,18 @@ interface AgentRecorder {
   readonly calls: { readonly method: string; readonly path: string; readonly query: string; readonly key: string | undefined; readonly body: Record<string, unknown> }[];
 }
 
+function deleteKey(recorder: AgentRecorder, target: string, mode?: "reassign" | "cascade") {
+  const calls = recorder.calls.filter((call) => call.method === "DELETE" && call.path === `/api/alpha/reminders/${target}`);
+  expect(calls).toHaveLength(1);
+  expect(calls[0].key).toBeUndefined();
+  const params = new URLSearchParams(calls[0].query);
+  expect([...params.keys()].sort()).toEqual(mode === undefined ? ["idempotencyKey"] : ["idempotencyKey", "mode"]);
+  expect(params.get("mode")).toBe(mode ?? null);
+  const key = params.get("idempotencyKey");
+  expect(key).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  return key;
+}
+
 function makeFakeAgentReminders(initialNowMs: number, held: readonly ReminderItemRecord[] = []): { readonly recorder: AgentRecorder; readonly layer: Layer.Layer<HttpClient.HttpClient> } {
   const recorder: AgentRecorder = {
     snapshot: { ...defaultSnapshot(initialNowMs), items: [...held] },
@@ -91,6 +103,9 @@ function makeFakeAgentReminders(initialNowMs: number, held: readonly ReminderIte
       }
       if (recorder.refuseWrites !== undefined && method !== "GET" && path.startsWith("/api/alpha/reminders")) {
         return HttpClientResponse.fromWeb(request, Response.json({ error: "reminders_unavailable" }, { status: recorder.refuseWrites }));
+      }
+      if (method === "DELETE" && path.startsWith("/api/alpha/reminders/") && (request.body._tag !== "Empty" || request.headers["idempotency-key"] !== undefined)) {
+        return HttpClientResponse.fromWeb(request, Response.json({ code: "RouteRefused" }, { status: 404 }));
       }
       if (path === "/api/alpha/reminders" && method === "GET") {
         if (recorder.readsOffline) return HttpClientResponse.fromWeb(request, Response.json({ error: "offline" }, { status: 503 }));
@@ -157,14 +172,19 @@ function makeFakeAgentReminders(initialNowMs: number, held: readonly ReminderIte
             items: recorder.snapshot.items.map((i) => (i.id === id ? { ...i, completed: false, completedAtMs: null } : i)),
           };
         } else if (action === "restore") {
-          const item = parsed.item as ReminderItemRecord | undefined;
-          if (item) {
-            recorder.snapshot = {
-              ...recorder.snapshot,
-              version: recorder.snapshot.version + 1,
-              items: recorder.snapshot.items.map((i) => (i.id === id ? item : i)),
-            };
+          const prior = parsed.item as ReminderItemRecord | undefined;
+          const current = recorder.snapshot.items.find((item) => item.id === id);
+          if (!prior || !current || prior.id !== id || current.revision !== prior.revision + 1) {
+            return HttpClientResponse.fromWeb(request, Response.json({ error: "reminder_completion_changed" }, { status: 409 }));
           }
+          const relink = current.dueDate !== null && current.agentTaskId === null;
+          const item = { ...prior, revision: current.revision + (relink ? 2 : 1), agentTaskId: relink ? "restored-task" : current.agentTaskId };
+          recorder.snapshot = {
+            ...recorder.snapshot,
+            version: recorder.snapshot.version + 1,
+            items: recorder.snapshot.items.map((i) => (i.id === id ? item : i)),
+          };
+          return HttpClientResponse.fromWeb(request, Response.json({ item, snapshot: recorder.snapshot }));
         } else if (action === "snooze") {
           const untilMs = Number(parsed.untilMs ?? parsed.snoozedUntilMs ?? 0);
           recorder.snapshot = {
@@ -381,7 +401,9 @@ describe("Reminders full journeys", () => {
     await runtime.runPromise(deleteReminderList(errands!.id, "CascadeItems"));
     await waitConfirmedAfter(prev);
     expect(storeView().snapshot.items.some((i) => i.title === "Buy coffee beans")).toBe(false);
-    expect(recorder.calls.some((c) => c.method === "DELETE" && c.path.includes("/lists/"))).toBe(true);
+    expect(recorder.snapshot.items.find((item) => item.id === dueItem!.id)?.listId).toBe(DEFAULT_LIST_ID);
+    expect(recorder.snapshot.items.some((item) => item.title === "Buy coffee beans")).toBe(false);
+    expect(deleteKey(recorder, `lists/${work!.id}`, "reassign")).not.toBe(deleteKey(recorder, `lists/${errands!.id}`, "cascade"));
   });
 
   // spec/app/reminders/index.md, "Completing a reminder holds a five-second Undo snapshot and advances a repeating reminder to its next due day"
@@ -413,7 +435,22 @@ describe("Reminders full journeys", () => {
     await later(alpha, 2_000);
     await press("Undo");
     await until(alpha, runtime, RemindersMachine.Machine, (s) => s.undo.holding === "Undone" && s.write.id > prev && s.write.outcome === "Confirmed");
-    expect(storeView().snapshot.items.find((i) => i.id === recurring!.id)?.dueDate).toBe(today);
+    const restored = storeView().snapshot.items.find((i) => i.id === recurring!.id)!;
+    expect(restored).toMatchObject({ dueDate: today, revision: afterComplete.revision + 2, agentTaskId: "restored-task" });
+    expect(restored.history).toBeUndefined();
+
+    prev = await writeId();
+    await drawn(() => runtime.runPromise(toggleReminderComplete(recurring!.id)));
+    await waitConfirmedAfter(prev);
+    prev = await writeId();
+    await press("Undo");
+    await waitConfirmedAfter(prev);
+    const restores = recorder.calls.filter((call) => call.path.endsWith("/restore"));
+    expect(restores.every((call) => call.body.completionOnly === true)).toBe(true);
+    expect(restores.map((call) => (call.body.item as ReminderItemRecord).revision)).toEqual([recurring!.revision, restored.revision]);
+    expect(storeView().snapshot.items.find((i) => i.id === recurring!.id)).toMatchObject({
+      dueDate: today, revision: restored.revision + 2, agentTaskId: "restored-task",
+    });
 
     // spec/app/reminders/index.md, "Creating, updating and moving a reminder validates its list, due time and recurrence and sends one write at a time"
     prev = await writeId();
@@ -465,8 +502,7 @@ describe("Reminders full journeys", () => {
     expect(storeView().hiddenIds.has(plumber.id)).toBe(true);
     await later(alpha, 5_100);
     await until(alpha, runtime, RemindersMachine.Machine, (s) => s.undo.holding === "Released" && s.write.outcome === "Confirmed");
-    const deleted = recorder.calls.find((c) => c.method === "DELETE" && c.path === `/api/alpha/reminders/items/${plumber.id}`);
-    expect({ query: deleted?.query, keyed: (deleted?.key ?? "") !== "" }).toEqual({ query: "", keyed: true });
+    const plumberKey = deleteKey(recorder, `items/${plumber.id}`);
     expect(recorder.snapshot.items.some((item) => item.id === plumber.id)).toBe(false);
     expect(Boolean(button("Undo"))).toBe(false);
 
@@ -523,6 +559,7 @@ describe("Reminders full journeys", () => {
     await later(again.alpha, 60_000);
     await until(again.alpha, againRuntime, RemindersMachine.Machine, (s) => s.undo.holding !== "Held" && s.write.outcome !== "Sent");
     expect(recorder.snapshot.items.some((item) => item.id === kept.id)).toBe(false);
+    expect(deleteKey(recorder, `items/${kept.id}`)).not.toBe(plumberKey);
     expect(recorder.snapshot.items.some((item) => item.title === "Buy stamps")).toBe(true);
   });
 
@@ -542,6 +579,26 @@ describe("Reminders full journeys", () => {
       sent: recorder.calls.some((call) => call.method === "POST" && call.path === "/api/alpha/reminders/items"),
       said: document.body.textContent?.includes("Reminders holds 200 reminders. Delete one to add another."),
     }).toEqual({ made: undefined, kept: false, sent: false, said: true });
+  });
+
+  // spec/app/reminders/index.md, "A write ends as the agent answered it, a completion the agent refused is put back and its Undo goes, and a write the agent did not confirm reads the agent's reminders again"
+  it("reads back an unconfirmed completion Undo without repeating it or claiming success", async () => {
+    const { recorder, alpha, runtime, storeView, writeId, waitConfirmedAfter } = await launchReminders(baseNow);
+    const start = await writeId();
+    const item = await runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "Return book" }));
+    await waitConfirmedAfter(start);
+    const prev = await writeId();
+    await drawn(() => runtime.runPromise(toggleReminderComplete(item!.id)));
+    await waitConfirmedAfter(prev);
+    recorder.refuseWrites = 503;
+    await press("Undo");
+    await until(alpha, runtime, RemindersMachine.Machine, (s) => s.write.outcome === "Unknown" && s.sync.status === "Loaded");
+    expect(storeView().snapshot.items.find((i) => i.id === item!.id)?.completed).toBe(true);
+    expect(document.body.textContent).toContain("Reminders couldn't confirm the change");
+    expect(document.body.textContent).not.toContain("Restored “Return book”");
+    recorder.refuseWrites = undefined;
+    await later(alpha, 5_100);
+    expect(recorder.calls.filter((call) => call.path.endsWith("/restore"))).toHaveLength(1);
   });
 
   // spec/app/reminders/index.md, "A write ends as the agent answered it, a completion the agent refused is put back and its Undo goes, and a write the agent did not confirm reads the agent's reminders again"
@@ -783,15 +840,22 @@ describe("Reminders full journeys", () => {
 
     // spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo"
     prev = await writeId();
+    const done = await runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "File receipt" }));
+    await waitConfirmedAfter(prev);
+    prev = await writeId();
+    await drawn(() => runtime.runPromise(toggleReminderComplete(done!.id)));
+    await waitConfirmedAfter(prev);
+    prev = await writeId();
     await drawn(() => runtime.runPromise(clearCompletedReminders()));
     await waitConfirmedAfter(prev);
     expect(storeView().snapshot.items.some((i) => i.id === "rem_done_1")).toBe(false);
-    expect(recorder.calls.some((c) => c.method === "DELETE" && c.path.includes("/items/rem_done_1"))).toBe(true);
+    expect(recorder.snapshot.items.map((item) => item.id)).toEqual(["rem_synced_1"]);
+    expect(deleteKey(recorder, "items/rem_done_1")).not.toBe(deleteKey(recorder, `items/${done!.id}`));
   });
 
   // spec/app/reminders/index.md, "Story: Sync with the resident agent and recover across restarts"
   it("syncs agent lists and items into RemindersMachine so synced reminders support Undo delete and completion", async () => {
-    const today = formatCivilDate(civilDateAt(baseNow));
+    const overdue = formatCivilDate(civilDateAt(baseNow - 2 * 86_400_000));
     const { recorder, alpha, runtime, storeView } = await launchReminders(baseNow, (rec) => {
       const list: ReminderListRecord = {
         id: "list_chat",
@@ -808,7 +872,7 @@ describe("Reminders full journeys", () => {
         listId: list.id,
         title: "Buy milk",
         notes: "",
-        dueDate: today,
+        dueDate: overdue,
         dueMinute: null,
         alertMinutes: null,
         recurrence: "none",
@@ -827,13 +891,21 @@ describe("Reminders full journeys", () => {
       rec.snapshot = { ...rec.snapshot, version: 2, lists: [...rec.snapshot.lists, list], items: [item] };
     });
 
-    await drawn(() => runtime.runPromise(deleteReminderItem("rem_chat_2")));
+    await press(/^\d+Overdue$/);
+    await press(/^Medium priorityBuy milk/);
+    await until(alpha, runtime, Editor, (s) => s.open);
+    await press("Delete");
+    await until(alpha, runtime, RemindersMachine.Machine, (s) => s.undo.holding === "Held");
+    await press("Back");
+    await until(alpha, runtime, RemindersMachine.Machine, (s) => s.view.tag === "Overview");
+    expect(recorder.calls.filter((call) => call.method === "DELETE")).toHaveLength(0);
     expect(storeView().hiddenIds.has("rem_chat_2")).toBe(true);
     expect((await runtime.runPromise(RemindersMachine.Machine.use((m) => m.get()))).undo.holding).toBe("Held");
     await later(alpha, 5_100);
     await until(alpha, runtime, RemindersMachine.Machine, (s) => s.undo.holding === "Released" && s.write.outcome === "Confirmed");
     expect(storeView().snapshot.items.some((i) => i.id === "rem_chat_2")).toBe(false);
-    expect(recorder.calls.some((c) => c.method === "DELETE" && c.path.includes("/items/rem_chat_2"))).toBe(true);
+    deleteKey(recorder, "items/rem_chat_2");
+    expect(recorder.snapshot.items).toEqual([]);
   });
 
   it('opens a blank standalone reminder form, preserves a saved draft and releases Saving on a vanished item (spec/app/reminders/editor.md, "Story: Create and edit a reminder safely")', async () => {

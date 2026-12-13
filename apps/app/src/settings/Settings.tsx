@@ -85,7 +85,10 @@ import { untimed } from "../runtime/index.vibe";
 import type { Time } from "../runtime/index.vibe";
 import { useMachine as useListener } from "../../gen/app__voice__listener.react.ts";
 import type { Machine as ListenerMachine } from "../../gen/app__voice__listener.effect.vibe";
+import type { Machine as SessionMachine } from "../../gen/app__account__session.effect.vibe";
+import type { Machine as LocalPiiMachine } from "../../gen/app__settings__localPii.effect.vibe";
 import { ListenerControls } from "./ListenerControls.tsx";
+import { LocalPiiControls } from "./LocalPiiControls.tsx";
 import type { AccessSurface } from "../startup/settingsAccess.vibe";
 import { AccessReview } from "../startup/SettingsAccess.tsx";
 import { AppBack } from "../shell/ui.tsx";
@@ -105,7 +108,7 @@ import { useMachine as useBrowserAlerts } from "../../gen/app__notices__browserA
 import { From } from "../runtime/index.vibe";
 
 /** What every Settings page reads: where the owner is, the phone's facts, the hand-overs to Android, the preferences, the reset and the developer tools. */
-export type SettingsRuntime = ManagedRuntime.ManagedRuntime<PagesMachine | CalendarAccount | FactsMachine | PasswordProviderShelf | AccessSurface | ActivityMachine | RecordsMachine | AndroidMachine | PrefsMachine | ResetMachine | DeveloperMachine | ListenerMachine | ShellMachine | LayersMachine | Time | Device | SystemSettings | InboxNotices | BrowserAlerts.Machine, unknown>;
+export type SettingsRuntime = ManagedRuntime.ManagedRuntime<PagesMachine | CalendarAccount | FactsMachine | PasswordProviderShelf | AccessSurface | ActivityMachine | RecordsMachine | AndroidMachine | PrefsMachine | ResetMachine | DeveloperMachine | ListenerMachine | LocalPiiMachine | SessionMachine | ShellMachine | LayersMachine | Time | Device | SystemSettings | InboxNotices | BrowserAlerts.Machine, unknown>;
 
 /** What the frame gives each page: the runtime, Alpha's places, and the props every page shares. */
 export interface PageProps {
@@ -503,6 +506,7 @@ function Privacy({ runtime, alpha, common }: PageProps) {
       <SettingsPrivacyPage {...common} {...shown} onPhone={phone} showAccessSetup={!isIOS()} onSetUpAccess={reviewable ? () => void send(reviewAll) : undefined}
         backLayer={common.privacyBack ? "settings-top" : undefined} backRef={common.privacyBack} permissionsRef={common.permissionsOpen}>
         {alpha.slot("settings/voice")}
+        <LocalPiiControls runtime={runtime} />
         <ListenerControls runtime={runtime} common={common} />
       </SettingsPrivacyPage>
     </div>

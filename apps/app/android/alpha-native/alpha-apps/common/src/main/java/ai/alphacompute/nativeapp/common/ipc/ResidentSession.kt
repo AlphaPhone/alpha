@@ -21,9 +21,12 @@ class ResidentSession private constructor(
     val ownerScope: String,
     val epoch: Long,
     val signalLoopback: Boolean,
+    val assistantDraftVisit: String?,
 ) {
     private val provider = MutableStateFlow<HostedInference?>(null)
     val inferenceProvider = provider.asStateFlow()
+    private val calendarRevision = MutableStateFlow(0L)
+    val calendarCompletionRevision = calendarRevision.asStateFlow()
 
     companion object {
         private val ownerPattern = Regex("[0-9a-f]{64}")
@@ -40,12 +43,19 @@ class ResidentSession private constructor(
             }
             if (epoch <= 0L || !ownerPattern.matches(owner)) return null
             val loopback = json.opt("signalBackend") == "android-loopback"
-            val session = if (previous?.ownerScope == owner && previous.epoch == epoch && previous.signalLoopback == loopback) {
+            val draftVisit = (json.opt("assistantDraftVisit") as? String)?.takeIf(ownerPattern::matches)
+            val session = if (previous?.ownerScope == owner && previous.epoch == epoch &&
+                previous.signalLoopback == loopback && previous.assistantDraftVisit == draftVisit
+            ) {
                 previous
             } else {
-                ResidentSession(owner, epoch, loopback)
+                ResidentSession(owner, epoch, loopback, draftVisit)
             }
             session.provider.value = HostedInference.fromId(json.opt("inferenceProvider") as? String)
+            val revision = json.opt("calendarCompletionRevision")
+            if (revision is Long || revision is Int) {
+                (revision as Number).toLong().takeIf { it > 0 }?.let { session.calendarRevision.value = it }
+            }
             return session
         }
     }

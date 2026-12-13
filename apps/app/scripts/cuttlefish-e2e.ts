@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { visibleKeyboardFrame } from "@repo/cli";
 import headlessRuntime from "../aosp/headless-runtime.json" with { type: "json" };
 import heliBoard from "../aosp/heliboard/heliboard-pin.json" with { type: "json" };
@@ -122,6 +123,9 @@ export interface ControlTelemetryResult {
   readonly observedNodes: number;
   readonly refusedSettings: boolean;
   readonly settingsObservedZeroNodes: boolean;
+  readonly settingsLeakedNodes: boolean;
+  readonly selfOverlayCounted: boolean;
+  readonly failures: readonly string[];
   readonly passed: boolean;
 }
 
@@ -197,6 +201,7 @@ const APP_DIR = resolve(SCRIPT_DIR, "..");
 const SUITE_REGISTRY_PATH = join(APP_DIR, "android/suite/apps.json");
 
 const CORE_PACKAGE = "ai.alphacompute.alphaphone";
+const NAVIGATION_MODE = "cmd overlay lookup --user current android android:integer/config_navBarInteractionMode";
 const CONTROL_BRIDGE_PACKAGE = "ai.alphacompute.controlbridge";
 const CONTROL_BRIDGE_SERVICE = "ai.alphacompute.control.AlphaControlBridgeService";
 const ACCESSIBILITY_COMPONENT = "ai.alphacompute.alphaphone/ai.alphacompute.control.AlphaAccessibilityService";
@@ -671,26 +676,41 @@ export function parseUiDumpNodes(xml: string): readonly UiNode[] {
 }
 
 /** Parses `AlphaAccessibilityService` and `AlphaControlPolicy` logcat telemetry. */
-export function parseControlTelemetry(logcat: string, targetPackage: string): ControlTelemetryResult {
+export function parseControlTelemetry(logcat: string, targetPackage: string, previous?: ControlTelemetryResult): ControlTelemetryResult {
   const serviceConnected = /AlphaAccessibilityService[^\n]*event=connected\b/.test(logcat);
-  const escapedTarget = targetPackage.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const observeRegex = new RegExp(`AlphaAccessibilityService[^\\n]*event=observe\\s+pkg=${escapedTarget}\\b[^\\n]*\\bnodes=(\\d+)`, "g");
+  const refusedSettings = /AlphaControlPolicy[^\n]*event=refuse[ \t]+pkg=com\.android\.settings(?=\s|$)/.test(logcat);
   let observedNodes = 0;
-  for (const match of logcat.matchAll(observeRegex)) {
-    const count = Number.parseInt(match[1] ?? "0", 10);
-    if (count > observedNodes) observedNodes = count;
+  let settingsObservedZeroNodes = false;
+  let settingsLeakedNodes = previous?.settingsLeakedNodes ?? false;
+  let selfOverlayCounted = previous?.selfOverlayCounted ?? false;
+  for (const match of logcat.matchAll(/AlphaAccessibilityService[^\n]*event=observe[ \t]+pkg=(\S+)([^\n]*)/g)) {
+    const pkg = match[1];
+    if (pkg === CORE_PACKAGE) selfOverlayCounted = true;
+    const nodes = /[ \t]nodes=(\d+)(?=\s|$)/.exec(match[2] ?? "");
+    if (!nodes) continue;
+    const count = Number(nodes[1]);
+    if (pkg === targetPackage) observedNodes = Math.max(observedNodes, count);
+    if (pkg === "com.android.settings") {
+      if (count === 0) settingsObservedZeroNodes = true;
+      else settingsLeakedNodes = true;
+    }
   }
-  const refusedSettings = /AlphaControlPolicy[^\n]*event=refuse\s+pkg=com\.android\.settings\b/.test(logcat);
-  const settingsObservedZeroNodes = /AlphaAccessibilityService[^\n]*event=observe\s+pkg=com\.android\.settings\b[^\n]*\bnodes=0\b/.test(logcat);
-  const settingsLeakedNodes = /AlphaAccessibilityService[^\n]*event=observe\s+pkg=com\.android\.settings\b[^\n]*\bnodes=[1-9]\d*\b/.test(logcat);
-  const passed = observedNodes > 0 && refusedSettings && settingsObservedZeroNodes && !settingsLeakedNodes;
+  const failures: string[] = [];
+  if (observedNodes <= 0) failures.push(`AlphaAccessibilityService observed 0 nodes for ${targetPackage}`);
+  if (!refusedSettings) failures.push("AlphaControlPolicy did not log event=refuse for com.android.settings");
+  if (!settingsObservedZeroNodes) failures.push("AlphaAccessibilityService did not log nodes=0 for com.android.settings");
+  if (settingsLeakedNodes) failures.push("AlphaAccessibilityService exposed nodes for com.android.settings");
+  if (selfOverlayCounted) failures.push(`AlphaAccessibilityService counted self-overlay package ${CORE_PACKAGE}`);
   return {
     serviceConnected,
     targetPackage,
     observedNodes,
     refusedSettings,
     settingsObservedZeroNodes,
-    passed,
+    settingsLeakedNodes,
+    selfOverlayCounted,
+    failures,
+    passed: failures.length === 0,
   };
 }
 
@@ -1107,6 +1127,7 @@ export function checkNativeFirstBoot(serial: string, shell: (command: string) =>
   }
   const home = parseResolvedActivityComponent(read("cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME"));
   checks.launcher = home?.startsWith(`${NATIVE_ROLES.HOME}/`) === true;
+  checks.gestureNavigation = read(NAVIGATION_MODE) === "2";
   const secure = (key: string) => read(`settings --user 0 get secure ${key}`);
   const resource = (key: string) => read(`cmd overlay lookup --user 0 android android:string/config_default${key}`);
   const autofill = `${CORE_PACKAGE}/ai.eliza.plugins.passwords.ElizaPasswordAutofillService`;
@@ -1230,7 +1251,7 @@ function runStage1OsInventory(
     failures.push(`AlphaControlBridge not preinstalled properly (path=${bridgePath})`);
   }
 
-  const navigationMode = adb.shellSafe("cmd overlay lookup --user current android android:integer/config_navBarInteractionMode").trim();
+  const navigationMode = adb.shellSafe(NAVIGATION_MODE).trim();
   if (Number(navigationMode) !== 2) {
     failures.push(`Effective Android navigation mode is ${navigationMode || "unreadable"} (expected gestures)`);
   }
@@ -2001,7 +2022,7 @@ function observeSendTarget(adb: AdbClient, button: UiNode | undefined) {
   const method = adb.shellSafe("dumpsys input_method --user $(am get-current-user) | grep -E '^[[:space:]]*(mCurImeId=|Keyboard (theme|width|height) = )'");
   const activeIme = /^\s*mCurImeId=(\S+)$/m.exec(method)?.[1] ?? null;
   const keyboard = parseKeyboardDiagnostics(method);
-  const navigation = adb.shell("cmd overlay lookup --user current android android:integer/config_navBarInteractionMode").trim();
+  const navigation = adb.shell(NAVIGATION_MODE).trim();
   const density = Number((adb.shell("wm density").match(/(?:Physical|Override) density:\s*\d+/g)?.at(-1) ?? "").split(":")[1]?.trim());
   const keyboardHeightDp = frame && density > 0 ? (frame[3] - frame[1]) * 160 / density : null;
   const lookup = "cmd overlay lookup --user current com.android.inputmethod.latin com.android.inputmethod.latin:";
@@ -2013,7 +2034,7 @@ function observeSendTarget(adb: AdbClient, button: UiNode | undefined) {
   const buttonAboveKeyboard = button !== undefined && button.packageName === CORE_PACKAGE && button.clickable && frame !== undefined
     && button.bounds[0] >= 0 && button.bounds[1] >= 0 && button.bounds[2] > button.bounds[0] && button.bounds[3] > button.bounds[1]
     && button.bounds[3] <= frame[1];
-  return { frame, activeIme, keyboardHeightDp, keyboard, configuredTheme, contactsNotice, navigation, button: button?.bounds, buttonAboveKeyboard };
+  return { frame, densityDpi: density, activeIme, keyboardHeightDp, keyboard, configuredTheme, contactsNotice, navigation, button: button?.bounds, buttonAboveKeyboard };
 }
 
 /** The active LatinIME keyboard's non-content diagnostic fields, unknown on builds predating them. */
@@ -2029,12 +2050,39 @@ export function parseKeyboardDiagnostics(method: string) {
   };
 }
 
-function isAlphaKeyboard(component: string | null): boolean {
-  return component !== null && /^com\.android\.inputmethod\.latin\/(?:com\.android\.inputmethod\.latin)?\.LatinIME$/.test(component);
-}
+const positivePixels = Schema.Int.check(Schema.isGreaterThan(0));
+const pixelMeasurements = Schema.Struct({
+  schemaVersion: Schema.Literal(1), stage: Schema.Literal("public-launcher-ask-input"), home: Schema.String,
+  bootIdSha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  conversationSheet: Schema.Literal(true), promptSubmitted: Schema.Literal(true), buttonAboveKeyboard: Schema.Literal(true),
+  activeIme: Schema.String.check(Schema.isPattern(/^com\.android\.inputmethod\.latin\/(?:com\.android\.inputmethod\.latin)?\.LatinIME$/)),
+  configuredTheme: Schema.Literal(4), contactsNotice: Schema.Literal(false), navigation: Schema.Literal("2"),
+  keyboard: Schema.Struct({ theme: Schema.Literal(4), width: positivePixels, height: positivePixels }),
+  frame: Schema.Tuple([Schema.Literal(0), positivePixels, Schema.Literal(1080), Schema.Literal(2424)]),
+  densityDpi: Schema.Literal(420), keyboardHeightDp: Schema.Number,
+  button: Schema.Tuple([Schema.Int, Schema.Int, positivePixels, positivePixels]),
+});
+
+/** The stock portrait Pixel 10a's compact IME occupied 898 px including suggestions and navigation. */
+const compactPixelInput = Schema.makeFilter<typeof pixelMeasurements.Type>(
+  ({ home, frame, densityDpi, keyboardHeightDp, keyboard, button: [left, top, right, bottom] }) => {
+    const height = frame[3] - frame[1];
+    return home.startsWith(CORE_PACKAGE + "/") && height <= 898 && keyboardHeightDp === height * 160 / densityDpi
+      && keyboard.width <= frame[2] && keyboard.height <= height
+      && left >= 0 && left < right && right <= frame[2] && top >= 0 && top < bottom && bottom <= frame[1];
+  },
+);
+
+/** Recheck the same measured geometry when the release owner imports the device report. */
+export const passedPixelInput = Schema.Struct({
+  ...pixelMeasurements.fields, fingerprint: Schema.String, ok: Schema.Literal(true),
+}).check(compactPixelInput);
 
 /** Runs the compact WebView sheet journey with the same shell access available on signed Pixel user builds. */
 async function checkPublicLauncherInput(adb: AdbClient, outDir: string) {
+  const readBoot = () => adb.shell("cat /proc/sys/kernel/random/boot_id").trim();
+  const boot = readBoot();
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(boot)) throw new Error("Could not identify the Pixel boot");
   const home = parseResolvedActivityComponent(adb.shell("cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME"));
   if (!home?.startsWith(CORE_PACKAGE + "/")) throw new Error("The public monolith Alpha launcher must hold HOME for the compact WebView check");
   adb.shell("input keyevent KEYCODE_WAKEUP");
@@ -2078,18 +2126,17 @@ async function checkPublicLauncherInput(adb: AdbClient, outDir: string) {
       !node.editable && (node.text === prompt || node.contentDesc === prompt));
     promptSubmitted = showsPrompt(await observe(showsPrompt));
   }
-  const report = {
+  const observation = {
     schemaVersion: 1,
     stage: "public-launcher-ask-input",
     home,
+    bootIdSha256: createHash("sha256").update(boot).digest("hex"),
     conversationSheet: true,
     fingerprint: adb.shell("getprop ro.build.fingerprint").trim(),
     ...target,
     promptSubmitted,
-    ok: promptSubmitted && isAlphaKeyboard(target.activeIme) && target.keyboard.theme === 4
-      && (target.keyboard.width ?? 0) > 0 && (target.keyboard.height ?? 0) > 0
-      && target.configuredTheme === 4 && target.contactsNotice === false && Number(target.navigation) === 2,
   };
+  const report = { ...observation, ok: readBoot() === boot && Schema.is(pixelMeasurements.check(compactPixelInput))(observation) };
   writeFileSync(join(outDir, "ask-input-report.json"), JSON.stringify(report, null, 2) + "\n");
   return report;
 }
@@ -2325,7 +2372,7 @@ async function runStage6ThirdPartyControl(
   let chosen = THIRD_PARTY_CANDIDATES[THIRD_PARTY_CANDIDATES.length - 1];
   for (const candidate of THIRD_PARTY_CANDIDATES) {
     const listed = adb.shellSafe(`pm list packages ${candidate.pkg}`);
-    if (listed.includes(`package:${candidate.pkg}`)) {
+    if (listed.split(/\r?\n/).includes(`package:${candidate.pkg}`)) {
       chosen = candidate;
       break;
     }
@@ -2333,7 +2380,7 @@ async function runStage6ThirdPartyControl(
   const targetPkg = chosen?.pkg ?? "com.android.documentsui";
   const launchCmd = chosen?.launchCmd ?? "monkey -p com.android.documentsui -c android.intent.category.LAUNCHER 1";
 
-  adb.shellSafe("logcat -c");
+  if (adb.shellSafe("logcat -c && echo cleared").trim() !== "cleared") failures.push("Could not clear stale control telemetry");
 
   const launchOut = adb.shellSafe(launchCmd, 30_000);
   if (/error:/i.test(launchOut) && chosen?.fallbackCmd) {
@@ -2343,19 +2390,24 @@ async function runStage6ThirdPartyControl(
   await dismissPermissionDialogs(adb);
   const onboardingDismissed = await dismissOnboardingDialogs(adb);
 
-  const readControlLog = () => adb.shellSafe("logcat -d -s AlphaAccessibilityService:* AlphaControlPolicy:*");
+  let previous: ControlTelemetryResult | undefined;
+  const readTelemetry = () => {
+    const log = adb.shellSafe("logcat -d -s AlphaAccessibilityService:* AlphaControlPolicy:*");
+    previous = parseControlTelemetry(log, targetPkg, previous);
+    return previous;
+  };
   let observeDeadline = Date.now() + 8_000;
   while (Date.now() < observeDeadline) {
-    if (parseControlTelemetry(readControlLog(), targetPkg).observedNodes > 0) break;
+    if (readTelemetry().observedNodes > 0) break;
     await pauseMs(600);
   }
-  if (parseControlTelemetry(readControlLog(), targetPkg).observedNodes === 0) {
+  if (readTelemetry().observedNodes === 0) {
     adb.shellSafe("settings put secure accessibility_enabled 0");
     await pauseMs(400);
     adb.shellSafe(`settings put secure enabled_accessibility_services ${ACCESSIBILITY_COMPONENT} && settings put secure accessibility_enabled 1`);
     observeDeadline = Date.now() + 6_000;
     while (Date.now() < observeDeadline) {
-      if (parseControlTelemetry(readControlLog(), targetPkg).observedNodes > 0) break;
+      if (readTelemetry().observedNodes > 0) break;
       await pauseMs(600);
     }
   }
@@ -2367,25 +2419,24 @@ async function runStage6ThirdPartyControl(
   const firefoxNodes = dumpUiNodes(adb);
   const sheetOverThirdParty = thirdPartyOverlay.sheetVisible || findNodeByResourceId(firefoxNodes, "alpha_floating_sheet") !== undefined;
   const pillOverThirdParty = thirdPartyOverlay.pillVisible;
-  const selfOverlayCounted = new RegExp(`AlphaAccessibilityService[^\\n]*event=observe\\s+pkg=${CORE_PACKAGE.replaceAll(".", "\\.")}\\b`).test(readControlLog());
+  readTelemetry();
   const thirdPartyShot = adb.screencap("third-party-control.png");
   screenshots.push(thirdPartyShot);
   if (!thirdPartyShot.nonBlank) failures.push("third-party-control.png appears blank");
   if (sheetOverThirdParty) failures.push(`Ask Alpha sheet obscured ${targetPkg} in third-party-control.png`);
-  if (selfOverlayCounted) failures.push(`AlphaAccessibilityService counted self-overlay package ${CORE_PACKAGE} during ${targetPkg} observation`);
 
   adb.shellSafe("am start -W -a android.settings.SETTINGS", 20_000);
   await pauseMs(1200);
-  let telemetry = parseControlTelemetry(readControlLog(), targetPkg);
-  if (!telemetry.settingsObservedZeroNodes) {
+  let telemetry = readTelemetry();
+  if (!telemetry.settingsObservedZeroNodes && !telemetry.settingsLeakedNodes) {
     adb.shellSafe("settings put secure accessibility_enabled 0");
     await pauseMs(400);
     adb.shellSafe(`settings put secure enabled_accessibility_services ${ACCESSIBILITY_COMPONENT} && settings put secure accessibility_enabled 1`);
   }
   const settingsDeadline = Date.now() + 14_000;
   while (Date.now() < settingsDeadline) {
-    telemetry = parseControlTelemetry(readControlLog(), targetPkg);
-    if (telemetry.passed) break;
+    telemetry = readTelemetry();
+    if (telemetry.passed || telemetry.settingsLeakedNodes || telemetry.selfOverlayCounted) break;
     await pauseMs(600);
   }
 
@@ -2396,9 +2447,9 @@ async function runStage6ThirdPartyControl(
   if (!blockedShot.nonBlank) failures.push("blocked-settings.png appears blank");
   if (sheetOverSettings) failures.push("Ask Alpha sheet obscured Android Settings in blocked-settings.png");
 
-  if (telemetry.observedNodes <= 0) failures.push(`AlphaAccessibilityService observed 0 nodes for ${targetPkg}`);
-  if (!telemetry.refusedSettings) failures.push("AlphaControlPolicy did not log event=refuse for com.android.settings");
-  if (!telemetry.settingsObservedZeroNodes) failures.push("AlphaAccessibilityService did not log nodes=0 for com.android.settings");
+  telemetry = readTelemetry();
+  failures.push(...telemetry.failures);
+  const { selfOverlayCounted } = telemetry;
 
   const ok = failures.length === 0;
   return {

@@ -1,5 +1,8 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ui.ownerTextField
+import ai.alphacompute.nativeapp.common.ui.ExpandedComposerMinHeight
+import ai.alphacompute.nativeapp.common.ui.rememberComposerInput
 import ai.alphacompute.ipc.HostedInference
 import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
@@ -28,6 +31,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -47,11 +51,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Message
 import androidx.compose.material.icons.automirrored.rounded.Reply
@@ -173,12 +179,15 @@ internal fun AssistantScreen(
     inferenceProvider: HostedInference?,
     navigation: AssistantScreenNavigation,
     onSelectThread: (String) -> Unit,
+    onPage: (String) -> Unit = {},
     onNewThread: () -> Unit,
     onComposerChange: (String) -> Unit,
     onSendPrompt: () -> Unit,
     onStopSending: () -> Unit = {},
     onOpenVoice: () -> Unit,
     onCloseVoice: (Long, AssistantUiState?) -> Boolean,
+    onStopVoice: () -> Unit,
+    onInterruptVoice: () -> Unit,
     onToggleVoiceMicMuted: () -> Unit = {},
     onToggleSpeakerMuted: () -> Unit = {},
     onVoiceTranscriptChange: (Long, String) -> Unit,
@@ -197,12 +206,14 @@ internal fun AssistantScreen(
     onCancelEditing: () -> Unit = {},
     onForkFromTurn: (String) -> Unit = {},
     onToggleReadAloud: (String) -> Unit = {},
-    onSelectChoice: (String) -> Unit = {},
+    questionAvailable: (String) -> Boolean = { false },
+    onSelectChoice: (AssistantTurn, String, Int) -> Unit = { _, _, _ -> },
     onRuntimeSheetOpenChange: (Boolean) -> Unit,
     onRemoveScreenshot: (String) -> Unit = {},
     onRetryLastPrompt: () -> Unit,
 ) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val attachSheetState = if (uiState.isAttachSheetOpen) rememberModalBottomSheetState(skipPartiallyExpanded = true) else null
     val runtimeSheetState = if (uiState.isRuntimeSheetOpen) rememberModalBottomSheetState(skipPartiallyExpanded = true) else null
     val voice = uiState.voiceInput
     val voiceSheetState = if (voice == null) null else key(uiState.voiceVisit) {
@@ -210,10 +221,27 @@ internal fun AssistantScreen(
     }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-    val activeTurns = uiState.activeThread?.turns.orEmpty()
+    val activeTurns = uiState.visibleTurns
+    val page = uiState.noticePage
     val effectiveModelLabel = inferenceProvider?.label ?: connectionState.modelLabel.ifBlank { AlphaBinderContract.DEFAULT_LOCAL_MODEL }
+    var search by remember(uiState.editorVisit, uiState.activeThreadId, page) { mutableStateOf<AssistantSearch?>(null) }
+    var searchMatchIndex by remember(uiState.editorVisit, uiState.activeThreadId, page) { mutableIntStateOf(0) }
+    val drawnSearch = search
+    val searchOpen = drawnSearch != null
+    val searchQuery = drawnSearch?.query.orEmpty()
+    fun changeSearch(next: AssistantSearch?) {
+        search = next
+        searchMatchIndex = 0
+    }
+    fun openSearch() {
+        if (!searchOpen) changeSearch(AssistantSearch(""))
+        onAttachSheetOpenChange(false)
+    }
     val navigate: suspend (AssistantNavigationControl) -> Boolean = navigate@{ control ->
         when (control) {
+            AssistantNavigationControl.OPEN_ATTACH -> onAttachSheetOpenChange(true)
+            AssistantNavigationControl.OPEN_SEARCH -> openSearch()
+            AssistantNavigationControl.CLOSE_SEARCH -> changeSearch(null)
             AssistantNavigationControl.OPEN_THREADS -> drawerState.open()
             AssistantNavigationControl.CLOSE_THREADS -> drawerState.close()
             AssistantNavigationControl.OPEN_RUNTIME -> onRuntimeSheetOpenChange(true)
@@ -225,6 +253,8 @@ internal fun AssistantScreen(
     }
     val drawerSettled = !drawerState.isAnimationRunning && drawerState.targetValue == drawerState.currentValue
     val drawerPosition = drawerState.currentOffset
+    val attachExpanded = attachSheetState != null && attachSheetState.currentValue == SheetValue.Expanded &&
+        attachSheetState.targetValue == SheetValue.Expanded
     val runtimeExpanded = runtimeSheetState != null && runtimeSheetState.currentValue == SheetValue.Expanded &&
         runtimeSheetState.targetValue == SheetValue.Expanded
     val voiceExpanded = voiceSheetState != null && voiceSheetState.currentValue == SheetValue.Expanded &&
@@ -234,16 +264,20 @@ internal fun AssistantScreen(
             val chatDrawn = drawerState.isClosed && navigation.drawerWidth > 0 &&
                 drawerPosition == -navigation.drawerWidth.toFloat()
             when {
-                !drawerSettled -> null
+                !drawerSettled || search !== drawnSearch -> null
+                attachSheetState != null -> AssistantPanel.ATTACH.takeIf {
+                    attachExpanded && chatDrawn && voiceSheetState == null && runtimeSheetState == null
+                }
                 voiceSheetState != null && uiState.canFillVoicePrompt -> AssistantPanel.VOICE_FALLBACK.takeIf {
                     voiceExpanded && chatDrawn && runtimeSheetState == null
                 }
                 runtimeSheetState != null -> AssistantPanel.RUNTIME.takeIf { runtimeExpanded }
                 drawerState.isOpen && drawerPosition == 0f -> AssistantPanel.THREADS
+                chatDrawn && searchOpen -> AssistantPanel.SEARCH
                 chatDrawn -> AssistantPanel.CHAT
                 else -> null
             }
-        }) { control ->
+        }, drawnSearch, ::changeSearch) { control ->
             withContext(scope.coroutineContext.minusKey(Job)) { navigate(control) }
         }
     }
@@ -255,9 +289,6 @@ internal fun AssistantScreen(
         uiState.isSending ||
         (uiState.lastError != null && !uiState.isSending)
 
-    var searchOpen by remember(uiState.activeThreadId) { mutableStateOf(false) }
-    var searchQuery by remember(uiState.activeThreadId) { mutableStateOf("") }
-    var searchMatchIndex by remember(uiState.activeThreadId) { mutableIntStateOf(0) }
     val searchMatchTurnIndices = remember(activeTurns, searchQuery) {
         val needle = searchQuery.trim()
         if (needle.isEmpty()) {
@@ -282,15 +313,24 @@ internal fun AssistantScreen(
         }
     }
 
+    LaunchedEffect(page) {
+        if (page != null) {
+            drawerState.close()
+            if (page.anchor >= 0) listState.scrollToItem(page.anchor)
+        }
+    }
+
     LaunchedEffect(
-        activeTurns.size,
+        searchOpen,
+        page,
+        activeTurns.lastOrNull()?.id,
         uiState.isSending,
         uiState.lastError,
         uiState.activeThreadId,
         showVoiceInterim,
         uiState.voiceTranscript,
     ) {
-        if (searchOpen) return@LaunchedEffect
+        if (searchOpen || page?.later != null || (page != null && activeTurns.size == page.turns.size)) return@LaunchedEffect
         val extraCount = (if (showVoiceInterim) 1 else 0) +
             (if (uiState.isSending) 1 else 0) +
             (if (uiState.lastError != null && !uiState.isSending) 1 else 0)
@@ -305,9 +345,7 @@ internal fun AssistantScreen(
     }
 
     BackHandler(enabled = !drawerState.isOpen && searchOpen) {
-        searchOpen = false
-        searchQuery = ""
-        searchMatchIndex = 0
+        changeSearch(null)
     }
 
     BackHandler(enabled = !drawerState.isOpen && !searchOpen && uiState.selectedTurnId != null) {
@@ -509,7 +547,8 @@ internal fun AssistantScreen(
                     onStartVoice = onOpenVoice,
                     onToggleSpeakerMuted = onToggleSpeakerMuted,
                     onToggleVoiceMicMuted = onToggleVoiceMicMuted,
-                    onStopVoice = { onCloseVoice(uiState.voiceVisit, null) },
+                    onStopVoice = onStopVoice,
+                    onInterruptVoice = onInterruptVoice,
                 )
             },
         ) { innerPadding ->
@@ -519,14 +558,20 @@ internal fun AssistantScreen(
                     .padding(innerPadding),
             ) {
                 if (searchOpen) {
+                    val close = AssistantNavigationControl.CLOSE_SEARCH
+                    DisposableEffect(navigation) {
+                        onDispose {
+                            navigation.removed(AssistantSearchControl)
+                            navigation.removed(close)
+                        }
+                    }
                     AssistantInlineSearchBar(
                         query = searchQuery,
+                        fieldModifier = Modifier.assistantControl(navigation, AssistantSearchControl),
+                        closeModifier = Modifier.assistantControl(navigation, close),
                         matchCount = searchMatchTurnIndices.size,
                         activeIndex = searchMatchIndex,
-                        onQueryChange = {
-                            searchQuery = it
-                            searchMatchIndex = 0
-                        },
+                        onQueryChange = { changeSearch(AssistantSearch(it)) },
                         onPrevious = {
                             if (searchMatchTurnIndices.isNotEmpty()) {
                                 searchMatchIndex = (searchMatchIndex - 1 + searchMatchTurnIndices.size) % searchMatchTurnIndices.size
@@ -537,11 +582,7 @@ internal fun AssistantScreen(
                                 searchMatchIndex = (searchMatchIndex + 1) % searchMatchTurnIndices.size
                             }
                         },
-                        onClose = {
-                            searchOpen = false
-                            searchQuery = ""
-                            searchMatchIndex = 0
-                        },
+                        onClose = { changeSearch(null) },
                     )
                 }
             if (!hasTranscriptItems) {
@@ -572,6 +613,13 @@ internal fun AssistantScreen(
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     items(activeTurns.size, key = { idx -> activeTurns[idx].id }) { idx ->
+                        if (idx == 0 && page?.earlier != null) {
+                            TextButton(
+                                enabled = uiState.canOpenNotice(uiState.activeThread?.conversationId.orEmpty()),
+                                onClick = { onPage(page.earlier) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("Earlier") }
+                        }
                         val turn = activeTurns[idx]
                         val isSelected = uiState.selectedTurnId == turn.id
                         val isSearchMatch = searchOpen && searchMatchTurnIndices.binarySearch(idx) >= 0
@@ -596,7 +644,7 @@ internal fun AssistantScreen(
                                     isSelected = isSelected,
                                     onToggleSelection = { onToggleTurnSelection(turn.id) },
                                     onReply = { onReplyToTurn(turn.id) },
-                                    onEdit = { onEditTurn(turn.id) },
+                                    onEdit = if (uiState.canStartEmptyThread) ({ onEditTurn(turn.id) }) else null,
                                     onFork = if (uiState.canChangeThread) ({ onForkFromTurn(turn.id) }) else null,
                                     onActionComplete = onClearTurnSelection,
                                 )
@@ -608,10 +656,21 @@ internal fun AssistantScreen(
                                     onReply = { onReplyToTurn(turn.id) },
                                     onToggleReadAloud = { onToggleReadAloud(turn.id) },
                                     onFork = if (uiState.canChangeThread) ({ onForkFromTurn(turn.id) }) else null,
-                                    onSelectChoice = onSelectChoice,
+                                    questionAvailable = questionAvailable.takeIf {
+                                        idx == activeTurns.lastIndex && connectionState.mode == TransportMode.BINDER_LIVE &&
+                                            uiState.canAnswer(turn)
+                                    },
+                                    onSelectChoice = { name, index -> onSelectChoice(turn, name, index) },
                                     onActionComplete = onClearTurnSelection,
                                 )
                             }
+                        }
+                        if (page?.later != null && idx == page.turns.lastIndex) {
+                            TextButton(
+                                enabled = uiState.canOpenNotice(uiState.activeThread?.conversationId.orEmpty()),
+                                onClick = { onPage(page.later) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("Later") }
                         }
                     }
 
@@ -665,7 +724,7 @@ internal fun AssistantScreen(
                                         modifier = Modifier.weight(1f),
                                     )
                                     val retryPrompt = uiState.retryablePrompt
-                                    if (!retryPrompt.isNullOrBlank()) {
+                                    if (!retryPrompt.isNullOrBlank() && uiState.canChangeThread) {
                                         TextButton(onClick = onRetryLastPrompt) {
                                             Icon(
                                                 imageVector = Icons.Outlined.Refresh,
@@ -673,7 +732,7 @@ internal fun AssistantScreen(
                                                 modifier = Modifier.size(16.dp),
                                             )
                                             Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Retry")
+                                            Text("Try again")
                                         }
                                     }
                                 }
@@ -705,18 +764,21 @@ internal fun AssistantScreen(
         }
     }
 
-    if (uiState.isAttachSheetOpen) {
-        AttachMediaBottomSheet(
-            onPhotoLibrary = onPickPhotoLibrary,
-            onTakePhoto = onTakePhoto,
-            onFiles = onPickFiles,
-            onCaptureScreenshot = onCaptureScreenshot,
-            onSearchChat = {
-                onAttachSheetOpenChange(false)
-                searchOpen = true
-            },
-            onDismiss = { onAttachSheetOpenChange(false) },
-        )
+    if (attachSheetState != null) {
+        ModalBottomSheet(
+            onDismissRequest = { onAttachSheetOpenChange(false) },
+            sheetState = attachSheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            AssistantAttachmentActions(
+                navigation = navigation,
+                onPhotoLibrary = onPickPhotoLibrary,
+                onTakePhoto = onTakePhoto,
+                onFiles = onPickFiles,
+                onCaptureScreenshot = onCaptureScreenshot,
+                onSearchChat = ::openSearch,
+            )
+        }
     }
 
     if (runtimeSheetState != null) {
@@ -760,7 +822,7 @@ private fun UserTurnBubble(
     isSelected: Boolean,
     onToggleSelection: () -> Unit,
     onReply: () -> Unit,
-    onEdit: () -> Unit,
+    onEdit: (() -> Unit)?,
     onFork: (() -> Unit)?,
     onActionComplete: () -> Unit,
 ) {
@@ -847,17 +909,19 @@ private fun AssistantTurnBlock(
     onReply: () -> Unit,
     onToggleReadAloud: () -> Unit,
     onFork: (() -> Unit)?,
-    onSelectChoice: (String) -> Unit,
+    questionAvailable: ((String) -> Boolean)?,
+    onSelectChoice: (String, Int) -> Unit,
     onActionComplete: () -> Unit,
 ) {
     val context = LocalContext.current
-    val parsed = remember(turn.text) { AssistantRichTextParser.parse(turn.text, streaming = false) }
+    val parsed = remember(turn.text, turn.calendarText) { turn.replyContent() }
     val codeBg = MaterialTheme.colorScheme.surfaceContainerHigh
     val codeFg = MaterialTheme.colorScheme.onSurface
     val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
     val linkColor = MaterialTheme.colorScheme.primary
-    val formattedText = remember(parsed.displayMarkdown, codeBg, codeFg, mutedColor, linkColor) {
-        AssistantRichTextParser.buildMarkdownAnnotatedString(
+    val formattedText = remember(parsed.displayMarkdown, turn.calendarText, codeBg, codeFg, mutedColor, linkColor) {
+        if (turn.calendarText) androidx.compose.ui.text.AnnotatedString(turn.text)
+        else AssistantRichTextParser.buildMarkdownAnnotatedString(
             markdown = parsed.displayMarkdown,
             codeBgColor = codeBg,
             codeTextColor = codeFg,
@@ -951,30 +1015,31 @@ private fun AssistantTurnBlock(
             }
         }
 
-        if (parsed.choices.isNotEmpty()) {
+        val choices = parsed.choices.filter { questionAvailable?.invoke(it.name) == true }
+        if (choices.isNotEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 30.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                parsed.choices.forEach { choice ->
+                choices.forEach { choice ->
                     AssistantShareChoiceRow(
                         choice = choice,
-                        onSelect = onSelectChoice,
+                        onSelect = { index -> onSelectChoice(choice.name, index) },
                     )
                 }
             }
         }
 
-        if (isSelected && turn.text.isNotBlank()) {
+        if (isSelected && (parsed.plainText.isNotBlank() || parsed.spokenText.isNotBlank())) {
             MessageActionsPillRow(
                 onFork = onFork,
                 isOwner = false,
                 isReadingAloud = isReadingAloud,
                 onReply = onReply,
                 onCopy = {
-                    val cleanCopy = parsed.plainText.ifBlank { parsed.spokenText.ifBlank { turn.text } }
+                    val cleanCopy = parsed.plainText.ifBlank { parsed.spokenText }
                     copyAssistantText(context, cleanCopy)
                     onActionComplete()
                 },
@@ -1237,7 +1302,7 @@ private fun InferenceDisclosure(provider: HostedInference?) {
 }
 
 @Composable
-private fun AssistantBottomDock(
+internal fun AssistantBottomDock(
     navigation: AssistantScreenNavigation,
     uiState: AssistantUiState,
     onComposerChange: (String) -> Unit,
@@ -1252,9 +1317,13 @@ private fun AssistantBottomDock(
     onToggleSpeakerMuted: () -> Unit,
     onToggleVoiceMicMuted: () -> Unit,
     onStopVoice: () -> Unit,
+    onInterruptVoice: () -> Unit,
 ) {
     DisposableEffect(navigation) {
-        onDispose { navigation.removed(AssistantComposerControl) }
+        onDispose {
+            navigation.removed(AssistantComposerControl)
+            navigation.removed(AssistantNavigationControl.OPEN_ATTACH)
+        }
     }
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -1271,45 +1340,6 @@ private fun AssistantBottomDock(
         ) {
             if (!uiState.isVoiceSheetOpen) {
                 val notice = uiState.attachmentNotice
-                if (!notice.isNullOrBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = notice,
-                                modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            IconButton(
-                                onClick = onDismissAttachmentNotice,
-                                modifier = Modifier.size(48.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Dismiss notice",
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (uiState.attachedScreenshots.isNotEmpty()) {
-                    AssistantScreenshotStrip(
-                        attachments = uiState.attachedScreenshots,
-                        onRemove = onRemoveScreenshot,
-                    )
-                }
-
                 val quote = uiState.replyingToTurn?.let { turn ->
                     if (turn.author == TurnAuthor.ASSISTANT) {
                         AssistantRichTextParser.toPlainText(turn.text)
@@ -1318,34 +1348,86 @@ private fun AssistantBottomDock(
                         turn.text
                     }
                 }
-                if (!quote.isNullOrBlank()) {
-                    AssistantComposerContextBar(
-                        label = quote,
-                        removeContentDescription = "Remove quote",
-                        showAccentStripe = true,
-                        onRemove = onClearReplyQuote,
-                    )
-                } else if (uiState.editingTurn != null) {
-                    AssistantComposerContextBar(
-                        label = "Editing to send again",
-                        removeContentDescription = "Stop editing",
-                        showAccentStripe = false,
-                        onRemove = onCancelEditing,
-                    )
+                if (!notice.isNullOrBlank() || uiState.attachedScreenshots.isNotEmpty() ||
+                    !quote.isNullOrBlank() || uiState.editingTurn != null
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (!notice.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = notice,
+                                        modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    IconButton(
+                                        onClick = onDismissAttachmentNotice,
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Dismiss notice",
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (uiState.attachedScreenshots.isNotEmpty()) {
+                            AssistantScreenshotStrip(
+                                attachments = uiState.attachedScreenshots,
+                                onRemove = onRemoveScreenshot,
+                            )
+                        }
+
+                        if (!quote.isNullOrBlank()) {
+                            AssistantComposerContextBar(
+                                label = quote,
+                                removeContentDescription = "Remove quote",
+                                showAccentStripe = true,
+                                onRemove = onClearReplyQuote,
+                            )
+                        } else if (uiState.editingTurn != null) {
+                            AssistantComposerContextBar(
+                                label = "Editing to send again",
+                                removeContentDescription = "Stop editing",
+                                showAccentStripe = false,
+                                onRemove = onCancelEditing,
+                            )
+                        }
+                    }
                 }
 
-                AssistantBottomComposer(
-                    navigation = navigation,
-                    value = uiState.composerText,
-                    hasAttachments = uiState.attachedScreenshots.isNotEmpty(),
-                    attachEnabled = !uiState.isSending && uiState.attachmentRead == null && uiState.remainingAttachmentSlots > 0,
-                    rightAction = uiState.composerRightAction,
-                    onValueChange = onComposerChange,
-                    onOpenAttachSheet = onOpenAttachSheet,
-                    onSend = onSend,
-                    onStopSending = onStopSending,
-                    onStartVoice = onStartVoice,
-                )
+                BoxWithConstraints {
+                    AssistantBottomComposer(
+                        compact = maxHeight < ExpandedComposerMinHeight,
+                        navigation = navigation,
+                        editorVisit = uiState.editorVisit,
+                        value = uiState.composerText,
+                        hasAttachments = uiState.attachedScreenshots.isNotEmpty(),
+                        attachEnabled = uiState.canOpenAttachments,
+                        rightAction = uiState.composerRightAction,
+                        onValueChange = onComposerChange,
+                        onOpenAttachSheet = onOpenAttachSheet,
+                        onSend = onSend,
+                        onStopSending = onStopSending,
+                        onStartVoice = onStartVoice,
+                    )
+                }
             } else {
                 InlineVoiceStrip(
                     voicePhase = uiState.voicePhase,
@@ -1355,6 +1437,7 @@ private fun AssistantBottomDock(
                     onToggleSpeakerMuted = onToggleSpeakerMuted,
                     onToggleMicMuted = onToggleVoiceMicMuted,
                     onStopVoice = onStopVoice,
+                    onInterruptVoice = onInterruptVoice,
                 )
             }
         }
@@ -1414,6 +1497,7 @@ private fun AssistantComposerContextBar(
 
 @Composable
 internal fun AssistantBottomComposer(
+    compact: Boolean,
     navigation: AssistantScreenNavigation,
     value: String,
     hasAttachments: Boolean,
@@ -1424,7 +1508,9 @@ internal fun AssistantBottomComposer(
     onSend: () -> Unit,
     onStopSending: () -> Unit,
     onStartVoice: () -> Unit,
+    editorVisit: Long = 0L,
 ) {
+    val input = rememberComposerInput(value, onValueChange, editorVisit)
     Surface(
         shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1443,11 +1529,11 @@ internal fun AssistantBottomComposer(
             IconButton(
                 onClick = onOpenAttachSheet,
                 enabled = attachEnabled,
-                modifier = Modifier.size(48.dp),
+                modifier = Modifier.size(48.dp).assistantControl(navigation, AssistantNavigationControl.OPEN_ATTACH),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
-                    contentDescription = "Attach",
+                    contentDescription = AssistantNavigationControl.OPEN_ATTACH.label,
                     tint = if (attachEnabled) {
                         MaterialTheme.colorScheme.onSurface
                     } else {
@@ -1474,10 +1560,11 @@ internal fun AssistantBottomComposer(
                     )
                 }
                 BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
+                    value = input.value,
+                    onValueChange = input.change,
                     decorationBox = { field -> AssistantFieldTarget(field) },
-                    maxLines = 4,
+                    singleLine = compact,
+                    maxLines = if (compact) 1 else 4,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                         color = MaterialTheme.colorScheme.onSurface,
                     ),
@@ -1493,7 +1580,7 @@ internal fun AssistantBottomComposer(
                     modifier = Modifier
                         .fillMaxWidth()
                         .assistantControl(navigation, AssistantComposerControl)
-                        .semantics { contentDescription = AssistantComposerControl.label },
+                        .ownerTextField(AssistantComposerControl.label),
                 )
             }
 
@@ -1555,6 +1642,8 @@ internal fun AssistantBottomComposer(
     }
 }
 
+// spec/app/voice/index.md, "Interrupt stops Alpha speaking and listens for the next turn"
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun InlineVoiceStrip(
     voicePhase: VoiceUiPhase,
@@ -1564,6 +1653,7 @@ internal fun InlineVoiceStrip(
     onToggleSpeakerMuted: () -> Unit,
     onToggleMicMuted: () -> Unit,
     onStopVoice: () -> Unit,
+    onInterruptVoice: () -> Unit,
 ) {
     val micHeld = voicePhase.microphoneHeld
     val effectivePhase = if (isMicMuted && !micHeld) {
@@ -1591,18 +1681,26 @@ internal fun InlineVoiceStrip(
             .semantics {
                 contentDescription = "Voice conversation"
                 stateDescription = accessibilityStatus
+                liveRegion = LiveRegionMode.Polite
             },
     ) {
-        Row(
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            val interrupt = if (effectivePhase == VoiceUiPhase.SPEAKING) {
+                Modifier
+                    .semantics { contentDescription = "Interrupt and listen" }
+                    .clickable(role = Role.Button, onClick = onInterruptVoice)
+            } else Modifier
             Column(
-                modifier = Modifier.weight(1f).padding(end = 6.dp),
+                modifier = Modifier.weight(1f).widthIn(min = 48.dp).heightIn(min = 48.dp)
+                    .then(interrupt).padding(end = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
                 Text(
                     text = when (effectivePhase) {
@@ -1710,8 +1808,10 @@ private fun OgVoiceWaveform(
     )
 
     Canvas(modifier = modifier) {
-        val barCount = VOICE_WAVEFORM_BAR_COUNT
         val barWidthPx = 2.dp.toPx()
+        val minGapPx = 1.dp.toPx()
+        val fit = ((size.width + minGapPx) / (barWidthPx + minGapPx)).toInt()
+        val barCount = minOf(VOICE_WAVEFORM_BAR_COUNT, fit)
         val totalBarWidth = barWidthPx * barCount
         val gapPx = if (barCount > 1) ((size.width - totalBarWidth) / (barCount - 1)).coerceAtLeast(1f) else 0f
         val maxHeightPx = size.height
@@ -1821,7 +1921,7 @@ private fun VoiceCaptureBottomSheet(
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .semantics { contentDescription = prompt.label }
+                        .ownerTextField(prompt.label)
                         .then(if (canFillPrompt) Modifier.assistantControl(navigation, prompt) else Modifier),
                 )
             }
@@ -1876,6 +1976,8 @@ internal fun AssistantInlineSearchBar(
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onClose: () -> Unit,
+    fieldModifier: Modifier = Modifier,
+    closeModifier: Modifier = Modifier,
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -1899,31 +2001,29 @@ internal fun AssistantInlineSearchBar(
                 modifier = Modifier.size(18.dp),
             )
             Column(modifier = Modifier.weight(1f)) {
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                    cursorBrush = SolidColor(AlphaCobalt),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { if (matchCount > 0) onNext() }),
-                    decorationBox = { field ->
-                        AssistantFieldTarget {
-                            if (query.isEmpty()) {
-                                Text(
-                                    text = "Search messages...",
-                                    modifier = Modifier.clearAndSetSemantics {},
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            field()
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Search messages" },
-                )
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = "Search messages...",
+                            modifier = Modifier.clearAndSetSemantics {},
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                        cursorBrush = SolidColor(AlphaCobalt),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { if (matchCount > 0) onNext() }),
+                        decorationBox = { field -> AssistantFieldTarget(field) },
+                        modifier = fieldModifier.fillMaxWidth().ownerTextField(AssistantSearchControl.label),
+                    )
+                }
                 if (query.isNotBlank()) {
                     Text(
                         text = if (matchCount == 0) "0 of 0" else "${activeIndex + 1} of $matchCount",
@@ -1957,11 +2057,11 @@ internal fun AssistantInlineSearchBar(
             }
             IconButton(
                 onClick = onClose,
-                modifier = Modifier.size(48.dp),
+                modifier = closeModifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
-                    contentDescription = "Close search",
+                    contentDescription = AssistantNavigationControl.CLOSE_SEARCH.label,
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -1969,27 +2069,28 @@ internal fun AssistantInlineSearchBar(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AttachMediaBottomSheet(
+internal fun AssistantAttachmentActions(
+    navigation: AssistantScreenNavigation,
     onPhotoLibrary: () -> Unit,
     onTakePhoto: () -> Unit,
     onFiles: () -> Unit,
     onCaptureScreenshot: () -> Unit,
     onSearchChat: () -> Unit,
-    onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    val search = AssistantNavigationControl.OPEN_SEARCH
+    DisposableEffect(navigation) {
+        onDispose { navigation.removed(search) }
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 20.dp),
+            modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
@@ -2033,14 +2134,13 @@ private fun AttachMediaBottomSheet(
                     modifier = Modifier.weight(1f),
                 )
             }
-
-            AttachSheetTile(
-                icon = Icons.Outlined.Search,
-                label = "Search chat",
-                onClick = onSearchChat,
-                modifier = Modifier.fillMaxWidth(),
-            )
         }
+        AttachSheetTile(
+            icon = Icons.Outlined.Search,
+            label = search.label,
+            onClick = onSearchChat,
+            modifier = Modifier.fillMaxWidth().assistantControl(navigation, search),
+        )
     }
 }
 

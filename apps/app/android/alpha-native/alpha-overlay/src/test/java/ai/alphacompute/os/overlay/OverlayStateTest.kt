@@ -2,6 +2,7 @@ package ai.alphacompute.os.overlay
 
 import android.content.Intent
 import android.os.RemoteException
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import ai.alphacompute.notifications.NotificationPrivacyFilter
@@ -22,10 +23,13 @@ import ai.alphacompute.os.overlay.model.HudLifecycleState
 import ai.alphacompute.os.overlay.model.HudSheetTab
 import ai.alphacompute.os.overlay.model.NotificationDigestEntry
 import ai.alphacompute.os.overlay.model.NotificationPrivacyState
+import ai.alphacompute.os.overlay.model.InlineApprovalRequest
 import ai.alphacompute.os.overlay.model.OverlayVoiceUiPhase
 import ai.alphacompute.os.overlay.model.OwnerComposerVisit
 import ai.alphacompute.os.overlay.model.PhoneUseHudReducer
 import ai.alphacompute.os.overlay.model.PhoneUseHudState
+import ai.alphacompute.os.overlay.model.ScreenshotAttachment
+import ai.alphacompute.os.overlay.model.ScreenshotAttachmentCodec
 import ai.alphacompute.os.overlay.model.StepReadbackStatus
 import ai.alphacompute.os.overlay.model.TakeoverTrigger
 import ai.alphacompute.os.overlay.storage.InMemoryOverlayStore
@@ -55,18 +59,109 @@ import org.junit.Test
 class OverlayStateTest {
 
     @Test
+    fun successWithACodeIsStillAReply() {
+        val parsed = AlphaOverlayBrokerProtocol.parseChatResponse(
+            """{"code":"OK","success":true,"error":null,"reply":{"code":"calendar","text":"Calendar checked."}}""",
+        )
+        assertEquals("Calendar checked.", parsed?.text)
+    }
+
+    @Test
+    fun nestedCutOffProofOutranksAnOuterDiagnosticAndUntrustedEffectsNeverClaimCompletion() {
+        val body = """{"error":"private diagnostic","reply":{"failureKind":"timeout","cutOffEffect":"applied"}}"""
+        val failed = AlphaOverlayBrokerProtocol.decodeChatOutcome(body, 200, 1)
+            as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed
+        assertEquals("Done · reply cut off", failed.message)
+        assertTrue(failed.receipts.isEmpty())
+        assertFalse(failed.canRetry)
+        val uncertain = """{"failureKind":"timeout","effectReceipts":[{"outcome":"applied"}],
+            "actionResults":[{"action":"CLOCK_TIMER","data":{"text":"private diagnostic"}}]}"""
+        val other = AlphaOverlayBrokerProtocol.decodeChatOutcome(uncertain, 200, 1)
+            as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed
+        assertEquals(AlphaOverlayBrokerProtocol.UNCONFIRMED_CHAT_MESSAGE, other.message)
+        assertFalse(other.canRetry)
+        assertNull(AlphaOverlayBrokerProtocol.parseChatResponse("""{"message":{"error":"private diagnostic"}}"""))
+    }
+
+    @Test
+    fun interruptedReplyRetainsOnlyVerifiedReceiptsAndNeverOffersReplay() {
+        val body = """{"failureKind":"timeout","cutOffEffect":"applied","reply":"private diagnostic","receipts":[
+            {"id":"calendar-7","title":"Calendar","detail":"Moved","verified":true,"readbackSnapId":7},
+            {"title":"private diagnostic","detail":"bad","verified":true,"readbackSnapId":"9"},
+            {"title":"private diagnostic","detail":"bad","verified":true,"readbackSnapId":10.5},
+            {"title":"private diagnostic","verified":"true","readbackSnapId":8},
+            {"title":"private diagnostic","verified":true}
+        ]}"""
+        assertNull(AlphaOverlayBrokerProtocol.parseChatResponse(body))
+        val failed = AlphaOverlayBrokerProtocol.decodeChatOutcome(body, 200, 1)
+            as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed
+        assertFalse(failed.toString().contains("private diagnostic"))
+        val started = AssistSheetReducer.beginSubmission(AssistSheetState.defaultState(), "Check calendar")
+            as AssistSheetReducer.Submission.Broker
+        val settled = AssistSheetReducer.failSubmission(
+            started.state, started.turnId, failed.message, failed.action, failed.canRetry, failed.receipts,
+        )
+        val turn = settled.turns.single()
+        assertTrue(turn.isError)
+        assertEquals("Done · reply cut off", turn.answer)
+        assertEquals("calendar-7", turn.receipts.single().id)
+        assertEquals(8, settled.nextSnapId)
+        assertNull(AssistSheetReducer.prepareRetryTurn(settled, started.turnId))
+    }
+
+    @Test
     fun canceledMailDoesNotLeaveAQuestionOrAReplayAction() {
         val initial = AssistSheetState.defaultState()
         val started = requireNotNull(AssistSheetReducer.beginSubmission(
             initial, "Summarize this email", AssistSheetReducer.SubmissionOrigin.ReviewedEmail,
         )) as AssistSheetReducer.Submission.Broker
-        val canceled = AssistSheetReducer.failSubmission(started.state, started.turnId, "Canceled")
+        val canceled = AssistSheetReducer.stopSubmission(started.state, started.state.turns.single())
+        assertEquals(canceled, AssistSheetReducer.failSubmission(started.state, started.turnId, "Canceled"))
+        assertEquals("Email delivery unconfirmed. Check this chat before trying again from Inbox.", canceled.composerNotice)
         assertTrue(canceled.turns.isEmpty())
         assertFalse(canceled.isSending)
         assertTrue(canceled.composerText.isEmpty())
         assertNull(AssistSheetReducer.beginSubmission(
             initial.copy(composerText = "Private question"), "Summarize", AssistSheetReducer.SubmissionOrigin.ReviewedEmail,
         ))
+    }
+
+    // spec/app/assistant/index.md, "A stopped message that may have arrived is always checked, or the owner is told to look later"
+    @Test
+    fun stopLeavesOneNoticeWithoutAReplyOrAnAttachmentReplayAndIgnoresLateResults() {
+        val image = ScreenshotAttachment("id", "image.png", "image/png", "YQ==", "data:image/png;base64,YQ==", 1, 1, 1)
+        val initial = AssistSheetState(composerText = "Share the image", attachedScreenshots = listOf(image))
+        val started = AssistSheetReducer.beginSubmission(initial) as AssistSheetReducer.Submission.Broker
+        val pending = started.state.turns.single()
+        val stopped = AssistSheetReducer.stopSubmission(started.state, pending)
+        assertEquals("Couldn’t confirm the reply stopped. Check this chat later.", stopped.composerNotice)
+        assertFalse(stopped.isSending)
+        assertEquals(OverlayVoiceUiPhase.IDLE, stopped.voicePhase)
+        assertTrue(stopped.attachedScreenshots.isEmpty())
+        assertTrue(stopped.composerText.isEmpty())
+        assertEquals(pending.copy(isPending = false, isError = true), stopped.turns.single())
+        assertNull(AssistSheetReducer.prepareRetryTurn(stopped, started.turnId))
+        val late = AlphaOverlayBrokerProtocol.BrokerChatReply("Already finished", emptyList())
+        assertEquals(stopped, AssistSheetReducer.completeSubmission(stopped, started.turnId, late))
+        assertEquals(stopped, AssistSheetReducer.failSubmission(stopped, started.turnId, "Unavailable"))
+        val next = AssistSheetReducer.beginSubmission(stopped, "Next") as AssistSheetReducer.Submission.Broker
+        assertNull(next.state.composerNotice)
+        assertEquals(next.state, AssistSheetReducer.stopSubmission(next.state, pending))
+        assertEquals(next.state, AssistSheetReducer.stopSubmission(next.state, next.state.turns.last().copy()))
+        assertEquals(next.state, AssistSheetReducer.completeSubmission(next.state, started.turnId, late))
+        val unclear = AssistSheetReducer.failSubmission(
+            next.state, next.turnId, "Check this chat later.", canRetry = false,
+        )
+        assertNull(AssistSheetReducer.prepareRetryTurn(unclear, next.turnId))
+        assertFalse(unclear.turns.last().showErrorRecovery)
+        val login = AssistSheetReducer.failSubmission(
+            next.state, next.turnId, "Sign in", AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT, false,
+        )
+        assertTrue(login.turns.last().showErrorRecovery)
+        assertNull(AssistSheetReducer.prepareRetryTurn(login, next.turnId))
+        val failed = AssistSheetReducer.failSubmission(next.state, next.turnId, "Connection lost")
+        assertNull(failed.composerNotice)
+        assertNotNull(AssistSheetReducer.prepareRetryTurn(failed, next.turnId))
     }
 
     private val pauseId = "0123456789abcdef0123456789abcdef"
@@ -615,6 +710,9 @@ class OverlayStateTest {
         val spoken = AssistSheetReducer.executeChatTurn(restarted, liveTransport, "What do you see?")
         assertEquals(listOf("Please describe the screen!", "What do you see?"), spoken.turns.filter { it.isLocal }.map { it.userPrompt })
         assertTrue(spoken.turns.filter { it.isLocal }.all { !it.isPending && it.receipts.isEmpty() && it.answer.contains("couldn’t see") })
+        val followUp = AssistSheetReducer.executeChatTurn(spoken, liveTransport, "Scroll down — what else is on this screen?")
+        assertTrue(followUp.turns.last().let { it.isLocal && !it.isPending && it.receipts.isEmpty() && it.answer.contains("couldn’t see") })
+        assertTrue(followUp.turns.last().answer.startsWith("I haven’t scrolled. "))
         assertEquals(1, sentPrompts.size)
 
         val stagedRead = AssistSheetReducer.beginSubmission(prepared, "Look at my screen", AssistSheetReducer.SubmissionOrigin.Launch)
@@ -694,7 +792,15 @@ class OverlayStateTest {
         assertEquals(OwnerComposerVisit.Submission.KeepDraft(base.copy(composerText = literal)), visit.submit(edited) { true })
         assertEquals(retained, visit.submit(edited) { true })
 
-        for (invalid in listOf("Fill Message Alpha with", "Fill Message Alpha with missing\nline", "Fill Message Alpha with\twrong separator")) {
+        val polite = visit.edit(base, "  Please fill Message Alpha with $literal")
+        assertEquals(OwnerComposerVisit.Submission.KeepDraft(base.copy(composerText = literal)), visit.submit(polite) { true })
+        val unrelated = visit.edit(base, "Please fill Message Alpha without sending anything")
+        assertEquals(OwnerComposerVisit.Submission.Send, visit.submit(unrelated) { error("No fill delimiter") })
+
+        for (invalid in listOf(
+            "Fill Message Alpha with", "Fill Message Alpha with missing\nline", "Fill Message Alpha with\twrong separator",
+            "Please fill Message Alpha with: private draft", "Fill Message Alpha with—private", "Fill Message Alpha with\u00A0private",
+        )) {
             val invalidEdit = visit.edit(base, invalid)
             assertEquals(OwnerComposerVisit.Submission.KeepDraft(invalidEdit), visit.submit(invalidEdit) { true })
         }
@@ -703,6 +809,256 @@ class OverlayStateTest {
         assertEquals(retained, visit.submit(retired) { true })
         val ordinary = visit.edit(base, "Summarize this attachment")
         assertEquals(OwnerComposerVisit.Submission.Send, visit.submit(ordinary) { error("Ordinary sends use the existing path") })
+    }
+
+    private val choiceTurn = AssistTurn(
+        id = 17, userPrompt = "Find a park", receipts = emptyList(),
+        answer = "Use GPS?\n[CHOICE:maps-share id=g1]\nYes share=Yes\nNo=Cancel\n[/CHOICE]",
+    )
+
+    // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+    @Test
+    fun choicesCannotConsumeDraftsAttachmentsReviewsOrVoiceEvenAfterTheButtonWasDrawn() {
+        val questions = SheetQuestions()
+        val session = draftSession()
+        val window = Any()
+        val state = AssistSheetState(turns = listOf(choiceTurn), brokerConnected = true)
+        val offer = requireNotNull(questions.offer(session, "room", window, state))
+        val image = ScreenshotAttachment("id", "image.png", "image/png", "YQ==", "data:image/png;base64,YQ==", 1, 1, 1)
+        val busy = listOf(
+            state.copy(composerText = "Private draft"),
+            state.copy(composerText = " "),
+            state.copy(attachedScreenshots = listOf(image)),
+            state.copy(sharedAttachments = listOf("attachment")),
+            state.copy(replyQuoteText = "quote"),
+            state.copy(editingTurnId = choiceTurn.id),
+            state.copy(attachSheetOpen = true),
+            state.copy(pendingApproval = InlineApprovalRequest("a", "Ask", "Review")),
+            state.copy(isVoiceListening = true),
+            state.copy(readingAloudTurnId = choiceTurn.id),
+            state.copy(voicePartialTranscript = "partial"),
+            state.copy(selectedActionMessageKey = "a:17"),
+            state.copy(isSending = true),
+            state.copy(brokerConnected = false),
+            state.copy(turns = listOf(choiceTurn.copy(id = 13, isPending = true), choiceTurn)),
+        ) + OverlayVoiceUiPhase.entries.filter { it != OverlayVoiceUiPhase.IDLE }.map { state.copy(voicePhase = it) }
+        for (changed in busy) {
+            assertNull(questions.offer(session, "room", window, changed))
+            assertNull(offer.take(session, "room", window, changed, choiceTurn, "maps-share/g1", 1))
+        }
+        assertEquals("No", offer.take(session, "room", window, state, choiceTurn, "maps-share/g1", 1)?.value)
+    }
+
+    @Test
+    fun choicesBelongToTheLatestExactMessageInTheCurrentForegroundConversationOnly() {
+        val questions = SheetQuestions()
+        val session = draftSession()
+        val window = Any()
+        val state = AssistSheetState(turns = listOf(choiceTurn), brokerConnected = true)
+        val offer = requireNotNull(questions.offer(session, "room", window, state))
+        assertNull(questions.offer(null, "room", window, state))
+        assertNull(questions.offer(session, null, window, state))
+        assertNull(questions.offer(session, "room", null, state))
+        for (other in listOf(draftSession(), draftSession(epoch = 2), draftSession(scope = "c"))) {
+            assertNull(offer.take(other, "room", window, state, choiceTurn, "maps-share/g1", 0))
+        }
+        assertNull(offer.take(session, "another", window, state, choiceTurn, "maps-share/g1", 0))
+        assertNull(offer.take(session, "room", Any(), state, choiceTurn, "maps-share/g1", 0))
+        assertNull(offer.take(session, "room", null, state, choiceTurn, "maps-share/g1", 0))
+        assertNull(offer.take(session, "room", window, state.copy(conversationVisit = 1), choiceTurn, "maps-share/g1", 0))
+        assertNull(offer.take(session, "room", window, state, choiceTurn.copy(), "maps-share/g1", 0))
+        assertNull(offer.take(session, "room", window, state, choiceTurn, "other", 0))
+        assertNull(offer.take(session, "room", window, state, choiceTurn, "maps-share/g1", 2))
+        val newer = state.copy(turns = listOf(choiceTurn, choiceTurn.copy(id = 18)))
+        assertNull(offer.take(session, "room", window, newer, choiceTurn, "maps-share/g1", 0))
+        for (turn in listOf(choiceTurn.copy(isError = true), choiceTurn.copy(isLocal = true), choiceTurn.copy(isPending = true))) {
+            assertNull(questions.offer(session, "room", window, state.copy(turns = listOf(turn))))
+        }
+        for (text in listOf(choiceTurn.answer + choiceTurn.answer, choiceTurn.answer.replace("Cancel", "Yes"))) {
+            val ambiguous = choiceTurn.copy(answer = text)
+            val changed = state.copy(turns = listOf(ambiguous))
+            assertNull(questions.offer(session, "room", window, changed)?.take(session, "room", window, changed, ambiguous, "maps-share/g1", 0))
+        }
+        assertTrue(offer.available("maps-share/g1"))
+    }
+
+    @Test
+    fun onlyDefiniteRefusalReturnsAQuestionAndEvenAReopenedSheetCannotReplayIt() {
+        val questions = SheetQuestions()
+        val session = draftSession()
+        val state = AssistSheetState(turns = listOf(choiceTurn), brokerConnected = true)
+        fun take(owner: ResidentSession, index: Int): SheetQuestions.Answer? {
+            val window = Any()
+            return questions.offer(owner, "room", window, state)?.take(owner, "room", window, state, choiceTurn, "maps-share/g1", index)
+        }
+        val refused = requireNotNull(take(session, 1))
+        assertNull(take(session, 0))
+        val unavailable = AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable("Disconnected")
+        assertTrue(refused.returnIfUnsent(unavailable))
+        val uncertain = requireNotNull(take(session, 0))
+        assertFalse(refused.returnIfUnsent(unavailable))
+        assertFalse(uncertain.returnIfUnsent(AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed(0, "Unknown", canRetry = false)))
+        assertFalse(uncertain.returnIfUnsent(unavailable))
+        assertNull(take(draftSession(), 0))
+        val other = draftSession(scope = "c")
+        val accepted = requireNotNull(take(other, 0))
+        assertFalse(accepted.returnIfUnsent(AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success(
+            AlphaOverlayBrokerProtocol.BrokerChatReply("OK", emptyList()),
+        )))
+        assertNull(take(other, 1))
+    }
+
+    private fun draftSession(scope: String = "a", visit: String? = "b", epoch: Int = 1) =
+        requireNotNull(ResidentSession.read(JSONObject().put("state", "running").put("epoch", epoch)
+            .put("ownerScope", scope.repeat(64)).put("assistantDraftVisit", visit?.repeat(64)).toString()))
+
+    // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
+    @Test
+    fun rebindRecoversOnlyTypedTextWithoutRestoringFillAuthority() {
+        val visit = OwnerComposerVisit()
+        val empty = AssistSheetState()
+        val first = draftSession()
+        val command = "Fill Message Alpha with private words  "
+        val edited = visit.edit(visit.edit(empty, "F", first, "room"), command, first, "room")
+        visit.disconnect(edited, idle = true)
+        val restored = visit.reconnect(empty, draftSession(epoch = 2), "room")
+        assertEquals(empty.copy(composerText = command), restored)
+        assertEquals(OwnerComposerVisit.Submission.KeepDraft(restored), visit.submit(restored) { true })
+        visit.disconnect(restored, idle = true)
+        assertEquals(restored, visit.reconnect(empty, draftSession(epoch = 3), "room"))
+    }
+
+    @Test
+    fun restoredAndHistoricalLaunchesCannotReplaySharesOrPrompts() {
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK
+        assertTrue(AlphaAssistSheetActivity.shouldConsumeLaunch(flags))
+        assertFalse(AlphaAssistSheetActivity.shouldConsumeLaunch(flags, restored = true))
+        val history = flags or Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY
+        assertFalse(AlphaAssistSheetActivity.shouldConsumeLaunch(history))
+        assertFalse(AlphaAssistSheetActivity.shouldConsumeLaunch(history, restored = true))
+    }
+
+    @Test
+    fun selfSharesCannotReplaceAnOwnerDraftWaitingForReconnection() {
+        val empty = AssistSheetState()
+        val visit = OwnerComposerVisit()
+        val edited = visit.edit(empty, "Private draft", draftSession(), "room")
+        visit.disconnect(edited, idle = true)
+        val other = "com.android.settings"
+        val aliases = listOf(
+            Triple("ai.alphacompute.native.assistant", other, other),
+            Triple(other, " ai.alphacompute.os.overlay ", other),
+            Triple(other, other, "ai.alphacompute.native.assistant"),
+        )
+        val actions = listOf(
+            Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE, ScreenshotAttachmentCodec.ACTION_ADD_SCREENSHOT_TO_CHAT,
+            Intent.ACTION_ASSIST, AlphaAssistSheetActivity.ACTION_ASK_ALPHA, AlphaAssistSheetActivity.ACTION_TEXT_ASK,
+        )
+        val streams = listOf("content://media/external/images/media/99")
+        for (action in actions) {
+            for ((source, legacy, assist) in aliases) {
+                val blocked = requireNotNull(ScreenshotAttachmentCodec.parseIncomingIntent(
+                    action, "image/png", "Private title", "Private caption", streams,
+                    sourcePackage = source, legacySourcePackage = legacy, assistPackage = assist,
+                    trustedPrompt = "Private prompt",
+                ))
+                assertTrue(blocked.blockedSelfCapture)
+                assertTrue(blocked.allAttachmentUris.isEmpty())
+                assertEquals("", blocked.draftText)
+                assertNull(blocked.suggestedDisplayName)
+                assertFalse(OwnerComposerVisit().beginShare(blocked, hasStreams = true))
+                assertFalse(visit.beginShare(blocked, hasStreams = true))
+            }
+        }
+        val textOnly = requireNotNull(ScreenshotAttachmentCodec.parseIncomingIntent(
+            Intent.ACTION_SEND, "text/plain", null, "Caption", emptyList(), assistPackage = "ai.alphacompute.os.overlay",
+        ))
+        val fresh = OwnerComposerVisit()
+        assertFalse(fresh.beginShare(textOnly, hasStreams = false))
+        assertFalse(fresh.beginShare(null, hasStreams = true))
+        val invalid = ScreenshotAttachmentCodec.parseIncomingIntent(
+            Intent.ACTION_SEND, "image/png", null, "Caption", listOf("file:///missing.png"),
+        )
+        assertFalse(fresh.beginShare(invalid, hasStreams = true))
+        val allowed = requireNotNull(ScreenshotAttachmentCodec.parseIncomingIntent(
+            Intent.ACTION_SEND, "text/plain", null, "Review", emptyList(), assistPackage = other,
+        ))
+        assertTrue(fresh.beginShare(allowed, hasStreams = false))
+        val image = ScreenshotAttachmentCodec.parseIncomingIntent(
+            Intent.ACTION_SEND, "image/png", null, "Review", streams, sourcePackage = other,
+        )
+        assertTrue(fresh.beginShare(image, hasStreams = true))
+        assertFalse(visit.beginShare(allowed, hasStreams = false))
+        assertEquals(edited, visit.reconnect(empty, draftSession(epoch = 2), "room"))
+    }
+
+    @Test
+    fun aDepartureOrAnyUnverifiedEditRetiresTheWaitingText() {
+        val visit = OwnerComposerVisit()
+        val empty = AssistSheetState()
+        val first = draftSession()
+        val next = draftSession(epoch = 2)
+        fun disconnect() = visit.disconnect(visit.edit(empty, "private", first, "room"), idle = true)
+        disconnect()
+        visit.leaveForeground(connected = false)
+        assertEquals(empty, visit.reconnect(empty, next, "room"))
+        disconnect()
+        val unverified = visit.edit(empty, "unknown")
+        assertEquals(empty, visit.reconnect(unverified, next, "room"))
+        disconnect()
+        val erased = visit.edit(visit.edit(empty, "other"), "")
+        assertEquals(empty, visit.reconnect(erased, next, "room"))
+        disconnect()
+        val locked = visit.edit(empty, "offline")
+        visit.leaveForeground(connected = false)
+        assertEquals(empty, visit.reconnect(locked, next, "room"))
+    }
+
+    // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
+    @Test
+    fun mismatchRetiresDraftEvenIfTheOriginalOwnerAndChatReturn() {
+        val empty = AssistSheetState()
+        val first = draftSession()
+        for ((session, room) in listOf(
+            draftSession(scope = "c") to "room", draftSession(visit = "d") to "room",
+            draftSession(visit = null) to "room", draftSession() to null, draftSession() to "Room",
+        )) {
+            val visit = OwnerComposerVisit()
+            visit.disconnect(visit.edit(empty, "private", first, "room"), idle = true)
+            assertEquals(empty, visit.reconnect(empty, session, room))
+            assertEquals(empty, visit.reconnect(empty, first, "room"))
+        }
+    }
+
+    @Test
+    fun rebindNeverAdoptsAnUnverifiedOrBusyEditor() {
+        val empty = AssistSheetState()
+        val session = draftSession()
+        val visit = OwnerComposerVisit()
+        fun refused(state: AssistSheetState, idle: Boolean = true) {
+            visit.disconnect(state, idle)
+            assertEquals(empty, visit.reconnect(empty, session, "room"))
+        }
+        fun edit() = visit.edit(empty, "private", session, "room")
+        assertEquals(empty, visit.reconnect(visit.edit(empty, "unknown"), session, "room"))
+        refused(visit.edit(empty, "unbound", session, null))
+        refused(visit.edit(empty, "unsigned", draftSession(visit = null), "room"))
+        refused(visit.edit(empty.copy(composerText = "shared"), "shared edit", session, "room"))
+        refused(edit(), idle = false)
+        refused(edit().copy(isSending = true))
+        refused(visit.edit(edit(), "", session, "room"))
+        refused(edit().copy(turns = listOf(AssistTurn(1, "sent", emptyList(), "", isPending = true))))
+        refused(edit().copy(replyQuoteText = "quoted"))
+        refused(edit().copy(editingTurnId = 1))
+        refused(edit().copy(sharedAttachments = listOf("content://private")))
+        refused(edit().copy(isVoiceListening = true))
+        refused(edit().copy(composerText = "replaced"))
+        val sent = edit()
+        visit.discardDraft()
+        refused(sent)
+        visit.disconnect(edit(), idle = true)
+        val incoming = empty.copy(composerText = "incoming")
+        assertEquals(incoming, visit.reconnect(incoming, session, "room"))
     }
 
     @Test
@@ -714,19 +1070,21 @@ class OverlayStateTest {
             availableAppFunctions = 0,
             usesAppFunctions = false,
         )
-        val chatFrame = AlphaOverlayBrokerProtocol.buildChatRequest(
+        val chatFrame = AlphaOverlayBrokerProtocol.buildConversationMessageRequest(
+            conversationId = "selected",
             callId = "call-chat-1",
             prompt = "Summarize this page",
             activeContext = ctx,
             sharedAttachments = listOf("content://docs/report.pdf"),
         )
         assertEquals("POST", chatFrame.method)
-        assertEquals("/api/chat", chatFrame.path)
+        assertEquals("/api/conversations/selected/messages", chatFrame.path)
         val body = JSONObject(chatFrame.bodyUtf8)
-        assertEquals("Summarize this page", body.getString("message"))
-        assertEquals("os-overlay", body.getString("source"))
-        assertEquals("org.mozilla.firefox", body.getString("contextPackage"))
-        assertEquals(1, body.getJSONArray("attachments").length())
+        assertEquals("Summarize this page", body.getString("text"))
+        val metadata = body.getJSONObject("metadata")
+        assertEquals("os-overlay", metadata.getString("source"))
+        assertEquals("org.mozilla.firefox", metadata.getString("contextPackage"))
+        assertEquals("content://docs/report.pdf", metadata.getJSONArray("attachments").getString(0))
 
         val parsed = AlphaOverlayBrokerProtocol.parseChatResponse(
             """{"reply":"One sec - Ready.","toolTitle":"Direct OS - Audio","toolSummary":"Muted media","executionTier":"Direct OS","readbackSnapId":9}""",
@@ -1294,6 +1652,30 @@ class OverlayStateTest {
         assertFalse(stoppedHud.canStop)
     }
 
+    // spec/app/assistant/chats.md, "The conversation showing, and the one a fork came from, are remembered through a restart and read again"
+    @Test
+    fun editingFirstTurnKeepsFreshDestinationAndOriginalAcrossFailureAndReopen() {
+        val backing = InMemoryOverlayStore()
+        val store = OverlayReceiptStore(backing)
+        val turns = listOf(AssistTurn(1, "Question", emptyList(), "Answer"))
+        val original = OverlayReceiptStore.SavedConversation("original", turns)
+        store.saveTurns(turns, "fork", original)
+        val editing = AssistSheetReducer.startEditingTurn(AssistSheetState(turns = turns), 1)
+        val pending = AssistSheetReducer.beginSubmission(editing, "Private replacement")
+            as AssistSheetReducer.Submission.Broker
+        val fresh = OverlayReceiptStore.SavedConversation(null, emptyList(), original)
+        store.saveFresh(pending.state.turns, original)
+        assertEquals(fresh, OverlayReceiptStore(backing).loadConversation())
+        val failed = AssistSheetReducer.failSubmission(pending.state, pending.turnId, "Delivery unknown", canRetry = false)
+        store.saveTurns(failed.turns)
+        assertEquals(fresh, OverlayReceiptStore(backing).loadConversation())
+        assertFalse(requireNotNull(backing.getString(OverlayReceiptStore.KEY_RECENT_TURNS_JSON)).contains("Private replacement"))
+        store.saveTurns(original.turns, original.id)
+        assertEquals(original, OverlayReceiptStore(backing).loadConversation())
+        store.clear()
+        assertNull(OverlayReceiptStore(backing).loadConversation())
+    }
+
     @Test
     fun receiptStore_persistsAndHydratesRecentToolReceiptsWithAntiSlopSanitization() {
         val backing = InMemoryOverlayStore()
@@ -1787,12 +2169,79 @@ class OverlayStateTest {
         assertEquals("n-1", bounded.first().id)
     }
 
+    // spec/app/voice/index.md, "The floating pill respects the sheet's draft and the active reading"
     @Test
-    fun assistSheetHandsOffActiveVoiceOnlyWhenBackgroundedAcrossApps() {
-        assertTrue(AlphaAssistSheetActivity.shouldHandoffVoiceOnStop(true, false, false))
-        assertFalse(AlphaAssistSheetActivity.shouldHandoffVoiceOnStop(false, false, false))
-        assertFalse(AlphaAssistSheetActivity.shouldHandoffVoiceOnStop(true, true, false))
-        assertFalse(AlphaAssistSheetActivity.shouldHandoffVoiceOnStop(true, false, true))
+    fun unclaimedSheetVoiceCanOnlyAppendToTheUnchangedEditorOnce() {
+        val owner = draftSession()
+        val original = AssistSheetState(composerText = "unfinished", replyQuoteText = "private")
+        fun pending() = SheetVoiceFallback(owner, "chat", "partial").also { it.editor = original }
+        val fallback = pending()
+        val text = requireNotNull(fallback.take(original, owner, "chat", true, "final"))
+        assertEquals(OwnerComposerVisit.Submission.KeepDraft(original.copy(composerText = "unfinished final")),
+            OwnerComposerVisit().submitVoice(original, text) { false })
+        assertNull(fallback.take(original, owner, "chat", true, "late"))
+        assertEquals("partial", pending().take(original, owner, "chat", true, null))
+        assertNull(pending().take(original.copy(composerText = "new"), owner, "chat", true, "old"))
+        assertNull(pending().take(original.copy(), owner, "chat", true, "old"))
+        assertNull(pending().take(original.copy(sharedAttachments = listOf("file")), owner, "chat", true, "old"))
+        assertNull(pending().take(original, draftSession(), "chat", true, "old"))
+        assertNull(pending().take(original, owner, "other", true, "old"))
+        assertNull(pending().take(original, owner, "chat", false, "old"))
+    }
+
+    // spec/app/voice/index.md, "On-device Talk audio stays in the current owner's native capture and resident recognizer"
+    @Test
+    fun resumeRequiresTheSamePausedOwnerAndLiveVoiceAccess() {
+        val owner = draftSession()
+        val paused = AssistSheetState(voicePhase = OverlayVoiceUiPhase.PAUSED)
+        assertTrue(AlphaAssistSheetActivity.canResumeVoice(paused, owner, owner, true))
+        assertFalse(AlphaAssistSheetActivity.canResumeVoice(paused, owner, draftSession(), true))
+        assertFalse(AlphaAssistSheetActivity.canResumeVoice(paused, owner, owner, false))
+        assertFalse(AlphaAssistSheetActivity.canResumeVoice(AssistSheetState(), owner, owner, true))
+    }
+
+    // spec/app/voice/index.md, "The floating pill respects the sheet's draft and the active reading"
+    @Test
+    fun minimizeAndVoiceActionsBelongToTheDisplayedRecordingAndResident() {
+        val owner = draftSession()
+        val initial = AssistSheetState(voicePhase = OverlayVoiceUiPhase.LISTENING, composerText = "keep private")
+        val capture = Any()
+        val action = SheetVoiceVisit(owner, initial, capture)
+        val ending = initial.copy(voicePhase = OverlayVoiceUiPhase.TRANSCRIBING, voicePartialTranscript = "new words")
+        assertTrue(action.current(owner, ending, capture))
+        assertEquals("alpha-overlay-draft", AlphaAssistSheetActivity.voiceHandoffSource(ending, false))
+        assertFalse(action.current(null, ending, capture))
+        assertFalse(action.current(draftSession(), ending, capture))
+        assertFalse(action.current(draftSession(epoch = 2), ending, capture))
+        assertFalse(action.current(owner, ending.copy(conversationVisit = 1), capture))
+        assertFalse(action.current(owner, ending, Any()))
+        assertFalse(action.current(owner, ending, null))
+        val idle = AssistSheetState()
+        assertFalse(SheetVoiceVisit(owner, idle, null).current(owner, initial, capture))
+        val playback = ReadAloudPlayback()
+        val reading = idle.copy(voicePhase = OverlayVoiceUiPhase.SPEAKING, readingAloudTurnId = 1)
+        val interrupt = SheetVoiceVisit(owner, reading, playback.begin(1, "reply"))
+        playback.retire()
+        assertFalse(interrupt.current(owner, reading, playback.begin(1, "reply")))
+    }
+
+    // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+    @Test
+    fun assistSheetHandsOffOnlyOnceAcrossAQuickReturnAndSecondDeparture() {
+        fun exit(
+            heard: String? = null, handedOff: Boolean = false, allowed: Boolean = true,
+            finishing: Boolean = false, rotating: Boolean = false,
+        ) = AlphaAssistSheetActivity.voiceExit(heard, handedOff, allowed, finishing, rotating)
+        assertEquals(SheetVoiceExit.STOP, exit())
+        assertEquals(SheetVoiceExit.HANDOFF, exit(""))
+        assertEquals(SheetVoiceExit.HANDOFF, exit("partial"))
+        assertEquals(SheetVoiceExit.STOP, exit("partial", rotating = true))
+        assertEquals(SheetVoiceExit.RELEASE, exit("partial", finishing = true))
+        assertEquals(SheetVoiceExit.STOP, exit("partial", allowed = false))
+        assertEquals(SheetVoiceExit.KEEP, exit(handedOff = true))
+        assertEquals(SheetVoiceExit.KEEP, exit(handedOff = true, rotating = true))
+        assertEquals(SheetVoiceExit.RELEASE, exit(handedOff = true, finishing = true))
+        assertEquals(SheetVoiceExit.STOP, exit(handedOff = true, allowed = false))
     }
 
     @Test
@@ -1822,8 +2271,12 @@ class OverlayStateTest {
 
         val prepared = AssistSheetReducer.prepareRetryTurn(failedAuth, failedTurn.id)
         assertNotNull(prepared)
-        val (restoredState, retryPrompt) = prepared!!
-        assertEquals("Set alarm for 7am", retryPrompt)
+        val restoredState = requireNotNull(prepared)
+        assertFalse(restoredState.isSending)
+        assertEquals("Set alarm for 7am", restoredState.composerText)
+        assertNull(AssistSheetReducer.prepareRetryTurn(failedAuth.copy(composerText = "Newer draft"), failedTurn.id))
+        assertNull(AssistSheetReducer.prepareRetryTurn(failedAuth.copy(replyQuoteText = "Other quote"), failedTurn.id))
+        assertNull(AssistSheetReducer.prepareRetryTurn(failedAuth.copy(sharedAttachments = listOf("other")), failedTurn.id))
         assertEquals("Earlier note", restoredState.replyQuoteText)
         assertTrue(restoredState.turns.isEmpty())
 
@@ -1838,7 +2291,7 @@ class OverlayStateTest {
                 AlphaOverlayBrokerProtocol.BrokerChatReply("Alarm set for 7:00 AM.", emptyList()),
             )
         }
-        val retried = AssistSheetReducer.executeChatTurn(restoredState, successTransport, retryPrompt)
+        val retried = AssistSheetReducer.executeChatTurn(restoredState, successTransport)
         assertEquals(1, retried.turns.size)
         assertFalse(retried.turns.single().isError)
         assertEquals("Alarm set for 7:00 AM.", retried.turns.single().answer)

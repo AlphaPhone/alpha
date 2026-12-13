@@ -20,6 +20,7 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.IBinder
+import android.os.SystemClock
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -47,13 +48,13 @@ internal fun validDriveOpen(uri: String, payload: String?, nonce: String?): Bool
     uri == "alpha://drive/" && payload == """{"view":"Drive"}""" && nonce != null && noncePattern.matches(nonce)
 
 // spec/app/drive/index.md, "Story: Browse my Google Drive"
-internal class DriveContextLease(private val publish: () -> Unit, private val clear: () -> Unit) {
-    private var top = false
+internal class DriveContextLease(private val publish: (Long) -> Unit, private val clear: (Boolean) -> Unit) {
+    private var topSinceNanos: Long? = null
     private var current: (() -> Boolean)? = null
 
-    fun setTopResumed(active: Boolean) {
-        if (top == active) return
-        top = active
+    fun setTopResumed(active: Boolean, since: Long = 0L) {
+        if ((topSinceNanos != null) == active) return
+        topSinceNanos = if (active) since else null
         renew()
     }
 
@@ -63,15 +64,16 @@ internal class DriveContextLease(private val publish: () -> Unit, private val cl
     }
 
     fun renew() {
-        clear()
-        if (top && current?.invoke() == true) publish()
+        val visit = topSinceNanos
+        clear(visit == null)
+        if (visit != null && current?.invoke() == true) publish(visit)
     }
 }
 
 class DriveActivity : ComponentActivity() {
     private val probe by lazy { AndroidBinderBrokerProbe(applicationContext) }
     private val publisher by lazy { AlphaContextPublisher.create(applicationContext, driveContext.view) }
-    private val lease = DriveContextLease({ publisher.publish(driveContext) }, { publisher.clear() })
+    private val lease = DriveContextLease({ publisher.publish(driveContext, it) }, { publisher.clear(release = it) })
     private var renewal: Job? = null
     private val platform = MutableStateFlow<IBinder?>(null)
     private var connection: ServiceConnection? = null
@@ -127,7 +129,7 @@ class DriveActivity : ComponentActivity() {
             return
         }
         if (session !== probe.ownerSession.value || platform.value?.isBinderAlive != true ||
-            store == null || !AlphaCrossAppIntents.isUnlocked(this)
+            store?.active() != true || !AlphaCrossAppIntents.isUnlocked(this)
         ) {
             request.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
             return
@@ -137,13 +139,14 @@ class DriveActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        publisher.connect()
         screen = AlphaCrossAppIntents.onScreenOff(applicationContext) { disconnect() }
         connect()
     }
 
     override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
         super.onTopResumedActivityChanged(isTopResumedActivity)
-        lease.setTopResumed(isTopResumedActivity)
+        lease.setTopResumed(isTopResumedActivity, SystemClock.elapsedRealtimeNanos())
     }
 
     override fun onPause() {
@@ -151,6 +154,7 @@ class DriveActivity : ComponentActivity() {
         screen?.close()
         screen = null
         disconnect()
+        publisher.disconnect()
         super.onPause()
     }
 
@@ -163,7 +167,6 @@ class DriveActivity : ComponentActivity() {
     private fun clearContext() {
         renewal?.cancel()
         lease.bind(null)
-        publisher.disconnect()
     }
 
     private fun reconnect() {
@@ -225,7 +228,6 @@ class DriveActivity : ComponentActivity() {
                 deadline?.cancel()
                 connecting = false
                 store = DriveStore(lifecycleScope, api, current).also { it.connect() }
-                publisher.connect()
                 lease.bind(current)
                 renewal = lifecycleScope.launch {
                     while (current()) {
