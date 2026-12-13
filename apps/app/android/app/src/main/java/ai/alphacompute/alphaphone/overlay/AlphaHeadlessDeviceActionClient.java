@@ -5,6 +5,7 @@ import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaMediaEnrollmentPlugin;
 import ai.alphacompute.alphaphone.BuildConfig;
+import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaSuitePolicyLoader;
 import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.ipc.AlphaIpcContract;
@@ -910,12 +911,12 @@ public final class AlphaHeadlessDeviceActionClient {
             return CalendarAvailabilityReadResult.unavailable();
         }
 
-        default boolean openBrowserUrl(String url, boolean newTab) {
-            return false;
+        default AlphaHeadlessViewOpenHandler.ActionOpenReceipt openBrowserUrl(String url, boolean newTab, long epoch) {
+            return null;
         }
 
-        default boolean searchBrowser(String query, String site) {
-            return false;
+        default AlphaHeadlessViewOpenHandler.ActionOpenReceipt searchBrowser(String query, String site, long epoch) {
+            return null;
         }
 
         default boolean supportsSystemControls() {
@@ -2628,12 +2629,26 @@ public final class AlphaHeadlessDeviceActionClient {
         if (op instanceof ContactDeleteOperation del) {
             return executeContactDelete(rpc, state, id, digest, attemptId, del);
         }
-        if (op instanceof CalendarCreateLocalOperation cal) {
-            var acknowledgment = actionExecutor.openCalendarCreateDraft(cal, state.servingEpoch());
-            var outcome = calendarDraftOutcome(cal, acknowledgment);
+        if (op instanceof CalendarCreateLocalOperation || op instanceof BrowserNavigateOperation || op instanceof BrowserSearchOperation) {
+            AlphaHeadlessViewOpenHandler.ActionOpenReceipt acknowledgment;
+            if (op instanceof CalendarCreateLocalOperation draft) {
+                acknowledgment = actionExecutor.openCalendarCreateDraft(draft, state.servingEpoch());
+            } else if (op instanceof BrowserNavigateOperation nav) {
+                acknowledgment = actionExecutor.openBrowserUrl(nav.url(), nav.newTab(), state.servingEpoch());
+            } else {
+                var search = (BrowserSearchOperation) op;
+                acknowledgment = actionExecutor.searchBrowser(search.query(), search.site(), state.servingEpoch());
+            }
+            var outcome = acknowledgedOpen(op, acknowledgment);
             switch (outcome) {
-                case APPLIED -> postResultReceipt(rpc, state, id, digest, attemptId, "applied",
-                    new JSONObject().put("kind", "calendar-draft").put("status", "opened"));
+                case APPLIED -> {
+                    if (op instanceof CalendarCreateLocalOperation) {
+                        postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+                            new JSONObject().put("kind", "calendar-draft").put("status", "opened"));
+                    } else {
+                        postNoResultAppliedReceipt(rpc, state, id, digest, attemptId);
+                    }
+                }
                 case UNAVAILABLE -> postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
                 default -> postReceiptBody(rpc, state, id, digest, attemptId,
                     new JSONObject().put("outcome", "unknown").put("operationId", id));
@@ -2651,22 +2666,6 @@ public final class AlphaHeadlessDeviceActionClient {
         }
         if (op instanceof CalendarAvailabilityOperation avail) {
             return executeCalendarAvailability(rpc, state, id, digest, attemptId, avail);
-        }
-        if (op instanceof BrowserNavigateOperation nav) {
-            if (!actionExecutor.openBrowserUrl(nav.url(), nav.newTab())) {
-                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
-                return ExecutionOutcome.UNAVAILABLE;
-            }
-            postNoResultAppliedReceipt(rpc, state, id, digest, attemptId);
-            return ExecutionOutcome.APPLIED;
-        }
-        if (op instanceof BrowserSearchOperation search) {
-            if (!actionExecutor.searchBrowser(search.query(), search.site())) {
-                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
-                return ExecutionOutcome.UNAVAILABLE;
-            }
-            postNoResultAppliedReceipt(rpc, state, id, digest, attemptId);
-            return ExecutionOutcome.APPLIED;
         }
         if (op instanceof CameraCapturePhotoOperation cam) {
             CameraCaptureResult shot = actionExecutor.capturePhoto(cam.lens());
@@ -3636,8 +3635,8 @@ public final class AlphaHeadlessDeviceActionClient {
             end == null ? null : end.toEpochMilli(), op.location(), op.description());
     }
 
-    private static ExecutionOutcome calendarDraftOutcome(
-        CalendarCreateLocalOperation op, AlphaHeadlessViewOpenHandler.ActionOpenReceipt receipt
+    private static ExecutionOutcome acknowledgedOpen(
+        DeviceOperation op, AlphaHeadlessViewOpenHandler.ActionOpenReceipt receipt
     ) {
         if (receipt == null) return ExecutionOutcome.UNAVAILABLE;
         if (!receipt.switched()) {
@@ -3650,8 +3649,17 @@ public final class AlphaHeadlessDeviceActionClient {
         if (receipt.errorCode() != null || receipt.resultJson() == null) return ExecutionOutcome.UNKNOWN;
         try {
             JSONObject result = new JSONObject(receipt.resultJson());
-            if (result.length() == 2 && "calendar".equals(result.opt("view"))
-                && calendarDraftUri(op).equals(result.opt("route"))) return ExecutionOutcome.APPLIED;
+            if (op instanceof CalendarCreateLocalOperation draft) {
+                return result.length() == 2 && "calendar".equals(result.opt("view"))
+                    && calendarDraftUri(draft).equals(result.opt("route")) ? ExecutionOutcome.APPLIED : ExecutionOutcome.UNKNOWN;
+            }
+            if (!"browser".equals(result.opt("view"))) return ExecutionOutcome.UNKNOWN;
+            if (op instanceof BrowserNavigateOperation nav && result.length() == 2 && nav.url().equals(result.opt("url"))) {
+                return ExecutionOutcome.APPLIED;
+            }
+            if (op instanceof BrowserSearchOperation search && search.query().equals(result.opt("query"))
+                && (search.site() == null ? result.length() == 2
+                    : result.length() == 3 && search.site().equals(result.opt("site")))) return ExecutionOutcome.APPLIED;
         } catch (JSONException malformed) {
             return ExecutionOutcome.UNKNOWN;
         }
@@ -4050,35 +4058,34 @@ public final class AlphaHeadlessDeviceActionClient {
                 return readAndroidCalendarAvailability(appContext, startIso, endIso);
             }
 
-            @Override public boolean openBrowserUrl(String url, boolean newTab) {
-                String safeUrl = AlphaHeadlessViewOpenHandler.sanitizeBrowserOpenUrl(url);
-                String deepUri = buildBrowserOpenUri(safeUrl);
-                if (safeUrl == null || deepUri == null) return false;
-                String payloadJson = "";
+            @Override public AlphaHeadlessViewOpenHandler.ActionOpenReceipt openBrowserUrl(String url, boolean newTab, long epoch) {
+                String deepUri = buildBrowserOpenUri(url);
+                if (deepUri == null) return null;
+                boolean inFront = AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(
+                    AlphaContextRegistryService.currentForegroundRegisteredPackage());
                 try {
-                    payloadJson = new JSONObject()
-                        .put("view", "Browser")
-                        .put("url", safeUrl)
-                        .put("newTab", newTab)
-                        .toString();
-                } catch (JSONException ignored) {
+                    return openBrowser(deepUri, new JSONObject().put("view", "Browser")
+                        .put("url", url).put("newTab", newTab || !inFront), epoch);
+                } catch (JSONException invalid) {
+                    return null;
                 }
-                return launchSignedAlphaUri(appContext, "browser", deepUri, payloadJson) != null;
             }
 
-            @Override public boolean searchBrowser(String query, String site) {
+            @Override public AlphaHeadlessViewOpenHandler.ActionOpenReceipt searchBrowser(String query, String site, long epoch) {
                 String deepUri = buildBrowserSearchUri(query, site);
-                if (deepUri == null) return false;
-                String payloadJson = "";
+                if (deepUri == null) return null;
                 try {
-                    payloadJson = new JSONObject()
-                        .put("view", "Browser")
-                        .put("query", query.trim())
-                        .put("site", site == null || site.isBlank() ? null : site.trim())
-                        .toString();
-                } catch (JSONException ignored) {
+                    return openBrowser(deepUri, new JSONObject().put("view", "Browser")
+                        .put("query", query).put("site", site), epoch);
+                } catch (JSONException invalid) {
+                    return null;
                 }
-                return launchSignedAlphaUri(appContext, "browser", deepUri, payloadJson) != null;
+            }
+
+            private AlphaHeadlessViewOpenHandler.ActionOpenReceipt openBrowser(String uri, JSONObject payload, long epoch) {
+                var owner = AlphaAgentService.servingSession(appContext);
+                if (owner == null || owner.epoch() != epoch || !AlphaIpcContract.isInteractiveAndUnlocked(appContext)) return null;
+                return launchSignedAlphaUriWithReceipt(appContext, "browser", uri, payload.toString(), ACTION_RECEIPT_TIMEOUT_MS, owner);
             }
 
             @Override public boolean supportsSystemControls() {
