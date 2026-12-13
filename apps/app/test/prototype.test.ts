@@ -713,6 +713,22 @@ it('Opens Drive navigation and searches the suggested files (spec/app/drive/inde
   await phone.locator('[data-proto-id="drive-search-results"]').getByText("Q4 Budget & Forecast", { exact: true }).waitFor();
 });
 
+it.each(accountBuilds)('Limits Signal read marks to the filtered %s list (spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread")', async (build) => {
+  const { action, page } = await preview("signal");
+  if (build === "native") await page.locator('[data-proto-id="proto-build"]').click();
+  const chats = action("signalShowsChats");
+  if (build === "launcher") await chats.getByRole("button", { name: "Search Signal" }).click();
+  const search = chats.getByRole("searchbox", { name: "Search Signal" });
+  await search.fill("Maya");
+  const maya = chats.locator('[data-proto-id="signal-chat-row-sig-maya"]');
+  await maya.getByLabel("2 unread").waitFor();
+  await chats.getByRole("button", { name: "More options" }).click();
+  await chats.getByRole("menuitem", { name: "Mark listed chats read" }).click();
+  expect(await maya.getByLabel("2 unread").count()).toBe(0);
+  await search.fill("");
+  await chats.locator('[data-proto-id="signal-chat-row-sig-group-hw"]').getByLabel("1 unread").waitFor();
+});
+
 it('Searches linked chats and withholds them while linking (spec/app/signal/index.md, "Story: Link and use my Signal account on my phone")', async () => {
   const { action, page } = await preview("signal");
   const chats = action("signalShowsChats");
