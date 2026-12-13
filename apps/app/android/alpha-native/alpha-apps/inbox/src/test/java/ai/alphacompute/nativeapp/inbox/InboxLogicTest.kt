@@ -586,6 +586,12 @@ class InboxLogicTest {
         assertEquals(true, act(compose, "To", ScreenInput.Fill("owner@example.org")))
         assertEquals(false, actions.perform(assistant, frame(compose), field.id, ScreenInput.Fill("stale")))
         assertEquals(true, act(compose, "Cc", ScreenInput.Fill("team@example.org")))
+        val addressed = requireNotNull(store.uiState.value.composeDraft)
+        assertEquals(true, act(compose, "Subject", ScreenInput.Fill("test input")))
+        assertEquals(addressed.copy(subject = "test input"), store.uiState.value.composeDraft)
+        assertEquals(true, act(compose, "Message", ScreenInput.Fill("Hey this is a test email")))
+        assertEquals(addressed.copy(subject = "test input", bodyText = "Hey this is a test email"), store.uiState.value.composeDraft)
+        assertNull(store.uiState.value.pendingComposeDraft)
         assertEquals(true, act(compose, "Subject", ScreenInput.Fill("Invoice")))
         assertEquals(true, act(compose, INBOX_BODY, ScreenInput.Fill("Hello\nTeam")))
         assertEquals(

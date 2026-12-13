@@ -2156,7 +2156,7 @@ private fun InboxComposeView(
             ) {
                 if (draft.bodyText.isEmpty()) {
                     Text(
-                        text = INBOX_BODY,
+                        text = "Write your message",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

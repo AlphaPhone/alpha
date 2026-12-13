@@ -747,13 +747,23 @@ const dedicatedPress = /^(?:send|resend|call|dial|place call|voice call|video ca
 const withheldFill: UnavailableControl = { type: "unavailable", action: "screen_fill", label: "" };
 
 /** Resolve field aliases and reviewed qualifiers against the current screen only. */
-function namedScreenRequest(request: string, { controls, view, truncated }: ScreenDescription): string | undefined {
+function namedScreenRequest(request: string, { controls, view, layer, truncated }: ScreenDescription): string | undefined {
   if (view === "inbox") {
-    const subject = /^edit (?:the )?email (?:title|subject) to (?:be )?"([^"]+)"$/iu.exec(request)?.[1];
-    const body = /^draft email (?:text|body) "([^"]+)"$/iu.exec(request)?.[1];
-    if (subject || body) {
-      if (truncated || !["Subject", "Message"].every((label) => controls.filter((c) => c.role === "field" && c.label === label && !c.disabled).length === 1)) return undefined;
-      return subject ? "Fill Subject with " + subject : "Fill Message with " + body;
+    const edit = /^(?:(edit (?:the )?email (?:title|subject) to(?: be)?)|draft email (?:text|body))(?: (.*))?$/iu.exec(request);
+    if (edit) {
+      if (truncated || (layer !== undefined && layer !== "inbox-compose")) return undefined;
+      for (const name of ["Subject", "Message"]) {
+        const [field, duplicate] = controls.filter((c) => c.label.toLowerCase() === name.toLowerCase());
+        if (!field || duplicate || field.role !== "field" || field.label !== name || field.disabled) return undefined;
+      }
+      const words = edit[2] ?? "";
+      const quoted = /^(?:"([^"“”]+)"|“([^"“”]+)”)$/u.exec(words);
+      const literal = quoted?.[1] ?? quoted?.[2];
+      if (literal === undefined && (!/^[\p{L}\p{N}][\p{L}\p{M}\p{N} ’'_-]*$/u.test(words)
+        || /\b(?:and|or|also|then|instead|unless|without|but|after|before|next|send|resend|submit|open|press|tap|click|fill|edit|replace|forward|delete|discard)\b/iu.test(words))) return undefined;
+      const value = literal ?? words;
+      if (!value.trim() || value.length > 4_000 || (literal === undefined && value !== value.trim())) return undefined;
+      return (edit[1] ? "Fill Subject with " : "Fill Message with ") + value;
     }
   }
   const search = /^(?:tap|click|press)(?: on)? (?:the )?search (?:bar|field) and (?:type|enter) (.+)$/iu.exec(request)?.[1];

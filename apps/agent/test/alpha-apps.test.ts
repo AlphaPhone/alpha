@@ -2942,7 +2942,45 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const composing = { view: "inbox", displayed: [{ role: "field", label: "Subject" }, { role: "field", label: "Message" }] } as const;
         expect(await ask('Edit the email title to be "Site visit"', composing)).toMatchObject(proposal({ type: "screen_fill", label: "Subject", value: "Site visit" }));
         expect(await ask('Draft email text "Tuesday works"', { ...composing, hosted: true })).toMatchObject(hostedFill("Message", "Tuesday works"));
-        expect(await ask('Draft email text "Tuesday works" and press Send', composing)).toMatchObject(inference);
+        await expectUnavailable('Draft email text "Tuesday works" and press Send', composing);
+        const nativeDraft = {
+          view: "inbox", tools: inbox.tools, reading: { layer: "inbox-compose", text: "Compose email" },
+          displayed: [{ role: "field", label: "To", consequence: "destructive" },
+            { role: "field", label: "Subject", consequence: "destructive" }, reviewedField],
+        } as const;
+        for (const [words, label, value] of [
+          ["Edit the email title to be test input", "Subject", "test input"],
+          ["Edit the email subject to “Site visit”", "Subject", "Site visit"],
+          ["Draft email text Hey this is a test email", "Message", "Hey this is a test email"],
+          ['Draft email body "Tuesday works."', "Message", "Tuesday works."],
+          ["Draft email text “Hey this is a test email”", "Message", "Hey this is a test email"],
+        ] as const) {
+          expect(await ask(words, nativeDraft)).toMatchObject(proposal({ type: "screen_fill", label, value }));
+          expect(await ask(words, { ...nativeDraft, hosted: true })).toMatchObject(hostedFill(label, value));
+        }
+        const subjectField = nativeDraft.displayed[1];
+        for (const context of [
+          { reading: { ...nativeDraft.reading, truncated: true } },
+          { reading: { layer: "inbox-list", text: "Inbox" } },
+          { displayed: [subjectField] }, { displayed: [reviewedField] },
+          { displayed: [subjectField, { ...reviewedField, disabled: true }] },
+          { displayed: [...nativeDraft.displayed, { ...subjectField, disabled: true }] },
+          { displayed: [...nativeDraft.displayed, reviewedField] },
+        ] as const) {
+          await expectUnavailable("Edit the email title to be test input", { ...nativeDraft, ...context });
+          expect(await ask("Draft email text Tuesday works", { ...nativeDraft, ...context, hosted: true }))
+            .toMatchObject({ tools: [], toolChoice: "none" });
+        }
+        for (const words of [
+          'Draft email text "Tuesday works" and press Send',
+          "Draft email text Tuesday works then send it", "Edit the email title to be Tuesday and draft email text Hello",
+          "Draft email text “Tuesday works", "Draft email text send it", "Draft email body Tuesday or Wednesday",
+        ]) {
+          await expectUnavailable(words, nativeDraft);
+          const denied = await ask(words, { ...nativeDraft, hosted: true });
+          expect(denied).toMatchObject({ tools: [], toolChoice: "none" });
+          expect(JSON.stringify(denied)).not.toContain("Tuesday");
+        }
         const sms = { type: "object", additionalProperties: false, required: ["type", "target"], properties: {
           type: { type: "string", enum: ["sms_compose"] }, body: { type: "string" }, draft: { type: "boolean" },
           target: { type: "object", required: ["kind"], properties: {

@@ -551,7 +551,7 @@ final class AlphaNativeScreen {
             "inbox-menu", withButtons(Set.of(), "Refresh mail", "Unread only", "Show all mail"),
             "inbox-message", withButtons(Set.of(), "Back", "Reply", "Reply all", "Forward", "Restore to Inbox"),
             INBOX_COMPOSE, Set.of(INBOX_CLOSE, new Control("field", "To"), new Control("field", "Cc"),
-                new Control("field", "Subject"), new Control("field", "Write your message")))),
+                new Control("field", "Subject"), new Control("field", "Message")))),
         new App(NATIVE_WORKFLOWS, "Workflows", Map.of(
             WORKFLOWS_LIST, withButtons(Set.of(), "Filter workflows", "Add to Workflows"),
             WORKFLOWS_FILTERS, withButtons(Set.of(CLEAR_SEARCH, new Control("field", "Search routines")), "Close filters", "Refresh workflows", "Done"),
