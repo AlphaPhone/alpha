@@ -1281,6 +1281,13 @@ and protected signer receipts for both ends of each run. For the cable run, also
 retain the source compiler receipt, corrected recovery attestation, channel and
 completed journal.
 
+For each full run, capture the [Pixel input check](#pixel-input-check) on
+the freshly provisioned source before starting the observation window and
+again on the target after recording the new boot. Keep those reports in
+`sourceInput` and `input` in the corresponding cable or unattended report.
+The build fingerprints must match the two signed releases. Keep the phone
+idle throughout the scheduled observation itself.
+
 Before offering the scheduled update, start the [boot and log capture](#observe-a-production-os-update-on-the-pixel)
 with the private manifest from the source's protected enrollment receipt.
 Check that the origin records a test byte range with its response status and byte
@@ -1330,6 +1337,8 @@ After the change reaches `main`, the next launcher publication starts the usual
 GCP workflow. The builder applies the enrollment against the reviewed makefile and stores its
 receipt. Both the build and signing steps check the compiled updater state in their archives.
 They verify the channel URL and certificate digest against the enrollment for that build.
+They also check that the Settings activity, scheduled job and boot receiver use the
+enabled resource and retain their required Android permissions and intent filters.
 A stock or test-key Pixel enters Alpha OS through a backed-up, wiped factory provision.
 Before flashing, verify the signed factory asset and its enrolled AVB key, and check the
 device's installed bootloader, firmware and rollback floors against the release record.
@@ -1372,7 +1381,26 @@ as SHA-256 digests. Under `previousInput`, record the selected light
 `keyboard.theme` (`3`) and active three-button `navigation` (`"0"`). On an older
 keyboard that omits the rendered theme from Android diagnostics, match its
 checked Settings choice to the theme IDs in that release’s signed keyboard.
-Save the passing `ask-input-report.json` from that target fingerprint under `input`.
+Save the target’s passing `ask-input-report.json` under `input`.
+
+#### Pixel input check
+
+On the spare, use the stock portrait Pixel 10a display (1080 × 2424 at 420 dpi)
+and a test conversation with an empty draft. Run the following from the repository
+root on the USB host. It sends a test message.
+
+```sh
+node apps/app/scripts/cuttlefish-e2e.ts --ask-input --serial "${ANDROID_SERIAL:?}" --out "${evidence:?}/input"
+```
+
+The compact dark keyboard occupied 898 px including suggestions and navigation
+in four observations on this configuration. The live check and the field verifier
+use that height as the upper limit, check the entire Send button fits above the
+keyboard and require the submitted message to appear. This measurement applies
+only to the qualification device. Use a separate evidence directory for
+each observation.
+
+#### Offer the updater through the launcher
 
 The reviewed `apps/app/aosp/pixel10a-field-update.json` names `schema: 1`, the
 immutable public OS release `tag`, its `publication` bundle and one `evidence`

@@ -597,7 +597,7 @@ export async function verifyImageUpdater({ archive, work, profile, expectedIncre
   const bytes = execFileSync("unzip", ["-p", "-UU", archive, entry], { maxBuffer: 16 << 20, stdio: ["ignore", "pipe", "pipe"], env: environment() });
   await writeFile(apk, bytes, { flag: "wx", mode: 0o600 });
   try {
-    verifyCompiledUpdater(apk, work, { ...profile, versionCode: expectedVersionCode }, aapt);
+    verifyCompiledUpdater(os, apk, work, { ...profile, versionCode: expectedVersionCode }, aapt);
     if (output !== undefined) await link(apk, output);
     return entry;
   } finally {
@@ -618,8 +618,55 @@ export function verifiedUpdaterPackage(apk: string, work: string, platformCertif
   return { packageName: "ai.eliza.systemupdater", versionCode, signerSha256 };
 }
 
-/** Reads the updater's actual APK resources on the build and signing hosts. */
-export function verifyCompiledUpdater(apk: string, work: string, approval: ImageUpdaterProfile & { readonly versionCode: number }, aapt = "aapt") {
+type UpdaterManifestParser = Pick<typeof import("@elizaos/os"), "parseXmlTree" | "parseAaptAttributeValue">;
+type UpdaterManifestNode = ReturnType<UpdaterManifestParser["parseXmlTree"]>;
+
+function hasUpdaterFilter(component: UpdaterManifestNode, action: string, category?: string) {
+  return component.children.some(filter => filter.name === "intent-filter" &&
+    filter.children.every(child => child.name === "action" || child.name === "category") &&
+    filter.children.some(child => child.name === "action" && child.attrs.name === action) &&
+    (category === undefined || filter.children.some(child => child.name === "category" && child.attrs.name === category)));
+}
+
+function requireUpdaterComponents(parser: UpdaterManifestParser, tree: string, enabledResource: string) {
+  const androidTree = tree.split("\n").filter(line => !/^\s*A: /.test(line) || /^\s*A: android:\w+\(0x01[0-9a-f]{6}\)=/.test(line)).join("\n");
+  const roots = parser.parseXmlTree(androidTree, { decodeAttribute: parser.parseAaptAttributeValue }).children;
+  const [manifest] = roots;
+  const applications = manifest?.children.filter(child => child.name === "application") ?? [];
+  const [app] = applications;
+  if (roots.length !== 1 || manifest?.name !== "manifest" || applications.length !== 1 || !app ||
+      ![undefined, "true", enabledResource].includes(app.attrs.enabled)) {
+    throw new Error("The compiled Pixel updater requires one enabled application");
+  }
+  for (const name of ["INTERNET", "ACCESS_NETWORK_STATE", "RECEIVE_BOOT_COMPLETED", "ACCESS_CACHE_FILESYSTEM", "REBOOT", "READ_PHONE_STATE"]) {
+    if (!manifest.children.some(child => child.name === "uses-permission" && child.attrs.name === "android.permission." + name &&
+        child.attrs.maxSdkVersion === undefined)) throw new Error("Missing compiled Pixel updater permission " + name);
+  }
+  const component = (kind: "activity" | "service" | "receiver", name: string, exported: boolean) => {
+    const matches = app.children.filter(child => [name, "." + name, "ai.eliza.systemupdater." + name].includes(child.attrs.name ?? ""));
+    const [node] = matches;
+    if (matches.length !== 1 || node?.name !== kind || node.attrs.enabled !== enabledResource || node.attrs.exported !== String(exported)) {
+      throw new Error("Invalid compiled Pixel updater component " + name);
+    }
+    return node;
+  };
+  const activity = component("activity", "UpdateActivity", true);
+  if (activity.attrs.permission !== undefined || app.attrs.permission !== undefined ||
+      !hasUpdaterFilter(activity, "android.settings.SYSTEM_UPDATE_SETTINGS", "android.intent.category.DEFAULT")) {
+    throw new Error("Invalid compiled Pixel updater Settings activity");
+  }
+  if (component("service", "SystemUpdateJob", true).attrs.permission !== "android.permission.BIND_JOB_SERVICE") {
+    throw new Error("Invalid compiled Pixel updater job permission");
+  }
+  const boot = component("receiver", "SystemUpdateJob$Boot", false);
+  if (boot.attrs.permission !== undefined || !hasUpdaterFilter(boot, "android.intent.action.BOOT_COMPLETED") ||
+      !hasUpdaterFilter(boot, "android.intent.action.MY_PACKAGE_REPLACED")) {
+    throw new Error("Invalid compiled Pixel updater scheduling receiver");
+  }
+}
+
+/** Reads the updater's actual APK manifest and resources on the build and signing hosts. */
+export function verifyCompiledUpdater(parser: UpdaterManifestParser, apk: string, work: string, approval: ImageUpdaterProfile & { readonly versionCode: number }, aapt = "aapt") {
   const tree = capture(aapt, ["dump", "xmltree", apk, "AndroidManifest.xml"], work);
   const root = /(?:^|\n)  E: manifest [^\n]*\n((?:    A: [^\n]*(?:\n|$))+)/.exec(tree)?.[1] ?? "";
   const code = /^    A: android:versionCode\(0x0101021b\)=\(type 0x1[01]\)(0x[0-9a-f]+)$/m.exec(root)?.[1];
@@ -627,10 +674,12 @@ export function verifyCompiledUpdater(apk: string, work: string, approval: Image
     throw new Error("The compiled Pixel updater package version differs from the OS build date");
   }
   const table = capture(aapt, ["dump", "--values", "resources", apk], work);
-  const values = [...table.matchAll(/^[ \t]*resource 0x[0-9a-f]+ ai\.eliza\.systemupdater:bool\/os_update_enabled: (.+)$/gm)];
-  if (values.length !== 1 || !values[0]?.[1]?.startsWith("t=0x12 d=0xffffffff ")) {
+  const values = [...table.matchAll(/^[ \t]*resource (0x[0-9a-f]+) ai\.eliza\.systemupdater:bool\/os_update_enabled: (.+)$/gm)];
+  const [enabled] = values;
+  if (values.length !== 1 || !enabled?.[1] || !enabled[2]?.startsWith("t=0x12 d=0xffffffff ")) {
     throw new Error("The compiled OS updater must be enabled");
   }
+  requireUpdaterComponents(parser, tree, "@" + enabled[1]);
   const identity = [...table.matchAll(/^[ \t]*resource 0x[0-9a-f]+ ai\.eliza\.systemupdater:string\/os_update_(manifest|ota_certificate|owner_certificate|product|device): ([^\r\n]*)\r?\n([^\r\n]*)$/gm)];
   const valueOf = (name: string) => {
     const resource = identity.find(([, resource, type]) => resource === name && type?.startsWith("t=0x03 "));
