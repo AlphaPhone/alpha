@@ -577,6 +577,9 @@ pure def sometimesDoubtFound(s: Editor): bool = s.receipts.status == R::Loaded a
 
 ### A delete names which occurrences, and only a repeating event offers more than this one
 
+The deletion carries the scope the owner chose for that event. It leaves
+the scope and edits of any draft set aside unchanged.
+
 ```quint
 pure def canDeleteEvent(s: Editor, id: int, revision: int, scope: Scope, repeating: bool): bool =
   not(s.shown) and not(inFlight(s)) and not(s.latched.contains(id)) and id > 0 and revision >= 0
@@ -586,6 +589,18 @@ pure def deleteEvent(s: Editor, id: int, revision: int, scope: Scope, repeating:
   val w = A::dispatch(A::record(A::plan(s.write.id + 1)))
   { state: { ...s, write: w, kind: Remove, writing: id, filed: false },
     out: List(Send({ attempt: w.id, kind: Remove, id: id, scope: scope, base: revision })) }
+
+pure def lawDeletionKeepsItsOwnScope(s: Editor, id: int, revision: int, scope: Scope, repeating: bool): bool =
+  val deletion = deleteEvent(s, id, revision, scope, repeating)
+  canDeleteEvent(s, id, revision, scope, repeating) implies
+    (deletion.state.scope == s.scope and deletion.state.draft == s.draft
+      and deletion.out == List(Send({ attempt: s.write.id + 1, kind: Remove, id: id, scope: scope, base: revision })))
+
+pure val eval_witness_canDeleteEvent = (
+  ("editEvent", 2, 1, 0, true), "close",
+  ("editEvent", 1, 1, 0, true), ("chooseScope", ThisOne), ("editTitle", false), "close",
+  ("deleteEvent", 2, 1, WholeSeries, true)
+)
 ```
 
 ### An invitation is answered Going or Maybe once, at the revision shown, and Decline is the deletion's decline
@@ -629,7 +644,16 @@ pure def sometimesAnotherEventChangedBesideOneInDoubt(s: Editor): bool =
 ### A series can be deleted, and an invitation answered
 
 ```quint
-pure def sometimesSeriesDeleteSent(s: Editor): bool = inFlight(s) and s.kind == Remove and s.scope != ThisOne
+pure def sometimesSeriesDeleteSent(s: Editor): bool =
+  val deletion = deleteEvent(s, 2, 1, WholeSeries, true)
+  s.form == EditEvent and s.banner == Available and s.target == 1 and s.scope == ThisOne
+    and canDeleteEvent(s, 2, 1, WholeSeries, true) and inFlight(deletion.state)
+    and deletion.out == List(Send({ attempt: s.write.id + 1, kind: Remove, id: 2, scope: WholeSeries, base: 1 }))
+
+pure val eval_witness_sometimesSeriesDeleteSent = (
+  ("editEvent", 2, 1, 0, true), "close",
+  ("editEvent", 1, 1, 0, true), ("chooseScope", ThisOne), ("editTitle", false), "close"
+)
 
 pure def sometimesInvitationAnswered(s: Editor): bool = s.kind == Reply and s.write.outcome == A::Confirmed and not(s.latched.contains(s.writing))
 ```
@@ -960,7 +984,12 @@ pure def sometimesAFormOverAnUnreadableSlot(s: Editor): bool = s.unreadable and 
 
 The shell keeps each owner's draft in that owner's own slot, so the edits
 are offered back when that owner signs in again. A write in flight ends
-first.
+first. If an update ended without a known result, the owner still gets
+the edited form back. The event stays held until a complete read settles
+that update. Another account's Google calendar cannot settle the change
+to an event in the first owner's draft. A read of the phone's local
+calendar still applies to its events. Switching owners never sends the
+update again.
 
 At startup the view has no confirmed owner. Its initial value cannot sign
 out a returning owner. Until the account is known, Calendar neither offers
@@ -983,7 +1012,7 @@ pure def draftRecord(s: Editor): ParkedDraft = {
 }
 
 pure def parksDraft(s: Editor): bool =
-  s.form != NoForm and s.kept and D::unsaved(s.draft) and (s.draft.sync != D::Saving or receiptClosesForm(s))
+  s.form != NoForm and s.kept and D::unsaved(s.draft)
 
 pure def ownerChanged(s: Editor, owner: int): Editor =
   val record = draftRecord(s)
@@ -993,7 +1022,10 @@ pure def ownerChanged(s: Editor, owner: int): Editor =
 pure def lawOwnerSwitchKeepsTheDraftRecord(s: Editor, owner: int): bool =
   val after = ownerChanged(s, owner)
   val held = after.parked.nthOr(after.parked.length() - 1, draftRecord(initial))
-  parksDraft(s) implies (held.owner == s.owner and held.draftId == s.draftId and held.form == s.form and held.draft == D::interrupt(s.draft))
+  (s.form != NoForm and s.kept and D::unsaved(s.draft)) implies
+    (held.owner == s.owner and held.draftId == s.draftId and held.form == s.form and held.target == s.target
+      and held.draft == D::interrupt(s.draft)
+      and after.latched.subseteq(s.latched) and s.latched.subseteq(after.latched))
 ```
 
 ### The returning owner's kept form is offered once, only over the fields it belongs to

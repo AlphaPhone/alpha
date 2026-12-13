@@ -82,6 +82,7 @@ export interface CalendarScene {
   approvalsAnswered?: number;
   /** Every write the agent took, as `<method> <id>`, and the idempotency keys it took them under. */
   readonly writes: string[];
+  lastDelete?: { id: string; recurrenceScope: string | null };
   readonly keys: Map<string, FakeEvent>;
   /** A read answers 503, as an agent that is starting does. */
   down: boolean;
@@ -382,6 +383,7 @@ export function calendarRoutes(scene: CalendarScene): Route[] {
         if (!event) return Response.json({ code: "CALENDAR_EVENT_NOT_FOUND" }, { status: 404 });
         if (url.searchParams.get("expectedProviderVersion") !== etag(event)) return Response.json({ code: "CALENDAR_TARGET_CHANGED" }, { status: 409 });
         if (scene.managedGoogle === true && event.provider === "google") return refused(url.searchParams.get("cancellationMode") === "decline_invitation" ? "ANSWERS" : "DELETES");
+        scene.lastDelete = { id: event.id, recurrenceScope: url.searchParams.get("recurrenceScope") };
         scene.writes.push(`delete ${event.id}`);
         if (url.searchParams.get("cancellationMode") === "decline_invitation") {
           event.attendees = event.attendees.map((attendee) => (attendee.self ? { ...attendee, responseStatus: "declined" } : attendee));
