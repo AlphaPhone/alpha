@@ -265,7 +265,7 @@ class AssistantAccessibilityTest {
             screen.setContent {
                 Column {
                     AssistantInlineSearchBar(
-                        query = "Alpha", matchCount = 2, activeIndex = 0, onQueryChange = {},
+                        navigation = navigation, query = "Alpha", matchCount = 2, activeIndex = 0, onQueryChange = {},
                         onPrevious = { actions.add("previous") }, onNext = { actions.add("next") }, onClose = {},
                     )
                     AssistantBottomComposer(

@@ -294,7 +294,7 @@ final class AlphaNativeScreen {
 
         default boolean appOnly() {
             return this instanceof AssistantFill || this == AssistantNavigation.ATTACH ||
-                this == AssistantNavigation.SEARCH || this == AssistantNavigation.CLOSE_SEARCH;
+                this == AssistantNavigation.SEARCH || ASSISTANT_SEARCH.equals(layer());
         }
 
         static AssistantCommand parse(String request) {
@@ -326,6 +326,8 @@ final class AlphaNativeScreen {
         READ("", null),
         ATTACH(ASSISTANT_CHAT, "Attach"),
         SEARCH(ASSISTANT_ATTACH, "Search chat"),
+        PREVIOUS_MATCH(ASSISTANT_SEARCH, "Previous match"),
+        NEXT_MATCH(ASSISTANT_SEARCH, "Next match"),
         CLOSE_SEARCH(ASSISTANT_SEARCH, "Close search"),
         THREADS(ASSISTANT_CHAT, "Threads"),
         CLOSE_THREADS(ASSISTANT_THREADS, "Close threads"),
@@ -429,7 +431,8 @@ final class AlphaNativeScreen {
             ASSISTANT_CHAT, Set.of(AssistantNavigation.THREADS.control(), AssistantNavigation.RUNTIME.control(),
                 AssistantNavigation.ATTACH.control(), AssistantDraftField.COMPOSER.control),
             ASSISTANT_ATTACH, Set.of(AssistantNavigation.SEARCH.control()),
-            ASSISTANT_SEARCH, Set.of(AssistantDraftField.SEARCH.control, AssistantNavigation.CLOSE_SEARCH.control()),
+            ASSISTANT_SEARCH, Set.of(AssistantDraftField.SEARCH.control, AssistantNavigation.CLOSE_SEARCH.control(),
+                AssistantNavigation.PREVIOUS_MATCH.control(), AssistantNavigation.NEXT_MATCH.control()),
             AssistantNavigation.CLOSE_THREADS.layer(), Set.of(AssistantNavigation.CLOSE_THREADS.control(), AssistantNavigation.NEW_THREAD.control()),
             AssistantNavigation.CLOSE_RUNTIME.layer(), Set.of(AssistantNavigation.CLOSE_RUNTIME.control()),
             ASSISTANT_VOICE_FALLBACK, Set.of(AssistantNavigation.CLOSE_VOICE_INPUT.control(), AssistantDraftField.VOICE_PROMPT.control))),
@@ -1006,6 +1009,9 @@ final class AlphaNativeScreen {
             if (NATIVE_PHOTOS.equals(activity) && byControl.containsKey(VIDEO_POSITION)
                 && (!byControl.containsKey(new Control("button", "Play")) || byControl.containsKey(new Control("button", "Pause")))) return null;
             if (MAPS_PLACE_NAME.equals(layer) && !byControl.keySet().equals(MAPS_NAME_DRAFT)) return null;
+            if (ASSISTANT_SEARCH.equals(layer)
+                && (byControl.containsKey(AssistantNavigation.PREVIOUS_MATCH.control()) || byControl.containsKey(AssistantNavigation.NEXT_MATCH.control()))
+                && !byControl.keySet().equals(app.layers().get(layer))) return null;
             if (NATIVE_MESSAGES_THREAD.equals(layer) && byControl.containsKey(MESSAGES_EARLIER) && !byControl.containsKey(MESSAGES_BACK)) return null;
             if (reminderRow && !byControl.containsKey(REMINDERS_SEARCH.equals(layer) ? SEARCH_REMINDERS : REMINDERS_BACK)) return null;
             if (REMINDERS_FILTERS.equals(layer) && byControl.keySet().containsAll(REMINDER_COMPLETION)) return null;
