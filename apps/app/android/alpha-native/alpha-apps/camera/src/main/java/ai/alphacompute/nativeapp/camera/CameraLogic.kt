@@ -115,7 +115,15 @@ data class LastCapturedMedia(
     val uriString: String,
     val isVideo: Boolean,
     val capturedAtMs: Long = 0L,
-)
+) {
+    val description: String get() = if (isVideo) "Open last video" else "Open last photo"
+
+    companion object {
+        // spec/app/camera/index.md, "An older library read never replaces a photo taken while it was pending"
+        internal val newest = compareBy<LastCapturedMedia> { it.capturedAtMs }
+            .thenBy { it.uriString.substringAfterLast('/').toLongOrNull() ?: 0L }
+    }
+}
 
 data class ScannedDocPage(
     val id: String,
@@ -123,6 +131,30 @@ data class ScannedDocPage(
     val filter: DocumentFilterMode,
     val capturedAtMs: Long = 0L,
 )
+
+// spec/app/camera/index.md, "Volume keys fire the available shutter while Camera is ready for the owner"
+internal fun CameraUiState.volumeShutter(visible: Boolean, reviewing: Boolean): Boolean =
+    visible && !reviewing && hasCameraPermission && isCameraReady && !isCapturingPhoto && !isSavingPdf &&
+        countdownRemainingSec == null && when (recordingStage) {
+            RecordingStage.IDLE -> mode != CameraMode.VIDEO || hasAudioPermission
+            RecordingStage.RUNNING -> mode == CameraMode.VIDEO
+            else -> false
+        }
+
+internal class CameraVolumeKeys {
+    private val consumed = mutableMapOf<Int, Long>()
+
+    fun down(key: Int, downTime: Long, repeats: Int, fire: () -> Boolean): Boolean {
+        if (consumed[key] == downTime) return true
+        if (repeats != 0) return false
+        consumed.remove(key)
+        if (!fire()) return false
+        consumed[key] = downTime
+        return true
+    }
+
+    fun up(key: Int, downTime: Long): Boolean = consumed.remove(key, downTime)
+}
 
 internal enum class CameraAccess {
     ASK_CAMERA, ASK_MICROPHONE, CAMERA_SETTINGS, MICROPHONE_SETTINGS,
@@ -199,6 +231,11 @@ data class CameraUiState(
             val left = minOf(byTime, bySize)
             return if (left in 1L..60L) CameraFormatters.formatRecordingDuration(left) + " left" else null
         }
+
+    // spec/app/camera/index.md, "The last capture opens in Photos"
+    fun canOpenGallery(shown: LastCapturedMedia?): Boolean =
+        !launchMode.isSecure && !launchMode.isExternalCapture && !isRecordingVideo &&
+            !isCapturingPhoto && lastCapturedMedia === shown
 
     val canExportPdf: Boolean
         get() = mode == CameraMode.SCAN && !launchMode.isSecure && scannedPages.isNotEmpty() &&

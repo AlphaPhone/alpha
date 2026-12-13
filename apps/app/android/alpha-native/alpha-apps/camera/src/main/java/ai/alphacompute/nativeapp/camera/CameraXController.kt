@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.camera
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
@@ -11,6 +12,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Bundle
 import android.os.Process
 import android.provider.MediaStore
 import android.util.Size
@@ -689,15 +691,17 @@ object LatestMediaLoader {
         val resolver = context.contentResolver
         val latestImage = queryLatest(
             resolver = resolver,
+            owner = context.packageName,
             collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
             isVideo = false,
         )
         val latestVideo = queryLatest(
             resolver = resolver,
+            owner = context.packageName,
             collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
             isVideo = true,
         )
-        val winner = listOfNotNull(latestImage, latestVideo).maxByOrNull { it.capturedAtMs }
+        val winner = listOfNotNull(latestImage, latestVideo).maxWithOrNull(LastCapturedMedia.newest)
             ?: return@withContext null
         val bitmap = loadThumbnailBitmap(context, Uri.parse(winner.uriString))
         LoadedLatestThumbnail(media = winner, bitmap = bitmap)
@@ -713,7 +717,8 @@ object LatestMediaLoader {
     }.getOrNull()
 
     private fun queryLatest(
-        resolver: android.content.ContentResolver,
+        resolver: ContentResolver,
+        owner: String,
         collection: Uri,
         isVideo: Boolean,
     ): LastCapturedMedia? = runCatching {
@@ -721,8 +726,17 @@ object LatestMediaLoader {
             MediaStore.MediaColumns._ID,
             MediaStore.MediaColumns.DATE_ADDED,
         )
-        val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
-        resolver.query(collection, projection, null, null, sortOrder)?.use { cursor ->
+        val args = Bundle().apply {
+            putString(
+                ContentResolver.QUERY_ARG_SQL_SELECTION,
+                "${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ? AND ${MediaStore.MediaColumns.IS_PENDING} = 0 AND ${MediaStore.MediaColumns.SIZE} > 0",
+            )
+            putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(owner))
+            putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, arrayOf(MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns._ID))
+            putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
+            putInt(ContentResolver.QUERY_ARG_LIMIT, 1)
+        }
+        resolver.query(collection, projection, args, null)?.use { cursor ->
             if (!cursor.moveToFirst()) return@use null
             val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID))
             val dateSec = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED))
