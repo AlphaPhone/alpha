@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.calendar
 
+import ai.alphacompute.ipc.AlphaCalendarAvailability
 import ai.alphacompute.ipc.AlphaCalendarEdit
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
@@ -96,6 +97,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
     private var isActivityResumed by mutableStateOf(false)
     private var feedRead: Job? = null
     private var agentOpen: Job? = null
+    private var availability by mutableStateOf<AvailabilityReview?>(null)
     private var savingDraft = false
     private var displayedCalendar: Pair<CalendarUiState, LocalDate>? = null
     private val renderedCalendar = MutableStateFlow<CalendarScreenFrame?>(null)
@@ -133,6 +135,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
         lifecycleScope.launch {
             task.agentProbe.ownerSession.collect { session ->
                 feedRead?.cancel()
+                if (!task.isCurrent()) retireAvailability()
                 contextPublisher.clear()
                 task.setSession(session)
                 if (session != null && isActivityResumed) refreshRemote()
@@ -162,8 +165,8 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                         delay(30_000L - System.currentTimeMillis() % 30_000L)
                     }
                 }
-                val contextSnapshot = remember(uiState) {
-                    uiState.takeUnless { it.pendingDeletion != null || it.draft?.approvalPending == true }
+                val contextSnapshot = remember(uiState, availability) {
+                    uiState.takeUnless { availability != null || it.pendingDeletion != null || it.draft?.approvalPending == true }
                         ?.let { CalendarContextBuilder.fromState(it) }
                 }
 
@@ -172,7 +175,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                 }
 
                 PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot) {
-                    task.isCurrent()
+                    availability == null && task.isCurrent()
                 }
 
                 BackHandler(enabled = uiState.draft != null || uiState.selectedEventId != null) {
@@ -182,6 +185,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                     }
                 }
 
+                availability?.let { AvailabilityDialog(it) }
                 CalendarScreen(
                     uiState = uiState,
                     nowMinutes = nowMinutes,
@@ -319,6 +323,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
+        retireAvailability()
         currentScreen()
         agentOpen?.cancel()
         agentOpen = null
@@ -341,6 +346,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
     }
 
     override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        if (!topResumed) retireAvailability()
         foregroundVisit.value = if (topResumed) foregroundVisit.value ?: Any() else null
         currentScreen()
     }
@@ -354,7 +360,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
         placedDraftControls.values.removeAll { !it.coordinates.isAttached }
         placedEventRows.values.removeAll { !it.coordinates.isAttached }
         val frame = displayedCalendar?.takeIf {
-            isActivityResumed && foregroundVisit.value != null && task.isCurrent() && !savingDraft &&
+            availability == null && isActivityResumed && foregroundVisit.value != null && task.isCurrent() && !savingDraft &&
                 it.first === store.uiState.value && it.first.pendingDeletion == null && it.first.draft?.approvalPending != true
         }?.let { (state, today) ->
             val viewport = draftViewport.value?.takeIf { (visit, coordinates) ->
@@ -479,8 +485,14 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
         return observed == true && foregroundVisit.value === visit && shown(currentScreen())
     }
 
+    private fun retireAvailability() {
+        availability?.cancel()
+        availability = null
+    }
+
     private fun handleIntent(intent: Intent?) {
         agentOpen?.cancel()
+        retireAvailability()
         if (intent == null) return
         AlphaNativeAgentOpenActivity.consumeLiveHandoff(intent)?.let { verified ->
             val initial = store.uiState.value
@@ -497,6 +509,47 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                         return@launch
                     }
                     task.setSession(session)
+                    if (verified.uri == AlphaCalendarAvailability.URI) {
+                        val window = AlphaCalendarAvailability.parse(verified.payload)
+                        val visit = withTimeoutOrNull(CalendarStore.COLD_OPEN_BROKER_WAIT_MS) {
+                            foregroundVisit.first { it != null }
+                        }
+                        val zone = ZoneId.systemDefault()
+                        fun current() = visit != null && foregroundVisit.value === visit && isActivityResumed &&
+                            task.isCurrent() && task.agentProbe.ownerSession.value === session &&
+                            verified.admissionCurrent(30_000L) && AlphaCrossAppIntents.isUnlocked(this@CalendarActivity) &&
+                            store.uiState.value.navigationRevision == initial.navigationRevision &&
+                            store.stillOnPage(initial) && ZoneId.systemDefault() == zone
+                        if (window == null || !verified.expectsReceipt || !current() ||
+                            ZoneId.of(window.timeZone()).rules != zone.rules
+                        ) {
+                            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                            return@launch
+                        }
+                        val review = AvailabilityReview(window, CalendarAvailabilitySource(this@CalendarActivity), ::current)
+                        availability = review
+                        contextPublisher.clear()
+                        currentScreen()
+                        val expiry = launch {
+                            verified.awaitAdmissionLost(30_000L)
+                            review.cancel()
+                        }
+                        try {
+                            val answer = review.awaitAnswer()
+                            if (availability === review && current() && window.checkedAnswer(answer) != null) {
+                                verified.reply(true, answer)
+                            } else {
+                                verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                            }
+                        } finally {
+                            expiry.cancel()
+                            if (availability === review) {
+                                retireAvailability()
+                                currentScreen()
+                            }
+                        }
+                        return@launch
+                    }
                     if (verified.uri == AlphaCalendarEdit.URI && verified.admissionCurrent()) cloudProbe?.connectIfNeeded()
                     CalendarAgentOpenHandler.apply(store, verified, confirmDraft = ::confirmDraft) {
                         isActivityResumed && task.agentProbe.ownerSession.value === session &&
