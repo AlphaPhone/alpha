@@ -58,6 +58,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -499,6 +500,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private volatile long conversationEpoch = 0L;
     private volatile String handedConversation = "";
     private volatile boolean freshConversation;
+    private volatile CompletedPair completedPair;
     private volatile VoiceCapture voiceCapture;
     private volatile long voiceGeneration;
     private volatile String confirmedRecorder = "";
@@ -2469,6 +2471,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 Map<String, Object> rawTurnHeaders = devClient != null ? devClient.prepareTurnHeaders(channel) : Map.of();
                 Map<String, Object> turnHeaders = AlphaAgentBrokerService.alignClientIdHeader(rawTurnHeaders, headlessViewClientId);
                 StreamedReply reply = new StreamedReply(prompt, preTurnReviews);
+                if (!sensitiveTurn && !speakReply && !hasUserAttachments && quotedText.isEmpty() && forkContext.isBlank()
+                    && !payload.has("images") && prompt.equals(payload.opt("text"))) {
+                    reply.historyKey = payload.getString("clientMessageId");
+                }
                 if (coordinator != null && !sensitiveTurn && !conversationRoom.isBlank()) {
                     String room = conversationRoom;
                     reply.drive = coordinator.driveReview(channel, reply.turnScope, room, () ->
@@ -3425,6 +3431,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                             notifyInterrupted(UNCONFIRMED, finalText);
                         } else {
                             endedCleanly.set(ended && failedStatus < 400);
+                            if (ended && reply.historyKey != null && reply.userRow != null && !finalText.isBlank()) {
+                                completedPair = new CompletedPair(turnGen, reply.historyKey, reply.userRow, reply.answerRow,
+                                    reply.prompt.length(), finalText.length());
+                            }
                             if (speakReply && !finalText.isEmpty()) speakTurnReply(finalText, current);
                             listener.onAssistantDone(finalText, speakReply && !finalText.isEmpty());
                             var pendingBrowser = ended && reply.views != null ? reply.views.takeBrowserOpen(true) : null;
@@ -3557,6 +3567,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         BooleanSupplier localInference;
         BooleanSupplier filesOwner = () -> false;
         BooleanSupplier filesSource = () -> false;
+        String historyKey;
+        String userRow;
+        String answerRow;
         final String turnScope = UUID.randomUUID().toString();
         final AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot preTurnReviews;
         LeaseRequest leaseRequest;
@@ -3709,6 +3722,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             reply.ready = true;
             reply.done = done;
             if (done) reply.filesReply = AlphaFilesReply.from(obj);
+            if (done && reply.historyKey != null && !obj.has("truncated") && !obj.has("cutOffEffect")
+                && obj.opt("userMessageId") instanceof String user && AlphaIpcContract.isConversationId(user)
+                && obj.opt("messageId") instanceof String assistant && AlphaIpcContract.isConversationId(assistant)
+                && !user.equals(assistant)) {
+                reply.userRow = user;
+                reply.answerRow = assistant;
+            }
             if (done && screen != null && screen.canShare() && !screen.ownedDirectActionApp) reply.leaseRequest = leaseRequest(obj);
             String full = firstNonBlank(obj.optString("fullText", ""), obj.optString("text", ""), obj.optString("content", ""), extractNestedText(obj));
             if (obj.has("fullText") || !full.isEmpty()) {
@@ -4962,14 +4982,53 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         });
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    // Keep identifiers and lengths only. hasMore refers to older pages, never a reason to infer a missing last row.
+    record CompletedPair(long turn, String request, String user, String answer, int promptLength, int replyLength) {
+        void read(JSONObject page, BiConsumer<String, String> display) {
+            if (page == null || !(page.opt("hasMore") instanceof Boolean) || page.has("truncated")) return;
+            JSONArray rows = page.optJSONArray("messages");
+            if (rows == null || rows.length() < 2) return;
+            JSONObject first = rows.optJSONObject(rows.length() - 2);
+            JSONObject last = rows.optJSONObject(rows.length() - 1);
+            if (first == null || last == null || !request.equals(first.opt("clientMessageId"))
+                || !user.equals(first.opt("id")) || !"user".equals(first.opt("role"))
+                || !answer.equals(last.opt("id")) || !"assistant".equals(last.opt("role"))
+                || first.has("truncated") || last.has("truncated") || last.has("failureKind") || last.has("untold")
+                || !(first.opt("text") instanceof String prompt) || !(last.opt("text") instanceof String reply)
+                || prompt.isBlank() || reply.isBlank() || prompt.length() != promptLength || reply.trim().length() != replyLength) return;
+            display.accept(prompt, reply.trim());
+        }
+    }
+
+    void fetchCompletedPair(DraftRoute route, AlphaAgentService.Session owner, BiConsumer<String, String> display) {
+        CompletedPair pair = completedPair;
+        if (closed.get() || pair == null || pair.turn() != route.turn() || route.epoch() != owner.epoch()
+            || !AlphaIpcContract.isConversationId(route.conversation()) || !AlphaIpcContract.isConversationId(route.room())) return;
+        worker.execute(() -> {
+            try {
+                if (!route.equals(draftRoute()) || !owner.equals(servingSession.get())
+                    || !AlphaIpcContract.isInteractiveAndUnlocked(appContext) || isActiveContextSensitive()) return;
+                JSONObject page = conversationMessages(route.conversation(), owner.epoch());
+                if (pair == completedPair && route.equals(draftRoute()) && owner.equals(servingSession.get())) pair.read(page, display);
+            } catch (Exception unavailable) {
+                // No retry or fallback to another chat.
+            }
+        });
+    }
+
+    private JSONObject conversationMessages(String conversation, long epoch) throws Exception {
+        String id = java.net.URLEncoder.encode(conversation, StandardCharsets.UTF_8.name()).replace("+", "%20");
+        return readResidentObject(epoch, "/api/conversations/" + id + "/messages");
+    }
+
     void fetchConversationMessages(
         ConversationSummary target, long epoch, Consumer<List<StoredMessage>> onLoaded, Consumer<String> onError
     ) {
         if (closed.get()) return;
         worker.execute(() -> {
             try {
-                String id = java.net.URLEncoder.encode(target.id(), StandardCharsets.UTF_8.name()).replace("+", "%20");
-                JSONObject messages = readResidentObject(epoch, "/api/conversations/" + id + "/messages");
+                JSONObject messages = conversationMessages(target.id(), epoch);
                 if (messages != null) {
                     onLoaded.accept(parseConversationMessages(messages));
                     return;

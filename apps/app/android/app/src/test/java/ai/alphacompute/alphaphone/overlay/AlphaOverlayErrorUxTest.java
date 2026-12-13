@@ -226,6 +226,128 @@ public final class AlphaOverlayErrorUxTest {
         }
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test public void returningFromSettingsReadsOnlyTheCurrentCompletedTurnAndNeverResends() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        Shadows.shadowOf(app.getSystemService(android.os.UserManager.class)).setUserForeground(true);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        var serving = new AtomicReference<>(new AlphaAgentService.Session(1L, "owner"));
+        var controller = new AlphaFloatingOverlayController(app, serving::get);
+        var client = controller.chatClientForTest();
+        var sends = new AtomicInteger();
+        var reads = new AtomicInteger();
+        var release = new CountDownLatch(1);
+        var ownerChanged = new CountDownLatch(1);
+        var channel = newControlledChannel(text -> {
+            sends.incrementAndGet();
+            return new TurnResponse(200, "data: " + new JSONObject().put("type", "done").put("userMessageId", "row-one")
+                .put("messageId", "row-two").put("fullText", "Maple") + "\n\n");
+        }, request -> {
+            int attempt = reads.incrementAndGet();
+            if (attempt == 2 || attempt == 3) {
+                try {
+                    if (!(attempt == 2 ? release : ownerChanged).await(10, TimeUnit.SECONDS)) {
+                        throw new IOException("Missing change during history read");
+                    }
+                } catch (InterruptedException stopped) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(stopped);
+                }
+            }
+            return historyPage(request);
+        });
+        assertTrue(channel.open(1L, "return-ux", Path.of("/tmp/return-ux.sock")));
+        try {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            View root = attachAndOpen(controller);
+            client.startNewConversation();
+            ((EditText) root.findViewById(R.id.alpha_overlay_input)).setText("Name a tree");
+            assertTrue(root.findViewById(R.id.alpha_overlay_send).performClick());
+            waitForMainCondition(() -> !controller.isTurnInFlight() && findTextView(root, "Maple") != null);
+            var route = client.draftRoute();
+            controller.collapseSheet();
+            drainFrame();
+            controller.onForegroundWindowChanged("ai.alphacompute.os.settings", "AlphaSettingsHubActivity", true, true);
+            drainFrame();
+            assertNull(controller.debugRootView());
+            View restored = attachAndOpen(controller);
+            assertTrue("visible replacement", controller.isRootVisible());
+            assertTrue("mounted composer", restored.findViewById(R.id.alpha_overlay_input).isShown());
+            assertEquals(route, client.draftRoute());
+            waitForMainCondition(() -> reads.get() == 1);
+            waitForMainCondition(() -> findTextView(restored, "Maple") != null);
+            assertNotNull(findTextView(restored, "Name a tree"));
+            assertNull(findTextView(restored, "Older message"));
+            assertEquals("", ((EditText) restored.findViewById(R.id.alpha_overlay_input)).getText().toString());
+            assertEquals(route, client.draftRoute());
+            assertEquals(1, reads.get());
+
+            controller.detachFallbackService(app);
+            drainFrame();
+            View replacement = attachAndOpen(controller);
+            waitForMainCondition(() -> reads.get() == 2);
+            var input = (EditText) replacement.findViewById(R.id.alpha_overlay_input);
+            input.setText("Another question");
+            release.countDown();
+            java.util.concurrent.ExecutorService worker = org.robolectric.util.ReflectionHelpers.getField(client, "worker");
+            worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            drainFrame();
+            assertNull(findTextView(replacement, "Maple"));
+            assertNull(findTextView(replacement, "Name a tree"));
+            assertEquals("Another question", input.getText().toString());
+            input.setText("");
+            controller.detachFallbackService(app);
+            drainFrame();
+            View switched = attachAndOpen(controller);
+            waitForMainCondition(() -> reads.get() == 3);
+            serving.set(new AlphaAgentService.Session(1L, "other"));
+            ownerChanged.countDown();
+            worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            drainFrame();
+            assertNull(findTextView(switched, "Maple"));
+            assertNull(findTextView(switched, "Name a tree"));
+            assertEquals(1, sends.get());
+        } finally {
+            release.countDown();
+            ownerChanged.countDown();
+            controller.collapseToPill();
+            controller.detachFallbackService(app);
+            drainFrame();
+            client.close();
+            channel.retire(1L);
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    private static JSONObject historyPage(String key) throws JSONException {
+        return new JSONObject().put("hasMore", true).put("messages", new org.json.JSONArray()
+            .put(new JSONObject().put("id", "old").put("role", "assistant").put("text", "Older message"))
+            .put(new JSONObject().put("id", "row-one").put("role", "user").put("text", "Name a tree").put("clientMessageId", key))
+            .put(new JSONObject().put("id", "row-two").put("role", "assistant").put("text", "Maple")));
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test public void historyCannotReplaceTheCompletedPairWithPartialFailedOrUnrelatedRows() throws Exception {
+        var pair = new AlphaOverlayChatClient.CompletedPair(4L, "turn", "row-one", "row-two", 11, 5);
+        for (String field : List.of("user", "answer", "request", "failed", "truncated", "short", "later")) {
+            var page = historyPage("turn");
+            var rows = page.getJSONArray("messages");
+            switch (field) {
+                case "user" -> rows.getJSONObject(1).put("id", "another");
+                case "answer" -> rows.getJSONObject(2).put("id", "another");
+                case "request" -> rows.getJSONObject(1).put("clientMessageId", "another");
+                case "failed" -> rows.getJSONObject(2).put("failureKind", "timeout");
+                case "truncated" -> rows.getJSONObject(2).put("truncated", true);
+                case "short" -> rows.getJSONObject(2).put("text", "Ma");
+                case "later" -> rows.put(new JSONObject().put("role", "assistant").put("text", "Later"));
+            }
+            pair.read(page, (prompt, reply) -> org.junit.Assert.fail(field));
+        }
+    }
+
     private View attachAndOpen(AlphaFloatingOverlayController controller) {
         controller.attachFallbackService(app);
         drainFrame();
@@ -620,12 +742,23 @@ public final class AlphaOverlayErrorUxTest {
         TurnResponse respond(String promptText) throws JSONException;
     }
 
+    @FunctionalInterface
+    private interface HistoryResponder {
+        JSONObject get(String request) throws JSONException, IOException;
+    }
+
     private static AgentChannel newControlledChannel(TurnResponder responder) throws Exception {
+        return newControlledChannel(responder, null);
+    }
+
+    private static AgentChannel newControlledChannel(TurnResponder responder, HistoryResponder history) throws Exception {
+        var requestId = new AtomicReference<String>();
         ChannelPolicy policy = new ChannelPolicy();
         assertTrue(policy.loadRouteTable(
             ChannelPolicy.CallerKind.RENDERER,
             "[{\"method\":\"GET\",\"path\":\"/api/conversations\",\"stream\":false},"
                 + "{\"method\":\"POST\",\"path\":\"/api/conversations\",\"stream\":false},"
+                + "{\"method\":\"GET\",\"path\":\"/api/conversations/conv-ux/messages\",\"stream\":false},"
                 + "{\"method\":\"POST\",\"path\":\"/api/conversations/conv-ux/messages/stream\",\"stream\":true}]"
         ));
         AgentSocketClient socket = new AgentSocketClient(path -> new AgentSocketClient.Link() {
@@ -641,8 +774,12 @@ public final class AlphaOverlayErrorUxTest {
                     String id = req.getString("id");
                     JSONObject payload = req.getJSONObject("payload");
                     String reqPath = payload.getString("path");
-                    if ("/api/conversations".equals(reqPath)) {
-                        String body = "GET".equals(payload.getString("method"))
+                    boolean readHistory = "/api/conversations/conv-ux/messages".equals(reqPath);
+                    if ("/api/conversations".equals(reqPath) || readHistory) {
+                        if (readHistory && (history == null || !"GET".equals(payload.getString("method")))) {
+                            throw new IOException("Unexpected conversation request");
+                        }
+                        String body = readHistory ? history.get(requestId.get()).toString() : "GET".equals(payload.getString("method"))
                             ? "{\"conversations\":[]}"
                             : "{\"conversation\":{\"id\":\"conv-ux\",\"roomId\":\"room-ux\"}}";
                         JSONObject result = new JSONObject()
@@ -654,7 +791,9 @@ public final class AlphaOverlayErrorUxTest {
                         Base64.getDecoder().decode(payload.optString("bodyBase64", "")),
                         StandardCharsets.UTF_8
                     );
-                    String promptText = new JSONObject(reqBodyJson).optString("text", "");
+                    JSONObject turn = new JSONObject(reqBodyJson);
+                    requestId.set(turn.optString("clientMessageId"));
+                    String promptText = turn.optString("text", "");
                     TurnResponse resp = responder.respond(promptText);
                     StringBuilder frames = new StringBuilder();
                     frames.append(new JSONObject().put("id", id).put("stream", "response").put("status", resp.status())).append('\n');
@@ -664,7 +803,7 @@ public final class AlphaOverlayErrorUxTest {
                             .put("stream", "chunk")
                             .put("dataBase64", Base64.getEncoder().encodeToString(resp.sseBody().getBytes(StandardCharsets.UTF_8)))).append('\n');
                     }
-                    frames.append(new JSONObject().put("id", id).put("stream", "end")).append('\n');
+                    frames.append(new JSONObject().put("id", id).put("stream", "complete")).append('\n');
                     return new ByteArrayInputStream(frames.toString().getBytes(StandardCharsets.UTF_8));
                 } catch (JSONException invalid) {
                     throw new IOException(invalid);

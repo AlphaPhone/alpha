@@ -1197,6 +1197,17 @@ reopen the previous chat after a successful reset. An explicit choice from
 History or a conversation handed over by another Alpha app takes precedence.
 The reset applies to the first conversation only. Later restarts again
 follow the most recently updated conversation.
+
+When Android removes the bubble window, reopening an empty sheet can
+show the last completed typed question and reply again. The same owner,
+session, chat, room and turn must still be current. The unlocked sheet
+must be visible and idle, with no draft, attachment or review in progress.
+Only the two matching final rows from that chat can return, even when
+older pages exist. Only a plain streamed turn with both final message
+identifiers qualifies. Quotes, attachments, extra screen text and
+incomplete turns stay out.
+The bubble keeps no recovery copy of the text and never resends it.
+
 Appending **on the Ask
 Alpha sheet** to a named press distinguishes it from the same label in the
 app behind the sheet. **Fill Search messages on the Ask Alpha sheet with**

@@ -779,6 +779,7 @@ public final class AlphaFloatingOverlayController implements
     }
     private TypedTurn typedTurn;
     private RetryScope recoveredDraft;
+    private RetryScope completedTypedChat;
     private TextView voiceInterimBubble;
     private TextView stopNotice;
     private final List<MessageEntry> messageEntries = new ArrayList<>();
@@ -2953,6 +2954,8 @@ public final class AlphaFloatingOverlayController implements
             }
             activeAssistantBubble = null;
             activeAssistantEntry = null;
+            var scope = typedTurn == null ? null : retryScope();
+            completedTypedChat = typedTurn != null && typedTurn.matches(scope) ? scope : null;
             typedTurn = null;
             activeTurnDraft = null;
             updateComposerActionButton();
@@ -3018,6 +3021,36 @@ public final class AlphaFloatingOverlayController implements
             updateComposerActionButton();
             updateSheetComposerMode();
             updatePillAppearance();
+        });
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    private boolean mayRestorePair(RetryScope completed, ChatOrigin origin, long historyVisit) {
+        return completed == completedTypedChat && historyVisit == sheetHistoryGeneration && mode == Mode.SHEET
+            && !keyguardHidden && !isDeviceLocked() && !protectedForeground && !isSensitiveHidden()
+            && AlphaFloatingOverlayService.isForegroundPrimaryUser(appContext) && !chatClient.isActiveContextSensitive()
+            && !AlphaControlPolicy.isBlockedTarget(foregroundPackage, foregroundActivity)
+            && origin.presentation() != null && origin.equals(chatOrigin()) && completed.equals(retryScope())
+            && isRootVisible() && shownOnSheet(messagesList) && shownOnSheet(inputField) && messageEntries.isEmpty()
+            && !resetBusy() && !approvingLease && pendingStandaloneReview == null && queuedStandaloneReviews.isEmpty()
+            && typedTurn == null && !isSheetSearchOpen() && !shownOnSheet(sheetHistoryPanel);
+    }
+
+    private void restoreCompletedPair() {
+        var completed = completedTypedChat;
+        if (completed == null || !messageEntries.isEmpty()) return;
+        var origin = chatOrigin();
+        long visit = sheetHistoryGeneration;
+        // WindowManager may still be attaching this replacement sheet. Bind the visit before waiting.
+        if (inputField == null) return;
+        inputField.post(() -> {
+            if (!mayRestorePair(completed, origin, visit)) return;
+            chatClient.fetchCompletedPair(completed.route(), completed.owner(), (prompt, answer) -> mainHandler.post(() -> {
+                if (!mayRestorePair(completed, origin, visit)) return;
+                appendMessageEntry(true, prompt, false, "", List.of());
+                appendMessageEntry(false, answer, false, "", List.of());
+                scrollToLatestMessage();
+            }));
         });
     }
 
@@ -6365,6 +6398,7 @@ public final class AlphaFloatingOverlayController implements
         var route = origin.binding().route();
         if (summary.id().equals(route.conversation()) && summary.roomId().equals(route.room())) {
             closeSheetHistoryPanel();
+            restoreCompletedPair();
             return;
         }
         long gen = ++sheetHistoryGeneration;
@@ -6480,6 +6514,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void clearSheetMessagesForSwitch() {
+        completedTypedChat = null;
         recoveredDraft = null;
         uiTurnEpoch.incrementAndGet();
         pickerGeneration++;
@@ -7384,6 +7419,9 @@ public final class AlphaFloatingOverlayController implements
         renderQuoteEditBar();
         updateComposerActionButton();
         updateSheetComposerMode();
+        // Rendering the attachment and quote controls advances composerRevision, even when both are empty.
+        if (!restoringDraft && (initialQuery == null || initialQuery.isBlank())
+            && (action == PillAction.OPEN || action == PillAction.TYPE)) restoreCompletedPair();
         // spec/app/voice/index.md, "What the owner says is shown as it is heard"
         if (mode == Mode.SHEET && voiceListening && !voiceConnecting && !voicePaused && !voiceTranscribing
             && !isSensitiveHidden() && !keyguardHidden && !isDeviceLocked() && voicePreview != null
@@ -8385,6 +8423,7 @@ public final class AlphaFloatingOverlayController implements
         if (recovered != null && !recovered.equals(sent)) return;
         turnInFlight = true;
         typedTurn = null;
+        completedTypedChat = null;
         activeTurnDraft = new TurnDraft(text, sentQuote, sentAttachments, sent);
         appendMessageEntry(true, text, false, sentQuote, sentAttachments);
         activeAssistantEntry = appendMessageEntry(false, "Thinking", true, "", List.of());
