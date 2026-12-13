@@ -24,6 +24,7 @@ import {
   readsSourceLock, signerRecordAdmitted, stageProblems, type CoreShape, type HomeCandidate, type OtaCommand, type Patch, type Stage, type Target,
 } from "../gen/app__image.ts";
 import * as Os from "../gen/release__os.ts";
+import { passedPixelInput } from "./cuttlefish-e2e.ts";
 import { NATIVE_SUITE_APKS, type NativeSuiteApkSpec } from "./native-suite-apks.ts";
 import { pixelCameraOverrides, pixelImagePatches, pixelSourceRequest, sdkSourcePatch } from "./pixel-source.ts";
 import { ReleaseRefused, checkImageUpdater, checkPilotUpdater, dispatch, ledger, osKept, runCli } from "./release.ts";
@@ -1351,7 +1352,9 @@ function verifyHistoricalFullDrills(full: typeof historicalPacket.Type["fullDril
   }))(read(full.correctedRecovery));
   requireHistorical(attestation.engine.elfSha256 !== "02a0f5bc2e9df6a514fd07d5012d7196b3203609488d515f5eb1d800402b3dce" &&
     attestation.otaVendorBootSha256 === attestation.vendorBootSha256, "full cable source recovery is uncorrected");
-  const common = { from: fullPackage, to: fullPackage, device: preservingRead };
+  const fullRead = Schema.Struct({ ...deviceRead.fields, bootIdSha256: reviewDigest });
+  const common = { from: fullPackage, to: fullPackage, device: Schema.Struct({ before: fullRead, after: fullRead }),
+    sourceInput: passedPixelInput, input: passedPixelInput };
   const cable = Schema.decodeUnknownSync(Schema.Struct({ ...common, mechanism: Schema.Literal("recovery-sideload-full"),
     journal: reviewFile, channel: reviewFile, recoveryAttestationSha256: reviewDigest }))(read(full.cable));
   const automatic = Schema.decodeUnknownSync(Schema.Struct({ ...common, mechanism: Schema.Literal("android-scheduled-update-engine-full"),
@@ -1418,6 +1421,14 @@ function verifyHistoricalFullDrills(full: typeof historicalPacket.Type["fullDril
   requireHistorical(automatic.systemJob.manifestUrl === manifestUrl, "scheduled updater observed a different feed from the enrolled source");
   objects.push(enrolled);
   preservedDevice(automatic.device, autoFrom.fingerprint, autoTo.fingerprint, device);
+  const boots = new Set<string>();
+  for (const [name, drill] of [["cable", cable], ["scheduled", automatic]] as const) {
+    for (const [reading, input] of [[drill.device.before, drill.sourceInput], [drill.device.after, drill.input]] as const) {
+      requireHistorical(input.fingerprint === reading.boot.fingerprint && input.bootIdSha256 === reading.bootIdSha256 && !boots.has(input.bootIdSha256),
+        name + " keyboard and Send observations must match distinct installed boots");
+      boots.add(input.bootIdSha256);
+    }
+  }
   requireHistorical(BigInt(autoTo.build.dateUtc) > BigInt(autoFrom.build.dateUtc) && automatic.systemJob.archiveSha256 === autoTo.otaSha256 &&
     BigInt(automatic.device.before.at) <= BigInt(automatic.systemJob.schedulerStartedAt) &&
     BigInt(automatic.systemJob.schedulerStartedAt) < BigInt(automatic.systemJob.engineCompletedAt) &&
@@ -1426,6 +1437,7 @@ function verifyHistoricalFullDrills(full: typeof historicalPacket.Type["fullDril
   "unattended update_engine evidence does not identify a separate complete full update");
 }
 
+const installedInput = { bootIdSha256: reviewDigest, input: passedPixelInput };
 const approvalFields = {
   schema: Schema.Literal(1), ledger: reviewFile, knownGood: reviewFile, manifest: reviewFile,
   sourceLockSha256: reviewDigest, productMakefileSha256: reviewDigest,
@@ -1541,6 +1553,12 @@ function reviewedPixelRelease(root: string, purpose: "fleet" | "qualification") 
   }
   const historical = approval.historicalApply && historicalQualification(purpose, approval, approval.historicalApply,
     ref => load(reviewed(ref)), manifest);
+  if (!historical && purpose === "fleet") {
+    const proof = Schema.decodeUnknownSync(Schema.Struct(installedInput))(load(reviewed(approval.evidence["signed-update"])));
+    if (proof.input.fingerprint !== manifest.buildFingerprint || proof.input.bootIdSha256 !== proof.bootIdSha256) {
+      throw new UsageError({ message: "The signed update needs a passing keyboard and Send check on the observed production boot" });
+    }
+  }
   if (!historical && approval.knownGood.sha256 === knownSourceRecord && manifest.sha256 === knownPublicFull) {
     const actual = Schema.decodeUnknownSync(Schema.Struct({ journal: reviewFile }))(load(reviewed(approval.evidence["signed-update"])));
     const journal = Schema.decodeUnknownSync(journalReview)(load(reviewed(actual.journal))).journal;
@@ -1571,7 +1589,7 @@ const fieldApproval = Schema.Struct({
 const fieldFingerprint = Schema.String.check(Schema.isPattern(/^Alpha\/alpha_stallion_phone\/stallion:17\/[A-Za-z0-9._-]+\/alpha\.[1-9][0-9]*\.[1-9][0-9]*:user\/release-keys$/));
 const fieldSource = Schema.Struct({ fingerprint: fieldFingerprint, versionCode: Schema.Literal(37), sha256: reviewDigest });
 const productionFieldBundle = Schema.Struct({
-  schema: Schema.Literal("alpha-release-bundle/v1"), version: Schema.Int, pixel: Schema.Struct({ fingerprint: Schema.String, buildNumber: Schema.String }),
+  schema: Schema.Literal("alpha-release-bundle/v1"), version: Schema.Int, pixel: Schema.Struct({ fingerprint: fieldFingerprint, buildNumber: Schema.String }),
   ota: Schema.Struct({ sha256: reviewDigest }), signedRecord: Schema.Struct({ sha256: reviewDigest }),
   systemUpdater: Schema.Struct({ packageName: Schema.Literal("ai.eliza.systemupdater"), versionCode: Schema.Int,
     certificateSha256: reviewDigest, sha256: reviewDigest, bytes: Schema.Int }),
@@ -1582,9 +1600,7 @@ const fieldObservation = Schema.Struct({
   }), installedUpdaterSha256: reviewDigest,
   confirmation: Schema.Literal("OwnerConfirmed"), osInstall: Schema.Literal("NativeUnattended"),
   targetFingerprint: Schema.String, appliedOtaSha256: reviewDigest, markerBefore: reviewDigest, markerAfter: reviewDigest,
-  input: Schema.Struct({ stage: Schema.Literal("public-launcher-ask-input"), ok: Schema.Literal(true), fingerprint: fieldFingerprint,
-    activeIme: Schema.String, keyboard: Schema.Struct({ theme: Schema.Literal(4) }),
-    navigation: Schema.Literal("2"), promptSubmitted: Schema.Literal(true), buttonAboveKeyboard: Schema.Literal(true) }),
+  ...installedInput,
 });
 
 /** Derives the field offer from the public production bundle and the reviewed physical result for each admitted source. */
@@ -1603,14 +1619,16 @@ export function reviewedFieldUpdater(root: string) {
       updater.bytes <= 0 || updater.bytes > (16 << 20) || updater.certificateSha256 !== descriptor.signer.platformCertificateSha256) {
     throw new UsageError({ message: "The field offer requires an enrolled production Pixel updater" });
   }
+  const boots = new Set<string>();
   const sources = approval.evidence.map(ref => {
     const result = Schema.decodeUnknownSync(fieldObservation)(load(ref));
     if (result.source.fingerprint === result.targetFingerprint ||
+        result.input.bootIdSha256 !== result.bootIdSha256 || boots.has(result.bootIdSha256) ||
         result.installedUpdaterSha256 !== updater.sha256 || result.targetFingerprint !== published.pixel.fingerprint || result.input.fingerprint !== result.targetFingerprint ||
-        result.appliedOtaSha256 !== published.ota.sha256 || result.markerBefore !== result.markerAfter ||
-        !/^com\.android\.inputmethod\.latin\/(?:com\.android\.inputmethod\.latin)?\.LatinIME$/.test(result.input.activeIme)) {
+        result.appliedOtaSha256 !== published.ota.sha256 || result.markerBefore !== result.markerAfter) {
       throw new UsageError({ message: "Field evidence must show this confirmed updater, preserved data, and the published native OS on the same source" });
     }
+    boots.add(result.bootIdSha256);
     return result.source;
   });
   if (new Set(sources.map(row => row.fingerprint)).size !== sources.length) throw new UsageError({ message: "Duplicate field source fingerprint" });

@@ -1535,6 +1535,13 @@ export class AlphaControlCoordinator {
     nowMs: number,
     { textVerified, pressAccepted, unconfirmed }: { readonly textVerified: boolean; readonly pressAccepted: boolean; readonly unconfirmed: boolean },
   ): { readonly ok: true; readonly receipt: ControlReceiptRecord; readonly effects: readonly CoordinatorEffect[] } {
+    if (completed.op.type === "app_function_execute" && outcome === "refused") {
+      const { functionId } = completed.op;
+      const actions = this.appFunctionsByPackage.get(completed.expectedPackage);
+      if (actions !== undefined) {
+        this.appFunctionsByPackage.set(completed.expectedPackage, actions.filter((action) => action.functionId !== functionId));
+      }
+    }
     if (completed.op.type === "app_functions_discover") {
       if (outcome === "done") {
         const functions = parseDiscoveredFunctionsFromResult(result, completed.expectedPackage);

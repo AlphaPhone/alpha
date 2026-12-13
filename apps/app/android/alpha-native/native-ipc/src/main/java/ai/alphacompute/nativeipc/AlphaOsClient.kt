@@ -229,6 +229,9 @@ class AlphaOsClient(
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             agentRecovery.cancel()
             val proxy = IAlphaAgentBroker.Stub.asInterface(service)
+            if (agentBroker != null && agentBroker !== proxy) {
+                applyAgentDisconnected("Resident agent service changed.")
+            }
             agentBroker = proxy
             _state.update { current ->
                 current.copy(
@@ -260,13 +263,13 @@ class AlphaOsClient(
     }
 
     private fun recoverAgentConnection() {
-        linuxBridgeJob?.cancel()
         applyAgentDisconnected("Resident agent service disconnected.")
         val ctx = context?.applicationContext ?: return
         agentRecovery.disconnected { if (agentBroker == null) bindAgentBroker(ctx) }
     }
 
     private fun applyAgentDisconnected(message: String) {
+        linuxBridgeJob?.cancel()
         agentBroker = null
         activeLinuxBridgeToken = null
         _state.update { current ->
@@ -689,84 +692,58 @@ class AlphaOsClient(
 
     fun refreshLinuxBridgeStatus(): Deferred<LinuxCliBridgeState?>? {
         if (linuxBridgeJob?.isActive == true) return null
-        val refresh = scope.async(ioDispatcher) {
-            refreshLinuxBridgeStatusSync()
-        }
-        linuxBridgeJob = refresh
-        return refresh
+        return scope.async {
+            linuxBridgeCall(CMD_LINUX_BRIDGE_STATUS)?.let { applyLinuxBridgeStatusReply(it, overrideMessage = null) }
+        }.also { linuxBridgeJob = it }
     }
 
-    fun startLinuxBridge() {
-        if (linuxBridgeJob?.isActive == true) return
-        _state.update { current ->
-            current.copy(
-                linuxBridge = current.linuxBridge.copy(
-                    busy = true,
-                    errorMessage = null,
-                ),
-            )
-        }
-        linuxBridgeJob = scope.launch(ioDispatcher) {
-            when (val outcome = invokeBrokerLifecycle(CMD_LINUX_BRIDGE_START)) {
-                is BrokerCallOutcome.Disconnected -> applyLinuxBridgeDisconnected()
-                is BrokerCallOutcome.Failed -> applyLinuxBridgeError(outcome.message)
-                is BrokerCallOutcome.Ok -> applyLinuxBridgeSessionReply(
-                    rawJson = outcome.rawJson,
-                    rotated = false,
-                )
-            }
-        }
-    }
+    fun startLinuxBridge() = changeLinuxBridge(CMD_LINUX_BRIDGE_START)
 
-    fun stopLinuxBridge() {
-        if (linuxBridgeJob?.isActive == true) return
+    fun stopLinuxBridge() = changeLinuxBridge(CMD_LINUX_BRIDGE_STOP)
+
+    fun rotateLinuxBridgeToken() = changeLinuxBridge(CMD_LINUX_BRIDGE_ROTATE_TOKEN)
+
+    private fun changeLinuxBridge(command: String) {
+        if (_state.value.linuxBridge.busy) return
+        linuxBridgeJob?.cancel()
         activeLinuxBridgeToken = null
         _state.update { current ->
             current.copy(
                 linuxBridge = current.linuxBridge.copy(
                     busy = true,
                     hasSessionToken = false,
+                    statusMessage = null,
                     errorMessage = null,
                 ),
             )
         }
-        linuxBridgeJob = scope.launch(ioDispatcher) {
-            when (val outcome = invokeBrokerLifecycle(CMD_LINUX_BRIDGE_STOP)) {
-                is BrokerCallOutcome.Disconnected -> applyLinuxBridgeDisconnected()
-                is BrokerCallOutcome.Failed -> applyLinuxBridgeError(outcome.message)
-                is BrokerCallOutcome.Ok -> applyLinuxBridgeStatusReply(
-                    rawJson = outcome.rawJson,
-                    overrideMessage = "Loopback bridge stopped.",
-                )
+        linuxBridgeJob = scope.launch {
+            val reply = linuxBridgeCall(command) ?: return@launch
+            if (command == CMD_LINUX_BRIDGE_STOP) {
+                applyLinuxBridgeStatusReply(reply, overrideMessage = "Loopback bridge stopped.")
+            } else {
+                applyLinuxBridgeSessionReply(reply, rotated = command == CMD_LINUX_BRIDGE_ROTATE_TOKEN)
             }
         }
     }
 
-    fun rotateLinuxBridgeToken() {
-        if (linuxBridgeJob?.isActive == true) return
-        _state.update { current ->
-            current.copy(
-                linuxBridge = current.linuxBridge.copy(
-                    busy = true,
-                    errorMessage = null,
-                ),
-            )
+    private suspend fun linuxBridgeCall(command: String): String? {
+        val broker = agentBroker
+        val outcome = withContext(ioDispatcher) { invokeBrokerLifecycle(command, broker) }
+        currentCoroutineContext().ensureActive()
+        if (agentBroker !== broker) return null
+        when (outcome) {
+            is BrokerCallOutcome.Ok -> return outcome.rawJson
+            is BrokerCallOutcome.Disconnected -> applyLinuxBridgeDisconnected()
+            is BrokerCallOutcome.Failed -> applyLinuxBridgeError(outcome.message)
         }
-        linuxBridgeJob = scope.launch(ioDispatcher) {
-            when (val outcome = invokeBrokerLifecycle(CMD_LINUX_BRIDGE_ROTATE_TOKEN)) {
-                is BrokerCallOutcome.Disconnected -> applyLinuxBridgeDisconnected()
-                is BrokerCallOutcome.Failed -> applyLinuxBridgeError(outcome.message)
-                is BrokerCallOutcome.Ok -> applyLinuxBridgeSessionReply(
-                    rawJson = outcome.rawJson,
-                    rotated = true,
-                )
-            }
-        }
+        return null
     }
 
     suspend fun prepareLinuxBridgeSetupCommand(): LinuxCliSetupResult = withContext(ioDispatcher) {
+        val broker = agentBroker
         val current = _state.value.linuxBridge
-        if (!current.running || current.baseUrl.isNullOrBlank()) {
+        if (!current.brokerConnected || current.busy || !current.running || current.baseUrl.isNullOrBlank()) {
             return@withContext LinuxCliSetupResult(
                 ok = false,
                 errorMessage = "Start the Linux CLI bridge first.",
@@ -779,7 +756,11 @@ class AlphaOsClient(
                 errorMessage = "Tap Rotate token to issue a fresh session credential for Debian setup.",
             )
         }
-        when (val outcome = invokeBrokerLifecycle(CMD_LINUX_BRIDGE_CLI_SCRIPT)) {
+        val outcome = invokeBrokerLifecycle(CMD_LINUX_BRIDGE_CLI_SCRIPT, broker)
+        if (agentBroker !== broker || activeLinuxBridgeToken != token || _state.value.linuxBridge !== current) {
+            return@withContext LinuxCliSetupResult(ok = false, errorMessage = "The Linux bridge session changed.")
+        }
+        when (outcome) {
             is BrokerCallOutcome.Disconnected -> LinuxCliSetupResult(
                 ok = false,
                 errorMessage = "Resident agent service is disconnected.",
@@ -805,26 +786,6 @@ class AlphaOsClient(
                     cliScript = script,
                 )
             }
-        }
-    }
-
-    private fun refreshLinuxBridgeStatusSync(): LinuxCliBridgeState? {
-        val broker = agentBroker
-        val outcome = invokeBrokerLifecycle(CMD_LINUX_BRIDGE_STATUS)
-        if (onLifecycleCommand == null && broker !== agentBroker) return null
-        return when (outcome) {
-            is BrokerCallOutcome.Disconnected -> {
-                applyLinuxBridgeDisconnected()
-                null
-            }
-            is BrokerCallOutcome.Failed -> {
-                applyLinuxBridgeError(outcome.message)
-                null
-            }
-            is BrokerCallOutcome.Ok -> applyLinuxBridgeStatusReply(
-                rawJson = outcome.rawJson,
-                overrideMessage = null,
-            )
         }
     }
 
@@ -870,7 +831,7 @@ class AlphaOsClient(
         val running = parsed.optBoolean("running", false)
         val port = if (running) parsed.optInt("port", 0) else 0
         val rawUrl = if (running && !parsed.isNull("baseUrl")) parsed.optString("baseUrl", "").trim() else null
-        val validUrl = rawUrl?.takeIf { LinuxBridgeSetupCommand.isValidLoopbackUrl(it) }
+        val validUrl = rawUrl?.takeIf { LinuxBridgeSetupCommand.matchesEndpoint(it, port) }
         val cliAsset = parsed.optString("cliAsset", "alpha-cli.sh").ifBlank { "alpha-cli.sh" }
         val cliAvailable = parsed.optBoolean("cliAvailable", false)
         if (running && validUrl == null) {
@@ -892,9 +853,9 @@ class AlphaOsClient(
             }
             return null
         }
-        if (!running) {
-            activeLinuxBridgeToken = null
-        }
+        val previous = _state.value.linuxBridge
+        val changed = previous.baseUrl != validUrl || previous.port != port
+        if (!running || changed) activeLinuxBridgeToken = null
         val hasToken = running && validUrl != null && !activeLinuxBridgeToken.isNullOrBlank()
         return _state.updateAndGet { current ->
             current.copy(
@@ -907,7 +868,11 @@ class AlphaOsClient(
                     cliAvailable = cliAvailable,
                     hasSessionToken = hasToken,
                     busy = false,
-                    statusMessage = overrideMessage ?: current.linuxBridge.statusMessage,
+                    statusMessage = when {
+                        !running -> overrideMessage
+                        changed -> null
+                        else -> current.linuxBridge.statusMessage
+                    },
                     errorMessage = null,
                 ),
             )
@@ -950,7 +915,7 @@ class AlphaOsClient(
         val port = parsed.optInt("port", 0)
         val baseUrl = if (!parsed.isNull("baseUrl")) parsed.optString("baseUrl", "").trim() else null
         val token = if (!parsed.isNull("bearerToken")) parsed.optString("bearerToken", "").trim() else null
-        if (!running || port !in 1..65535 || !LinuxBridgeSetupCommand.isValidLoopbackUrl(baseUrl) ||
+        if (!running || !LinuxBridgeSetupCommand.matchesEndpoint(baseUrl, port) ||
             !LinuxBridgeSetupCommand.isValidBearerToken(token)
         ) {
             activeLinuxBridgeToken = null
@@ -980,7 +945,10 @@ class AlphaOsClient(
         }
     }
 
-    private fun invokeBrokerLifecycle(command: String): BrokerCallOutcome {
+    private fun invokeBrokerLifecycle(
+        command: String,
+        broker: IAlphaAgentBroker? = agentBroker,
+    ): BrokerCallOutcome {
         val hook = onLifecycleCommand
         if (hook != null) {
             return try {
@@ -996,7 +964,7 @@ class AlphaOsClient(
                 BrokerCallOutcome.Failed("Resident agent service unavailable.")
             }
         }
-        val broker = agentBroker ?: return BrokerCallOutcome.Disconnected
+        if (broker == null) return BrokerCallOutcome.Disconnected
         return try {
             val raw = broker.lifecycleCommand(command)
             if (raw.isNullOrBlank()) {

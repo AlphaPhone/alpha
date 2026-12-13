@@ -177,6 +177,8 @@ final class AlphaNativeScreen {
     private static final String REMINDERS_NEW_LIST = "reminders-new-list";
     private static final Control REMINDERS_CLOSE_LIST = new Control("button", "Close list editor");
     private static final String REMINDERS_EDITOR = "reminders-editor";
+    private static final String REMINDERS_PICK_LIST = "reminders-editor-list";
+    private static final Pattern REMINDER_DESTINATION = Pattern.compile("Select list in position " + ROW_ORDINAL);
     private static final String REMINDERS_EDIT_EDITOR = "reminders-edit-editor";
     private static final Control REMINDERS_BACK = new Control("button", "Back");
     private static final Control REMINDERS_NEW = new Control("button", "New reminder");
@@ -218,6 +220,8 @@ final class AlphaNativeScreen {
     private static final Set<Control> PHOTOS_SEARCH = Set.of(new Control("field", "Search photos and albums"), CLEAR_SEARCH,
         new Control("button", "Photos tools"));
     private static final Set<Control> PHOTOS_TABS = withButtons(PHOTOS_SEARCH, "Library", "Albums", "Videos");
+    private static final String PHOTOS_VIDEO_VIEWER = "photos-video-viewer";
+    private static final String PHOTOS_VIDEO_INFO = "photos-video-info";
     private static final Control VIDEO_POSITION = new Control("field", "Video position");
     private static final Pattern PHOTOS_ALBUM_POSITION = Pattern.compile("Open album in position " + ROW_ORDINAL);
     private static final Pattern PHOTOS_ITEM_POSITION = Pattern.compile("Open item in position " + ROW_ORDINAL);
@@ -251,6 +255,9 @@ final class AlphaNativeScreen {
     }
 
     private static final String ASSISTANT_CHAT = "assistant-chat";
+    private static final String ASSISTANT_ATTACH = "assistant-attach";
+    private static final String ASSISTANT_SEARCH = "assistant-search";
+    private static final String ASSISTANT_SCOPE = " in the Assistant app";
     private static final String ASSISTANT_THREADS = "assistant-threads";
     private static final String ASSISTANT_RUNTIME = "assistant-runtime";
     private static final String ASSISTANT_VOICE_FALLBACK = "assistant-voice-fallback";
@@ -260,6 +267,7 @@ final class AlphaNativeScreen {
 
     private enum AssistantDraftField {
         COMPOSER(ASSISTANT_CHAT, "Message Alpha"),
+        SEARCH(ASSISTANT_SEARCH, "Search messages"),
         VOICE_PROMPT(ASSISTANT_VOICE_FALLBACK, "Voice prompt");
 
         final String layer;
@@ -269,13 +277,18 @@ final class AlphaNativeScreen {
         AssistantDraftField(String layer, String label) {
             this.layer = layer;
             control = new Control("field", label);
-            target = label + " in the Assistant app";
+            target = label + ASSISTANT_SCOPE;
         }
     }
 
     sealed interface AssistantCommand {
         String layer();
         Control control();
+
+        default boolean appOnly() {
+            return this instanceof AssistantFill || this == AssistantNavigation.ATTACH ||
+                this == AssistantNavigation.SEARCH || this == AssistantNavigation.CLOSE_SEARCH;
+        }
 
         static AssistantCommand parse(String request) {
             for (AssistantDraftField field : AssistantDraftField.values()) {
@@ -287,7 +300,9 @@ final class AlphaNativeScreen {
                 || ASSISTANT_PANEL_QUERY.matcher(command).matches()
                 || "What controls are on the Assistant app?".equalsIgnoreCase(command)) return AssistantNavigation.READ;
             for (AssistantNavigation navigation : AssistantNavigation.values()) {
-                if (navigation.control != null && ("Press " + navigation.control.label()).equalsIgnoreCase(command)) return navigation;
+                if (navigation.control == null) continue;
+                String scope = navigation.appOnly() ? ASSISTANT_SCOPE : "";
+                if (("Press " + navigation.control.label() + scope).equalsIgnoreCase(command)) return navigation;
             }
             return null;
         }
@@ -302,6 +317,9 @@ final class AlphaNativeScreen {
 
     private enum AssistantNavigation implements AssistantCommand {
         READ("", null),
+        ATTACH(ASSISTANT_CHAT, "Attach"),
+        SEARCH(ASSISTANT_ATTACH, "Search chat"),
+        CLOSE_SEARCH(ASSISTANT_SEARCH, "Close search"),
         THREADS(ASSISTANT_CHAT, "Threads"),
         CLOSE_THREADS(ASSISTANT_THREADS, "Close threads"),
         NEW_THREAD(ASSISTANT_THREADS, "New"),
@@ -401,7 +419,10 @@ final class AlphaNativeScreen {
             "launcher-home-menu", Set.of(new Control("button", "Apps list")),
             "launcher-apps", Set.of(new Control("field", "Search apps")))),
         new App(NATIVE_ASSISTANT, "Assistant", Map.of(
-            ASSISTANT_CHAT, Set.of(AssistantNavigation.THREADS.control(), AssistantNavigation.RUNTIME.control(), AssistantDraftField.COMPOSER.control),
+            ASSISTANT_CHAT, Set.of(AssistantNavigation.THREADS.control(), AssistantNavigation.RUNTIME.control(),
+                AssistantNavigation.ATTACH.control(), AssistantDraftField.COMPOSER.control),
+            ASSISTANT_ATTACH, Set.of(AssistantNavigation.SEARCH.control()),
+            ASSISTANT_SEARCH, Set.of(AssistantDraftField.SEARCH.control, AssistantNavigation.CLOSE_SEARCH.control()),
             AssistantNavigation.CLOSE_THREADS.layer(), Set.of(AssistantNavigation.CLOSE_THREADS.control(), AssistantNavigation.NEW_THREAD.control()),
             AssistantNavigation.CLOSE_RUNTIME.layer(), Set.of(AssistantNavigation.CLOSE_RUNTIME.control()),
             ASSISTANT_VOICE_FALLBACK, Set.of(AssistantNavigation.CLOSE_VOICE_INPUT.control(), AssistantDraftField.VOICE_PROMPT.control))),
@@ -490,7 +511,7 @@ final class AlphaNativeScreen {
             Map.entry(REMINDERS_FILTERS, REMINDER_COMPLETION),
             Map.entry(REMINDERS_EDITOR, REMINDERS_EDITOR_CONTROLS),
             Map.entry(REMINDERS_EDIT_EDITOR, REMINDERS_EDITOR_CONTROLS),
-            Map.entry("reminders-editor-list", REMINDERS_EDITOR_PAGE),
+            Map.entry(REMINDERS_PICK_LIST, REMINDERS_EDITOR_PAGE),
             Map.entry("reminders-editor-priority", withButtons(REMINDERS_EDITOR_PAGE, "None", "Low", "Medium", "High")),
             Map.entry("reminders-editor-repeat", withButtons(REMINDERS_EDITOR_PAGE, "Never", "Daily", "Weekdays", "Weekends",
                 "Weekly", "Biweekly", "Monthly", "Every 3 months", "Every 6 months", "Yearly")),
@@ -537,9 +558,12 @@ final class AlphaNativeScreen {
             "photos-all", PHOTOS_TABS, "photos-videos", PHOTOS_TABS, "photos-albums", PHOTOS_TABS,
             "photos-album", withButtons(PHOTOS_SEARCH, "Back to albums"),
             "photos-tools", withButtons(Set.of(), "Search", "Hide search"),
-            "photos-viewer", withButtons(Set.of(VIDEO_POSITION), "Close photo", "Previous photo", "Next photo", "Photo info", "Info",
+            "photos-viewer", withButtons(Set.of(VIDEO_POSITION), "Close photo", "Previous photo", "Next photo", "Previous item", "Next item", "Photo info", "Info",
                 "Play", "Pause", "Mute", "Unmute"),
-            "photos-info", Set.of(new Control("button", "Close info")))),
+            "photos-info", withButtons(Set.of(), "Close info", "Close photo info"),
+            PHOTOS_VIDEO_VIEWER, withButtons(Set.of(VIDEO_POSITION), "Close video", "Previous item", "Next item", "Video info", "Info",
+                "Play", "Pause", "Mute", "Unmute"),
+            PHOTOS_VIDEO_INFO, Set.of(new Control("button", "Close video info")))),
         new App(NATIVE_SLACK, "Slack", Map.of(
             "slack-channels", withButtons(Set.of(new Control("field", "Search Slack"), CLEAR_SEARCH),
                 "New message", "More Slack options", "All", "Unread", "Mentions", "Channels", "Direct"),
@@ -578,6 +602,7 @@ final class AlphaNativeScreen {
         layers.put(NativeSettingsScreen.LINUX_TERMINAL_LAYER, withButtons(back, NativeSettingsScreen.REFRESH_LINUX_TERMINAL_STATUS));
         layers.put(NativeSettingsScreen.LOCAL_AI_METERED_LAYER, Set.of(new Control("button", NativeSettingsScreen.LOCAL_AI_METERED_CANCEL)));
         for (var page : NativeSettingsScreen.OWNER_PAGES.keySet()) layers.put(page, back);
+        layers.put(NativeSettingsScreen.UPDATES_LAYER, withButtons(back, NativeSettingsScreen.REFRESH_UPDATE_STATUS));
         for (var panel : NativeSettingsScreen.Panel.values()) layers.put(panel.layer, back);
         for (var preview : NativeSettingsScreen.ProfilePreview.values()) {
             layers.put(preview.layer, Set.of(new Control("button", NativeSettingsScreen.CANCEL_PREVIEW)));
@@ -653,6 +678,7 @@ final class AlphaNativeScreen {
     private static boolean targetsNativeRow(App app, String layer, Control control) {
         if (control == null || !"button".equals(control.role())) return false;
         if (NATIVE_REMINDERS.equals(app.activity())) {
+            if (REMINDERS_PICK_LIST.equals(layer)) return REMINDER_DESTINATION.matcher(control.label()).matches();
             return (REMINDERS_SEARCH.equals(layer) || REMINDERS_LIST.equals(layer))
                 && ThinNotesObservation.isReminderPosition(control.role(), control.label());
         }
@@ -697,7 +723,7 @@ final class AlphaNativeScreen {
         }
         if (NATIVE_PHOTOS.equals(app.activity())) {
             return PHOTOS_ITEM_POSITION.matcher(control.label()).matches()
-                || ("photos-viewer".equals(layer) && Set.of("Previous photo", "Next photo", "Play", "Unmute").contains(control.label()));
+                || Set.of("Previous photo", "Next photo", "Previous item", "Next item", "Play", "Unmute").contains(control.label());
         }
         if (NATIVE_SLACK.equals(app.activity())) return SLACK_MESSAGE.equals(control);
         if (NATIVE_INBOX.equals(app.activity())) {
@@ -713,6 +739,7 @@ final class AlphaNativeScreen {
             return contactsDraft(layer) && (CONTACTS_CANCEL.equals(control) || "field".equals(control.role()));
         }
         if (NATIVE_REMINDERS.equals(app.activity())) {
+            if (REMINDERS_PICK_LIST.equals(layer)) return REMINDER_DESTINATION.matcher(control.label()).matches();
             if (REMINDERS_NEW_LIST.equals(layer)) return REMINDERS_CLOSE_LIST.equals(control) || "field".equals(control.role());
             return (remindersDraft(layer) || REMINDERS_LIST.equals(layer))
                 && (REMINDERS_BACK.equals(control) || "field".equals(control.role())
@@ -765,6 +792,8 @@ final class AlphaNativeScreen {
         String localAssistantSummary() {
             String panel = switch (layer) {
                 case ASSISTANT_CHAT -> "Chat";
+                case ASSISTANT_ATTACH -> "Actions";
+                case ASSISTANT_SEARCH -> "Search chat";
                 case ASSISTANT_THREADS -> "Threads";
                 case ASSISTANT_RUNTIME -> "Runtime status";
                 case ASSISTANT_VOICE_FALLBACK -> "Voice input";
@@ -794,7 +823,7 @@ final class AlphaNativeScreen {
 
         Map.Entry<Control, OfferedAction> measured(Operation operation) {
             String value = operation.value();
-            if (VIDEO_POSITION.equals(operation.control()) && "photos-viewer".equals(layer)
+            if (VIDEO_POSITION.equals(operation.control()) && ("photos-viewer".equals(layer) || PHOTOS_VIDEO_VIEWER.equals(layer))
                 && !ThinNotesObservation.isClipSeconds(value)) return null;
             if (value != null && (NATIVE_NOTES_FOLDER.equals(layer) || FILES_FOLDER_DRAFT.equals(layer))) {
                 if (value.length() > (NATIVE_NOTES_FOLDER.equals(layer) ? NOTES_FOLDER_INPUT_LIMIT : 255)
@@ -1064,6 +1093,8 @@ final class AlphaNativeScreen {
                 case "photos-tools" -> "Photos tools";
                 case "photos-viewer" -> "Photo viewer";
                 case "photos-info" -> "Photo info";
+                case PHOTOS_VIDEO_VIEWER -> "Video viewer";
+                case PHOTOS_VIDEO_INFO -> "Video info";
                 case "slack-channels" -> "Slack conversations";
                 case "slack-menu" -> "Slack options";
                 case "slack-new-dm" -> "New direct message";
@@ -1089,7 +1120,7 @@ final class AlphaNativeScreen {
                 case REMINDERS_FILTERS -> "Sort and filter";
                 case REMINDERS_EDITOR -> "New reminder";
                 case REMINDERS_EDIT_EDITOR -> "Edit reminder";
-                case "reminders-editor-list" -> "List";
+                case REMINDERS_PICK_LIST -> "List";
                 case "reminders-editor-priority" -> "Priority";
                 case "reminders-editor-repeat" -> "Repeat";
                 case "reminders-editor-alert" -> "Alert";
@@ -1305,6 +1336,9 @@ final class AlphaNativeScreen {
                 if ("reminders".equals(app) && remindersDraft(layer) && !REMINDERS_BACK.equals(control)) {
                     return "Reminders\n\nChanging “" + control.label()
                         + "” can reset time, repeat or alert settings in this draft. It won’t save the reminder.";
+                }
+                if (REMINDERS_PICK_LIST.equals(layer) && REMINDER_DESTINATION.matcher(control.label()).matches()) {
+                    return "Reminders\n\n" + control.label() + " for this draft. The reminder stays unsaved.";
                 }
                 if (REMINDERS_NEW_LIST.equals(layer) && REMINDERS_CLOSE_LIST.equals(control)) {
                     return "Reminders\n\nClosing the list editor discards the unsaved list.";

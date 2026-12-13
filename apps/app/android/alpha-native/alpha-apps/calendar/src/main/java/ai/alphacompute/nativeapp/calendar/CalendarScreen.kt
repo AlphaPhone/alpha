@@ -51,11 +51,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Notes
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CalendarToday
-import androidx.compose.material.icons.outlined.ChevronLeft
-import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
@@ -83,7 +83,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -96,6 +95,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -108,6 +108,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.Instant
@@ -325,7 +326,8 @@ fun CalendarScreen(
             palette = palette,
             event = selectedEvent,
             statusBanner = uiState.statusBanner,
-            dismissModifier = Modifier.screenPlacement(navigation, uiState.panel, DISMISS_CALENDAR_STATUS_LABEL),
+            navigation = navigation,
+            panel = uiState.panel,
             onDismissStatus = onDismissStatusBanner,
             zone = zone,
             onBack = onCloseEventDetail,
@@ -461,7 +463,8 @@ fun CalendarScreen(
                 OgCalendarStatusPill(
                     palette = palette,
                     message = message,
-                    dismissModifier = Modifier.screenPlacement(navigation, uiState.panel, DISMISS_CALENDAR_STATUS_LABEL),
+                    navigation = navigation,
+                    panel = uiState.panel,
                     onDismiss = onDismissStatusBanner,
                 )
             }
@@ -522,9 +525,7 @@ fun CalendarScreen(
                         zone = zone,
                         onOpenEvent = onOpenEvent,
                         onSwitchToDay = { onSelectViewMode(CalendarViewMode.DAY) },
-                        dayButtonModifier = if (monthPanelOpen) Modifier else Modifier.screenPlacement(
-                            navigation, CalendarPanel.Closed, CalendarViewMode.DAY.label,
-                        ),
+                        navigation = navigation.takeUnless { monthPanelOpen },
                         onRowPlaced = onEventRowPlaced.takeUnless { monthPanelOpen },
                     )
                 }
@@ -706,7 +707,8 @@ private fun OgSearchBar(
 private fun OgCalendarStatusPill(
     palette: OgCalendarPalette,
     message: String,
-    dismissModifier: Modifier,
+    navigation: ScreenPlacements<CalendarPanel>,
+    panel: CalendarPanel,
     onDismiss: () -> Unit,
 ) {
     Row(
@@ -728,7 +730,7 @@ private fun OgCalendarStatusPill(
         )
         IconButton(
             onClick = onDismiss,
-            modifier = dismissModifier.size(36.dp),
+            modifier = Modifier.screenPlacement(navigation, panel, DISMISS_CALENDAR_STATUS_LABEL).size(36.dp),
         ) {
             Icon(
                 imageVector = Icons.Outlined.Close,
@@ -899,7 +901,7 @@ private fun OgCalendarMonthPanel(
                 modifier = Modifier.size(36.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.ChevronLeft,
+                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
                     contentDescription = PREV_PERIOD_LABEL,
                     tint = palette.secondary,
                     modifier = Modifier.size(20.dp),
@@ -916,7 +918,7 @@ private fun OgCalendarMonthPanel(
                 modifier = Modifier.size(36.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.ChevronRight,
+                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                     contentDescription = NEXT_PERIOD_LABEL,
                     tint = palette.secondary,
                     modifier = Modifier.size(20.dp),
@@ -1017,6 +1019,15 @@ private fun OgCalendarMonthPanel(
     }
 }
 
+internal fun weekSwipeDate(selected: LocalDate, dragPx: Float, direction: LayoutDirection): LocalDate? {
+    val towardStart = if (direction == LayoutDirection.Rtl) dragPx else -dragPx
+    return when {
+        towardStart > 60f -> selected.plusWeeks(1)
+        towardStart < -60f -> selected.minusWeeks(1)
+        else -> null
+    }
+}
+
 @Composable
 private fun OgCalendarWeekStrip(
     palette: OgCalendarPalette,
@@ -1028,24 +1039,20 @@ private fun OgCalendarWeekStrip(
     onShiftWeek: (Int) -> Unit,
 ) {
     val weekDays = remember(selectedDate) { CalendarDateMath.buildWeekDays(selectedDate) }
-    var dragAccumulated by remember { mutableFloatStateOf(0f) }
+    val direction = LocalLayoutDirection.current
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .pointerInput(selectedDate) {
+            .pointerInput(selectedDate, direction) {
+                var dragAccumulated = 0f
                 detectHorizontalDragGestures(
                     onDragStart = { dragAccumulated = 0f },
                     onHorizontalDrag = { _, dragAmount ->
                         dragAccumulated += dragAmount
                     },
                     onDragEnd = {
-                        if (dragAccumulated < -60f) {
-                            onShiftWeek(1)
-                        } else if (dragAccumulated > 60f) {
-                            onShiftWeek(-1)
-                        }
-                        dragAccumulated = 0f
+                        weekSwipeDate(selectedDate, dragAccumulated, direction)?.let(onSelectDate)
                     },
                 )
             }
@@ -1406,7 +1413,7 @@ private fun OgCalendarScheduleView(
     zone: ZoneId,
     onOpenEvent: (String) -> Unit,
     onSwitchToDay: () -> Unit,
-    dayButtonModifier: Modifier,
+    navigation: ScreenPlacements<CalendarPanel>?,
     onRowPlaced: CalendarRowPlacement?,
 ) {
     val grouped = remember(events, selectedDate, zone) {
@@ -1429,8 +1436,11 @@ private fun OgCalendarScheduleView(
                 fontSize = 13.sp,
                 color = palette.muted,
             )
+            val dayButton = if (navigation == null) Modifier else Modifier.screenPlacement(
+                navigation, CalendarPanel.Closed, CalendarViewMode.DAY.label,
+            )
             Box(
-                modifier = dayButtonModifier
+                modifier = dayButton
                     .clip(RoundedCornerShape(999.dp))
                     .background(palette.surface)
                     .clickable(onClick = onSwitchToDay)
@@ -1644,7 +1654,8 @@ private fun CalendarEventPage(
     palette: OgCalendarPalette,
     event: CalendarEvent,
     statusBanner: String?,
-    dismissModifier: Modifier,
+    navigation: ScreenPlacements<CalendarPanel>,
+    panel: CalendarPanel,
     onDismissStatus: () -> Unit,
     zone: ZoneId,
     onBack: () -> Unit,
@@ -1681,7 +1692,7 @@ private fun CalendarEventPage(
                     modifier = Modifier.size(44.dp).onGloballyPositioned(onDetailPlaced),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.ChevronLeft,
+                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
                         contentDescription = CLOSE_EVENT_LABEL,
                         tint = palette.foreground,
                         modifier = Modifier.size(28.dp),
@@ -1748,7 +1759,7 @@ private fun CalendarEventPage(
                 }
 
                 if (statusBanner != null) {
-                    OgCalendarStatusPill(palette, statusBanner, dismissModifier, onDismissStatus)
+                    OgCalendarStatusPill(palette, statusBanner, navigation, panel, onDismissStatus)
                 }
                 if ((event.fromProvider || event.backedByLifeOps) && event.repeating) {
                     Text(
@@ -1916,7 +1927,7 @@ private fun CalendarFormPage(
                     modifier = Modifier.size(44.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.ChevronLeft,
+                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
                         contentDescription = CANCEL_EVENT_DRAFT_LABEL,
                         tint = palette.foreground,
                         modifier = Modifier.size(28.dp),

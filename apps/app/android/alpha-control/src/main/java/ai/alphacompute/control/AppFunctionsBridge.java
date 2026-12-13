@@ -179,10 +179,7 @@ public final class AppFunctionsBridge {
         int apiLevel();
         boolean isAvailable();
         List<Map<String, Object>> queryMetadataDocuments(String targetPackage) throws Exception;
-        Boolean checkFunctionEnabled(String targetPackage, String functionId);
-        default CompletableFuture<Boolean> checkFunctionEnabledAsync(String targetPackage, String functionId) {
-            return CompletableFuture.completedFuture(checkFunctionEnabled(targetPackage, functionId));
-        }
+        CompletableFuture<Boolean> checkFunctionEnabledAsync(String targetPackage, String functionId);
         ExecutionOutcome executeFunction(
             String targetPackage,
             String functionId,
@@ -235,7 +232,7 @@ public final class AppFunctionsBridge {
             CompletableFuture.allOf(checks.values().toArray(new CompletableFuture<?>[0]))
                 .get(Math.min(timeoutMs, 2_000L), TimeUnit.MILLISECONDS);
             List<FunctionSchema> parsed = new ArrayList<>();
-            boolean unknown = false;
+            boolean unknown = docs.size() > DISCOVERY_PAGE_SIZE;
             for (Map.Entry<FunctionSchema, CompletableFuture<Boolean>> check : checks.entrySet()) {
                 Boolean enabled = check.getValue().getNow(null);
                 if (enabled == null) unknown = true;
@@ -282,12 +279,18 @@ public final class AppFunctionsBridge {
         if (validatedParams == null) {
             return ExecutionOutcome.refused("INVALID_PARAMETERS");
         }
-        Boolean liveEnabled = backend.checkFunctionEnabled(pkg, fnId);
-        if (Boolean.FALSE.equals(liveEnabled)) {
-            return ExecutionOutcome.refused("APP_FUNCTION_DISABLED");
-        }
         try {
+            Boolean enabled = backend.checkFunctionEnabledAsync(pkg, fnId)
+                .get(Math.min(timeoutMs, 2_000L), TimeUnit.MILLISECONDS);
+            if (enabled == null) return ExecutionOutcome.refused("APP_FUNCTIONS_FAILED");
+            if (!enabled) return ExecutionOutcome.refused("APP_FUNCTION_DISABLED");
+            if (Thread.currentThread().isInterrupted()) return ExecutionOutcome.refused("APP_FUNCTION_CANCELLED");
             return backend.executeFunction(pkg, fnId, validatedParams, timeoutMs);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return ExecutionOutcome.refused("APP_FUNCTION_CANCELLED");
+        } catch (java.util.concurrent.ExecutionException | TimeoutException unavailable) {
+            return ExecutionOutcome.refused("APP_FUNCTIONS_FAILED");
         } catch (SecurityException denied) {
             return ExecutionOutcome.refused("APP_FUNCTION_DENIED");
         } catch (RuntimeException failed) {
@@ -564,8 +567,8 @@ public final class AppFunctionsBridge {
         }
 
         @Override
-        public Boolean checkFunctionEnabled(String targetPackage, String functionId) {
-            return null;
+        public CompletableFuture<Boolean> checkFunctionEnabledAsync(String targetPackage, String functionId) {
+            return CompletableFuture.completedFuture(null);
         }
 
         @Override
@@ -650,20 +653,22 @@ public final class AppFunctionsBridge {
                 }
                 SearchResults results = session.search("", specBuilder.build());
                 try {
-                    CompletableFuture<List<SearchResult>> pageFuture = new CompletableFuture<>();
-                    results.getNextPage(CALLBACKS, (AppSearchResult<List<SearchResult>> page) -> {
-                        if (page != null && page.isSuccess() && page.getResultValue() != null) {
-                            pageFuture.complete(page.getResultValue());
-                        } else {
-                            pageFuture.completeExceptionally(new IllegalStateException("AppSearch page unavailable"));
-                        }
-                    });
-                    List<SearchResult> rows = pageFuture.get(5, TimeUnit.SECONDS);
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
                     List<Map<String, Object>> records = new ArrayList<>();
-                    for (SearchResult row : rows) {
-                        GenericDocument doc = row.getGenericDocument();
-                        if (doc != null) {
-                            records.add(extractDocumentMap(doc));
+                    while (records.size() <= DISCOVERY_PAGE_SIZE) {
+                        CompletableFuture<List<SearchResult>> pageFuture = new CompletableFuture<>();
+                        results.getNextPage(CALLBACKS, (AppSearchResult<List<SearchResult>> page) -> {
+                            if (page != null && page.isSuccess() && page.getResultValue() != null) {
+                                pageFuture.complete(page.getResultValue());
+                            } else {
+                                pageFuture.completeExceptionally(new IllegalStateException("AppSearch page unavailable"));
+                            }
+                        });
+                        List<SearchResult> rows = pageFuture.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+                        if (rows.isEmpty()) break;
+                        for (SearchResult row : rows) {
+                            records.add(extractDocumentMap(row.getGenericDocument()));
+                            if (records.size() > DISCOVERY_PAGE_SIZE) break;
                         }
                     }
                     return records;
@@ -672,15 +677,6 @@ public final class AppFunctionsBridge {
                 }
             } finally {
                 session.close();
-            }
-        }
-
-        @Override
-        public Boolean checkFunctionEnabled(String targetPackage, String functionId) {
-            try {
-                return checkFunctionEnabledAsync(targetPackage, functionId).get(2, TimeUnit.SECONDS);
-            } catch (Exception ignored) {
-                return null;
             }
         }
 

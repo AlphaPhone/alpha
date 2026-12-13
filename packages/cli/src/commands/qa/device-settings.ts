@@ -56,8 +56,10 @@ async function alphaCall(adb: Adb, plugin: string, method: string, options: Read
 }
 
 async function alphaPreferences(adb: Adb): Promise<Readonly<Record<string, string>> | undefined> {
-  const values = record(record(await alphaCall(adb, "AlphaPreferences", "snapshot", {}).catch(() => undefined)).values);
-  return Object.keys(values).length === 0 ? undefined : Object.fromEntries(ALPHA_KEYS.flatMap((key) => (typeof values[key] === "string" ? [[key, values[key]]] : [])));
+  const snapshot = record(await alphaCall(adb, "AlphaPreferences", "snapshot", {}).catch(() => undefined)).values;
+  const values = record(snapshot);
+  if (values !== snapshot) return undefined;
+  return Object.fromEntries(ALPHA_KEYS.flatMap((key) => (typeof values[key] === "string" ? [[key, values[key]]] : [])));
 }
 
 /** The phone's volumes per stream, ringer mode, night mode, font scale, Do Not Disturb, brightness and Alpha's own preferences now. */
@@ -67,7 +69,7 @@ export async function readSettings(adb: Adb): Promise<PhoneSettings> {
   const volume = (name: Stream) => Number(/-> (\d+)/.exec(said.get(name) ?? "")?.[1] ?? Number.NaN);
   return {
     volumes: Object.fromEntries(Object.keys(STREAMS).map((name) => [name, volume(name as Stream)])) as Record<Stream, number>,
-    ringer: RINGER_MODES[Number(said.get("ringer"))] ?? "unknown",
+    ringer: RINGER_MODES.find((_, index) => String(index) === said.get("ringer")) ?? "unknown",
     night: /Night mode: (\S+)/.exec(said.get("night") ?? "")?.[1] ?? "",
     fontScale: (said.get("fontScale") ?? "").trim(),
     zen: (said.get("zen") ?? "").trim(),
@@ -83,7 +85,7 @@ const alphaChanged = (before: PhoneSettings["alpha"], after: PhoneSettings["alph
 /** What differs between two readings of the phone's settings, one line each. */
 export function settingsChanged(before: PhoneSettings, after: PhoneSettings): readonly string[] {
   return [
-    ...Object.keys(STREAMS).map((name) => name as Stream).filter((name) => before.volumes[name] !== after.volumes[name])
+    ...Object.keys(STREAMS).map((name) => name as Stream).filter((name) => !Object.is(before.volumes[name], after.volumes[name]))
       .map((name) => `${name} volume ${String(before.volumes[name])} → ${String(after.volumes[name])}`),
     ...(before.ringer === after.ringer ? [] : [`ringer ${before.ringer} → ${after.ringer}`]),
     ...(before.night === after.night ? [] : [`night mode ${before.night} → ${after.night}`]),
@@ -110,7 +112,7 @@ export async function restoreSettings(adb: Adb, before: PhoneSettings, lit: bool
     ...(before.fontScale === now.fontScale ? []
       : /^\d+(\.\d+)?$/.test(before.fontScale) ? [`settings put system font_scale ${before.fontScale}`]
       : before.fontScale === "null" ? ["settings delete system font_scale"] : []),
-    ...(before.zen === now.zen || DND[Number(before.zen)] === undefined ? [] : [`cmd notification set_dnd ${DND[Number(before.zen)] ?? "off"}`]),
+    ...(before.zen === now.zen || !/^[0-3]$/.test(before.zen) ? [] : [`cmd notification set_dnd ${DND[Number(before.zen)] ?? "off"}`]),
     ...(before.brightness === now.brightness && before.brightnessMode === now.brightnessMode) || !/^\d+$/.test(before.brightness) || !/^[01]$/.test(before.brightnessMode) ? []
       : [`settings put system screen_brightness_mode 0`, `settings put system screen_brightness ${before.brightness}`, `settings put system screen_brightness_mode ${before.brightnessMode}`],
   ];
@@ -122,10 +124,10 @@ export async function restoreSettings(adb: Adb, before: PhoneSettings, lit: bool
   }
   const after = await readSettings(adb);
   const unread = before.alpha === undefined || after.alpha === undefined ? ["Alpha's preferences, which its page did not give, so they were not checked"] : [];
-  return { changed: [...settingsChanged(before, now), ...(lit ? ["the torch, which a case lit, turned off"] : [])], notRestored: [...settingsChanged(before, after), ...torch, ...unread] };
+  return { changed: [...settingsChanged(before, now), ...(lit ? ["a case operated the flashlight"] : [])], notRestored: [...settingsChanged(before, after), ...torch, ...unread] };
 }
 
-const READ_OPERATIONS = /read|_list|search/;
+const READ_OPERATIONS = /(?:^|_)(?:read|list|search)(?:_|$)/;
 const READ_ACTIONS = /^(VIEWS|REPLY|NONE|IGNORE|CONTINUE)$|_(GET|READ|LIST\w*|SEARCH\w*|STATUS)$/;
 const READ_ASKS = /^(list|get|read|search|status|show|find)$/;
 
@@ -134,11 +136,11 @@ export function sideEffectsOf(results: readonly DeviceCaseResult[]): readonly Si
   return results.flatMap((result) => {
     const turn = result.device?.turn;
     if (turn === undefined) return [];
-    const applied = turn.operations.filter((operation) => /Applied|Unknown/.test(operation.phase) && !READ_OPERATIONS.test(operation.type))
+    const applied = turn.operations.filter((operation) => /Applied|Unknown/.test(operation.phase) && (!READ_OPERATIONS.test(operation.type) || /(?:^|_)mark_/.test(operation.type)))
       .map((operation) => ({ id: result.id, what: `${operation.type} (${operation.phase})`, detail: { operation: operation.operation, result: operation.result } }));
     const done = turn.steps
-      .filter((step) => step.outcome === "RecordedDone" && !READ_ACTIONS.test(step.action) && !READ_ASKS.test(text(step.args.action) || text(step.args.op)))
-      .map((step) => ({ id: result.id, what: step.action, detail: step.args }));
+      .filter((step) => (step.outcome === "RecordedDone" || step.outcome === "RecordedPartly") && !READ_ACTIONS.test(step.action) && !READ_ASKS.test(text(step.args.action) || text(step.args.op)))
+      .map((step) => ({ id: result.id, what: step.outcome === "RecordedPartly" ? step.action + " (RecordedPartly)" : step.action, detail: step.args }));
     return [...applied, ...done];
   });
 }

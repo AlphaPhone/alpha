@@ -209,6 +209,15 @@ keeps the words unsent. With an idle composer, a verified prefix and new
 speech, the pill can send. The normal account, recording and session
 checks apply before either an edit or a send.
 
+If Core never claims a recording, the sheet may append the final words
+or the last interim words as an unsent draft in the unchanged editor.
+It checks the same conversation, unlocked owner, resident session and
+microphone access. Stop, a new recording, an interruption or any change
+to the editor cancels this recovery. Core discards a queued recording
+when a protected screen, setup, device lock or owner change interrupts
+the handoff. An ordinary refusal can return the unsent words. Resuming
+a paused microphone also requires the same owner and current voice access.
+
 Read aloud is unavailable while the sheet is requesting permission,
 listening, paused or recognizing. Each new reading owns a distinct
 playback ticket. Completion or failure releases only that ticket.
@@ -1336,12 +1345,31 @@ pure val eval_witness_sometimesListeningWhileAlphaThinks = (
 
 ### Interrupt stops Alpha speaking and listens for the next turn
 
+The conversation bar announces the current phase. Only during a spoken
+reply does the waveform offer **Interrupt and listen**. Each button has
+at least 48 dp of touch space in each direction. The bar can wrap on a
+narrow screen. With reduced motion the bars stay still.
+
+In the native chat overlay, Interrupt belongs to the reply the owner
+heard. Stop or a replacement reply retires the control. An open microphone
+keeps its capture. If a new recording is needed, the overlay waits for
+playback to stop before opening it. It leaves the microphone closed when
+that stop fails or the owner changes. Late playback callbacks cannot start
+a second recording or replace words still being transcribed.
+
 ```quint
 pure def canInterrupt(v: Voice): bool = v.phase == Speaking
 
 pure def interrupt(v: Voice): Change =
   val n = nextTurn(false, v)
   { state: n.state, out: List(Hush({ turn: v.turn })).concat(n.out) }
+
+pure def stepInterruptKeepsTheSessionAndHushesBeforeListening(before: Voice, via: str, after: Voice, out: List[Effect]): bool =
+  via == "interrupt" implies (
+    before.phase == Speaking and after.phase == Listening and after.session == before.session and after.turn == before.turn + 1
+    and (if (before.mic == Off and not(before.muted))
+      after.mic == Opening and out == List(Hush({ turn: before.turn }), Listen({ session: before.session, network: before.network }))
+    else after.mic == before.mic and out == List(Hush({ turn: before.turn }))))
 ```
 
 ### Stop shuts the conversation down, and a stop asked for the keyboard then hands it over
@@ -1356,6 +1384,8 @@ that it closed its side of the speech session, a Cloud speech session the
 relay was never asked to start or refused to start, and the speaker's volume
 being set back do not. Talk's
 controls offer Stop (cancel), Send while listening, and no keyboard switch.
+Stop sends one shutdown request for the current session. Its only other
+request is to release the speech engine if this conversation held it.
 
 ```quint
 pure def shutDown(failure: D::Failure, keyboard: bool, v: Voice): Change =
@@ -1370,8 +1400,8 @@ pure def stop(v: Voice, keyboard: bool): Change = shutDown(D::NoFailure, keyboar
 pure def stepStopAlwaysShutsDown(before: Voice, via: str, after: Voice, out: List[Effect]): bool =
   via == "stop" implies
     (after.phase == Stopping and not(after.heard) and after.sent == before.sent
-      and not(out.every(e => match e { | Shut(_) => false | _ => true }))
-      and out.every(e => match e { | Send(_) => false | CloseMicrophone(_) => false | Listen(_) => false | _ => true }))
+      and (out == List(Shut({ session: before.session, keyboard: false })).concat(releaseOut(before))
+        or out == List(Shut({ session: before.session, keyboard: true })).concat(releaseOut(before))))
 
 pure def canStopped(v: Voice, confirmed: bool): bool = v.phase == Stopping
 
@@ -1678,9 +1708,23 @@ change the volume or start recording. A denied prompt,
 a manually typed draft or a stopped session cannot reopen the microphone.
 The receiving service must still be serving the same owner and launch.
 A delayed recognition callback cannot send another turn after Stop.
+Replacing the foreground service while another instance already hosts
+the same conversation preserves voice for the same owner and resident.
+A retired service cannot update its notification. Losing the last host
+ends capture and playback and cancels any pending handoff. Restarting
+the service does not reopen that microphone or discard the conversation.
 Destroying the original activity after a successful handoff does not cancel
 the final words already requested by Core. If the next recording contains
 no speech, the final words are available to review as an unsent draft.
+
+If Core never claims the handoff, the Assistant app may put the final
+words, or the last interim words if recognition returned nothing, in
+the still empty editor. It checks the same unlocked owner, resident
+session, thread, microphone access and unchanged editor before doing
+so. This never sends a message. Stop, a new capture, an edit, a changed
+attachment or a changed session prevents that recovery. The unedited
+words do not follow the owner through recreation or reconnection.
+
 A local PCM16 recording spanning at most 16 sample steps is treated as
 silence before loading recognition. A short quiet ending above that range
 still goes to the recognizer.

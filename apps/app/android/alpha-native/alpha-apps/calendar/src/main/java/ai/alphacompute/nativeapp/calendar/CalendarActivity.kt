@@ -1,5 +1,7 @@
 package ai.alphacompute.nativeapp.calendar
 
+import ai.alphacompute.ipc.AlphaCalendarEdit
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
@@ -18,7 +20,6 @@ import android.Manifest
 import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import android.provider.CalendarContract
 import androidx.activity.compose.BackHandler
@@ -36,6 +37,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import java.time.Instant
@@ -105,7 +107,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
         val current: () -> Boolean,
     )
     private val placedDraftControls = mutableMapOf<CalendarDraftControl, PlacedDraftControl>()
-    private var draftViewport: Pair<Long, LayoutCoordinates>? = null
+    private val draftViewport = MutableStateFlow<Pair<Long, LayoutCoordinates>?>(null)
     private data class PlacedEventRow(
         val owner: CalendarUiState,
         val event: CalendarEvent,
@@ -253,7 +255,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                         currentScreen()
                     },
                     onDraftViewportPlaced = { coordinates ->
-                        draftViewport = uiState.draft?.let { it.visit to coordinates }
+                        draftViewport.value = uiState.draft?.let { it.visit to coordinates }
                         currentScreen()
                     },
                     onEventRowPlaced = { position, event, coordinates, current ->
@@ -355,7 +357,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
             isActivityResumed && foregroundVisit.value != null && task.isCurrent() && !savingDraft &&
                 it.first === store.uiState.value && it.first.pendingDeletion == null && it.first.draft?.approvalPending != true
         }?.let { (state, today) ->
-            val viewport = draftViewport?.takeIf { (visit, coordinates) ->
+            val viewport = draftViewport.value?.takeIf { (visit, coordinates) ->
                 state.draft?.visit == visit && coordinates.isAttached
             }?.second?.boundsInWindow()
             val availableBottom = keyboardViewportBottom()
@@ -452,7 +454,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
 
     private fun openMeetingUrl(rawUrl: String) {
         val safeUrl = CalendarMeetingLinkExtractor.sanitizeMeetingUrl(rawUrl) ?: return
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+        val intent = Intent(Intent.ACTION_VIEW, safeUrl.toUri()).apply {
             addCategory(Intent.CATEGORY_BROWSABLE)
         }
         try {
@@ -464,10 +466,23 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
         }
     }
 
+    private suspend fun confirmDraft(draft: CalendarDraft): Boolean {
+        val visit = foregroundVisit.value ?: foregroundVisit.first { it != null } ?: return false
+        fun shown(frame: CalendarScreenFrame?): Boolean {
+            if (frame == null || frame.state !== store.uiState.value || frame.state.draft !== draft) return false
+            val (owner, viewport) = draftViewport.value ?: return false
+            return owner == draft.visit && viewport.isAttached && !viewport.boundsInWindow().isEmpty
+        }
+        val observed = combine(foregroundVisit, store.uiState, renderedCalendar, draftViewport) { active, live, frame, _ ->
+            if (active !== visit || live.draft !== draft) false else true.takeIf { shown(frame) }
+        }.first { it != null }
+        return observed == true && foregroundVisit.value === visit && shown(currentScreen())
+    }
+
     private fun handleIntent(intent: Intent?) {
         agentOpen?.cancel()
         if (intent == null) return
-        AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
+        AlphaNativeAgentOpenActivity.consumeLiveHandoff(intent)?.let { verified ->
             val initial = store.uiState.value
             agentOpen = lifecycleScope.launch {
                 try {
@@ -475,41 +490,17 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                         snapshotFlow { isActivityResumed }.first { it }
                         task.agentProbe.ownerSession.first { it != null }
                     }
-                    if (session == null || !verified.matchesSession(session) || !isActivityResumed) {
-                        verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
-                        return@launch
-                    }
-                    if (initial.draft != null || initial.pendingDeletion != null || savingDraft ||
-                        store.uiState.value.draft != null || store.uiState.value.pendingDeletion != null
+                    if (session == null || !verified.matchesSession(session) || !isActivityResumed ||
+                        !store.stillOnPage(initial, allowExistingDraft = verified.uri == AlphaCalendarEdit.URI)
                     ) {
-                        val edit = try {
-                            org.json.JSONObject(verified.payload.orEmpty()).opt("operation") == "edit-draft"
-                        } catch (_: org.json.JSONException) {
-                            false
-                        }
-                        verified.reply(false, null, if (edit) CALENDAR_DRAFT_OPEN else AlphaAgentOpenContract.FAIL_NOT_READY)
-                        return@launch
-                    }
-                    if (!store.stillOnPage(initial)) {
                         verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
                         return@launch
                     }
                     task.setSession(session)
-                    CalendarAgentOpenHandler.apply(store, verified, editorVisible = { draft ->
-                        withTimeoutOrNull(1_500L) {
-                            combine(foregroundVisit, store.uiState, renderedCalendar) { visit, live, frame ->
-                                when {
-                                    live.draft !== draft -> false
-                                    visit != null && frame != null && frame.state === live &&
-                                        CalendarDraftField.TITLE in frame.visibleDraftControls -> true
-                                    else -> null
-                                }
-                            }.first { it != null }
-                        } == true && currentScreen()?.let { frame ->
-                            frame.state.draft === draft && CalendarDraftField.TITLE in frame.visibleDraftControls
-                        } == true
-                    }) {
-                        isActivityResumed && task.agentProbe.ownerSession.value === session
+                    if (verified.uri == AlphaCalendarEdit.URI && verified.admissionCurrent()) cloudProbe?.connectIfNeeded()
+                    CalendarAgentOpenHandler.apply(store, verified, confirmDraft = ::confirmDraft) {
+                        isActivityResumed && task.agentProbe.ownerSession.value === session &&
+                            verified.admissionCurrent() && AlphaCrossAppIntents.isUnlocked(this@CalendarActivity)
                     }
                 } catch (e: CancellationException) {
                     verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)

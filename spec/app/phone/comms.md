@@ -191,9 +191,10 @@ pure def sometimesTheStripShows(c: Comms): bool = c.height == SheetFull and c.ca
 
 ### End is above the view when closed, in the call card when open, in the strip when full, and on the voice panel during a voice turn
 
-When closed, Android alone presents a ringing call and its Decline every
-time. An emergency call keeps its full-screen card with its own End when
-the conversation is closed, and is never at full height.
+When the conversation is closed, Android presents the ringing call and
+Decline. When standalone Phone handles calls, its [live call screen](./)
+is that Android surface. An emergency call keeps its full-screen card
+with its own End when the conversation is closed, and is never at full height.
 
 ```quint
 type EndPlace = EndAboveView | EndInCard | EndInStrip | EndOnVoicePanel | EndOnAndroid | EndNowhere
@@ -227,9 +228,14 @@ pure def sometimesEndOnTheVoicePanel(c: Comms): bool = endPlace(c) == EndOnVoice
 
 ### A ring shows its card in the stage and clears when the ring ends
 
-Android owns the incoming notification and the call bar stays hidden. Only
+Android owns the incoming notification. Within the conversation, only
 the open communications stage offers Answer and Decline for the same live
-ring. The owner may choose once. The stage restores what was underneath
+ring. Standalone Phone also offers them on the call screen without opening
+Ask Alpha. Back there minimizes that call and restores the underlying
+screen, including a contact draft. Call controls and the draft remain
+private from Ask Alpha during the call.
+
+The owner may choose once. The stage restores what was underneath
 and keeps the typed request. The phone rechecks that exact ring before
 answering with audio or declining it. A stale choice cannot end an active
 call. Android keeps its own alert if the choice could not be delivered.

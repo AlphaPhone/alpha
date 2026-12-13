@@ -117,6 +117,23 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
     expect(complete(FIREFOX, []).outcome).toBe("done");
   });
 
+  // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation"
+  it("removes a refused action without losing other suggestions", async () => {
+    const { coordinator, clock } = await startLeasedFirefoxSession(10_000);
+    const snapshotId = observeFirefox(coordinator, [], clock.now);
+    const target = { packageName: FIREFOX, functionId: "browser.openTab", parameters: [] };
+    const other = { ...target, functionId: "browser.settings" };
+    coordinator.registerDiscoveredFunctions(FIREFOX, [target, other]);
+    const dispatched = coordinator.dispatch({
+      type: "app_function_execute", expectedPackage: FIREFOX, functionId: target.functionId, parameters: {}, snapshotId,
+    }, clock.now);
+    if (!dispatched.ok) throw new Error(dispatched.code);
+    expect(coordinator.recordReceipt({
+      opId: dispatched.pending.opId, outcome: "refused", refusalCode: "APP_FUNCTIONS_FAILED",
+    }, clock.now).ok).toBe(true);
+    expect(coordinator.readState().appFunctions).toMatchObject([other]);
+  });
+
   // spec/app/control/index.md, "The control state tracks the active capability tier, latest observation, dual-mode bounded lease, single in-flight operation, reconciliation flag, takeover pause, and kill-switch"
   it("tells the agent only the foreground app's AppFunctions, within its context budget", async () => {
     const coordinator = new AlphaControlCoordinator();

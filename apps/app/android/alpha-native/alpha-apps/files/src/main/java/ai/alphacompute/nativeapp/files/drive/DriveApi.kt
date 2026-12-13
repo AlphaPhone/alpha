@@ -3,9 +3,11 @@ package ai.alphacompute.nativeapp.files.drive
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import java.security.MessageDigest
+import java.time.Instant
 import java.time.ZonedDateTime
 import java.util.Base64
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
@@ -22,7 +24,13 @@ internal const val FOLDER = "application/vnd.google-apps.folder"
 private val driveId = Regex("[A-Za-z0-9_-]{1,256}")
 private val mimeType = Regex("[a-zA-Z0-9!#$&^_.+-]+/[a-zA-Z0-9!#$&^_.+-]+")
 
-internal data class DriveAccount(val grant: String, val subject: String, val email: String, val writable: Boolean)
+internal data class DriveAccount(
+    val grant: String,
+    val subject: String,
+    val email: String,
+    val writable: Boolean,
+    val linkedAt: Instant? = null,
+)
 
 internal enum class DriveSection(val title: String) {
     HOME("Home"), STARRED("Starred"), SHARED("Shared"), FILES("My Drive"), DRIVES("Shared drives"),
@@ -147,9 +155,10 @@ internal data class DriveReview(
 
 internal data class DrivePage(val items: List<DriveEntry>, val next: String?, val incomplete: Boolean)
 internal data class DriveQuota(val used: Long, val limit: Long?)
-internal class DriveFailure(val status: Int) : Exception() {
-    val lostAccess get() = status == 401 || status == 403 || status == 409
-}
+internal class DriveFailure(
+    val status: Int,
+    val lostAccess: Boolean = status == 401 || status == 403 || status == 409,
+) : Exception()
 
 internal enum class DrivePreviewKind(val key: String, val limit: Int) {
     TEXT("text", 2 shl 20), HTML("html", 512 shl 10), IMAGE("image", 10 shl 20), PDF("pdf", 10 shl 20),
@@ -216,8 +225,15 @@ internal class DriveApi(private val transport: DriveTransport) {
     }
 
     suspend fun verify(account: DriveAccount) {
-        val row = call("$GOOGLE/status", mapOf("side" to "owner", "grantId" to account.grant)) as JSONObject
-        if (row.account() != account) throw DriveFailure(403)
+        val current = try {
+            val row = call("$GOOGLE/status", mapOf("side" to "owner", "grantId" to account.grant)) as JSONObject
+            row.account()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            throw DriveFailure((failure as? DriveFailure)?.status ?: 0, lostAccess = true)
+        }
+        if (current != account) throw DriveFailure(403)
     }
 
     suspend fun list(account: DriveAccount, location: DriveLocation, token: String?): DrivePage {
@@ -328,7 +344,11 @@ private fun JSONObject.account(): DriveAccount? {
     require(listOf(grant, subject, email).all { value ->
         value.isNotBlank() && value.trim() == value && value.length <= 512 && value.none(Char::isISOControl)
     })
-    return DriveAccount(grant, subject, email, WRITE in caps)
+    val linkedAt = stringOrNull("linkedAt")?.let {
+        require(it.length <= 64)
+        Instant.parse(it)
+    }
+    return DriveAccount(grant, subject, email, WRITE in caps, linkedAt)
 }
 
 private fun JSONObject.entry(sharedDrive: Boolean = false): DriveEntry {

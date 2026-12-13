@@ -192,6 +192,8 @@ class MessagesNotificationsTest {
         val helper = MessagesNotificationHelper(sink, { true }, { secretTitle }, { 2 })
         val bodies = listOf(
             "Your verification code is 482-910",
+            "Your verification code is A1B2C3",
+            "Verification code:\nEnter A1B2C3 to continue.",
             "Your verification code is 48\u200B29\u200B10",
             "Use OTP ４８２ ９１０",
             "SGNL://linkdevice?uuid=sample&pub_key=sample",
@@ -220,6 +222,9 @@ class MessagesNotificationsTest {
             val hinted = thread.copy(messages = thread.messages.drop(1), notificationDigestHint = body)
             assertTrue(MessagesOrganizer.looksLikeSensitiveOtp(hinted))
         }
+        val offer = "Your promo code is A1B2C3"
+        helper.notifyIncomingMessages(listOf(SmsPersistenceRecord("+14155550142", offer, 3L, 1, 0, 0)))
+        assertEquals(offer, sink.posted.last().body)
     }
 
     @Test

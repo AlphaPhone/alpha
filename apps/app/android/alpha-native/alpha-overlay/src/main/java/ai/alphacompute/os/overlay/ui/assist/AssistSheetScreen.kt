@@ -1,5 +1,7 @@
 package ai.alphacompute.os.overlay.ui.assist
 
+import ai.alphacompute.nativeapp.common.ui.ComposerInput
+import ai.alphacompute.nativeapp.common.ui.ownerTextField
 import ai.alphacompute.nativeapp.common.ui.rememberComposerInput
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
@@ -14,6 +16,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -31,6 +35,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -39,7 +44,6 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,6 +56,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -76,9 +81,12 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -102,6 +110,7 @@ import ai.alphacompute.os.overlay.ui.components.AlphaThinkingDots
 import ai.alphacompute.os.overlay.ui.components.AlphaVoiceWaveform
 import ai.alphacompute.os.overlay.ui.components.ChatDragSample
 import ai.alphacompute.os.overlay.ui.components.ChatSheetDragPhysics
+import ai.alphacompute.os.overlay.ui.components.ChatSheetPosition
 import ai.alphacompute.os.overlay.ui.components.ChatSheetRelease
 import ai.alphacompute.os.overlay.ui.components.ScreenshotAttachmentStrip
 import ai.alphacompute.os.overlay.ui.components.rememberReducedMotion
@@ -157,6 +166,8 @@ fun AssistSheetScreen(
     onOpenSettings: (AlphaOverlayBrokerProtocol.ChatFailureAction) -> Unit = {},
     modifier: Modifier = Modifier,
     editorVisit: Any? = null,
+    onReconnect: (() -> Unit)? = null,
+    onMinimizeCapture: (() -> Unit)? = null,
 ) {
     val statusColors = LocalAlphaOverlayStatusColors.current
     val tokens = LocalAlphaOverlayDockTokens.current
@@ -195,9 +206,15 @@ fun AssistSheetScreen(
         }
     }
 
+    val voiceActive = showVoiceStrip || state.isVoiceListening
+    var search by remember(editorVisit, state.conversationVisit, voiceActive) { mutableStateOf<String?>(null) }
+    val searchOpen = search != null && !voiceActive
+    val searchQuery = search.orEmpty()
+    var searchMatchIndex by remember(search) { mutableIntStateOf(0) }
     val lastTurnAnswer = state.turns.lastOrNull()?.answer
     val lastTurnPending = state.turns.lastOrNull()?.isPending == true
-    LaunchedEffect(state.turns.size, lastTurnAnswer, lastTurnPending, showVoiceInterim) {
+    LaunchedEffect(searchOpen, state.turns.size, lastTurnAnswer, lastTurnPending, showVoiceInterim) {
+        if (searchOpen) return@LaunchedEffect
         val totalItems = state.turns.size + if (showVoiceInterim) 1 else 0
         if (totalItems > 0) {
             listState.animateScrollToItem(index = totalItems - 1, scrollOffset = 10_000)
@@ -211,31 +228,23 @@ fun AssistSheetScreen(
         onDismissMessageActions()
     }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val viewportDp = maxHeight.value.coerceAtLeast(ChatSheetDragPhysics.SHEET_MIN_HEIGHT_DP)
+    val input = rememberComposerInput(state.composerText, onComposerChanged, editorVisit)
+    val keyboard = WindowInsets.ime.getBottom(density) > 0
+    BoxWithConstraints(modifier = modifier.fillMaxSize().imePadding()) {
+        val viewportDp = maxHeight.value
         val bounds = remember(viewportDp) { ChatSheetDragPhysics.sheetBounds(viewportDp) }
-        val sheetHeightAnim = remember { Animatable(bounds.halfDp) }
-        var keptShare by remember { mutableStateOf<Float?>(null) }
-        var isDragging by remember { mutableStateOf(false) }
-        var dismissed by remember { mutableStateOf(false) }
-        val dragSamples = remember { ArrayDeque<ChatDragSample>(ChatSheetDragPhysics.KEPT_SAMPLES) }
-        val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-
-        LaunchedEffect(bounds.fullDp, bounds.halfDp) {
-            if (!isDragging && !dismissed) {
-                val current = sheetHeightAnim.value
-                val wasFull = current >= bounds.fullDp - 20f
-                val target = if (wasFull) {
-                    bounds.fullDp
-                } else {
-                    ChatSheetDragPhysics.restingHeight(keptShare, bounds)
-                }
-                sheetHeightAnim.snapTo(target)
-            }
+        var position by remember { mutableStateOf(ChatSheetPosition()) }
+        val sheetHeightAnim = remember(constraints, bounds, keyboard, voiceActive) {
+            Animatable(position.height(bounds, keyboard))
         }
-
+        var dismissed by remember { mutableStateOf(false) }
+        val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val currentHeightDp = sheetHeightAnim.value
-        val isExpandedFull = currentHeightDp >= bounds.fullDp - 16f
+        val compact = currentHeightDp < 240f
+        val connectNotice = if (!state.brokerConnected && state.turns.isEmpty() && !showVoiceInterim) {
+            "Open Alpha Phone to connect."
+        } else null
+        val reconnect = onReconnect.takeIf { connectNotice != null }
         val topRadiusDp = ChatSheetDragPhysics.sheetTopRadiusDp(
             heightDp = currentHeightDp,
             fullDp = bounds.fullDp,
@@ -249,7 +258,9 @@ fun AssistSheetScreen(
         val scrimAlpha = (statusColors.scrim.alpha * riseProgress.value * (1f - collapse)).coerceIn(0f, 1f)
         val fullProgress = ChatSheetDragPhysics.clamp01(1f - topRadiusDp / tokens.chatSheetRadius.value.coerceAtLeast(1f))
 
-        fun animateSheetTo(targetHeightDp: Float, onFinished: (() -> Unit)? = null) {
+        fun settle(next: ChatSheetPosition) {
+            position = next
+            val targetHeightDp = next.height(bounds, keyboard)
             coroutineScope.launch {
                 val duration = AlphaOverlayMotion.resolveDurationMs(
                     AlphaOverlayMotion.DURATION_SHEET_SETTLE_MS,
@@ -266,7 +277,6 @@ fun AssistSheetScreen(
                         ),
                     )
                 }
-                onFinished?.invoke()
             }
         }
 
@@ -274,9 +284,6 @@ fun AssistSheetScreen(
         val currentOnDismissMessageActions by rememberUpdatedState(onDismissMessageActions)
         val currentOnAttachSheetOpenChange by rememberUpdatedState(onAttachSheetOpenChange)
 
-        var searchOpen by remember { mutableStateOf(false) }
-        var searchQuery by remember { mutableStateOf("") }
-        var searchMatchIndex by remember { mutableIntStateOf(0) }
         val searchMatchTurnIndices = remember(state.turns, searchQuery) {
             val needle = searchQuery.trim()
             if (needle.isEmpty()) {
@@ -302,11 +309,7 @@ fun AssistSheetScreen(
                 listState.animateScrollToItem(activeSearchTurnIndex)
             }
         }
-        BackHandler(enabled = searchOpen) {
-            searchOpen = false
-            searchQuery = ""
-            searchMatchIndex = 0
-        }
+        BackHandler(enabled = searchOpen) { search = null }
 
         fun dismissSmoothly() {
             if (dismissed) return
@@ -329,12 +332,12 @@ fun AssistSheetScreen(
             }
         }
 
-        val dragZoneModifier = Modifier.pointerInput(bounds, reducedMotion) {
+        val dragZoneModifier = if (voiceActive) Modifier else Modifier.pointerInput(sheetHeightAnim, reducedMotion) {
+            val dragSamples = ArrayDeque<ChatDragSample>(ChatSheetDragPhysics.KEPT_SAMPLES)
             var startHeightDp = bounds.halfDp
             var dragHeightDp = bounds.halfDp
             detectVerticalDragGestures(
                 onDragStart = {
-                    isDragging = true
                     startHeightDp = sheetHeightAnim.value
                     dragHeightDp = startHeightDp
                     dragSamples.clear()
@@ -362,7 +365,6 @@ fun AssistSheetScreen(
                     }
                 },
                 onDragEnd = {
-                    isDragging = false
                     val decision = ChatSheetDragPhysics.resolveRelease(
                         currentHeightDp = dragHeightDp,
                         startHeightDp = startHeightDp,
@@ -371,22 +373,13 @@ fun AssistSheetScreen(
                         releaseTimeMs = SystemClock.uptimeMillis(),
                     )
                     when (decision) {
-                        ChatSheetRelease.ExpandFull -> animateSheetTo(bounds.fullDp)
-                        is ChatSheetRelease.SettleSheet -> {
-                            keptShare = decision.keptShare
-                            animateSheetTo(decision.heightDp)
-                        }
+                        ChatSheetRelease.ExpandFull -> settle(position.copy(expanded = true))
+                        is ChatSheetRelease.SettleSheet -> settle(ChatSheetPosition(share = decision.keptShare))
                         ChatSheetRelease.Dismiss -> dismissSmoothly()
                     }
                 },
                 onDragCancel = {
-                    isDragging = false
-                    val fallback = if (dragHeightDp >= bounds.fullDp - ChatSheetDragPhysics.CHAT_SNAP_ZONE_DP) {
-                        bounds.fullDp
-                    } else {
-                        ChatSheetDragPhysics.restingHeight(keptShare, bounds)
-                    }
-                    animateSheetTo(fallback)
+                    coroutineScope.launch { sheetHeightAnim.snapTo(position.height(bounds, keyboard)) }
                 },
             )
         }
@@ -432,21 +425,21 @@ fun AssistSheetScreen(
                         .fillMaxSize()
                         .padding(top = statusBarTopDp * fullProgress)
                         .navigationBarsPadding()
-                        .imePadding()
                         .padding(horizontal = 16.dp),
                 ) {
                     OgChatHeader(
-                        isExpanded = isExpandedFull,
+                        isExpanded = position.expanded,
+                        compact = compact,
+                        notice = if (compact || reconnect != null) connectNotice else null,
+                        onReconnect = reconnect,
                         isSensitiveScreen = state.activeContext?.isSensitive == true,
                         onReturnToOriginal = onReturnToOriginal.takeIf { state.hasOriginal && state.canSwitchChat },
-                        onToggleExpand = {
-                            if (isExpandedFull) {
-                                animateSheetTo(ChatSheetDragPhysics.restingHeight(keptShare, bounds))
-                            } else {
-                                animateSheetTo(bounds.fullDp)
-                            }
+                        onToggleExpand = { settle(position.copy(expanded = !position.expanded)) },
+                        onMinimize = {
+                            val recording = state.voicePhase == OverlayVoiceUiPhase.LISTENING ||
+                                state.voicePhase == OverlayVoiceUiPhase.TRANSCRIBING
+                            if (recording && onMinimizeCapture != null) onMinimizeCapture() else dismissSmoothly()
                         },
-                        onMinimize = { dismissSmoothly() },
                         modifier = dragZoneModifier,
                     )
 
@@ -455,10 +448,7 @@ fun AssistSheetScreen(
                             query = searchQuery,
                             matchCount = searchMatchTurnIndices.size,
                             activeIndex = searchMatchIndex,
-                            onQueryChange = {
-                                searchQuery = it
-                                searchMatchIndex = 0
-                            },
+                            onQueryChange = { search = it },
                             onPrevious = {
                                 if (searchMatchTurnIndices.isNotEmpty()) {
                                     searchMatchIndex = (searchMatchIndex - 1 + searchMatchTurnIndices.size) % searchMatchTurnIndices.size
@@ -469,148 +459,148 @@ fun AssistSheetScreen(
                                     searchMatchIndex = (searchMatchIndex + 1) % searchMatchTurnIndices.size
                                 }
                             },
-                            onClose = {
-                                searchOpen = false
-                                searchQuery = ""
-                                searchMatchIndex = 0
-                            },
+                            onClose = { search = null },
                         )
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                    ) {
-                        if (state.turns.isEmpty() && !showVoiceInterim) {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (!state.brokerConnected) {
-                                    Text(
-                                        text = "Open Alpha Phone to connect.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = tokens.muted,
-                                    )
-                                }
-                            }
-                        } else {
-                            LazyColumn(
-                                state = listState,
-                                modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.spacedBy(16.dp),
-                                contentPadding = PaddingValues(top = 6.dp, bottom = 10.dp),
-                            ) {
-                                items(state.turns.indices.toList(), key = { idx -> state.turns[idx].id }) { idx ->
-                                    val turn = state.turns[idx]
-                                    val isSearchMatch = searchOpen && searchMatchTurnIndices.contains(idx)
-                                    val isActiveSearchMatch = searchOpen && activeSearchTurnIndex == idx
-                                    val matchMod = when {
-                                        isActiveSearchMatch -> Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(tokens.alphaBlue.copy(alpha = 0.14f))
-                                            .padding(6.dp)
-                                        isSearchMatch -> Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(tokens.composerSurface.copy(alpha = 0.7f))
-                                            .padding(6.dp)
-                                        else -> Modifier.fillMaxWidth()
-                                    }
-                                    Box(modifier = matchMod) {
-                                    AssistTurnSection(
-                                        turn = turn,
-                                        reducedMotion = reducedMotion,
-                                        selectedActionKey = state.selectedActionMessageKey,
-                                        readingAloudTurnId = state.readingAloudTurnId,
-                                        onToggleActions = onToggleMessageActions,
-                                        onQuote = onQuoteMessage,
-                                        onCopy = onCopyMessage,
-                                        onEdit = onEditMessage,
-                                        onReadAloud = onReadAloudTurn.takeIf { state.canReadAloud },
-                                        onFork = onForkFromTurn.takeIf { state.canSwitchChat && !turn.isError && !turn.isLocal && !turn.isPending },
-                                        onOpenCard = onOpenCard,
-                                        onSelectChoice = onSelectChoice,
-                                        onRetryTurn = onRetryTurn.takeIf {
-                                            state.canSwitchChat && !state.attachSheetOpen && state.voicePartialTranscript.isEmpty()
-                                        },
-                                        onOpenSettings = onOpenSettings,
-                                    )
+                    Column(Modifier.weight(1f)) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                        ) {
+                            if (state.turns.isEmpty() && !showVoiceInterim) {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (!compact && connectNotice != null && reconnect == null) {
+                                        Text(
+                                            text = connectNotice,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = tokens.muted,
+                                        )
                                     }
                                 }
-                                if (showVoiceInterim) {
-                                    item(key = "og-voice-interim") {
-                                        OgVoiceInterimBubble(transcript = state.voicePartialTranscript)
+                            } else {
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                                    contentPadding = PaddingValues(top = 6.dp, bottom = 10.dp),
+                                ) {
+                                    items(state.turns.size, key = { idx -> state.turns[idx].id }) { idx ->
+                                        val turn = state.turns[idx]
+                                        val isSearchMatch = searchOpen && searchMatchTurnIndices.binarySearch(idx) >= 0
+                                        val isActiveSearchMatch = searchOpen && activeSearchTurnIndex == idx
+                                        val matchMod = when {
+                                            isActiveSearchMatch -> Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(tokens.alphaBlue.copy(alpha = 0.14f))
+                                                .padding(6.dp)
+                                            isSearchMatch -> Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(tokens.composerSurface.copy(alpha = 0.7f))
+                                                .padding(6.dp)
+                                            else -> Modifier.fillMaxWidth()
+                                        }
+                                        Box(modifier = matchMod) {
+                                            AssistTurnSection(
+                                                turn = turn,
+                                                reducedMotion = reducedMotion,
+                                                selectedActionKey = state.selectedActionMessageKey,
+                                                readingAloudTurnId = state.readingAloudTurnId,
+                                                onToggleActions = onToggleMessageActions,
+                                                onQuote = onQuoteMessage,
+                                                onCopy = onCopyMessage,
+                                                onEdit = onEditMessage,
+                                                onReadAloud = onReadAloudTurn.takeIf { state.canReadAloud },
+                                                onFork = onForkFromTurn.takeIf { state.canSwitchChat && !turn.isError && !turn.isLocal && !turn.isPending },
+                                                onOpenCard = onOpenCard,
+                                                onSelectChoice = onSelectChoice,
+                                                onRetryTurn = onRetryTurn.takeIf {
+                                                    state.canSwitchChat && !state.attachSheetOpen && state.voicePartialTranscript.isEmpty()
+                                                },
+                                                onOpenSettings = onOpenSettings,
+                                            )
+                                        }
+                                    }
+                                    if (showVoiceInterim) {
+                                        item(key = "og-voice-interim") {
+                                            OgVoiceInterimBubble(transcript = state.voicePartialTranscript)
+                                        }
                                     }
                                 }
                             }
                         }
+
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            val approval = state.pendingApproval
+                            if (approval != null) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                InlineApprovalCard(
+                                    approval = approval,
+                                    onApprove = onApproveInline,
+                                    onDecline = onDeclineInline,
+                                )
+                            }
+
+                            if (!compact) Spacer(modifier = Modifier.height(10.dp))
+
+                            state.composerNotice?.let { notice ->
+                                Text(
+                                    text = notice,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.muted,
+                                    modifier = Modifier.padding(bottom = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                                )
+                            }
+
+                            val explicitPageContext = state.activeContext?.takeIf {
+                                !it.webUri.isNullOrBlank() && !it.isSensitive
+                            }
+                            if (explicitPageContext != null) {
+                                AttachedPageChip(
+                                    label = explicitPageContext.appName,
+                                    onDismiss = onClearPageContext,
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                            }
+
+                            if (state.attachedScreenshots.isNotEmpty()) {
+                                ScreenshotAttachmentStrip(
+                                    attachments = state.attachedScreenshots,
+                                    onRemove = onRemoveScreenshot,
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                            }
+
+                            val activeQuote = state.replyQuoteText
+                            val isEditing = state.editingTurnId != null
+                            if (!activeQuote.isNullOrBlank()) {
+                                OgComposerContextBar(
+                                    label = "Replying",
+                                    excerpt = activeQuote,
+                                    onClear = onClearReplyQuote,
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                            } else if (isEditing) {
+                                OgComposerContextBar(
+                                    label = "Editing",
+                                    excerpt = state.turns.firstOrNull { it.id == state.editingTurnId }?.userPrompt.orEmpty(),
+                                    onClear = onCancelEditing,
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                            }
+                        }
                     }
 
-                    val approval = state.pendingApproval
-                    if (approval != null) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        InlineApprovalCard(
-                            approval = approval,
-                            onApprove = onApproveInline,
-                            onDecline = onDeclineInline,
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    state.composerNotice?.let { notice ->
-                        Text(
-                            text = notice,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = tokens.muted,
-                            modifier = Modifier.padding(bottom = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                        )
-                    }
-
-                    val explicitPageContext = state.activeContext?.takeIf {
-                        !it.webUri.isNullOrBlank() && !it.isSensitive
-                    }
-                    if (explicitPageContext != null) {
-                        AttachedPageChip(
-                            label = explicitPageContext.appName,
-                            onDismiss = onClearPageContext,
-                            modifier = Modifier.padding(bottom = 8.dp),
-                        )
-                    }
-
-                    if (state.attachedScreenshots.isNotEmpty()) {
-                        ScreenshotAttachmentStrip(
-                            attachments = state.attachedScreenshots,
-                            onRemove = onRemoveScreenshot,
-                            modifier = Modifier.padding(bottom = 8.dp),
-                        )
-                    }
-
-                    val activeQuote = state.replyQuoteText
-                    val isEditing = state.editingTurnId != null
-                    if (!activeQuote.isNullOrBlank()) {
-                        OgComposerContextBar(
-                            label = "Replying",
-                            excerpt = activeQuote,
-                            onClear = onClearReplyQuote,
-                            modifier = Modifier.padding(bottom = 8.dp),
-                        )
-                    } else if (isEditing) {
-                        OgComposerContextBar(
-                            label = "Editing",
-                            excerpt = state.turns.firstOrNull { it.id == state.editingTurnId }?.userPrompt.orEmpty(),
-                            onClear = onCancelEditing,
-                            modifier = Modifier.padding(bottom = 8.dp),
-                        )
-                    }
-
-                    Box(
+                    if (!searchOpen || currentHeightDp >= 300f) Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 12.dp)
+                            .padding(bottom = if (compact) 2.dp else 12.dp)
                             .then(
                                 if (reducedMotion) {
                                     Modifier
@@ -635,12 +625,10 @@ fun AssistSheetScreen(
                             )
                         } else {
                             OgComposerRow(
-                                editorVisit = editorVisit,
-                                value = state.composerText,
+                                input = input,
                                 hasAttachments = state.attachedScreenshots.isNotEmpty(),
                                 canAttachMore = state.canAttachMore,
                                 isSending = state.isSending,
-                                onValueChange = onComposerChanged,
                                 onSubmit = {
                                     dismissKeyboard()
                                     onSubmitPrompt()
@@ -687,7 +675,7 @@ fun AssistSheetScreen(
                     },
                     onSearchChat = {
                         onAttachSheetOpenChange(false)
-                        searchOpen = true
+                        if (!voiceActive) search = ""
                     },
                 )
             }
@@ -698,6 +686,9 @@ fun AssistSheetScreen(
 @Composable
 private fun OgChatHeader(
     isExpanded: Boolean,
+    compact: Boolean,
+    notice: String?,
+    onReconnect: (() -> Unit)?,
     isSensitiveScreen: Boolean,
     onReturnToOriginal: (() -> Unit)?,
     onToggleExpand: () -> Unit,
@@ -708,7 +699,7 @@ private fun OgChatHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = 10.dp, bottom = 8.dp),
+            .padding(vertical = if (compact) 0.dp else 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
@@ -722,6 +713,24 @@ private fun OgChatHeader(
                 }
             }
             AlphaStarburstBadge(size = 34.dp)
+            if (onReconnect != null) {
+                TextButton(
+                    onClick = onReconnect,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) {
+                    Text("Reconnect", color = tokens.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            } else if (notice != null) {
+                Text(
+                    text = notice,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = tokens.muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
             if (isSensitiveScreen) {
                 Surface(
                     shape = CircleShape,
@@ -750,7 +759,7 @@ private fun OgChatHeader(
             }
         }
 
-        Box(
+        if (notice == null) Box(
             modifier = Modifier
                 .width(44.dp)
                 .height(36.dp),
@@ -765,13 +774,13 @@ private fun OgChatHeader(
         }
 
         Row(
-            modifier = Modifier.weight(1f),
+            modifier = if (notice == null) Modifier.weight(1f) else Modifier,
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
         ) {
             IconButton(
                 onClick = onToggleExpand,
-                modifier = Modifier.size(38.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = if (isExpanded) AlphaLucideIcons.Minimize2 else AlphaLucideIcons.Maximize2,
@@ -782,7 +791,7 @@ private fun OgChatHeader(
             }
             IconButton(
                 onClick = onMinimize,
-                modifier = Modifier.size(38.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = AlphaLucideIcons.ChevronDown,
@@ -1553,7 +1562,7 @@ private fun ActionPillItem(
 }
 
 @Composable
-private fun AssistSheetInlineSearchBar(
+internal fun AssistSheetInlineSearchBar(
     query: String,
     matchCount: Int,
     activeIndex: Int,
@@ -1584,40 +1593,45 @@ private fun AssistSheetInlineSearchBar(
                 tint = tokens.muted,
                 modifier = Modifier.size(16.dp),
             )
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
-            ) {
-                if (query.isEmpty()) {
+            Column(Modifier.weight(1f)) {
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = "Search messages...",
+                            modifier = Modifier.clearAndSetSemantics {},
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = tokens.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = tokens.ink),
+                        cursorBrush = SolidColor(tokens.accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { if (matchCount > 0) onNext() }),
+                        decorationBox = { field ->
+                            Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) { field() }
+                        },
+                        modifier = Modifier.fillMaxWidth().ownerTextField("Search messages"),
+                    )
+                }
+                if (query.isNotBlank()) {
                     Text(
-                        text = "Search messages...",
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = if (matchCount == 0) "0 of 0" else "${activeIndex + 1} of $matchCount",
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        style = MaterialTheme.typography.labelSmall,
                         color = tokens.muted,
                     )
                 }
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = tokens.ink),
-                    cursorBrush = SolidColor(tokens.alphaBlue),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { onNext() }),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            if (query.isNotBlank()) {
-                Text(
-                    text = if (matchCount == 0) "0 of 0" else "${activeIndex + 1} of $matchCount",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = tokens.muted,
-                )
             }
             IconButton(
                 onClick = onPrevious,
                 enabled = matchCount > 0,
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = AlphaLucideIcons.ChevronUp,
@@ -1629,7 +1643,7 @@ private fun AssistSheetInlineSearchBar(
             IconButton(
                 onClick = onNext,
                 enabled = matchCount > 0,
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = AlphaLucideIcons.ChevronDown,
@@ -1640,7 +1654,7 @@ private fun AssistSheetInlineSearchBar(
             }
             IconButton(
                 onClick = onClose,
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = AlphaLucideIcons.Close,
@@ -1654,7 +1668,7 @@ private fun AssistSheetInlineSearchBar(
 }
 
 @Composable
-private fun AttachMediaOverlaySheet(
+internal fun AttachMediaOverlaySheet(
     canCaptureScreenshot: Boolean,
     screenshotDisabledReason: String?,
     onDismiss: () -> Unit,
@@ -1695,7 +1709,7 @@ private fun AttachMediaOverlaySheet(
             shadowElevation = 16.dp,
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState()).padding(8.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 AttachMediaActionRow(
@@ -1753,6 +1767,7 @@ private fun AttachMediaActionRow(
             .clip(RoundedCornerShape(14.dp))
             .alpha(if (enabled) 1f else 0.45f)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1855,8 +1870,9 @@ private fun ReceiptRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun OgVoiceDockRow(
+internal fun OgVoiceDockRow(
     phase: OverlayVoiceUiPhase,
     voiceLevel: Float,
     isSpeakerMuted: Boolean,
@@ -1871,12 +1887,12 @@ private fun OgVoiceDockRow(
     val tokens = LocalAlphaOverlayDockTokens.current
     val shape = RoundedCornerShape(tokens.composerRadius)
     val phaseAnnouncement = when (phase) {
-        OverlayVoiceUiPhase.LISTENING -> "Voice listening"
+        OverlayVoiceUiPhase.LISTENING -> "Listening"
         OverlayVoiceUiPhase.PAUSED -> "Microphone muted"
-        OverlayVoiceUiPhase.TRANSCRIBING -> "Voice transcribing"
-        OverlayVoiceUiPhase.THINKING -> "Voice thinking"
-        OverlayVoiceUiPhase.SPEAKING -> "Voice speaking"
-        OverlayVoiceUiPhase.IDLE -> "Voice idle"
+        OverlayVoiceUiPhase.TRANSCRIBING -> "Transcribing"
+        OverlayVoiceUiPhase.THINKING -> "Thinking"
+        OverlayVoiceUiPhase.SPEAKING -> "Speaking"
+        OverlayVoiceUiPhase.IDLE -> "Idle"
     }
     val micMuted = phase == OverlayVoiceUiPhase.PAUSED
     val canToggleMic = phase == OverlayVoiceUiPhase.LISTENING || phase == OverlayVoiceUiPhase.PAUSED
@@ -1885,7 +1901,11 @@ private fun OgVoiceDockRow(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
-            .semantics { contentDescription = phaseAnnouncement },
+            .semantics(mergeDescendants = true) {
+                contentDescription = "Voice conversation"
+                stateDescription = phaseAnnouncement
+                liveRegion = LiveRegionMode.Polite
+            },
         shape = shape,
         color = tokens.composerSurface,
         border = BorderStroke(
@@ -1893,31 +1913,37 @@ private fun OgVoiceDockRow(
             color = if (phase == OverlayVoiceUiPhase.LISTENING) tokens.alphaBlue else tokens.border,
         ),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            AlphaVoiceWaveform(
-                phase = phase,
-                voiceLevel = voiceLevel,
-                barCount = 35,
-                reducedMotion = reducedMotion,
+            val interrupt = if (phase == OverlayVoiceUiPhase.SPEAKING) {
+                Modifier
+                    .semantics { contentDescription = "Interrupt and listen" }
+                    .clickable(role = Role.Button, onClick = onInterrupt)
+            } else Modifier
+            Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clickable(
-                        enabled = phase == OverlayVoiceUiPhase.SPEAKING,
-                        onClickLabel = "Interrupt and listen",
-                        role = Role.Button,
-                        onClick = onInterrupt,
-                    ),
-            )
+                    .widthIn(min = 48.dp)
+                    .height(48.dp)
+                    .then(interrupt)
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                AlphaVoiceWaveform(
+                    phase = phase,
+                    voiceLevel = voiceLevel,
+                    barCount = 35,
+                    reducedMotion = reducedMotion,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
 
             IconButton(
                 onClick = onToggleMute,
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = if (isSpeakerMuted) AlphaLucideIcons.VolumeX else AlphaLucideIcons.Volume2,
@@ -1931,12 +1957,16 @@ private fun OgVoiceDockRow(
                 onClick = { if (micMuted) onResume() else onPause() },
                 enabled = canToggleMic,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .alpha(if (canToggleMic) 1f else 0.35f),
             ) {
                 Icon(
-                    imageVector = if (micMuted) AlphaLucideIcons.MicOff else AlphaLucideIcons.Mic,
-                    contentDescription = if (micMuted) "Unmute microphone" else "Mute microphone",
+                    imageVector = if (micMuted || !canToggleMic) AlphaLucideIcons.MicOff else AlphaLucideIcons.Mic,
+                    contentDescription = when {
+                        !canToggleMic -> "Microphone paused while Alpha responds"
+                        micMuted -> "Unmute microphone"
+                        else -> "Mute microphone"
+                    },
                     tint = if (micMuted) tokens.muted else tokens.ink,
                     modifier = Modifier.size(19.dp),
                 )
@@ -1946,7 +1976,7 @@ private fun OgVoiceDockRow(
                 onClick = onStop,
                 shape = CircleShape,
                 color = tokens.alphaBlue,
-                modifier = Modifier.size(42.dp),
+                modifier = Modifier.size(48.dp).semantics { role = Role.Button },
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -1963,19 +1993,17 @@ private fun OgVoiceDockRow(
 
 @Composable
 private fun OgComposerRow(
-    editorVisit: Any?,
-    value: String,
+    input: ComposerInput,
     hasAttachments: Boolean,
     canAttachMore: Boolean,
     isSending: Boolean,
-    onValueChange: (String) -> Unit,
     onSubmit: () -> Unit,
     onStopSending: () -> Unit,
     onToggleVoice: () -> Unit,
     onOpenAttach: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val input = rememberComposerInput(value, onValueChange, editorVisit)
+    val value = input.value.text
     val tokens = LocalAlphaOverlayDockTokens.current
     val canSend = (value.isNotBlank() || hasAttachments) && !isSending
 
@@ -1990,14 +2018,14 @@ private fun OgComposerRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                .padding(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(
                 onClick = onOpenAttach,
                 enabled = canAttachMore && !isSending,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .alpha(if (canAttachMore && !isSending) 1f else 0.35f),
             ) {
                 Icon(
@@ -2032,6 +2060,9 @@ private fun OgComposerRow(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { if (canSend) onSubmit() }),
                     modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Message Alpha" },
+                    decorationBox = { field ->
+                        Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) { field() }
+                    },
                 )
             }
 
@@ -2043,7 +2074,7 @@ private fun OgComposerRow(
                         onClick = onStopSending,
                         shape = CircleShape,
                         color = tokens.alphaBlue,
-                        modifier = Modifier.size(42.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -2060,7 +2091,7 @@ private fun OgComposerRow(
                         onClick = onSubmit,
                         shape = CircleShape,
                         color = tokens.alphaBlue,
-                        modifier = Modifier.size(42.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -2078,7 +2109,7 @@ private fun OgComposerRow(
                         shape = CircleShape,
                         color = tokens.dockSurface,
                         border = BorderStroke(1.dp, tokens.border),
-                        modifier = Modifier.size(42.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(

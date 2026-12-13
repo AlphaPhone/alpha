@@ -14,6 +14,7 @@ import ai.alphacompute.os.settings.account.AccountBillingUiState
 import ai.alphacompute.os.settings.account.AgentRecoveryStatus
 import ai.alphacompute.os.settings.account.SignInAccountInfo
 import ai.alphacompute.os.settings.screens.residentAgentSummary
+import android.content.Intent
 import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -28,6 +29,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AlphaSettingsRouteTest {
+    // spec/app/settings/index.md, "Story: Find a setting and come back"
+    @Test
+    fun themeShortcutsNavigateWithoutOverridingAnExplicitPageOrChoosingForTheOwner() {
+        assertEquals(AlphaSettingsRoute.THEMES, AlphaSettingsHubActivity.shortcutRoute(null, "ink-dark"))
+        assertEquals(AlphaSettingsRoute.THEMES, AlphaSettingsHubActivity.shortcutRoute(" ", " Crisp-Light "))
+        assertEquals(AlphaSettingsRoute.ACCOUNT, AlphaSettingsHubActivity.shortcutRoute("account", "ink-dark"))
+        assertNull(AlphaSettingsHubActivity.shortcutRoute(null, "unknown"))
+        assertNull(AlphaSettingsHubActivity.shortcutRoute(null, null))
+    }
+
+    @Test
+    fun onlyFreshLaunchesMayOpenTheRequestedPage() {
+        val flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        assertTrue(AlphaSettingsHubActivity.shouldConsumeLaunch(0))
+        assertTrue(AlphaSettingsHubActivity.shouldConsumeLaunch(flags))
+        assertFalse(AlphaSettingsHubActivity.shouldConsumeLaunch(flags, restored = true))
+        assertFalse(AlphaSettingsHubActivity.shouldConsumeLaunch(flags or Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY))
+    }
+
     @Test
     fun routeNormalizationHandlesAllSixNativeScreensAndFallback() {
         assertEquals(AlphaSettingsRoute.HUB, AlphaSettingsRoute.normalize(null))

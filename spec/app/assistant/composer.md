@@ -342,6 +342,14 @@ owner comes back. While no owner is verified, new text can wait in this
 editor until it closes. It is never admitted to a signed-in draft. Older
 slots whose authority was not recorded stay sealed.
 
+Turning the phone or resizing the floating chat keeps the same editor
+and selection while its owner stays the same. An open microphone session
+continues. The old screen and its page link no longer describe what is
+visible. Drop them and retire any pending request to open the microphone,
+send a launch prompt or act on a reviewed email. An unsent launch prompt
+can fill an empty composer for the owner to review. Signing in clears the
+unverified editor and its search.
+
 When the phone turns, the separate Assistant can keep plain unsent
 text in the same unlocked task. The replacement editor takes the text
 once, only for the exact live session and the same local and resident
@@ -363,6 +371,16 @@ the previous session even when the text can be restored. Leaving the
 screen, editing while disconnected or losing the visit discards the
 waiting text. Recovery never starts a send, reopens a pending edit or
 restores a quote, attachment or microphone session.
+
+While the floating chat is visible, a failed connection to Core gets
+up to three retries with increasing delays. When Core reconnects or the
+sheet stops, it cancels the remaining attempts. A working connection can
+stay open during a picker or voice handoff. Reconnecting alone never
+sends a message or repeats a reviewed action.
+
+If those attempts fail, **Reconnect** lets the owner try once more while
+the sheet is in front and the phone is unlocked. It only reconnects.
+Earlier voice requests, launch prompts and reviews cannot resume on it.
 
 ```quint
 pure def canSwitchOwner(c: Composer, owner: int): bool = owner != c.binding.owner
