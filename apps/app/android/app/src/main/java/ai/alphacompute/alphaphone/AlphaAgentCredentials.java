@@ -4,6 +4,7 @@ package ai.alphacompute.alphaphone;
 import ai.eliza.os.agent.AgentCredentials;
 import ai.eliza.os.agent.AgentDirectories;
 import ai.eliza.os.agent.LaunchFrame;
+import ai.eliza.plugins.signin.CredentialPolicy;
 import ai.eliza.plugins.signin.CredentialPolicy.Custody;
 import ai.eliza.plugins.signin.CredentialReader;
 import ai.eliza.plugins.signin.DeviceCredentialStore;
@@ -55,6 +56,29 @@ final class AlphaAgentCredentials implements AgentCredentials {
  static Owner cloudOwner(long epoch) {
   Launch launch = cloud;
   return launch != null && launch.epoch() == epoch ? launch.owner() : null;
+ }
+
+ record PreferenceVisit(String scope, int generation, String credential) {}
+
+ static PreferenceVisit preferenceVisit(Context app) {
+  try {
+   if (!AlphaApplication.credentialsReady(app)) return null;
+   var reader = DeviceCustody.reader(app.getApplicationContext(), BuildConfig.CLOUD_API_ORIGIN);
+   if (!(reader instanceof DeviceCredentialStore store)) return null;
+   var state = store.state();
+   if (!(state.attempt() instanceof CredentialPolicy.Attempt.NoAttempt)) return null;
+   if (state.custody() instanceof Custody.Active active
+       && active.account().complete() && active.keyExpiresAt() > state.now()) {
+    var owner = signedIn(active.account().userId(), active.account().organizationId(), active.ownerGeneration());
+    return new PreferenceVisit(owner.scope(), state.generation(), active.credentialId());
+   }
+   if (state.custody() instanceof Custody.SignedOut) {
+    return new PreferenceVisit(deviceOwner(app, state.lastVersion()).scope(), state.generation(), "");
+   }
+  } catch (RuntimeException unavailable) {
+   return null;
+  }
+  return null;
  }
 
  static Owner owner(Context context) {

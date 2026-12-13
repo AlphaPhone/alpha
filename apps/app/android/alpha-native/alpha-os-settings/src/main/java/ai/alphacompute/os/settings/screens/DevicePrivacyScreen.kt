@@ -85,11 +85,24 @@ internal fun DevicePrivacyScreen(
                 item {
                     when (shown) {
                         LocalPiiRow.Offline -> SettingsActionRow(
-                            title = label, summary = "Connect to Alpha to check this setting.",
+                            title = label, trailingText = "Check again",
+                            summary = "Connect to Alpha to check this setting.",
+                            onClick = { pii.refresh(shown) },
+                        )
+                        is LocalPiiRow.Saved -> if (!shown.known) SettingsActionRow(
+                            title = label,
+                            summary = "Alpha is offline. Choose what happens when it reconnects.",
+                        ) else SettingsSwitchRow(
+                            title = label,
+                            leadingIcon = Icons.Rounded.Shield,
+                            checked = shown.enabled,
+                            summary = if (shown.pending) "Saved. Change pending until Alpha reconnects."
+                                else "Saved preference. Alpha is offline.",
+                            onCheckedChange = { pii.setEnabled(shown, it) },
                         )
                         is LocalPiiRow.Pending -> SettingsActionRow(
                             title = label,
-                            summary = if (shown.writing) "Updating the model…" else "Checking the model…",
+                            summary = if (shown.writing) "Updating the setting…" else "Checking the setting…",
                         )
                         is LocalPiiRow.Unconfirmed -> SettingsActionRow(
                             title = label, trailingText = "Retry",
@@ -111,9 +124,16 @@ internal fun DevicePrivacyScreen(
                         )
                     }
                 }
-                if (shown is LocalPiiRow.Status && (!shown.available || shown.enabled && !shown.loaded)) {
+                if (shown is LocalPiiRow.Saved && !shown.known) {
+                    item { SettingsActionRow(title = "Turn on local redaction", onClick = { pii.setEnabled(shown, true) }) }
+                    item { SettingsActionRow(title = "Leave local redaction off", onClick = { pii.setEnabled(shown, false) }) }
+                }
+                if (shown is LocalPiiRow.Status && shown.unconfirmed) {
                     item {
-                        SettingsActionRow(title = "Check model status", onClick = { pii.refresh(shown) })
+                        SettingsActionRow(
+                            title = if (shown.enabled) "Retry loading the model" else "Retry turning off local scanning",
+                            onClick = { pii.retry(shown) },
+                        )
                     }
                 }
             }

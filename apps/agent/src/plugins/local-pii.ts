@@ -95,13 +95,16 @@ export class AlphaLocalPiiController {
   private runtime: LocalPiiRuntimeLike | undefined;
   private enabled: boolean;
   private chosen: boolean;
+  private persisted: boolean;
   private revision = 0;
   private ready?: { service: LocalPiiServiceHandle; model: string };
 
-  constructor(options: { readonly stateDirectory?: string; readonly runtime?: LocalPiiRuntimeLike; readonly defaultEnabled?: boolean } = {}) {
+  constructor(options: { readonly stateDirectory?: string; readonly runtime?: LocalPiiRuntimeLike; readonly defaultEnabled?: boolean; readonly pendingChoice?: boolean } = {}) {
     this.stateFile = options.stateDirectory === undefined ? undefined : path.join(options.stateDirectory, "alpha-local-pii.json");
     this.runtime = options.runtime;
-    const choice = readPersistedEnabled(this.stateFile);
+    const saved = readPersistedEnabled(this.stateFile);
+    const choice = options.pendingChoice ?? saved;
+    this.persisted = choice === undefined || choice === saved || writePersistedEnabled(this.stateFile, choice);
     this.enabled = choice ?? (options.defaultEnabled ?? true);
     this.chosen = choice !== undefined;
   }
@@ -122,7 +125,7 @@ export class AlphaLocalPiiController {
     if (!runtime) return this.unavailable();
     const revision = this.revision;
     const last = await this.pending.get(runtime);
-    if (revision !== this.revision || last?.available === false) return this.unavailable();
+    if (!this.persisted || revision !== this.revision || last?.available === false) return this.unavailable();
     try {
       const key = PII_ENTITY_RECOGNIZER_SERVICE_NAME;
       const service = runtime.getService?.(key);
@@ -142,6 +145,7 @@ export class AlphaLocalPiiController {
   async setEnabled(enabled: boolean): Promise<LocalPiiStatus> {
     const saved = writePersistedEnabled(this.stateFile, enabled);
     if (!saved && enabled) return this.unavailable();
+    this.persisted = saved;
     this.enabled = enabled;
     this.chosen = true;
     const result = await this.applyChoice(enabled);

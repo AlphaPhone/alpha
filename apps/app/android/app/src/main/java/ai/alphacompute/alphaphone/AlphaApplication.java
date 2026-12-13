@@ -287,6 +287,7 @@ public final class AlphaApplication extends Application {
   if (widgets != null) {
    widgets.start();
    AlphaAgentService.onReady(overlay::onResidentReady);
+   AlphaAgentService.onReady(() -> AlphaLocalPiiChoice.ready(this));
    Runnable refresh = () -> { if (expiry != null) expiry.refresh(); };
    refresh.run();
    var actions = new IntentFilter(Intent.ACTION_USER_BACKGROUND);

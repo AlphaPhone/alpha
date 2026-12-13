@@ -3206,6 +3206,31 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     );
   });
 
+  // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+  it("applies the owner's offline choice before starting a saved detector and keeps it after restart", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-offline-pii-"));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const boot = async (pending?: string) => {
+      const { runtime, service, scrub } = piiRuntime();
+      const { plugin, localPii } = createAlphaAppsPlugin({
+        stateDirectory: dir, runtime: runtime as never,
+        environment: pending === undefined ? {} : { ALPHA_PENDING_LOCAL_PII: pending },
+      });
+      await plugin.init?.({}, runtime as never);
+      return { state: await localPii.status(), service, scrub };
+    };
+    expect((await boot("true")).state).toEqual({ enabled: true, loaded: true, available: true });
+    const disabled = await boot("false");
+    expect(disabled.state).toEqual({ enabled: false, loaded: false, available: true });
+    expect(disabled.service.setEnabled).not.toHaveBeenCalled();
+    expect(disabled.scrub).not.toHaveBeenCalled();
+    expect((await boot()).state).toEqual(disabled.state);
+    expect((await boot("unknown")).state).toEqual(disabled.state);
+    fs.rmSync(path.join(dir, "alpha-local-pii.json"));
+    fs.mkdirSync(path.join(dir, "alpha-local-pii.json"));
+    expect((await boot("false")).state.available).toBe(false);
+  });
+
   function piiRuntime() {
     let active = false;
     const detector = { modelType: "PII_SCRUB", provider: "eliza-local-inference", metadata: { local: true, displayModel: "nym-pii-multilingual-small" } };
