@@ -74,10 +74,7 @@ export const deviceClock = started(effect {
     if (tap.kind === "timer" && desired.some((item) => item.kind === "alarm" && item.ringing)) return
     const tab = tap.kind === "alarm" ? "Alarms" : "Timers"
     const selected = try view.get()
-    if (ClockView.canCloseSheet(selected)) {
-      if (!(try contained(view.send({ type: "closeSheet" }), "opening the notification over the Clock editor"))) return
-    }
-    if (selected.tab !== tab && !(try contained(view.send({ type: "selectTab", tab }), "opening the Clock notification tab"))) return
+    if (ClockView.canSelectTab(selected, tab) && !(try contained(view.send({ type: "selectTab", tab }), "opening the Clock notification tab"))) return
     if (target !== undefined && !target.ringing && target.at <= (try Clock.currentTimeMillis)) return
     if (target?.ringing === true) {
       const ringing = try view.get()

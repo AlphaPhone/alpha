@@ -102,6 +102,8 @@ pure def selectTab(s: ClockView, tab: Tab): ClockView = { ...s, tab: tab }
 
 ### One sheet opens at a time, and editing an alarm requires a positive alarm id
 
+An alert covering the sheet also blocks its dismissal controls.
+
 ```quint
 pure def validSheet(sheet: Sheet): bool = match sheet {
   | EditAlarm(e) => e.alarmId > 0
@@ -113,20 +115,28 @@ pure def canOpenSheet(s: ClockView, sheet: Sheet): bool =
 
 pure def openSheet(s: ClockView, sheet: Sheet): ClockView = { ...s, sheet: sheet }
 
-pure def canCloseSheet(s: ClockView): bool = s.sheet != NoSheet
+pure def hasAlert(alarmId: AlarmId, timerId: TimerId): bool = alarmId > 0 or timerId > 0
+
+pure def canCloseSheet(s: ClockView): bool =
+  s.sheet != NoSheet and not(hasAlert(s.ringingAlarm, s.ringingTimer))
 
 pure def closeSheet(s: ClockView): ClockView = { ...s, sheet: NoSheet }
 ```
 
 ### Back closes an open sheet before leaving Clock
 
+Back closes the visible sheet. While an alert covers it, Clock handles
+Back without changing the alert, the sheet or its tab.
+
 ```quint
 pure def canBack(s: ClockView): bool = s.sheet != NoSheet
 
-pure def back(s: ClockView): ClockView = { ...s, sheet: NoSheet }
+pure def back(s: ClockView): ClockView =
+  if (canCloseSheet(s)) closeSheet(s) else s
 
 pure def stepBackClosesSheet(before: ClockView, via: str, after: ClockView): bool =
-  via == "back" implies (before.sheet != NoSheet and after.sheet == NoSheet)
+  (via == "back" or via == "closeSheet") implies (before.sheet != NoSheet and
+    (if (hasAlert(before.ringingAlarm, before.ringingTimer)) after == before else after == { ...before, sheet: NoSheet }))
 ```
 
 ### An edit-alarm sheet always names a positive alarm id
@@ -178,8 +188,6 @@ pure def lawAlarmRingPriority(s: ClockView, alarmId: AlarmId, timerId: TimerId):
 ### Syncing ringing alerts updates playback and clears mute when a new ring starts or all rings end
 
 ```quint
-pure def hasAlert(alarmId: AlarmId, timerId: TimerId): bool = alarmId > 0 or timerId > 0
-
 pure def canSyncAlerts(s: ClockView, alarmId: AlarmId, timerId: TimerId): bool =
   alarmId >= 0 and timerId >= 0 and (alarmId != s.ringingAlarm or timerId != s.ringingTimer)
 
