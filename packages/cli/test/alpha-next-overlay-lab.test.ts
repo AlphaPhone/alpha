@@ -751,6 +751,57 @@ async function nativeRun(id: string, answer: (command: string) => string) {
   }
 }
 
+// spec/app/assistant/dock.md, "Story: Keep the app's screen while Ask Alpha rests"
+test("cold launch failures keep their cause separate from the keyboard verdict", async () => {
+  const prefix = "ai.alphacompute.native.";
+  const checks: string[] = [];
+  const starts: string[] = [];
+  let app = "";
+  const result = await nativeRun("keyboard-closed-on-launch", command => {
+    if (command.startsWith("pm list packages ")) return "package:" + command.split(" ").at(-1);
+    if (command.startsWith("am force-stop ")) { app = command.split(" ").at(-1) ?? ""; return ""; }
+    if (command.startsWith("am start -W ")) {
+      starts.push(app);
+      if (app === prefix + "camera") return "Status: timeout\nWaitTime: 10010\nComplete";
+      if (app === prefix + "reminders") return "Error: private details";
+      if (app === prefix + "messages") throw new Error("private shell output");
+      return "Status: ok";
+    }
+    if (command.includes("mCurrentFocus")) return "mCurrentFocus=Window{aa u0 " +
+      (app === prefix + "files" ? "private.other" : app) + "/.Activity}";
+    if (command.includes("mInputShown")) {
+      checks.push(app);
+      return "mInputShown=" + String(app === prefix + "calendar");
+    }
+    if (command === "input tap 40 4" || command === "input keyevent KEYCODE_HOME" || command === "dumpsys window windows") return "";
+    throw new Error("Unexpected command " + command);
+  });
+  expect(result.verdict).toBe("fail");
+  expect(result.evidence).toContain("camera launch timed out in Android after 10010 ms");
+  expect(result.evidence).toContain("reminders launch rejected by Android");
+  expect(result.evidence).toContain("messages launch command failed");
+  expect(result.evidence).toContain("files did not gain focus");
+  expect(result.evidence).toContain("keyboard opened with " + prefix + "calendar");
+  expect(result.evidence).not.toContain("private");
+  expect(starts).toEqual(PIXEL_NATIVE_SUITE_ENTRIES.filter(entry => entry.launcherActivity).map(entry => entry.applicationId));
+  const failed = ["camera", "reminders", "messages", "files"].map(name => prefix + name);
+  expect(checks).toEqual(starts.filter(pkg => !failed.includes(pkg)));
+});
+
+test("a failed Calendar launch is a setup issue only when the package is absent", async () => {
+  const calendar = "ai.alphacompute.native.calendar";
+  for (const present of [true, false]) {
+    const result = await nativeRun("calendar-dock-and-back", command => {
+      if (command === "input tap 40 4") return "";
+      if (command.startsWith("am start -W ")) return present ? "Status: timeout" : "Error: missing package";
+      if (command === "pm list packages " + calendar) return present ? "package:" + calendar : "";
+      throw new Error("Unexpected command " + command);
+    });
+    expect(result.verdict).toBe(present ? "fail" : "needs-setup");
+    expect(result.evidence).toContain(present ? "launch timed out" : "not installed");
+  }
+});
+
 test("a Files provider without a launcher opens its own picker and a wrong foreground still fails", async () => {
   const google = "com.google.android.documentsui";
   for (const replacement of [false, true]) {
@@ -1073,11 +1124,51 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   expect(draftDate.after(timeline("Wednesday, December 2, 2026"))).toBe(false);
   expect(draftDate.after(liveUi(calendar, emptyDraft + selected("Wednesday, December 2, 2026")))).toBe(true);
   expect(draftDate.after(liveUi(calendar, emptyDraft + selected("Thursday, December 3, 2026")))).toBe(false);
-  const photoScene = (timer: string) => liveUi("ai.alphacompute.native.camera", liveNode("Take photo") + liveNode("Switch camera")
-    + liveNode("Video") + liveNode("", 'content-desc="Timer: ' + timer + '"'));
+  const cameraButton = (label: string, enabled = true) => liveNode("",
+    'content-desc="' + label + '" enabled="' + String(enabled) + '" clickable="true"', "Button");
+  const shutter = cameraButton("Take photo");
+  const video = '<node class="android.view.View" content-desc="Video" clickable="true" enabled="true" bounds="[4,4][64,42]">'
+    + liveNode("Video", 'enabled="true" clickable="false"') + "</node>";
+  const cameraView = (controls: string) => liveUi("ai.alphacompute.native.camera", controls);
+  const photoScene = (setting: string, dual = true) => cameraView(shutter + video + (dual ? cameraButton("Switch camera") : "")
+    + (setting === "Off" ? cameraButton("Timer: Off")
+      : '<node class="android.widget.Button" content-desc="Timer: ' + setting + '" enabled="true" clickable="true" bounds="[1,2][80,34]">'
+        + liveNode(setting, 'enabled="true" clickable="false"') + "</node>"));
+  const timerCaption = (value: string) => '<node class="android.view.View" enabled="true" clickable="true" bounds="[1,2][80,34]">'
+    + '<node class="android.view.View" content-desc="Timer: 3s" enabled="true" clickable="false" bounds="[2,4][78,32]"/>'
+    + liveNode(value, 'enabled="true" clickable="false"') + liveNode("", 'enabled="true" clickable="false"', "Button") + "</node>";
+  const status = liveNode("Timer: 3s", 'enabled="true" clickable="false"');
+  const afterPress = (controls: string) => liveStep("camera-timer", 1).after(cameraView(shutter + video + controls));
+  expect(afterPress(timerCaption("3s") + status)).toBe(true);
+  expect(afterPress(timerCaption("3s"))).toBe(true);
+  expect(afterPress(timerCaption("10s") + status)).toBe(false);
+  expect(afterPress(status)).toBe(false);
+  expect(afterPress(timerCaption("3s") + cameraButton("Timer: 3s"))).toBe(false);
   expect(liveStep("camera-timer", 1).after(photoScene("3s"))).toBe(true);
   expect(liveStep("camera-timer", 1).after(photoScene("Off"))).toBe(false);
   expect(liveStep("camera-timer", 3).after(photoScene("Off"))).toBe(true);
+  const preview = liveJourneys.find((entry) => entry.id === "live-camera-preview");
+  const timer = liveJourneys.find((entry) => entry.id === "live-camera-timer");
+  expect(preview?.initial(photoScene("Off"))).toBe(true);
+  expect(preview?.initial(photoScene("Off", false))).toBe(false);
+  expect(liveStep("camera-preview").reply.test("Camera photo mode\nVisible controls include Video, Timer: Off.")).toBe(false);
+  expect(liveStep("camera-preview").after(photoScene("Off", false))).toBe(false);
+  expect(timer?.initial(photoScene("Off", false))).toBe(true);
+  expect(timer?.initial(photoScene("3s", false))).toBe(false);
+  for (const [step, setting] of ["Off", "3s", "10s", "Off"].entries()) {
+    expect(liveStep("camera-timer", step).after(photoScene(setting, false))).toBe(true);
+  }
+  const off = cameraButton("Timer: Off");
+  for (const controls of [
+    video + off, shutter + off, shutter + video, cameraButton("Take photo", false) + video + off,
+    shutter + video + cameraButton("Timer: Off", false), shutter + video + liveNode("Timer: Off"),
+    shutter + video + off + liveNode("No camera hardware detected on this device"),
+    ...["Cancel timer", "Cancel capture", "Start recording", "Stop recording", "Dismiss detected code"].map((label) =>
+      shutter + video + off + cameraButton(label)),
+  ]) {
+    expect(timer?.initial(cameraView(controls))).toBe(false);
+    expect(liveStep("camera-timer", 3).after(cameraView(controls))).toBe(false);
+  }
   const closeTrash = liveStep("notes-trash", 2);
   const trashSheet = (top: number) => {
     const content = liveNode("Close recently deleted") + liveNode("No recently deleted notes.").replace("[2,4][12,16]", "[20,55][175,78]");
