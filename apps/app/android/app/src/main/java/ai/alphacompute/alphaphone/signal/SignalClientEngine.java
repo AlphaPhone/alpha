@@ -86,14 +86,43 @@ import org.signal.libsignal.protocol.util.KeyHelper;
 public final class SignalClientEngine {
     private SignalClientEngine() {}
 
+    private enum ImportFailure {
+        METADATA, CDN_POINTER, CDN_TLS, CDN_TIMEOUT, CDN_DNS, CDN_AUTH, CDN_NOT_FOUND, CDN_LIMITED, CDN_HTTP,
+        CDN_DOWNLOAD, SIZE_LIMIT, DECRYPTION, PROTOBUF, LOCAL
+    }
+
+    private static ImportFailure downloadFailure(IOException error) {
+        if (error instanceof SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient.InvalidPointer) return ImportFailure.CDN_POINTER;
+        if (error instanceof SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient.DownloadLimit) return ImportFailure.SIZE_LIMIT;
+        if (error instanceof javax.net.ssl.SSLException) return ImportFailure.CDN_TLS;
+        if (error instanceof java.net.SocketTimeoutException) return ImportFailure.CDN_TIMEOUT;
+        if (error instanceof java.net.UnknownHostException) return ImportFailure.CDN_DNS;
+        if (error instanceof SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient.DownloadStatus http) {
+            return switch (http.status) {
+                case 401, 403 -> ImportFailure.CDN_AUTH;
+                case 404, 410 -> ImportFailure.CDN_NOT_FOUND;
+                case 429 -> ImportFailure.CDN_LIMITED;
+                default -> ImportFailure.CDN_HTTP;
+            };
+        }
+        return ImportFailure.CDN_DOWNLOAD;
+    }
+
     /** Runtime exception mapped directly to an HTTP status + error code on {@link AlphaSignalBridge}. */
     public static final class BridgeException extends Exception {
         public final int statusCode;
         public final String reasonPhrase;
         public final String code;
 
+        private final ImportFailure importFailure;
+
         public BridgeException(int statusCode, String reasonPhrase, String code, String message) {
+            this(statusCode, reasonPhrase, code, message, null);
+        }
+
+        private BridgeException(int statusCode, String reasonPhrase, String code, String message, ImportFailure failure) {
             super(message);
+            this.importFailure = failure;
             this.statusCode = statusCode;
             this.reasonPhrase = reasonPhrase;
             this.code = code;
@@ -321,7 +350,7 @@ public final class SignalClientEngine {
         // Injected media transports exercise local ingest and retrieval without connecting to Signal.
         LibSignalClientEngine(SignalEncryptedStore store, SignalAttachmentCdnClient cdnClient) {
             this(store, cdnClient, marker -> {
-                if (marker.endsWith(" " + SyncStage.IMPORT_FAILED)) Log.w(TAG, marker);
+                if (marker.contains(" " + SyncStage.IMPORT_FAILED + " ")) Log.w(TAG, marker);
                 else if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, marker);
             });
         }
@@ -1233,6 +1262,28 @@ public final class SignalClientEngine {
             );
         }
 
+        private void importFailed(SyncPart part, SignalProtoWire.AttachmentPointer blob, Exception error) {
+            ImportFailure reason = ImportFailure.LOCAL;
+            if (error instanceof IOException) {
+                reason = ImportFailure.PROTOBUF;
+            } else if (error instanceof BridgeException bridge) {
+                if (blob.key() == null || blob.key().length != SignalAttachmentCrypto.KEY_BYTES ||
+                    blob.digest() == null || blob.digest().length != SignalAttachmentCrypto.DIGEST_BYTES) {
+                    reason = ImportFailure.METADATA;
+                } else if (blob.size() > SignalAttachmentCrypto.MAX_DOWNLOAD_PLAINTEXT_BYTES) {
+                    reason = ImportFailure.SIZE_LIMIT;
+                } else if (bridge.importFailure != null) {
+                    reason = bridge.importFailure;
+                } else if ("ATTACHMENT_DECRYPT_FAILED".equals(bridge.code)) {
+                    reason = ImportFailure.DECRYPTION;
+                }
+            }
+            try {
+                syncTrace.accept("sync " + part.name() + " " + SyncStage.IMPORT_FAILED + " " + reason.name());
+            } catch (RuntimeException ignored) {
+            }
+        }
+
         private void ingestSyncedContactsBlobQuietly(
             SignalEncryptedStore.AccountState acct,
             SignalProtoWire.AttachmentPointer blob
@@ -1240,7 +1291,7 @@ public final class SignalClientEngine {
             try {
                 ingestSyncedContactsBlob(acct, blob);
             } catch (Exception failed) {
-                markSync(SyncPart.CONTACTS, SyncStage.IMPORT_FAILED);
+                importFailed(SyncPart.CONTACTS, blob, failed);
             }
         }
 
@@ -1251,7 +1302,7 @@ public final class SignalClientEngine {
             try {
                 ingestSyncedGroupsBlob(acct, blob);
             } catch (Exception failed) {
-                markSync(SyncPart.GROUPS, SyncStage.IMPORT_FAILED);
+                importFailed(SyncPart.GROUPS, blob, failed);
             }
         }
 
@@ -1449,7 +1500,8 @@ public final class SignalClientEngine {
                     502,
                     "Bad Gateway",
                     "ATTACHMENT_DOWNLOAD_FAILED",
-                    failed.getMessage() == null ? "Signal CDN download failed" : failed.getMessage()
+                    failed.getMessage() == null ? "Signal CDN download failed" : failed.getMessage(),
+                    downloadFailure(failed)
                 );
             }
             try {

@@ -353,8 +353,14 @@ public class SignalServiceProtoFieldsTest {
 
             List<String> downloadedKeys = new CopyOnWriteArrayList<>();
             CountDownLatch trustedDownloads = new CountDownLatch(2);
+            CountDownLatch failures = new CountDownLatch(4);
             SignalAttachmentCdnClient mockCdn = new SignalAttachmentCdnClient() {
-                @Override public byte[] download(int cdnNumber, String cdnKey, long cdnId, int maxBytes) {
+                @Override public byte[] download(int cdnNumber, String cdnKey, long cdnId, int maxBytes) throws IOException {
+                    if ("private-tls".equals(cdnKey)) throw new javax.net.ssl.SSLHandshakeException("private server details");
+                    if ("private-missing".equals(cdnKey)) {
+                        throw new SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient.DownloadStatus(404);
+                    }
+                    if ("private-corrupt".equals(cdnKey)) return new byte[80];
                     downloadedKeys.add(cdnKey);
                     if ("contacts-cdn-key-1".equals(cdnKey)) trustedDownloads.countDown();
                     return encrypted.ciphertext();
@@ -370,6 +376,7 @@ public class SignalServiceProtoFieldsTest {
                 event -> {
                     syncTrace.add(event);
                     if (event.equals("sync CONTACTS COMMITTED")) committed.countDown();
+                    if (event.startsWith("sync CONTACTS IMPORT_FAILED ")) failures.countDown();
                 });
             try {
                 int imported = engine.ingestSyncedContactsBlob(acct, decoded.syncContacts().blob());
@@ -456,6 +463,19 @@ public class SignalServiceProtoFieldsTest {
                 assertEquals(List.of("sync CONTACTS RECEIVED", "sync CONTACTS DECRYPTED",
                     "sync CONTACTS DECODED", "sync CONTACTS COMMITTED"), syncTrace);
                 assertEquals(List.of("contacts-cdn-key-1", "contacts-cdn-key-1"), List.copyOf(downloadedKeys));
+                syncTrace.clear();
+                for (String key : List.of("private-tls", "private-missing", "private-corrupt", "private-metadata")) {
+                    var damaged = new SignalProtoWire.AttachmentPointer(
+                        0L, key, 3, "application/octet-stream", encrypted.key(), encrypted.plaintextSize(),
+                        key.equals("private-metadata") ? null : encrypted.digest(), null, 0, 0, 0, null, 0L);
+                    engine.ingestDecodedContent(acct, contactsSyncContent(damaged), acct.aci(), null, key, 5L);
+                }
+                assertTrue(failures.await(10, TimeUnit.SECONDS));
+                assertEquals(List.of("sync CONTACTS IMPORT_FAILED CDN_TLS", "sync CONTACTS IMPORT_FAILED CDN_NOT_FOUND",
+                    "sync CONTACTS IMPORT_FAILED DECRYPTION", "sync CONTACTS IMPORT_FAILED METADATA"),
+                    syncTrace.stream().filter(marker -> !marker.endsWith(" RECEIVED")).toList());
+                assertTrue(store.matchesLinkedDevice(acct));
+
                 var replacement = new SignalEncryptedStore.AccountState(
                     acct.aci(), acct.pni(), acct.number(), acct.deviceId(), acct.deviceName(), "new link",
                     acct.profileKeyBase64(), acct.aciRegistrationId(), acct.pniRegistrationId(),

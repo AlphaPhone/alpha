@@ -404,6 +404,78 @@ class SignalAppTest {
         assertEquals("Verified", store.uiState.value.safetyNumberSheet?.state)
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun phoneSyncCooldownIsTemporaryAndNeverRetriesOrHidesAnEmptyListOrRealError() = runTest {
+        val fake = FakeSignalProbe().apply { state = "connected" }
+        var requests = 0
+        var status = 429
+        var code = "RATE_LIMITED"
+        var revision = 1
+        fake.intercept = { frame ->
+            when (frame.path.substringBefore('?')) {
+                "/api/signal/account/status" -> BrokerResponseFrame(
+                    frame.callId, 200,
+                    """{"auth":{"stage":"Authenticated","deviceId":2,"credentialRev":$revision},"profile":{"aci":"aci:test"}}""",
+                )
+                "/api/signal/account/chats" -> BrokerResponseFrame(frame.callId, 200, """{"chats":[]}""")
+                "/api/signal/account/sync" -> {
+                    requests++
+                    BrokerResponseFrame(frame.callId, status, """{"ok":false,"requested":false,"code":"$code","error":"Please wait."}""")
+                }
+                else -> null
+            }
+        }
+        val client = BinderResidentAgentClient(fake, "signal-cooldown")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client), linkedDeviceOnly = true)
+        store.refreshStatusAndData()
+        fun sync() = async(start = CoroutineStart.UNDISPATCHED) { store.syncFromPhone() }
+        val started = testScheduler.currentTime
+        val busy = sync()
+        assertTrue(store.uiState.value.syncCoolingDown)
+        assertFalse(store.uiState.value.canRequestSync)
+        assertFalse(store.uiState.value.syncingFromPhone)
+        assertFalse(store.syncFromPhone())
+        store.refreshStatusAndData(isBackgroundPoll = true)
+        assertTrue(store.uiState.value.chats.isEmpty())
+        assertNull(store.uiState.value.errorBanner)
+        assertFalse(store.uiState.value.statusMessage.isNullOrBlank())
+        assertFalse(busy.await())
+        assertEquals(3_000L, testScheduler.currentTime - started)
+        assertTrue(store.uiState.value.canRequestSync)
+        assertNull(store.uiState.value.statusMessage)
+        assertEquals(1, requests)
+
+        for ((http, reason) in listOf(429 to "OTHER", 503 to "RATE_LIMITED", 502 to "UNCONFIRMED")) {
+            status = http
+            code = reason
+            assertFalse(store.syncFromPhone())
+            assertEquals("Please wait.", store.uiState.value.errorBanner)
+            assertFalse(store.uiState.value.syncCoolingDown)
+        }
+        status = 429
+        code = "RATE_LIMITED"
+        val retired = sync()
+        assertEquals("Please wait.", store.uiState.value.errorBanner)
+        revision++
+        store.refreshStatusAndData()
+        assertNull(store.uiState.value.statusMessage)
+        assertTrue(store.uiState.value.canRequestSync)
+        kotlinx.coroutines.delay(1_000L)
+        val current = sync()
+        assertFalse(retired.await())
+        assertTrue(store.uiState.value.syncCoolingDown)
+        assertFalse(current.await())
+        assertEquals(6, requests)
+
+        val remote = SignalStore(SignalApiClient(client))
+        remote.refreshStatusAndData()
+        assertFalse(remote.syncFromPhone())
+        assertEquals("Please wait.", remote.uiState.value.errorBanner)
+        assertNull(remote.uiState.value.statusMessage)
+    }
+
     @Test
     fun phoneSyncRequiresForegroundAndConfirmationAndDropsRetiredReceipts() = runTest {
         val fake = FakeSignalProbe().apply { state = "connected" }
