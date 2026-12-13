@@ -182,6 +182,30 @@ class MessageDraftTest {
     }
 
     @Test
+    fun continueRetiresOnlyTheMatchingSourceAfterTheDestinationIsDurable() {
+        val target = DraftIdentity("owner", phone)
+        val handoff = NewChatHandoff("owner", 5L, target.target, "Keep this", "form-1")
+        assertNull(handoff.forConversation(DraftIdentity("other", phone), 5L))
+        assertNull(handoff.forConversation(DraftIdentity("owner", "+14155550111"), 5L))
+        assertNull(handoff.forConversation(target, 6L))
+        val accepted = requireNotNull(handoff.forConversation(target, 5L))
+        val writes = mutableListOf<Pair<DraftIdentity, MessageDraft>>()
+        fun observe(saved: MessageDraft) = accepted.retireIfSaved(saved) { id, change -> writes.add(id to change) }
+
+        observe(MessageDraft())
+        observe(MessageDraft("Keep this"))
+        observe(MessageDraft("Earlier text", revision = "saved"))
+        observe(MessageDraft("Keep this", revision = "carrier", pending = "pending"))
+        assertTrue(writes.isEmpty())
+        observe(MessageDraft("Keep this", revision = "committed"))
+        val (source, deletion) = writes.single()
+        assertEquals(DraftIdentity("owner", ""), source)
+        assertTrue(deletion.empty)
+        assertTrue(MessageDraft(revision = "form-1").replaceable(deletion.revision))
+        assertFalse(MessageDraft(revision = "form-2").replaceable(deletion.revision))
+    }
+
+    @Test
     fun newConversationRetainsAllFieldsAndCancellationRemovesThePayload() {
         val before = NewChatDraft("Alex", phone, "Line one\nLine two")
         val after = decodeNewDraft(before.encodeFields())

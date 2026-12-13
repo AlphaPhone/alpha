@@ -1195,6 +1195,14 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(city.after(current(liveNode("Paris options")))).toBe(false);
   expect(city.after(current(liveNode("London options")))).toBe(true);
   const clockReply = stableReply(step);
+  const options = liveStep("notes-trash", 0);
+  const change = stableReply(options);
+  const expired = (prompt: string) => liveAnswer(liveNode(prompt) + liveNode("I couldn’t start that action because the screen changed or expired."));
+  expect(change.observe(expired("Press New note"), idleSheet)).toBeUndefined();
+  expect(change.observe(expired(options.prompt), idleSheet)).toBeUndefined();
+  expect(change.observe(expired(options.prompt), overlayState("mode=SHEET turnInFlight=true"))).toBeUndefined();
+  expect(change.observe(expired(options.prompt), idleSheet)).toBeUndefined();
+  expect(() => change.observe(expired(options.prompt), idleSheet)).toThrow("No retry");
   const day = liveStep("calendar-events", 0);
   const reading = stableReply(day);
   const half = overlayState("mode=SHEET sheetDetent=HALF turnInFlight=false");

@@ -145,6 +145,7 @@ internal fun MessagesScreen(
     onStartChat: (name: String, phone: String, initialMessage: String) -> Boolean,
     onRequestPermissions: () -> Unit = {},
 ) {
+    var handoff by remember(uiState.draftOwner) { mutableStateOf<NewChatHandoff?>(null) }
     val activeThread = uiState.activeThread
     if (activeThread == null) {
         ConversationListScreen(
@@ -184,6 +185,7 @@ internal fun MessagesScreen(
             revision = uiState.draftRevision,
             owner = requireNotNull(uiState.draftOwner),
             visit = uiState.conversationVisit,
+            handoff = handoff,
             onRequestReplyDraft = onRequestReplyDraft,
             onDismissReplyDraftStatus = onDismissReplyDraftStatus,
             onDismissSendError = onDismissSendError,
@@ -202,6 +204,7 @@ internal fun MessagesScreen(
             onDraftChange = onNewChatDraftChange,
             onDismiss = { onNewChatDialogChange(false) },
             onCreate = onStartChat,
+            onTransfer = { handoff = it.handoff(draft, uiState.conversationVisit + 1) },
         )
     }
 }
@@ -585,6 +588,7 @@ private fun ConversationThreadScreen(
     revision: Long,
     owner: String,
     visit: Long,
+    handoff: NewChatHandoff?,
     attachmentVisit: MessageAttachmentVisit?,
     mounts: MessagesScreenMounts,
     hasSendSmsPermission: Boolean,
@@ -605,7 +609,7 @@ private fun ConversationThreadScreen(
     val view = LocalView.current
     val listState = rememberLazyListState()
     val carrier = rememberCarrierComposer(
-        thread, composerText, revision, owner, visit, canSend, onSubmitted, onComposerChange,
+        thread, composerText, revision, owner, visit, canSend, onSubmitted, onComposerChange, handoff,
     )
     val readLayout = remember(readVisit, view, listState) {
         readVisit?.let { ReadThreadLayout(it, view) { listState.layoutInfo.visibleItemsInfo.isNotEmpty() } }
@@ -1214,6 +1218,7 @@ private fun NewChatDialog(
     onDraftChange: (NewChatField, String) -> NewChatDraft?,
     onDismiss: () -> Unit,
     onCreate: (name: String, phone: String, initialMessage: String) -> Boolean,
+    onTransfer: (MessageDraftEditor) -> Unit,
 ) {
     val editor = rememberNewChatEditor(owner, draft, visible, onDraftChange)
     if (!visible) return
@@ -1260,7 +1265,7 @@ private fun NewChatDialog(
                 if (latestDraft === draft && editor.mayLeave(draft) &&
                     onCreate(draft.recipient, draft.phoneNumber, draft.message)
                 ) {
-                    editor.edit("", emptyList())
+                    if (draft.message.isBlank()) editor.edit("", emptyList()) else onTransfer(editor)
                 }
             },
             controlModifier = { field ->

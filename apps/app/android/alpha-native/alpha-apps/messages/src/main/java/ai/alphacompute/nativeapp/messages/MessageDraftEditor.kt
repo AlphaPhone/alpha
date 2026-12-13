@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.messages
 
 import android.content.Context
+import android.database.sqlite.SQLiteException
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -36,7 +37,28 @@ internal fun canLeaveNewChat(
 ): Boolean = ready && !failed && !conflict && latest != null && latest === saved &&
     latest.pending == null && latest.text == draft.encodeFields()
 
-internal class MessageDraftEditor(context: Context, val id: DraftIdentity) {
+/** The form stays recoverable until the opened conversation holds this exact text on disk. */
+internal class NewChatHandoff(
+    private val owner: String,
+    private val visit: Long,
+    private val target: String,
+    private val text: String,
+    private val revision: String,
+) {
+    fun forConversation(id: DraftIdentity, currentVisit: Long): NewChatHandoff? =
+        takeIf { currentVisit == visit && id.owner == owner && id.target == target && id.address.isNotBlank() }
+
+    fun retireIfSaved(saved: MessageDraft, clear: (DraftIdentity, MessageDraft) -> Unit) {
+        if (saved.revision == null || saved.pending != null || saved.text != text || text.isBlank()) return
+        clear(DraftIdentity(owner, ""), MessageDraft(revision = revision))
+    }
+}
+
+internal class MessageDraftEditor(
+    context: Context,
+    val id: DraftIdentity,
+    private var handoff: NewChatHandoff? = null,
+) {
     private val appContext = context.applicationContext
     private val repository = MessageDrafts.open(appContext)
     private var persisted = MessageDraft()
@@ -54,6 +76,27 @@ internal class MessageDraftEditor(context: Context, val id: DraftIdentity) {
     fun mayLeave(draft: NewChatDraft): Boolean = canLeaveNewChat(
         draft, latest, savedEdit, ready && !discarding, failure != null, conflict != null,
     )
+
+    fun handoff(draft: NewChatDraft, visit: Long): NewChatHandoff? {
+        if (id.address.isNotEmpty() || !mayLeave(draft)) return null
+        val revision = persisted.revision ?: return null
+        val address = draft.phoneNumber.ifBlank { draft.recipient }.trim()
+        if (CarrierSend.recipients(address) == null) return null
+        return NewChatHandoff(id.owner, visit, DraftIdentity(id.owner, address).target, draft.message.trim(), revision)
+    }
+
+    private fun retireSource() {
+        handoff?.retireIfSaved(persisted) { source, deletion ->
+            try {
+                repository.save(source, deletion, writePictures = false)
+                handoff = null
+            } catch (_: DraftConflict) {
+                handoff = null
+            } catch (_: SQLiteException) {
+                return@retireIfSaved
+            }
+        }
+    }
 
     suspend fun discardNewChat(): Boolean {
         if (!ready || discarding || conflict != null || latest?.pending != null) return false
@@ -86,6 +129,7 @@ internal class MessageDraftEditor(context: Context, val id: DraftIdentity) {
 
     suspend fun load(): MessageDraft? = MessageDrafts.writes.async {
         persisted = readDraft()
+        retireSource()
         latest = persisted
         persisted
     }.await().also { savedEdit = it }
@@ -102,6 +146,7 @@ internal class MessageDraftEditor(context: Context, val id: DraftIdentity) {
             val result = runCatching {
                 val revision = repository.save(id, next.copy(revision = persisted.revision), persisted.pictures != pictures)
                 persisted = next.copy(revision = revision)
+                retireSource()
             }
             val saved = if (result.exceptionOrNull() is DraftConflict) runCatching { readDraft() }.getOrNull() else null
             withContext(Dispatchers.Main) {
