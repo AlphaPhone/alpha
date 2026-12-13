@@ -3,7 +3,10 @@ package ai.alphacompute.nativeapp.clock
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import java.io.File
+import java.nio.file.Files
 import java.time.ZoneOffset
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,6 +20,10 @@ class ClockAgentSyncTest {
     fun accountItemsRemainReachableWithoutMixingOrModifyingMatchingDeviceIds() {
         val device = InMemoryClockPersistence()
         val account = InMemoryClockPersistence()
+        fun stored() = ClockAccountStorageSnapshot(
+            alarmIds = account.loadAlarms().mapTo(mutableSetOf()) { it.id },
+            timerIds = account.loadTimers().mapTo(mutableSetOf()) { it.id },
+        )
         val local = AlarmRecord("same", 6, 30)
         device.upsertAlarm(local)
         val remote = ClockRemoteSnapshot(
@@ -24,13 +31,13 @@ class ClockAgentSyncTest {
             alarms = emptyList(), world = emptyList(), deletedTimerIds = emptyList(), deletedAlarmIds = emptyList(),
             timers = listOf(ClockRemoteTimer("same", "", 60_000L, 30_000L, "paused", null, null, null, 1, 1L)),
         )
-        assertFalse(ClockStore.hasAccountItems(ClockTab.ALARMS, account, remote))
-        assertTrue(ClockStore.hasAccountItems(ClockTab.TIMER, account, remote))
-        assertFalse(ClockStore.hasAccountItems(ClockTab.TIMER, account, remote.copy(deletedTimerIds = listOf("same"))))
+        assertFalse(ClockStore.hasAccountItems(ClockTab.ALARMS, stored(), remote))
+        assertTrue(ClockStore.hasAccountItems(ClockTab.TIMER, stored(), remote))
+        assertFalse(ClockStore.hasAccountItems(ClockTab.TIMER, stored(), remote.copy(deletedTimerIds = listOf("same"))))
         assertTrue(account.loadTimers().isEmpty())
         val saved = local.copy(hour = 9)
         account.upsertAlarm(saved)
-        assertTrue(ClockStore.hasAccountItems(ClockTab.ALARMS, account, null))
+        assertTrue(ClockStore.hasAccountItems(ClockTab.ALARMS, stored(), null))
         assertEquals(listOf(local), device.loadAlarms())
         assertEquals(listOf(saved), account.loadAlarms())
     }
@@ -42,6 +49,147 @@ class ClockAgentSyncTest {
         assertFalse(clock.canBrowseClock(ClockTab.ALARMS))
         assertFalse(clock.copy(timerCreatorVisit = 4L).canBrowseClock(ClockTab.TIMER))
         assertFalse(clock.copy(cityPickerVisit = 4L).canBrowseClock(ClockTab.TIMER))
+    }
+
+    @Test
+    fun accountDiscoveryFailsOpenOnTransientResidentErrorsAndPropagatesCancellation() = runTest {
+        val emptyRemote = ClockRemoteSnapshot(
+            version = 1,
+            updatedAtMs = 1L,
+            alarms = emptyList(),
+            timers = emptyList(),
+            world = emptyList(),
+            deletedAlarmIds = emptyList(),
+            deletedTimerIds = emptyList(),
+        )
+        var storageReads = 0
+        assertTrue(
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.ALARMS,
+                hasResident = true,
+                fetchRemoteSnapshot = { null },
+                readStoredAccount = {
+                    storageReads += 1
+                    null
+                },
+            ),
+        )
+        assertTrue(
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.TIMER,
+                hasResident = true,
+                fetchRemoteSnapshot = { throw IllegalStateException("resident timeout") },
+                readStoredAccount = {
+                    storageReads += 1
+                    null
+                },
+            ),
+        )
+        assertEquals(0, storageReads)
+
+        var residentCancelled = false
+        try {
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.ALARMS,
+                hasResident = true,
+                fetchRemoteSnapshot = { throw CancellationException("scope cancelled") },
+                readStoredAccount = { null },
+            )
+        } catch (_: CancellationException) {
+            residentCancelled = true
+        }
+        assertTrue(residentCancelled)
+
+        var storageCancelled = false
+        try {
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.ALARMS,
+                hasResident = true,
+                fetchRemoteSnapshot = { emptyRemote },
+                readStoredAccount = { throw CancellationException("io cancelled") },
+            )
+        } catch (_: CancellationException) {
+            storageCancelled = true
+        }
+        assertTrue(storageCancelled)
+
+        assertTrue(
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.ALARMS,
+                hasResident = true,
+                fetchRemoteSnapshot = { emptyRemote },
+                readStoredAccount = { throw IllegalStateException("corrupt db") },
+            ),
+        )
+        assertFalse(
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.ALARMS,
+                hasResident = true,
+                fetchRemoteSnapshot = { emptyRemote },
+                readStoredAccount = { null },
+            ),
+        )
+        assertTrue(
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.ALARMS,
+                hasResident = true,
+                fetchRemoteSnapshot = { emptyRemote },
+                readStoredAccount = { ClockAccountStorageSnapshot(alarmIds = setOf("local-1")) },
+            ),
+        )
+        assertFalse(
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.ALARMS,
+                hasResident = true,
+                fetchRemoteSnapshot = { emptyRemote },
+                readStoredAccount = {
+                    ClockAccountStorageSnapshot(
+                        alarmIds = setOf("synced-1"),
+                        meta = mapOf("clock_synced_alarms" to """["synced-1"]"""),
+                    )
+                },
+            ),
+        )
+        assertFalse(
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.WORLD,
+                hasResident = false,
+                fetchRemoteSnapshot = { throw AssertionError("unexpected resident fetch") },
+                readStoredAccount = { null },
+            ),
+        )
+        assertTrue(
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.WORLD,
+                hasResident = false,
+                fetchRemoteSnapshot = { throw AssertionError("unexpected resident fetch") },
+                readStoredAccount = { ClockAccountStorageSnapshot(worldCityIds = setOf("tokyo")) },
+            ),
+        )
+    }
+
+    @Test
+    fun readOnlyAccountStorageProbeSkipsMissingFileWithoutCreatingIt() {
+        val dir = Files.createTempDirectory("alpha-clock-probe").toFile()
+        try {
+            val missing = File(dir, "alpha_clock_owner.db")
+            var openerCalls = 0
+            val result = readClockAccountStorageReadOnly(missing) {
+                openerCalls += 1
+                throw AssertionError("should not open missing database")
+            }
+            assertNull(result)
+            assertEquals(0, openerCalls)
+            assertFalse(missing.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun accountHeaderLabelIsShownOnlyInSecondaryAccountMode() {
+        assertNull(clockAccountHeaderLabel(accountActive = false))
+        assertEquals("Alpha Clock", clockAccountHeaderLabel(accountActive = true))
     }
 
     @Test

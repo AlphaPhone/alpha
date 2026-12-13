@@ -2466,29 +2466,61 @@ class ClockStore(
         private const val META_REMOTE_VERSION = "clock_remote_version"
         private const val META_SELECTED_TAB = "clock_selected_tab"
 
-        internal fun hasAccountItems(tab: ClockTab, db: ClockPersistence?, snapshot: ClockRemoteSnapshot?): Boolean {
-            fun pending(key: String) = ClockJsonCodec.decodeStringSet(db?.loadMeta(key))
+        internal fun hasAccountItems(
+            tab: ClockTab,
+            stored: ClockAccountStorageSnapshot?,
+            snapshot: ClockRemoteSnapshot?,
+        ): Boolean {
+            fun pending(key: String) = ClockJsonCodec.decodeStringSet(stored?.meta?.get(key))
             return when (tab) {
                 ClockTab.ALARMS -> {
                     val removed = pending(META_DEL_ALARMS) + snapshot?.deletedAlarmIds.orEmpty()
                     val synced = if (snapshot == null) emptySet() else pending(META_SYNCED_ALARMS)
                     snapshot?.alarms?.any { it.id !in removed } == true ||
-                        db?.loadAlarms()?.any { it.id !in removed && it.id !in synced } == true
+                        stored?.alarmIds?.any { it !in removed && it !in synced } == true
                 }
                 ClockTab.TIMER -> {
                     val removed = pending(META_DEL_TIMERS) + snapshot?.deletedTimerIds.orEmpty()
                     val synced = if (snapshot == null) emptySet() else pending(META_SYNCED_TIMERS)
                     snapshot?.timers?.any { it.id !in removed } == true ||
-                        db?.loadTimers()?.any { it.id !in removed && it.id !in synced } == true
+                        stored?.timerIds?.any { it !in removed && it !in synced } == true
                 }
-                ClockTab.WORLD -> db?.loadWorldCities()?.isNotEmpty() == true || snapshot?.let { remote ->
+                ClockTab.WORLD -> stored?.worldCityIds?.isNotEmpty() == true || snapshot?.let { remote ->
                     val removed = pending(META_DEL_WORLD)
                     remote.world.any { it.id !in removed }
                 } == true
                 ClockTab.STOPWATCH -> listOfNotNull(
-                    ClockJsonCodec.parseStopwatch(db?.loadMeta(META_STOPWATCH_STATE)), snapshot?.stopwatch,
+                    ClockJsonCodec.parseStopwatch(stored?.meta?.get(META_STOPWATCH_STATE)),
+                    snapshot?.stopwatch,
                 ).any { it.status == "running" || it.accumulatedMs > 0L || it.laps.isNotEmpty() }
             }
+        }
+
+        internal suspend fun discoverAccountItems(
+            tab: ClockTab,
+            hasResident: Boolean,
+            fetchRemoteSnapshot: suspend () -> ClockRemoteSnapshot?,
+            readStoredAccount: suspend () -> ClockAccountStorageSnapshot?,
+        ): Boolean {
+            val snapshot = if (hasResident) {
+                try {
+                    fetchRemoteSnapshot() ?: return true
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    return true
+                }
+            } else {
+                null
+            }
+            val stored = try {
+                readStoredAccount()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return true
+            }
+            return hasAccountItems(tab, stored, snapshot)
         }
     }
 }

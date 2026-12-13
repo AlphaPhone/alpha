@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import java.io.File
 
 object ClockDbSchema {
     const val DB_NAME = "alpha_clock.db"
@@ -94,6 +95,69 @@ object ClockDbSchema {
         return TimerStatus.entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) }
             ?: TimerStatus.IDLE
     }
+}
+
+internal data class ClockAccountStorageSnapshot(
+    val alarmIds: Set<String> = emptySet(),
+    val timerIds: Set<String> = emptySet(),
+    val worldCityIds: Set<String> = emptySet(),
+    val meta: Map<String, String> = emptyMap(),
+)
+
+/** Probe existing owner storage strictly read-only without creating a database or running migrations. */
+internal fun readClockAccountStorageReadOnly(context: Context, ownerScope: String): ClockAccountStorageSnapshot? {
+    val name = ai.alphacompute.nativeapp.common.ipc.alertDatabaseName(ClockDbSchema.DB_NAME, ownerScope)
+    return readClockAccountStorageReadOnly(context.getDatabasePath(name))
+}
+
+internal fun readClockAccountStorageReadOnly(
+    file: File,
+    openReadOnly: (File) -> SQLiteDatabase = { target ->
+        SQLiteDatabase.openDatabase(target.path, null, SQLiteDatabase.OPEN_READONLY, { _ -> })
+    },
+): ClockAccountStorageSnapshot? {
+    if (!file.isFile) return null
+    return openReadOnly(file).use { db ->
+        readClockAccountStorage(db)
+    }
+}
+
+internal fun readClockAccountStorage(db: SQLiteDatabase): ClockAccountStorageSnapshot {
+    val tables = mutableSetOf<String>()
+    db.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table'", null).use { cursor ->
+        while (cursor.moveToNext()) {
+            cursor.getString(0)?.let(tables::add)
+        }
+    }
+    fun readIds(table: String): Set<String> {
+        if (table !in tables) return emptySet()
+        val ids = mutableSetOf<String>()
+        db.rawQuery("SELECT ${ClockDbSchema.COL_ID} FROM $table", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                cursor.getString(0)?.let(ids::add)
+            }
+        }
+        return ids
+    }
+    val meta = mutableMapOf<String, String>()
+    if (ClockDbSchema.TABLE_SYNC_META in tables) {
+        db.rawQuery(
+            "SELECT ${ClockDbSchema.COL_META_KEY}, ${ClockDbSchema.COL_META_VALUE} FROM ${ClockDbSchema.TABLE_SYNC_META}",
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val key = cursor.getString(0)
+                val value = cursor.getString(1)
+                if (key != null && value != null) meta[key] = value
+            }
+        }
+    }
+    return ClockAccountStorageSnapshot(
+        alarmIds = readIds(ClockDbSchema.TABLE_ALARMS),
+        timerIds = readIds(ClockDbSchema.TABLE_TIMERS),
+        worldCityIds = readIds(ClockDbSchema.TABLE_WORLD_CITIES),
+        meta = meta,
+    )
 }
 
 class AlphaClockDatabase(context: Context, ownerScope: String? = null) : SQLiteOpenHelper(

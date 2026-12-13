@@ -42,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import android.content.pm.PackageManager
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -260,25 +259,17 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                 fun current() = this@ClockActivity.store === store && isActivityResumed &&
                     available == brokerProbe.alertSession.value && store.uiState.value.canBrowseClock(tab)
                 if (!current()) return@LaunchedEffect
-                val snapshot = try {
-                    client?.fetchSnapshot()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    null
-                }
-                if (!current()) return@LaunchedEffect
-                val present = withContext(Dispatchers.IO) {
-                    try {
-                        AlphaClockDatabase(applicationContext, available.ownerScope).use { helper ->
-                            val stored = helper.databaseName?.takeIf { getDatabasePath(it).isFile }
-                                ?.let { SqliteClockPersistence(helper) }
-                            ClockStore.hasAccountItems(tab, stored, snapshot)
+                val present = ClockStore.discoverAccountItems(
+                    tab = tab,
+                    hasResident = client != null,
+                    fetchRemoteSnapshot = { client?.fetchSnapshot() },
+                    readStoredAccount = {
+                        if (!current()) null
+                        else withContext(Dispatchers.IO) {
+                            readClockAccountStorageReadOnly(applicationContext, available.ownerScope)
                         }
-                    } catch (_: android.database.SQLException) {
-                        ClockStore.hasAccountItems(tab, null, snapshot)
-                    }
-                }
+                    },
+                )
                 if (!current()) return@LaunchedEffect
                 accountItems = present
             }
@@ -316,6 +307,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                         { navigate(available) }
                     } else null,
                     onBackToClock = if (source != null && browsing) ({ navigate(null) }) else null,
+                    accountActive = source != null,
                     privateRing = source != null,
                     onSelectTab = store::selectTab,
                     onNewAlarm = { store.openNewAlarmDraft() },

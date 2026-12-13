@@ -321,6 +321,9 @@ private val OgTabOrder: List<ClockTab> = listOf(
 )
 
 
+internal fun clockAccountHeaderLabel(accountActive: Boolean): String? =
+    if (accountActive) "Alpha Clock" else null
+
 @Composable
 internal fun ClockScreen(
     uiState: ClockUiState,
@@ -367,6 +370,7 @@ internal fun ClockScreen(
     onDismissStatusBanner: () -> Unit,
     onOpenAccount: (() -> Unit)? = null,
     onBackToClock: (() -> Unit)? = null,
+    accountActive: Boolean = false,
     privateRing: Boolean = false,
 ) {
     val palette = rememberOgClockPalette()
@@ -439,6 +443,7 @@ internal fun ClockScreen(
                 onOpenExactAlarmSettings = onOpenExactAlarmSettings,
                 onOpenAccount = onOpenAccount,
                 onBackToClock = onBackToClock,
+                accountActive = accountActive,
             )
 
             if (alarmDraft != null) {
@@ -545,6 +550,7 @@ private fun ClockMainShell(
     onOpenExactAlarmSettings: () -> Unit,
     onOpenAccount: (() -> Unit)?,
     onBackToClock: (() -> Unit)?,
+    accountActive: Boolean,
 ) {
     Scaffold(
         containerColor = palette.background,
@@ -579,15 +585,37 @@ private fun ClockMainShell(
                 ClockAccessRow(palette, "Exact alarms off", "Open settings", onOpenExactAlarmSettings)
             }
 
+            clockAccountHeaderLabel(accountActive)?.let { sourceLabel ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 4.dp, end = 16.dp, top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    IconButton(
+                        onClick = { onBackToClock?.invoke() },
+                        enabled = onBackToClock != null,
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                            contentDescription = "Back to Clock",
+                            tint = palette.foreground,
+                        )
+                    }
+                    Text(
+                        text = sourceLabel,
+                        color = palette.mutedForeground,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (onBackToClock != null) {
-                    IconButton(onClick = onBackToClock) {
-                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "Back to Clock")
-                    }
-                }
                 BoxWithConstraints(Modifier.weight(1f)) {
                     val scale = LocalDensity.current.fontScale
                     OgClockTabsBar(
