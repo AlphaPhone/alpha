@@ -391,15 +391,10 @@ public final class AlphaHeadlessWidgetSync {
         ItemSummary reminders = day || brief ? parseItems(remindersJson, true) : null;
         if (!isServing.getAsBoolean()) return NO_UPDATES;
         if (cloudMail != null && !mailbox.current()) cloudMail = null;
-        if (day && (!zone.equals(ZoneId.systemDefault())
-            || !today.equals(Instant.ofEpochMilli(clockMs.getAsLong()).atZone(zone).toLocalDate()))) {
-            calendarJson = null;
-            triggerSyncAsync();
-        }
         synchronized (publication) {
             if (revision != requested || AgentService.channel().policy().servingEpoch() != epoch) return NO_UPDATES;
             return new SyncReport(
-                day && requestedDay == dayRevision && updateDayWidget(calendarJson, reminders),
+                day && requestedDay == dayRevision && updateDayWidget(calendarJson, reminders, today, zone),
                 brief && updateBriefWidget(notesJson, reminders),
                 comms && requestedComms == commsRevision && updateCommsWidget(slackSummary, telegramJson, signalJson, smsUnread),
                 mail && requestedMail == mailRevision && updateMailWidget(cloudMail),
@@ -414,8 +409,14 @@ public final class AlphaHeadlessWidgetSync {
             + "&timeZone=" + encodeQueryValue(zone.getId());
     }
 
-    private boolean updateDayWidget(JSONObject calendarJson, ItemSummary reminders) {
-        CalendarSummary calendar = readCalendar(calendarJson, clockMs.getAsLong(), ZoneId.systemDefault());
+    private boolean updateDayWidget(JSONObject calendarJson, ItemSummary reminders, LocalDate day, ZoneId zone) {
+        long now = clockMs.getAsLong();
+        if (!zone.equals(ZoneId.systemDefault()) || !day.equals(Instant.ofEpochMilli(now).atZone(zone).toLocalDate())) {
+            AlphaDayWidgetProvider.updateSummary(appContext, null, null);
+            queueSync(AlphaDayWidgetProvider.class, dayQueued);
+            return false;
+        }
+        CalendarSummary calendar = readCalendar(calendarJson, now, zone);
         EventSummary next = calendar.next();
         boolean complete = calendar.complete() && reminders.complete();
         String title;
