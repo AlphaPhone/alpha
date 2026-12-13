@@ -150,6 +150,12 @@ pure def alwaysEveryPageShownIsAdmitted(s: Settings): bool = admitted(s, s.page)
 
 ### A row opens only an admitted page that hangs from the page showing, at its top
 
+In the launcher's General page, the owner can ask Alpha to press Carrier & SIM
+setup by its title. On a phone, the same goes for Wi-Fi, Bluetooth and Mobile
+data. The titles stay the same as the readings change. Each press takes the
+same route as a tap, including the handoff to Android for those three rows.
+Carrier identifiers stay private.
+
 On the standalone phone, Ask Alpha can use the Privacy row in Settings and
 the Permissions row in Privacy. In Privacy it can describe the fixed page
 title and use Back to Settings. Each press reports the page actually shown,

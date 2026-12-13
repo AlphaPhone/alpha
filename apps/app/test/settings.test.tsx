@@ -29,6 +29,7 @@ import { accountShelfSnapshot, googleAccessKey } from "../src/account/bridge.vib
 import { accountRuntime } from "../src/account/index.tsx";
 import { executeMedia } from "../src/assistant/media-executors.ts";
 import assistant from "../src/assistant/index.tsx";
+import { screenAction, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import home from "../src/home/index.tsx";
 import { Agent } from "../src/platform/index.vibe";
@@ -77,6 +78,20 @@ const tap = (title: string) => drawn(() => {
 });
 
 const page = (alpha: Awaited<ReturnType<typeof open>>["alpha"]) => alpha.runtime.runPromise(Pages.Machine.use((pages) => pages.get())).then((state) => state.page);
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/settings/index.md, "A row opens only an admitted page that hangs from the page showing, at its top"
+async function pressInGeneral(alpha: Awaited<ReturnType<typeof open>>["alpha"], label: string) {
+  const chat = assistant.runtime(alpha);
+  await until(alpha, chat, Conversation, (state) => state.observing && state.context.section === "General");
+  const { context, observing } = await chat.runPromise(Conversation.use((conversation) => conversation.get()));
+  const words = `Press ${label}`;
+  const visit = screenVisit(screenShown("settings", context.revision, context.sensitive, observing, false, words), words);
+  await drawn(async () => {
+    const receipt = chat.runPromise(screenAction({ type: "screen_press", label }, () => Promise.resolve(true), false, visit));
+    await later(alpha, 150);
+    expect(await receipt).toEqual({ kind: "applied" });
+  });
+}
 
 /** Back closes the Account sheet onto the top of Settings. */
 async function backFromAccount(alpha: Awaited<ReturnType<typeof open>>["alpha"]) {
@@ -627,7 +642,7 @@ describe("Settings", () => {
 
   describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone) => {
     it("Change what only Android can change (spec/app/settings/android.md, \"Story: Change what only Android can change\")", async () => {
-      const { alpha, machines, world } = await settingsOpen({ ...scene(), phone });
+      const { alpha, machines, world } = await settingsOpen({ ...scene(), phone }, "assistant");
       await until(alpha, machines, Facts.Machine, (state) => state.read.read.status === "Loaded");
       expect(Boolean(button("Refresh"))).toBe(phone);
       await press("General");
@@ -635,11 +650,13 @@ describe("Settings", () => {
       // spec/app/settings/android.md, "Each Android page is offered on the Settings page it belongs to": only on a phone does General offer Wi-Fi.
       if (!phone) return void expect(titled("Wi-Fi")).toBeUndefined();
       // spec/app/settings/android.md, "Android says whether it opened that page, a nearby one, or none"
-      await tap("Wi-Fi");
+      await pressInGeneral(alpha, "Wi-Fi");
       await until(alpha, machines, Android.Machine, (s) => s.start.read.status !== "Loading");
       const exactly = await machines.runPromise(Android.Machine.use((android) => android.get()));
       expect(exactly.told).toBe("Silent");
-      await tap("Mobile data");
+      await pressInGeneral(alpha, "Bluetooth");
+      await until(alpha, machines, Android.Machine, (s) => s.target === "BluetoothDevices" && s.start.read.status === "Loaded");
+      await pressInGeneral(alpha, "Mobile data");
       await until(alpha, machines, Android.Machine, (s) => s.told === "SaidNearby");
       // spec/app/settings/android.md, "Alpha's alert, permission and photo pages open for Alpha itself, never for another app, and a channel's page names its channel"
       await tap("Notifications");
@@ -647,7 +664,7 @@ describe("Settings", () => {
       await until(alpha, machines, Android.Machine, (s) => s.target === "AlphaAlerts" && s.start.read.status === "Loaded");
       await tap("Reminders");
       await until(alpha, machines, Android.Machine, (s) => s.target === "AlertChannel" && s.start.read.status === "Loaded");
-      expect(world.settings.opened).toEqual(["wifi", "mobile", "notifications", "channel opaque-reminders"]);
+      expect(world.settings.opened).toEqual(["wifi", "bluetooth", "mobile", "notifications", "channel opaque-reminders"]);
     });
   });
 
@@ -1351,13 +1368,13 @@ describe("Settings", () => {
   });
 
   it('Shows Carrier setup guidance on the web without exposing phone identifiers (spec/app/settings/index.md, "The carrier identifiers and Phone are sensitive screens, only on a phone")', async () => {
-    const { alpha } = await open(scene());
+    const { alpha } = await open(scene(), "assistant");
     await press("Settings");
     await press("General");
     expect(button("Wi-Fi")).toBeUndefined();
     expect(button("Default apps in Android")).toBeUndefined();
     await drawn(() => titled("Carrier & SIM setup")?.focus());
-    await tap("Carrier & SIM setup");
+    await pressInGeneral(alpha, "Carrier & SIM setup");
     await vi.waitFor(() => expect(document.body.textContent).toContain("Available only on an Android phone"));
     expect(await page(alpha)).toBe("CarrierInfoPage");
     expect(button("Show identifiers")).toBeUndefined();
