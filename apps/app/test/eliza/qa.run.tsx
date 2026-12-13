@@ -970,9 +970,9 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
       const relay = heard.slice(mark).filter((item) => item.path === "/api/client-devices/maps-navigation" && item.status === 200);
       const results = relay.map(({ asked }) => answeredOr(asked)).filter((row) =>
         typeof row === "object" && row !== null && "phase" in row && row.phase === "result");
-      expect(relay.map(answeredJson)).toContainEqual(expect.objectContaining({
-        request: expect.objectContaining({ operation: { kind: "stop" } }),
-      }));
+      const commands = relay.map(answeredJson).filter((row) =>
+        typeof row === "object" && row !== null && "request" in row && row.request !== null);
+      expect(commands).toMatchObject([{ request: { operation: { kind: "stop" } } }]);
       expect(results).toMatchObject([startFirst ? { status: { state: "stopped" } } :
         { failed: { code: "MAPS_DEVICE_UNAVAILABLE", message: "No guidance is running to stop." } }]);
       const preview = await routePreview(page);
