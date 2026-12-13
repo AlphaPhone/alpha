@@ -1576,31 +1576,31 @@ internal fun AssistSheetInlineSearchBar(
                 modifier = Modifier.size(16.dp),
             )
             Column(Modifier.weight(1f)) {
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = tokens.ink),
-                    cursorBrush = SolidColor(tokens.alphaBlue),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { if (matchCount > 0) onNext() }),
-                    decorationBox = { field ->
-                        Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
-                            if (query.isEmpty()) {
-                                Text(
-                                    text = "Search messages...",
-                                    modifier = Modifier.clearAndSetSemantics {},
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = tokens.muted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            field()
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth().ownerTextField("Search messages"),
-                )
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = "Search messages...",
+                            modifier = Modifier.clearAndSetSemantics {},
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = tokens.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = tokens.ink),
+                        cursorBrush = SolidColor(tokens.accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { if (matchCount > 0) onNext() }),
+                        decorationBox = { field ->
+                            Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) { field() }
+                        },
+                        modifier = Modifier.fillMaxWidth().ownerTextField("Search messages"),
+                    )
+                }
                 if (query.isNotBlank()) {
                     Text(
                         text = if (matchCount == 0) "0 of 0" else "${activeIndex + 1} of $matchCount",

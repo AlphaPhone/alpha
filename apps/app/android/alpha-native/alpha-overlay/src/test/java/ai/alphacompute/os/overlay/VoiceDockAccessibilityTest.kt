@@ -39,6 +39,7 @@ class VoiceDockAccessibilityTest {
             controller.get().setContentView(screen)
             screen.setContent {
                 Column(Modifier.padding(horizontal = 16.dp)) {
+                    AssistSheetInlineSearchBar("", 0, 0, {}, {}, {}, {})
                     AssistSheetInlineSearchBar("Orchid", 2, 1, {}, {}, {}, {})
                 }
             }
@@ -50,9 +51,13 @@ class VoiceDockAccessibilityTest {
                 screen.layout(0, 0, width, 180)
                 val nodes = (screen.getChildAt(0) as ViewRootForTest).semanticsOwner.rootSemanticsNode.walk()
                 val labels = listOf("Search messages", "Previous match", "Next match", "Close search")
-                val bounds = labels.map { name -> nodes.single { it.label() == name }.touchBoundsInRoot }
+                val editors = nodes.filter { it.label() == "Search messages" }
+                assertEquals(2, editors.size)
+                editors.forEach { assertTrue(it.config.getOrNull(SemanticsActions.SetText) != null) }
+                val bounds = labels.flatMap { name -> nodes.filter { it.label() == name }.map { it.touchBoundsInRoot } }
+                assertEquals(8, bounds.size)
                 bounds.forEachIndexed { i, box ->
-                    assertTrue("$width ${labels[i]} $box", box.width >= 48 && box.height >= 48)
+                    assertTrue("$width ${labels[i / 2]} $box", box.width >= 48 && box.height >= 48)
                     assertTrue(bounds.take(i).none { it.overlaps(box) })
                 }
                 val count = nodes.single { it.config.getOrNull(SemanticsProperties.LiveRegion) == LiveRegionMode.Polite }
