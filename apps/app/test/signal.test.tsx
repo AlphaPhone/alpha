@@ -60,6 +60,7 @@ interface FakeSignalState {
   pinStatus: SignalPinStatus;
   proposal: SignalProposal | undefined;
   readonly searched: string[];
+  readonly readMarks: Array<{ readonly chat: string; readonly upTo: number }>;
   readonly sent: Array<{ readonly chat: string; readonly text: string; readonly replyTo?: number; readonly attachmentIds?: readonly string[] }>;
   readonly reacted: Array<{ readonly chat: string; readonly message: number; readonly emoji: string }>;
   readonly edited: Array<{ readonly chat: string; readonly message: number; readonly text: string }>;
@@ -273,6 +274,7 @@ function createFakeSignalState(now: number, authenticated = false, mode: "Primar
     pinStatus: { pinSet: true, regLock: true },
     proposal: undefined,
     searched: [],
+    readMarks: [],
     sent: [],
     reacted: [],
     edited: [],
@@ -787,6 +789,7 @@ function signalFakeRoutes(state: FakeSignalState, now: () => number, enableSse =
       if (request.method === "POST" && sub === "read") {
         const chat = String(body.chat);
         const upTo = Number(body.upTo ?? 0);
+        state.readMarks.push({ chat, upTo });
         state.chats = state.chats.map((c) => (c.chat === chat ? { ...c, unread: 0 } : c));
         return Response.json({ chat, unread: 0, readUpTo: upTo });
       }
@@ -1004,6 +1007,23 @@ async function openSignalApp(
 }
 
 describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"; spec/app/signal/index.md, "Story: Protect the local Signal bridge and agent send proposals"; spec/app/signal/index.md, "Story: Open Signal from its notice"; spec/app/signal/index.md, "Story: Shield sensitive Signal setup, companion linking and safety surfaces on the phone"; spec/app/signal/index.md, "Story: Share bounded Signal context with Ask Alpha only on non-sensitive authenticated views")', () => {
+  it("marks only listed, accepted Signal chats through a message belonging to that row", async () => {
+    const now = 1_700_000_100_000;
+    const state = createFakeSignalState(now, true);
+    state.chats.push(
+      makeChat("aci:no-preview", "Missing preview", { unread: 1 }),
+      makeChat("aci:wrong", "Wrong preview", { unread: 2, lastMessage: makeMsg(9, "aci:other", "Other") }),
+      makeChat("aci:archived", "Archived", { unread: 1, archived: true, lastMessage: makeMsg(5, "aci:archived", "Old") }),
+      makeChat("aci:pending", "Pending", { unread: 1, requestState: "PendingRequest", lastMessage: makeMsg(6, "aci:pending", "Hello") }),
+    );
+    await openSignalApp(state, now);
+    await vi.waitFor(() => expect(shownText()).toContain("Missing preview"));
+    await choose("Signal options", "Mark listed chats read");
+    await vi.waitFor(() => expect(state.readMarks).toHaveLength(1));
+    await vi.waitFor(() => expect(shownText()).toContain("Couldn't mark some listed chats as read."));
+    expect(state.readMarks).toEqual([{ chat: "aci:maya", upTo: 2 }]);
+  });
+
   it("handles 404 absence, renders a jargon-free sensitive onboarding hub, and completes 4-step primary registration", async () => {
     const state = createFakeSignalState(1_700_000_100_000, false);
     state.served = false;

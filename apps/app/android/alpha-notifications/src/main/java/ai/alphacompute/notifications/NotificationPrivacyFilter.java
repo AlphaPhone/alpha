@@ -107,19 +107,28 @@ public final class NotificationPrivacyFilter {
     private static final Pattern GROUPED_OTP_PATTERN = Pattern.compile(
             "(?<![0-9a-zA-Z])[0-9](?:[ -]?[0-9]){3,7}(?![0-9a-zA-Z])");
 
+    private static final String OTP_LABEL =
+            "(?:(?:otp|2fa|mfa|totp)(?:\\s+code)?|passcode|(?:verification|security|login|"
+                    + "sign[-\\s]?in|auth(?:entication)?|confirm(?:ation)?|access|recovery|backup|one[-\\s]?time)\\s+code)";
+
     private static final Pattern OTP_CONTEXT_PATTERN = Pattern.compile(
-            "(?i)\\b(otp|2fa|mfa|totp|one[-\\s]?time|passcode|verification\\s+code|"
-                    + "security\\s+code|login\\s+code|sign[-\\s]?in\\s+code|auth(?:entication)?\\s+code|"
-                    + "confirm(?:ation)?\\s+code|access\\s+code|recovery\\s+code|backup\\s+code|"
+            "(?i)\\b(?:" + OTP_LABEL + "|one[-\\s]?time|"
                     + "do\\s+not\\s+share\\s+(?:this|your)\\s+code|"
                     + "enter\\s+(?:this|the)\\s+code|verify\\s+your\\s+(?:account|login|identity|phone|email|number|device))\\b");
 
+    private static final String MIXED_OTP =
+            "(?=[a-z-]{0,12}[0-9])(?=[0-9-]{0,12}[a-z])[a-z0-9](?:-?[a-z0-9]){3,11}";
+
     private static final Pattern OTP_DIRECT_PHRASE_PATTERN = Pattern.compile(
             "(?i)(?:(?-i:\\bG-\\d{6}\\b)|"
+                    + "\\b(?:" + OTP_LABEL + "|your\\s+code)\\b(?:\\s+is\\b)?[\\s:=#-]+"
+                    + "(?:(?:please\\s+)?(?:enter|use)\\s+(?:(?:the\\s+)?code[\\s:=#-]+)?)?" + MIXED_OTP + "\\b|"
+                    + "\\b" + MIXED_OTP + "\\s+is\\s+your\\s+(?:" + OTP_LABEL + "|code)\\b|"
                     + "<#>\\s+.*?(?:(?:[A-Za-z]-)?\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4})|"
-                    + "\\byour\\s+(?:(?!(?:zip|postal|area|promo|coupon|discount|referral|voucher|gift|dress|source|error|status|exit|country|dialing|bar|qr)\\b)[a-z0-9]+\\s+){0,2}code\\s*(?:is\\s*:?|[:])\\s*(?:[a-z]-)?(?:\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4})\\b|"
-                    + "(?:^|[^0-9a-z])(?:[a-z]-)?(?:\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4})\\s+is\\s+your\\s+(?:(?!(?:zip|postal|area|promo|coupon|discount|referral|voucher|gift|dress|source|error|status|exit|country|dialing|bar|qr)\\b)[a-z0-9]+\\s+){0,2}code\\b|"
-                    + "\\b(?:use|enter)\\s+(?:code\\s+)?(?:[a-z]-)?(?:\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4})\\s+(?:to\\s+(?:sign[-\\s]?in|log[-\\s]?in|verify|confirm|authenticate)|as\\s+your\\b)|"
+                    + "\\byour\\s+(?:(?!(?:zip|postal|area|promo|coupon|discount|tracking|referral|voucher|gift|dress|source|error|status|exit|country|dialing|bar|qr)\\b)[a-z0-9]+\\s+){0,2}code\\s*(?:is\\s*:?|[:])\\s*(?:[a-z]-)?(?:\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4})\\b|"
+                    + "(?:^|[^0-9a-z])(?:[a-z]-)?(?:\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4})\\s+is\\s+your\\s+(?:(?!(?:zip|postal|area|promo|coupon|discount|tracking|referral|voucher|gift|dress|source|error|status|exit|country|dialing|bar|qr)\\b)[a-z0-9]+\\s+){0,2}code\\b|"
+                    + "\\b(?:use|enter)\\s+(?:code\\s+)?(?:" + MIXED_OTP
+                    + "|(?:[a-z]-)?(?:\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4}))\\s+(?:to\\s+(?:sign[-\\s]?in|log[-\\s]?in|verify|confirm|authenticate)|as\\s+your\\b)|"
                     + "\\b(?:one[-\\s]?time\\s+pin|(?:your\\s+)?pin\\s*(?:is\\s*:?|[:])\\s*\\d{4,8})\\b)");
 
     private static final Pattern PAIRING_URI_PATTERN = Pattern.compile(

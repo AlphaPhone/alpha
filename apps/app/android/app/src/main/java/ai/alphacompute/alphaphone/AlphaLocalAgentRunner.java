@@ -189,7 +189,9 @@ public final class AlphaLocalAgentRunner {
   }
 
   boolean exhausted() {
-    return status.phase() == Phase.FAILED && restartAttempt >= RESTART_DELAYS_MS.length;
+    Status current = status;
+    return current.phase() == Phase.FAILED
+        && ("payload".equals(current.failure()) || restartAttempt >= RESTART_DELAYS_MS.length);
   }
 
   /** Returns the active launch mode ({@code own-key} or {@code local}) owned by this runner. */
@@ -489,7 +491,7 @@ public final class AlphaLocalAgentRunner {
       }
       prepared = AlphaDevBuild.agent(appContext, ((PayloadCheck.Ready) check).payload());
     } catch (IOException | PackageManager.NameNotFoundException failed) {
-      failLocked(epoch, "payload", "The agent runtime could not be verified: " + failed.getMessage());
+      failOrScheduleRestartLocked(epoch, "payload", "The agent runtime could not be verified: " + failed.getMessage());
       return;
     }
 
@@ -946,19 +948,21 @@ public final class AlphaLocalAgentRunner {
     }
     AgentSocketClient.Result result = answer.get();
     if (result == null) return new HealthPolicy.Unanswered(alive.getAsBoolean(), connected.get());
-    HealthPolicy.HealthBody body;
+    return new HealthPolicy.Answered(result.status(), healthBody(result.body()));
+  }
+
+  static HealthPolicy.HealthBody healthBody(byte[] bytes) {
     try {
-      JSONObject health = new JSONObject(new String(result.body(), StandardCharsets.UTF_8));
-      body = new HealthPolicy.HealthBody(
-        health.optBoolean("ready"),
-        health.optString("runtime", null),
-        health.optString("agentState", null),
-        health.optLong("epoch", -1L)
-      );
+      JSONObject health = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
+      Object epoch = health.opt("epoch");
+      if (!(health.opt("ready") instanceof Boolean ready)
+          || !(health.opt("runtime") instanceof String runtime)
+          || !(health.opt("agentState") instanceof String state)
+          || !(epoch instanceof Integer || epoch instanceof Long)) return null;
+      return new HealthPolicy.HealthBody(ready, runtime, state, ((Number) epoch).longValue());
     } catch (JSONException malformed) {
-      body = null;
+      return null;
     }
-    return new HealthPolicy.Answered(result.status(), body);
   }
 
   private long versionCode() throws PackageManager.NameNotFoundException {

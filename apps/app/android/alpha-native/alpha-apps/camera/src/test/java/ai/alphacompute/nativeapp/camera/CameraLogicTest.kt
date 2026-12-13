@@ -46,6 +46,43 @@ class CameraLogicTest {
         assertNull(secure.uiState.value.access)
     }
 
+    // spec/app/camera/index.md, "Volume keys fire the available shutter while Camera is ready for the owner"
+    @Test
+    fun volumeRespectsReviewVisibilityAndMicrophoneEvenForCallerOutput() {
+        val ready = CameraUiState(hasCameraPermission = true, isCameraReady = true)
+        assertTrue(ready.volumeShutter(true, false))
+        assertFalse(ready.volumeShutter(false, false))
+        assertFalse(ready.volumeShutter(true, true))
+        assertFalse(ready.copy(hasCameraPermission = false).volumeShutter(true, false))
+        assertFalse(ready.copy(isCameraReady = false).volumeShutter(true, false))
+        assertFalse(ready.copy(isCapturingPhoto = true).volumeShutter(true, false))
+        assertFalse(ready.copy(countdownRemainingSec = 2).volumeShutter(true, false))
+        val video = ready.copy(
+            mode = CameraMode.VIDEO, launchMode = CameraLaunchMode.VIDEO_CAPTURE, externalOutputUri = "content://caller/video",
+        )
+        assertFalse(video.volumeShutter(true, false))
+        assertFalse(video.copy(askedMicrophone = true).volumeShutter(true, false))
+        assertTrue(video.copy(hasAudioPermission = true).volumeShutter(true, false))
+        for (stage in RecordingStage.entries) {
+            assertEquals(stage == RecordingStage.RUNNING, video.copy(recordingStage = stage).volumeShutter(true, false))
+        }
+    }
+
+    @Test
+    fun volumeRepeatsAndReleaseFollowOnlyTheOriginalPress() {
+        val keys = CameraVolumeKeys()
+        assertFalse(keys.down(24, 3L, 0) { false })
+        assertFalse(keys.down(24, 3L, 1) { error("Volume became a shutter") })
+        assertFalse(keys.up(24, 3L))
+        assertTrue(keys.down(24, 5L, 0) { true })
+        assertTrue(keys.down(24, 5L, 1) { error("Repeated shutter") })
+        assertFalse(keys.up(25, 5L))
+        assertFalse(keys.up(24, 3L))
+        assertTrue(keys.up(24, 5L))
+        assertFalse(keys.up(24, 5L))
+        assertTrue(keys.down(24, 7L, 0) { true })
+    }
+
     @Test
     fun flashAndTimerCycleDeterministically() {
         val store = CameraStore()
@@ -99,9 +136,10 @@ class CameraLogicTest {
             result: Int = Finalize.ERROR_NONE,
             bytes: Long = 100L,
             hasOutput: Boolean = true,
+            durationNanos: Long = 1_000_000_000L,
             verify: suspend () -> Boolean = { error("Unexpected verification") },
         ) {
-            session.finish(result, bytes, hasOutput, verify) {
+            session.finish(result, bytes, durationNanos, hasOutput, verify) {
                 saved++
                 store.markVideoRecordingStopped("content://media/video/7")
             }
@@ -172,7 +210,10 @@ class CameraLogicTest {
         advanceTimeBy(300_000)
         runCurrent()
         assertEquals(1, video.stops)
-        video.finish()
+        video.finish { true }
+        assertEquals(RecordingStage.CHECKING, video.state.recordingStage)
+        assertEquals(0, video.saved)
+        runCurrent()
         assertEquals(1, video.saved)
     }
 
@@ -198,6 +239,29 @@ class CameraLogicTest {
                 assertEquals(playable, video.state.lastCapturedMedia != null)
                 assertEquals(1, video.releases)
             }
+        }
+        for (complete in listOf<Video.() -> Unit>(
+            { finish(bytes = 104_857_600L) { false } },
+            { finish(durationNanos = 300_000_000_000L) { false } },
+            { finish(Finalize.ERROR_SOURCE_INACTIVE) { false } },
+            {
+                session.stopAndVerify()
+                finish { false }
+            },
+            {
+                session.status(50, 104_857_600L, store::updateRecordingProgress)
+                finish { false }
+            },
+        )) {
+            val stopped = Video(this)
+            stopped.session.started()
+            stopped.session.stop()
+            stopped.complete()
+            assertEquals(1, stopped.stops)
+            assertEquals(RecordingStage.CHECKING, stopped.state.recordingStage)
+            runCurrent()
+            assertEquals(0, stopped.saved)
+            assertNotNull(stopped.state.errorMessage)
         }
         val held = CompletableDeferred<Boolean>()
         val video = Video(this)
@@ -256,6 +320,28 @@ class CameraLogicTest {
         assertEquals("00:01 left", store.uiState.value.recordingTimeLeft)
         store.setRecordingStage(RecordingStage.STOPPING)
         assertNull(store.uiState.value.recordingTimeLeft)
+    }
+
+    // spec/app/camera/index.md, "The last capture opens in Photos"
+    @Test
+    fun galleryFollowsOnlyTheCaptureShownAndDescribesVideoSeparately() {
+        val store = CameraStore()
+        assertTrue(store.uiState.value.canOpenGallery(null))
+        store.markPhotoCaptured("content://media/photo/4")
+        val photo = requireNotNull(store.uiState.value.lastCapturedMedia)
+        assertEquals("Open last photo", photo.description)
+        assertFalse(store.uiState.value.canOpenGallery(null))
+        assertTrue(store.uiState.value.canOpenGallery(photo))
+        store.setRecordingStage(RecordingStage.OPENING)
+        assertFalse(store.uiState.value.canOpenGallery(photo))
+        store.markVideoRecordingStopped("content://media/video/5")
+        val video = requireNotNull(store.uiState.value.lastCapturedMedia)
+        assertEquals("Open last video", video.description)
+        assertFalse(store.uiState.value.canOpenGallery(photo))
+        assertTrue(store.uiState.value.canOpenGallery(video))
+        store.updateLatestMedia(null)
+        store.updateLatestMedia(video.copy())
+        assertFalse(store.uiState.value.canOpenGallery(video))
     }
 
     @Test

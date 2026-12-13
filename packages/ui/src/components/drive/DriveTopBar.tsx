@@ -15,7 +15,7 @@ export type DriveTopBarProps = {
   /** Opens the slide-over navigation drawer. */
   onOpenDrawer: () => void;
   /** Opens the full-screen Drive search screen. */
-  onOpenSearch: () => void;
+  onOpenSearch?: () => void;
   /** Opens the Google Account Switcher sheet. */
   onOpenAccountSwitcher: () => void;
   /** Placeholder text inside the search pill. */
@@ -41,8 +41,9 @@ export function DriveTopBar({ account, onOpenDrawer, onOpenSearch, onOpenAccount
         type="button"
         data-alpha-drive-navigation=""
         onClick={onOpenSearch}
+        disabled={!onOpenSearch}
         data-story='spec/app/drive/index.md, "Story: Browse my Google Drive"' data-quint="openSearch"
-        className={cn(focusRing, "flex h-12.5 min-w-0 flex-1 items-center rounded-full bg-drive-surface px-4 text-left text-prose text-drive-muted transition-colors duration-fast ease-standard hover:bg-drive-surface-high")}
+        className={cn(focusRing, "flex h-12.5 min-w-0 flex-1 items-center rounded-full bg-drive-surface px-4 text-left text-prose text-drive-muted transition-colors duration-fast ease-standard hover:bg-drive-surface-high disabled:pointer-events-none disabled:opacity-40")}
       >
         <span className="truncate">{searchPlaceholder}</span>
       </button>

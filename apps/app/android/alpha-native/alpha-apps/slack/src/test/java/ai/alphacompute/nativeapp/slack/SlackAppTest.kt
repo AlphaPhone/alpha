@@ -432,6 +432,7 @@ class SlackAppTest {
             ordinary.copy(accounts = listOf(account)),
             ordinary.copy(conversations = listOf(conversation.copy(name = credential))),
             ordinary.copy(composerText = credential),
+            ordinary.copy(messages = listOf(message.copy(text = "Security code A1B2C3"))),
             ordinary.copy(messages = listOf(message.copy(userName = credential))),
             ordinary.copy(messages = listOf(message.copy(files = listOf(SlackFile("f", credential))))),
             ordinary.copy(activeThreadTs = message.ts, repliesLoaded = true, threadReplies = listOf(message.copy(text = credential, own = true))),
@@ -441,6 +442,7 @@ class SlackAppTest {
             assertTrue(snapshot.sensitive)
             assertNull(snapshot.focusedEntityId)
             assertFalse(snapshot.toBoundedSnapshotJson().contains(credential))
+            assertFalse(snapshot.toBoundedSnapshotJson().contains("A1B2C3"))
         }
         store.updateComposer(credential)
         val before = probe.requestTimeouts.size

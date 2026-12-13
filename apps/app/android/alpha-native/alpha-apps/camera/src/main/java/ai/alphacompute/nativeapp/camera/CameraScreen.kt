@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Timer
@@ -754,9 +755,9 @@ private fun CameraOgControlDeck(
                             },
                             shape = RoundedCornerShape(10.dp),
                         )
-                        .clickable(enabled = !uiState.isRecordingVideo, onClick = onOpenGallery)
+                        .clickable(enabled = uiState.canOpenGallery(uiState.lastCapturedMedia), onClick = onOpenGallery)
                         .semantics {
-                            contentDescription = CAMERA_OPEN_GALLERY_LABEL
+                            contentDescription = uiState.lastCapturedMedia?.description ?: CAMERA_OPEN_GALLERY_LABEL
                             role = Role.Button
                         },
                     contentAlignment = Alignment.Center,
@@ -764,14 +765,14 @@ private fun CameraOgControlDeck(
                     if (lastThumbnail != null) {
                         Image(
                             bitmap = lastThumbnail.asImageBitmap(),
-                            contentDescription = "Latest photo",
+                            contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.Rounded.PhotoLibrary,
-                            contentDescription = "Photos",
+                            imageVector = if (uiState.lastCapturedMedia?.isVideo == true) Icons.Rounded.Videocam else Icons.Rounded.PhotoLibrary,
+                            contentDescription = null,
                             tint = CameraForeground.copy(alpha = 0.55f),
                             modifier = Modifier.size(22.dp),
                         )

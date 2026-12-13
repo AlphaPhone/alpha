@@ -1,19 +1,25 @@
 package ai.alphacompute.nativeapp.camera
 
+import ai.alphacompute.nativeapp.common.ui.ChatAttachmentImages
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Bundle
 import android.os.Process
 import android.provider.MediaStore
 import android.util.Size
+import android.view.Display
+import android.view.OrientationEventListener
+import android.view.Surface
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
@@ -22,6 +28,7 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.core.TorchState
+import androidx.camera.core.UseCase
 import androidx.camera.core.ZoomState
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -38,6 +45,7 @@ import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.concurrent.futures.await
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
@@ -73,6 +81,7 @@ internal class CameraRecording(
     private val onError: (String, Boolean) -> Unit,
 ) {
     private var stage = RecordingStage.OPENING
+    private var verificationRequired = false
     private var deadline: Job? = null
     private var checking: Job? = null
 
@@ -92,7 +101,7 @@ internal class CameraRecording(
 
     fun started() {
         when (stage) {
-            RecordingStage.OPENING -> enter(RecordingStage.RUNNING, VIDEO_SECONDS * 1_000, ::stop)
+            RecordingStage.OPENING -> enter(RecordingStage.RUNNING, VIDEO_SECONDS * 1_000, ::stopAndVerify)
             RecordingStage.STOP_WHEN_OPENED -> stopOpened()
             else -> Unit
         }
@@ -106,10 +115,15 @@ internal class CameraRecording(
         }
     }
 
+    fun stopAndVerify() {
+        verificationRequired = true
+        stop()
+    }
+
     fun status(tenths: Long, bytes: Long, onProgress: (Long, Long) -> Unit) {
-        if (stage != RecordingStage.RUNNING) return
-        onProgress(tenths, bytes)
-        if (tenths >= VIDEO_SECONDS * 10 || bytes >= VIDEO_BYTES) stop()
+        if (stage != RecordingStage.RUNNING && stage != RecordingStage.STOPPING) return
+        if (stage == RecordingStage.RUNNING) onProgress(tenths, bytes)
+        if (tenths >= VIDEO_SECONDS * 10 || bytes >= VIDEO_BYTES) stopAndVerify()
     }
 
     private fun stopOpened() {
@@ -122,6 +136,7 @@ internal class CameraRecording(
     fun finish(
         error: Int,
         bytes: Long,
+        durationNanos: Long,
         hasOutput: Boolean,
         verify: suspend () -> Boolean,
         saved: () -> Unit,
@@ -132,18 +147,22 @@ internal class CameraRecording(
             !hasOutput || bytes !in 1L..VIDEO_BYTES
         ) return fail("Could not confirm the recorded video.")
         when (error) {
-            VideoRecordEvent.Finalize.ERROR_NONE -> if (retire()) saved()
+            VideoRecordEvent.Finalize.ERROR_NONE -> if (!verificationRequired && bytes < VIDEO_BYTES &&
+                durationNanos < TimeUnit.SECONDS.toNanos(VIDEO_SECONDS)
+            ) {
+                if (retire()) saved()
+                return
+            }
             VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED,
             VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED,
-            VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE -> {
-                enter(RecordingStage.CHECKING, STOP_GRACE_MS) { fail("Could not verify the recorded video.") }
-                checking = scope.launch {
-                    if (verify()) {
-                        if (retire()) saved()
-                    } else fail("Could not verify the recorded video.")
-                }
-            }
-            else -> fail("Unable to save the recording.")
+            VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE -> Unit
+            else -> return fail("Unable to save the recording.")
+        }
+        enter(RecordingStage.CHECKING, STOP_GRACE_MS) { fail("Could not verify the recorded video.") }
+        checking = scope.launch {
+            if (verify()) {
+                if (retire()) saved()
+            } else fail("Could not verify the recorded video.")
         }
     }
 
@@ -161,10 +180,49 @@ internal class CameraRecording(
     }
 }
 
+// spec/app/camera/index.md, "A photo is taken in Photo mode over a ready preview, one shutter at a time"
+internal class CaptureOrientation(private val context: Context) {
+    private var listener: OrientationEventListener? = null
+    private var rotation: Int? = null
+
+    fun observe(enabled: Boolean) {
+        if (!enabled) {
+            val previous = listener
+            listener = null
+            rotation = null
+            previous?.disable()
+            return
+        }
+        if (listener != null) return
+        val next = object : OrientationEventListener(context) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (listener === this && orientation in 0..359) {
+                    rotation = UseCase.snapToSurfaceRotation(orientation)
+                }
+            }
+        }
+        if (next.canDetectOrientation()) {
+            listener = next
+            next.enable()
+        }
+    }
+
+    private fun target(display: Display?): Int = rotation ?: display?.rotation ?: Surface.ROTATION_0
+
+    fun atShutter(capture: ImageCapture, display: Display?) {
+        capture.targetRotation = target(display)
+    }
+
+    fun atStart(capture: VideoCapture<*>, display: Display?) {
+        capture.targetRotation = target(display)
+    }
+}
+
 class CameraXController(
     private val context: Context,
     private val scope: CoroutineScope,
 ) {
+    internal val orientation = CaptureOrientation(context)
     private val mainExecutor: Executor = ContextCompat.getMainExecutor(context)
     private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "AlphaCameraQrAnalysis").apply { isDaemon = true }
@@ -393,6 +451,7 @@ class CameraXController(
             onError("Camera is not ready for document scanning")
             return
         }
+        orientation.atShutter(capture, activePreviewView?.display)
         destinationFile.parentFile?.mkdirs()
         val options = ImageCapture.OutputFileOptions.Builder(destinationFile).build()
         capture.takePicture(
@@ -432,6 +491,7 @@ class CameraXController(
             return
         }
 
+        orientation.atShutter(capture, activePreviewView?.display)
         if (externalOutputUri != null) {
             val stream = runCatching { context.contentResolver.openOutputStream(externalOutputUri) }.getOrNull()
             if (stream == null) {
@@ -553,6 +613,7 @@ class CameraXController(
         )
         activeRecording = attempt
         try {
+            orientation.atStart(capture, activePreviewView?.display)
             val destination = externalPfd
             val pending = if (destination != null) {
                 val fdOptions = FileDescriptorOutputOptions.Builder(destination).apply {
@@ -591,7 +652,8 @@ class CameraXController(
                     is VideoRecordEvent.Finalize -> {
                         val uri = externalOutputUri ?: event.outputResults.outputUri
                         attempt.finish(
-                            event.error, event.recordingStats.numBytesRecorded, closeOutput() && uri != Uri.EMPTY,
+                            event.error, event.recordingStats.numBytesRecorded, event.recordingStats.recordedDurationNanos,
+                            hasOutput = closeOutput() && uri != Uri.EMPTY,
                             verify = { verifyVideo(uri, externalOutputUri != null) }, saved = { onFinished(uri) },
                         )
                     }
@@ -627,7 +689,12 @@ class CameraXController(
         activeRecording?.stop()
     }
 
+    fun interruptVideoRecording() {
+        activeRecording?.stopAndVerify()
+    }
+
     fun release() {
+        orientation.observe(false)
         clearZoomObserver()
         activeRecording?.retire()
         runCatching { unbindOwnedUseCases() }
@@ -661,22 +728,19 @@ class CameraXController(
         FlashMode.ON -> ImageCapture.FLASH_MODE_ON
         FlashMode.OFF -> ImageCapture.FLASH_MODE_OFF
     }
+}
 
-    private fun decodeSmallThumbnail(context: Context, uri: Uri): Bitmap? {
-        val resolver = context.contentResolver
-        runCatching { resolver.loadThumbnail(uri, Size(512, 512), null) }.getOrNull()?.let { return it }
-        return runCatching {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
-            val options = BitmapFactory.Options().apply {
-                inSampleSize = 1
-                while (maxDim / inSampleSize > 512) inSampleSize *= 2
-            }
-            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
-        }.getOrNull()
-    }
+// spec/app/camera/index.md, "A photo is taken in Photo mode over a ready preview, one shutter at a time"
+internal fun decodeSmallThumbnail(context: Context, uri: Uri): Bitmap? {
+    val resolver = context.contentResolver
+    runCatching { resolver.loadThumbnail(uri, Size(512, 512), null) }.getOrNull()?.let { return it }
+    return runCatching {
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
+            val (width, height) = ChatAttachmentImages.targetDimensions(info.size.width, info.size.height, 512)
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.setTargetSize(width, height)
+        }
+    }.getOrNull()
 }
 
 data class LoadedLatestThumbnail(
@@ -689,23 +753,25 @@ object LatestMediaLoader {
         val resolver = context.contentResolver
         val latestImage = queryLatest(
             resolver = resolver,
+            owner = context.packageName,
             collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
             isVideo = false,
         )
         val latestVideo = queryLatest(
             resolver = resolver,
+            owner = context.packageName,
             collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
             isVideo = true,
         )
-        val winner = listOfNotNull(latestImage, latestVideo).maxByOrNull { it.capturedAtMs }
+        val winner = listOfNotNull(latestImage, latestVideo).maxWithOrNull(LastCapturedMedia.newest)
             ?: return@withContext null
-        val bitmap = loadThumbnailBitmap(context, Uri.parse(winner.uriString))
+        val bitmap = loadThumbnailBitmap(context, winner.uriString.toUri())
         LoadedLatestThumbnail(media = winner, bitmap = bitmap)
     }
 
     suspend fun loadThumbnailForUri(context: Context, uriString: String): Bitmap? =
         withContext(Dispatchers.IO) {
-            loadThumbnailBitmap(context, Uri.parse(uriString))
+            loadThumbnailBitmap(context, uriString.toUri())
         }
 
     private fun loadThumbnailBitmap(context: Context, uri: Uri): Bitmap? = runCatching {
@@ -713,7 +779,8 @@ object LatestMediaLoader {
     }.getOrNull()
 
     private fun queryLatest(
-        resolver: android.content.ContentResolver,
+        resolver: ContentResolver,
+        owner: String,
         collection: Uri,
         isVideo: Boolean,
     ): LastCapturedMedia? = runCatching {
@@ -721,8 +788,17 @@ object LatestMediaLoader {
             MediaStore.MediaColumns._ID,
             MediaStore.MediaColumns.DATE_ADDED,
         )
-        val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
-        resolver.query(collection, projection, null, null, sortOrder)?.use { cursor ->
+        val args = Bundle().apply {
+            putString(
+                ContentResolver.QUERY_ARG_SQL_SELECTION,
+                "${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ? AND ${MediaStore.MediaColumns.IS_PENDING} = 0 AND ${MediaStore.MediaColumns.SIZE} > 0",
+            )
+            putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(owner))
+            putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, arrayOf(MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns._ID))
+            putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
+            putInt(ContentResolver.QUERY_ARG_LIMIT, 1)
+        }
+        resolver.query(collection, projection, args, null)?.use { cursor ->
             if (!cursor.moveToFirst()) return@use null
             val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID))
             val dateSec = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED))

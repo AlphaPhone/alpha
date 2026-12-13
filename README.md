@@ -9,6 +9,11 @@ notes, photos and files, and asks before it does anything that matters. The
 agent, its memory and its database run on the device; a cloud account
 supplies model inference, speech and Gmail.
 
+**Installing Alpha OS on a Pixel 10a?** Start at [GitHub Latest](https://github.com/AlphaPhone/alpha/releases/latest).
+If it shows a pause notice, wait for a signed factory image there. The nine
+images through v1532 have automatic OS updates disabled and are kept for recovery.
+If you already use Alpha OS, keep your installation. Launcher updates arrive separately.
+
 ## This branch
 
 `vibestack` rebuilds Alpha on the [Vibestack](vibestack/README.md)
@@ -1904,9 +1909,9 @@ route. A change to what the agent sends shows:
 
 ### Building the image
 
-For a routine release, merge the change into `main`. Once its checks pass,
-GitHub signs and publishes the launcher, then queues the Pixel factory image
-and full OTA on GCP. The [release operator guide](docs/development.md#cut-a-pixel-release-from-github)
+Once checks pass on `main`, GitHub signs and publishes the launcher.
+Automatic Pixel builds start after the first [OS updater enrollment](docs/development.md#os-updater-enrollment-on-gcp).
+The [release operator guide](docs/development.md#cut-a-pixel-release-from-github)
 covers the versioned GitHub downloads and recovery of a failed job. The
 [device guide](docs/development.md#check-the-update-channels-and-a-phone)
 covers the first launcher update, unattended install receipts and OS enrollment.
@@ -2036,16 +2041,22 @@ GitHub opens a draft named `alpha-v<version>` for that exact launcher source.
 Protected jobs build, sign and publish `ai.alphacompute.alphaphone` to the
 [stable manifest](https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json),
 which phones install from, once its anonymous download matches the signed
-bytes. They then build and sign the Pixel 10a image around that APK, publish
-its OTA to the OS channel, and open the GitHub release with the APK, Pixel 10a
-fastboot image, AVB public key and bundle index. The index gives the SHA-256
-for each download and the whole OS OTA URL. No qualification or approval step
-waits on a person.
-[GitHub Releases](https://github.com/AlphaPhone/alpha/releases) ·
+bytes.
+
+The Pixel workflow checks the physical update and recovery evidence before
+building a production image with the OS updater enabled. A completed release
+includes the APK, factory image, OTA, AVB public key and a bundle index with
+the SHA-256 digest of each download.
+[Pixel 10a installation status and download](https://github.com/AlphaPhone/alpha/releases/latest) ·
 [Release procedure](CONTRIBUTING.md#releasing)
 
-Phones without the background updater take one normal install through
-**Settings → General**. To qualify automatic updates, record the next
+On an older Alpha OS image, updating the launcher alone leaves the OS updater
+disabled. When your build qualifies and the launcher offers **Enable system updates**
+on Home or in **Settings → General**, tap it and confirm the installation in
+Android once. The system updater can then check for new OS versions automatically.
+
+For the **launcher**, a phone without background updates needs one install
+through **Settings → General → Install update**. To qualify automatic launcher updates, record the next
 advancing offer before and after the phone takes it without interaction.
 Test both the stock sideload and image-preinstalled baselines on Android 14
 or later. Keep the handset offline through the before capture, then restore

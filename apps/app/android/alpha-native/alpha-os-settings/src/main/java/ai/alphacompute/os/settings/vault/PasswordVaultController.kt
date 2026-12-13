@@ -8,10 +8,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.biometrics.BiometricManager
-import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.view.autofill.AutofillManager
+import androidx.core.net.toUri
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
@@ -201,7 +201,7 @@ class AndroidPasswordSystemAdapter(
 
     override fun openAutofillSettings(preferPackage: String?): Boolean {
         val targetPkg = preferPackage?.takeIf { it.isNotBlank() } ?: appContext.packageName
-        val request = Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE, Uri.parse("package:$targetPkg"))
+        val request = Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE, "package:$targetPkg".toUri())
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (runCatching { appContext.startActivity(request); true }.getOrDefault(false)) {
             return true
@@ -213,7 +213,7 @@ class AndroidPasswordSystemAdapter(
     override fun openCredentialProviderSettings(): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val intent = Intent("android.settings.CREDENTIAL_PROVIDER")
-                .setData(Uri.parse("package:${appContext.packageName}"))
+                .setData("package:${appContext.packageName}".toUri())
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (runCatching { appContext.startActivity(intent); true }.getOrDefault(false)) {
                 return true
@@ -242,7 +242,7 @@ class AndroidPasswordSystemAdapter(
     }
 
     override fun openProtonPassInstallPage(): Boolean {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(AlphaVaultContract.PROTON_PASS_DOWNLOAD_URL))
+        val intent = Intent(Intent.ACTION_VIEW, AlphaVaultContract.PROTON_PASS_DOWNLOAD_URL.toUri())
             .addCategory(Intent.CATEGORY_BROWSABLE)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return runCatching { appContext.startActivity(intent); true }.getOrDefault(false)

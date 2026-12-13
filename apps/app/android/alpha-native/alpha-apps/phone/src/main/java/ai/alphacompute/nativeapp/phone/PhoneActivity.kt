@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
@@ -99,7 +100,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
         when (notice) {
             RecentsNotice.ALLOW -> {
                 callLogAsked = true
-                getPreferences(MODE_PRIVATE).edit().putBoolean(LOG_ASKED, true).apply()
+                getPreferences(MODE_PRIVATE).edit { putBoolean(LOG_ASKED, true) }
                 permissionLauncher.launch(arrayOf(Manifest.permission.READ_CALL_LOG))
             }
             RecentsNotice.SETTINGS -> startActivity(

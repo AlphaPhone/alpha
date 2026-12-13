@@ -291,6 +291,19 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(nativeAction("settings", "settings-os-hub", "field", "Resident Agent")), 1));
         assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(settingsAction("settings-os-local-ai", "Resident Agent")), 1));
 
+        String updates = "settings-os-updates";
+        var updateBack = settingsAction(updates, "Back");
+        var updateRefresh = settingsAction(updates, "Refresh update status");
+        var updatePage = AlphaNativeScreen.Offer.parse(settings, List.of(updateBack, updateRefresh), 2);
+        assertNotNull(updatePage);
+        assertEquals("System updates\n\nVisible controls include Back, Refresh update status.", updatePage.summary());
+        for (var invalid : List.of("Check for updates", "Install", "Restart now", "Refresh status")) {
+            assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(updateBack, settingsAction(updates, invalid)), 2));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(settingsAction("settings-os-account", "Refresh update status")), 2));
+        updateRefresh.getExtras().putString("version", "Private build");
+        assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(updateBack, updateRefresh), 2));
+
         var back = settingsAction("settings-os-local-ai", "Back");
         var refresh = settingsAction("settings-os-local-ai", "Refresh local AI status");
         var localAi = AlphaNativeScreen.Offer.parse(settings, List.of(back, refresh), 2);

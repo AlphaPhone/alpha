@@ -550,17 +550,22 @@ navigation bar, so the frame clears the keyboard once and nothing lifts the
 composer by the keyboard's height again.
 
 On Android, Message Alpha and Search messages ask the keyboard to keep
-editing inside the sheet. Turning the phone sideways while typing leaves
-Talk, attachments and Minimize within reach. When the keyboard leaves
-too little height for both fields, Search takes the composer's place until
-the owner closes it. Changing the text size resizes the fields in place,
-keeping the unsent text and selection.
+editing inside the sheet. The draft wraps across up to four visible lines.
+In a short window it uses one scrolling row so turning the phone sideways
+while typing leaves Talk, attachments and Minimize within reach. When the
+keyboard leaves too little height for both fields, Search takes the
+composer's place until the owner closes it. Changing the text size resizes
+the fields in place, keeping the unsent text and selection.
 
 In the floating chat, changing the window width alone also lets go of a
 drag. Returning to a taller window restores the owner's choice of full
 height or the share left before expanding. A short window reserves room
 for the editor or voice controls before laying out the conversation.
 Attachments, replies and pending requests can scroll in the space above.
+Opening **Attach media** in the floating chat lets the owner scroll
+through the actions to **Search chat**, even sideways with larger text.
+Each row is at least 48 dp high. Scrolling leaves screenshot restrictions
+in place.
 
 Opening Search messages stops the automatic scroll to a new reply.
 The selected match stays in view. Search keeps its name after typing,

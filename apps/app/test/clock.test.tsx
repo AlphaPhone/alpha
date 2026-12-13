@@ -377,8 +377,10 @@ describe("Clock journeys", () => {
     await until(alpha, alpha.runtime, Shell.Machine, (s) => Shell.showing(s, "Clock"));
     expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Breakfast");
     expect(host.pending()).toEqual(tap);
+    await press("Mute alarm sound");
+    await waitFor(ClockView.Machine, (s) => s.muted && !s.soundOn);
     await press("Dismiss");
-    await waitFor(ClockView.Machine, (s) => s.tab === "Timers" && s.ringingTimer === 3);
+    await waitFor(ClockView.Machine, (s) => s.tab === "Timers" && s.ringingTimer === 3 && !s.muted && s.soundOn);
     await expect.poll(() => host.pending()).toBeUndefined();
     expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("1m timer");
     await press("Stop");

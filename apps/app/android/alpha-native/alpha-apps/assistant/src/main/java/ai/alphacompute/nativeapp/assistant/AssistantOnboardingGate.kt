@@ -2,7 +2,7 @@ package ai.alphacompute.nativeapp.assistant
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 
 internal object AssistantOnboardingGate {
     const val ACTION_WELCOME_SETUP = "ai.alphacompute.os.settings.ACTION_WELCOME_SETUP"
@@ -50,7 +50,7 @@ internal object AssistantOnboardingGate {
             return false
         }
         val needsWelcome = runCatching {
-            val uri = Uri.parse(OOBE_STATUS_URI)
+            val uri = OOBE_STATUS_URI.toUri()
             context.contentResolver.query(
                 uri,
                 arrayOf(COLUMN_OOBE_COMPLETED, COLUMN_CONFIGURED),

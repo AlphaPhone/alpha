@@ -1323,6 +1323,8 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["photos-tools", "Photos tools"],
     ["photos-videos", "Videos"],
     ["photos-viewer", "Photo viewer"],
+    ["photos-video-viewer", "Video viewer"],
+    ["photos-video-info", "Video info"],
   ])],
   ["reminders", new Map([
     ["reminders-edit-editor", "Edit reminder"],
@@ -1340,6 +1342,11 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ])],
   ["settings", new Map([
     ["settings-os-hub", "Alpha OS"],
+    ["settings-os-account", "Account"],
+    ["settings-os-passwords", "Passwords & autofill"],
+    ["settings-os-provider-keys", "AI engine & API keys"],
+    ["settings-os-updates", "System updates"],
+    ["settings-os-device-privacy", "Device & privacy"],
     ["settings-os-linux-terminal", "Linux Terminal"],
     ["settings-os-local-ai", "Local AI"],
     ["settings-os-local-ai-cellular-confirmation", "Cellular download confirmation"],

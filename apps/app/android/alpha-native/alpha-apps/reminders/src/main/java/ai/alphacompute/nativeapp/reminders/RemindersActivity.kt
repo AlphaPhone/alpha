@@ -38,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.core.content.edit
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.AndroidViewModel
@@ -187,7 +188,7 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                 ) {
                     val prefs = getPreferences(MODE_PRIVATE)
                     if (!prefs.getBoolean("notifications_requested", false)) {
-                        prefs.edit().putBoolean("notifications_requested", true).apply()
+                        prefs.edit { putBoolean("notifications_requested", true) }
                         notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
                 }

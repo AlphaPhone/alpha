@@ -13,9 +13,11 @@ import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -25,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 
 data class LocalDeviceBuildInfo(
@@ -166,7 +169,11 @@ data class SystemUpdatesUiState(
     val rebootDialogVisible: Boolean = false,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
+    val refreshRevision: Long = 0,
 ) {
+    val busy: Boolean
+        get() = loading || checkStatus == UpdateCheckStatus.CHECKING || installing || coordinatorState.pending
+
     val installedCoreVersionCode: Long
         get() = coreDiagnostics.versionCode
 
@@ -338,10 +345,10 @@ class SystemUpdatesController(
         }
     }
 
-    fun refresh() {
-        if (refreshJob?.isActive == true) return
+    fun refresh(): Deferred<SystemUpdatesUiState?>? {
+        if (refreshJob?.isActive == true) return null
         _state.update { it.copy(loading = true, errorMessage = null) }
-        refreshJob = scope.launch {
+        return scope.async {
             val localBuild = deviceAdapter.readLocalBuildInfo()
             val diagRaw = bridge.diagnosticsFactsJson()
             val diagPlugin = bridge.corePluginCall("AlphaDevice", "diagnosticsFacts", "{}")
@@ -350,7 +357,6 @@ class SystemUpdatesController(
 
             val diagObj = diagPlugin.result ?: SettingsJson.parseObject(diagRaw)
             val factsObj = settingsFacts.result
-            val connected = diagObj != null || updateStateReply.ok || (!updateStateReply.disconnected && bridge.isPlatformConnected)
 
             val diagnostics = CoreDiagnosticsInfo(
                 appVersion = diagObj?.str("appVersion").orEmpty(),
@@ -365,21 +371,22 @@ class SystemUpdatesController(
                 bootCount = factsObj?.int("bootCount"),
             )
 
-            val coordState = parseHeadlessUpdateState(updateStateReply.result)
+            val coordState = updateStateReply.result?.takeIf { updateStateReply.ok && it.bool("pending") != null }
+                ?.let { parseHeadlessUpdateState(it) }
 
-            _state.update { current ->
+            _state.updateAndGet { current ->
                 current.copy(
                     loaded = true,
                     loading = false,
-                    brokerConnected = connected,
+                    refreshRevision = current.refreshRevision + 1,
+                    brokerConnected = coordState != null,
                     localBuild = localBuild,
                     coreDiagnostics = diagnostics,
                 ).let { refreshed ->
-                    if (updateStateReply.ok && updateStateReply.result != null) refreshed.observed(coordState)
-                    else refreshed.copy(brokerConnected = false)
+                    if (coordState == null) refreshed else refreshed.observed(coordState)
                 }
-            }
-        }
+            }.takeIf { it.brokerConnected }
+        }.also { refreshJob = it }
     }
 
     fun checkForUpdates() {

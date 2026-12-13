@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.clock
 
+import ai.alphacompute.nativeapp.common.ipc.AlertAddress
 import android.app.Application
 import android.content.Intent
 import android.os.Bundle
@@ -7,6 +8,7 @@ import android.os.Looper
 import android.provider.AlarmClock
 import androidx.lifecycle.ViewModelProvider
 import java.time.Duration
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
@@ -144,6 +146,130 @@ class ClockActivityTest {
                     activity.onBackPressedDispatcher.onBackPressed()
                     assertNull(store.uiState.value.alarmDraft)
                 } finally {
+                    disk.deleteAlarm(alarm.id)
+                }
+            }
+        }
+    }
+
+    // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
+    @Test
+    fun switchingStoresRequiresTheExactPostedOccurrenceAndStillCurrentOwner() {
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM)
+        Robolectric.buildActivity(ClockActivity::class.java, intent).setup().use { controller ->
+            val task = controller.get().clockTask()
+            val app = task.getApplication<Application>()
+            val origin = task.storage.value
+            assertNull(origin.source)
+            val draft = requireNotNull(origin.store.uiState.value.alarmDraft)
+            val remote = AlertAddress("a".repeat(64), "daybreak")
+            val now = origin.store.uiState.value.nowEpochMs
+            val posted = Intent().putExtra(ClockAlertContract.EXTRA_ALERT_KIND, RingingAlert.Kind.ALARM.name)
+                .putExtra(ClockAlertContract.EXTRA_OCCURRENCE, now)
+            val target = ClockAlertTarget(remote, posted)
+            AlphaClockDatabase(app, remote.ownerScope).use { database ->
+                val disk = SqliteClockPersistence(database)
+                val alarm = AlarmRecord(remote.itemId, 8, 0, isRinging = true, nextTriggerEpochMs = now)
+                disk.upsertAlarm(alarm)
+                try {
+                    runBlocking {
+                        assertTrue(target.canSwitch(app) { true })
+                        assertFalse(ClockAlertTarget(AlertAddress(null, remote.itemId), posted).canSwitch(app) { true })
+                        assertFalse(target.canSwitch(app) { Looper.myLooper() != Looper.getMainLooper() })
+                        task.openAlert(origin, null, remote, posted)
+                        assertSame(origin, task.storage.value)
+                        assertEquals(draft, origin.store.uiState.value.alarmDraft)
+                        val store = ClockStore(disk)
+                        disk.upsertAlarm(alarm.copy(nextTriggerEpochMs = now + 1L))
+                        assertFalse(target.open(store))
+                        assertFalse(target.canSwitch(app) { true })
+                        assertTrue(ClockAlertTarget(remote, Intent()).canSwitch(app) { true })
+                        disk.upsertAlarm(alarm.copy(isRinging = false, enabled = false))
+                        assertFalse(ClockAlertTarget(remote, Intent()).canSwitch(app) { true })
+                    }
+                } finally {
+                    disk.deleteAlarm(remote.itemId)
+                }
+            }
+        }
+    }
+
+    // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
+    @Test
+    fun timerNotificationCannotSwitchForAnAlarmOrAPausedTimerWithTheSameId() {
+        Robolectric.buildActivity(ClockActivity::class.java).setup().use { controller ->
+            val task = controller.get().clockTask()
+            val app = task.getApplication<Application>()
+            val remote = AlertAddress("b".repeat(64), "shared")
+            val now = task.storage.value.store.uiState.value.nowEpochMs
+            val intent = Intent().putExtra(ClockAlertContract.EXTRA_ALERT_KIND, RingingAlert.Kind.TIMER.name)
+            val timer = TimerRecord(
+                remote.itemId, durationMs = 1_000L, remainingMs = 0L, endEpochMs = now, status = TimerStatus.RINGING,
+            )
+            AlphaClockDatabase(app, remote.ownerScope).use { database ->
+                val disk = SqliteClockPersistence(database)
+                disk.upsertAlarm(AlarmRecord(remote.itemId, 8, 0, isRinging = true, nextTriggerEpochMs = now))
+                try {
+                    runBlocking {
+                        assertFalse(ClockAlertTarget(remote, intent).canSwitch(app) { true })
+                        val target = ClockAlertTarget(remote, intent.putExtra(ClockAlertContract.EXTRA_OCCURRENCE, now))
+                        assertFalse(target.canSwitch(app) { true })
+                        disk.upsertTimer(timer)
+                        assertTrue(target.canSwitch(app) { true })
+                        val store = ClockStore(disk)
+                        assertTrue(target.open(store))
+                        assertTrue(store.uiState.value.isSelectedRing(remote.itemId, RingingAlert.Kind.TIMER.name, now))
+                        disk.upsertTimer(timer.copy(status = TimerStatus.PAUSED, remainingMs = 500L))
+                        assertFalse(target.canSwitch(app) { true })
+                        assertFalse(target.open(store))
+                    }
+                } finally {
+                    disk.deleteAlarm(remote.itemId)
+                    disk.deleteTimer(remote.itemId)
+                }
+            }
+        }
+    }
+
+    // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
+    @Test
+    fun muteSurvivesRecreationButCannotFollowAnOccurrenceOrEditItsSound() {
+        Robolectric.buildActivity(ClockActivity::class.java).setup().use { controller ->
+            val task = controller.get().clockTask()
+            val storage = task.storage.value
+            assertNull(storage.source)
+            val store = storage.store
+            AlphaClockDatabase(task.getApplication<Application>()).use { database ->
+                val disk = SqliteClockPersistence(database)
+                val now = store.uiState.value.nowEpochMs
+                val alarm = AlarmRecord(
+                    "wake-mute", 7, 15, ringtoneUri = "content://media/internal/audio/media/9",
+                    nextTriggerEpochMs = now, isRinging = true,
+                )
+                disk.upsertAlarm(alarm)
+                try {
+                    assertEquals(alarm, disk.loadAlarms().singleOrNull { it.id == alarm.id })
+                    store.reloadFromPersistence()
+                    assertEquals(alarm, store.uiState.value.alarms.singleOrNull { it.id == alarm.id })
+                    val stale = requireNotNull(store.uiState.value.ringingAlert)
+                    val current = alarm.copy(nextTriggerEpochMs = now + 1L)
+                    disk.upsertAlarm(current)
+                    storage.mute(stale)
+                    assertNull(ClockRingerController.mutedAlert.value)
+                    val shown = requireNotNull(store.uiState.value.ringingAlert)
+                    assertEquals(current.nextTriggerEpochMs, shown.occurrenceMs)
+                    storage.mute(shown)
+                    controller.recreate()
+                    val active = controller.get().clockTask().storage.value
+                    assertEquals(shown, active.store.uiState.value.ringingAlert)
+                    assertEquals(active.audioRequest(shown).identity, ClockRingerController.mutedAlert.value)
+                    assertEquals(current, disk.loadAlarms().single { it.id == alarm.id })
+                    assertTrue(active.store.respondToRing(shown, snooze = true))
+                    assertNull(ClockRingerController.mutedAlert.value)
+                    assertNull(active.store.uiState.value.ringingAlert)
+                    assertEquals(alarm.ringtoneUri, disk.loadAlarms().single { it.id == alarm.id }.ringtoneUri)
+                } finally {
+                    ClockRingerController.stopAlertInProcess(alarm.id)
                     disk.deleteAlarm(alarm.id)
                 }
             }

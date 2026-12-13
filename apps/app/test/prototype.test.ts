@@ -20,16 +20,19 @@ async function preview(file: string) {
   const phone = page.getByRole("main");
   const action = (name: string) => phone.locator(`[data-story][data-quint="${name}"]`);
   const scenario = (name: string) => page.getByRole("combobox", { name: "State scenario" }).selectOption(name);
-  const ask = async (text: string) => {
+  const submit = async (text: string) => {
     await page.locator('[data-proto-id="proto-ask-alpha"]').click();
     const prompt = phone.getByRole("textbox", { name: "Ask Alpha" });
     await prompt.fill(text);
     await prompt.press("Enter");
+  };
+  const ask = async (text: string) => {
+    await submit(text);
     const answer = await phone.locator("[data-screen-reply]").last().innerText();
     await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
     return answer;
   };
-  return { action, ask, phone, page, scenario };
+  return { action, ask, submit, phone, page, scenario };
 }
 
 const accountBuilds = ["launcher", "native"] as const;
@@ -236,8 +239,24 @@ it('Keeps See screen with the owner and withholds native Ask Alpha reads and pre
   expect(await ask("Describe this screen")).toContain("Phone Use");
 });
 
+it('Reviews an ordinal on the native List page and changes the unsaved reminder without reporting list names (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const { ask, phone, page, submit } = await preview("index");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Reminders");
+  await phone.getByRole("button", { name: "New reminder", exact: true }).click();
+  const list = phone.locator('[data-proto-id="rem-ed-opt-list"]');
+  await list.click();
+  const read = await ask("What controls are visible");
+  expect(read).toContain("Select list in position 2");
+  expect(read).not.toMatch(/Work|Groceries|Personal/);
+  await submit("Press Select list in position 2");
+  await phone.getByRole("button", { name: "Approve" }).click();
+  await list.waitFor();
+  expect(await list.innerText()).toContain("Work");
+});
+
 it('Lets Ask Alpha return from a nested native Files folder to storage (spec/app/files/index.md, "Story: Browse my storage")', async () => {
-  const { phone, page } = await preview("index");
+  const { phone, page, submit } = await preview("index");
   await page.locator('[data-proto-id="proto-build"]').click();
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Files");
   const storage = phone.locator('[data-proto-id="fl-storage-internal"]');
@@ -250,10 +269,7 @@ it('Lets Ask Alpha return from a nested native Files folder to storage (spec/app
   await phone.locator('[data-native-control="Open folder in position 1"]').click();
   await options.click();
   await browse.waitFor();
-  await page.locator('[data-proto-id="proto-ask-alpha"]').click();
-  const prompt = phone.getByRole("textbox", { name: "Ask Alpha" });
-  await prompt.fill("Press Browse storage");
-  await prompt.press("Enter");
+  await submit("Press Browse storage");
   await storage.waitFor();
   await phone.getByRole("button", { name: "Open Ask Alpha" }).click();
   expect(await phone.locator("[data-screen-reply]").last().innerText()).toContain("Pressed “Browse storage”");
@@ -382,6 +398,55 @@ it('Keeps my draft when declining, answering and hanging up (spec/app/phone/comm
       expect(await draft.inputValue()).toBe("Remind me to call back");
     }
   }
+});
+
+it('Restores a contact draft between native calls from the same number (spec/app/phone/index.md, "Story: Know when a call is live"; spec/app/phone/comms.md, "Story: Answer or decline a call while I talk to Alpha")', async () => {
+  const { phone, page, scenario } = await preview("index");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  await scenario("phone-log");
+  await phone.getByRole("tab", { name: "Contacts" }).click();
+  await button("New contact").click();
+  const draft = phone.getByRole("dialog", { name: "New contact" });
+  const name = draft.getByRole("textbox", { name: "Name", exact: true });
+  const number = draft.getByRole("textbox", { name: "Phone", exact: true });
+  await name.fill("Unsaved contact");
+  await number.fill("5550188");
+  await scenario("incoming-call");
+  expect(await draft.count()).toBe(0);
+  expect(await button("Answer call").isVisible()).toBe(true);
+  await page.keyboard.press("Escape");
+  expect(await name.inputValue()).toBe("Unsaved contact");
+  expect(await number.inputValue()).toBe("5550188");
+  expect(await draft.locator("[data-native-control]").count()).toBe(0);
+  await scenario("incoming-call");
+  expect(await draft.count()).toBe(0);
+  await button("Decline call").click();
+  expect(await name.inputValue()).toBe("Unsaved contact");
+  expect(await number.inputValue()).toBe("5550188");
+  expect(await draft.locator('[data-native-control="Name"]').count()).toBe(1);
+});
+
+it('Returns to the active native call after taking notes (spec/app/phone/index.md, "Story: Know when a call is live")', async () => {
+  const { phone, page, scenario } = await preview("index");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  await scenario("incoming-call");
+  await button("Answer call").click();
+  for (const label of ["Mute", "Speaker"]) {
+    expect(await button(label).getAttribute("aria-pressed")).toBe("false");
+    await button(label).click();
+    expect(await button(label).getAttribute("aria-pressed")).toBe("true");
+  }
+  await page.keyboard.press("Escape");
+  await button("Return to call").click();
+  await button("Notes").click();
+  expect(await phone.getByRole("textbox", { name: "Note title" }).inputValue()).toBe("Call with Daniel Park");
+  await phone.getByRole("button", { name: /^Return to call/ }).click();
+  expect(await button("Mute").getAttribute("aria-pressed")).toBe("true");
+  await button("End call").click();
+  expect(await button("End call").count()).toBe(0);
+  expect(await phone.getByRole("tab", { name: "Recents" }).isVisible()).toBe(true);
 });
 
 it('Returns from the drawer preview and opens Notes from Home (spec/app/home/index.md, "Story: Open an app")', async () => {
@@ -662,6 +727,22 @@ it('Opens Drive navigation and searches the suggested files (spec/app/drive/inde
   await action("openSearch").click();
   await phone.getByRole("searchbox", { name: "Search in Drive" }).fill("Budget");
   await phone.locator('[data-proto-id="drive-search-results"]').getByText("Q4 Budget & Forecast", { exact: true }).waitFor();
+});
+
+it.each(accountBuilds)('Limits Signal read marks to the filtered %s list (spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread")', async (build) => {
+  const { action, page } = await preview("signal");
+  if (build === "native") await page.locator('[data-proto-id="proto-build"]').click();
+  const chats = action("signalShowsChats");
+  if (build === "launcher") await chats.getByRole("button", { name: "Search Signal" }).click();
+  const search = chats.getByRole("searchbox", { name: "Search Signal" });
+  await search.fill("Maya");
+  const maya = chats.locator('[data-proto-id="signal-chat-row-sig-maya"]');
+  await maya.getByLabel("2 unread").waitFor();
+  await chats.getByRole("button", { name: "More options" }).click();
+  await chats.getByRole("menuitem", { name: "Mark listed chats read" }).click();
+  expect(await maya.getByLabel("2 unread").count()).toBe(0);
+  await search.fill("");
+  await chats.locator('[data-proto-id="signal-chat-row-sig-group-hw"]').getByLabel("1 unread").waitFor();
 });
 
 it('Searches linked chats and withholds them while linking (spec/app/signal/index.md, "Story: Link and use my Signal account on my phone")', async () => {
