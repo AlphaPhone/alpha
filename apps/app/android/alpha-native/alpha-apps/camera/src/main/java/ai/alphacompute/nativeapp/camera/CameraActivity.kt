@@ -7,7 +7,6 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
-import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
@@ -102,6 +101,8 @@ internal class DocumentScanTask(application: Application) : AndroidViewModel(app
     }
 }
 
+private const val AGENT_CAPTURE_TIMEOUT_MS = 15_000L
+
 class SecureCameraActivity : CameraActivity()
 
 open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
@@ -114,8 +115,10 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
     private var previewViewRef: PreviewView? by mutableStateOf(null)
     private var lastThumbnailBitmap: Bitmap? by mutableStateOf(null)
     private var isActivityResumed by mutableStateOf(false)
-    private var pendingAgentCapture by mutableStateOf<VerifiedAgentOpen?>(null)
-    private var inFlightAgentCapture: VerifiedAgentOpen? = null
+    private var streamingPreview by mutableStateOf<PreviewView?>(null)
+    private var cameraFocused by mutableStateOf(false)
+    private var pendingAgentCapture by mutableStateOf<AgentPhotoRequest?>(null)
+    private var inFlightAgentCapture by mutableStateOf<AgentPhotoRequest?>(null)
     private var boundMode by mutableStateOf<CameraMode?>(null)
     private var boundLens by mutableStateOf<CameraLens?>(null)
     private val frames = CameraPreviewFrames()
@@ -188,7 +191,10 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
                     }
                 }
 
-                PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot.takeUnless { uiState.launchMode.isSecure })
+                val pending = pendingAgentCapture
+                PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot.takeUnless {
+                    uiState.launchMode.isSecure || pending != null || inFlightAgentCapture != null
+                })
 
                 LaunchedEffect(uiState.detectedCode?.detectedAtMs) {
                     val code = uiState.detectedCode ?: return@LaunchedEffect
@@ -199,9 +205,14 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
                 LaunchedEffect(
                     previewViewRef,
                     uiState.hasCameraPermission,
+                    uiState.photoBinding,
                 ) {
                     val view = previewViewRef ?: return@LaunchedEffect
                     if (!uiState.hasCameraPermission) return@LaunchedEffect
+                    val restoreZoom = uiState.zoomRatio.takeIf {
+                        uiState.photoBinding > 0L && !uiState.isCameraReady && boundPreview === view &&
+                            boundLens == uiState.lens && boundMode == CameraMode.PHOTO
+                    }
                     boundPreview = null
                     boundMode = null
                     boundLens = null
@@ -237,24 +248,14 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
                             failPendingAgentCapture(AlphaAgentOpenContract.FAIL_NOT_READY)
                         },
                     )
+                    if (restoreZoom != null && boundPreview === view && boundLens == targetLens) {
+                        store.setZoomRatio(restoreZoom)
+                    }
                 }
 
-                LaunchedEffect(
-                    pendingAgentCapture,
-                    uiState.isCameraReady,
-                    uiState.isCapturingPhoto,
-                    boundMode,
-                    boundLens,
-                    uiState.mode,
-                    uiState.lens,
-                ) {
-                    if (pendingAgentCapture != null &&
-                        uiState.isCameraReady &&
-                        !uiState.isCapturingPhoto &&
-                        boundMode == uiState.mode &&
-                        boundLens == uiState.lens
-                    ) {
-                        executePhotoCapture()
+                LaunchedEffect(pending, uiState) {
+                    if (pending != null && pending === pendingAgentCapture) {
+                        pending.refusal(store.uiState.value)?.let(::failPendingAgentCapture)
                     }
                 }
 
@@ -317,6 +318,12 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
                             store.clearLastSavedPdfUri()
                         },
                         onClearFocus = { store.clearFocusIndicator() },
+                        onAgentDecision = if (pending != null && bound != null && bound === streamingPreview &&
+                            isActivityResumed && cameraFocused && foregroundVisitToken != null && bound === livePreview(uiState) &&
+                            pending.canConfirm(uiState, boundLens, uiState) && permitsAgentCapture(pending)
+                        ) {
+                            { approved -> decidePhoto(pending, bound, uiState, approved) }
+                        } else null,
                     )
                 }
 
@@ -336,6 +343,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
             (current.launchMode.isExternalCapture || current.isCapturingPhoto || current.isSavingPdf || current.isRecordingVideo ||
                 CameraIntentParser.parse(intent.action).launchMode.isExternalCapture)
         ) return
+        failPendingAgentCapture(AlphaAgentOpenContract.FAIL_NOT_READY)
         visit = if (isActivityResumed) CameraPreviewVisit() else null
         setIntent(intent)
         handleIncomingIntent(intent)
@@ -345,6 +353,13 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
     // spec/app/shell/index.md, "Standalone Camera keeps the resting dock off its controls"
     override fun onAppBarForegroundChanged(topResumed: Boolean) {
         foregroundAppBar.setTopResumed(topResumed)
+        if (!topResumed) failPendingAgentCapture(AlphaAgentOpenContract.FAIL_NOT_READY)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (cameraFocused && !hasFocus) failPendingAgentCapture(AlphaAgentOpenContract.FAIL_NOT_READY)
+        cameraFocused = hasFocus
     }
 
     override fun onStart() {
@@ -364,6 +379,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
     }
 
     override fun onPause() {
+        failPendingAgentCapture(AlphaAgentOpenContract.FAIL_NOT_READY)
         visit = null
         isActivityResumed = false
         latestMediaJob?.cancel()
@@ -381,8 +397,6 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
     }
 
     override fun onStop() {
-        pendingAgentCapture?.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
-        pendingAgentCapture = null
         contextPublisher.disconnect()
         super.onStop()
     }
@@ -409,7 +423,11 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
     private fun attachPreview(view: PreviewView) {
         previewViewRef?.previewStreamState?.removeObservers(this)
         previewViewRef = view
-        view.previewStreamState.observe(this) { publishPreview() }
+        streamingPreview = null
+        view.previewStreamState.observe(this) { stream ->
+            streamingPreview = view.takeIf { stream == PreviewView.StreamState.STREAMING }
+            publishPreview()
+        }
     }
 
     private fun livePreview(state: CameraUiState): PreviewView? = boundPreview?.takeIf {
@@ -457,7 +475,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
             return
         }
         if (intent.action == AlphaAgentOpenContract.ACTION_AGENT_OPEN) {
-            val verified = AlphaNativeAgentOpenActivity.consumeHandoff(intent) ?: return
+            val verified = AlphaNativeAgentOpenActivity.consumeLiveHandoff(intent) ?: return
             CameraAgentOpenHandler.apply(
                 store = store,
                 verified = verified,
@@ -543,6 +561,8 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
     private fun triggerShutterAction(): Boolean {
         val state = store.uiState.value
         if (!state.hasCameraPermission || state.isCapturingPhoto || state.isSavingPdf) return false
+        if (state.mode == CameraMode.PHOTO && !state.isCameraReady) return false
+        if (pendingAgentCapture != null) failPendingAgentCapture("Declined")
 
         if (state.countdownRemainingSec != null) {
             cancelCountdown()
@@ -719,24 +739,50 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         store.setCountdown(null)
     }
 
-    private fun queueAgentPhotoCapture(verified: VerifiedAgentOpen) {
-        val hasCamera = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.CAMERA,
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!hasCamera) {
-            verified.reply(false, null, "PermissionDenied")
+    private fun permitsAgentCapture(request: AgentPhotoRequest): Boolean =
+        !isFinishing && !isDestroyed && AlphaCrossAppIntents.isUnlocked(this) &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED &&
+            request.verified.admissionCurrent(AGENT_CAPTURE_TIMEOUT_MS)
+
+    private fun queueAgentPhotoCapture(request: AgentPhotoRequest) {
+        val refusal = request.refusal(store.uiState.value)
+        if (refusal != null || !permitsAgentCapture(request)) {
+            request.verified.reply(false, null, refusal ?: AlphaAgentOpenContract.FAIL_NOT_READY)
             return
         }
-        pendingAgentCapture?.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
-        pendingAgentCapture = verified
+        pendingAgentCapture = request
+        lifecycleScope.launch {
+            request.verified.awaitAdmissionLost(AGENT_CAPTURE_TIMEOUT_MS)
+            if (pendingAgentCapture === request || inFlightAgentCapture === request) {
+                failPendingAgentCapture(AlphaAgentOpenContract.FAIL_NOT_READY)
+            }
+        }
+    }
+
+    // spec/app/camera/index.md, "The owner is shown the request only over a live viewfinder, and approves or declines it"
+    private fun decidePhoto(request: AgentPhotoRequest, preview: PreviewView, shown: CameraUiState, approved: Boolean) {
+        if (request !== pendingAgentCapture) return
+        if (!approved) return failPendingAgentCapture("Declined")
+        val state = store.uiState.value
+        if (!isActivityResumed || foregroundVisitToken == null || !hasWindowFocus() ||
+            preview !== livePreview(state) || !request.canConfirm(state, boundLens, shown) ||
+            !permitsAgentCapture(request)
+        ) return failPendingAgentCapture(request.refusal(state) ?: AlphaAgentOpenContract.FAIL_NOT_READY)
+        pendingAgentCapture = null
+        inFlightAgentCapture = request
+        executePhotoCapture(request)
     }
 
     private fun failPendingAgentCapture(reason: String) {
-        pendingAgentCapture?.reply(false, null, reason)
+        val pending = pendingAgentCapture
+        val dispatched = inFlightAgentCapture
         pendingAgentCapture = null
-        inFlightAgentCapture?.reply(false, null, reason)
         inFlightAgentCapture = null
+        pending?.verified?.reply(false, null, reason)
+        if (dispatched != null) {
+            dispatched.interruptShutter(store, cameraController::detachPhotoCapture)
+            dispatched.verified.reply(false, null, "Unconfirmed")
+        }
     }
 
     private fun resolvePhotoDimensions(uri: Uri): Pair<Int, Int>? {
@@ -751,20 +797,21 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         }.getOrNull()
     }
 
-    private fun executePhotoCapture() {
+    private fun executePhotoCapture(agentCapture: AgentPhotoRequest? = null) {
         val state = store.uiState.value
         val outputUri = state.externalOutputUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
         val needsInlineThumb = state.launchMode == CameraLaunchMode.IMAGE_CAPTURE && outputUri == null
-        val agentCapture = pendingAgentCapture
-        if (agentCapture != null) {
-            pendingAgentCapture = null
-            inFlightAgentCapture = agentCapture
-        }
         store.markPhotoCaptureStarted()
         cameraController.takePhoto(
             externalOutputUri = outputUri,
             includeInlineThumbnail = needsInlineThumb,
-            onSaved = { outcome ->
+            onSaved = saved@ { outcome ->
+                if (agentCapture != null && !agentCapture.claimImageResult()) return@saved
+                if (agentCapture != null && (inFlightAgentCapture !== agentCapture || !permitsAgentCapture(agentCapture))) {
+                    store.retirePhotoCapture()
+                    if (inFlightAgentCapture === agentCapture) failPendingAgentCapture(AlphaAgentOpenContract.FAIL_NOT_READY)
+                    return@saved
+                }
                 latestMediaJob?.cancel()
                 store.markPhotoCaptured(outcome.uri.toString())
                 lifecycleScope.launch {
@@ -775,17 +822,19 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
                             lastThumbnailBitmap = thumbnail
                         }
                     }
-                    if (agentCapture != null) {
-                        val dimensions = withContext(Dispatchers.IO) {
-                            resolvePhotoDimensions(outcome.uri)
-                        }?.let { (width, height) -> """"width":$width,"height":$height,""" }.orEmpty()
-                        if (inFlightAgentCapture === agentCapture) {
-                            inFlightAgentCapture = null
-                            val mediaId = outcome.uri.lastPathSegment?.takeIf { it.isNotBlank() }
-                                ?: outcome.uri.toString()
-                            val payload = """{"view":"camera","action":"capture","mediaId":"${BinderJsonCodec.escape(mediaId)}",${dimensions}"mime":"image/jpeg","uri":"${BinderJsonCodec.escape(outcome.uri.toString())}"}"""
-                            agentCapture.reply(true, payload, null)
+                    if (agentCapture != null && inFlightAgentCapture === agentCapture) {
+                        val dimensions = withContext(Dispatchers.IO) { resolvePhotoDimensions(outcome.uri) }
+                        if (inFlightAgentCapture !== agentCapture) return@launch
+                        inFlightAgentCapture = null
+                        val mediaId = outcome.uri.lastPathSegment
+                        if (dimensions == null || mediaId.isNullOrBlank() || !permitsAgentCapture(agentCapture)) {
+                            agentCapture.verified.reply(false, null, "Unconfirmed")
+                            return@launch
                         }
+                        val (width, height) = dimensions
+                        val id = BinderJsonCodec.escape(mediaId)
+                        val payload = """{"view":"camera","action":"capture","mediaId":"$id","width":$width,"height":$height,"mime":"image/jpeg"}"""
+                        agentCapture.verified.reply(true, payload, null)
                     }
                 }
                 if (state.launchMode == CameraLaunchMode.IMAGE_CAPTURE) {
@@ -795,11 +844,12 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
                     finish()
                 }
             },
-            onError = { message ->
+            onError = failed@ { message ->
+                if (agentCapture != null && !agentCapture.claimImageResult()) return@failed
                 store.markPhotoCaptureFailed(message)
                 if (agentCapture != null && inFlightAgentCapture === agentCapture) {
                     inFlightAgentCapture = null
-                    agentCapture.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                    agentCapture.verified.reply(false, null, "Unconfirmed")
                 }
             },
         )

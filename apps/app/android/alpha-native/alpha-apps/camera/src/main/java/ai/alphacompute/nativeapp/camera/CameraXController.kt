@@ -300,6 +300,16 @@ class CameraXController(
         )
     }
 
+    // spec/app/camera/agent.md, "Story: Take a photo for Alpha"
+    internal fun detachPhotoCapture() {
+        val pending = imageCapture ?: return
+        clearZoomObserver()
+        runCatching {
+            cameraProvider?.unbind(pending)
+            imageCapture = null
+        }
+    }
+
     fun takePhoto(
         externalOutputUri: Uri?,
         includeInlineThumbnail: Boolean,
