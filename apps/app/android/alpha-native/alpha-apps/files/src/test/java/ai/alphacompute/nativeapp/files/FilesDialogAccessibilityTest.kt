@@ -54,7 +54,7 @@ class FilesDialogAccessibilityTest {
     }
 
     @Composable
-    private fun dialogs(state: FilesUiState, deleteReady: Boolean = true) {
+    private fun FileDialogs(state: FilesUiState, deleteReady: Boolean = true) {
         RenderFilesDialogs(
             palette = rememberFilesPalette(), uiState = state,
             onCloseInfo = {}, onPreviewEntry = {}, onOpenExternal = {}, onShare = {},
@@ -158,7 +158,7 @@ class FilesDialogAccessibilityTest {
     fun aLongNameKeepsBothDeleteActionsReachableWithoutExposingTheName() {
         val name = "A".repeat(220) + ".pdf"
         val file = FileEntry("original", name, storage.rootPath + "/" + name, null, false, 1L, 0L, "application/pdf")
-        dialog({ dialogs(storage.copy(entries = listOf(file), deleteTarget = file)) }) { root ->
+        dialog({ FileDialogs(storage.copy(entries = listOf(file), deleteTarget = file)) }) { root ->
             val nodes = root.semanticsOwner.unmergedRootSemanticsNode.walk()
             assertTrue(nodes.any { it.label() == "Move to Trash?" })
             assertTrue(nodes.any { it.label() == name })
@@ -176,7 +176,7 @@ class FilesDialogAccessibilityTest {
         val entry = FileEntry("trashed", "receipt.pdf", storage.rootPath + "/receipt.pdf", null, false, 1L, 0L, "application/pdf")
         for ((action, label) in listOf(FilesTrashAction.RESTORE to "Restore", FilesTrashAction.ERASE to "Delete forever")) {
             val state = storage.copy(deleteTarget = entry, trashAction = action)
-            dialog({ dialogs(state, deleteReady = false) }) { root ->
+            dialog({ FileDialogs(state, deleteReady = false) }) { root ->
                 root.scrollToActions()
                 val (cancel, confirm) = root.checkButtons(FILES_CANCEL_LABEL, label)
                 assertTrue(confirm.config.contains(SemanticsProperties.Disabled))
@@ -212,7 +212,7 @@ class FilesDialogAccessibilityTest {
     @Config(qualifiers = "ar-rEG-ldrtl-w640dp-h320dp-land-mdpi")
     fun landscapeKeepsNewFolderEditableAndCreateOwnerOnly() {
         val draft = NewFolderDraft("Private plans")
-        dialog({ dialogs(storage.copy(newFolderDraft = draft)) }) { root ->
+        dialog({ FileDialogs(storage.copy(newFolderDraft = draft)) }) { root ->
             assertTrue(FILES_FOLDER_NAME_LABEL in placements.visible(draft.group))
             root.scrollToActions()
             val offered = placements.visible(draft.group)

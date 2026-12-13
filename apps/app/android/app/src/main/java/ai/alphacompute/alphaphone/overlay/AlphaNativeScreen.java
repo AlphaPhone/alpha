@@ -177,6 +177,8 @@ final class AlphaNativeScreen {
     private static final String REMINDERS_NEW_LIST = "reminders-new-list";
     private static final Control REMINDERS_CLOSE_LIST = new Control("button", "Close list editor");
     private static final String REMINDERS_EDITOR = "reminders-editor";
+    private static final String REMINDERS_PICK_LIST = "reminders-editor-list";
+    private static final Pattern REMINDER_DESTINATION = Pattern.compile("Select list in position " + ROW_ORDINAL);
     private static final String REMINDERS_EDIT_EDITOR = "reminders-edit-editor";
     private static final Control REMINDERS_BACK = new Control("button", "Back");
     private static final Control REMINDERS_NEW = new Control("button", "New reminder");
@@ -509,7 +511,7 @@ final class AlphaNativeScreen {
             Map.entry(REMINDERS_FILTERS, REMINDER_COMPLETION),
             Map.entry(REMINDERS_EDITOR, REMINDERS_EDITOR_CONTROLS),
             Map.entry(REMINDERS_EDIT_EDITOR, REMINDERS_EDITOR_CONTROLS),
-            Map.entry("reminders-editor-list", REMINDERS_EDITOR_PAGE),
+            Map.entry(REMINDERS_PICK_LIST, REMINDERS_EDITOR_PAGE),
             Map.entry("reminders-editor-priority", withButtons(REMINDERS_EDITOR_PAGE, "None", "Low", "Medium", "High")),
             Map.entry("reminders-editor-repeat", withButtons(REMINDERS_EDITOR_PAGE, "Never", "Daily", "Weekdays", "Weekends",
                 "Weekly", "Biweekly", "Monthly", "Every 3 months", "Every 6 months", "Yearly")),
@@ -601,6 +603,7 @@ final class AlphaNativeScreen {
         layers.put(NativeSettingsScreen.LINUX_TERMINAL_LAYER, withButtons(back, NativeSettingsScreen.REFRESH_LINUX_TERMINAL_STATUS));
         layers.put(NativeSettingsScreen.LOCAL_AI_METERED_LAYER, Set.of(new Control("button", NativeSettingsScreen.LOCAL_AI_METERED_CANCEL)));
         for (var page : NativeSettingsScreen.OWNER_PAGES.keySet()) layers.put(page, back);
+        layers.put(NativeSettingsScreen.UPDATES_LAYER, withButtons(back, NativeSettingsScreen.REFRESH_UPDATE_STATUS));
         for (var panel : NativeSettingsScreen.Panel.values()) layers.put(panel.layer, back);
         for (var preview : NativeSettingsScreen.ProfilePreview.values()) {
             layers.put(preview.layer, Set.of(new Control("button", NativeSettingsScreen.CANCEL_PREVIEW)));
@@ -676,6 +679,7 @@ final class AlphaNativeScreen {
     private static boolean targetsNativeRow(App app, String layer, Control control) {
         if (control == null || !"button".equals(control.role())) return false;
         if (NATIVE_REMINDERS.equals(app.activity())) {
+            if (REMINDERS_PICK_LIST.equals(layer)) return REMINDER_DESTINATION.matcher(control.label()).matches();
             return (REMINDERS_SEARCH.equals(layer) || REMINDERS_LIST.equals(layer))
                 && ThinNotesObservation.isReminderPosition(control.role(), control.label());
         }
@@ -736,6 +740,7 @@ final class AlphaNativeScreen {
             return contactsDraft(layer) && (CONTACTS_CANCEL.equals(control) || "field".equals(control.role()));
         }
         if (NATIVE_REMINDERS.equals(app.activity())) {
+            if (REMINDERS_PICK_LIST.equals(layer)) return REMINDER_DESTINATION.matcher(control.label()).matches();
             if (REMINDERS_NEW_LIST.equals(layer)) return REMINDERS_CLOSE_LIST.equals(control) || "field".equals(control.role());
             return (remindersDraft(layer) || REMINDERS_LIST.equals(layer))
                 && (REMINDERS_BACK.equals(control) || "field".equals(control.role())
@@ -1118,7 +1123,7 @@ final class AlphaNativeScreen {
                 case REMINDERS_FILTERS -> "Sort and filter";
                 case REMINDERS_EDITOR -> "New reminder";
                 case REMINDERS_EDIT_EDITOR -> "Edit reminder";
-                case "reminders-editor-list" -> "List";
+                case REMINDERS_PICK_LIST -> "List";
                 case "reminders-editor-priority" -> "Priority";
                 case "reminders-editor-repeat" -> "Repeat";
                 case "reminders-editor-alert" -> "Alert";
@@ -1334,6 +1339,9 @@ final class AlphaNativeScreen {
                 if ("reminders".equals(app) && remindersDraft(layer) && !REMINDERS_BACK.equals(control)) {
                     return "Reminders\n\nChanging “" + control.label()
                         + "” can reset time, repeat or alert settings in this draft. It won’t save the reminder.";
+                }
+                if (REMINDERS_PICK_LIST.equals(layer) && REMINDER_DESTINATION.matcher(control.label()).matches()) {
+                    return "Reminders\n\n" + control.label() + " for this draft. The reminder stays unsaved.";
                 }
                 if (REMINDERS_NEW_LIST.equals(layer) && REMINDERS_CLOSE_LIST.equals(control)) {
                     return "Reminders\n\nClosing the list editor discards the unsaved list.";

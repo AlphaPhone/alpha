@@ -168,10 +168,18 @@ returns on its original tab when the alerts settle.
 If an alarm has priority, a tapped timer opens after the alarm settles.
 
 In standalone Clock, **Dismiss** and **Snooze** for an alarm, or **Dismiss**
-and **+1 min** for a timer, stay visible above Ask Alpha. Each has its own
-touch target at least 48 dp wide and tall. On a short screen the actions sit
-side by side. A long label scrolls with the time while both actions stay
-in place, including with enlarged or right-to-left text.
+and **+1 min** for a timer, stay visible above Ask Alpha alongside **Mute**.
+Each has its own touch target at least 48 dp wide and tall. On a short
+screen the actions sit side by side. A long label scrolls with the time while
+the actions stay in place, including with enlarged or right-to-left text.
+
+**Mute** stops sound and vibration for the displayed occurrence and becomes
+**Muted**. It leaves the saved sound and the other actions alone. A waiting
+timer cannot take over a ringing alarm or make a muted alarm sound again.
+When the alarm ends the next timer can sound even if the two share a numeric
+ID. The phone verifies the current account and the stored occurrence before
+presenting an alarm or playing its sound. A delayed start cannot revive a
+dismissed occurrence or show another account's alert.
 
 Clock shows when Android notification
 or exact alarm access limits delivery. Standalone Clock refreshes its exact alarm
@@ -200,9 +208,17 @@ pure def canSyncAlerts(s: ClockView, alarmId: AlarmId, timerId: TimerId): bool =
 
 pure def syncAlerts(s: ClockView, alarmId: AlarmId, timerId: TimerId): ClockView =
   val ringing = hasAlert(alarmId, timerId)
-  val freshRing = (alarmId > 0 and alarmId != s.ringingAlarm) or (timerId > 0 and timerId != s.ringingTimer)
-  val nextMuted = if (not(ringing) or freshRing) false else s.muted
-  { ...s, ringingAlarm: alarmId, ringingTimer: timerId, muted: nextMuted, soundOn: ringing and not(nextMuted) }
+  val updated = { ...s, ringingAlarm: alarmId, ringingTimer: timerId }
+  val nextMuted = ringing and s.muted and activeAlert(updated) == activeAlert(s)
+  { ...updated, muted: nextMuted, soundOn: ringing and not(nextMuted) }
+
+pure def lawWaitingTimerDoesNotWakeMutedAlarm(s: ClockView, timerId: TimerId): bool =
+  (s.ringingAlarm > 0 and s.muted and timerId >= 0) implies
+    syncAlerts(s, s.ringingAlarm, timerId).muted
+
+pure def lawTimerTakingOverFromAlarmStartsAudible(s: ClockView, timerId: TimerId): bool =
+  (s.ringingAlarm > 0 and timerId > 0) implies
+    syncAlerts(s, 0, timerId).soundOn
 ```
 
 ### Muting silences alert audio while keeping the alert visible

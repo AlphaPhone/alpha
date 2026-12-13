@@ -2,6 +2,7 @@
 import { CloudError } from "@elizaos/cloud"
 import { gmailConsentCapabilities, protocolFailure } from "@elizaos/plugin-inbox-client"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
+import { Machine as Marking } from "../../gen/app__inbox__marking.effect.vibe"
 import * as Inbox from "../../gen/app__inbox.effect.vibe"
 import { Machine as Drafts } from "../../gen/app__inbox__drafts.effect.vibe"
 import * as Sending from "../../gen/app__inbox__sending.effect.vibe"
@@ -78,7 +79,7 @@ const failed = (ticket: number, failure: Inbox.Failure): Event => ({
 })
 
 // spec/app/inbox/index.md, "Only the newest read's answer is shown, and only while reading is allowed"
-effect function read(ticket: number, account: number, folder: Folder, query: string, cursor: number): (Event | undefined)!!(Cloud | Mail | Inbox.Machine | InboxAhead) {
+effect function read(ticket: number, account: number, folder: Folder, query: string, cursor: number): (Event | undefined)!!(Cloud | Mail | Inbox.Machine | Marking | InboxAhead) {
   const ledger = try Mail
   const list = try Inbox.Machine
   const before = try list.get()
@@ -87,6 +88,10 @@ effect function read(ticket: number, account: number, folder: Folder, query: str
   const matches = (state: Inbox.Mailbox) => Inbox.canListed(state, ticket, 0, 0) && state.selected.account === account &&
     state.selected.folder === folder && state.selected.query === query && Inbox.linkOf(state.connected, account).credential === credential
   if (!matches(before)) return undefined
+  // spec/app/inbox/marking.md, "A list read afresh lets unconfirmed marks be tried again, and the owner can put the message away"
+  const pendingMarks = cursor === 0 && folder !== "DraftsFolder"
+    ? (try (try Marking).get()).doubtful.filter((id) => ledger.gmailId(id, account) !== undefined)
+    : []
   const token = cursor === 0 ? undefined : ledger.token(cursor)
   const prepared = token === undefined ? undefined : try (try InboxAhead).page.take(aheadKey(before, ledger, ticket - 1), token)
   const fetchPage = () => page(account, folder, query, cursor, before.searchable)
@@ -100,11 +105,11 @@ effect function read(ticket: number, account: number, folder: Folder, query: str
   })
   if (!matches(try list.get()) || ledger.generation(account) !== generation) return undefined
   if ("type" in result) return result
-  const staged = ledger.stage(ticket, { account, folder, query }, credential, cursor === 0, result)
+  const staged = ledger.stage(ticket, { account, folder, query }, credential, cursor === 0, result, pendingMarks)
   return { type: "listed", ticket, ok: true, failure: "Fine", ...staged, spamTrash: result.supportsSpamTrash, now: untimed }
 }
 
-function carry(fx: Out): Job<Event, Cloud | Mail | Inbox.Machine | InboxAhead | KeyValueStore.KeyValueStore, []> {
+function carry(fx: Out): Job<Event, Cloud | Mail | Inbox.Machine | Marking | InboxAhead | KeyValueStore.KeyValueStore, []> {
   return match (fx) {
     when { tag: "ReadAccounts", let ticket }: answer("accounts", checked(ticket), { type: "accountsAnswered", ticket, ok: false, connected: [] });
     when { tag: "ReadList", let ticket, let account, let folder, let query, let cursor }:
@@ -360,7 +365,11 @@ const home = started(effect {
   const sending = try Sending.Machine
   const time = try Time
   let previous = ""
-  const acceptedLists = Stream.tap(list.changes, (state) => ledger.accept(state))
+  const marks = try Marking
+  const acceptedLists = Stream.tap(list.changes, effect (state) => {
+    const messages = try ledger.accept(state)
+    if (messages.length > 0) try contained(marks.send({ type: "refreshed", messages }, From.world), "refreshing uncertain mail changes")
+  })
   try Stream.runForEach(Stream.zipLatest(acceptedLists, sending.changes), effect ([state, changing]) => {
     const unread = Inbox.attention(ledger.ownerConfirmed() ? state : Inbox.initial)
     waiting.tell("Inbox", waitingOf(unread))

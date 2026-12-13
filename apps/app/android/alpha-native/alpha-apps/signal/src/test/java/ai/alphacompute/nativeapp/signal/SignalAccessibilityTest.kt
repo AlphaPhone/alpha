@@ -28,6 +28,27 @@ class SignalAccessibilityTest {
     private fun SemanticsNode.shows(body: String) =
         config.getOrNull(SemanticsProperties.Text)?.any { it.text == body } == true
 
+    // spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread"
+    @Test
+    fun listedReadMenuActionHasTheScopedLabelAndATouchTarget() {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val view = ComposeView(controller.get())
+            controller.get().setContentView(view)
+            var presses = 0
+            view.setContent { SignalMarkListedReadItem(enabled = true) { presses++ } }
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.AT_MOST),
+            )
+            view.layout(0, 0, view.measuredWidth, view.measuredHeight)
+            val nodes = (view.getChildAt(0) as ViewRootForTest).semanticsOwner.rootSemanticsNode.walk()
+            val row = nodes.single { it.shows("Mark listed chats read") }
+            assertTrue(row.boundsInRoot.height >= 48f)
+            assertTrue(row.config[SemanticsActions.OnClick].action!!.invoke())
+            assertEquals(1, presses)
+        }
+    }
+
     // spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"
     @Test
     fun liveMessagesOpenActionsAndDeletedMessagesStayInert() {

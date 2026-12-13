@@ -1140,7 +1140,11 @@ object AlphaOverlayBrokerProtocol {
         require(explicit.size <= 1)
         addAll(explicit)
         val route = item.optString("deepLink", "").removePrefix("/").substringBefore("/")
-        val group = item.optString("groupKey", "").substringBefore(":")
+        val groupKey = item.optString("groupKey", "")
+        val group = groupKey.substringBefore(":")
+        if (group == "alpha-reminder" && groupKey.substringAfter(":", "").isNotBlank()) {
+            add("ai.alphacompute.native.reminders")
+        }
         val owner = data?.optString("ownerType", "")
         val category = item.optString("category", "")
         for (hint in listOfNotNull(route, group, owner, category.takeIf { it == "workflow" || it == "agent" })) {

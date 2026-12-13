@@ -71,8 +71,9 @@ class AssistantOgParityTest {
         var beginCalls = 0
         var endCalls = 0
 
-        override fun hasMicPermission(): Boolean = mode == VoiceCaptureMode.LISTENING_SPEECH_API
-        override fun isRecognizerAvailable(): Boolean = mode == VoiceCaptureMode.LISTENING_SPEECH_API
+        override fun hasMicPermission(): Boolean =
+            mode == VoiceCaptureMode.PREPARING || mode == VoiceCaptureMode.LISTENING_SPEECH_API
+        override fun isRecognizerAvailable(): Boolean = hasMicPermission()
 
         override fun beginCapture(
             onPartial: (String) -> Unit,
@@ -450,6 +451,26 @@ class AssistantOgParityTest {
         assertNull(store.handOffVoice { error("Retired reading opened the microphone") })
         assertEquals(1, speech.spoken.size)
         assertEquals(0, voice.beginCalls)
+    }
+
+    // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+    @Test
+    fun replayingTheSameAnswerReplacesTheReadAloudControl() = runTest {
+        val speech = FakeSpeechOutput()
+        val store = AssistantStore(RecordingTransport(), speechOutput = speech)
+        store.submitPrompt("Read this")
+        val turn = requireNotNull(store.uiState.value.activeThread).turns.last().id
+        store.toggleReadAloud(turn)
+        val first = store.playbackVisit
+        val done = requireNotNull(speech.lastOnDone)
+        store.toggleReadAloud(turn)
+        store.toggleReadAloud(turn)
+        val second = store.playbackVisit
+        assertTrue(first !== second)
+        done()
+        assertTrue(second === store.playbackVisit)
+        assertEquals(turn, store.uiState.value.readingAloudTurnId)
+        store.stopReadAloud()
     }
 
     // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"

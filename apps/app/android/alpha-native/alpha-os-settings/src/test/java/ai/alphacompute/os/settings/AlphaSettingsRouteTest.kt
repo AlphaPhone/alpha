@@ -31,7 +31,16 @@ import org.junit.Test
 class AlphaSettingsRouteTest {
     // spec/app/settings/index.md, "Story: Find a setting and come back"
     @Test
-    fun onlyFreshLaunchesMayApplyRouteAndThemeExtras() {
+    fun themeShortcutsNavigateWithoutOverridingAnExplicitPageOrChoosingForTheOwner() {
+        assertEquals(AlphaSettingsRoute.THEMES, AlphaSettingsHubActivity.shortcutRoute(null, "ink-dark"))
+        assertEquals(AlphaSettingsRoute.THEMES, AlphaSettingsHubActivity.shortcutRoute(" ", " Crisp-Light "))
+        assertEquals(AlphaSettingsRoute.ACCOUNT, AlphaSettingsHubActivity.shortcutRoute("account", "ink-dark"))
+        assertNull(AlphaSettingsHubActivity.shortcutRoute(null, "unknown"))
+        assertNull(AlphaSettingsHubActivity.shortcutRoute(null, null))
+    }
+
+    @Test
+    fun onlyFreshLaunchesMayOpenTheRequestedPage() {
         val flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         assertTrue(AlphaSettingsHubActivity.shouldConsumeLaunch(0))
         assertTrue(AlphaSettingsHubActivity.shouldConsumeLaunch(flags))

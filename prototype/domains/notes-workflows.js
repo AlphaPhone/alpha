@@ -316,6 +316,13 @@ function closeNote(nt) {
   nt.voicePlaying = false;
 }
 
+function newTextNote(nt, title = "") {
+  const id = `note-${Date.now()}`;
+  const folder = nt.folder === "All" ? "Work" : nt.folder;
+  nt.notes.unshift({ id, type: "text", title, body: "", folder, pinned: false, updated: "Just now", conflict: false });
+  nt.openNoteId = id;
+}
+
 function closeNoteSearch(nt) {
   nt.searchOpen = false;
   nt.searchQuery = "";
@@ -1724,12 +1731,7 @@ P.registerDomain("notes-workflows", {
       });
       return false;
     },
-    "note-new": (S) => {
-      const id = `note-${Date.now()}`;
-      const folder = S.nt.folder === "All" ? "Work" : S.nt.folder;
-      S.nt.notes = [{ id, type: "text", title: "", body: "", folder, pinned: false, updated: "Just now", conflict: false }, ...S.nt.notes];
-      S.nt.openNoteId = id;
-    },
+    "note-new": (S) => newTextNote(S.nt),
     "note-open": (S, el) => { S.nt.openNoteId = el.dataset.id; S.nt.editorPanel = null; S.nt.voicePlaying = false; },
     "note-close": (S) => { closeNote(S.nt); },
     "note-more-toggle": (S) => { S.nt.editorPanel = S.nt.editorPanel ? null : "options"; },
@@ -2332,6 +2334,10 @@ P.registerDomain("notes-workflows", {
   },
 
   onNavigate: (S, nextView, opts) => {
+    if (P.nativeSuite && nextView === "Notes" && opts?.newNoteTitle && !S.nt.unsavedDraft && S.nt.subview === "List") {
+      closeNote(S.nt);
+      newTextNote(S.nt, opts.newNoteTitle);
+    }
     if (nextView === "Notes" && opts && opts.openNoteId) {
       S.nt.openNoteId = opts.openNoteId;
       if (P.nativeSuite) S.nt.editorPanel = null;

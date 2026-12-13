@@ -4,8 +4,12 @@ import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MonotonicFrameClock
+import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.ComposeView
@@ -18,6 +22,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.LayoutDirection
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -75,59 +82,116 @@ class ClockAlertAccessibilityTest {
             ringtoneUri = null, vibrate = false,
         )
         val actions = mutableListOf<String>()
+        val muted = mutableStateOf(false)
         Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val frames = BroadcastFrameClock()
+            val context = Dispatchers.Main.immediate + frames
+            val recomposer = Recomposer(context)
             val view = ComposeView(controller.get())
+            view.setParentCompositionContext(recomposer)
             controller.get().setContentView(view)
             view.setContent {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                    RingingAlertScreen(alert, onDismiss = { actions.add("dismiss") }, onSnooze = { actions.add("secondary") })
+                    RingingAlertScreen(
+                        alert, muted = muted.value, onMute = { muted.value = true },
+                        onDismiss = { actions.add("dismiss") }, onSnooze = { actions.add("secondary") },
+                    )
                 }
             }
             val main = shadowOf(Looper.getMainLooper())
-            main.idle()
-            view.measure(
-                View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
-            )
-            view.layout(0, 0, width, height)
-            val root = requireNotNull(view.composeRoot())
-            val owner = root.semanticsOwner
-            val nodes = owner.unmergedRootSemanticsNode.walk()
-            val labels = listOf("Dismiss", secondary)
-            for (label in labels + alert.subtitle) nodes.single { it.label() == label }.assertTextFits()
-            assertTrue(nodes.any { it.label() == alert.title })
-            val scroll = nodes.single { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null }
-            val range = scroll.config[SemanticsProperties.VerticalScrollAxisRange]
-            assertTrue(range.maxValue() > 0f)
-            val buttons = owner.rootSemanticsNode.walk().filter { it.config.getOrNull(SemanticsProperties.Role) == Role.Button }
-            assertEquals(2, buttons.size)
-            val controls = labels.map { label -> buttons.single { it.label() == label } }
-            val bounds = controls.map { it.boundsInRoot }
-            for (box in bounds) {
-                assertTrue(box.toString(), box.width >= 48f && box.height >= 48f)
-                assertTrue(box.toString(), box.left >= 0f && box.right <= width)
-                assertTrue(box.toString(), box.top >= scroll.boundsInRoot.bottom && box.bottom <= height - CLOCK_ASK_ALPHA_DOCK_CLEARANCE.value)
+            var nanos = 0L
+            fun frame() {
+                Snapshot.sendApplyNotifications()
+                main.idle()
+                nanos += 16_666_667L
+                frames.sendFrame(nanos)
+                main.idle()
             }
-            if (width > height) assertTrue(bounds[0].left > bounds[1].right)
-            else assertTrue(bounds[0].bottom < bounds[1].top)
-            assertTrue(scroll.config[SemanticsActions.ScrollBy].action != null)
-            val clock = object : MonotonicFrameClock {
-                var frame = 0L
-                override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
-                    check(++frame <= 180) { "Scroll did not settle" }
-                    return onFrame(frame * 16_666_667L)
-                }
+            fun render(): ViewRootForTest {
+                frame()
+                view.measure(
+                    View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+                )
+                view.layout(0, 0, width, height)
+                val root = requireNotNull(view.composeRoot())
+                root.measureAndLayoutForTest()
+                frame()
+                root.measureAndLayoutForTest()
+                return root
             }
-            val distance = range.maxValue()
-            val scrollBy = scroll.config[SemanticsActions.ScrollByOffset]
-            runBlocking(clock) { scrollBy(Offset(0f, distance)) }
-            Snapshot.sendApplyNotifications()
-            root.measureAndLayoutForTest()
-            assertEquals(distance, range.value(), 0f)
-            assertEquals(bounds, controls.map { it.boundsInRoot })
-            for (control in controls) assertTrue(control.config[SemanticsActions.OnClick].action!!.invoke())
-            assertEquals(listOf("dismiss", "secondary"), actions)
+            val runner = CoroutineScope(context).launch { recomposer.runRecomposeAndApplyChanges() }
+            try {
+                checkActions(alert, secondary, width, height, muted, actions, ::render)
+            } finally {
+                view.disposeComposition()
+                recomposer.cancel()
+                runner.cancel()
+            }
         }
+    }
+
+    private fun checkActions(
+        alert: RingingAlert,
+        secondary: String,
+        width: Int,
+        height: Int,
+        muted: State<Boolean>,
+        actions: List<String>,
+        render: () -> ViewRootForTest,
+    ) {
+        val root = render()
+        val owner = root.semanticsOwner
+        val nodes = owner.unmergedRootSemanticsNode.walk()
+        val labels = listOf("Dismiss", secondary, "Mute")
+        for (label in labels + alert.subtitle) nodes.single { it.label() == label }.assertTextFits()
+        assertTrue(nodes.any { it.label() == alert.title })
+        val scroll = nodes.single { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null }
+        val range = scroll.config[SemanticsProperties.VerticalScrollAxisRange]
+        assertTrue(range.maxValue() > 0f)
+        val buttons = owner.rootSemanticsNode.walk().filter { it.config.getOrNull(SemanticsProperties.Role) == Role.Button }
+        assertEquals(3, buttons.size)
+        val controls = labels.map { label -> buttons.single { it.label() == label } }
+        val bounds = controls.map { it.boundsInRoot }
+        for (box in bounds) {
+            assertTrue(box.toString(), box.width >= 48f && box.height >= 48f)
+            assertTrue(box.toString(), box.left >= 0f && box.right <= width)
+            assertTrue(box.toString(), box.top >= scroll.boundsInRoot.bottom && box.bottom <= height - CLOCK_ASK_ALPHA_DOCK_CLEARANCE.value)
+        }
+        for ((a, b) in bounds.zipWithNext()) {
+            if (width > height) assertTrue(a.left > b.right) else assertTrue(a.bottom < b.top)
+        }
+        assertTrue(scroll.config[SemanticsActions.ScrollBy].action != null)
+        val clock = object : MonotonicFrameClock {
+            var frame = 0L
+            override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
+                check(++frame <= 180) { "Scroll did not settle" }
+                return onFrame(frame * 16_666_667L)
+            }
+        }
+        val distance = range.maxValue()
+        val scrollBy = scroll.config[SemanticsActions.ScrollByOffset]
+        runBlocking(clock) { scrollBy(Offset(0f, distance)) }
+        Snapshot.sendApplyNotifications()
+        root.measureAndLayoutForTest()
+        assertEquals(distance, range.value(), 0f)
+        assertEquals(bounds, controls.map { it.boundsInRoot })
+        assertTrue(controls.last().config[SemanticsActions.OnClick].action!!.invoke())
+        assertTrue(muted.value)
+        assertTrue(actions.isEmpty())
+        val after = render().semanticsOwner
+        val updated = after.rootSemanticsNode.walk().filter { it.config.getOrNull(SemanticsProperties.Role) == Role.Button }
+        val mutedLabels = listOf("Dismiss", secondary, "Muted")
+        assertEquals(mutedLabels, updated.map { it.label() })
+        assertEquals(bounds, updated.map { it.boundsInRoot })
+        val text = after.unmergedRootSemanticsNode.walk()
+        for (label in mutedLabels) text.single { it.label() == label }.assertTextFits()
+        assertTrue(updated.last().config.contains(SemanticsProperties.Disabled))
+        for (control in updated.take(2)) {
+            assertFalse(control.config.contains(SemanticsProperties.Disabled))
+            assertTrue(control.config[SemanticsActions.OnClick].action!!.invoke())
+        }
+        assertEquals(listOf("dismiss", "secondary"), actions)
     }
 
     // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"

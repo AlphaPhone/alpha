@@ -1293,6 +1293,18 @@ test('live journeys distinguish missing Files access and the opposite map style 
   expect(digest.reply.test("Digest\n\nVisible controls include Phone Use, Collapse HUD sheet.\nPrivate note")).toBe(false);
   expect(liveStep("hud-navigation", 3).after(hud("collapsed", liveNode("Digest")))).toBe(false);
 
+  const updates = liveStep("settings-updates", 1);
+  const status = (enabled: boolean, extra = "") => liveUi("ai.alphacompute.os.settings", liveNode("System updates")
+    + liveNode("", `content-desc="Refresh update status" enabled="${enabled}" clickable="true"`, "Button") + extra);
+  expect(updates.after(status(true))).toBe(true);
+  expect(updates.after(status(false))).toBe(false);
+  expect(updates.after(status(true, liveNode("Open Android settings?")))).toBe(false);
+  expect(updates.reply.test("System updates\n\nVisible controls include Back, Refresh update status, Install.")).toBe(false);
+  const picker = liveStep("reminders-choices", 4);
+  expect(picker.after(liveUi("ai.alphacompute.native.reminders", liveNode("List") + liveNode("Back") + liveNode("Reminders")))).toBe(true);
+  expect(picker.after(liveUi("ai.alphacompute.native.reminders", liveNode("List") + liveNode("Back") + liveNode("Reminders") + liveNode("Save")))).toBe(false);
+  expect(picker.reply.test("List\n\nVisible controls include Back, Select list in position 1.")).toBe(true);
+  expect(picker.reply.test("List\n\nVisible controls include Back, Select list in position 1, Private list.")).toBe(false);
   const searchReminders = liveJourneys.find((entry) => entry.id === "live-reminders-search");
   const overview = (source: string) => liveUi("ai.alphacompute.native.reminders", liveField("Search reminders") + source
     + ["New reminder", "Today", "Scheduled", "All", "Reminders", "17", "17"].map((label) => liveNode(label)).join(""));
