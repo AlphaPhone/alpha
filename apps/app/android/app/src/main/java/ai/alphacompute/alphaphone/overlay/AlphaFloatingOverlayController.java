@@ -841,7 +841,8 @@ public final class AlphaFloatingOverlayController implements
     private boolean voicePaused;
     private boolean voiceTranscribing;
     private boolean voiceSpeaking;
-    private String voicePartialText = "";
+    private record VoicePreview(DraftBinding binding, String words) {}
+    private VoicePreview voicePreview;
     private long composerRevision;
     private volatile boolean seeScreenEnabled;
     private volatile Object screenConsent = new Object();
@@ -2008,7 +2009,7 @@ public final class AlphaFloatingOverlayController implements
         voicePaused = false;
         voiceTranscribing = false;
         voiceSpeaking = false;
-        voicePartialText = "";
+        clearVoiceInterimBubble();
         stopBreathingRingAnimator();
         chatClient.stopActiveVoiceSession();
         AlphaFloatingOverlayService.updateVoiceForegroundState(appContext, false, false);
@@ -2169,6 +2170,7 @@ public final class AlphaFloatingOverlayController implements
             assistantForegroundHidden = assistantHidden;
             boolean changed = !previousPkg.equals(effectivePkg)
                 || (!previousActivity.isEmpty() && !previousActivity.equals(effectiveAct));
+            if (changed || protectedWindow || shouldHide || keyguardHidden) clearVoiceInterimBubble();
             if (changed || protectedWindow || shouldHide || keyguardHidden || blockedTarget) {
                 brokerForegroundVisit.incrementAndGet();
             }
@@ -3831,7 +3833,6 @@ public final class AlphaFloatingOverlayController implements
                 voicePaused = false;
             }
             if (!listening || voiceConnecting) {
-                voicePartialText = "";
                 clearVoiceInterimBubble();
             }
             AlphaFloatingOverlayService.updateVoiceForegroundState(appContext, voiceListening, voiceSpeaking);
@@ -3877,7 +3878,6 @@ public final class AlphaFloatingOverlayController implements
             if (paused) {
                 voiceListening = false;
                 voiceTranscribing = false;
-                voicePartialText = "";
                 clearVoiceInterimBubble();
             }
             if (voiceStatusView != null) {
@@ -3901,12 +3901,10 @@ public final class AlphaFloatingOverlayController implements
     @Override public void onVoicePartialTranscript(String partial) {
         runOnMain(() -> {
             if (!voiceListening || voiceConnecting || voicePaused || voiceTranscribing || isSensitiveHidden() || keyguardHidden) return;
-            voicePartialText = partial == null ? "" : partial.trim();
-            if (mode == Mode.SHEET) {
-                updateVoiceInterimBubble(voicePartialText);
-            } else if (mode != Mode.SHEET) {
-                updatePillAppearance();
-            }
+            String words = partial == null ? "" : partial.trim();
+            voicePreview = words.isEmpty() ? null : new VoicePreview(currentDraftBinding(), words);
+            if (mode == Mode.SHEET) updateVoiceInterimBubble(words);
+            else updatePillAppearance();
         });
     }
 
@@ -3957,7 +3955,6 @@ public final class AlphaFloatingOverlayController implements
         postForInteraction(() -> {
             if (!route.equals(chatClient.draftRoute()) || !java.util.Objects.equals(binding, currentDraftBinding())) return;
             voiceTranscribing = false;
-            voicePartialText = "";
             clearVoiceInterimBubble();
             updateSheetComposerMode();
             deliverAmbientVoice(transcript, draftOnly);
@@ -3974,7 +3971,7 @@ public final class AlphaFloatingOverlayController implements
 
     private void deliverAmbientVoice(String transcript, boolean draftOnly) {
         voiceTranscribing = false;
-        voicePartialText = "";
+        clearVoiceInterimBubble();
         if (isSensitiveHidden() || isDeviceLocked() || transcript == null || transcript.isBlank()) return;
         if (rootView == null) ensureWindowAttached(true);
         if (rootView == null || inputField == null) {
@@ -4425,6 +4422,7 @@ public final class AlphaFloatingOverlayController implements
         activeAssistantEntry = null;
         activeTurnDraft = null;
         voiceInterimBubble = null;
+        voicePreview = null;
         messageEntries.clear();
         expandedActionsMessageId = "";
         readingAloudMessageId = "";
@@ -7312,6 +7310,14 @@ public final class AlphaFloatingOverlayController implements
         renderQuoteEditBar();
         updateComposerActionButton();
         updateSheetComposerMode();
+        // spec/app/voice/index.md, "What the owner says is shown as it is heard"
+        if (mode == Mode.SHEET && voiceListening && !voiceConnecting && !voicePaused && !voiceTranscribing
+            && !isSensitiveHidden() && !keyguardHidden && !isDeviceLocked() && voicePreview != null
+            && voicePreview.binding() != null && voicePreview.binding().equals(currentDraftBinding())) {
+            updateVoiceInterimBubble(voicePreview.words());
+        } else {
+            clearVoiceInterimBubble();
+        }
         chatClient.onSheetVisible();
         chatClient.refreshControlState();
         if (initialQuery != null && !initialQuery.isBlank() && inputField != null) {
@@ -7680,6 +7686,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void clearVoiceInterimBubble() {
+        voicePreview = null;
         if (voiceInterimBubble != null && messagesList != null) {
             messagesList.removeView(voiceInterimBubble);
         }
@@ -8153,7 +8160,6 @@ public final class AlphaFloatingOverlayController implements
             voicePaused = false;
             voiceTranscribing = false;
             voiceSpeaking = false;
-            voicePartialText = "";
             stopBreathingRingAnimator();
             updateMessageReadAloudUi();
             clearVoiceInterimBubble();
