@@ -14,7 +14,7 @@ import java.util.UUID
 sealed interface SignalApiResult<out T> {
     data class Ok<T>(val value: T) : SignalApiResult<T>
     data object NotOffered : SignalApiResult<Nothing>
-    data class Error(val message: String, val code: String = "") : SignalApiResult<Nothing>
+    data class Error(val message: String, val code: String = "", val httpStatus: Int? = null) : SignalApiResult<Nothing>
     data class Unreachable(val message: String) : SignalApiResult<Nothing>
 }
 
@@ -187,7 +187,7 @@ class SignalApiClient(
                 if (res.status == 404 || res.status == 405 || res.status == 501) {
                     SignalApiResult.NotOffered
                 } else {
-                    SignalApiResult.Error(res.message, res.code)
+                    SignalApiResult.Error(res.message, res.code, res.status)
                 }
             }
             is AgentHttpResult.Unreachable -> {

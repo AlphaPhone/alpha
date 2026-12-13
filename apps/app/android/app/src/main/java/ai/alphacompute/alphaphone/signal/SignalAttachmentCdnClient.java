@@ -92,6 +92,22 @@ public interface SignalAttachmentCdnClient {
     /** Production HTTPS CDN2/CDN3 implementation backed by {@link HttpURLConnection}. */
     final class HttpSignalAttachmentCdnClient implements SignalAttachmentCdnClient {
         private static final String USER_AGENT = "Signal-Android/8.37.3 AlphaPhone/1.0";
+        static final class InvalidPointer extends IOException {
+            InvalidPointer(String message) { super(message); }
+        }
+
+        static final class DownloadLimit extends IOException {
+            DownloadLimit(String message) { super(message); }
+        }
+
+        static final class DownloadStatus extends IOException {
+            final int status;
+            DownloadStatus(int status) {
+                super("Signal CDN download failed with HTTP " + status);
+                this.status = status;
+            }
+        }
+
         private static final int CONNECT_TIMEOUT_MS = 15_000;
         private static final int READ_TIMEOUT_MS = 30_000;
         private static final Set<String> ALLOWED_CDN_HOSTS = Set.of(
@@ -169,11 +185,11 @@ public interface SignalAttachmentCdnClient {
                         continue;
                     }
                     if (status < 200 || status >= 300) {
-                        throw new IOException("Signal CDN download failed with HTTP " + status);
+                        throw new DownloadStatus(status);
                     }
                     long declaredLen = conn.getContentLengthLong();
                     if (declaredLen > maxBytes) {
-                        throw new IOException("Signal CDN attachment exceeds size cap (" + declaredLen + " bytes)");
+                        throw new DownloadLimit("Signal CDN attachment exceeds size cap (" + declaredLen + " bytes)");
                     }
                     try (InputStream in = conn.getInputStream()) {
                         return readBounded(in, maxBytes);
@@ -190,19 +206,19 @@ public interface SignalAttachmentCdnClient {
                 case 3 -> "cdn3.signal.org";
                 case 2 -> "cdn2.signal.org";
                 case 0 -> "cdn.signal.org";
-                default -> throw new IOException("Unsupported Signal CDN number: " + cdnNumber);
+                default -> throw new InvalidPointer("Unsupported Signal CDN number: " + cdnNumber);
             };
             String objectSegment;
             if (cdnKey != null && !cdnKey.isBlank()) {
                 String trimmed = cdnKey.trim();
                 if (trimmed.contains("..") || trimmed.contains("/") || trimmed.contains("\\") || hasControlChars(trimmed)) {
-                    throw new IOException("Invalid Signal CDN attachment key");
+                    throw new InvalidPointer("Invalid Signal CDN attachment key");
                 }
                 objectSegment = encodePathSegment(trimmed);
             } else if (cdnId > 0L) {
                 objectSegment = String.valueOf(cdnId);
             } else {
-                throw new IOException("Attachment pointer missing cdnKey and cdnId");
+                throw new InvalidPointer("Attachment pointer missing cdnKey and cdnId");
             }
             return "https://" + host + "/attachments/" + objectSegment;
         }
@@ -360,7 +376,7 @@ public interface SignalAttachmentCdnClient {
             while ((read = in.read(buf)) != -1) {
                 total += read;
                 if (total > maxBytes) {
-                    throw new IOException("Signal CDN download exceeded byte limit of " + maxBytes);
+                    throw new DownloadLimit("Signal CDN download exceeded byte limit of " + maxBytes);
                 }
                 out.write(buf, 0, read);
             }

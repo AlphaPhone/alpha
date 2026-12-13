@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { X509Certificate } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -610,6 +611,21 @@ describe("Native launcher OTA policy, staging, quarantine, barrier and durable p
     expect(debugNet).toContain("cleartextTrafficPermitted=\"false\"");
     expect(debugNet).toContain("<certificates src=\"system\" />");
     expect(debugNet).toContain("<certificates src=\"user\" />");
+
+    const signalRoot = new X509Certificate(readFileSync(join(androidApp, "src/main/res/raw/signal_messenger.cer")));
+    expect(signalRoot.ca && signalRoot.verify(signalRoot.publicKey)).toBe(true);
+    expect(signalRoot.fingerprint256).toBe("DD:B0:F9:2B:B9:5C:8D:6F:D2:02:EA:6E:8C:C5:CC:D1:82:B5:44:F8:CD:69:6F:47:D5:80:65:9D:DC:9D:F6:5A");
+    for (const policy of [mainNet, debugNet]) {
+      const scoped = [...policy.matchAll(/<domain-config\b[^>]*>[\s\S]*?<\/domain-config>/g)]
+        .map(([group]) => group).filter(group => group.includes("@raw/signal_messenger"));
+      expect(scoped).toHaveLength(1);
+      const config = scoped[0] ?? "";
+      expect(config).toContain('cleartextTrafficPermitted="false"');
+      expect(config).not.toContain('includeSubdomains="true"');
+      expect([...config.matchAll(/<domain\b[^>]*>([^<]+)<\/domain>/g)].map(match => match[1]).sort())
+        .toEqual(["cdn.signal.org", "cdn2.signal.org", "cdn3.signal.org"]);
+      expect(policy.replace(config, "")).not.toContain("@raw/signal_messenger");
+    }
 
     const endpoint = readFileSync(join(host, "LauncherUpdateEndpoint.java"), "utf8");
     expect(endpoint).toContain("if (!BuildConfig.DEBUG) return BuildConfig.ALPHA_UPDATE_MANIFEST_URL;");
