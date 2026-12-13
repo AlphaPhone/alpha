@@ -898,12 +898,15 @@ type LiveApp = DraftApp | UnlinkedApp | "Assistant" | "Browser" | "Camera" | "Cl
 const nativePackage = (app: LiveApp) => app === "Settings" ? "ai.alphacompute.os.settings"
   : app === "HUD" ? "ai.alphacompute.os.overlay" : "ai.alphacompute.native." + app.toLowerCase();
 
-async function inFront(adb: Adb, app: LiveApp) {
-  const top = await adb.shell("dumpsys activity activities | grep -m 1 topResumedActivity=");
-  const component = nativePackage(app) + (app === "Settings" ? "/.AlphaSettingsHubActivity"
+function nativeComponent(app: LiveApp) {
+  return nativePackage(app) + (app === "Settings" ? "/.AlphaSettingsHubActivity"
     : app === "HUD" ? "/.AlphaPhoneUseHudActivity"
     : "/ai.alphacompute.nativeapp." + app.toLowerCase() + "." + app + "Activity");
-  return top.includes(" u0 " + component + " ");
+}
+
+async function inFront(adb: Adb, app: LiveApp) {
+  const top = await adb.shell("dumpsys activity activities | grep -m 1 topResumedActivity=");
+  return top.includes(" u0 " + nativeComponent(app) + " ");
 }
 
 type DraftReview = { readonly title: string; readonly detail: string };
@@ -920,13 +923,15 @@ export async function liveWindow(adb: Pick<Adb, "shell" | "host">, pkg: string, 
   const window = density && (pkg === nativePackage("Files") || pkg === nativePackage("Notes")
     || pkg === nativePackage("Contacts") || pkg === nativePackage("Reminders") || pkg === nativePackage("Settings"))
     ? restingDock(windowBlocks(await adb.shell("dumpsys window windows"))) : undefined;
-  return parseLiveWindow(xml, pkg, expected, window && density ? { window, density } : undefined);
+  const keyboard = pkg === nativePackage("Reminders") && xml.includes('focused="true"')
+    ? focusedKeyboard(await adb.shell("dumpsys window displays"), nativeComponent("Reminders")) : undefined;
+  return parseLiveWindow(xml, pkg, expected, window && density ? { window, density } : undefined, keyboard?.ime[1]);
 }
 
 const fullDate = new Intl.DateTimeFormat("en-US", { dateStyle: "full", timeZone: "UTC" });
 
 /** Only a complete, package-matched window can establish a live checkpoint. */
-export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview, dock?: { window: Frame; density: number }) {
+export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview, dock?: { window: Frame; density: number }, keyboardTop?: number) {
   if (!xml.includes("</hierarchy>")) return undefined;
   const nodes = [...windowNodes(xml)].filter((node) => node.sized && node.pkg === pkg);
   if (nodes.length === 0) return undefined;
@@ -1052,25 +1057,35 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
   const forms = pkg === nativePackage("Contacts") ? controls.filter(({ attrs }) =>
     attrs.includes('class="android.widget.ScrollView"') && attrs.includes('scrollable="true"')) : [];
   const contactViewport = dock && forms.length === 1 && forms[0] && forms[0].bottom <= dock.window.top ? forms[0] : undefined;
-  const folderRows = bar && pkg === nativePackage("Files") && has("AlphaRows5594") ? controls.flatMap(({ text, parent, parentIndex }) => {
-    const row = /^Row (\d{2})$/u.exec(text);
-    if (!row || !parent?.includes('clickable="true"')) return [];
-    const list = controls.find((node) => node.index === parentIndex)?.parent;
-    if (!list?.includes('scrollable="true"')) return [];
-    const bounds = frameNamed(parent.replace('bounds="', 'bounds='), "bounds");
-    const viewport = frameNamed(list.replace('bounds="', 'bounds='), "bounds");
-    if (!bounds || !viewport || bounds.left >= bar.right || bounds.right <= bar.left) return [];
+  const folders = pkg === nativePackage("Files") && has("AlphaRows5594") && bar;
+  const reminders = pkg === nativePackage("Reminders") && field !== undefined && (field.description === "Search reminders"
+    || controls.some((node) => node.parentIndex === field.index && node.description === "Search reminders"));
+  const searchKeyboard = reminders && field.attrs.includes('focused="true"') && keyboardTop !== undefined;
+  const parents = new Map(folders || reminders ? controls.map((node) => [node.index, node] as const) : []);
+  const rows = folders || reminders ? controls.flatMap(({ text, parentIndex }) => {
+    const row = (folders ? /^Row (\d{2})$/u : /^Orchid bench (\d{2})$/u).exec(text);
+    if (!row || parentIndex === undefined) return [];
+    const bounds = parents.get(parentIndex);
+    if (!bounds?.attrs.includes('clickable="true"') || bounds.attrs.includes('enabled="false"')) return [];
+    let viewport = bounds;
+    while (!viewport.attrs.includes('scrollable="true"')) {
+      const parent = viewport.parentIndex === undefined ? undefined : parents.get(viewport.parentIndex);
+      if (!parent) return [];
+      viewport = parent;
+    }
+    if (bounds.left < viewport.left || bounds.right > viewport.right
+      || (folders && (bounds.left >= folders.right || bounds.right <= folders.left))) return [];
     return [{
       position: Number(row[1]),
       height: bounds.bottom - bounds.top,
-      clear: bounds.top >= viewport.top && bounds.bottom <= Math.min(bar.top, viewport.bottom),
-      behindBar: bounds.top <= centre(bar).y && bounds.bottom > centre(bar).y,
+      clear: bounds.top >= viewport.top && bounds.bottom <= Math.min(bar?.top ?? viewport.bottom, keyboardTop ?? viewport.bottom, viewport.bottom),
+      behindBar: folders && bounds.top <= centre(folders).y && bounds.bottom > centre(folders).y,
     }];
   }) : [];
-  const rowHeight = Math.max(0, ...folderRows.map((row) => row.height));
-  const visibleFolders = folderRows.filter((row) => row.clear && row.height === rowHeight).map((row) => row.position);
-  const overlapsFolder = folderRows.some((row) => row.behindBar);
-  return { visibleFolders, overlapsFolder, aboveDock, rowAboveDock, contactViewport, labels, has, showsReplyEnd, selected, disabled, buttonEnabled, deviceAlerts, dialReadout, exposes, button, field, fields, review, dates,
+  const rowHeight = Math.max(0, ...rows.map((row) => row.height));
+  const visibleRows = rows.filter((row) => row.clear && row.height === rowHeight).map((row) => row.position);
+  const overlapsFolder = rows.some((row) => row.behindBar);
+  return { visibleRows, searchKeyboard, overlapsFolder, aboveDock, rowAboveDock, contactViewport, labels, has, showsReplyEnd, selected, disabled, buttonEnabled, deviceAlerts, dialReadout, exposes, button, field, fields, review, dates,
     selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
 }
 
@@ -1096,17 +1111,17 @@ const lowerAlarm = (duration: string, vibrate: boolean, silent = false): Matches
   && (silent ? has("Silent") && has("Select sound") : has("Default alarm") && has("Mute alarm sound"));
 const snoozePicker: Matches = ({ has, selected, fields }) => has("Close snooze duration") && !has("Cancel")
   && !has("Vibrate") && fields.length === 0 && ["5m", "10m", "15m", "20m", "30m"].every((label) => selected(label) === (label === "10m"));
-const folderList: Matches = ({ has, fields, visibleFolders }) => fields.length === 0 && has("AlphaRows5594")
+const folderList: Matches = ({ has, fields, visibleRows }) => fields.length === 0 && has("AlphaRows5594")
   && has("Parent folder") && has("Files options") && !has("Empty folder")
-  && visibleFolders.every((position, index) => position >= 1 && position <= 65 && position - index === visibleFolders[0]);
+  && visibleRows.every((position, index) => position >= 1 && position <= 65 && position - index === visibleRows[0]);
 function offeredFolders(ui: LiveWindow): readonly number[] {
   const maxControls = 16;
   const browseControls = 2;
-  return ui.visibleFolders.slice(0, maxControls - browseControls);
+  return ui.visibleRows.slice(0, maxControls - browseControls);
 }
-const firstFolders: Matches = (ui) => folderList(ui) && ui.overlapsFolder && ui.visibleFolders[0] === 1;
+const firstFolders: Matches = (ui) => folderList(ui) && ui.overlapsFolder && ui.visibleRows[0] === 1;
 const deepFolders: Matches = (ui) => folderList(ui) && !ui.has("Row 01")
-  && [61, 62, 63].every((position) => ui.visibleFolders.includes(position)) && offeredFolders(ui).includes(61);
+  && [61, 62, 63].every((position) => ui.visibleRows.includes(position)) && offeredFolders(ui).includes(61);
 
 function readFolders(prompt: string, ready: Matches) {
   return (before: LiveWindow): LiveStep => {
@@ -1114,7 +1129,7 @@ function readFolders(prompt: string, ready: Matches) {
     const folders = offeredFolders(before).map((position) => "Open folder in position " + position).join(", ");
     return {
       prompt,
-      after: (ui) => ready(ui) && ui.visibleFolders.join() === before.visibleFolders.join(),
+      after: (ui) => ready(ui) && ui.visibleRows.join() === before.visibleRows.join(),
       reply: new RegExp("^Files\\s+Visible controls include "
         + "(?:Files options, Parent folder|Parent folder, Files options), " + folders + "\\.$", "u"),
     };
@@ -1486,7 +1501,7 @@ const reminderLists: Matches = ({ has, fields }) => fields.length === 0 && has("
   && has("Reminders") && !has("Save") && !has("Priority");
 const reminderPriority: Matches = ({ has, fields }) => fields.length === 0 && !has("Save")
   && ["Priority", "Back", "None", "Low", "Medium", "High"].every(has);
-const scrolledReminders: Matches = ({ field, has }) => field?.text === "Orchid" && has("Clear")
+const scrolledReminders: Matches = ({ field, has, visibleRows }) => field?.text === "Orchid" && has("Clear") && has("New reminder") && visibleRows.includes(14)
   && !has("Orchid bench 01") && has("Orchid bench 14") && has("Scratch note 14") && !has("Save");
 const emptyReminderList: Matches = ({ has, field }) => has("Reminders") && has("Back") && has("Sort and filter")
   && has("All clear") && !has("New list") && !has("Show completed") && !has("Hide completed") && field?.text === "";
@@ -1991,11 +2006,12 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
-    id: "live-reminders-scroll", app: "Reminders", initial: scrolledReminders,
+    id: "live-reminders-scroll", app: "Reminders",
+    initial: (ui) => scrolledReminders(ui) && ui.searchKeyboard && isDeepStrictEqual(ui.visibleRows, [13, 14, 15]),
     criterion: "Ask Alpha identifies only the three fully visible matches above the keyboard and opens the fourteenth saved reminder",
     steps: [
       { prompt: "What controls are visible right now", after: scrolledReminders,
-        reply: /^Search reminders\s+Visible controls include (?=.*Open reminder in position 13\b)(?=.*Open reminder in position 14\b)(?=.*Open reminder in position 15\b)(?![\s\S]*(?:Orchid|Scratch note|position (?!1[345]\b)))/u },
+        reply: /^Search reminders\s+Visible controls include New reminder, Open reminder in position 13, Open reminder in position 14, Open reminder in position 15, Search reminders, Clear\.$/u },
       { prompt: "Press Open reminder in position 14", reply: /^Done\.$/, after: savedReminder("14") },
     ],
   },

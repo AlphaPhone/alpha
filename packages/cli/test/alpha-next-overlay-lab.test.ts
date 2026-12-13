@@ -656,9 +656,9 @@ function liveNode(text: string, attrs = "", kind = "TextView") {
   return `<node class="android.widget.${kind}" bounds="[2,4][12,16]" text="${text.replaceAll('"', "&quot;")}" ${attrs}/>`;
 }
 
-function liveUi(pkg: string, nodes: string, review?: { title: string; detail: string }, dock?: Parameters<typeof parseLiveWindow>[3]) {
+function liveUi(pkg: string, nodes: string, review?: { title: string; detail: string }, dock?: Parameters<typeof parseLiveWindow>[3], keyboardTop?: number) {
   const xml = "<hierarchy>" + nodes.replaceAll("<node ", `<node package="${pkg}" `) + "</hierarchy>";
-  const parsed = parseLiveWindow(xml, pkg, review, dock);
+  const parsed = parseLiveWindow(xml, pkg, review, dock, keyboardTop);
   if (!parsed) throw new Error("Expected a usable window");
   return parsed;
 }
@@ -1340,9 +1340,25 @@ test('live journeys distinguish missing Files access and the opposite map style 
   expect(matches.reply.test(found)).toBe(true);
   expect(matches.reply.test(found + " Scratch note 02")).toBe(false);
   expect(matches.reply.test(found + " Open reminder in position 17.")).toBe(false);
+  const searchRows = (keyboardTop?: number, listTop = 214) => {
+    const rows = [12, 13, 14, 15, 16].map((position, index) => {
+      const top = 117 + 154 * index;
+      return '<node clickable="true" bounds="[22,' + top + '][518,' + (top + 153) + ']">'
+        + liveNode("Orchid bench " + position) + liveNode("Scratch note " + position) + "</node>";
+    }).join("");
+    const tree = '<node class="android.widget.EditText" text="Orchid" enabled="true" focused="true" bounds="[87,145][397,181]">'
+      + liveNode("", 'content-desc="Search reminders"', "View") + "</node>" + liveNode("Clear") + liveNode("New reminder")
+      + '<node scrollable="true" bounds="[0,' + listTop + '][540,1200]"><node bounds="[22,214][518,1200]">' + rows + "</node></node>";
+    return liveUi("ai.alphacompute.native.reminders", tree, undefined, undefined, keyboardTop);
+  };
+  const scroll = liveJourneys.find((entry) => entry.id === "live-reminders-scroll");
+  expect(scroll?.initial(searchRows(746))).toBe(true);
+  for (const ui of [searchRows(), searchRows(720), searchRows(900), searchRows(746, 275)]) expect(scroll?.initial(ui)).toBe(false);
   const scrolled = liveStep("reminders-scroll", 0);
-  const aboveKeyboard = "Search reminders\n\nVisible controls include Search reminders, Open reminder in position 13, Open reminder in position 14, Open reminder in position 15.";
+  const aboveKeyboard = "Search reminders\n\nVisible controls include New reminder, Open reminder in position 13, Open reminder in position 14, Open reminder in position 15, Search reminders, Clear.";
   expect(scrolled.reply.test(aboveKeyboard)).toBe(true);
+  expect(scrolled.reply.test(aboveKeyboard.replace("13,", "13, Open reminder in position 13,"))).toBe(false);
+  expect(scrolled.reply.test(aboveKeyboard.replace("Clear.", "Clear, Save."))).toBe(false);
   for (const hidden of [1, 12, 16, 17]) expect(scrolled.reply.test(aboveKeyboard + " Open reminder in position " + hidden)).toBe(false);
   const saved = (notes: string, rows = "", top = 804) => liveUi("ai.alphacompute.native.reminders", liveNode("Edit reminder") + liveNode("Back")
     + liveNode("Save") + liveField("Title", "Orchid bench 02") + liveField("Notes", notes) + rows, undefined,
