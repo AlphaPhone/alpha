@@ -1003,11 +1003,12 @@ async function screenTarget(
 async function planScreenTurn(runtime: IAgentRuntime, params: Record<string, unknown>, roomId?: string) {
   if (params.toolChoice !== "auto" || params.responseSchema !== undefined || !Array.isArray(params.tools)
     || !Array.isArray(params.messages) || (Array.isArray(params.attachments) && params.attachments.length)) return;
-  const messages: readonly unknown[] = params.messages;
-  const latest = asRecord(messages.at(-1));
+  const messages = params.messages.map(asRecord);
+  const latest = messages.at(-1);
+  if (!latest) return;
   const request = ownerPrefix(latest);
   const signal = params.signal instanceof AbortSignal ? params.signal : undefined;
-  const owner = request ? latest : params.messages.map(asRecord).findLast((message) => ownerPrefix(message) !== "");
+  const owner = request ? latest : messages.findLast((message) => ownerPrefix(message) !== "");
   const question = ownerPrefix(owner);
   const read = screenReadKind(question);
   if (owner && read) {
@@ -1043,7 +1044,17 @@ async function planScreenTurn(runtime: IAgentRuntime, params: Record<string, unk
     params.toolChoice = "none";
     return;
   }
-  if (!request) return;
+  if (!request) {
+    if (!owner || !("operation" in target)) return;
+    const exchange = screenToolExchange(messages);
+    if (!exchange || exchange.owner !== owner) return;
+    const pending = pendingScreenReply(exchange, target.turn, target.operation);
+    if (!pending) return;
+    params.messages = [{ role: "user", content: "The phone has not reported execution. Reply with exactly these words.\n" + pending }];
+    params.tools = [];
+    params.toolChoice = "none";
+    return;
+  }
   const { tool } = target;
   const schema = asRecord(tool.parameters);
   const properties = asRecord(schema.properties);
@@ -1623,11 +1634,11 @@ function screenToolExchange(messages: LocalModelParams["messages"]) {
   const tool = afterCue ? messages?.at(-2) : last;
   const answer = messages?.at(afterCue ? -3 : -2);
   if (tool?.role !== "tool" || tool.name !== PROPOSE_DEVICE_ACTION || typeof tool.toolCallId !== "string"
-    || !tool.toolCallId.startsWith(EXACT_SCREEN_CALL) || answer?.role !== "assistant"
+    || !tool.toolCallId.trim() || answer?.role !== "assistant"
     || !Array.isArray(answer.toolCalls) || answer.toolCalls.length !== 1) return undefined;
   const call = asRecord(answer.toolCalls[0]);
   return call.id === tool.toolCallId && call.name === PROPOSE_DEVICE_ACTION
-    ? { id: tool.toolCallId, arguments: call.arguments, result: tool.content, contactKinds } : undefined;
+    ? { id: tool.toolCallId, arguments: call.arguments, result: tool.content, contactKinds, owner: messages?.at(afterCue ? -4 : -3) } : undefined;
 }
 
 async function completeExactScreenTool(
@@ -1635,28 +1646,34 @@ async function completeExactScreenTool(
 ): Promise<LocalGenerateResult | undefined> {
   if (runtime === undefined || params.responseSchema !== undefined || (params.toolChoice !== "auto" && params.toolChoice !== "none")) return undefined;
   const exchange = screenToolExchange(params.messages);
-  if (exchange === undefined) return undefined;
+  if (!exchange?.id.startsWith(EXACT_SCREEN_CALL)) return undefined;
   const turn = await liveDeviceTurn(runtime, params.signal);
   if (turn === undefined) return undefined;
   const sent = calls.get(turn);
   if (sent?.id !== exchange.id) return undefined;
   calls.delete(turn);
+  const pending = pendingScreenReply(exchange, turn, sent.operation);
+  return pending ? { text: "[answer] " + pending, toolCalls: [], finishReason: "stop" } : undefined;
+}
+
+function pendingScreenReply(
+  exchange: NonNullable<ReturnType<typeof screenToolExchange>>, turn: DeviceTurn, expected: NamedScreenOperation,
+) {
   if (exchange.contactKinds !== undefined) {
     const known = new Set(turn.swapped.filter(contactReference).map(({ placeholder, kind }) => `${placeholder}: ${kind}`));
     if (!exchange.contactKinds.endsWith(".") || !exchange.contactKinds.slice(0, -1).split(", ").every((item) => known.has(item))) return undefined;
   }
-  const operation = turn.admit(asRecord(exchange.arguments).operation)?.operation;
-  if (operation?.type !== sent.operation.type || operation.label !== sent.operation.label
-    || (operation.type === "screen_fill" && (sent.operation.type !== "screen_fill" || operation.value !== sent.operation.value))) return undefined;
+  const args = typeof exchange.arguments === "string" ? parseJsonRecord(exchange.arguments) : asRecord(exchange.arguments);
+  const operation = turn.admit(args?.operation)?.operation;
+  if (operation?.type !== expected.type || operation.label !== expected.label
+    || (operation.type === "screen_fill" && (expected.type !== "screen_fill" || operation.value !== expected.value))) return undefined;
   const result = pendingScreenResult(exchange.result);
   if (Option.isNone(result) || result.value.effects.length !== 1
     || result.value.effects[0]?.operation !== `device.${operation.type}`) return undefined;
   const { data } = result.value;
   const direct = !data.approvalRequired && data.directRequest === true && data.awaitingDeviceExecution === true && data.awaitingUserInput !== true;
   const review = data.approvalRequired && data.awaitingUserInput === true && data.directRequest !== true && data.awaitingDeviceExecution !== true;
-  return direct || review
-    ? { text: review ? "[answer] Review this action on your phone." : "[answer] I’ve prepared that action.", toolCalls: [], finishReason: "stop" }
-    : undefined;
+  return review ? "Review this action on your phone." : direct ? "I’ve prepared that action." : undefined;
 }
 
 function unavailableControlPrompt({ action, label }: UnavailableControl) {

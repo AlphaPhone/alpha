@@ -175,6 +175,7 @@ public final class AlphaAgentBrokerService extends Service {
         final Runnable canceled;
         private volatile boolean ended;
         private AutoCloseable cleanup;
+        private AlphaBrokerTurnBridge.ChatTurn chatTurn;
 
         ActiveHandle(String owner, String id, Kind kind, IBinder binder, ParcelFileDescriptor bodyFd, Runnable canceled) {
             this.owner = owner;
@@ -207,8 +208,16 @@ public final class AlphaAgentBrokerService extends Service {
             return !destroyed && session != null && session.equals(sessionSupplier.get());
         }
 
+        boolean actionCurrent() {
+            return current() && binder != null && binder.isBinderAlive();
+        }
+
         AlphaHeadlessViewOpenHandler.ViewOrigin viewOrigin() {
-            return session == null ? null : new AlphaHeadlessViewOpenHandler.ViewOrigin(channel, session.epoch());
+            if (session == null) return null;
+            var turn = chatTurn;
+            var caller = binder;
+            return new AlphaHeadlessViewOpenHandler.ViewOrigin(channel, session.epoch(), turn == null ? null :
+                () -> caller != null && caller.isBinderAlive() && turn.current().getAsBoolean());
         }
 
         AlphaBrokerTurnBridge.TurnScope turnScope() {
@@ -439,6 +448,12 @@ public final class AlphaAgentBrokerService extends Service {
             submit(callingPkg, owner, callId, method, path, inlineBody, bodyFd, headersJson, null, cb);
         }
 
+        @Override public void retireChatTurn(String callId, boolean leavePage) {
+            String pkg = verifyPackageOrNull();
+            var bridge = turnBridge;
+            if (pkg != null && bridge != null) bridge.retireChatTurn(ownerKey(pkg, Binder.getCallingPid()), callId, leavePage);
+        }
+
         @Override public boolean abort(String callId) {
             String callingPkg = requireAuthorizedPackage();
             if (callId == null || callId.isEmpty()) return false;
@@ -641,15 +656,15 @@ public final class AlphaAgentBrokerService extends Service {
         Map<String, Object> headers
     ) {
         String convId = AlphaMapsNavigationRelay.extractTurnConversationId(method, path);
-        if (convId == null || handle.ended || !handle.current()) {
-            return AlphaMapsNavigationRelay.noop();
-        }
+        if (convId == null || handle.ended || !handle.current()) return AlphaMapsNavigationRelay.noop();
+        var origin = handle.viewOrigin();
+        if (origin == null || !origin.turnCurrent()) return AlphaMapsNavigationRelay.noop();
         MapsNavigationRelayOpener custom = mapsRelayOpener;
         if (custom != null) {
             AlphaMapsNavigationRelay.Session session = custom.open(handle.channel, convId, headers);
             return session != null ? session : AlphaMapsNavigationRelay.noop();
         }
-        return AlphaMapsNavigationRelay.open(this, policy, handle.viewOrigin(), convId, headers);
+        return AlphaMapsNavigationRelay.open(this, policy, origin, convId, headers);
     }
 
     private boolean cancel(String owner, String id, boolean call) {
@@ -697,6 +712,8 @@ public final class AlphaAgentBrokerService extends Service {
         Runnable shutdown = () -> {
             if (handle.finish(false)) reject.accept(FailCode.BROKEN);
         };
+        var bridge = turnBridge;
+        if (bridge != null && handle.current()) handle.chatTurn = bridge.beginChatTurn(handle.turnScope(), method, path, id);
         SignalDeviceSync.Request request = sync ? signalSync.apply(handle.session) : null;
         long started = sync ? System.nanoTime() : 0L;
         Runnable task = PfdStreams.pfdTask(bodyFd, () -> {
@@ -743,7 +760,7 @@ public final class AlphaAgentBrokerService extends Service {
         if (!AlphaAgentService.verifyInference(handle.session.epoch(), method, path)) return FailCode.NOT_READY;
         var requestHeaders = alignClientIdHeader(headers, turn.clientId());
         AlphaBrokerTurnBridge bridge = turnBridge;
-        AlphaBrokerTurnBridge.PreparedTurn brokerTurn = bridge != null
+        AlphaBrokerTurnBridge.PreparedTurn brokerTurn = bridge != null && handle.chatTurn != null
             ? bridge.prepareTurn(
                 handle.turnScope(),
                 handle.channel,
@@ -753,7 +770,8 @@ public final class AlphaAgentBrokerService extends Service {
                 requestHeaders,
                 turn.clientId(),
                 stream != null,
-                handle::current
+                handle::actionCurrent,
+                handle.chatTurn
             )
             : null;
         byte[] outgoingBody = brokerTurn != null ? brokerTurn.body() : turn.body();
@@ -884,7 +902,7 @@ public final class AlphaAgentBrokerService extends Service {
                                     );
                                 }
                                 if (brokerTurn != null) {
-                                    brokerTurn.onTurnComplete(handle.channel, replyBody, handle::current);
+                                    brokerTurn.onTurnComplete(handle.channel, replyBody, handle::actionCurrent);
                                 }
                             }
                             cb.onResponse(id, (int) outcome.status(), packed.inlineBody(), packed.bodyFd());
@@ -977,7 +995,7 @@ public final class AlphaAgentBrokerService extends Service {
                         }
                     }
                     if (streamOk && brokerTurn != null) {
-                        brokerTurn.onTurnComplete(handle.channel, replyBody, handle::current);
+                        brokerTurn.onTurnComplete(handle.channel, replyBody, handle::actionCurrent);
                     }
                 }
                 notifyStreamEnd(cb, id, outcomeKindWire(outcome), failCodeWire(outcome));

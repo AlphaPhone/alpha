@@ -45,7 +45,8 @@ import { answering } from "../fakes/routes.ts";
 import type { Scene } from "../fakes/scene.ts";
 import { setAskFirst } from "../review-support.tsx";
 import { type Exchange, forward } from "./forward.ts";
-import { agentAsked, checkedFixtures, clausesOf, seed, seededWorld, unmetOf } from "./qa/fixture.ts";
+import { agentAsked, checkedFixtures, clausesOf, seed, seededWorld, unmetOf, unmetOnPhone } from "./qa/fixture.ts";
+import { unmetAfter } from "./qa/live.ts";
 import { answeredJson, changes, operationTypes, plainOf, postedScreen, proposalOperationTypes, receiptsOf, turnOf } from "./qa/observe.ts";
 import { said, servicesAt, type StartedAgent } from "./qa/services.ts";
 import { phoneWorld } from "./world.vibe";
@@ -564,13 +565,14 @@ const workflowList = (alpha: Alpha) => workflows.runtime(alpha).runPromise(Effec
 
 /** Compare the complete public control list in memory. Never include field contents in a failure report. */
 async function expectedReading(chat: Chat, one: Planned, reviewWaits: boolean) {
-  const { context, observing } = await chat.runPromise(Conversation.use((conversation) => conversation.get()));
+  const { context, observing } = await chat.runPromise(Effect.flatMap(Conversation, (conversation) => conversation.get()));
   const captured = screenShown(one.startView.toLowerCase(), context.revision, context.sensitive, observing, reviewWaits, one.prompt);
   if (captured?.place?.kind !== "dom" || !captured.description.controls.length) throw new Error("No mounted screen controls before Send");
   const { description, place } = captured;
   if (one.id === "screen.see-calendar-search") {
     const enabled = description.controls.filter(({ disabled }) => !disabled);
-    expect(enabled.filter(({ label }) => label === "Search events").map(({ role }) => role).sort()).toEqual(["button", "field"]);
+    expect(enabled.filter(({ label }) => label === "Search events" || label === "Reset event search")
+      .map(({ role, label }) => [role, label])).toEqual([["button", "Reset event search"], ["field", "Search events"]]);
     expect(enabled.some(({ label, role }) => label === "Close search" && role === "button")).toBe(true);
   }
   if (one.id === "screen.see-drive" && !description.controls.some((control) => control.label === "Search in Drive" && control.disabled)) {
@@ -656,6 +658,17 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     const filter = one.id === "screen.press-refresh-workflows" ? await workflowList(alpha) : undefined;
     const tiles = one.startView === "Home" ? homeTiles() : [];
     const clauses = clausesOf(one.fixture);
+    unmet.push(...unmetOnPhone(world, clauses));
+    if (one.after !== undefined) {
+      const inspect = () => unmetAfter(alpha, world, one.startView, clauses, () => screen(one, one.startView).headings[0]);
+      const deadline = Date.now() + 5_000;
+      let missing = await inspect();
+      while (missing.length > 0 && Date.now() < deadline) {
+        await pause(100);
+        missing = await inspect();
+      }
+      unmet.push(...missing);
+    }
     const badgedMessages = clauses.includes(checkedFixtures.badgedMessages) ? await vi.waitFor(() => {
       const tile = document.querySelector('[data-home-tile="view:Messages"]:not([aria-keyshortcuts])');
       const target = seeScreen(document)?.controls.find(({ element }) => element === tile)?.control;
@@ -1087,7 +1100,7 @@ for (const cases of plan.conversations) {
           unrun(cases.slice(at), skip, "skipped");
           break;
         }
-        const { file, goesOn } = await say(page, one, [...unmet, ...(at === 0 ? setupUnmet : [])], follows, cases[at + 1]);
+        const { file, goesOn } = await say(page, one, [...unmet, ...setupUnmet], follows, cases[at + 1]);
         if (!goesOn) {
           unrun(cases.slice(at + 1), `the conversation ended when ${one.id} could not be finished`, "error");
           break;

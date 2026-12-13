@@ -311,6 +311,16 @@ it('Distinguishes limited, denied and locked Photos from an empty library (spec/
   await phone.getByText("Recently deleted", { exact: true }).waitFor();
 });
 
+it('Maps opens a place number on the keypad for review (spec/app/maps/index.md, "Story: Search for a place")', async () => {
+  const { phone, page } = await preview("index");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  await phone.getByRole("button", { name: "Maps", exact: true }).click();
+  await phone.locator('[data-proto-id="maps-saved-chip-pl-coffee"]').click();
+  await phone.locator('[data-proto-id="maps-place-call-btn"]').click();
+  const number = phone.getByRole("textbox", { name: "Phone number" });
+  expect(await number.inputValue()).toBe("+14155550194");
+});
+
 it('Phone accepts forty dial characters and reopens the keys after deletion (spec/app/phone/index.md, "The keypad holds at most forty dial characters, and is blank exactly when it holds none")', async () => {
   const { phone, page, scenario } = await preview("index");
   await page.locator('[data-proto-id="proto-build"]').click();
@@ -327,6 +337,13 @@ it('Phone accepts forty dial characters and reopens the keys after deletion (spe
   await phone.getByRole("button", { name: "Delete digit" }).click();
   expect(await number.inputValue()).toBe(prefix);
   expect(await key.isEnabled()).toBe(true);
+  for (const invalid of ["555-0100 ext. 23", "555+456", "3".repeat(41)]) {
+    await number.fill("+1 (415) 555-0100");
+    expect(await number.inputValue()).toBe("+14155550100");
+    await number.fill(invalid);
+    expect(await number.inputValue()).toBe("");
+    expect(await phone.locator('[data-proto-id="phone-dial-btn"]').isDisabled()).toBe(true);
+  }
 });
 
 it('Phone asks once, keeps denied history hidden, retries failed reads and respects carrier readiness (spec/app/phone/index.md, "Story: Give Alpha the call log"; spec/app/phone/index.md, "Story: See my recent calls")', async () => {

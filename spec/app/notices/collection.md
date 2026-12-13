@@ -341,7 +341,9 @@ pure def showOwn(c: Collection, rows: int, channel: bool, by: O::Actor): Collect
 
 ### An own notice is dismissed only on an unlocked phone, which withdraws its delivery
 
-The lock is checked in the same step that dismisses it.
+The lock is checked in the same step that dismisses it. The dismissal
+names one of Alpha's listed rows. A repeated tap on a row already removed
+cannot dismiss another row or decrease the count again.
 
 ```quint
 pure def canDismissOwn(c: Collection, by: O::Actor): bool = by == O::Owner and c.own > 0 and not(c.locked)

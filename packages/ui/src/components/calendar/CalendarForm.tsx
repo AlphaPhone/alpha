@@ -94,14 +94,16 @@ export interface CalendarFormDay {
   label: string;
   chosen: boolean;
   onPick?: () => void;
+  thin?: CalendarTimeStep;
 }
 
 /** The days to choose from, in a row that scrolls sideways. */
 export function CalendarDayChips({ days, className, ...props }: Omit<ComponentProps<"div">, "children"> & { days: ReadonlyArray<CalendarFormDay> }) {
   return (
-    <div className={cn("flex touch-pan-x scroll-px-5 gap-2 overflow-x-auto px-5 pt-2.5 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", className)} {...props}>
+    <div data-screen-scrollport="" className={cn("flex touch-pan-x scroll-px-5 gap-2 overflow-x-auto px-5 pt-2.5 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", className)} {...props}>
       {days.map((day) => (
-        <button key={day.key} type="button" aria-label={`${day.top} ${day.date}`} aria-description={day.label} aria-pressed={day.chosen} disabled={!day.onPick} onClick={day.onPick}
+        <button key={day.key} ref={day.thin?.ref} type="button" aria-label={`${day.top} ${day.date}`} aria-description={day.label} aria-pressed={day.chosen}
+          data-alpha-thin-control={day.thin?.layer} data-screen-fully-visible={day.thin ? "" : undefined} disabled={!day.onPick} onClick={day.onPick}
           className={cn(focusRing, "box-border flex min-h-13 min-w-14 shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1.5",
             day.chosen ? "bg-alpha text-alpha-foreground" : "bg-secondary")}>
           <span className="text-2xs leading-plain font-medium opacity-75">{day.top}</span>{" "}

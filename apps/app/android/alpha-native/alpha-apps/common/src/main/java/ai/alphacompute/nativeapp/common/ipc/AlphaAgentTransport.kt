@@ -623,6 +623,8 @@ class AssistantReplyEnvelope(private val root: JSONObject, private val status: I
  * Pure-Kotlin interface for all flagship apps to speak independently to the background Alpha agent.
  */
 interface AlphaAgentTransport {
+    fun retireChatTurn() = Unit
+
     val ownerSession: StateFlow<ResidentSession?>
         get() = ResidentSession.unavailable
 
@@ -664,6 +666,8 @@ interface AlphaAgentTransport {
  * Low-level Binder probe abstraction so Binder request/response framing & fallback are 100% JVM unit-testable.
  */
 interface BinderBrokerProbe {
+    fun retireChatTurn(callId: String, leavePage: Boolean) = Unit
+
     val ownerSession: StateFlow<ResidentSession?>
         get() = ResidentSession.unavailable
 
@@ -707,6 +711,41 @@ class LocalFirstAgentBackend(
     }
 }
 
+// spec/app/assistant/index.md, "Every message asked is posted exactly once, under a new ticket, whoever gave the text, with the screen showing and never a sensitive one"
+class ChatTurnTickets(private val retire: (String, Boolean) -> Unit) {
+    private var active: Any? = null
+    private var issued: String? = null
+
+    @Synchronized
+    fun start(): () -> String {
+        val token = Any()
+        issued?.let { retire(it, false) }
+        active = token
+        return {
+            val id = "msg-" + UUID.randomUUID()
+            synchronized(this) {
+                if (active === token) issued = id else retire(id, false)
+            }
+            id
+        }
+    }
+
+    @Synchronized
+    fun leave() {
+        active = null
+        val id = issued
+        issued = null
+        if (id != null) retire(id, true)
+    }
+
+    companion object {
+        fun retire(binder: IBinder?, callId: String, leavePage: Boolean) {
+            if (binder == null) return
+            runCatching { IAlphaAgentBroker.Stub.asInterface(binder)?.retireChatTurn(callId, leavePage) }
+        }
+    }
+}
+
 class ResilientAlphaAgentTransport(
     private val probe: BinderBrokerProbe,
     private val localBackend: LocalFirstAgentBackend = LocalFirstAgentBackend(),
@@ -722,6 +761,9 @@ class ResilientAlphaAgentTransport(
     override val connectionState: StateFlow<AgentConnectionState> = _connectionState.asStateFlow()
     @Volatile
     private var cachedConversation: Pair<ResidentSession?, String>? = null
+    private val chatTurns = ChatTurnTickets(probe::retireChatTurn)
+    override fun retireChatTurn() = chatTurns.leave()
+
     override val ownerSession: StateFlow<ResidentSession?>
         get() = probe.ownerSession
     override val conversationId: String?
@@ -760,6 +802,7 @@ class ResilientAlphaAgentTransport(
     }
 
     override fun disconnect() {
+        retireChatTurn()
         cachedConversation = null
         runCatching { probe.unbind() }
         _connectionState.value = AgentConnectionState(
@@ -818,6 +861,7 @@ class ResilientAlphaAgentTransport(
             ownerSession === ResidentSession.unavailable -> probe
             else -> throw AssistantSendFailure(AssistantSendProblem.OFFLINE)
         }
+        val call = chatTurns.start()
         val askBeforeActing = askBeforeActingProvider()
         val convId = when (route) {
             ConversationRoute.Latest -> resolveConversationId(sender, admitDestination)
@@ -830,7 +874,7 @@ class ResilientAlphaAgentTransport(
         val wirePrompt = if (history.isBlank()) prompt else "Earlier in this chat:\n$history\n\n$prompt"
         val encodedId = java.net.URLEncoder.encode(convId, "UTF-8").replace("+", "%20")
         val frame = BrokerRequestFrame(
-            callId = nextCallId("msg"),
+            callId = call(),
             method = "POST",
             path = "${AlphaBinderContract.PATH_CONVERSATIONS}/$encodedId/messages",
             headersJson = AssistantReplyEnvelope.headers,
@@ -1208,6 +1252,9 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
         val rebound = awaitLiveBinder(minOf(timeoutMs, 2_000L)) ?: return null
         return executeTransact(rebound, frame, timeoutMs)
     }
+
+    override fun retireChatTurn(callId: String, leavePage: Boolean) =
+        ChatTurnTickets.retire(remoteBinder, callId, leavePage)
 
     internal suspend fun requestInSession(
         session: ResidentSession,

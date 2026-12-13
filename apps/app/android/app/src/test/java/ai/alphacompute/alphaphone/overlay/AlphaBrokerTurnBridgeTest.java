@@ -18,7 +18,11 @@ import ai.eliza.os.agent.ChannelPolicy.CallerKind;
 import android.app.Application;
 import android.app.KeyguardManager;
 import android.content.Context;
+import ai.alphacompute.ipc.IAlphaAgentBroker;
+import android.os.Binder;
+import android.os.IBinder;
 import android.os.Looper;
+import android.os.Parcel;
 import android.os.PowerManager;
 import java.time.Duration;
 import java.io.ByteArrayInputStream;
@@ -61,6 +65,26 @@ import org.robolectric.util.ReflectionHelpers;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public final class AlphaBrokerTurnBridgeTest {
+    @Test
+    public void retiringAChatTurnUsesSynchronousBinderSoCoreCanIdentifyTheCallingProcess() throws Exception {
+        List<String> retired = new ArrayList<>();
+        Binder endpoint = new Binder() {
+            @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
+                assertEquals(0, flags & IBinder.FLAG_ONEWAY);
+                assertNotNull(reply);
+                data.enforceInterface("ai.alphacompute.ipc.IAlphaAgentBroker");
+                retired.add(data.readString() + "/" + data.readBoolean());
+                reply.writeNoException();
+                return true;
+            }
+        };
+        IAlphaAgentBroker broker = IAlphaAgentBroker.Stub.asInterface(endpoint);
+        broker.retireChatTurn("first", false);
+        assertEquals(List.of("first/false"), retired);
+        broker.retireChatTurn("second", true);
+        assertEquals(List.of("first/false", "second/true"), retired);
+    }
+
     private static final String CONV_ID = "11111111-2222-4333-8444-555555555555";
     private static final String ROOM_ID = "room-drive-1";
     private static final String TEST_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -548,6 +572,63 @@ public final class AlphaBrokerTurnBridgeTest {
             "{\"text\":\"Open this page\"}".getBytes(StandardCharsets.UTF_8), Map.of(), "assistant", false, () -> true);
     }
 
+    // spec/app/assistant/index.md, "Every message asked is posted exactly once, under a new ticket, whoever gave the text, with the screen showing and never a sensitive one"
+    @Test
+    public void supersededSendCannotOfferAReviewEvenIfTheOlderWorkerStartsLast() throws Exception {
+        List<Consumer<Boolean>> cards = new ArrayList<>();
+        List<Boolean> answers = new ArrayList<>();
+        var bridge = new AlphaBrokerTurnBridge(null, null,
+            (id, kind, title, detail, approve, cancel, choose) -> cards.add(choose), metadata -> false);
+        var path = "/api/conversations/" + CONV_ID + "/messages";
+        var first = bridge.beginChatTurn(DEFAULT_SCOPE, "POST", path, "first");
+        var next = bridge.beginChatTurn(DEFAULT_SCOPE, "POST", path + "/stream", "next");
+        assertFalse(first.current().getAsBoolean());
+        assertTrue(first.samePage().getAsBoolean());
+        byte[] body = "{\"text\":\"Open this page\"}".getBytes(StandardCharsets.UTF_8);
+        try (var live = bridge.prepareTurn(DEFAULT_SCOPE, null, "POST", path + "/stream",
+                 body, Map.of(), "assistant", true, () -> true, next);
+             var late = bridge.prepareTurn(DEFAULT_SCOPE, null, "POST", path,
+                 body, Map.of(), "assistant", false, () -> true, first)) {
+            late.browserReviewer().review("Open?", "Old", "Open", "Cancel", answers::add);
+            assertTrue(cards.isEmpty());
+            assertTrue(next.current().getAsBoolean());
+            live.browserReviewer().review("Open?", "New", "Open", "Cancel", answers::add);
+            assertEquals(1, cards.size());
+            bridge.retireChatTurn(ASSISTANT_CALLER, "first", true);
+            bridge.retireChatTurn("other-app", "next", true);
+            assertTrue(next.current().getAsBoolean());
+            bridge.retireChatTurn(ASSISTANT_CALLER, "next", true);
+            assertFalse(first.samePage().getAsBoolean());
+            assertFalse(next.current().getAsBoolean());
+            cards.get(0).accept(true);
+            assertEquals(java.util.Arrays.asList(null, null), answers);
+            assertSame(body, live.body());
+        }
+    }
+
+    @Test
+    public void earlyRetirementAndAccountReplacementNeverReviveAnOldTurn() {
+        var bridge = new AlphaBrokerTurnBridge(null, null, null, metadata -> false);
+        var path = "/api/conversations/" + CONV_ID + "/messages";
+        var old = bridge.beginChatTurn(DEFAULT_SCOPE, "POST", path, "old");
+        bridge.retireChatTurn(ASSISTANT_CALLER, "old", false);
+        assertFalse(old.current().getAsBoolean());
+        assertTrue(old.samePage().getAsBoolean());
+        bridge.retireChatTurn(ASSISTANT_CALLER, "already-left", true);
+        var live = bridge.beginChatTurn(DEFAULT_SCOPE, "POST", path, "current");
+        assertFalse(bridge.beginChatTurn(DEFAULT_SCOPE, "POST", path, "already-left").current().getAsBoolean());
+        assertTrue(live.current().getAsBoolean());
+        assertFalse(bridge.beginChatTurn(DEFAULT_SCOPE, "GET", path, "read").current().getAsBoolean());
+        assertTrue(live.current().getAsBoolean());
+        var other = new AlphaBrokerTurnBridge.TurnScope(ASSISTANT_CALLER, new AlphaAgentService.Session(2L, "owner-2"));
+        var replacement = bridge.beginChatTurn(other, "POST", path, "other");
+        assertFalse(old.samePage().getAsBoolean());
+        assertFalse(live.samePage().getAsBoolean());
+        assertTrue(replacement.current().getAsBoolean());
+        bridge.clearSessionState();
+        assertFalse(replacement.current().getAsBoolean());
+    }
+
     // spec/app/browser/index.md, "Story: Let the agent open a page"
     @Test
     public void returningToTheSameConversationCannotReviveAnEarlierBrowserChoice() {
@@ -866,7 +947,8 @@ public final class AlphaBrokerTurnBridgeTest {
                         .put("deviceActions", new JSONObject()
                             .put("protocol", 1)
                             .put("capabilities", new JSONArray()
-                                .put(AlphaHeadlessDeviceActionClient.CAP_CALENDAR_DRAFT_V1)))
+                                .put(AlphaHeadlessDeviceActionClient.CAP_CALENDAR_DRAFT_V1)
+                                .put(AlphaHeadlessDeviceActionClient.CAP_CALENDAR_EDIT_DRAFT_V1)))
                         .toString());
                 }
                 if (routePath.equals("/api/client-devices/context")) {
@@ -925,6 +1007,10 @@ public final class AlphaBrokerTurnBridgeTest {
             new AlphaHeadlessDeviceActionClient.DeviceActionExecutor() {
                 @Override public boolean isAppInstalled(String appKey) {
                     return "calendar".equals(appKey);
+                }
+
+                @Override public boolean supportsCalendarReads() {
+                    return true;
                 }
 
                 @Override public boolean openComposeDraft(String phoneNumber, String recipientName, String body) {
@@ -986,6 +1072,9 @@ public final class AlphaBrokerTurnBridgeTest {
                 false,
                 () -> true
             )) {
+                var submitted = new JSONObject(new String(liveTurn.body(), StandardCharsets.UTF_8));
+                String id = submitted.getString("clientMessageId");
+                assertEquals(id, java.util.UUID.fromString(id).toString());
                 byte[] reply = directCalendarReply("msg-cal-live", "prop-cal-live");
                 liveTurn.onTurnComplete(channel, reply, () -> true);
                 assertTrue(directLaunchLatch.await(5, TimeUnit.SECONDS));
@@ -999,7 +1088,8 @@ public final class AlphaBrokerTurnBridgeTest {
                 channel,
                 "POST",
                 "/api/conversations/" + CONV_ID + "/messages",
-                turnBody,
+                new JSONObject(new String(turnBody, StandardCharsets.UTF_8)).put("clientMessageId", "existing-request")
+                    .toString().getBytes(StandardCharsets.UTF_8),
                 Map.of(),
                 "cal-former-fg-1",
                 false,
@@ -1007,6 +1097,8 @@ public final class AlphaBrokerTurnBridgeTest {
             )) {
                 overlay.onForegroundWindowChanged("ai.alphacompute.native.notes", "NotesActivity", false, false);
                 Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
+                var submitted = new JSONObject(new String(formerForegroundTurn.body(), StandardCharsets.UTF_8));
+                assertEquals("existing-request", submitted.getString("clientMessageId"));
                 byte[] reply = directCalendarReply("msg-cal-former-fg", "prop-cal-former-fg");
                 formerForegroundTurn.onTurnComplete(channel, reply, () -> true);
                 assertTrue(reviewCardShownLatch.await(5, TimeUnit.SECONDS));
