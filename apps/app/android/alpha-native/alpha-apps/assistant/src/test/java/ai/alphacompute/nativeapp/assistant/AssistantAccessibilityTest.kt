@@ -15,6 +15,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.lifecycle.ViewModelProvider
 import java.time.Duration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -30,6 +31,37 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], qualifiers = "w320dp-h640dp-mdpi")
 class AssistantAccessibilityTest {
     private fun SemanticsNode.walk(): List<SemanticsNode> = listOf(this) + children.flatMap { it.walk() }
+
+    // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
+    @Test
+    fun recreationCarriesTheLocalEditorOnceAndDropsItIfLocked() {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            fun task() = ViewModelProvider(controller.get())[AssistantTask::class.java]
+            fun opened() = AssistantStore(task().transport, task().local)
+            val first = opened()
+            first.startNewThread()
+            first.updateComposer("Orchid")
+            task().retainDraft(first, rotating = true)
+            val thread = first.uiState.value.activeThreadId
+            first.release()
+            controller.recreate()
+            val landscape = opened()
+            task().restoreDraft(landscape, unlocked = true)
+            assertEquals(thread, landscape.uiState.value.activeThreadId)
+            assertEquals("Orchid", landscape.uiState.value.composerText)
+            assertEquals(ComposerRightAction.SEND, landscape.uiState.value.composerRightAction)
+            val other = opened()
+            task().restoreDraft(other, unlocked = true)
+            assertEquals("", other.uiState.value.composerText)
+            task().retainDraft(landscape, rotating = true)
+            landscape.release()
+            controller.recreate()
+            val portrait = opened()
+            task().restoreDraft(portrait, unlocked = false)
+            task().restoreDraft(portrait, unlocked = true)
+            assertEquals("", portrait.uiState.value.composerText)
+        }
+    }
 
     @Test
     fun aReplacementWithIdenticalTextInOneFrameRetiresThePreviousImeSelectionAndComposition() {
