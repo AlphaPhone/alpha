@@ -1061,6 +1061,15 @@ by its position in the calendar strip. The owner reviews the destination
 change. Calendar confirms each choice on the redrawn draft. No calendar
 name, account or identifier is shared. Saving stays with the owner.
 
+On native Clock's Alarms page, **Edit alarm** opens the only saved alarm.
+With several alarms, **Edit alarm in row 2** opens the second one in
+the full list, even after scrolling. Only fully visible rows clear of
+the dock are available. Scrolling, a menu or a change to the list retires
+the offer. Clock checks the same alarm at that position and confirms
+that its editor is drawn before reporting success. Names, times and
+identifiers stay out of the offer. Saving, enabling and deleting an
+alarm stay with the owner.
+
 In a new or edited alarm draft, native Clock names the seven repeat buttons
 by full day, such as **Repeat on Monday**, and reports whether each visible
 day and **Vibrate** are on or off. A press changes that one setting and

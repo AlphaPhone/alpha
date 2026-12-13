@@ -912,10 +912,53 @@ class ClockLogicTest {
         assertTrue(scheduler.scheduledAlarms.isEmpty())
 
         val saved = AlarmRecord("private-alarm", 9, 45, label = "Private label", enabled = false)
+        val earlier = AlarmRecord("earlier", 8, 30, label = "Other alarm", enabled = false)
         persistence.upsertAlarm(saved)
+        persistence.upsertAlarm(earlier)
         store.reloadFromPersistence()
-        val edit = requireNotNull(store.openEditAlarmDraft(saved.id))
+        val firstAlarm = "Edit alarm in row 1"
+        val secondAlarm = "Edit alarm in row 2"
+        val alarmRows = tabs + NEW_ALARM_LABEL + firstAlarm + secondAlarm
+        rendered(alarmRows + setOf("Edit alarm", "Delete", "Enable alarm"))
+        assertEquals(alarmRows, offer().targets.map { it.label }.toSet())
+        val coveredAlarm = offer().targets.single { it.label == secondAlarm }.id
+        rendered(alarmRows - secondAlarm)
+        assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), coveredAlarm, ScreenInput.Press))
+        assertFalse(offer().targets.any { it.label == secondAlarm })
+        rendered(tabs + secondAlarm)
+        val beforeReorder = offer().targets.single { it.label == secondAlarm }.id
+        persistence.upsertAlarm(earlier.copy(hour = 11))
+        store.reloadFromPersistence()
+        persistence.upsertAlarm(earlier)
+        store.reloadFromPersistence()
+        rendered(tabs + secondAlarm)
+        assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), beforeReorder, ScreenInput.Press))
+        assertNull(store.uiState.value.alarmDraft)
+        val openSecond = request(secondAlarm)
+        rendered(alarmOptions - CANCEL_ALARM_LABEL)
+        testScheduler.runCurrent()
+        assertFalse(openSecond.isCompleted)
+        rendered(alarmOptions)
+        assertEquals(true, openSecond.await())
+        assertEquals(saved, store.uiState.value.alarmDraft?.original)
+        val relabel = request(ALARM_LABEL_FIELD, ScreenInput.Fill("Draft only"))
+        rendered(alarmOptions)
+        assertEquals(true, relabel.await())
+        assertEquals("Draft only", store.uiState.value.alarmDraft?.label)
+        val discard = request(CANCEL_ALARM_LABEL)
+        rendered(alarmRows)
+        assertEquals(true, discard.await())
+        assertNull(store.uiState.value.alarmDraft)
+        assertEquals(listOf(saved, earlier), persistence.loadAlarms())
+        assertTrue(scheduler.scheduledAlarms.isEmpty())
+        persistence.deleteAlarm(earlier.id)
+        store.reloadFromPersistence()
+        rendered(tabs + "Edit alarm" + firstAlarm)
+        assertEquals(tabs + "Edit alarm", offer().targets.map { it.label }.toSet())
+        val openSaved = request("Edit alarm")
         rendered(alarmOptions + "AM")
+        assertEquals(true, openSaved.await())
+        val edit = requireNotNull(store.uiState.value.alarmDraft).visit
         assertEquals("clock-edit-alarm", offer().layer)
         val repeatEdit = request("Weekdays")
         val editDays = alarmOptions + "AM" + days
@@ -1136,6 +1179,12 @@ class ClockLogicTest {
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     fun alarmEditorContextDoesNotRevealDraftValues() {
+        val saved = AlarmRecord("private", 6, 40, label = "Private appointment", nextTriggerEpochMs = 1_800_000_000_000L)
+        val other = AlarmRecord("other", 9, 15, label = "Other appointment", nextTriggerEpochMs = 1_800_009_300_000L)
+        assertEquals(
+            ClockContextBuilder.fromState(ClockUiState(alarms = listOf(saved))),
+            ClockContextBuilder.fromState(ClockUiState(alarms = listOf(other))),
+        )
         val draft = AlarmDraft(visit = 1L, hour = 6, minute = 40, label = "Private appointment")
         val context = ClockContextBuilder.fromState(ClockUiState(alarmDraft = draft))
         assertEquals("alarm_editor", context.screen)

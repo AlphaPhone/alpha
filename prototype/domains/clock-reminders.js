@@ -354,9 +354,11 @@ function renderAlarmsTab(clk) {
       action: P.nativeSuite ? "" : ui.button({ label: "Add alarm", size: "sm", icon: "plus", act: "clk-alarm-new", id: "clk-alarms-empty-add" }),
     }) : ui.listGroup({
       id: "clk-alarms-list",
-      rows: clk.alarms.map((a) => `<div data-proto-id="clk-alarm-wrap-${esc(a.id)}">
+      rows: clk.alarms.map((a, index) => `<div data-proto-id="clk-alarm-wrap-${esc(a.id)}">
         <div class="list-row" style="align-items:center">
-          <button type="button" class="list-row-body" style="text-align:left" data-act="clk-alarm-edit" data-id="${esc(a.id)}" data-proto-id="clk-alarm-open-${esc(a.id)}">
+          <button type="button" class="list-row-body" style="text-align:left" data-act="clk-alarm-edit" data-id="${esc(a.id)}" data-proto-id="clk-alarm-open-${esc(a.id)}"
+            data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="screenStepAllowed"
+            ${P.nativeSuite && !clk.alarmMenuId && !clk.alarmEditor && index < 64 ? `data-native-control="Edit alarm${clk.alarms.length === 1 ? "" : " in row " + (index + 1)}"` : ""}>
             <span class="clk-alarm-time">${esc(fmtAlarmTime(a))}</span>
             <span class="list-row-sub">${esc(a.label || "Alarm")} · ${esc(fmtAlarmDays(a.days))}</span>
             ${a.status === "Ringing" ? `<span style="margin-top:0.25rem">${ui.statusDot({ status: "error", label: "Ringing" })}</span>` : ""}
@@ -661,7 +663,7 @@ function renderClockView(S) {
   const cityQ = clk.citySearch.trim().toLowerCase();
   const cityResults = WORLD_CATALOG.filter((c) => !cityQ || c.city.toLowerCase().includes(cityQ) || c.region.toLowerCase().includes(cityQ));
 
-  return `<div class="view-layer" data-alpha-view="Clock" data-proto-id="view-clock"${P.nativeSuite ? ` data-native-title="${clk.tab === "World" ? "World Clock" : esc(clk.tab)}"` : ""}>
+  return `<div class="view-layer" data-alpha-view="Clock" data-proto-id="view-clock"${P.nativeSuite ? ` data-native-title="${clk.tab === "World" ? "World Clock" : esc(clk.tab)}"` : ""}${P.nativeSuite && clk.alarmMenuId ? " data-screen-withheld" : ""}>
     ${ui.header({ title: "Clock", view: "Clock", id: "clk-header" })}
     <div style="padding:0 1rem 0.5rem">
       ${ui.tabs({
@@ -1376,6 +1378,7 @@ P.registerDomain("clock-reminders", {
     },
     "clk-alarm-menu": (S, el) => { S.clk.alarmMenuId = S.clk.alarmMenuId === el.dataset.id ? null : el.dataset.id; },
     "clk-alarm-new": (S) => {
+      S.clk.alarmMenuId = null;
       S.clk.alarmEditor = { id: null, hour: 7, minute: P.nativeSuite ? 0 : 30, ampm: "AM", days: P.nativeSuite ? [] : [1, 2, 3, 4, 5], label: "", sound: "radar", snoozeMin: 10, vibrate: true };
     },
     "clk-alarm-edit": (S, el) => {

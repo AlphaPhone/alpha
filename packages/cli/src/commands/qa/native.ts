@@ -1091,6 +1091,12 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
 
 type LiveWindow = NonNullable<Awaited<ReturnType<typeof liveWindow>>>;
 const alarms = ({ has, fields }: LiveWindow) => fields.length === 0 && has("No alarms") && has("New alarm") && has("World");
+const savedAlarms: Matches = ({ has, fields, labels }) => !fields.length && has("New alarm") && has("World")
+  && labels.filter((text) => /^\d{1,2}:\d{2}$/u.test(text)).join(",") === "8:30,9:45"
+  && labels.filter((text) => text === "Alarm options").length === 2
+  && has("Orchard") && has("Meadow") && !has("Brook");
+const secondAlarm = (name: string): Matches => ({ has, field }) => has("Edit alarm") && has("Cancel")
+  && has("9") && has("45") && has("AM") && field?.description === "Alarm label" && field.text === name;
 const emptyTimers: Matches = ({ has, fields }) => fields.length === 0 && has("No timers") && has("New timer") && !has("Start timer");
 const timerDraft = (minutes: "05" | "06"): Matches => ({ has, labels, field }) =>
   field?.description === "Timer label" && !field.text && has("New timer") && has("Back to timers") && has("Start timer")
@@ -1919,6 +1925,19 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press Increase Minutes", reply: /^Done\.$/u, after: timerDraft("06") },
       { prompt: "Press Decrease Minutes", reply: /^Done\.$/u, after: timerDraft("05") },
       { prompt: "Press Back to timers", reply: /^Done\.$/u, after: emptyTimers },
+    ],
+  },
+  {
+    id: "live-clock-edit", app: "Clock", initial: savedAlarms,
+    criterion: "Ask Alpha identifies two saved alarms by position, opens the second, edits its label after review and cancels without changing either alarm",
+    steps: [
+      { prompt: "What controls are visible", after: savedAlarms,
+        reply: /^Alarms\s+Visible controls include (?:Alarms, )?Timers, Stopwatch, World, New alarm, Edit alarm in row 1, Edit alarm in row 2\.$/u },
+      { prompt: "Press Edit alarm in row 2", reply: /^Done\.$/u, after: secondAlarm("Meadow") },
+      { prompt: "Fill Alarm label with Brook", reply: /^Filled the alarm draft\.$/u, after: secondAlarm("Brook"),
+        review: { title: "Fill “Alarm label”", detail: "Brook\n\nClock\n\nThis edits “Alarm label” in the open draft. It won’t save it." } },
+      { prompt: "Press Cancel", shownPrompt: "Press Cancel", reply: /^Done\.$/u, after: savedAlarms,
+        review: { title: "Press “Cancel”", detail: "Clock\n\nCancel can discard unsaved changes to the current alarm draft." } },
     ],
   },
   {

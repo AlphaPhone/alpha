@@ -133,7 +133,7 @@ internal val CLOCK_ASK_ALPHA_DOCK_CLEARANCE = 108.dp
 
 internal val LocalClockScreenMounts = staticCompositionLocalOf<ClockScreenMounts?> { null }
 
-internal class ClockControlMount(val label: String, val result: CityResult?, val current: State<Boolean>?)
+internal class ClockControlMount(val label: String, val row: ClockRow?, val current: State<Boolean>?)
 
 internal class ClockScreenMounts(private val changed: () -> Unit) {
     private val controls = mutableMapOf<ClockControlMount, LayoutCoordinates>()
@@ -151,8 +151,8 @@ internal class ClockScreenMounts(private val changed: () -> Unit) {
             val inWindow = placement.size.width > 0 && placement.size.height > 0 &&
                 bounds.width + 1 >= placement.size.width && bounds.height + 1 >= placement.size.height
             if (!inWindow) continue
-            if (token.result != null) {
-                if (bounds.bottom > rowBottom || token.result.picker != page || token.result.label != label) continue
+            if (token.row != null) {
+                if (bounds.bottom > rowBottom || token.row.page != page || token.row.label != label) continue
                 if (put(label, token to bounds) != null) {
                     clear()
                     return@buildMap
@@ -210,7 +210,7 @@ private class DrawnPlacement {
 @Composable
 private fun Modifier.clockControl(
     label: String,
-    result: CityResult? = null,
+    row: ClockRow? = null,
     drawing: Any? = null,
     current: (() -> Boolean)? = null,
 ): Modifier {
@@ -220,7 +220,7 @@ private fun Modifier.clockControl(
         remember { derivedStateOf { check.value() } }
     }
     if (visible?.value == false) return this
-    val token = remember(label, result, drawing, visible) { ClockControlMount(label, result, visible) }
+    val token = remember(label, row, drawing, visible) { ClockControlMount(label, row, visible) }
     DisposableEffect(mounts, token) {
         onDispose { mounts.remove(token) }
     }
@@ -1033,6 +1033,7 @@ private fun AlarmsTabContent(
     modifier: Modifier = Modifier,
 ) {
     val list = rememberLazyListState()
+    val page = uiState.overview
     LazyColumn(
         state = list,
         contentPadding = PaddingValues(
@@ -1123,10 +1124,12 @@ private fun AlarmsTabContent(
                 }
             }
 
-            items(uiState.alarms, key = { it.id }) { alarm ->
+            itemsIndexed(page.alarms, key = { _, alarm -> alarm.id }) { index, alarm ->
+                val row = AlarmRow(page, index)
                 OgAlarmCard(
                     alarm = alarm,
                     palette = palette,
+                    modifier = Modifier.clockControl(row.label, row, drawing = row) { list.showsItem(alarm.id, index + 1) },
                     onClick = { onEditAlarm(alarm.id) },
                     onToggle = { onToggleAlarm(alarm) },
                     onAcknowledgeMissed = { onAcknowledgeMissed(alarm) },
@@ -1141,6 +1144,7 @@ private fun AlarmsTabContent(
 private fun OgAlarmCard(
     alarm: AlarmRecord,
     palette: OgClockPalette,
+    modifier: Modifier,
     onClick: () -> Unit,
     onToggle: () -> Unit,
     onAcknowledgeMissed: () -> Unit,
@@ -1164,7 +1168,7 @@ private fun OgAlarmCard(
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = palette.secondary,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
     ) {
         Row(
             modifier = Modifier
@@ -2528,7 +2532,7 @@ private fun AlarmEditorSheetOverlay(
                         modifier = Modifier
                             .weight(1f)
                             .height(50.dp)
-                            .clockControl(CANCEL_ALARM_LABEL),
+                            .clockControl(CANCEL_ALARM_LABEL, drawing = draft.visit),
                     ) {
                         Text(
                             text = CANCEL_ALARM_LABEL,
