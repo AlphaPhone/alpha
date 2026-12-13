@@ -188,16 +188,32 @@ class MapsGuidanceTest {
     }
 
     @Test
-    fun directOrInvalidRoutesAreOnlyPreviewsForIntentsAgentScreenControlsAndManualStart() = runTest {
-        for (candidate in listOf(
+    fun unavailableGuidanceNeverOffersOrPromisesStartAndMalformedRoutesAreDiscarded() = runTest {
+        store.setLocationPermissionGranted(true)
+        store.onUserLocationUpdated(start, 10f)
+        val previews = listOf(
             route.copy(source = MapsDataSource.DIRECT_GEODESIC),
-            route.copy(geometry = emptyList()),
+            route.copy(google = true),
             route.copy(steps = emptyList()),
+            route.copy(geometry = listOf(start, start)),
+        )
+        val malformed = listOf(
+            route.copy(geometry = emptyList()),
             route.copy(distanceMeters = Double.NaN),
             route.copy(geometry = listOf(start, GeoPoint(100.0, 3.0))),
-        )) {
+            route.copy(mode = TravelMode.WALK),
+        )
+        for (candidate in previews + malformed) {
             response = candidate
-            preview()
+            var receipt: Pair<String?, String?>? = null
+            val ask = VerifiedAgentOpen(
+                "alpha://maps/navigate?lat=0&lng=0.01", "id", 1, "ticket", null,
+                AgentOpenReplySink { _, _, body, error -> receipt = body to error },
+            )
+            assertFalse(MapsAgentOpenHandler.apply(store, ask))
+            assertEquals(null to "Unavailable", receipt)
+            assertEquals(candidate.takeIf { it in previews }, state.activeRoute)
+            assertEquals(candidate.google, state.googleMapMissing)
             val actions = ScreenActions<Any, MapsScreenFrame> { store.mapsScreenSurface(it) { _, _ -> null } }
             val frame = MapsScreenFrames().capture(state, MapTileStyle.LIGHT, null, mapOf(MapsPlacement.Button.CLOSE_DIRECTIONS to Any()))
             assertTrue(actions.offer(Any(), frame)?.targets.orEmpty().none { it.label == "Start navigation" })
@@ -206,6 +222,47 @@ class MapsGuidanceTest {
             assertFalse(store.startNavigation())
             assertFalse(state.isNavigating)
         }
+    }
+
+    @Test
+    fun unavailableMapCannotDispatchAnUnintendedRoute() = runTest {
+        for (place in listOf(
+            MapPlace("google", "Park", point = end, providerId = "google"),
+            MapPlace("unverified", "Park", point = end, unverifiedReference = true),
+        )) {
+            store.selectPlace(place)
+            assertNull(store.requestDirectionsToSelected(explicitOrigin = start))
+            assertEquals(place, state.selectedPlace)
+            assertEquals(MapsSheet.PLACE_DETAIL, state.activeSheet)
+        }
+        assertEquals(0, requests)
+    }
+
+    // spec/app/maps/navigation.md, "A failed request keeps the route already shown"
+    @Test
+    fun failedModeChangeKeepsTheOriginalRouteAndGuidanceCannotBeReplacedByATapOrMissingMap() = runTest {
+        preview()
+        val gate = CompletableDeferred<Unit>()
+        delay = gate
+        val pending = async(start = CoroutineStart.UNDISPATCHED) { store.requestDirectionsToSelected(TravelMode.WALK) }
+        assertTrue(state.activeRoute === route)
+        assertTrue(state.isLoadingRoute)
+        assertFalse(store.startNavigation())
+        gate.complete(Unit)
+        assertNull(pending.await())
+        assertFalse(state.isLoadingRoute)
+        response = route.copy(mode = TravelMode.WALK, source = MapsDataSource.DIRECT_GEODESIC)
+        assertNull(store.requestDirectionsToSelected(TravelMode.WALK))
+        assertTrue(state.activeRoute === route)
+        assertEquals(TravelMode.DRIVE, state.travelMode)
+        assertTrue(store.startNavigation())
+        val count = requests
+        assertNull(store.requestDirectionsToSelected(TravelMode.WALK))
+        assertEquals(count, requests)
+        response = route.copy(google = true)
+        assertEquals(RerouteOutcome.NoRoute, store.rerouteActiveNavigation())
+        assertTrue(state.activeRoute === route)
+        assertTrue(state.isNavigating)
     }
 
     @Test
