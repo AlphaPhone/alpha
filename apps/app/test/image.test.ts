@@ -15,6 +15,7 @@ import { alphaPrivileged, firstBootGrants, launcherAccess, signerRecordAdmitted 
 import * as Channel from "../gen/release.ts";
 import { aosp, otaArguments, place, reviewedFieldUpdater, reviewedPixelEnrollment, reviewedPixelQualification, stageCameraSource, stageKeyboardAndNavigationDefaults, stageStallionVerifiedBoot, writeProductionImageProvisioning, writeTelephonyDefaults } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
+import { NATIVE_SUITE_APKS } from "../scripts/native-suite-apks.ts";
 import { pixelImagePatches, pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
   type Adb, type ChannelPort, type Observed, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, launcherLedger, ledger, manifestUrl, osArchiveUrl, osBuildOf,
@@ -3117,11 +3118,15 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     return { apksDir, source: frameworksSource(directory) };
   };
 
+  const launcherSuite = (tools: NonNullable<typeof sdkTools>) => {
+    const directory = scratch();
+    return { directory, ...fixtureSuiteApks(directory, (dir) => fixtureLauncher(dir, tools)) };
+  };
+
   it.skipIf(sdkTools === undefined)('stages the suite around Alpha\'s launcher, staged and checked as `pnpm aosp stage` stages it, with Launcher3 only a way back (spec/app/image/index.md, "Both staging commands stage the same launcher policy, and refuse a launcher that is not a product priv-app or misses a grant"; spec/app/image/index.md, "The image assigns Home and communication roles to the installed handlers and gives Core its service defaults")', async () => {
     const tools = sdkTools;
     if (tools === undefined) return;
-    const directory = scratch();
-    const { apksDir, source } = fixtureSuiteApks(directory, (dir) => fixtureLauncher(dir, tools));
+    const { directory, apksDir, source } = launcherSuite(tools);
     const output = join(directory, "staged-cf");
     const result = await run("suite", "stage", "--target", "cuttlefish", "--output", output, "--apks-dir", apksDir, "--aosp-source", source,
       "--aapt", tools.aapt, "--apksigner", tools.apksigner, "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play", "--with-themes");
@@ -3261,6 +3266,35 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     ]) {
       expect(launcherOverlayConfig).toContain(`<item>${filtered}</item>`);
     }
+  });
+
+  it.skipIf(sdkTools === undefined)('keeps Home Core as the only dialer and SMS default alongside native apps (spec/app/image/index.md, "Headless Core requires Launcher3 and delegates dialer and SMS to Phone and Messages on the native suite")', async () => {
+    const tools = sdkTools;
+    if (tools === undefined) return;
+    const { directory, apksDir, source } = launcherSuite(tools);
+    const core = join(apksDir, "launcher-debug.apk");
+    const nativeDir = join(directory, "native-apks");
+    mkdirSync(nativeDir);
+    for (const { apkName } of NATIVE_SUITE_APKS) copyFileSync(core, join(nativeDir, apkName));
+    const output = join(directory, "home-native");
+    const staged = await run("suite", "stage", "--target", "cuttlefish", "--output", output,
+      "--apks-dir", apksDir, "--native-apks-dir", nativeDir, "--aosp-source", source,
+      "--aapt", tools.aapt, "--apksigner", tools.apksigner, "--with-native-ui");
+    expect(staged).toMatchObject({ ok: true, value: {
+      launcher: { headlessCore: false, problems: [] },
+      apps: [{ id: "core", defaultRoles: ["ROLE_HOME", "ROLE_ASSISTANT", "ROLE_DIALER", "ROLE_SMS", "ROLE_CREDENTIAL_MANAGER"] }],
+      roleOverrides: { BROWSER: "ai.alphacompute.native.browser", NOTES: "ai.alphacompute.native.notes", SYSTEM_GALLERY: "ai.alphacompute.native.photos" },
+    } });
+    expect(JSON.parse(readFileSync(join(output, "roles/roles-overrides.json"), "utf8"))).toEqual({
+      schemaVersion: 1,
+      roles: { BROWSER: "ai.alphacompute.native.browser", NOTES: "ai.alphacompute.native.notes", SYSTEM_GALLERY: "ai.alphacompute.native.photos" },
+    });
+    const roles = readFileSync(join(output, "roles/res/values/config.xml"), "utf8");
+    expect(roles).not.toMatch(/config_default(?:Dialer|Sms)/);
+    const policy = readFileSync(join(output, "launcher-features/telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml"), "utf8");
+    for (const key of ["config_defaultDialer", "config_defaultSms"]) expect(policy).toContain(`<string name="${key}" translatable="false">${ALPHA}</string>`);
+    expect(await run("launcher-check", "--staged", output, "--apk", core, "--aosp-source", source, "--aapt", tools.aapt))
+      .toMatchObject({ ok: true, value: { problems: [] } });
   });
 
   const writeFakeHeadlessCoreAapt = (directory: string): string => {

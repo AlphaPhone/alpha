@@ -328,7 +328,18 @@ A refusal, a missing receipt or a changed result stops recovery. The
 phone never repeats a Calendar operation, approval, claim or receipt to
 obtain an answer. The agent can return the answer it already kept.
 
-On return to the same conversation, chat checks the most recent twelve
+In the resident Ask Alpha dock, an availability check also needs the
+same visible Home or signed Calendar window throughout review, until
+Calendar takes the approved request. The dock always asks for review.
+It checks the answer against both messages in the agent's history and
+adds it once as plain text to the retained exchange. A collapsed dock
+stays collapsed. A later question, draft or voice session stays as it
+was. If the exchange is gone, the screen is protected or locked, or the
+owner, session or conversation changed, the dock adds nothing. The
+answer already saved by the agent stays in its original conversation.
+
+On return to the same conversation, chat in the separate Assistant and
+Ask Alpha activities checks the most recent twelve
 eligible exchanges for a waiting answer. It stores the answer as plain
 text under the original exchange, even if the owner has since asked
 something else there. It leaves the current draft, voice, navigation and

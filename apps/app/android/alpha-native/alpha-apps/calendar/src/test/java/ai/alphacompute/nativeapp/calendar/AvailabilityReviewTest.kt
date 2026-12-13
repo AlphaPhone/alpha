@@ -1,3 +1,4 @@
+// spec/app/calendar/sharing.md, "Story: Choose the calendars and see the answer before it is shared"
 package ai.alphacompute.nativeapp.calendar
 
 import ai.alphacompute.ipc.AlphaCalendarAvailability
@@ -48,7 +49,6 @@ internal class AvailabilityFixture : AvailabilityReader {
     }
 }
 
-// spec/app/calendar/sharing.md, "Story: Choose the calendars and see the answer before it is shared"
 @OptIn(ExperimentalCoroutinesApi::class)
 class AvailabilityReviewTest {
     private fun AvailabilityReview.offering() = state.value as AvailabilityStep.Choosing

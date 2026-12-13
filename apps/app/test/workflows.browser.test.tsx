@@ -75,6 +75,7 @@ it('Choose the date range in a launcher Calendar step (spec/app/workflows/builde
   const value = "From the run day";
   const review = textReview(world.notes.owner, "fill-workflow-step", { type: "screen_fill", label: "Step", value: "Calendar" });
   review.acceptsWorkflowRegistration = true;
+  world.ask.metadata = [];
   world.telephony.textReview = review;
   const { alpha } = await open(world, only("home", "assistant", "notice", "view:Workflows"));
   await coverLifted(alpha);
@@ -84,24 +85,36 @@ it('Choose the date range in a launcher Calendar step (spec/app/workflows/builde
   await page.getByRole("button", { name: "More options", exact: true }).click();
   await page.getByRole("button", { name: "Steps", exact: true }).click();
   const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
-  const fill = async (field: string, choice: string, id: string, outcome: "applied" | "failed" = "applied") => {
+  const askChoice = async (field: string, id: string, choice?: string, outcome: "applied" | "failed" | "unavailable" = "applied") => {
     const count = review.receipts.length;
     const trigger = page.getByRole("combobox", { name: field, exact: true });
     trigger.element().scrollIntoView({ block: "center" });
     await dock.getByRole("button", { name: "Open conversation", exact: true }).click();
-    await dock.getByRole("textbox", { name: "Message Alpha" }).fill(`Fill ${field} with ${choice}`);
-    world.ask.nextReplyChunks = [`Choosing ${choice}.`];
+    await dock.getByRole("textbox", { name: "Message Alpha" }).fill(choice === undefined ? `Press ${field}` : `Fill ${field} with ${choice}`);
+    world.ask.nextReplyChunks = [choice === undefined ? `Opening ${field}.` : `Choosing ${choice}.`];
     world.ask.nextActions = id === review.proposal.id ? () => bindDirect(world, review)
-      : proposeDirect(world, review, id, { type: "screen_fill", label: field, value: choice });
+      : proposeDirect(world, review, id, choice === undefined ? { type: "screen_press", label: field }
+        : { type: "screen_fill", label: field, value: choice });
     await dock.getByRole("button", { name: "Send", exact: true }).click();
-    await deviceReceipts(alpha, review).toHaveLength(count + 1);
-    expect(review.receipts.at(-1)).toMatchObject({ outcome, operationId: id, ...(outcome === "failed" ? { code: NOT_DISPATCHED } : {}) });
-    if (outcome === "applied") await expect.element(trigger).toHaveTextContent(choice);
+    if (outcome === "unavailable") {
+      await until(alpha, assistant.runtime(alpha), Conversation, (state) => state.turn.reply === "Complete");
+      expect(world.ask.metadata?.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([
+        { role: "field", label: field, value: "Supplied text" },
+      ]) as unknown);
+      expect(review.claims).not.toContain(id);
+      expect(review.receipts).toHaveLength(count);
+      await expect.element(page.getByRole("listbox", { name: field, exact: true })).not.toBeInTheDocument();
+    } else {
+      await deviceReceipts(alpha, review).toHaveLength(count + 1);
+      expect(review.receipts.at(-1)).toMatchObject({ outcome, operationId: id, ...(outcome === "failed" ? { code: NOT_DISPATCHED } : {}) });
+    }
+    if (outcome === "applied" && choice === undefined) await expect.element(page.getByRole("dialog", { name: field, exact: true })).toBeVisible();
+    if (outcome === "applied" && choice !== undefined) await expect.element(trigger).toHaveTextContent(choice);
     if ((await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.get()))).assistant !== "Bar") await alpha.back();
     await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
   };
   const requests = world.calendar.asked;
-  await fill("Step", "Calendar", review.proposal.id);
+  await askChoice("Step", review.proposal.id, "Calendar");
   expect([world.calendar.asked, world.calendar.eventReads]).toEqual([requests, []]);
   const range = page.getByRole("combobox", { name: label, exact: true });
   await page.getByRole("button", { name: "Allow calendar access", exact: true }).click();
@@ -109,9 +122,9 @@ it('Choose the date range in a launcher Calendar step (spec/app/workflows/builde
   await page.getByRole("button", { name: "Show calendars", exact: true }).click();
   await expect.element(range).toHaveTextContent("Fixed dates");
   const trigger = range.element();
-  await fill(label, value, "fill-workflow-date-range");
+  await askChoice(label, "fill-workflow-date-range", value);
   await expect.element(page.getByRole("spinbutton", { name: "Days", exact: true })).toHaveValue(1);
-  await range.click();
+  await askChoice(label, "open-workflow-date-range");
   await page.getByRole("option", { name: "Fixed dates", exact: true }).click();
   await expect.element(page.getByLabelText("From", { exact: true })).toHaveValue("");
   await expect.element(page.getByLabelText("Until", { exact: true })).toHaveValue("");
@@ -127,7 +140,8 @@ it('Choose the date range in a launcher Calendar step (spec/app/workflows/builde
   await page.getByRole("button", { name: "Add step", exact: true }).click();
   const prior = page.getByRole("list", { name: "Workflow steps", exact: true }).getByRole("listitem");
   await expect.element(prior).toHaveTextContent("Supplied text");
-  await fill("Step", "Calendar", "retained-calendar", "failed");
+  await askChoice("Step", "retained-calendar", "Calendar", "failed");
+  await askChoice("Step", "retained-step-trigger", undefined, "unavailable");
   await expect.element(step).toHaveTextContent("Supplied text");
   await step.click();
   await page.getByRole("option", { name: "Calendar", exact: true }).click();

@@ -760,7 +760,34 @@ or a search carries none. What the model reads of a reminder gives its due
 day and time in the owner's time zone, named, and whether it is pending,
 overdue or completed.
 
+A dated creation succeeds only when the scheduler confirms this reminder
+at the requested time and the same reminder is still current. If that
+answer is missing, keep the owner’s entry without claiming it was
+scheduled. Retrying the same creation uses the same scheduler key. A
+caller cannot supply the scheduler link or replace a reminder by creating
+it again. An edit cannot start a second task while a previous one is
+unclaimed. A late reply cannot attach to a newer entry, remove it or
+start a second change. Dismiss a newly created task left unclaimed by a
+stale answer. Reading tasks must never turn an unlinked Alpha task into
+another reminder.
+
+A snooze requires a future time. For a linked task only the scheduler's
+acceptance of that snooze permits a saved change or a confirmation. A task
+already marked Scheduled may still have its old time. A late answer cannot
+change an intervening edit, and a refused edit counts as applied only when
+the task already has the requested time.
+
 ```quint
+type ReminderBinding = LinkReminder | RetireUnclaimed | IgnoreTaskReply
+pure def reminderBinding(taskMatches: bool, sameItem: bool, created: bool, claimed: bool): ReminderBinding =
+  if (not(taskMatches) or claimed) IgnoreTaskReply
+  else if (sameItem) LinkReminder
+  else if (created) RetireUnclaimed
+  else IgnoreTaskReply
+pure def lawOnlyCurrentRemindersCanLink(taskMatches: bool, sameItem: bool, created: bool, claimed: bool): bool =
+  (reminderBinding(taskMatches, sameItem, created, claimed) == LinkReminder) == (taskMatches and sameItem and not(claimed))
+pure def lawOnlyStaleUnclaimedCreationsRetire(taskMatches: bool, sameItem: bool, created: bool, claimed: bool): bool =
+  (reminderBinding(taskMatches, sameItem, created, claimed) == RetireUnclaimed) == (taskMatches and not(sameItem) and created and not(claimed))
 type TaskStep = MakeTask | DismissTask | CompleteTask | ReopenTask | MoveTask
 pure def taskSteps(kept: bool, dated: bool, completed: bool, wasCompleted: bool, retimed: bool, hasTask: bool): List[TaskStep] =
   if (not(hasTask)) (if (kept and dated and not(completed)) List(MakeTask) else List())
@@ -778,6 +805,39 @@ pure def lawCompletingCompletesTheTask(retimed: bool): bool =
   taskSteps(true, true, true, false, retimed, true) == List(CompleteTask)
 ```
 
+### Standalone Reminders can undo only its exact confirmed completion within five seconds
+
+When Standalone Reminders completes a reviewed revision with `offerUndo`,
+the resident can return a one-use `undoCompletion` identifier. The restore
+request pairs it with the resulting `expectedRevision`. The resident keeps
+one previous reminder and its history for this purpose. It accepts only
+the same item in the same store, still at the exact completed or advanced
+revision. Another change, restart, clock rollback or expiry ends this
+offer. A missing or mismatched binding never invokes ordinary item recovery.
+The restored reminder receives a new revision and its task follows it.
+
+Classic Reminders instead sends the prior row to undo a completion made
+without a revision guard. The same five-second, one-use limit applies.
+The id, prior revision and editable fields must match the resident's
+retained row. The resident restores its own copy, including its history
+and any pending snooze. Classic adopts the confirmed revision. It cannot
+consume a Standalone offer. Classic marks the request `completionOnly`
+so a late tap cannot recreate a deleted reminder. Earlier clients can
+recover a deleted reminder with a bare restore or its matching revision.
+Neither a deletion stash nor a caller-supplied replacement can
+overwrite a live row. Reusing an id still held by the resident advances
+its revision.
+
+```quint
+pure def canRestoreReminderCompletion(expectedRevision: int, currentRevision: int, sameCompletion: bool, elapsedMs: int): bool =
+  sameCompletion and expectedRevision > 0 and expectedRevision == currentRevision
+    and elapsedMs >= 0 and elapsedMs < 5000
+
+pure def lawOnlyTheReviewedCompletionCanBeUndone(expectedRevision: int, currentRevision: int, sameCompletion: bool, elapsedMs: int): bool =
+  canRestoreReminderCompletion(expectedRevision, currentRevision, sameCompletion, elapsedMs)
+    implies (sameCompletion and currentRevision == expectedRevision and elapsedMs >= 0 and elapsedMs < 5000)
+```
+
 ### Asking what reminders are due today reads only reminders dated today
 
 The agent's today filter matches the current civil day in the owner's time
@@ -786,6 +846,78 @@ in the Reminders app's Today smart view.
 
 ```quint
 pure def reminderDueToday(dueDate: str, today: str): bool = dueDate != "" and dueDate == today
+```
+
+### Calendar reads only this owner's reminders dated inside its window
+
+For the signed Calendar app, the broker checks the package and current
+owner. `GET /api/alpha/calendar/reminder-days` reads that launch's
+Reminders store once. It accepts only `from` and `until` as canonical
+`YYYY-MM-DD` civil dates, from 1970 through 9999. The window begins
+on `from`, excludes `until` and spans one through 92 days. A read
+does not reconcile scheduled tasks, change the store or select another
+account. A reminder belongs only to its current due day. An earlier
+completion or a possible future occurrence does not add a row.
+
+The reply has `version` 1, the same `from` and `until` and an `items`
+array. Each item gives only its unique `id`, `title`, `dueDate`,
+`dueMinute`, `completedAtMs`, `alertMinutes`, `recurrence`, `history`,
+positive `revision` and `snoozedUntilMs`. Missing times and an absent
+alert are null. A due minute is 0 through 1439 and an alert lead is
+0 through 1440 minutes. Each timestamp is a whole millisecond from
+0 through 253402300799999. A row has a completion time exactly when
+it is complete. Recurrence uses Reminders' wire names, including `none`.
+History is an array of up to 32 completed occurrences, each giving only
+`dueAtMs`, `completedAtMs` and `skippedDates`, zero when none were
+skipped. Notes, lists, subtasks and scheduler identifiers stay private.
+An invalid window, malformed result, more than 256 rows or more than
+192 KiB of UTF-8 JSON fails the whole read. Only a successful read with
+no matches reports an empty array.
+
+```quint
+pure val calendarReminderPath = "/api/alpha/calendar/reminder-days"
+pure val calendarReminderDatePattern = "[0-9]{4}-[0-9]{2}-[0-9]{2}"
+pure val calendarReminderLimit = 256
+pure val calendarReminderBytes = 196608
+pure def calendarReminderWindow(firstDay: int, afterDay: int): bool =
+  firstDay >= 0 and firstDay < afterDay and afterDay - firstDay <= 92
+pure def calendarReminderIncluded(firstDay: int, afterDay: int, dueDay: int): bool =
+  calendarReminderWindow(firstDay, afterDay) and firstDay <= dueDay and dueDay < afterDay
+pure def lawCalendarReminderWindowsAreHalfOpen(firstDay: int, afterDay: int): bool =
+  (calendarReminderIncluded(firstDay, afterDay, firstDay) == calendarReminderWindow(firstDay, afterDay))
+    and not(calendarReminderIncluded(firstDay, afterDay, afterDay))
+pure def lawCalendarRemindersStayInsideTheRequestedDays(firstDay: int, afterDay: int, dueDay: int): bool =
+  calendarReminderIncluded(firstDay, afterDay, dueDay) implies
+    (firstDay <= dueDay and dueDay < afterDay and dueDay - firstDay < 92)
+```
+
+### Calendar reopens only the reviewed one-time reminder without an alert
+
+After confirmation in `spec/app/calendar/reminderReopen.md`, signed Calendar
+posts only `id`, `expectedRevision`, `dueDate`, `dueMinute` and `dueAtMs`.
+There are no parameters. The current owner's store must still have that
+one completed, dated, nonrepeating reminder at the same positive revision.
+The whole minute must round trip in the owner's time zone. Keep a future
+due time, using 09:00 for a date alone. For an elapsed time Calendar offers
+the first whole minute at least 60 seconds after review. At confirmation
+it can be closer, but it must still be future and less than two minutes away.
+
+Before reopening, confirm detachment of any completed scheduled task and
+recheck the selected row, active request and reviewed time. A refused,
+expired, stale or repeated attempt cannot reopen it. Preserve completion
+history, clear alerts and snooze and create no task. Only a saved change
+returns `id`, its new `revision`, `dueDate`, `dueMinute`, `completed` false
+and `alertMinutes` null.
+
+```quint
+pure val calendarReopenPath = "/api/alpha/calendar/reopen-reminder"
+pure val calendarReopenLimit = 1024
+pure def calendarReopenTime(previous: int, reviewed: int, now: int): bool =
+  reviewed > now and (if (previous > now) reviewed == previous else reviewed < now + 120000)
+pure def lawCalendarReopenKeepsFutureDueTimes(previous: int, reviewed: int, now: int): bool =
+  (previous > now and calendarReopenTime(previous, reviewed, now)) implies reviewed == previous
+pure def lawCalendarReopenNeverUsesAnElapsedMinute(previous: int, reviewed: int, now: int): bool =
+  calendarReopenTime(previous, reviewed, now) implies reviewed > now
 ```
 
 ### A timed reminder uses the single clock time the owner said
@@ -1092,7 +1224,8 @@ notifications and marks one read. Home and Calendar
 `apps/app/src/calendar/link.vibe`) read the
 calendar feed and the calendars, create, change, answer and delete
 events, and read and update linked calendar sync control, destinations and
-event links through the calendar plugin. Clock reads and replaces its
+event links through the calendar plugin. Standalone Calendar reads dated
+reminders for its visible days. Clock reads and replaces its
 state, creates, changes and deletes alarms and timers, snoozes and
 dismisses alarms, and adds and deletes world clocks. Reminders reads its
 state, creates, changes and deletes lists, and creates, changes, deletes,
@@ -1220,6 +1353,8 @@ pure val pageRoutesApps: List[Route] = List(
   { method: Delete, path: "/api/alpha/clock/timers/{id}", stream: false },
   { method: Post, path: "/api/alpha/clock/world", stream: false },
   { method: Delete, path: "/api/alpha/clock/world/{id}", stream: false },
+  { method: Get, path: calendarReminderPath, stream: false },
+  { method: Post, path: calendarReopenPath, stream: false },
   { method: Get, path: "/api/alpha/reminders", stream: false },
   { method: Post, path: "/api/alpha/reminders/lists", stream: false },
   { method: Patch, path: "/api/alpha/reminders/lists/{id}", stream: false },
@@ -1446,6 +1581,7 @@ pure def concatRoutes(a: List[Route], b: List[Route]): List[Route] = a.concat(b)
 pure val pageRoutesSignal: List[Route] = concatRoutes(pageRoutesSignalAuth, concatRoutes(pageRoutesSignalChat, pageRoutesSignalGroup))
 type RequestBodyLimit = { path: str, bytes: int }
 pure val pageBodyLimits: List[RequestBodyLimit] = List(
+  { path: calendarReopenPath, bytes: calendarReopenLimit },
   { path: "/api/client-devices/maps-navigation", bytes: 8192 },
   { path: "/api/telegram/account/sign-in/phone", bytes: 1024 },
   { path: "/api/telegram/account/sign-in/resend", bytes: 1024 },
@@ -1817,6 +1953,8 @@ visible tasks, pages the agent's native notification inbox (`nativeTransport=tru
 with optional UUID `nativeEpoch` and nonnegative decimal `limit`, `afterSequence`
 and `throughSequence`), reads a result page for its
 client, and supplies the exact reviewed revision when removing a trigger.
+Calendar names the first day and the day after the last with `from`
+and `until` when requesting dated reminders.
 Reminders can name a reminder or custom list deletion attempt in the query
 with the app's lowercase version 5 UUID. When deleting a custom list, it
 also says whether the reminders move to the default list or go with it. Slack names a section of
@@ -1875,6 +2013,8 @@ pure val pageQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/scheduled-tasks", key: "ownerVisibleOnly", kind: FixedQuery, value: "1", example: "1" },
   { method: Get, path: "/api/workflow/hosted/results", key: "clientId", kind: PatternQuery, value: "[A-Za-z0-9][A-Za-z0-9_-]{0,127}", example: "build-probe" },
   { method: Delete, path: "/api/triggers/{id}", key: "expectedRevision", kind: PatternQuery, value: "[1-9][0-9]{0,15}", example: "1" },
+  { method: Get, path: calendarReminderPath, key: "from", kind: PatternQuery, value: calendarReminderDatePattern, example: "2026-11-24" },
+  { method: Get, path: calendarReminderPath, key: "until", kind: PatternQuery, value: calendarReminderDatePattern, example: "2026-11-25" },
   { method: Delete, path: "/api/alpha/reminders/lists/{id}", key: "mode", kind: PatternQuery, value: "reassign|cascade", example: "reassign" },
   { method: Delete, path: "/api/alpha/reminders/lists/{id}", key: "idempotencyKey", kind: PatternQuery, value: reminderAttemptPattern, example: "e2dc83a0-8008-5ca8-9ec7-547afb635780" },
   { method: Delete, path: "/api/alpha/reminders/items/{id}", key: "idempotencyKey", kind: PatternQuery, value: reminderAttemptPattern, example: "e2dc83a0-8008-5ca8-9ec7-547afb635780" },

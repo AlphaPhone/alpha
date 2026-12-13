@@ -40,6 +40,20 @@ class RemindersAccessibilityTest {
     private val listUpdates = mutableListOf<ReminderListDraft>()
     private val today = "2026-12-13"
 
+    // spec/app/reminders/index.md, "Undo within five seconds restores a hidden deletion or reverts the completed reminder's exact prior state"
+    @Test
+    fun completionOffersAndUncertainOutcomesHaveDistinctActions() {
+        val hold = CompletionOffer("first", System.currentTimeMillis(), android.os.SystemClock.elapsedRealtime())
+        screen(RemindersUiState(completionOffer = hold)) { nodes ->
+            nodes.single { it.label() == "Undo" }.press()
+            assertEquals(listOf("undo"), actions)
+        }
+        screen(RemindersUiState(completionProblem = "Undo unconfirmed.")) { nodes ->
+            assertTrue(nodes.none { it.label() == "Undo" })
+            assertTrue(nodes.any { it.label() == "Dismiss" })
+        }
+    }
+
     private fun SemanticsNode.walk(): List<SemanticsNode> = listOf(this) + children.flatMap { it.walk() }
     private fun SemanticsNode.label() = config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text
     private fun SemanticsNode.press() = assertTrue(config[SemanticsActions.OnClick].action!!.invoke())
@@ -76,6 +90,7 @@ class RemindersAccessibilityTest {
                     onSnooze = { _, _ -> }, onToggleFlag = {},
                     onToggleSubtask = { id, sub -> actions.add("toggle $id $sub") },
                     onDelete = {}, onUndoDelete = {}, onDismissUndoDelete = {},
+                    onUndoCompletion = { actions += "undo" }, onExpireCompletion = {},
                     onOpenListEditor = {},
                     onUpdateListDraft = { visit, change ->
                         val draft = requireNotNull(state.listDraft)

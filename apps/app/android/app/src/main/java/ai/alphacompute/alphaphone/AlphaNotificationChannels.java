@@ -1,12 +1,17 @@
-// spec/app/notices/index.md
+// spec/app/notices/posting.md, "A channel in a group the owner blocked is off, and reminder, call and text channels are in no group"
 package ai.alphacompute.alphaphone;
 
+import ai.eliza.plugins.notifications.NativeNotificationChannels;
+import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationChannelGroup;
 import android.app.NotificationManager;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.os.Build;
+import java.util.Map;
+import java.util.Set;
 import java.util.Objects;
 
 final class AlphaNotificationChannels {
@@ -23,9 +28,22 @@ final class AlphaNotificationChannels {
   new Group(WORKFLOWS, R.string.alpha_channel_group_workflows),
   new Group(ONGOING, R.string.alpha_channel_group_ongoing),
  };
+ static final String STEPS = "alpha_workflow_steps", APPROVALS = "alpha_workflow_approvals";
+ private record Projection(String id, int name, int importance) {}
+ private static final Map<String, Projection> PROJECTIONS = Map.of(
+  "urgent", new Projection("eliza_alerts", R.string.alpha_channel_alerts, NotificationManager.IMPORTANCE_HIGH),
+  "high", new Projection("eliza_notifications", R.string.alpha_channel_notifications, NotificationManager.IMPORTANCE_HIGH),
+  "normal", new Projection("eliza_updates", R.string.alpha_channel_updates, NotificationManager.IMPORTANCE_DEFAULT),
+  "low", new Projection("eliza_quiet", R.string.alpha_channel_quiet, NotificationManager.IMPORTANCE_LOW)
+ );
  static final Row[] ROWS = {
   new Row(AGENT_STATUS_CHANNEL, 0, 0, ASSISTANT),
   new Row(InboxNoticeDelivery.CHANNEL, R.string.alpha_gmail_channel_name, R.string.alpha_gmail_channel_description, MAIL_AND_BRIEFS),
+  new Row(HostedDigestNotices.CHANNEL, 0, 0, MAIL_AND_BRIEFS),
+  new Row(STEPS, 0, 0, WORKFLOWS),
+  new Row(APPROVALS, 0, 0, WORKFLOWS),
+  new Row(AlphaNoteRecordingService.CHANNEL, 0, 0, ONGOING),
+  new Row(AlphaNavigationService.CHANNEL, 0, 0, ONGOING),
  };
 
  static NotificationChannel configureAgentStatusChannel(NotificationChannel channel) {
@@ -102,26 +120,38 @@ final class AlphaNotificationChannels {
   if (!needsQuietUpgrade && Objects.equals(name, currentName) && Objects.equals(description, existing.getDescription()) && Objects.equals(group, existing.getGroup())) {
    return null;
   }
-  NotificationChannel next = new NotificationChannel(row.id(), name, existing.getImportance());
-  next.setDescription(description);
-  next.setGroup(group);
-  if (agentStatus) configureAgentStatusChannel(next, existing.hasUserSetImportance());
-  return next;
+  existing.setName(name);
+  existing.setDescription(description);
+  existing.setGroup(group);
+  if (agentStatus) configureAgentStatusChannel(existing, existing.hasUserSetImportance());
+  return existing;
+ }
+
+ private static Row row(String id) {
+  for (Row row : ROWS) if (row.id().equals(id)) return row;
+  for (Projection projection : PROJECTIONS.values()) {
+   if (projection.id().equals(id)) return new Row(id, 0, 0, ASSISTANT);
+  }
+  return null;
+ }
+
+ private static void ensureGroup(Context context, NotificationManager manager, String id) {
+  if (manager.getNotificationChannelGroup(id) == null) {
+   manager.createNotificationChannelGroup(new NotificationChannelGroup(id, context.getString(groupName(id))));
+  }
  }
 
  static void describe(Context context) {
+  NativeNotificationChannels.setHostAssignedGroups(Set.of(ASSISTANT));
   try {
    NotificationManager manager = context.getSystemService(NotificationManager.class);
    if (manager == null) return;
-   for (Row row : ROWS) {
-    NotificationChannel existing = manager.getNotificationChannel(row.id());
-    if (existing == null) continue;
+   for (NotificationChannel existing : manager.getNotificationChannels()) {
+    Row row = row(existing.getId());
+    if (row == null) continue;
     NotificationChannel next = normalizedChannel(context, row, existing);
     if (next == null) continue;
-    String group = next.getGroup();
-    if (group != null && group.equals(row.group()) && !hasGroup(manager, group)) {
-     manager.createNotificationChannelGroup(new NotificationChannelGroup(group, context.getString(groupName(group))));
-    }
+    if (row.group().equals(next.getGroup())) ensureGroup(context, manager, row.group());
     manager.createNotificationChannel(next);
    }
   } catch (RuntimeException unavailable) {
@@ -129,11 +159,55 @@ final class AlphaNotificationChannels {
   }
  }
 
- private static boolean hasGroup(NotificationManager manager, String id) {
-  for (NotificationChannelGroup group : manager.getNotificationChannelGroups()) {
-   if (id.equals(group.getId())) return true;
+ static NotificationChannel agentStatus(Context context, NotificationChannel channel) {
+  NotificationManager manager = context.getSystemService(NotificationManager.class);
+  NotificationChannel previous = manager.getNotificationChannel(channel.getId());
+  String group = previous == null ? null : previous.getGroup();
+  if (group == null) {
+   ensureGroup(context, manager, ASSISTANT);
+   group = ASSISTANT;
   }
-  return false;
+  channel.setGroup(group);
+  return configureAgentStatusChannel(channel);
+ }
+
+ private static void group(Context context, NotificationManager manager, NotificationChannel channel) {
+  if (channel.getGroup() != null) return;
+  String id = Objects.requireNonNull(row(channel.getId())).group();
+  ensureGroup(context, manager, id);
+  channel.setGroup(id);
+  manager.createNotificationChannel(channel);
+ }
+
+ static void groupExisting(Context context, String... ids) {
+  NotificationManager manager = context.getSystemService(NotificationManager.class);
+  for (String id : ids) {
+   NotificationChannel channel = manager.getNotificationChannel(id);
+   if (channel != null) group(context, manager, channel);
+  }
+ }
+
+ static void create(Context context, NotificationManager manager, NotificationChannel channel) {
+  NotificationChannel existing = manager.getNotificationChannel(channel.getId());
+  group(context, manager, existing == null ? channel : existing);
+ }
+
+ static boolean prepareProjection(Context context, String priority) {
+  Projection projection = PROJECTIONS.get(priority);
+  NotificationManager manager = context.getSystemService(NotificationManager.class);
+  if (projection == null || manager == null || !manager.areNotificationsEnabled()
+      || (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)) return false;
+  NotificationChannel prior = "high".equals(priority) ? manager.getNotificationChannel(PROJECTIONS.get("normal").id()) : null;
+  if (prior != null) group(context, manager, prior);
+  NotificationChannel channel = manager.getNotificationChannel(projection.id());
+  if (channel == null) {
+   NotificationChannelGroup group = manager.getNotificationChannelGroup(ASSISTANT);
+   if (group != null && group.isBlocked() && (prior == null || ASSISTANT.equals(prior.getGroup()))) return false;
+   channel = new NotificationChannel(projection.id(), context.getString(projection.name()), projection.importance());
+   channel.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+  }
+  group(context, manager, channel);
+  return true;
  }
 
  private static int groupName(String id) {

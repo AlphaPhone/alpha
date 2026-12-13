@@ -166,12 +166,16 @@ function screen({ prompt, draft, startView }: Planned, front: string) {
   const picker = city?.closest('[data-alpha-thin-layer="clock-add-city"]');
   const result = picker?.querySelector<HTMLButtonElement>('button[data-screen-label="Add city in result position 1"]');
   const title = picker?.querySelector("h2");
+  const alarm = front === "Clock" ? [...document.querySelectorAll('[role="dialog"][data-alpha-thin-layer="clock-alarm-draft"][data-state="open"]')].find(shown) : undefined;
+  const sound = alarm?.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Alarm sound"][aria-expanded="false"]');
+  const selectedSound = sound && enabled(sound) && sound.textContent && prompt.endsWith(" " + sound.textContent) ? sound.textContent : undefined;
   const citySearch = city && title && shown(title) && named(title) === "Add city" && (city.value === "" ? picker?.querySelector("[data-alpha-clock-city-catalog]")
     : prompt.includes(city.value) && result && enabled(result) && [...result.querySelectorAll("span")].some((part) => shown(part) && part.textContent === city.value)) ? city.value : undefined;
   return {
     ...(matched ? { matchedDraft: draft.label, draftFocused: document.activeElement === input } : {}),
     ...(unavailable === undefined ? {} : { unavailable }),
     ...(citySearch === undefined ? {} : { citySearch }),
+    ...(selectedSound === undefined ? {} : { selectedSound }),
     tabs: names("[role=tab][aria-selected=true], [aria-current=page], [aria-current=true]"),
     headings: names("h1, h2, [role=heading]"),
     on: names("[aria-pressed=true], [aria-checked=true], [role=switch][data-state=checked]"),
@@ -1051,6 +1055,15 @@ for (const cases of plan.conversations) {
   if (first === undefined) continue;
   it(cases.map((one) => one.id).join(" > "), async () => {
     if (cases.some((one) => one.id.startsWith("browser."))) layOutNativePage(new DOMRect(0, 64, 412, 700));
+    if (cases.some((one) => one.startView === "Clock")) layOutNativePage((node) => {
+      const list = node.closest<HTMLElement>("[data-alpha-choice-list]");
+      if (!list) return undefined;
+      const row = 44;
+      const bounds = new DOMRect(16, 112, 358, Math.min(6, list.children.length) * row);
+      if (node === list) return bounds;
+      const index = Array.from(list.children).indexOf(node);
+      return index < 0 ? undefined : new DOMRect(bounds.left, bounds.top + index * row - list.scrollTop, bounds.width, row);
+    });
     const world = seededWorld();
     const heard: Exchange[] = [];
     const cloudHeard: Exchange[] = [];

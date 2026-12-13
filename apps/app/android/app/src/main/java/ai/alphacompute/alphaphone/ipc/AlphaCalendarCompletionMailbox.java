@@ -32,7 +32,7 @@ public final class AlphaCalendarCompletionMailbox {
     private final File file;
     private final Supplier<Session> current;
 
-    interface History {
+    public interface History {
         Response get(String path) throws Exception;
     }
 
@@ -80,15 +80,10 @@ public final class AlphaCalendarCompletionMailbox {
         var origin = new Origin(requestId, conversationId, inReplyTo);
         if (!valid(session, caller) || !origin.valid()) return false;
         try {
-            var envelope = decode(completion, AlphaIpcContract.INLINE_BODY_LIMIT_BYTES);
-            if (envelope == null || envelope.length() != 1) return false;
-            var reply = envelope.getJSONObject("reply");
-            if (reply.length() != 6 || !Integer.valueOf(1).equals(reply.opt("version"))
-                || !requestId.equals(reply.opt("requestId")) || !conversationId.equals(reply.opt("conversationId"))
-                || !inReplyTo.equals(reply.opt("inReplyTo")) || !(reply.opt("messageId") instanceof String id)
-                || !MESSAGE.matcher(id).matches() || inReplyTo.equals(id) || !(reply.opt("text") instanceof String text)
-                || REDACTED.equals(text) || text.isBlank() || text.length() > 32768 || text.contains("\0") || !StandardCharsets.UTF_8.newEncoder().canEncode(text)) return false;
-            String digest = hash(text);
+            var receipt = receipt(origin, completion);
+            if (receipt == null) return false;
+            String id = receipt.messageId();
+            String digest = receipt.digest();
             String key = origin.key(session, caller);
             String scope = hash(session.ownerScope() + ":" + session.epoch());
             return Boolean.TRUE.equals(transaction(session, db -> {
@@ -132,17 +127,8 @@ public final class AlphaCalendarCompletionMailbox {
             });
             if (saved == null) return null;
             if (saved.acknowledged()) return EMPTY;
-            String path = "/api/conversations/" + conversationId + "/messages?around=";
-            JSONArray messages = around(history, path + saved.messageId());
-            JSONObject answer = row(messages, saved.messageId());
-            if (answer == null || !"assistant".equals(answer.opt("role")) || answer.has("clientMessageId") || answer.has("failureKind")
-                || answer.has("abortCause") || answer.has("stopReason") || answer.has("cloudCode") || answer.has("untold")
-                || !(answer.opt("text") instanceof String text) || REDACTED.equals(text)
-                || !StandardCharsets.UTF_8.newEncoder().canEncode(text) || !saved.digest().equals(hash(text))) return null;
-            JSONObject user = row(messages, inReplyTo);
-            if (user == null && session.equals(current.get())) user = row(around(history, path + inReplyTo), inReplyTo);
-            if (user == null || !"user".equals(user.opt("role")) || !requestId.equals(user.opt("clientMessageId"))
-                || !(user.opt("text") instanceof String prompt) || prompt.isBlank() || REDACTED.equals(prompt)) return null;
+            String text = verifiedText(origin, saved, null, path -> session.equals(current.get()) ? history.get(path) : null);
+            if (text == null) return null;
             var reply = new JSONObject().put("version", 1).put("requestId", requestId)
                 .put("conversationId", conversationId).put("inReplyTo", inReplyTo)
                 .put("messageId", saved.messageId()).put("text", text);
@@ -158,6 +144,45 @@ public final class AlphaCalendarCompletionMailbox {
         } catch (Exception refused) {
             return null;
         }
+    }
+
+    public static String questionDigest(String question) {
+        return hash(question);
+    }
+
+    public static String residentAnswer(String requestId, String conversationId, String inReplyTo,
+        String questionDigest, Response completion, History history) throws Exception {
+        var origin = new Origin(requestId, conversationId, inReplyTo);
+        if (!origin.valid() || questionDigest == null || questionDigest.isBlank()) return null;
+        var saved = receipt(origin, completion);
+        return saved == null ? null : verifiedText(origin, saved, questionDigest, history);
+    }
+
+    private static Entry receipt(Origin origin, Response completion) throws Exception {
+        var envelope = decode(completion, AlphaIpcContract.INLINE_BODY_LIMIT_BYTES);
+        if (envelope == null || envelope.length() != 1) return null;
+        var reply = envelope.getJSONObject("reply");
+        if (reply.length() != 6 || !Integer.valueOf(1).equals(reply.opt("version"))
+            || !origin.requestId().equals(reply.opt("requestId")) || !origin.conversationId().equals(reply.opt("conversationId"))
+            || !origin.inReplyTo().equals(reply.opt("inReplyTo")) || !(reply.opt("messageId") instanceof String id)
+            || !MESSAGE.matcher(id).matches() || origin.inReplyTo().equals(id) || !(reply.opt("text") instanceof String text)
+            || REDACTED.equals(text) || text.isBlank() || text.length() > 32768 || text.contains("\0") || !StandardCharsets.UTF_8.newEncoder().canEncode(text)) return null;
+        return new Entry(id, hash(text), false);
+    }
+
+    private static String verifiedText(Origin origin, Entry saved, String questionDigest, History history) throws Exception {
+        String path = "/api/conversations/" + origin.conversationId() + "/messages?around=";
+        JSONArray messages = around(history, path + saved.messageId());
+        JSONObject answer = row(messages, saved.messageId());
+        if (answer == null || !"assistant".equals(answer.opt("role")) || answer.has("clientMessageId") || answer.has("failureKind")
+            || answer.has("abortCause") || answer.has("stopReason") || answer.has("cloudCode") || answer.has("untold")
+            || !(answer.opt("text") instanceof String text) || REDACTED.equals(text)
+            || !StandardCharsets.UTF_8.newEncoder().canEncode(text) || !saved.digest().equals(hash(text))) return null;
+        JSONObject user = row(messages, origin.inReplyTo());
+        if (user == null) user = row(around(history, path + origin.inReplyTo()), origin.inReplyTo());
+        if (user == null || !"user".equals(user.opt("role")) || !origin.requestId().equals(user.opt("clientMessageId"))
+            || !(user.opt("text") instanceof String prompt) || prompt.isBlank() || REDACTED.equals(prompt)) return null;
+        return questionDigest == null || questionDigest.equals(hash(prompt)) ? text : null;
     }
 
     private static JSONObject decode(Response response, int max) throws Exception {

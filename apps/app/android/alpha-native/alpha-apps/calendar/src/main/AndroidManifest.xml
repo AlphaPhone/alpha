@@ -10,6 +10,7 @@
         <package android:name="ai.alphacompute.alphaphone" />
         <package android:name="ai.alphacompute.os.overlay" />
         <package android:name="ai.alphacompute.native.assistant" />
+        <package android:name="ai.alphacompute.native.reminders" />
     </queries>
 
     <application

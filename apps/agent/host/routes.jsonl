@@ -51,6 +51,8 @@
 { "method": "DELETE", "path": "/api/alpha/clock/timers/{id}" }
 { "method": "POST", "path": "/api/alpha/clock/world" }
 { "method": "DELETE", "path": "/api/alpha/clock/world/{id}" }
+{ "method": "GET", "path": "/api/alpha/calendar/reminder-days" }
+{ "method": "POST", "path": "/api/alpha/calendar/reopen-reminder", "maxBodyBytes": 1024 }
 { "method": "GET", "path": "/api/alpha/reminders" }
 { "method": "POST", "path": "/api/alpha/reminders/lists" }
 { "method": "PATCH", "path": "/api/alpha/reminders/lists/{id}" }

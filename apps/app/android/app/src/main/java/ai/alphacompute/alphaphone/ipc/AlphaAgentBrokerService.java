@@ -751,7 +751,8 @@ public final class AlphaAgentBrokerService extends Service {
             if (unary != null) notifyRequestError(unary, id, failCodeName(code), code.name());
             else notifyStreamEnd(stream, id, "failed", failCodeName(code));
         };
-        if (AlphaSuitePolicy.LOCAL_PII_PATH.equals(AlphaSuitePolicy.normalizePath(path))
+        String guardedPath = AlphaSuitePolicy.normalizePath(path);
+        if ((AlphaSuitePolicy.LOCAL_PII_PATH.equals(guardedPath) || AlphaSuitePolicy.CALENDAR_REOPEN.equals(guardedPath))
             && (stream != null || !policy.isAgentUnaryRequestAllowed(callingPkg, method, path, inlineBody, bodyFd != null)
                 || !AlphaIpcContract.isInteractiveAndUnlocked(this))) {
             closeQuietly(bodyFd);
@@ -990,7 +991,7 @@ public final class AlphaAgentBrokerService extends Service {
                             }
                             if (rejectUnconfirmedWipe(cb, id, outcome.status(), signalWipe)) return;
                             if (outcome.status() >= 200 && outcome.status() < 300) {
-                                if (refreshClock) AlphaHeadlessWidgetSync.onTimerChange();
+                                if (refreshClock) AlphaHeadlessWidgetSync.onTimerChange(handle.session.epoch());
                                 if (comms != null) AlphaHeadlessWidgetSync.onCommsChange(comms, handle.session.epoch());
                                 if (recordRooms && turnBridge != null) {
                                     turnBridge.recordConversationRooms(handle.turnScope(), replyBody);
