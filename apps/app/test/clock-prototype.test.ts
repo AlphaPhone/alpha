@@ -89,7 +89,7 @@ it('Keeps timer actions reachable through scrolling and rotation and restores th
   await control("clk-nt-start").click();
   await page.clock.runFor(5000);
   await page.getByRole("combobox", { name: "Text size" }).selectOption("150%");
-  await page.locator("html").evaluate(el => { el.dir = "rtl"; });
+  await page.locator("html").evaluate(el => { el.setAttribute("dir", "rtl"); });
   for (const viewport of [{ width: 320, height: 640 }, { width: 640, height: 320 }]) {
     await page.setViewportSize(viewport);
     const details = ring.locator("[data-keep-scroll]");
