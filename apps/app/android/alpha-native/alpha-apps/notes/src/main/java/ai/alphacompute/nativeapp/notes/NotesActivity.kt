@@ -14,6 +14,7 @@ import ai.alphacompute.nativeapp.common.screen.containsScreenRow
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import android.Manifest
+import android.media.AudioManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
@@ -226,13 +227,23 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 }
             }
 
-            LaunchedEffect(uiState.voiceRecording?.isRecording) {
+            LaunchedEffect(uiState.voiceRecording?.take) {
+                var nextModeCheck = 0L
                 while (isActive && uiState.voiceRecording?.isRecording == true) {
-                    store.updateVoiceRecordingMeter(
-                        elapsedMs = voiceRecorder.elapsedMs(),
-                        normalizedLevel = voiceRecorder.readNormalizedAmplitude(),
-                    )
-                    delay(60L)
+                    val active = store.uiState.value.voiceRecording ?: break
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now >= nextModeCheck) {
+                        nextModeCheck = now + 250L
+                        val blocked = microphoneBusy()
+                        if (blocked && !active.paused) pauseRecording(active, blocked)
+                        else if (active.paused && blocked != active.resumeBlocked) {
+                            store.setRecordingPaused(active, true, blocked, voiceRecorder.elapsedMs())
+                        }
+                    }
+                    if (!active.paused && voiceRecorder.isRecording) {
+                        store.updateVoiceRecordingMeter(voiceRecorder.elapsedMs(), voiceRecorder.readNormalizedAmplitude())
+                    }
+                    delay(if (active.paused) 250L else 60L)
                 }
             }
 
@@ -246,7 +257,8 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             }
 
             BackHandler(enabled = uiState.editingNoteId != null) {
-                closeEditorSafely()
+                val recording = uiState.voiceRecording
+                if (recording?.discardReview != null) store.reviewVoiceDiscard(recording, false) else closeEditorSafely()
             }
 
             NotesScreen(
@@ -317,7 +329,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 onDismissAlphaAnalysis = { store.dismissAlphaAnalysis(it) },
                 onAppendAlphaAnalysis = store::appendAnalysisToNote,
                 onToggleVoiceRecording = ::toggleVoiceRecording,
-                onCancelVoiceRecording = ::cancelVoiceRecording,
+                onRecordingAction = ::handleRecordingAction,
                 onTogglePlayVoiceClip = ::togglePlayVoiceClip,
                 onSeekVoiceClip = ::seekVoiceClip,
                 onTranscribeVoiceClip = { noteId, clipId ->
@@ -471,6 +483,10 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             (activeSession != null && activeSession !== transport.ownerSession.value)
         ) return
         val noteId = store.uiState.value.recordingTarget(visit) ?: return
+        if (microphoneBusy()) {
+            store.cancelVoiceRecording("Microphone is unavailable right now.")
+            return
+        }
         voicePlayer.stop()
         store.updateVoicePlayback(VoicePlaybackUiState())
         val clipId = "voice-${UUID.randomUUID()}"
@@ -501,10 +517,37 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         }
     }
 
-    private fun cancelVoiceRecording() {
-        voiceRecorder.cancelAndDelete()
-        activeRecordingClipId = null
-        store.cancelVoiceRecording("Voice recording discarded.")
+    private fun microphoneBusy(): Boolean = runCatching {
+        getSystemService(AudioManager::class.java).mode != AudioManager.MODE_NORMAL
+    }.getOrDefault(true)
+
+    // spec/app/notes/recording.md, "The owner pauses and goes on, from Notes or from the notification, and a call pauses the recording"
+    private fun pauseRecording(shown: VoiceRecordingUiState, blocked: Boolean) {
+        if (voiceRecorder.changePause(true)) store.setRecordingPaused(shown, true, blocked, voiceRecorder.elapsedMs())
+        else stopActiveRecordingIfAny()
+    }
+
+    // spec/app/notes/recording.md, "The owner reviews the current take before discarding it"
+    private fun handleRecordingAction(shown: VoiceRecordingUiState, action: RecordingAction) {
+        val state = store.uiState.value
+        val active = state.voiceRecording ?: return
+        if (!isActivityResumed || foregroundVisit.value == null || !AlphaCrossAppIntents.isUnlocked(this) ||
+            (activeSession != null && activeSession !== transport.ownerSession.value) ||
+            state.editingNoteId != active.noteId || active.take !== shown.take || !voiceRecorder.isRecording
+        ) return
+        when (action) {
+            RecordingAction.PAUSE -> if (!active.paused) pauseRecording(active, microphoneBusy())
+            RecordingAction.RESUME -> if (active.paused && !active.resumeBlocked && !microphoneBusy() && hasRecordAudioPermission()) {
+                if (voiceRecorder.changePause(false)) store.setRecordingPaused(active, false, false, voiceRecorder.elapsedMs())
+                else stopActiveRecordingIfAny()
+            }
+            RecordingAction.REVIEW -> store.reviewVoiceDiscard(shown, true)
+            RecordingAction.KEEP -> store.reviewVoiceDiscard(shown, false)
+            RecordingAction.DISCARD -> if (store.confirmVoiceDiscard(shown)) {
+                voiceRecorder.cancelAndDelete()
+                activeRecordingClipId = null
+            }
+        }
     }
 
     private fun togglePlayVoiceClip(clip: VoiceNoteClip) {
@@ -549,11 +592,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
 
     private fun deleteNoteSafely(noteId: String) {
         val activeNoteId = store.uiState.value.voiceRecording?.noteId
-        if (activeNoteId == noteId) {
-            voiceRecorder.cancelAndDelete()
-            activeRecordingClipId = null
-            store.cancelVoiceRecording()
-        }
+        if (activeNoteId == noteId) return
         voicePlayer.stop()
         store.updateVoicePlayback(VoicePlaybackUiState())
         store.deleteNote(noteId)

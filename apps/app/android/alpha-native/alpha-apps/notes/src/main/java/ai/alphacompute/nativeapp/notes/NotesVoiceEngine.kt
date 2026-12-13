@@ -357,6 +357,8 @@ data class RecordedVoiceFile(
 internal interface VoiceCapture {
     fun start(output: File)
     fun peak(): Int
+    fun pause()
+    fun resume()
     fun stop()
     fun release()
 }
@@ -378,6 +380,8 @@ private class AndroidVoiceCapture(context: Context) : VoiceCapture {
     }
 
     override fun peak(): Int = recorder.maxAmplitude
+    override fun pause() = recorder.pause()
+    override fun resume() = recorder.resume()
     override fun stop() = recorder.stop()
     override fun release() = recorder.release()
 }
@@ -396,6 +400,7 @@ internal class NotesVoiceRecorder(
     private var recorder: VoiceCapture? = null
     private var activeFile: File? = null
     private var startedElapsedMs: Long = 0L
+    private var pausedAt: Long? = null
 
     val isRecording: Boolean
         get() = recorder != null
@@ -419,7 +424,27 @@ internal class NotesVoiceRecorder(
     }
 
     fun elapsedMs(): Long =
-        if (isRecording) (clock() - startedElapsedMs).coerceAtLeast(0L) else 0L
+        if (isRecording) ((pausedAt ?: clock()) - startedElapsedMs).coerceAtLeast(0L) else 0L
+
+    // spec/app/notes/recording.md, "The owner pauses and goes on, from Notes or from the notification, and a call pauses the recording"
+    fun changePause(pause: Boolean): Boolean {
+        val current = recorder ?: return false
+        val since = pausedAt
+        if (pause == (since != null)) return false
+        return try {
+            if (since == null) {
+                current.pause()
+                pausedAt = clock()
+            } else {
+                current.resume()
+                startedElapsedMs += (clock() - since).coerceAtLeast(0L)
+                pausedAt = null
+            }
+            true
+        } catch (_: RuntimeException) {
+            false
+        }
+    }
 
     fun readNormalizedAmplitude(): Float {
         val current = recorder ?: return 0.08f
@@ -439,6 +464,7 @@ internal class NotesVoiceRecorder(
         recorder = null
         activeFile = null
         startedElapsedMs = 0L
+        pausedAt = null
         val stopped = current != null && runCatching { current.stop() }.isSuccess
         if (current != null) runCatching { current.release() }
         if (file != null && keep && stopped && runCatching { file.isFile && file.length() > 0L }.getOrDefault(false)) return file

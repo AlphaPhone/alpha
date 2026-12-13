@@ -6,6 +6,7 @@ import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
@@ -179,6 +180,8 @@ class NotesVoiceLogicTest {
                         check(failure != "start")
                     }
                     override fun peak() = 12_000
+                    override fun pause() = Unit
+                    override fun resume() = Unit
                     override fun stop() = check(failure != "stop")
                     override fun release() { released++ }
                 }
@@ -217,6 +220,89 @@ class NotesVoiceLogicTest {
         } finally {
             folder.deleteRecursively()
         }
+    }
+
+    // spec/app/notes/recording.md, "The owner pauses and goes on, from Notes or from the notification, and a call pauses the recording"
+    @Test
+    fun pausesPreserveElapsedAudioAndFailedResumeCanStillSaveIt() {
+        val folder = Files.createTempDirectory("voice-pause").toFile()
+        try {
+            var now = 30L
+            var resumeBlocked = false
+            val events = mutableListOf<String>()
+            val recorder = NotesVoiceRecorder(folder, {
+                object : VoiceCapture {
+                    override fun start(output: File) { output.writeText("audio") }
+                    override fun peak() = 1
+                    override fun pause() { events.add("pause") }
+                    override fun resume() { check(!resumeBlocked); events.add("resume") }
+                    override fun stop() { events.add("stop") }
+                    override fun release() { events.add("release") }
+                }
+            }, { now })
+            assertFalse(recorder.changePause(true))
+            assertTrue(recorder.start("test"))
+            now += 1_500
+            assertTrue(recorder.changePause(true))
+            assertFalse(recorder.changePause(true))
+            now += 85_000
+            assertEquals(1_500L, recorder.elapsedMs())
+            assertTrue(recorder.changePause(false))
+            assertFalse(recorder.changePause(false))
+            now += 2_500
+            assertTrue(recorder.changePause(true))
+            resumeBlocked = true
+            now += 60_000
+            assertFalse(recorder.changePause(false))
+            val clip = requireNotNull(recorder.stopAndSave())
+            assertEquals(4_000L, clip.durationMs)
+            assertEquals("audio", File(clip.filePath).readText())
+            assertEquals(listOf("pause", "resume", "pause", "stop", "release"), events)
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
+    // spec/app/notes/recording.md, "Story: Discard a recording"
+    @Test
+    fun onlyKeepIsOfferedToChatAndAnOldDiscardCannotReachTheNextQuestionOrTake() = runTest {
+        val store = NotesStore(ResilientAlphaAgentTransport(probe = createOfflineProbe()))
+        val id = store.createNote(openInEditor = true)
+        val assistant = Any()
+        val actions = ScreenActions<Any, NotesScreenFrame>(store::notesScreenSurface)
+        val frames = NotesScreenFrames { current, control ->
+            current === store.uiState.value && control == NotesScreenControl.STOP_RECORDING
+        }
+        fun recording() = requireNotNull(store.uiState.value.voiceRecording)
+        fun frame() = frames.capture(store.uiState.value, setOf(NotesScreenControl.KEEP_RECORDING, NotesScreenControl.STOP_RECORDING))
+        store.beginVoiceRecording(id)
+        val first = recording()
+        assertFalse(store.confirmVoiceDiscard(first))
+        assertTrue(store.reviewVoiceDiscard(first, true))
+        val shown = recording()
+        store.setRecordingPaused(shown, true, true, 800)
+        store.updateVoiceRecordingMeter(10_000L, 1f)
+        store.setRecordingPaused(shown, false, true, 10_000)
+        assertTrue(recording().paused)
+        assertEquals(800L, recording().elapsedMs)
+        val current = frame()
+        val keep = requireNotNull(actions.offer(assistant, current)).targets.single()
+        assertEquals("Keep", keep.label)
+        assertEquals(true, actions.perform(assistant, current, keep.id, ScreenInput.Press))
+        assertTrue(recording().paused)
+        assertNull(recording().discardReview)
+        assertTrue(store.reviewVoiceDiscard(recording(), true))
+        assertFalse(store.confirmVoiceDiscard(shown))
+        val reviewedAgain = recording()
+        store.setRecordingPaused(reviewedAgain, true, false, 800)
+        store.setRecordingPaused(reviewedAgain, false, false, 800)
+        assertFalse(recording().paused)
+        assertTrue(store.confirmVoiceDiscard(reviewedAgain))
+        assertNull(store.uiState.value.voiceRecording)
+        store.beginVoiceRecording(id)
+        assertTrue(store.reviewVoiceDiscard(recording(), true))
+        assertFalse(store.confirmVoiceDiscard(reviewedAgain))
+        assertNotNull(recording().discardReview)
     }
 
     @Test

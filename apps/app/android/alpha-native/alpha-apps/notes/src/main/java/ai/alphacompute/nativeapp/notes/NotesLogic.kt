@@ -56,11 +56,17 @@ internal data class PendingVoiceSave(val noteId: String, val revision: Long, val
 internal fun NotesUiState.recordingTarget(visit: NotesEditorVisit): String? =
     editingNote?.id?.takeIf { editor?.visit === visit && voiceRecording == null }
 
+internal enum class RecordingAction { PAUSE, RESUME, REVIEW, KEEP, DISCARD }
+
 data class VoiceRecordingUiState(
     val noteId: String,
     val isRecording: Boolean = false,
     val elapsedMs: Long = 0L,
     val levels: List<Float> = emptyList(),
+    val take: Any = Any(),
+    val paused: Boolean = false,
+    val resumeBlocked: Boolean = false,
+    val discardReview: Any? = null,
     val errorMessage: String? = null,
 )
 
@@ -1067,10 +1073,37 @@ class NotesStore(
         }
     }
 
+    // spec/app/notes/recording.md, "The owner reviews the current take before discarding it"
+    internal fun reviewVoiceDiscard(shown: VoiceRecordingUiState, open: Boolean): Boolean {
+        val state = uiState.value
+        val active = state.voiceRecording ?: return false
+        if (!active.isRecording || active.take !== shown.take || active.discardReview !== shown.discardReview ||
+            active.noteId != state.editingNoteId || open == (active.discardReview != null)
+        ) return false
+        _uiState.value = state.copy(voiceRecording = active.copy(discardReview = if (open) Any() else null))
+        return true
+    }
+
+    internal fun confirmVoiceDiscard(shown: VoiceRecordingUiState): Boolean {
+        if (shown.discardReview == null || !reviewVoiceDiscard(shown, false)) return false
+        cancelVoiceRecording("Voice recording discarded.")
+        return true
+    }
+
+    internal fun setRecordingPaused(shown: VoiceRecordingUiState, paused: Boolean, blocked: Boolean, elapsedMs: Long) {
+        _uiState.update { state ->
+            val current = state.voiceRecording ?: return@update state
+            if (current.take !== shown.take || (!paused && blocked)) return@update state
+            state.copy(voiceRecording = current.copy(
+                paused = paused, resumeBlocked = blocked, elapsedMs = maxOf(current.elapsedMs, elapsedMs),
+            ))
+        }
+    }
+
     fun updateVoiceRecordingMeter(elapsedMs: Long, normalizedLevel: Float) {
         _uiState.update { state ->
             val active = state.voiceRecording ?: return@update state
-            if (!active.isRecording) return@update state
+            if (!active.isRecording || active.paused) return@update state
             val clamped = normalizedLevel.coerceIn(0.08f, 1f)
             val nextLevels = (active.levels + clamped).takeLast(NotesVoiceContract.MAX_WAVEFORM_BARS)
             state.copy(
