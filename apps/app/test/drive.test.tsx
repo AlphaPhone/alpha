@@ -156,6 +156,12 @@ describe("Alpha Phone Google Drive app", () => {
     expect(await rt.runPromise(Drive.use((m) => m.get()))).toMatchObject({
       failure: "GrantRevoked", searching: false, query: "", filters: { person: 0 }, listing: { status: "Idle" },
     });
+    await afterDraw(() => {
+      const screen = driveScreen();
+      expect(screen?.description.controls).toContainEqual({ role: "button", label: "Search in Drive", disabled: true });
+      const visit = screenVisit(screen, "Press Search in Drive");
+      expect(screenRunNow({ type: "screen_press", label: "Search in Drive" }, false, visit)).toBe("ControlNotRun");
+    });
   });
 
   it("Keeps the active permission and proposal namespaces separate and erases them when read access ends (spec/app/drive/sharing.md)", () => {

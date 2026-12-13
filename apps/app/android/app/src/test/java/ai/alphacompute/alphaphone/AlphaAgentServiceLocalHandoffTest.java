@@ -827,6 +827,59 @@ public final class AlphaAgentServiceLocalHandoffTest {
         store.signOut();
     }
 
+    private long refuseLocalPayload(AlphaLocalAgentRunner runner) throws Exception {
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
+        assertTrue(runner.stopAndAwait(5_000L));
+        ReflectionHelpers.setField(runner, "activeOwner", AlphaAgentCredentials.owner(app));
+        long epoch = ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
+            ReflectionHelpers.ClassParameter.from(boolean.class, true));
+        ReflectionHelpers.callInstanceMethod(runner, "failLocked",
+            ReflectionHelpers.ClassParameter.from(long.class, epoch),
+            ReflectionHelpers.ClassParameter.from(String.class, "payload"),
+            ReflectionHelpers.ClassParameter.from(String.class, "Payload digest mismatch"));
+        return epoch;
+    }
+
+    // spec/app/account/index.md, "A start refused for a reason another start cannot fix asks the owner at once"
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void automaticWakesLeaveARejectedPayloadForAnExplicitRestart() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        long epoch = refuseLocalPayload(runner);
+        try {
+            for (int wake = 0; wake < 6; wake++) AlphaAgentService.ensureAgentStarted(app);
+            var status = AlphaAgentService.status(app);
+            assertEquals(epoch, status.getLong("epoch"));
+            assertEquals("failed", status.getString("state"));
+            assertEquals("payload", status.getString("failure"));
+            assertEquals(0, (int) ReflectionHelpers.getField(runner, "restartAttempt"));
+            AlphaAgentService.restartAgent(app);
+            assertTrue(runner.statusJson().getLong("epoch") > epoch);
+        } finally {
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
+    }
+
+    // spec/app/account/index.md, "Story: Change what the agent runs on"
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void aRejectedPayloadDoesNotHoldTheReplacementRuntime() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        long epoch = refuseLocalPayload(runner);
+        try {
+            RuntimeUpdatePause.configureStartAdmission(() -> false);
+            assertTrue(AlphaLocalAgentRunner.stopIfCreatedAndAwait(5_000L));
+            assertFalse(AlphaAgentService.ensureStartedIfEligible(app, "update-held"));
+            assertStoppedSnapshot(runner);
+            RuntimeUpdatePause.configureStartAdmission(() -> true);
+            AlphaAgentService.ensureAgentStarted(app);
+            assertTrue(runner.statusJson().getLong("epoch") > epoch);
+        } finally {
+            RuntimeUpdatePause.configureStartAdmission(() -> true);
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
+    }
+
     @Test
     @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void retryExhaustionDoesNotPreventTheNextOwnerFromStarting() throws Exception {

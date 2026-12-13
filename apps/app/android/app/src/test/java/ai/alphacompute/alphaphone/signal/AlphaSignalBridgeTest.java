@@ -1016,6 +1016,9 @@ public final class AlphaSignalBridgeTest {
         s.recordMessage("group:abc", "group", null, null, null, "gm-1", "bob-aci", "+14155550199", "inbound", "Hello team", 1000L, false);
         assertEquals("Engineering", s.findChat("group:abc").title());
         assertEquals(1, s.findChat("group:abc").unreadCount());
+        assertEquals(0, s.markChatRead("group:abc", 0L));
+        assertEquals(0, s.markChatRead("group:abc", -1L));
+        assertEquals(1, s.findChat("group:abc").unreadCount());
         assertEquals(1, s.markChatRead("group:abc", 1000L));
         assertEquals(0, s.findChat("group:abc").unreadCount());
 

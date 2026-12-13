@@ -101,6 +101,12 @@ pure def lawSignalReadsAgainOnlyForNewer(listed: int, shown: int): bool = signal
 
 ### Marking through the displayed message leaves later arrivals unread
 
+**Mark listed chats read** acts on the unread, accepted chats in the
+current list. For each, use the positive message ID from that chat's
+displayed preview. Leave a chat without such a preview alone and tell
+the owner if any marks could not be made. After an account change,
+skip queued marks and discard the old result.
+
 The Android bridge marks incoming messages through the requested
 timestamp, inclusive. It accepts a positive timestamp or a list preview
 for that same chat. A missing, invalid or mismatched cutoff changes
@@ -110,6 +116,12 @@ a request without new arrivals marks nothing more. Sending a read
 receipt to the other person remains subject to the owner's privacy choice.
 
 ```quint
+pure def signalMayMarkListed(sameChat: bool, message: int): bool =
+  sameChat and message > 0
+
+pure def lawSignalMarkNeedsMatchingPreview(sameChat: bool, message: int): bool =
+  (not(sameChat) or message <= 0) implies not(signalMayMarkListed(sameChat, message))
+
 pure def signalStillUnread(unread: bool, received: int, through: int): bool =
   unread and (through <= 0 or received > through)
 

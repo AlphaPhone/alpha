@@ -1536,9 +1536,9 @@ private fun SlackConversationScreen(
                     groupedWithPrev = groupedPrev,
                     isThread = isThread,
                     onOpenThread = if (!isThread) ({ onOpenThread(msg.ts) }) else null,
-                    threadModifier = if (!isThread && msg.replyCount > 0) {
+                    threadPlacement = {
                         Modifier.screenPlacement(mounts.controls, panel, msg.threadAnchor) { listState.showsGroup(msg.ts) }
-                    } else Modifier,
+                    },
                     onLongPress = { onMessageActionTargetChange(msg) },
                     onToggleReaction = onToggleReaction,
                 )
@@ -1737,8 +1737,8 @@ private fun SlackMessageText(
     unknown: Set<String>,
     avatarLoader: SlackAvatarLoader<ImageBitmap>?,
     onMemberProfile: (SlackUser) -> Unit,
-    sender: String? = null,
     modifier: Modifier = Modifier,
+    sender: String? = null,
 ) {
     val link = TextLinkStyles(style = SpanStyle(color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline))
     val avatars = mutableMapOf<String, InlineTextContent>()
@@ -1789,7 +1789,7 @@ internal fun SlackMessageRow(
     groupedWithPrev: Boolean,
     isThread: Boolean,
     onOpenThread: (() -> Unit)?,
-    threadModifier: Modifier = Modifier,
+    threadPlacement: @Composable () -> Modifier = { Modifier },
     onLongPress: () -> Unit,
     onToggleReaction: (ts: String, name: String, currentlyMine: Boolean) -> Unit,
 ) {
@@ -1954,7 +1954,7 @@ internal fun SlackMessageRow(
                     ?.let { ChatTimeFormatter.formatListTimestamp(it) }
                     .orEmpty()
                 Row(
-                    modifier = threadModifier
+                    modifier = threadPlacement()
                         .padding(top = 4.dp)
                         .clip(CircleShape)
                         .clickable(onClick = onOpenThread)

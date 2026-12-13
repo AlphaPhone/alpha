@@ -235,6 +235,41 @@ class VoiceDockAccessibilityTest {
         assertTrue(message, layout.getLineTop(0) >= 0f && layout.getLineBottom(0) <= box.height)
     }
 
+    // spec/app/voice/index.md, "The floating pill respects the sheet's draft and the active reading"
+    @Test
+    fun minimizeTransfersLiveDictationBeforeDismissalOnlyForCaptureAndTranscription() {
+        for (phase in OverlayVoiceUiPhase.entries) {
+            Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+                val screen = ComposeView(controller.get())
+                controller.get().setContentView(screen)
+                val actions = mutableListOf<String>()
+                screen.setContent {
+                    AssistSheetScreen(
+                        state = AssistSheetState(voicePhase = phase, brokerConnected = true),
+                        onComposerChanged = {},
+                        onSubmitPrompt = { error("Minimize sent a prompt") },
+                        onToggleVoice = { error("Minimize opened the microphone") },
+                        onDismiss = { actions.add("dismiss") },
+                        onMinimizeCapture = { actions.add("transfer") },
+                    )
+                }
+                screen.measure(
+                    View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+                )
+                screen.layout(0, 0, 320, 640)
+                val root = screen.getChildAt(0) as ViewRootForTest
+                val button = root.semanticsOwner.rootSemanticsNode.walk().single { it.label() == "Minimize chat" }
+                assertTrue(button.config[SemanticsActions.OnClick].action!!.invoke())
+                when (phase) {
+                    OverlayVoiceUiPhase.LISTENING, OverlayVoiceUiPhase.TRANSCRIBING ->
+                        assertEquals(phase.name, listOf("transfer"), actions)
+                    else -> assertTrue(phase.name, "transfer" !in actions)
+                }
+            }
+        }
+    }
+
     @Test
     fun compactDockSeparatesControlsAndOnlyOffersInterruptionWhileSpeaking() {
         Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->

@@ -189,7 +189,9 @@ public final class AlphaLocalAgentRunner {
   }
 
   boolean exhausted() {
-    return status.phase() == Phase.FAILED && restartAttempt >= RESTART_DELAYS_MS.length;
+    Status current = status;
+    return current.phase() == Phase.FAILED
+        && ("payload".equals(current.failure()) || restartAttempt >= RESTART_DELAYS_MS.length);
   }
 
   /** Returns the active launch mode ({@code own-key} or {@code local}) owned by this runner. */
@@ -489,7 +491,7 @@ public final class AlphaLocalAgentRunner {
       }
       prepared = AlphaDevBuild.agent(appContext, ((PayloadCheck.Ready) check).payload());
     } catch (IOException | PackageManager.NameNotFoundException failed) {
-      failLocked(epoch, "payload", "The agent runtime could not be verified: " + failed.getMessage());
+      failOrScheduleRestartLocked(epoch, "payload", "The agent runtime could not be verified: " + failed.getMessage());
       return;
     }
 

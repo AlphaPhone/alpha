@@ -161,8 +161,11 @@ data class SignalChat(
     val memberCount: Int = 0,
     val members: List<String> = emptyList(),
     val typing: Boolean = false,
+    val listedMessageId: Long? = null,
     val thumbnail: SignalThumbnail? = null,
 ) {
+    val accepted: Boolean get() = !blocked && requestState == "Accepted"
+
     val isGroup: Boolean
         get() = type.equals("group", ignoreCase = true) || type.equals("GroupV2", ignoreCase = true)
 
@@ -173,7 +176,7 @@ data class SignalChat(
         get() = requestState.equals("PendingRequest", ignoreCase = true) || requestState.equals("pending", ignoreCase = true)
 
     val canWrite: Boolean
-        get() = !blocked && requestState == "Accepted" && !isSafetyChanged && isMember && (!adminOnly || isAdmin)
+        get() = accepted && !isSafetyChanged && isMember && (!adminOnly || isAdmin)
 
     val isSafetyChanged: Boolean
         get() = safetyState.equals("Changed", ignoreCase = true)

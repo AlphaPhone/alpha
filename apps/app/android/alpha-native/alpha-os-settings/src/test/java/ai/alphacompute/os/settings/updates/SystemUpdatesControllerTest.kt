@@ -2,10 +2,19 @@
 package ai.alphacompute.os.settings.updates
 
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import ai.alphacompute.os.settings.SettingsDetailVisit
+import ai.alphacompute.os.settings.SettingsHubSection
+import ai.alphacompute.os.settings.SettingsScreenFrame
+import ai.alphacompute.os.settings.UpdateRefreshVisit
 import ai.alphacompute.os.settings.bridge.CorePluginReply
 import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
 import ai.alphacompute.os.settings.bridge.SettingsJson
 import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
+import androidx.compose.runtime.snapshots.Snapshot
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
@@ -112,6 +121,7 @@ class SystemUpdatesControllerTest {
         assertNull(parse(badDigest))
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     fun checkInstallPermissionAndRebootFlowTalkToCoreUpdateCoordinator() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
@@ -179,6 +189,67 @@ class SystemUpdatesControllerTest {
         assertEquals("1.3.0", controller.state.value.coreDiagnostics.appVersion)
         assertEquals(220L, controller.state.value.installedCoreVersionCode)
         assertTrue(controller.state.value.rebootRecommended)
+
+        val assistant = Any()
+        var foreground = Any()
+        val refresh = UpdateRefreshVisit({ foreground }, { controller.state.value }, controller::refresh)
+        val detail = SettingsDetailVisit(SettingsHubSection.UPDATES, { !refresh.covered() }, readButtons = refresh::buttons) { true }
+        val actions = ScreenActions<Any, SettingsScreenFrame>(SettingsScreenFrame::describe)
+        fun draw() = Snapshot.withMutableSnapshot { refresh.rendered(controller.state.value) }
+        fun offer() = requireNotNull(actions.offer(assistant, detail.frame()))
+        fun target() = offer().targets.single { it.label == "Refresh update status" }
+        suspend fun press(id: String) = actions.perform(assistant, detail.frame(), id, ScreenInput.Press)
+        fun read() = async(start = CoroutineStart.UNDISPATCHED) { press(target().id) }
+
+        draw()
+        assertEquals(listOf("Back"), offer().targets.map { it.label })
+        refresh.placed { true }
+        val clipped = target().id
+        refresh.placed { false }
+        assertEquals(false, press(clipped))
+        refresh.placed { true }
+        val unchanged = read()
+        assertEquals(listOf("Back"), offer().targets.map { it.label })
+        runCurrent()
+        assertFalse(unchanged.isCompleted)
+        draw()
+        assertEquals(true, unchanged.await())
+
+        val superseded = read()
+        runCurrent()
+        controller.refresh()
+        runCurrent()
+        draw()
+        assertNull(superseded.await())
+
+        val covered = read()
+        controller.requestRebootConfirmation()
+        assertNull(actions.offer(assistant, detail.frame()))
+        runCurrent()
+        draw()
+        assertNull(covered.await())
+        controller.dismissRebootConfirmation()
+        assertNull(actions.offer(assistant, detail.frame()))
+        draw()
+        val previous = read()
+        foreground = Any()
+        runCurrent()
+        draw()
+        assertNull(previous.await())
+
+        val lastStatus = updateState
+        updateState = "{}"
+        assertNull(read().await())
+        draw()
+        assertFalse(controller.state.value.brokerConnected)
+        updateState = lastStatus
+        val retired = read()
+        refresh.retire()
+        runCurrent()
+        assertNull(retired.await())
+        assertEquals(listOf("Back"), offer().targets.map { it.label })
+        assertTrue(bridge.calls.all { it.second in setOf("diagnosticsFacts", "settingsFacts", "updateState") })
+        assertEquals(0, adapter.openedSystemUpdateCount)
 
         controller.checkForUpdates()
         advanceUntilIdle()
