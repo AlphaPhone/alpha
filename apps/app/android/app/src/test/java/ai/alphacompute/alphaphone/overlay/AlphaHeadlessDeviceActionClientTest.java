@@ -850,6 +850,41 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertEquals("Hi", parsed.get(0).operation().body());
     }
 
+    // spec/app/phone/index.md, "A number handed to Phone opens the keypad with it filled in, and never dials"
+    @Test public void phoneOperationsDistinguishAnEmptyKeypadFromAnInvalidOrConflictingTarget() throws Exception {
+        var blank = new JSONObject().put("type", "phone_keypad");
+        assertEquals(new AlphaHeadlessDeviceActionClient.PhoneKeypadOperation(null),
+            AlphaHeadlessDeviceActionClient.parseDeviceOperation(blank));
+        for (Object bad : List.of(JSONObject.NULL, 123, "", "555;ext=123", "555/123", "555+123", "1".repeat(21))) {
+            assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(
+                new JSONObject().put("type", "phone_keypad").put("number", bad)));
+            assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(
+                new JSONObject().put("type", "phone_dial")
+                    .put("target", new JSONObject().put("kind", "number").put("number", bad))));
+        }
+        assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(
+            new JSONObject().put("type", "phone_dial")
+                .put("target", new JSONObject().put("kind", "contact").put("query", "Alex").put("number", "5550101"))));
+        assertNull(AlphaHeadlessDeviceActionClient.normalizePhoneNumber("Alice 42"));
+    }
+
+    @Test public void aReviewedContactWithAnExtensionCannotOpenAnyDialer() throws Exception {
+        FakeDeviceActionExecutor exec = new FakeDeviceActionExecutor();
+        AlphaHeadlessDeviceActionClient client = new AlphaHeadlessDeviceActionClient(
+            slot -> TEST_KEY,
+            query -> new AlphaHeadlessDeviceActionClient.ResolvedContact("Alex", "555-0101 ext. 23", false),
+            exec, testExecutor);
+        List<RecordedRpc> calls = new ArrayList<>();
+        JSONObject proposal = proposalJson("prop-dial-extension", TEST_DIGEST, TEST_ENROLLMENT_ID, "pending",
+            "2026-12-09T19:00:00Z", new JSONObject().put("type", "phone_dial")
+                .put("target", new JSONObject().put("kind", "contact").put("query", "Alex")));
+        var futures = client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(calls, proposal),
+            1L, (title, detail, approve, cancel, choose) -> choose.accept(true));
+        assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.NOT_FOUND, futures.get(0).get(5, TimeUnit.SECONDS));
+        assertTrue(exec.events.isEmpty());
+        assertEquals("failed", lastReceipt(calls).getString("outcome"));
+    }
+
     @Test public void phoneKeypadAndPhoneDialRequireOwnerReviewAndProduceQuintValidReceipts() throws Exception {
         FakeDeviceActionExecutor exec = new FakeDeviceActionExecutor();
         AlphaHeadlessDeviceActionClient client = new AlphaHeadlessDeviceActionClient(

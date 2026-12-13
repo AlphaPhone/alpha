@@ -69,9 +69,9 @@ object ContactsProviderMappers {
             val formatted = ContactsOrganizer.formatPhoneNumber(row.number)
             if (formatted.isEmpty()) continue
             val list = phonesByContact.getOrPut(row.contactId) { mutableListOf() }
-            val digits = ContactsOrganizer.digitsOnly(formatted)
+            val destination = ContactsOrganizer.dialableNumber(formatted)
             val alreadyPresent = list.any {
-                it.number == formatted || (digits.isNotEmpty() && ContactsOrganizer.digitsOnly(it.number) == digits)
+                it.number == formatted || (destination.isNotEmpty() && ContactsOrganizer.dialableNumber(it.number) == destination)
             }
             if (!alreadyPresent) {
                 list += ContactPhone(
