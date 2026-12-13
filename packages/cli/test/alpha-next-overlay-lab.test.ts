@@ -3,8 +3,8 @@
 // spec/app/voice/index.md, "Story: Go where the conversation takes me"
 import { expect, test, vi } from "vitest";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "../src/commands/pixel-native-suite.ts";
-import { isSerial } from "../src/commands/qa/device-adb.ts";
-import { hostResult, initialBlocker, liveDraft, liveJourneys, liveWindow, lockedOverlayResult, nativeHostAtRest, NATIVE_CRITERIA, NATIVE_DOCK_HOSTS, overlayState, parseLiveWindow, replyAfterPrompt, stableReply, transcriptFrame, voiceControl } from "../src/commands/qa/native.ts";
+import { focusedKeyboard, isSerial } from "../src/commands/qa/device-adb.ts";
+import { hostResult, initialBlocker, liveDraft, liveJourneys, liveSend, liveWindow, lockedOverlayResult, nativeHostAtRest, NATIVE_CRITERIA, NATIVE_DOCK_HOSTS, overlayState, parseLiveWindow, replyAfterPrompt, stableReply, transcriptFrame, voiceControl } from "../src/commands/qa/native.ts";
 import { runOverlayLab } from "../src/commands/alpha-next-overlay-lab.ts";
 
 const flags = { serial: "emulator-5630", avd: "alpha_disposable_36", dryRun: false };
@@ -1414,16 +1414,38 @@ test('live drafts wait for the owner and the exact new receipt (spec/app/assista
   }
 });
 
-test('the Assistant journey types Runtime consistently and still requires an exact focused draft (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+test('the Assistant journey keeps the exact Runtime draft and Send above the same keyboard during capture (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
   const close = liveStep("assistant-draft", 2);
-  const draft = (text: string, focused = true) => liveUi(core, liveNode("Ask Alpha sheet")
-    + liveNode(text, 'content-desc="Message Alpha" enabled="true" focused="' + focused + '"', "EditText")
-    + liveNode("", 'content-desc="Send" enabled="true" clickable="true" resource-id="' + core + ':id/alpha_overlay_send"', "ImageButton"));
+  const draft = (text: string, focused = true, field = "[85,668][444,712]", send = "[452,661][510,719]") => liveUi(core, liveNode("Ask Alpha sheet")
+    + liveNode(text, 'content-desc="Message Alpha" enabled="true" focused="' + focused + '"', "EditText").replace("[2,4][12,16]", field)
+    + liveNode("", 'content-desc="Send" enabled="true" clickable="true" resource-id="' + core + ':id/alpha_overlay_send"', "ImageButton").replace("[2,4][12,16]", send));
   expect(close.prompt).toBe("Press Close Runtime status");
   const typed = draft(close.prompt);
   expect(liveDraft(typed, close.prompt, close.prompt)).toBe(typed);
   expect(liveDraft(draft("Press Close runtime status"), close.prompt, close.prompt)).toBeUndefined();
   expect(liveDraft(draft(close.prompt, false), close.prompt, close.prompt)).toBeUndefined();
+  const display = [
+    "Display: mDisplayId=0 (organized)",
+    "  mCurrentFocus=Window{11c9f21 u0 AskAlphaOverlaySheet}",
+    "  WindowInsetsStateController",
+    "    InsetsSource id=ac1d0001 type=navigationBars frame=[0,1167][540,1200] visible=true flags=SUPPRESS_SCRIM|ANIMATE_RESIZING sideHint=BOTTOM",
+    "    InsetsSource id=3 type=ime frame=[0,746][540,1200] visibleFrame=[0,746][540,1200] visible=true flags= sideHint=BOTTOM",
+    "  Control map:",
+  ].join("\n");
+  const keyboard = focusedKeyboard(display, sheet);
+  const target = liveSend(typed, keyboard);
+  expect(liveSend(typed, keyboard, target)).toMatchObject({ x: 481, y: 690 });
+  for (const dump of [
+    display.replace(sheet, "Settings"), display.replace("u0 ", "u10 "), display.replace("mDisplayId=0", "mDisplayId=1"),
+    display + "\nmCurrentFocus=null", display.replaceAll("visible=true", "visible=false"),
+    display.replace("746", "1199"), display.replace("746", "718"), display.replace("[0,746]", "[86,746]"),
+    display.replace("[0,746][540", "[0,746][509"), display.replace("type=navigationBars", "type=statusBars"),
+  ]) expect(liveSend(typed, focusedKeyboard(dump, sheet))).toBeUndefined();
+  for (const moved of [display.replace("11c9f21", "aa"), display.replaceAll("746", "747"), display.replace("1167", "1168")]) {
+    expect(liveSend(typed, focusedKeyboard(moved, sheet), target)).toBeUndefined();
+  }
+  expect(liveSend(draft(close.prompt, true, "[85,664][444,712]"), keyboard, target)).toBeUndefined();
+  expect(liveSend(draft(close.prompt, true, undefined, "[448,661][506,719]"), keyboard, target)).toBeUndefined();
   const fill = liveStep("assistant-draft", 3);
   expect(liveDraft(draft(fill.prompt.replace("Morning", "morning")), fill.prompt, fill.prompt)).toBeUndefined();
   const manual = (text: string, send: boolean, extra = "", field = "Voice prompt", focused = false) =>

@@ -379,6 +379,7 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-assistant-voice-close` | Empty manual Voice prompt with microphone access denied, opened from an empty standalone Assistant chat | Identifies the panel and closes it, returning to the empty chat |
 | `live-assistant-voice-draft` | Reopen the empty manual Voice prompt with microphone access denied | Fills Voice prompt with Orchid, leaves it unsent and checks that Ask Alpha offers only Voice prompt while the draft is present |
 | `live-assistant-draft` | Standalone Assistant with an empty composer | Ask Alpha opens and identifies Runtime status, closes it and fills Message Alpha with Morning without sending |
+| `live-settings-updates` | Alpha OS Settings hub with System updates visible above the bar and Core connected | Opens System updates, reads Back and Refresh update status, refreshes the displayed status and returns without starting an update |
 | `live-settings-local-ai` | Alpha OS Settings hub with Local AI visible and Core connected | Ask Alpha opens Local AI, identifies the status controls and returns to the hub without changing models |
 | `live-phone-keypad` | Recents with Call Log access and an empty test call history | Reads the empty keypad, enters 2, checks the readout and call button, clears the digit with Backspace and returns to Recents without calling |
 | `live-clock-timer` | Alarms with no alarms or timers, a blank timer label and the default five minutes | Opens Timers and New timer, reads the field and all six steppers, changes Minutes to 06 and back to 05 and returns to the empty list without starting a timer |
@@ -393,6 +394,7 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-calendar-week` | Today with an empty visible timeline and another date in this month in the week strip | Selects another visible date by year, month and day, verifies the exact selected cell and returns to Today |
 | `live-calendar-date` | Today on an empty timeline | Changes the selected date in a blank event draft, returns to Today and leaves it unsaved |
 | `live-reminders-draft` | Overview with zero counts | New reminder with Title set to Check calendar after review |
+| `live-reminders-choices` | Empty overview with only the default Reminders list and an unfocused search field | Sets the first draft’s priority to High, describes the list by position and returns to the unsaved draft after review |
 | `live-reminders-list-draft` | Overview with zero counts and New list visible | List name set to Weekend after review, with the list left uncreated |
 | `live-reminders-list` | Empty overview with the default Reminders row visible, Due date and All priorities selected, completed reminders hidden | Ask Alpha opens Reminders, identifies the quick entry field and both selections, presses Show completed, reopens Sort and filter and presses Hide completed |
 | `live-reminders-search` | This device with 17 unscheduled test reminders in the default list, titled Orchid bench 01 through Orchid bench 17 with corresponding notes Scratch note 01 through Scratch note 17. Priority is None and visible above the bar on the second reminder. | Fills Search reminders with Orchid, opens the second match and names its fields without exposing their contents. Opens Priority, reads its choices and returns to the same unchanged draft. |
@@ -429,9 +431,10 @@ first typed prompt as `<journey>-typing.png` and later prompts with their
 turn number in the report directory. Capture stops before a private draft
 or a review. For local Browser and Assistant fills, the driver checks that
 the value stays out of Core's replies and captions through the last turn.
-The driver checks gesture navigation and verifies the focused
-draft and Send are above the visible Android keyboard before and after
-each capture. When the sheet reopens for the next turn, the end of the
+The driver checks gesture navigation and waits for a stable keyboard
+focused on the Ask Alpha sheet. Before and after each capture it verifies
+the same window, keyboard and navigation bar bounds, with the focused draft
+and Send still in place above the keys. When the sheet reopens for the next turn, the end of the
 previous reply must still be readable above the composer. The editor must focus and the keyboard
 must open before the first keystroke, without a second tap. The driver leaves navigation and
 keyboard preferences untouched.

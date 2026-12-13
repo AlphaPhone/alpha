@@ -6,10 +6,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { CliContext, CommandResult, FlagSpecs, FlagValues } from "../../runner.ts";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "../pixel-native-suite.ts";
 import { sleepMs } from "../../lib/sleep.ts";
-import { type Adb, adbFor, ALPHA_PACKAGE, focusedWindow, followVoice, inputTextArgument, pickSerial, pressKey, shellWord, tap, versionCode, visibleKeyboardFrame, voiceIdentity, wakeAndUnlock } from "./device-adb.ts";
+import { type Adb, adbFor, ALPHA_PACKAGE, focusedKeyboard, focusedWindow, followVoice, inputTextArgument, pickSerial, pressKey, type ScreenPoint, shellWord, tap, versionCode, voiceIdentity, wakeAndUnlock } from "./device-adb.ts";
 
 const run = promisify(execFile);
 
@@ -153,7 +153,7 @@ function* windowNodes(xml: string) {
     const text = windowText(/\btext="([^"]*)"/.exec(attrs)?.[1]);
     const description = windowText(/\bcontent-desc="([^"]*)"/.exec(attrs)?.[1]);
     const label = text || description;
-    yield { label, pkg, bounds: bounds[0], x: (l + r) / 2, y: (t + b) / 2, top: t, bottom: b, text, description, attrs,
+    yield { label, pkg, bounds: bounds[0], x: (l + r) / 2, y: (t + b) / 2, left: l, right: r, top: t, bottom: b, text, description, attrs,
       index, parent: parent?.attrs, parentIndex: parent?.index, sized: r > l && b > t };
   }
 }
@@ -1231,6 +1231,22 @@ export function liveDraft(ui: LiveWindow | undefined, prompt: string, text: stri
   return ui.field.text === text && ui.button("Send") ? ui : undefined;
 }
 
+type LiveSend = ScreenPoint & {
+  readonly keyboard: NonNullable<ReturnType<typeof focusedKeyboard>>;
+  readonly field: string;
+  readonly send: string;
+};
+
+/** Only tap a draft still above the same keyboard in the same sheet, without retaining its contents. */
+export function liveSend(ui: LiveWindow | undefined, keyboard: ReturnType<typeof focusedKeyboard>, before?: LiveSend): LiveSend | undefined {
+  const send = ui?.button("Send");
+  if (!ui?.field || !send || !keyboard) return undefined;
+  const [left, top, right] = keyboard.ime;
+  if ([ui.field, send].some((node) => node.left < left || node.right > right || node.bottom > top)) return undefined;
+  const target = { x: send.x, y: send.y, keyboard, field: ui.field.bounds, send: send.bounds };
+  return before && !isDeepStrictEqual(before, target) ? undefined : target;
+}
+
 /** Wait for the exact owner review, then two consecutive idle observations of this turn's answer. */
 export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }: LiveStep, privateValues = new Set<string>()) {
   if (privateDraft) privateValues.add(privateDraft);
@@ -1291,7 +1307,7 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
   const manualVoice = id.startsWith("live-assistant-voice-");
   let recordTyping = !(app in unlinked) && app !== "HUD" && !manualVoice;
   const privateValues = new Set<string>();
-  const keyboardFrame = async () => visibleKeyboardFrame(await adb.shell("dumpsys window displays"));
+  const keyboardFrame = async () => focusedKeyboard(await adb.shell("dumpsys window displays"), SHEET_WINDOW);
   const gestures = async () => (await adb.shell("cmd overlay lookup --user current android android:integer/config_navBarInteractionMode")).trim() === "2";
   let before = initial;
   let previousReply: RegExp | undefined;
@@ -1321,15 +1337,23 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     if (!empty(open) || open?.has(prompt)) {
       return fail("Need a focused, empty Core composer and a fresh chat before " + stage(step));
     }
-    if (!await waitFor(keyboardFrame, phone.replyMs)) {
-      return fail("No on-screen keyboard. Enable the software keyboard with hardware input on the disposable emulator.");
+    let previous: ReturnType<typeof focusedKeyboard>;
+    const opened = await waitFor(async () => {
+      const current = await keyboardFrame();
+      const settled = isDeepStrictEqual(previous, current);
+      previous = current;
+      return settled ? current : undefined;
+    }, phone.replyMs);
+    if (!opened) {
+      return fail("No stable keyboard over the navigation bar with Ask Alpha focused. Enable the software keyboard on the disposable emulator.");
     }
     const focusedDraft = async (text: string) => liveDraft(await readCore(), prompt, text);
     let prefix = "";
     for (const word of prompt.split(" ")) {
       const part = prefix ? " " + word : word;
       const typed = inputTextArgument(part);
-      if (!typed || !await waitFor(() => focusedDraft(prefix), phone.replyMs) || !await inFront(adb, app)) {
+      if (!typed || !await waitFor(() => focusedDraft(prefix), phone.replyMs) || !await inFront(adb, app)
+        || (await keyboardFrame())?.token !== opened.token) {
         return fail("Could not safely type " + stage(step));
       }
       await adb.shell("input text " + shellWord(typed));
@@ -1337,14 +1361,12 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     }
     const draft = await waitFor(() => focusedDraft(prompt), phone.replyMs);
     if (!draft) return fail("Could not verify the exact focused draft and Send. Check for keyboard corrections. No Send tap was attempted for this turn.");
-    const visibleSend = async (ui: LiveWindow | undefined) => {
-      const send = ui?.button("Send");
+    const visibleSend = async (ui: LiveWindow | undefined, beforeCapture?: LiveSend) => {
+      if (!ui || (previousReply && !ui.showsReplyEnd(previousReply)) || !await gestures() || !await inFront(adb, app)) return undefined;
       const keyboard = await keyboardFrame();
-      return ui?.field && send && keyboard && (!previousReply || ui.showsReplyEnd(previousReply))
-        && Math.max(ui.field.bottom, send.bottom) <= keyboard[1]
-        && await gestures() && await inFront(adb, app) ? send : undefined;
+      return keyboard?.token === opened.token ? liveSend(ui, keyboard, beforeCapture) : undefined;
     };
-    let send = await visibleSend(draft);
+    const send = await visibleSend(draft);
     if (!send) return fail("Keep the previous reply above the composer and the focused draft and Send above a visible keyboard with gesture navigation.");
     if ((privateDraft || step.review) && [open, draft].some((ui) => step.shownPrompt
       ? ui?.has(step.shownPrompt) : ui?.labels.some((text) => step.reply.test(text)))) {
@@ -1353,11 +1375,13 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     if (privateDraft || step.review) recordTyping = false;
     if (recordTyping) {
       const file = await shot(phone, id + "-typing" + (index === 0 ? "" : "-" + (index + 1)));
-      send = await visibleSend(await focusedDraft(prompt));
-      if (!send) {
-        fs.rmSync(file);
-        return fail("The draft, keyboard or navigation changed during capture.");
+      let confirmed: LiveSend | undefined;
+      try {
+        confirmed = await visibleSend(await focusedDraft(prompt), send);
+      } finally {
+        if (!confirmed) fs.rmSync(file);
       }
+      if (!confirmed) return fail("The sheet, draft, keyboard or navigation changed during capture.");
       typingScreenshots.push(file);
     }
     await tap(adb, send);
