@@ -887,6 +887,7 @@ class ClockStore(
     private var stopwatchUpdatedAtMs = 0L
     private var stopwatchStartedWallMs: Long? = null
     private var remoteVersion = 0
+    private var reconciledDeadlines = false
     private var checkedNotificationEdit = latestNotificationEdit
     private var notificationEdit = persistence.loadMeta(META_NOTIFICATION_EDIT)
 
@@ -1850,17 +1851,19 @@ class ClockStore(
         newlyFinishedTimers.forEach(persistence::upsertTimer)
     }
 
-    internal fun respondToRing(shown: RingingAlert?, snooze: Boolean): Boolean {
-        if (shown == null || _uiState.value.ringingAlert != shown) return false
+    internal fun isCurrentRing(shown: RingingAlert): Boolean {
+        if (_uiState.value.ringingAlert != shown) return false
         val occurrence = RingingAlert.Occurrence(shown.id, shown.occurrenceMs)
         val current = when (shown.kind) {
             RingingAlert.Kind.ALARM -> persistence.loadAlarms().any(occurrence::matchesAlarm)
             RingingAlert.Kind.TIMER -> persistence.loadTimers().any(occurrence::matchesTimer)
         }
-        if (!current) {
-            reloadFromPersistence()
-            return false
-        }
+        if (!current) reloadFromPersistence()
+        return current
+    }
+
+    internal fun respondToRing(shown: RingingAlert?, snooze: Boolean): Boolean {
+        if (shown == null || !isCurrentRing(shown)) return false
         return when (shown.kind) {
             RingingAlert.Kind.ALARM -> if (snooze) snoozeAlarm(shown.id) else dismissAlarm(shown.id)
             RingingAlert.Kind.TIMER -> if (snooze) addMinuteToTimer(shown.id) else dismissTimer(shown.id)
@@ -2401,13 +2404,11 @@ class ClockStore(
             }
             persistence.upsertAlarm(resolved)
             if (!keepEdit && prior.orEmpty() != schedule) persistence.putMeta(scheduleKey, schedule)
-            if (local?.isRinging == true && !resolved.isRinging) {
-                scheduler.cancelAlarm(resolved.id)
-            }
-            when {
-                resolved.isRinging -> Unit
-                resolved.enabled -> scheduler.scheduleAlarm(resolved)
-                else -> scheduler.cancelAlarm(resolved.id)
+            if (!resolved.isRinging) {
+                if (local?.isRinging == true ||
+                    (!resolved.enabled && (!reconciledDeadlines || local?.enabled != false))
+                ) scheduler.cancelAlarm(resolved.id)
+                if (resolved.enabled) scheduler.scheduleAlarm(resolved)
             }
         }
         for (local in existingAlarmsById.values) {
@@ -2433,12 +2434,12 @@ class ClockStore(
             }
             mergedTimers[resolved.id] = resolved
             persistence.upsertTimer(resolved)
-            if (local?.status == TimerStatus.RINGING && resolved.status != TimerStatus.RINGING) {
-                scheduler.cancelTimer(resolved.id)
-            }
-            when {
-                resolved.status == TimerStatus.RUNNING && resolved.endEpochMs > now -> scheduler.scheduleTimer(resolved)
-                resolved.status != TimerStatus.RINGING -> scheduler.cancelTimer(resolved.id)
+            if (resolved.status != TimerStatus.RINGING) {
+                val running = resolved.status == TimerStatus.RUNNING && resolved.endEpochMs > now
+                if (local?.status == TimerStatus.RINGING ||
+                    (!running && (!reconciledDeadlines || local == null || local.status == TimerStatus.RUNNING))
+                ) scheduler.cancelTimer(resolved.id)
+                if (running) scheduler.scheduleTimer(resolved)
             }
         }
         for (local in currentState.timers) {
@@ -2453,6 +2454,7 @@ class ClockStore(
             }
         }
 
+        reconciledDeadlines = true
         val mergedCities = mergeWorldCities(remote.world, currentState.worldCities, metaView)
         val reportConflict = mergedCities == null && !worldSyncBlocked
         worldSyncBlocked = mergedCities == null
