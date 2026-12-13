@@ -31,6 +31,37 @@ class CalendarLogicTest {
     private val utc: ZoneId = ZoneOffset.UTC
     private val fixedToday: LocalDate = LocalDate.of(2026, 12, 8)
 
+    // spec/app/calendar/editor.md, "A note or a scan opens a new event already filled in, as edits to review, only when no other draft is kept"
+    @Test
+    fun calendarDraftReplyMatchesTheOpenedRouteAndRefusesToReplaceIt() = runTest {
+        val store = CalendarStore(zoneProvider = { utc }, todayProvider = { fixedToday })
+        val replies = mutableListOf<Triple<Boolean, String?, String?>>()
+        fun open(url: String, ticket: Int) = VerifiedAgentOpen(
+            uri = url, claimId = "test-$ticket", ticket = ticket, nonce = "nonce-$ticket", payload = null,
+            replySink = AgentOpenReplySink { _, ok, result, error -> replies += Triple(ok, result, error) },
+        )
+        val start = fixedToday.atTime(15, 0).toInstant(ZoneOffset.UTC).toEpochMilli()
+        val url = "alpha://calendar/new?title=QA%20Check&startMs=$start&endMs=" + (start + 3_600_000L)
+        assertTrue(CalendarAgentOpenHandler.apply(store, open(url, 1), utc))
+        val draft = requireNotNull(store.uiState.value.draft)
+        assertEquals("QA Check", draft.title)
+        assertEquals(15, draft.startHour)
+        assertEquals(16, draft.endHour)
+        assertTrue(replies.single().first)
+        assertNull(replies.single().third)
+        val result = JSONObject(requireNotNull(replies.single().second))
+        assertEquals("calendar", result.getString("view"))
+        assertEquals(url, result.getString("route"))
+        assertFalse(store.stillOnPage(store.uiState.value))
+        assertFalse(CalendarAgentOpenHandler.apply(store, open("alpha://calendar/new?title=Other", 2), utc))
+        assertEquals(2, replies.size)
+        assertFalse(replies.last().first)
+        assertNull(replies.last().second)
+        assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, replies.last().third)
+        assertEquals(draft, store.uiState.value.draft)
+        assertTrue(store.uiState.value.events.isEmpty())
+    }
+
     private class FakeCalendarSystemProvider(
         private val perms: CalendarPermissionsSnapshot = CalendarPermissionsSnapshot(true, true),
         private val calendars: MutableList<CalendarAccount> = mutableListOf(
