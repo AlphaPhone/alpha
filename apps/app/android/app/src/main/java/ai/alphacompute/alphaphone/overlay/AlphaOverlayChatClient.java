@@ -150,7 +150,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     record CoreScreenAccess(BooleanSupplier current, BooleanSupplier admittedOwnedApp, BooleanSupplier unsupportedAospHome,
-        Consumer<AlphaCoreScreenTurn> run, Supplier<Runnable> yieldFocus) {}
+        Consumer<AlphaCoreScreenTurn> run, Supplier<Runnable> yieldFocus, Supplier<AlphaScreenContextActivity.Access> access) {
+        CoreScreenAccess(BooleanSupplier current, BooleanSupplier admittedOwnedApp, BooleanSupplier unsupportedAospHome,
+            Consumer<AlphaCoreScreenTurn> run, Supplier<Runnable> yieldFocus) {
+            this(current, admittedOwnedApp, unsupportedAospHome, run, yieldFocus, () -> AlphaScreenContextActivity.Access.HIDDEN);
+        }
+    }
 
     public record LeaseRequest(String packageName, long requestedAt, String requestedOp) {}
 
@@ -2329,7 +2334,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 if (!closed.get() && turnCurrent.getAsBoolean()) {
                     boolean visible = shown != null && current.getAsBoolean()
                         && shown.current().getAsBoolean() && !shown.summary().isBlank();
-                    finishLocal(visible ? AlphaNativeScreen.screenReadReply(prompt, shown.summary()) : SCREEN_UNAVAILABLE, speakReply, turnCurrent);
+                    finishLocal(visible ? AlphaNativeScreen.screenReadReply(prompt, shown.summary())
+                        : unavailableAppScreen(coreScreen), speakReply, turnCurrent);
                 }
                 return;
             }
@@ -2393,7 +2399,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             String unavailable = missingOwnedScreenReply(prompt, ownedScreen, seeScreen);
             if (unavailable != null) {
                 if (!turnCurrent.getAsBoolean()) return;
-                finishLocal(unavailable, speakReply, turnCurrent);
+                finishLocal(seeScreen && !hasUserAttachments ? unavailableAppScreen(coreScreen) : unavailable,
+                    speakReply, turnCurrent);
                 return;
             }
             if (nativePage && shouldAttachScreenVisual(prompt, screen) && !hasUserAttachments && !pageQuestion) {
@@ -2628,6 +2635,23 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         reply.filesMode = mode;
         reply.filesOwner = lifetime;
         reply.filesSource = direct;
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    private String unavailableAppScreen(CoreScreenAccess screen) {
+        if (screen == null || !screen.current().getAsBoolean() || !listener.isSeeScreenEnabled()
+            || !AlphaIpcContract.isInteractiveAndUnlocked(appContext) || isActiveContextSensitive()
+            || AlphaAgentService.servingSession(appContext) == null) return SCREEN_UNAVAILABLE;
+        var access = screen.access().get();
+        return screen.current().getAsBoolean() ? screenAccessReply(access) : SCREEN_UNAVAILABLE;
+    }
+
+    static String screenAccessReply(AlphaScreenContextActivity.Access access) {
+        return switch (access) {
+            case REQUESTABLE -> "Tap +, hold Screen, then choose “Let Alpha read the screen”.";
+            case BLOCKED -> "Screen access is off. Check Android’s digital assistant settings.";
+            case HIDDEN, GRANTED -> SCREEN_UNAVAILABLE;
+        };
     }
 
     static String missingOwnedScreenReply(String prompt, boolean ownedScreen, boolean seeScreen) {

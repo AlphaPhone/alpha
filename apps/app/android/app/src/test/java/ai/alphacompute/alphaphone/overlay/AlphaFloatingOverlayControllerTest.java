@@ -877,6 +877,19 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test public void onlyAnExplicitAndroidDenialExplainsMissingControlsOnOlderPhones() throws Exception {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var task = new ComposingControls(activity.get(), false);
+            assertEquals(AlphaScreenContextActivity.Access.HIDDEN, task.visit.screenAccess());
+            task.permitted.set(false);
+            assertEquals(AlphaScreenContextActivity.Access.BLOCKED, task.visit.screenAccess());
+            assertFalse(task.screen.allowsForegroundObservation());
+            task.permitted.set(true);
+            assertEquals(AlphaScreenContextActivity.Access.HIDDEN, task.visit.screenAccess());
+        }
+    }
+
     @Test public void withdrawingConsentCancelsTheDeferredReadAndCannotBeUndoneByRestoringConsent() throws Exception {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
             var task = new ComposingControls(activity.get(), false);

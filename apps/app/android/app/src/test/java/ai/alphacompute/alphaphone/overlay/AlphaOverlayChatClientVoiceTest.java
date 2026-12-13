@@ -648,6 +648,23 @@ public final class AlphaOverlayChatClientVoiceTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
+    public void missingClockControlsExplainOnlyConfirmedAndroidConsentStates() {
+        String unavailable = AlphaOverlayChatClient.missingOwnedScreenReply("Press New timer", true, true);
+        assertEquals("I couldn’t see the active app screen. Reopen Ask Alpha and try again.", unavailable);
+        assertEquals(unavailable, AlphaOverlayChatClient.screenAccessReply(AlphaScreenContextActivity.Access.HIDDEN));
+        assertEquals(unavailable, AlphaOverlayChatClient.screenAccessReply(AlphaScreenContextActivity.Access.GRANTED));
+        var request = AlphaOverlayChatClient.screenAccessReply(AlphaScreenContextActivity.Access.REQUESTABLE);
+        assertTrue(request.contains("hold Screen"));
+        assertTrue(request.contains("Let Alpha read the screen"));
+        assertFalse(request.contains("Take screenshot"));
+        var blocked = AlphaOverlayChatClient.screenAccessReply(AlphaScreenContextActivity.Access.BLOCKED);
+        assertTrue(blocked.contains("digital assistant settings"));
+        assertFalse(blocked.contains("Let Alpha read the screen"));
+        assertEquals("Turn on See screen to use the app’s controls.",
+            AlphaOverlayChatClient.missingOwnedScreenReply("Press New timer", true, false));
+    }
+
+    @Test
     public void unavailableOwnedScreenAnswersTheCommandAndLeavesOtherTurnsToChat() {
         String fill = "Fill Title with After allowing access";
         assertNull(AlphaOverlayChatClient.missingOwnedScreenReply(fill, false, true));

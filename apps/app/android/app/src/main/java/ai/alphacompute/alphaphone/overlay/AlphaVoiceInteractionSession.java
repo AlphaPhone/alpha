@@ -398,6 +398,10 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             return coreAssistVisit == this;
         }
 
+        AlphaScreenContextActivity.Access screenAccess() {
+            return open() ? nativeScreen.screenAccess() : AlphaScreenContextActivity.Access.HIDDEN;
+        }
+
         boolean hasAdmittedOwnedApp() {
             return admittedOwnedApp;
         }
