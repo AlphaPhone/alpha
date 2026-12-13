@@ -1388,6 +1388,7 @@ public final class AlphaFloatingOverlayController implements
             return;
         }
         if (coreAssistVisit != visit) return;
+        if (visit != null && visit.localAssistant()) stopVoiceForProtectedOrLockedState();
         coreAssistVisit = null;
         collapseSheet();
     }

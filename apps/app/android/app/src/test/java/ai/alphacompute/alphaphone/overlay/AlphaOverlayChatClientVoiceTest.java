@@ -12,6 +12,7 @@ import ai.alphacompute.alphaphone.AlphaCloudSpeechPlugin;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaLocalSpeechPlugin;
 import ai.alphacompute.alphaphone.BuildConfig;
+import ai.alphacompute.alphaphone.R;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.control.AlphaAccessibilityService;
@@ -2427,15 +2428,18 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
+    // spec/app/voice/index.md, "The floating pill respects the sheet's draft and the active reading"
     @Test
     public void cloudVoiceModeSpeaksRepliesAndTracksPlaybackState() throws Exception {
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_VOICE_MODE, "cloud"));
         List<String> played = new ArrayList<>();
+        List<String> requests = new ArrayList<>();
         RecordingListener listener = new RecordingListener();
         try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
             if ("synthesizeLocal".equals(method)) {
+                requests.add(options.optString("requestId"));
                 try {
-                    resolve.accept(new JSONObject().put("playbackId", "cloud-reply-1"));
+                    resolve.accept(new JSONObject().put("playbackId", "cloud-reply-" + requests.size()));
                 } catch (JSONException impossible) {
                     throw new AssertionError(impossible);
                 }
@@ -2461,7 +2465,15 @@ public final class AlphaOverlayChatClientVoiceTest {
 
             client.speakText("Opening Signal again.");
             assertTrue(client.isVoiceActivityActive());
-            client.handleSpeechEvent("playbackStopped", new JSONObject().put("requestId", "host-without-playback-id"), 0L);
+            assertEquals(List.of("cloud-reply-1", "cloud-reply-2"), played);
+            client.handleSpeechEvent("playbackStopped", new JSONObject().put("requestId", requests.get(0)), 0L);
+            client.handleSpeechEvent("playbackFailed", new JSONObject(), 0L);
+            client.handleSpeechEvent("playbackEnded", new JSONObject()
+                .put("playbackId", played.get(0)).put("requestId", requests.get(1)), 0L);
+            client.handleSpeechEvent("playbackEnded", new JSONObject()
+                .put("playbackId", played.get(1)).put("requestId", requests.get(0)), 0L);
+            assertTrue(client.isVoicePlaybackActive());
+            client.handleSpeechEvent("playbackStopped", new JSONObject().put("requestId", requests.get(1)), 0L);
             assertEquals(List.of(true, false, true, false), listener.playbackStates);
             assertFalse(client.isVoiceActivityActive());
         }
@@ -3417,9 +3429,141 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
+    // spec/app/voice/index.md, "Story: Mute, interrupt and stop"; spec/app/voice/index.md, "Story: Hold a spoken conversation"
+    @Test
+    public void interruptOnTheSheetWaitsForPlaybackAndShowsOnlyTheCurrentUnsentWords() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        Shadows.shadowOf(app.getSystemService(android.os.UserManager.class)).setUserForeground(true);
+        var owner = new ai.alphacompute.alphaphone.AlphaAgentService.Session(1L, "fixture");
+        var overlay = new AlphaFloatingOverlayController(app, () -> owner);
+        var session = new AlphaVoiceInteractionSession(app, new AlphaVoiceInteractionSessionService.WarmOverlayWebViewPool(app));
+        var client = overlay.chatClientForTest();
+        var channel = voiceChannel();
+        assertTrue(channel.open(1, "fixture-token", Path.of("/tmp/voice-fixture.sock")));
+        client.configureAgentForTest(() -> channel, () -> {}, null, 500L, 20L);
+        var release = new AtomicReference<Consumer<JSONObject>>();
+        var token = new AtomicReference<String>();
+        overlay.setSpeechDispatchForTest((plugin, method, id, options, resolve, reject) -> {
+            switch (method) {
+                case "synthesizeLocal" -> resolve.accept(new JSONObject(java.util.Map.of("playbackId", "answer")));
+                case "play", "cancel" -> resolve.accept(new JSONObject());
+                case "stopPlayback" -> release.set(resolve);
+                case "liveCaptureStatus" -> resolve.accept(new JSONObject(java.util.Map.of(
+                    "available", true, "permission", true, "nativeTransport", true)));
+                case "startLiveCapture" -> {
+                    token.set(options.optString("captureId"));
+                    resolve.accept(new JSONObject(java.util.Map.of("captureId", token.get(), "nativeAsr", true)));
+                }
+                case "stopLiveCapture" -> {
+                    assertTrue(options.optBoolean("discard"));
+                    resolve.accept(new JSONObject(java.util.Map.of("captureId", token.get(), "serverClosed", true)));
+                }
+                default -> throw new AssertionError(method);
+            }
+            return true;
+        });
+        var main = ShadowLooper.shadowMainLooper();
+        try {
+            overlay.onForegroundWindowChanged("ai.alphacompute.native.notes", "Notes", false, false);
+            overlay.attachFallbackService(app);
+            main.idleFor(Duration.ofMillis(32));
+            overlay.expandFromAssist(null, AlphaFloatingOverlayController.PillAction.OPEN, null);
+            main.idleFor(Duration.ofMillis(400));
+            var root = overlay.debugSheetWindowRoot();
+            var wave = root.findViewById(R.id.alpha_overlay_voice_waveform);
+            android.widget.EditText composer = root.findViewById(R.id.alpha_overlay_input);
+            android.widget.TextView phase = ReflectionHelpers.getField(overlay, "sheetVoiceLabel");
+            assertTrue(client.speakText("The answer is twenty-eight."));
+            main.idleFor(Duration.ofMillis(32));
+            assertTrue(phase.isShown());
+            assertEquals("Speaking", phase.getText());
+            assertTrue(wave.performClick());
+            main.idleFor(Duration.ofMillis(32));
+            assertEquals("Connecting", phase.getText());
+            assertFalse(wave.isEnabled());
+            assertNull(token.get());
+            release.get().accept(new JSONObject());
+            assertEquals("Listening", phase.getText());
+            assertTrue(wave.isEnabled());
+            var partial = new JSONObject().put("turnId", "second").put("text", "and what");
+            var event = new JSONObject().put("captureId", token.get()).put("soFar", partial);
+            client.handleSpeechEvent("liveCaptureTranscript", event, 1);
+            android.widget.TextView bubble = ReflectionHelpers.getField(overlay, "voiceInterimBubble");
+            assertTrue(bubble.isShown());
+            assertEquals("and what", bubble.getText());
+            partial.put("text", "and what is twice that");
+            client.handleSpeechEvent("liveCaptureTranscript", event, 2);
+            assertEquals("and what is twice that", bubble.getText());
+            assertTrue(composer.getText().toString().isEmpty());
+            assertTrue(root.findViewById(R.id.alpha_overlay_voice_stop).performClick());
+            client.handleSpeechEvent("liveCaptureTranscript", event, 3);
+            assertFalse(bubble.isShown());
+            assertFalse(client.isVoiceActivityActive());
+            assertTrue(client.recorderReleased());
+            assertTrue(composer.getText().toString().isEmpty());
+
+            var local = session.new CoreAssistVisit();
+            for (var visit : List.of(local, session.new CoreAssistVisit())) {
+                boolean assistant = visit == local;
+                token.set(null);
+                release.set(null);
+                overlay.onForegroundWindowChanged(assistant ? "ai.alphacompute.native.assistant" : "ai.alphacompute.native.notes",
+                    assistant ? "AssistantActivity" : "Notes", false, false);
+                main.idleFor(Duration.ofMillis(32));
+                ReflectionHelpers.setField(session, "coreAssistVisit", visit);
+                overlay.expandFromAssist(null, AlphaFloatingOverlayController.PillAction.OPEN, visit);
+                main.idleFor(Duration.ofMillis(400));
+                if (assistant) ReflectionHelpers.setField(visit, "localAssistant", true);
+                assertTrue(client.speakText("One more answer."));
+                main.idleFor(Duration.ofMillis(32));
+                assertTrue(overlay.debugSheetWindowRoot().findViewById(R.id.alpha_overlay_voice_waveform).performClick());
+                assertNotNull(release.get());
+                assertNull(token.get());
+                if (!assistant) {
+                    overlay.endAssist(local);
+                    assertTrue(overlay.isSheetExpanded());
+                }
+                ReflectionHelpers.setField(session, "coreAssistVisit", null);
+                overlay.endAssist(visit);
+                assertFalse(overlay.isSheetExpanded());
+                release.get().accept(new JSONObject());
+                main.idleFor(Duration.ofMillis(32));
+                assertEquals(!assistant, token.get() != null);
+                assertEquals(!assistant, client.recorderStarted());
+                assertEquals(!assistant, client.isVoiceActivityActive());
+                client.stopActiveVoiceSession();
+                assertTrue(client.recorderReleased());
+            }
+        } finally {
+            ReflectionHelpers.setField(session, "coreAssistVisit", null);
+            overlay.detachFallbackService(app);
+            main.idleFor(Duration.ofMillis(32));
+            client.close();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    // spec/app/voice/index.md, "Story: Mute, interrupt and stop"
     @Test
     public void talkWaitsForReadAloudToReleaseFocusAndNeverResumesAStaleRequest() {
-        for (String test : List.of("playing", "synthesizing", "cancel", "stale", "owner", "refused")) {
+        checkPlaybackHandoff(false);
+    }
+
+    // spec/app/voice/index.md, "Story: Mute, interrupt and stop"
+    @Test
+    public void interruptWaitsForTheReplyToReleaseFocusAndNeverResumesAStaleRequest() {
+        checkPlaybackHandoff(true);
+    }
+
+    private void checkPlaybackHandoff(boolean interrupt) {
+        for (String test : List.of("playing", "synthesizing", "cancel", "stale", "owner", "refused", "timeout",
+            "drain-first", "drain-last", "drain-stale")) {
+            boolean draining = test.startsWith("drain-");
+            if (draining && !interrupt) continue;
             var channel = voiceChannel();
             assertTrue(channel.open(1, "fixture-token", Path.of("/tmp/voice-fixture.sock")));
             var session = new AtomicReference<ai.alphacompute.alphaphone.AlphaAgentService.Session>();
@@ -3428,6 +3572,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             var read = new AtomicReference<String>();
             var synthesis = new AtomicReference<Consumer<JSONObject>>();
             var release = new AtomicReference<Consumer<JSONObject>>();
+            var drained = new AtomicReference<Consumer<JSONObject>>();
             var played = new AtomicInteger();
             var starts = new AtomicInteger();
             try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
@@ -3453,28 +3598,47 @@ public final class AlphaOverlayChatClientVoiceTest {
                         starts.incrementAndGet();
                         resolve.accept(new JSONObject(java.util.Map.of("recordingId", "mic", "status", "recording")));
                     }
-                    case "cancelRecording" -> resolve.accept(new JSONObject());
+                    case "cancelRecording" -> {
+                        if (!draining || !drained.compareAndSet(null, resolve)) resolve.accept(new JSONObject());
+                    }
                     default -> throw new AssertionError(method);
                 }
                 return true;
             }, null, null, session::get)) {
                 client.configureAgentForTest(() -> channel, null, null, 500L, 20L);
+                if (draining) {
+                    client.toggleVoiceInput(listener.transcripts::add);
+                    client.stopActiveVoiceSession();
+                    assertNotNull(drained.get());
+                    assertEquals(1, starts.getAndSet(0));
+                }
                 var playback = new JSONObject(java.util.Map.of("playbackId", "reading"));
-                assertTrue(client.readMessageAloud("A previous answer"));
+                assertTrue(interrupt ? client.speakText("An answer") : client.readMessageAloud("A previous answer"));
                 if (!test.equals("synthesizing")) synthesis.get().accept(playback);
-                client.toggleVoiceInput(listener.transcripts::add);
+                if (interrupt) client.interruptSpeechAndListen();
+                else client.toggleVoiceInput(listener.transcripts::add);
                 assertNotNull(release.get());
                 assertEquals(0, starts.get());
                 assertFalse(client.finishCurrentRecording());
                 if (!test.equals("refused")) assertFalse(client.readMessageAloud("Another answer"));
                 if (test.equals("cancel")) client.stopActiveVoiceSession();
+                if (test.equals("timeout")) ShadowLooper.shadowMainLooper().idleFor(Duration.ofSeconds(3));
                 if (test.equals("stale")) client.invalidateResident();
                 if (test.equals("owner")) session.set(new ai.alphacompute.alphaphone.AlphaAgentService.Session(1L, "other"));
                 if (test.equals("synthesizing")) synthesis.get().accept(playback);
                 assertEquals(test.equals("synthesizing") ? 0 : 1, played.get());
+                if (test.equals("drain-first")) {
+                    drained.get().accept(new JSONObject());
+                    assertEquals(0, starts.get());
+                }
                 release.get().accept(new JSONObject());
                 release.get().accept(new JSONObject());
-                boolean active = test.equals("playing") || test.equals("synthesizing");
+                if (test.equals("drain-last") || test.equals("drain-stale")) {
+                    assertEquals(0, starts.get());
+                    if (test.equals("drain-stale")) client.invalidateResident();
+                    drained.get().accept(new JSONObject());
+                }
+                boolean active = Set.of("playing", "synthesizing", "drain-first", "drain-last").contains(test);
                 assertEquals(active ? 1 : 0, starts.get());
                 assertEquals(active, client.recorderStarted());
                 if (active) {
@@ -3489,6 +3653,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
+    // spec/app/voice/index.md, "Story: Hold a spoken conversation"
     @Test
     public void localRecognitionKeepsOnlyAnOwnedFinalAfterConfirmedClose() throws Exception {
         for (String test : List.of("auto", "manual", "cancel", "stale", "replaced", "failed-close", "fallback", "barge", "resume",
@@ -3500,6 +3665,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             var events = new ArrayList<String>();
             var token = new AtomicReference<String>();
             var finish = new AtomicReference<Consumer<JSONObject>>();
+            var release = new AtomicReference<Consumer<JSONObject>>();
             var discard = new AtomicBoolean();
             try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, request, options, resolve, reject) -> {
                 assertEquals("AlphaVoiceCloud", plugin);
@@ -3520,7 +3686,9 @@ public final class AlphaOverlayChatClientVoiceTest {
                     }
                     case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of("recordingId", "fallback", "status", "recording")));
                     case "cancelRecording" -> resolve.accept(new JSONObject());
-                    case "synthesizeLocal", "cancel", "stopPlayback" -> {}
+                    case "synthesizeLocal" -> resolve.accept(new JSONObject(java.util.Map.of("playbackId", "answer")));
+                    case "play", "cancel" -> resolve.accept(new JSONObject());
+                    case "stopPlayback" -> release.set(resolve);
                     default -> throw new AssertionError(method);
                 }
                 return true;
@@ -3605,6 +3773,31 @@ public final class AlphaOverlayChatClientVoiceTest {
                 assertEquals(test, sent ? List.of("final words") : List.of(), listener.transcripts);
                 assertFalse(client.isVoiceActivityActive());
                 assertFalse(client.finishCurrentRecording());
+                if (test.equals("auto")) {
+                    assertTrue(client.speakText("The answer is twenty-eight."));
+                    client.interruptSpeechAndListen();
+                    assertFalse(client.recorderStarted());
+                    assertEquals(id, token.get());
+                    release.get().accept(new JSONObject());
+                    release.get().accept(new JSONObject());
+                    String next = token.get();
+                    assertFalse(id.equals(next));
+                    assertEquals(2, java.util.Collections.frequency(events, "startLiveCapture"));
+                    client.handleSpeechEvent("liveCaptureTranscript", answer, 9);
+                    var followUp = new JSONObject().put("captureId", next);
+                    var segment = new JSONObject().put("turnId", "second").put("text", "and what");
+                    client.handleSpeechEvent("liveCaptureTranscript", followUp.put("soFar", segment), 10);
+                    assertEquals(List.of("first words", "and what"), listener.partials);
+                    assertEquals(List.of("final words"), listener.transcripts);
+                    followUp.remove("soFar");
+                    followUp.put("final", segment.put("text", "and what is twice that"));
+                    client.handleSpeechEvent("liveCaptureTranscript", followUp, 11);
+                    assertEquals(List.of("final words"), listener.transcripts);
+                    finish.get().accept(new JSONObject().put("captureId", next).put("serverClosed", true));
+                    assertEquals(List.of("final words", "and what is twice that"), listener.transcripts);
+                    client.interruptSpeechAndListen();
+                    assertFalse(client.isVoiceActivityActive());
+                }
             }
         }
     }
