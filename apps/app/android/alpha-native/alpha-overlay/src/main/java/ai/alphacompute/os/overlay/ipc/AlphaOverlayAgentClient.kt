@@ -509,15 +509,8 @@ class AlphaOverlayAgentClient internal constructor(
             )
             return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed(response.status, detail, canRetry = refused)
         }
-        if (response.status in 200..299) {
-            AlphaOverlayBrokerProtocol.parseChatResponse(response.bodyUtf8, nextSnapId)?.let {
-                return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success(it)
-            }
-        }
-        val message = AlphaOverlayBrokerProtocol.formatChatFailureMessage(response.status, response.bodyUtf8)
-        val action = AlphaOverlayBrokerProtocol.classifyChatFailureAction(response.status, response.bodyUtf8, message)
-        if (action == AlphaOverlayBrokerProtocol.ChatFailureAction.NONE) return unconfirmed(response.status)
-        return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed(response.status, message, action, canRetry = false)
+        return AlphaOverlayBrokerProtocol.decodeChatOutcome(response.bodyUtf8, response.status, nextSnapId)
+            ?: unconfirmed(response.status)
     }
 
     /**

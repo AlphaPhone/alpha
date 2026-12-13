@@ -2,6 +2,8 @@ package ai.alphacompute.os.overlay.ipc
 
 import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.ipc.AlphaSuitePolicy
+import ai.alphacompute.nativeapp.common.ipc.AssistantReplyEnvelope
+import ai.alphacompute.nativeapp.common.ipc.AssistantSendProblem
 import ai.alphacompute.nativeapp.common.ipc.NotificationDigestPolicy
 import ai.alphacompute.nativeapp.common.ipc.ReviewedEmail
 import ai.alphacompute.notifications.NotificationPrivacyFilter
@@ -166,6 +168,7 @@ object AlphaOverlayBrokerProtocol {
             val message: String,
             val action: ChatFailureAction = ChatFailureAction.NONE,
             val canRetry: Boolean = true,
+            val receipts: List<AssistToolReceipt> = emptyList(),
         ) : BrokerChatOutcome
     }
 
@@ -271,7 +274,7 @@ object AlphaOverlayBrokerProtocol {
             method = "POST",
             path = "$PATH_CONVERSATIONS/$safeId/messages",
             inlineBody = root.toString().toByteArray(StandardCharsets.UTF_8),
-            headersJson = defaultHeadersJson(),
+            headersJson = chatHeadersJson(),
         )
     }
 
@@ -340,7 +343,7 @@ object AlphaOverlayBrokerProtocol {
             method = "POST",
             path = PATH_CHAT,
             inlineBody = root.toString().toByteArray(StandardCharsets.UTF_8),
-            headersJson = defaultHeadersJson(),
+            headersJson = chatHeadersJson(),
         )
     }
 
@@ -379,71 +382,42 @@ object AlphaOverlayBrokerProtocol {
     }
 
     /** Parses a live `/api/conversations/{id}/messages` or `/api/chat` JSON payload safely. */
-    fun parseChatResponse(rawJson: String, nextSnapId: Int = 1): BrokerChatReply? = runCatching {
-        val root = JSONObject(rawJson)
-        val nestedReplyText = root.optJSONObject("reply")?.let { nested ->
-            firstNonBlank(nested.optString("fullText", ""), nested.optString("text", ""), nested.optString("content", ""))
-        }.orEmpty()
-        val rawReply = firstNonBlank(
-            root.optString("fullText", ""),
-            nestedReplyText,
-            if (root.opt("reply") is String) root.optString("reply", "") else "",
-            root.optString("text", ""),
-            root.optString("message", ""),
-            root.optString("content", ""),
-        )
-        val cleanReply = AntiSlopPolicy.stripCannedAckPrefix(rawReply)
-        val receipts = mutableListOf<AssistToolReceipt>()
-        val receiptsArray = root.optJSONArray("receipts")
-        var snapCursor = nextSnapId.coerceAtLeast(1)
-        if (receiptsArray != null) {
-            for (i in 0 until receiptsArray.length()) {
-                val item = receiptsArray.optJSONObject(i) ?: continue
-                val label = firstNonBlank(
-                    item.optString("toolLabel", ""),
-                    item.optString("title", ""),
-                    item.optString("tool", ""),
-                )
-                val detail = firstNonBlank(
-                    item.optString("detail", ""),
-                    item.optString("summary", ""),
-                )
-                if (label.isEmpty() && detail.isEmpty()) continue
-                val tier = parseLadderTier(
-                    firstNonBlank(item.optString("tier", ""), item.optString("executionTier", "")),
-                )
-                val snapId = item.optInt("readbackSnapId", snapCursor).coerceAtLeast(1)
-                snapCursor = maxOf(snapCursor, snapId) + 1
-                receipts += AssistToolReceipt(
-                    id = item.optString("id", "").ifBlank { "r-$snapId" },
-                    tier = tier,
-                    toolLabel = label.ifEmpty { tier.displayName },
-                    detail = detail,
-                    readbackSnapId = snapId,
-                    verified = item.opt("verified") == true && item.optInt("readbackSnapId", 0) > 0,
-                )
-            }
+    fun parseChatResponse(rawJson: String, nextSnapId: Int = 1): BrokerChatReply? =
+        (decodeChatOutcome(rawJson, 200, nextSnapId) as? BrokerChatOutcome.Success)?.reply
+
+    internal fun decodeChatOutcome(rawJson: String, status: Int, nextSnapId: Int): BrokerChatOutcome? = runCatching {
+        val envelope = AssistantReplyEnvelope(rawJson, status)
+        val problem = envelope.problem
+        var snapCursor = nextSnapId.coerceIn(1, Int.MAX_VALUE - 1)
+        val receipts = envelope.receipts(onlyVerified = problem != null).map { item ->
+            val tier = parseLadderTier(item.tier.orEmpty())
+            val snapId = item.readback ?: snapCursor
+            snapCursor = (maxOf(snapCursor, snapId) + 1).coerceAtMost(Int.MAX_VALUE - 1)
+            AssistToolReceipt(
+                id = item.id ?: "r-$snapId",
+                tier = tier,
+                toolLabel = item.title.ifEmpty { tier.displayName },
+                detail = item.summary,
+                readbackSnapId = snapId,
+                verified = item.verified,
+            )
         }
-        if (receipts.isEmpty()) {
-            val toolTitle = firstNonBlank(root.optString("toolTitle", ""), root.optString("actionTitle", ""))
-            val toolSummary = firstNonBlank(root.optString("toolSummary", ""), root.optString("actionSummary", ""))
-            if (toolTitle.isNotEmpty() || toolSummary.isNotEmpty()) {
-                val tier = parseLadderTier(
-                    firstNonBlank(root.optString("executionTier", ""), root.optString("tier", "")),
-                )
-                val snapId = root.optInt("readbackSnapId", snapCursor).coerceAtLeast(1)
-                receipts += AssistToolReceipt(
-                    id = "r-$snapId",
-                    tier = tier,
-                    toolLabel = toolTitle.ifEmpty { tier.displayName },
-                    detail = toolSummary,
-                    readbackSnapId = snapId,
-                    verified = root.opt("verified") == true && root.optInt("readbackSnapId", 0) > 0,
-                )
+        if (problem != null) {
+            val (message, action) = when (problem) {
+                AssistantSendProblem.SIGN_IN -> problem.explanation to ChatFailureAction.OPEN_SETTINGS_ACCOUNT
+                AssistantSendProblem.ACCOUNT -> INSUFFICIENT_CREDITS_MESSAGE to ChatFailureAction.OPEN_SETTINGS_ACCOUNT
+                AssistantSendProblem.NO_PROVIDER -> NO_AI_ENGINE_MESSAGE to ChatFailureAction.OPEN_SETTINGS_AI
+                AssistantSendProblem.CAPABILITY -> MISSING_CAPABILITY_MESSAGE to ChatFailureAction.OPEN_SETTINGS_AI
+                AssistantSendProblem.APPLIED -> problem.explanation to ChatFailureAction.NONE
+                else -> UNCONFIRMED_CHAT_MESSAGE to ChatFailureAction.NONE
             }
+            return@runCatching BrokerChatOutcome.Failed(
+                status, message, action, canRetry = false, receipts = receipts,
+            )
         }
+        val cleanReply = AntiSlopPolicy.stripCannedAckPrefix(envelope.text.orEmpty())
         if (cleanReply.isEmpty() && receipts.isEmpty()) return null
-        BrokerChatReply(text = cleanReply, receipts = receipts)
+        BrokerChatOutcome.Success(BrokerChatReply(text = cleanReply, receipts = receipts))
     }.getOrNull()
 
     /**
@@ -517,10 +491,6 @@ object AlphaOverlayBrokerProtocol {
                 EMPTY_RESPONSE_MESSAGE
             httpStatus == 502 || httpStatus == 504 ->
                 PROVIDER_ISSUE_MESSAGE
-            rawDetail.isNotEmpty() &&
-                !RAW_ERROR_TOKEN_REGEX.matches(rawDetail) &&
-                !looksLikeRawTechnicalError(rawDetail) ->
-                rawDetail
             httpStatus == 503 ->
                 "Alpha Core is starting up. Try again in a moment."
             else ->
@@ -542,17 +512,6 @@ object AlphaOverlayBrokerProtocol {
             lower.contains("dns lookup failed") ||
             lower.contains("device is offline") ||
             lower == "offline"
-    }
-
-    private fun looksLikeRawTechnicalError(raw: String): Boolean {
-        val trimmed = raw.trim()
-        return trimmed.startsWith("{") ||
-            trimmed.startsWith("[") ||
-            trimmed.contains("\n\tat ") ||
-            trimmed.contains("Exception:") ||
-            trimmed.contains("TypeError:") ||
-            trimmed.startsWith("Error:") ||
-            trimmed.startsWith("FetchError:")
     }
 
     /** Maps a settled chat error to an optional Settings recovery destination. */
@@ -1442,6 +1401,9 @@ object AlphaOverlayBrokerProtocol {
         val segment = stripped.substringAfterLast('/').trim()
         return segment.ifEmpty { rawUri }
     }
+
+    private fun chatHeadersJson(): String =
+        JSONObject(AssistantReplyEnvelope.headers).put("x-elizaos-client-id", "alpha-overlay").toString()
 
     internal fun defaultHeadersJson(): String =
         JSONObject()

@@ -232,6 +232,12 @@ pure def lawAReadyReplyWaitsAtMostTheBound(cue: Cue, navigation: bool, leftMs: i
 
 ### A failure refused before any output replaces the streamed text; any other failure is added after it
 
+A successful connection can still carry a failed turn. The standalone
+Assistant and the overlay check both the envelope and its reply before
+using any answer text. They show the reason without reading the failed
+answer aloud or repeating the request. A verified receipt for a finished
+action remains visible separately from the failure.
+
 The kinds are a refused credential, spent credits, a limit reached, a
 provider issue, a timeout, a missing capability, no provider, out of funds,
 and any other failure; a stop reads as any other. Out of funds is Cloud
