@@ -95,7 +95,12 @@ object ReminderAlarmContract {
         if (action == ReminderBannerAction.SNOOZE &&
             updated.snoozedUntilMs?.let(ReminderTimeMath::isValidSnooze) != true
         ) return
-        if (!persistence.replaceCurrentItem(saved, updated)) return
+        val committed = persistence.atomic {
+            if (!persistence.replaceCurrentItem(saved, updated)) return@atomic false
+            persistence.saveUndo(null)
+            true
+        }
+        if (!committed) return
         if (action == ReminderBannerAction.DISMISS) scheduler.cancel(saved.id) else scheduler.sync(updated, now, zone)
         if (agent == null || persistence.loadRevisions().items[saved.id] != revision) return
         val receipt = agent.syncBanner(action, saved, updated) ?: return
@@ -106,9 +111,14 @@ object ReminderAlarmContract {
     }
 
     fun complete(item: ReminderItem, now: Long, zone: ZoneId = ZoneId.systemDefault()): ReminderItem {
-        val nextDate = ReminderTimeMath.nextFutureDate(item, now, zone)
+        val next = ReminderTimeMath.nextOccurrence(item, now, zone)
+        val nextDate = next?.first
+        val due = ReminderTimeMath.dueEpochMs(item.copy(snoozedUntilMs = null), zone)
+        val history = if (due == null) item.history else
+            (item.history + ReminderCompletion(item.revision, due, now, next?.second ?: 0)).takeLast(32)
         return item.copy(
             dueDate = nextDate ?: item.dueDate,
+            history = history,
             subtasks = if (nextDate == null) item.subtasks else item.subtasks.map { it.copy(done = false) },
             completed = nextDate == null,
             completedAtMs = if (nextDate == null) now else null,

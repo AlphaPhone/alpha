@@ -626,6 +626,7 @@ public final class AlphaOverlayErrorUxTest {
 
     // spec/app/voice/index.md, "Story: Hold a spoken conversation"
     // spec/app/assistant/index.md, "Story: Ask Alpha something"
+    // spec/app/assistant/chats.md, "Story: Act on Alpha's newest answer"
     @Test
     public void queuedSpeechStaysWithItsChatAndAChoiceNeverTakesTheOwnersDraft() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
@@ -669,12 +670,18 @@ public final class AlphaOverlayErrorUxTest {
             drainFrame();
             View choice = findByContentDescription(root, "Decline");
             assertNotNull(choice);
+            assertTrue(choice.isEnabled());
             input.setText("My newer words");
+            input.setSelection(3, 8);
+            assertFalse(choice.isEnabled());
             choice.performClick();
             assertEquals("My newer words", input.getText().toString());
+            assertEquals(3, input.getSelectionStart());
+            assertEquals(8, input.getSelectionEnd());
             input.setText("");
             controller.addPendingAttachmentForTest(
                 new AlphaOverlayAttachments.AttachmentItem("one", "private.txt", "text/plain", "eA==", false));
+            assertFalse(choice.isEnabled());
             choice.performClick();
             assertEquals(1, controller.pendingAttachmentCount());
             assertFalse(controller.isTurnInFlight());
@@ -688,6 +695,8 @@ public final class AlphaOverlayErrorUxTest {
             assertTrue(choice.performClick());
             assertTrue(controller.isTurnInFlight());
             assertNotNull(findTextView(root, "No thanks"));
+            assertFalse(choice.isEnabled());
+            assertEquals("", input.getText().toString());
             controller.cancelChatClientTurnForTest();
             controller.onAssistantDone("Done", false);
             drainFrame();

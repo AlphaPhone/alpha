@@ -790,6 +790,14 @@ public final class AlphaFloatingOverlayController implements
     private TextView voiceInterimBubble;
     private TextView stopNotice;
     private final List<MessageEntry> messageEntries = new ArrayList<>();
+
+    // spec/app/assistant/chats.md, "Story: Act on Alpha's newest answer"
+    private record Question(AlphaAgentService.Session owner, String id) {}
+    private record ChoiceRow(LinearLayout view, AlphaOverlayRichText.ShareChoice choice) {}
+    private record ReplyChoices(MessageEntry entry, RetryScope scope, ComposerVisit visit, List<ChoiceRow> rows) {}
+    private record ChoiceAnswer(ReplyChoices offer, ChoiceRow row, String value, View button) {}
+    private final Set<Question> answeredQuestions = new java.util.HashSet<>();
+    private ReplyChoices replyChoices;
     private final List<AlphaOverlayAttachments.AttachmentItem> pendingAttachments = new ArrayList<>();
     private String quotedMessageText = "";
     private String editingMessageId = "";
@@ -842,8 +850,8 @@ public final class AlphaFloatingOverlayController implements
     /** Retains only the presentation token across an unavailable window. */
     private Object followingPresentation;
     private AppMode foregroundAppMode = AppMode.STANDARD;
-    private String foregroundPackage = "";
-    private String foregroundActivity = "";
+    private volatile String foregroundPackage = "";
+    private volatile String foregroundActivity = "";
     private AlphaDockLayoutPolicy.PersistedPosition customPosition = AlphaDockLayoutPolicy.PersistedPosition.DEFAULT;
     private AlphaDockLayoutPolicy.ResolvedPlacement activePlacement = AlphaDockLayoutPolicy.resolvePlacement(
         AppMode.STANDARD,
@@ -1613,7 +1621,7 @@ public final class AlphaFloatingOverlayController implements
         String underlay = service == null ? null : service.currentForegroundPackage();
         BooleanSupplier sheet = service == null ? () -> AlphaAccessibilityService.live() == null
             : captureBrokerCalendarSheet(() -> service.clearAskSheetWindow(underlay));
-        return calendarReadVisit(() -> mode != Mode.SHEET && sheet.getAsBoolean(), service, underlay);
+        return calendarReadVisit(() -> mode != Mode.SHEET && sheet.getAsBoolean(), service, underlay, null);
     }
 
     @Override public AlphaHeadlessDeviceActionClient.CalendarReadSource captureCalendarRead() {
@@ -1621,9 +1629,11 @@ public final class AlphaFloatingOverlayController implements
         if (presentation == null || mode != Mode.SHEET) return null;
         var service = AlphaAccessibilityService.live();
         String underlay = service == null ? null : service.currentForegroundPackage();
-        var visit = calendarReadVisit(() -> visibleCalendarSheet(presentation), service, underlay);
+        var calendar = residentCalendarSurface(foregroundPackage, foregroundActivity);
+        var visit = calendarReadVisit(() -> visibleCalendarSheet(presentation), service, underlay, calendar);
         if (visit == null || service == null) return visit;
-        var window = sameCalendarWindow(() -> service.clearResidentCalendarWindow(underlay));
+        var window = sameCalendarWindow(() -> service.clearResidentCalendarWindow(underlay,
+            calendar == null ? underlay : calendar.packageName(), calendar == null ? service.currentForegroundActivity() : calendar.activity()));
         BooleanSupplier available = () -> visit.availability().getAsBoolean() && window.getAsBoolean();
         try {
             if (available.getAsBoolean()) return new AlphaHeadlessDeviceActionClient.CalendarReadSource(visit.current(), available);
@@ -1646,8 +1656,20 @@ public final class AlphaFloatingOverlayController implements
         return false;
     }
 
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    record CalendarSurface(String packageName, String activity) {
+        boolean signedAndCurrent(Context context, String currentPackage, String currentActivity) {
+            return packageName.equals(currentPackage) && activity.equals(currentActivity)
+                && AlphaHeadlessViewOpenHandler.isAvailabilitySurface(context, packageName, activity);
+        }
+    }
+
+    static CalendarSurface residentCalendarSurface(String packageName, String activity) {
+        return "ai.alphacompute.native.calendar".equals(packageName) ? new CalendarSurface(packageName, activity) : null;
+    }
+
     private AlphaHeadlessDeviceActionClient.CalendarReadSource calendarReadVisit(
-        BooleanSupplier visible, AlphaAccessibilityService service, String underlay
+        BooleanSupplier visible, AlphaAccessibilityService service, String underlay, CalendarSurface calendar
     ) {
         long visit = brokerForegroundVisit.get();
         String activity = service == null ? null : service.currentForegroundActivity();
@@ -1661,7 +1683,8 @@ public final class AlphaFloatingOverlayController implements
             () -> service != null && foregroundConfirmed && underlay.equals(service.currentForegroundPackage()) &&
                 java.util.Objects.equals(activity, service.currentForegroundActivity()) &&
                 !AlphaAccessibilityService.isRecentsOrSystemUiActivity(underlay, activity) &&
-                AlphaHeadlessViewOpenHandler.isAvailabilitySurface(appContext, underlay, activity));
+                (calendar == null ? AlphaHeadlessViewOpenHandler.isAvailabilitySurface(appContext, underlay, activity)
+                    : calendar.signedAndCurrent(appContext, foregroundPackage, foregroundActivity)));
     }
 
     // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
@@ -1997,6 +2020,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void clearResidentState() {
+        answeredQuestions.clear();
         if (screenConsentHidden) AlphaScreenContextActivity.cancel();
         browserTicket = null;
         resetTicket = null;
@@ -2349,8 +2373,11 @@ public final class AlphaFloatingOverlayController implements
             }
             if (mode == Mode.SHEET && (changed || blockedTarget || shouldHide || keyguardHidden)) {
                 boolean visible = hasPackage && !shouldHide && !keyguardHidden && !recentsOrSysUi;
-                boolean repeated = visible && blockedTarget && !changed && !cleanAct.isEmpty()
-                    && cleanAct.equals(previousActivity);
+                // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+                boolean unnamedAssistant = cleanAct.isEmpty() && assistantHidden && sheetOverAssistant
+                    && coreAssistVisit != null && coreAssistVisit.localAssistant();
+                boolean repeated = visible && blockedTarget && !changed && !previousActivity.isEmpty()
+                    && (cleanAct.equals(previousActivity) || unnamedAssistant);
                 changeUnderlyingScreen(effectivePkg, blockedTarget, visible && !assistantHidden, repeated);
             }
             if (recentsOrSysUi) {
@@ -3650,6 +3677,7 @@ public final class AlphaFloatingOverlayController implements
         pendingScreenReview = request.choose();
         pendingReviewId = request.reviewId();
         pendingScreenReviewRequiresCoreVisit = request.requireCoreVisit();
+        updateReplyChoices();
         recordPresentedReviewId(request.reviewId());
         Context ctx = messagesList.getContext();
         LinearLayout card = new LinearLayout(ctx);
@@ -3801,6 +3829,7 @@ public final class AlphaFloatingOverlayController implements
         queuedReviews.clear();
         Consumer<Boolean> choose = clearReviewCard();
         pendingScreenReviewRequiresCoreVisit = false;
+        updateReplyChoices();
         if (choose != null) choose.accept(null);
         for (ReviewRequest request : dropped) request.choose().accept(null);
         dismissStandaloneReviewCards();
@@ -4092,6 +4121,7 @@ public final class AlphaFloatingOverlayController implements
         String finishedReviewId = pendingReviewId;
         Consumer<Boolean> choose = clearReviewCard();
         pendingScreenReviewRequiresCoreVisit = false;
+        updateReplyChoices();
         if (finishedReviewId != null) {
             previouslyPresentedReviewIds.remove(finishedReviewId);
         }
@@ -4327,6 +4357,7 @@ public final class AlphaFloatingOverlayController implements
                 || (!isRootVisible() && externalScreenReveal == null) || !consent.sourceCurrent().getAsBoolean()) return;
             clearLeasePrompt();
             pendingLease = consent;
+            updateReplyChoices();
             Object presentation = sheetPresentation;
             String label = appLabel == null || appLabel.isBlank() ? consent.request().packageName() : appLabel;
             String detail = "Alpha up to 6 steps in " + label + " for 1 minute";
@@ -4380,7 +4411,10 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void clearLeasePrompt() {
-        pendingLease = null;
+        if (pendingLease != null) {
+            pendingLease = null;
+            updateReplyChoices();
+        }
         approvingLease = false;
         if (leaseBar != null) leaseBar.setVisibility(View.GONE);
         if (leasePromptText != null) leasePromptText.setText("");
@@ -4394,6 +4428,7 @@ public final class AlphaFloatingOverlayController implements
             String target = label == null || label.isBlank() ? (packageName == null ? "" : packageName) : label;
             if (!active || !controlActive || !target.equals(controlAppLabel)) controlStopOutcome = null;
             controlActive = active;
+            updateReplyChoices();
             controlUsedOps = usedOps;
             controlMaxOps = maxOps;
             controlAppLabel = target;
@@ -4417,6 +4452,7 @@ public final class AlphaFloatingOverlayController implements
             controlStopOutcome = outcome;
             if (outcome == AlphaOverlayChatClient.ControlStopOutcome.STOPPED) {
                 controlActive = false;
+                updateReplyChoices();
                 if (mode == Mode.CONTROL_ACTIVE) {
                     setMode(restingMode());
                     return;
@@ -4731,6 +4767,7 @@ public final class AlphaFloatingOverlayController implements
         activeTurnDraft = null;
         voiceInterimBubble = null;
         voicePreview = null;
+        retireReplyChoices();
         messageEntries.clear();
         expandedActionsMessageId = "";
         readingAloudMessageId = "";
@@ -6745,6 +6782,7 @@ public final class AlphaFloatingOverlayController implements
         activeAssistantEntry = null;
         typedTurn = null;
         activeTurnDraft = null;
+        retireReplyChoices();
         messageEntries.clear();
         stopNotice = null;
         if (messagesList != null) {
@@ -7840,6 +7878,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void updateComposerActionButton() {
+        updateReplyChoices();
         if (recoveredDraft != null && inputField != null && inputField.length() == 0 && pendingAttachments.isEmpty()
             && quotedMessageText.isEmpty() && editingMessageId.isEmpty()) recoveredDraft = null;
         if (sendButton == null) return;
@@ -7932,6 +7971,7 @@ public final class AlphaFloatingOverlayController implements
         if (composerBar == null || sheetVoiceBar == null) return;
         boolean hidden = sheetVoiceBar.getVisibility() == View.VISIBLE || (compactKeyboard && isSheetSearchOpen());
         composerBar.setVisibility(hidden ? View.GONE : View.VISIBLE);
+        updateReplyChoices();
     }
 
     private void updateSheetComposerMode() {
@@ -8463,6 +8503,7 @@ public final class AlphaFloatingOverlayController implements
 
     private void renderQuoteEditBar() {
         composerRevision++;
+        updateReplyChoices();
         if (!quotedMessageText.isEmpty() || !editingMessageId.isEmpty()) stopFollowingScreen();
         if (quoteEditBar == null || quoteEditLabel == null) return;
         if (!editingMessageId.isEmpty()) {
@@ -8581,7 +8622,11 @@ public final class AlphaFloatingOverlayController implements
 
     // spec/app/assistant/composer.md, "Story: Write in the conversation showing"
     private void submitCurrentInput(Submission source) {
-        if (screenshotRequest != null) return;
+        submitCurrentInput(source, null);
+    }
+
+    private void submitCurrentInput(Submission source, ChoiceAnswer answer) {
+        if (screenshotRequest != null || (answer != null && !canAnswer(answer))) return;
         boolean speakReply = source == Submission.SPOKEN;
         if (inputField == null || turnInFlight) return;
         RetryScope recovered = recoveredDraft;
@@ -8589,7 +8634,8 @@ public final class AlphaFloatingOverlayController implements
             Toast.makeText(appContext, "This draft is no longer in its original session. Clear it before sending.", Toast.LENGTH_SHORT).show();
             return;
         }
-        String request = inputField.getText() == null ? "" : inputField.getText().toString();
+        String request = answer != null ? answer.value()
+            : inputField.getText() == null ? "" : inputField.getText().toString();
         String text = request.trim();
         if (text.isEmpty() && pendingAttachments.isEmpty()) return;
         boolean typed = source == Submission.TYPED && pendingAttachments.isEmpty();
@@ -8610,6 +8656,10 @@ public final class AlphaFloatingOverlayController implements
         closeAttachMediaSheet();
         closeExpandedMessageActions();
         clearVoiceInterimBubble();
+        if (answer != null) {
+            dispatchTurnSubmission(text, source, "", List.of(), answer.offer().scope(), answer);
+            return;
+        }
 
         List<AlphaOverlayAttachments.AttachmentItem> sentAttachments = List.copyOf(pendingAttachments);
         String sentQuote = quotedMessageText;
@@ -8624,7 +8674,7 @@ public final class AlphaFloatingOverlayController implements
             rewindMessagesFromEditTarget(editTargetId);
         }
         inputField.setText("");
-        dispatchTurnSubmission(text, source, sentQuote, sentAttachments, recovered);
+        dispatchTurnSubmission(text, source, sentQuote, sentAttachments, recovered, null);
     }
 
     BooleanSupplier currentAssistConsent(AlphaVoiceInteractionSession.CoreAssistVisit visit) {
@@ -8638,14 +8688,19 @@ public final class AlphaFloatingOverlayController implements
         Submission source,
         String sentQuote,
         List<AlphaOverlayAttachments.AttachmentItem> sentAttachments,
-        RetryScope recovered
+        RetryScope expected,
+        ChoiceAnswer answer
     ) {
         clearErrorRecoveryPills();
         uiTurnEpoch.incrementAndGet();
         clearLeasePrompt();
         pruneAbandonedLocalReviewCards();
         var sent = retryScope();
-        if (recovered != null && !recovered.equals(sent)) return;
+        if (expected != null && !expected.equals(sent)) return;
+        if (answer != null) {
+            if (!canAnswer(answer) || !answeredQuestions.add(new Question(sent.owner(), answer.row().choice().question()))) return;
+            stopFollowingScreen();
+        }
         turnInFlight = true;
         typedTurn = null;
         completedTypedChat = null;
@@ -9039,6 +9094,8 @@ public final class AlphaFloatingOverlayController implements
         }
 
         MessageEntry entry = new MessageEntry(id, user, safeText, wrapper, bubble, uiTurnEpoch.get());
+        retireReplyChoices();
+        messageEntries.add(entry);
         if (!user) {
             entry.hasReplyText = !thinking && !safeText.isEmpty();
             LinearLayout progressContainer = new LinearLayout(ctx);
@@ -9082,8 +9139,8 @@ public final class AlphaFloatingOverlayController implements
             bubble.setOnLongClickListener(longListener);
         }
 
-        messageEntries.add(entry);
         messagesList.addView(wrapper, wrapperLp);
+        if (replyChoices != null && replyChoices.entry() == entry) updateReplyChoices();
         return entry;
     }
 
@@ -9175,6 +9232,7 @@ public final class AlphaFloatingOverlayController implements
         entry.bubble.setVisibility(formatted.length() == 0 && hasCardsOrChoices ? View.GONE : View.VISIBLE);
 
         if (entry.cardsContainer == null) return;
+        if (replyChoices != null && replyChoices.entry() == entry) retireReplyChoices();
         entry.cardsContainer.removeAllViews();
         if (!hasCardsOrChoices) {
             entry.cardsContainer.setVisibility(View.GONE);
@@ -9192,8 +9250,11 @@ public final class AlphaFloatingOverlayController implements
             entry.cardsContainer.addView(cardView, cardLp);
             addedCount++;
         }
-        for (int i = 0; i < parsed.choices().size(); i++) {
-            View choiceRow = buildShareChoiceRow(ctx, parsed.choices().get(i));
+        List<ChoiceRow> rows = parsed.choices().isEmpty() ? List.of() : new ArrayList<>();
+        for (var choice : parsed.choices()) {
+            LinearLayout choiceRow = new LinearLayout(ctx);
+            choiceRow.setOrientation(LinearLayout.VERTICAL);
+            rows.add(new ChoiceRow(choiceRow, choice));
             LinearLayout.LayoutParams choiceLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -9203,14 +9264,83 @@ public final class AlphaFloatingOverlayController implements
             addedCount++;
         }
         entry.cardsContainer.setVisibility(View.VISIBLE);
+        if (!rows.isEmpty()) bindReplyChoices(entry, streaming ? null : retryScope(), rows);
     }
 
-    // spec/app/assistant/index.md, "Story: Ask Alpha something"
-    private View buildShareChoiceRow(Context ctx, AlphaOverlayRichText.ShareChoice choice) {
-        var offered = retryScope();
-        LinearLayout row = new LinearLayout(ctx);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
+    // spec/app/assistant/chats.md, "Story: Act on Alpha's newest answer"
+    private boolean newestReply(MessageEntry entry) {
+        return !messageEntries.isEmpty() && messageEntries.get(messageEntries.size() - 1) == entry
+            && !entry.user && entry.hasReplyText && !entry.isErrorNotice;
+    }
+
+    private void bindReplyChoices(MessageEntry entry, RetryScope scope, List<ChoiceRow> rows) {
+        var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
+        var offer = new ReplyChoices(entry, scope, visit, rows);
+        if (newestReply(entry)) {
+            retireReplyChoices();
+            if (scope != null && scope.owner() != null) replyChoices = offer;
+        }
+        for (var row : rows) {
+            row.view().removeAllViews();
+            buildShareChoiceRow(row, offer);
+        }
+        updateReplyChoices();
+    }
+
+    private void retireReplyChoices() {
+        if (replyChoices == null) return;
+        for (var row : replyChoices.rows()) {
+            for (int i = 0; i < row.view().getChildCount(); i++) {
+                View button = row.view().getChildAt(i);
+                button.setEnabled(false);
+                button.setAlpha(0.45f);
+                button.setOnClickListener(null);
+            }
+        }
+        replyChoices = null;
+    }
+
+    private boolean choicesAvailable(ReplyChoices offer) {
+        return offer == replyChoices && newestReply(offer.entry()) && offer.entry().container.getParent() == messagesList
+            && !composerBusy() && !controlActive && queuedReviews.isEmpty()
+            && !protectedForeground && !sheetDismissing && !systemOverlayHidden && externalScreenReveal == null && isRootVisible()
+            && currentComposer(offer.visit()) && offer.scope().equals(retryScope());
+    }
+
+    private boolean unanswered(ReplyChoices offer, String id) {
+        return !id.isEmpty() && !answeredQuestions.contains(new Question(offer.scope().owner(), id));
+    }
+
+    private boolean canAnswer(ChoiceAnswer answer) {
+        return choicesAvailable(answer.offer()) && unanswered(answer.offer(), answer.row().choice().question())
+            && answer.button().getParent() == answer.row().view()
+            && answer.row().view().getParent() == answer.offer().entry().cardsContainer
+            && activeComposerSource(answer.button()) && currentComposerControl(answer.offer().visit(), answer.button());
+    }
+
+    private void updateReplyChoices() {
+        var offer = replyChoices;
+        if (offer == null) return;
+        if (!newestReply(offer.entry())) {
+            retireReplyChoices();
+            return;
+        }
+        boolean ready = choicesAvailable(offer);
+        for (var row : offer.rows()) {
+            boolean enabled = ready && unanswered(offer, row.choice().question()) && shownOnSheet(row.view());
+            for (int i = 0; i < row.view().getChildCount(); i++) {
+                View button = row.view().getChildAt(i);
+                button.setEnabled(enabled);
+                button.setAlpha(enabled ? 1f : 0.45f);
+            }
+        }
+    }
+
+    // spec/app/assistant/reply.md, "Story: Read a reply with its cards"
+    private void buildShareChoiceRow(ChoiceRow group, ReplyChoices offer) {
+        var row = group.view();
+        var choice = group.choice();
+        Context ctx = row.getContext();
         List<AlphaOverlayRichText.ChoiceOption> options = choice.options();
         for (int i = 0; i < options.size(); i++) {
             AlphaOverlayRichText.ChoiceOption opt = options.get(i);
@@ -9226,30 +9356,20 @@ public final class AlphaFloatingOverlayController implements
             btn.setBackground(primary
                 ? roundedRect(activePalette.alphaBlue(), 0, 0, dp(18))
                 : roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(18)));
-            btn.setClickable(true);
-            btn.setOnClickListener(v -> {
-                var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
-                if (offered == null || !activeComposerSource(v) || !currentComposerControl(visit, v)
-                    || !offered.equals(retryScope())) return;
-                if (composerBusy()) {
-                    Toast.makeText(appContext, "Finish or clear your current draft first.", Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                long revision = composerRevision;
-                inputField.setText(opt.value());
-                if (revision + 1 == composerRevision && currentComposerControl(visit, v) && !hasPendingComposerWork()
-                    && offered.equals(retryScope()) && TextUtils.equals(inputField.getText(), opt.value())) {
-                    submitCurrentInput(Submission.SUGGESTED);
-                }
-            });
+            btn.setMinHeight(dp(48));
+            btn.setEnabled(false);
+            btn.setAlpha(0.45f);
+            if (offer == replyChoices && !choice.question().isEmpty()) {
+                btn.setOnClickListener(v -> submitCurrentInput(Submission.SUGGESTED,
+                    new ChoiceAnswer(offer, group, opt.value(), v)));
+            }
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             );
-            if (i > 0) lp.setMarginStart(dp(8));
+            if (i > 0) lp.topMargin = dp(8);
             row.addView(btn, lp);
         }
-        return row;
     }
 
     private View buildStructuredCardView(Context ctx, AlphaOverlayRichText.CardSpec card, MessageEntry entry) {
@@ -9680,6 +9800,9 @@ public final class AlphaFloatingOverlayController implements
             updateComposerActionButton();
         }
         sheetPresentation = next == Mode.SHEET ? new Object() : null;
+        if (next == Mode.SHEET && replyChoices != null) {
+            bindReplyChoices(replyChoices.entry(), replyChoices.scope(), replyChoices.rows());
+        }
         if (inferenceNotice != null) {
             if (next == Mode.SHEET) inferenceNotice.open();
             else inferenceNotice.close();
@@ -10478,6 +10601,7 @@ public final class AlphaFloatingOverlayController implements
             if (sheetWindowRoot.getVisibility() != targetVisibility) {
                 sheetWindowRoot.setVisibility(targetVisibility);
             }
+            updateReplyChoices();
             if (hidden && rootView != null && rootView.getVisibility() != View.INVISIBLE) {
                 rootView.setVisibility(View.INVISIBLE);
             }
@@ -10492,6 +10616,7 @@ public final class AlphaFloatingOverlayController implements
         if (rootView != null && rootView.getVisibility() != targetVisibility) {
             rootView.setVisibility(targetVisibility);
         }
+        updateReplyChoices();
         if (!hidden && wasDockHidden && mode != Mode.SHEET && voiceListening && !controlActive) {
             startBreathingRingAnimator();
         }

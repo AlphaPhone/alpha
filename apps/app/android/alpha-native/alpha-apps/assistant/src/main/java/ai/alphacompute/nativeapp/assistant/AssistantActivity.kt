@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ipc.ReplyQuestions
 import ai.alphacompute.ipc.AlphaVoiceContinuation
 import ai.alphacompute.ipc.ForegroundAppBar
 import ai.alphacompute.nativeapp.common.ipc.VoiceFinalizer
@@ -103,6 +104,8 @@ internal class AssistantScreenVisit(
 }
 
 // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
+private val assistantQuestions = ReplyQuestions()
+
 internal class AssistantTask(application: Application) : AndroidViewModel(application) {
     val broker = AndroidBinderBrokerProbe(application)
     val transport: AlphaAgentTransport = ResilientAlphaAgentTransport(
@@ -267,6 +270,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             voiceBridge = voiceBridge,
             speechOutput = speechOutput,
             voiceAllowed = voiceAccess::allowed,
+            questions = assistantQuestions,
         )
         switchOwner(transport.ownerSession.value)
         task.restoreDraft(store, AlphaCrossAppIntents.isUnlocked(this))
@@ -385,8 +389,16 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                     onCancelEditing = { if (currentEditor()) store.cancelEditing() },
                     onForkFromTurn = { if (currentEditor()) store.forkConversationFromTurn(it) },
                     onToggleReadAloud = { if (currentVoice() && playback === store.playbackVisit) store.toggleReadAloud(it) },
-                    onSelectChoice = { value ->
-                        if (currentEditor()) submitActivePrompt(explicitPrompt = value, fromVoice = false)
+                    questionAvailable = { name ->
+                        visit != null && readingNotice == null && store.questionAvailable(name)
+                    },
+                    onSelectChoice = { turn, name, index ->
+                        fun currentChoice() = screenVisit.current(visit) && session === owner && isCurrentOwner() &&
+                            !isFinishing && !isDestroyed && !requestingMic && !picker.pending &&
+                            pendingAgentOpen == null && opening?.isActive != true && store.currentScreenState() === uiState
+                        if (currentChoice()) startSend {
+                            if (currentChoice()) store.answerQuestion(uiState, turn, name, index)
+                        }
                     },
                     onRuntimeSheetOpenChange = change@{ open ->
                         if (!currentEditor()) return@change
@@ -560,13 +572,19 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private fun submitActivePrompt(explicitPrompt: String? = null, fromVoice: Boolean = false, ownerVisit: Any? = null) {
+        startSend {
+            store.submitPrompt(explicitPrompt = explicitPrompt, fromVoice = fromVoice) {
+                ownerVisit?.takeIf { screenVisit.current(it) && isCurrentOwner() && !isFinishing && !isDestroyed }
+            }
+        }
+    }
+
+    private fun startSend(send: suspend () -> Unit) {
         if (!requireOwner() || !AlphaCrossAppIntents.isUnlocked(this) || store.uiState.value.isSending || !canStartScreenThread()) return
         activeSendJob?.cancel()
         activeSendJob = lifecycleScope.launch {
             try {
-                store.submitPrompt(explicitPrompt = explicitPrompt, fromVoice = fromVoice) {
-                    ownerVisit?.takeIf { screenVisit.current(it) && isCurrentOwner() && !isFinishing && !isDestroyed }
-                }
+                send()
             } finally {
                 if (activeSendJob === coroutineContext[Job]) activeSendJob = null
             }

@@ -100,7 +100,11 @@ import ai.alphacompute.os.overlay.model.ControlLadderTier
 import ai.alphacompute.os.overlay.model.InlineApprovalRequest
 import ai.alphacompute.os.overlay.model.OverlayCardSpec
 import ai.alphacompute.os.overlay.model.OverlayRichTextParser
-import ai.alphacompute.os.overlay.model.OverlayShareChoice
+import ai.alphacompute.os.overlay.canAnswerQuestion
+import ai.alphacompute.nativeapp.common.ipc.ReplyChoice
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import ai.alphacompute.os.overlay.model.OverlayVoiceUiPhase
 import ai.alphacompute.os.overlay.model.ScreenshotAttachmentCodec
 import ai.alphacompute.os.overlay.ui.components.AlphaLucideIcons
@@ -162,7 +166,8 @@ fun AssistSheetScreen(
     onForkFromTurn: (turnId: Int, includeAssistantReply: Boolean) -> Unit = { _, _ -> },
     onReturnToOriginal: () -> Unit = {},
     onOpenCard: (OverlayCardSpec) -> Unit = {},
-    onSelectChoice: (String) -> Unit = {},
+    questionAvailable: (String) -> Boolean = { false },
+    onSelectChoice: (AssistTurn, String, Int) -> Unit = { _, _, _ -> },
     onRetryTurn: (Int) -> Unit = {},
     onOpenSettings: (AlphaOverlayBrokerProtocol.ChatFailureAction) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -520,7 +525,14 @@ fun AssistSheetScreen(
                                                 onReadAloud = onReadAloudTurn.takeIf { state.canReadAloud },
                                                 onFork = onForkFromTurn.takeIf { state.canSwitchChat && !turn.isError && !turn.isLocal && !turn.isPending },
                                                 onOpenCard = onOpenCard,
-                                                onSelectChoice = onSelectChoice,
+                                                questionAvailable = { name ->
+                                                    !searchOpen && state.turns.lastOrNull() === turn &&
+                                                        state.canAnswerQuestion && !turn.isError && !turn.isLocal &&
+                                                        !turn.pendingEmail && questionAvailable(name)
+                                                },
+                                                onSelectChoice = { name, index ->
+                                                    if (search == null) onSelectChoice(turn, name, index)
+                                                },
                                                 onRetryTurn = onRetryTurn.takeIf {
                                                     state.canSwitchChat && !state.attachSheetOpen && state.voicePartialTranscript.isEmpty()
                                                 },
@@ -1043,7 +1055,8 @@ private fun AssistTurnSection(
     onReadAloud: ((Int) -> Unit)?,
     onFork: ((turnId: Int, includeAssistantReply: Boolean) -> Unit)?,
     onOpenCard: (OverlayCardSpec) -> Unit,
-    onSelectChoice: (String) -> Unit,
+    questionAvailable: (String) -> Boolean,
+    onSelectChoice: (String, Int) -> Unit,
     onRetryTurn: ((Int) -> Unit)?,
     onOpenSettings: (AlphaOverlayBrokerProtocol.ChatFailureAction) -> Unit,
     modifier: Modifier = Modifier,
@@ -1193,9 +1206,7 @@ private fun AssistTurnSection(
                     linkColor = tokens.alphaBlue,
                 )
             }
-            val cleanAssistantText = remember(parsedReply, turn.answer) {
-                parsedReply.plainText.ifBlank { parsedReply.spokenText.ifBlank { turn.answer } }
-            }
+            val cleanAssistantText = parsedReply.plainText.ifBlank { parsedReply.spokenText }
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.Start,
@@ -1316,17 +1327,18 @@ private fun AssistTurnSection(
                     }
                 }
 
-                if (parsedReply.choices.isNotEmpty()) {
+                val choices = parsedReply.choices.filter { questionAvailable(it.name) }
+                if (choices.isNotEmpty()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(start = 30.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        parsedReply.choices.forEach { choice ->
+                        choices.forEach { choice ->
                             OverlayShareChoiceRow(
                                 choice = choice,
-                                onSelect = onSelectChoice,
+                                onSelect = { index -> onSelectChoice(choice.name, index) },
                             )
                         }
                     }
@@ -1444,19 +1456,21 @@ private fun OverlayStructuredCardView(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OverlayShareChoiceRow(
-    choice: OverlayShareChoice,
-    onSelect: (String) -> Unit,
+    choice: ReplyChoice,
+    onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalAlphaOverlayDockTokens.current
-    Row(
+    FlowRow(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         choice.options.forEachIndexed { index, option ->
+            var position by remember(choice, index) { mutableStateOf<LayoutCoordinates?>(null) }
             val primary = index == 0
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -1464,7 +1478,15 @@ private fun OverlayShareChoiceRow(
                 border = if (primary) null else BorderStroke(width = 1.dp, color = tokens.border),
                 modifier = Modifier
                     .clip(RoundedCornerShape(18.dp))
-                    .clickable(role = Role.Button) { onSelect(option.value) },
+                    .heightIn(min = 48.dp)
+                    .onGloballyPositioned { position = it }
+                    .clickable(role = Role.Button) {
+                        val here = position?.takeIf { it.isAttached } ?: return@clickable
+                        val bounds = here.boundsInWindow()
+                        if (!bounds.isEmpty && bounds.width + 1f >= here.size.width && bounds.height + 1f >= here.size.height) {
+                            onSelect(index)
+                        }
+                    },
             ) {
                 Text(
                     text = option.label,

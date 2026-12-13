@@ -71,6 +71,8 @@ internal class RemindersTask(application: Application) : AndroidViewModel(applic
             alarmScheduler = AndroidReminderAlarmScheduler(getApplication<Application>(), source?.ownerScope),
             ownerScope = source?.ownerScope,
             scheduleOnCreate = scheduleOnCreate,
+            epoch = source?.resident?.epoch,
+            elapsedProvider = android.os.SystemClock::elapsedRealtime,
             sourceCurrent = { scope.isActive && (source == null || source === probe.alertSession.value) },
         )
 
@@ -298,6 +300,8 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                 onToggleSubtask = { id, subId -> sessionScope.launch { store.toggleSubtask(id, subId) } },
                 onDelete = { id -> sessionScope.launch { store.deleteReminder(id) } },
                 onUndoDelete = { sessionScope.launch { store.undoDelete() } },
+                onUndoCompletion = { offer -> sessionScope.launch { store.undoCompletion(offer) } },
+                onExpireCompletion = store::expireCompletion,
                 onDismissUndoDelete = store::dismissUndoDelete,
                 onOpenListEditor = store::openListEditor,
                 onCloseListEditor = store::closeListEditor,

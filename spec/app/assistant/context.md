@@ -904,11 +904,22 @@ kind of review. The owner sees the exact first and last name. An edit or a
 retired form ends that approval. The receipt comes from Contacts' pending
 write and the address book's answer to it.
 The Files naming cards can offer their name field and cancellation.
-Confirming a rename is consequential. In native Files the **Search files**
+In native Files the **Rename** dialog opened from a listing offers only
+**Name** and **Cancel**, both after review. No name or path accompanies
+the controls. A draft opened from a preview offers nothing. Confirming
+the rename stays with the owner. In native Files the **Search files**
 button opens a field of the same name. **Filter files** in Files tools
 reaches that field too. Only the open field accepts a fill. **Clear
 filter** empties it, and **Close filter** returns to the listing. These
-controls share no query or result names. The thin Files tools menu can
+controls share no query or result names. In a native folder the visible
+**Internal storage** breadcrumb returns to the root. **Open breadcrumb in
+position N** opens the corresponding ancestor, counting the root as one.
+Only fully visible buttons in the settled trail are offered. The current
+folder has no button. The offer omits folder names and paths. Changing
+the listing or scrolling the button out of view retires it. A press
+clears the filter and succeeds once that ancestor's listing is drawn
+in the same visit.
+The thin Files tools menu can
 open Filter files for the folder or category it shows. The resulting
 form offers the Filter field, Apply filter and Close filter controls. Its offer follows
 the same listing and draft, and carries no query, folder or result names.
@@ -1723,7 +1734,11 @@ happens. While Ask Alpha stands at full height over the view, where no tap
 of the owner's reaches the control either, the phone lowers Ask Alpha to its sheet, as
 Back does, once it has found the control and that it may run, then finds
 it again and presses or fills it; a step that may not run leaves Ask Alpha
-where it stands. A fill of a closed chooser uses its own selection handler for one
+where it stands. When the owner explicitly asks to press a uniquely named,
+visible closed chooser in the launcher, that turn offers its trigger as a
+button. The press opens the same chooser's dialog in front without changing
+the choice. A read still describes the field and its selection.
+A fill of a closed chooser uses its own selection handler for one
 unique, enabled option by its displayed name. The phone checks the value
 drawn by the same chooser before reporting the selection applied.
 

@@ -1,25 +1,10 @@
-import { pathToFileURL } from "node:url";
-import { type Browser, chromium } from "playwright";
-import { afterAll, beforeAll, expect, it, onTestFinished } from "vitest";
+import { expect, it } from "vitest";
+import { prototypePages } from "./prototype-page.ts";
 
-let browser: Browser;
-beforeAll(async () => { browser = await chromium.launch(); });
-afterAll(async () => { await browser?.close(); });
+const openPage = prototypePages();
 
 async function clock(build = "native") {
-  const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
-  const errors: string[] = [];
-  page.on("pageerror", error => errors.push(error.message));
-  onTestFinished(async () => {
-    await page.close();
-    expect(errors).toEqual([]);
-  });
-  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
-  await page.clock.pauseAt(new Date("2026-01-01T01:00:00Z"));
-  const url = pathToFileURL(import.meta.dirname + "/../../../prototype/apps.html");
-  url.searchParams.set("build", build);
-  url.hash = "clock";
-  await page.goto(url.href);
+  const page = await openPage("apps.html", build, "clock");
   const phone = page.getByRole("main");
   const control = (id: string) => phone.locator(`[data-proto-id="${id}"]`);
   const ring = phone.getByRole("alertdialog");

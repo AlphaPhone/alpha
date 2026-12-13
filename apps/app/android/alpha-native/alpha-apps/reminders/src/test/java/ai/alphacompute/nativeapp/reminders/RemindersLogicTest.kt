@@ -250,6 +250,146 @@ class RemindersLogicTest {
         return BrokerResponseFrame(request.callId, 200, body)
     }
 
+    // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
+    @Test
+    fun calendarSnoozesOnlyTheAcknowledgedRevisionAndArmsAfterCommit() = runTest {
+        val until = fixedNowMs + 600_000L
+        val disk = bannerDisk()
+        val other = banner.copy(id = "same-title", notifiedAtMs = null)
+        disk.upsertItem(other)
+        val next = banner.copy(revision = 5, notifiedAtMs = null, snoozedUntilMs = until, updatedAtMs = fixedNowMs + 1)
+        var armed = 0
+        val scheduler = object : ReminderAlarmScheduler {
+            override fun schedule(item: ReminderItem, triggerAtMs: Long) {
+                assertEquals(next, disk.loadItems().single { it.id == banner.id })
+                assertEquals(next, item)
+                assertEquals(5, disk.loadRevisions().items[item.id])
+                assertEquals(until, triggerAtMs)
+                armed++
+            }
+            override fun cancel(itemId: String) = throw AssertionError(itemId)
+        }
+        val probe = FakeRemindersProbe { request ->
+            assertEquals(0, armed)
+            assertEquals(banner, disk.loadItems().single { it.id == banner.id })
+            assertEquals("POST", request.method)
+            assertEquals(RemindersApiRoutes.snooze(banner.id), request.path)
+            assertTrue(request.bodyJson.orEmpty().contains(""""expectedRevision":4"""))
+            assertTrue(request.bodyJson.orEmpty().contains(""""untilMs":$until"""))
+            bannerReply(request, next)
+        }
+        suspend fun send() = snoozeFromCalendar(banner.id, 4, until, disk, RemindersAgentClient(probe), scheduler, { fixedNowMs }, { true })
+        assertTrue(send())
+        assertFalse(send())
+        assertEquals(1, armed)
+        assertEquals(1, probe.requests.size)
+        assertEquals(other, disk.loadItems().single { it.id == other.id })
+        assertEquals(until, newStore(disk).uiState.value.items.single { it.id == banner.id }.snoozedUntilMs)
+    }
+
+    // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
+    @Test
+    fun firstCalendarSnoozeImportsJustTheConfirmedScheduledRowAndNeverResurrectsADelete() = runTest {
+        val until = fixedNowMs + 600_000L
+        val scheduled = banner.copy(listId = "work", dueMinute = 945, notifiedAtMs = null, alertMinutes = 15)
+        val next = scheduled.copy(revision = 5, snoozedUntilMs = until, updatedAtMs = fixedNowMs)
+        val other = scheduled.copy(id = "other")
+        val row = RemindersJsonCodec.encodeRestoreBody(scheduled).substringAfter(':').dropLast(1)
+        val extra = RemindersJsonCodec.encodeRestoreBody(other).substringAfter(':').dropLast(1)
+        val snapshot = """{"version":2,"updatedAtMs":$fixedNowMs,"lists":[{"id":"work","name":"Work"}],"items":[$row,$extra]}"""
+        for (outcome in listOf("saved", "partial", "deleted", "declined", "edited")) {
+            val disk = InMemoryRemindersPersistence()
+            if (outcome == "deleted") disk.commitSnapshot(emptyList(), emptyList(), ReminderRevisions(2, mapOf(banner.id to 4)))
+            val offline = other.copy(title = "Offline")
+            disk.upsertItem(offline)
+            val scheduler = RecordingAlarmScheduler()
+            val probe = FakeRemindersProbe { request ->
+                assertTrue(scheduler.scheduled.isEmpty())
+                if (request.method == "GET") {
+                    assertEquals(RemindersApiRoutes.BASE, request.path)
+                    if (outcome == "edited") disk.upsertItem(scheduled.copy(title = "Local"))
+                    BrokerResponseFrame(request.callId, if (outcome == "partial") 206 else 200, snapshot)
+                } else {
+                    assertEquals("POST", request.method)
+                    if (outcome == "declined") null else bannerReply(request, next)
+                }
+            }
+            val result = snoozeFromCalendar(banner.id, 4, until, disk, RemindersAgentClient(probe), scheduler, { fixedNowMs }, { true })
+            assertEquals(outcome == "saved", result)
+            assertEquals(offline, disk.loadItems().single { it.id == offline.id })
+            if (result) {
+                assertEquals(next, disk.loadItems().single { it.id == next.id })
+                assertEquals(mapOf(next.id to 5), disk.loadRevisions().items)
+                assertEquals("Work", disk.loadLists().single { it.id == "work" }.name)
+                assertEquals(mapOf(next.id to until), scheduler.scheduled)
+            } else {
+                assertTrue(scheduler.scheduled.isEmpty())
+                assertTrue(disk.loadItems().none { it.snoozedUntilMs != null })
+            }
+            assertEquals(if (outcome == "saved" || outcome == "declined") 1 else 0, probe.requests.count { it.method == "POST" })
+        }
+    }
+
+    // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
+    @Test
+    fun calendarRefusesUnacknowledgedIneligibleAndStaleSelectionsWithoutSending() = runTest {
+        val probe = FakeRemindersProbe()
+        val scheduler = RecordingAlarmScheduler()
+        for (item in listOf(
+            banner.copy(revision = 5), banner.copy(completed = true), banner.copy(alertMinutes = null),
+            banner.copy(dueDate = null), banner.copy(notifiedAtMs = fixedNowMs + 600_000L),
+        )) {
+            val disk = bannerDisk().apply { upsertItem(item) }
+            assertFalse(snoozeFromCalendar(item.id, item.revision, fixedNowMs + 600_000L, disk, RemindersAgentClient(probe), scheduler, { fixedNowMs }, { true }))
+        }
+        assertFalse(snoozeFromCalendar(banner.id, 3, fixedNowMs + 600_000L, bannerDisk(), RemindersAgentClient(probe), scheduler, { fixedNowMs }, { true }))
+        assertTrue(probe.requests.isEmpty())
+        assertTrue(scheduler.scheduled.isEmpty())
+    }
+
+    // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
+    @Test
+    fun lateOrMismatchedCalendarReceiptsNeverRearmOrReplaceAnotherEdit() = runTest {
+        val until = fixedNowMs + 600_000L
+        val next = banner.copy(revision = 5, snoozedUntilMs = until, notifiedAtMs = null)
+        val edited = banner.copy(title = "Changed", revision = 5)
+        for (outcome in listOf("owner", "edit", "expired", "partial", "revision", "fraction", "missing", "day", "snooze", "refused", "persistence")) {
+            val backing = bannerDisk()
+            val disk = object : RemindersPersistence by backing {
+                override fun replaceCurrentItem(before: ReminderItem, after: ReminderItem, confirmedVersion: Int?) =
+                    outcome != "persistence" && backing.replaceCurrentItem(before, after, confirmedVersion)
+            }
+            var active = true
+            var clock = fixedNowMs
+            val scheduler = RecordingAlarmScheduler()
+            val probe = FakeRemindersProbe { request ->
+                when (outcome) {
+                    "owner" -> active = false
+                    "edit" -> disk.upsertItem(edited)
+                    "expired" -> clock = until
+                }
+                when (outcome) {
+                    "partial" -> bannerReply(request, next).copy(status = 206)
+                    "revision" -> bannerReply(request, next.copy(revision = 6))
+                    "fraction", "missing" -> bannerReply(request, next).let {
+                        val raw = if (outcome == "fraction") it.bodyJson.replace("\"revision\":5", "\"revision\":5.5")
+                            else it.bodyJson.replace("\"completed\":false,", "")
+                        it.copy(bodyJson = raw)
+                    }
+                    "day" -> bannerReply(request, next.copy(dueDate = "2026-12-09"))
+                    "snooze" -> bannerReply(request, next.copy(snoozedUntilMs = until + 1))
+                    "refused" -> BrokerResponseFrame(request.callId, 409, "{}")
+                    else -> bannerReply(request, next)
+                }
+            }
+            assertFalse(snoozeFromCalendar(banner.id, 4, until, disk, RemindersAgentClient(probe), scheduler, { clock }, { active }))
+            assertEquals(1, probe.requests.size)
+            assertEquals(if (outcome == "edit") edited else banner, disk.loadItems().single())
+            assertTrue(scheduler.scheduled.isEmpty())
+            assertTrue(scheduler.cancelled.isEmpty())
+        }
+    }
+
     // spec/app/reminders/index.md, "Completing a reminder holds a five-second Undo snapshot and advances a repeating reminder to its next due day"
     @Test
     fun missedDatesUseEachClampedDayAndSkipOnlyElapsedAlertInstants() {
@@ -285,7 +425,7 @@ class RemindersLogicTest {
         )
         val disk = bannerDisk().apply { upsertItem(original) }
         val scheduler = RecordingAlarmScheduler()
-        val probe = FakeRemindersProbe()
+        val probe = FakeRemindersProbe { request -> bannerReply(request, disk.loadItems().single()) }
         val store = RemindersStore(disk, RemindersAgentClient(probe), scheduler, { now }, { zone })
         assertTrue(store.toggleComplete(original.id))
         assertTrue(probe.requests.single().bodyJson.orEmpty().contains(""""expectedRevision":4"""))
@@ -368,6 +508,127 @@ class RemindersLogicTest {
             assertEquals(disk.loadItems(), store.uiState.value.items)
             assertEquals(cancellations, scheduler.cancelled)
             assertTrue(probe.requests.isEmpty())
+        }
+    }
+
+    // spec/app/reminders/index.md, "Completing a reminder holds a five-second Undo snapshot and advances a repeating reminder to its next due day"
+    @Test
+    fun historyKeepsDueInstantsSeparateFromSnoozeAndCountsSkippedWeekdaysAndMonths() {
+        val old = banner.copy(
+            dueDate = "2026-12-04", recurrence = ReminderRecurrence.WEEKDAYS, snoozedUntilMs = fixedNowMs,
+        )
+        val completed = ReminderAlarmContract.complete(old, fixedNowMs, utcZone)
+        val due = Instant.parse("2026-12-04T14:00:00Z").toEpochMilli()
+        assertEquals(listOf(ReminderCompletion(4, due, fixedNowMs, 2)), completed.history)
+        val monthly = old.copy(dueDate = "2025-01-31", recurrence = ReminderRecurrence.MONTHLY)
+        val march = Instant.parse("2025-03-01T00:00:00Z").toEpochMilli()
+        assertEquals(1, ReminderAlarmContract.complete(monthly, march, utcZone).history.single().skippedDates)
+        var item = completed
+        repeat(32) { item = ReminderAlarmContract.complete(item, fixedNowMs, utcZone) }
+        assertEquals((5..36).toList(), item.history.map { it.revision })
+        val encoded = RemindersJsonCodec.encodeRestoreBody(item)
+        assertEquals(item, RemindersJsonCodec.parseItemResponse(encoded).first)
+        assertNull(RemindersJsonCodec.parseItemResponse(encoded.replaceFirst("\"skippedDates\":0", "\"skippedDates\":-1")).first)
+    }
+
+    // spec/app/reminders/index.md, "Undo within five seconds restores a hidden deletion or reverts the completed reminder's exact prior state"
+    @Test
+    fun completionUndoSurvivesSameOwnerReopenButCannotCrossOwnersTimeOrASecondWrite() = runTest {
+        for (change in listOf("same", "expiry", "rollback", "edit", "next")) {
+            val before = banner.copy(
+                recurrence = ReminderRecurrence.DAILY, subtasks = listOf(ReminderSubtask("s", "Prepare", true)),
+                history = listOf(ReminderCompletion(3, fixedNowMs - 86_400_000, fixedNowMs - 1000)),
+            )
+            val disk = bannerDisk().apply { upsertItem(before) }
+            val scheduler = RecordingAlarmScheduler()
+            var wall = fixedNowMs
+            var elapsed = 100L
+            fun open(owner: String) = RemindersStore(
+                disk, RemindersAgentClient(FakeRemindersProbe(false)), scheduler,
+                { wall }, { utcZone }, ownerScope = owner, elapsedProvider = { elapsed },
+            )
+            val store = open("a")
+            assertTrue(store.toggleComplete(before.id))
+            val offer = requireNotNull(store.uiState.value.completionOffer)
+            assertNull(open("b").uiState.value.completionOffer)
+            val resumed = open("a")
+            assertEquals(offer, resumed.uiState.value.completionOffer)
+            when (change) {
+                "expiry" -> elapsed += 5000
+                "rollback" -> wall--
+                "edit" -> assertTrue(open("a").toggleFlag(before.id))
+                "next" -> open("a").createReminder("Another")
+                else -> elapsed += 4999
+            }
+            assertEquals(change == "same", resumed.undoCompletion(offer))
+            val saved = disk.loadItems().single { it.id == before.id }
+            if (change == "same") {
+                assertEquals(before.copy(updatedAtMs = wall, revision = 6), saved)
+                assertTrue(scheduler.scheduled.isEmpty())
+                assertFalse(resumed.undoCompletion(offer))
+            } else {
+                assertEquals(2, saved.history.size)
+                assertNotNull(resumed.uiState.value.completionProblem)
+            }
+        }
+    }
+
+    // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
+    @Test
+    fun onlyABoundAcknowledgementCanRestoreOnlineAndAnUnknownResultIsNeverReplayed() = runTest {
+        val key = "fd10547a-7b00-4db5-912e-1d8aaa78c2e4"
+        for (answer in listOf("confirmed", "old-agent", "unknown", "refused", "changed", "epoch")) {
+            val disk = bannerDisk()
+            val probe = FakeRemindersProbe { frame ->
+                if (frame.path == RemindersApiRoutes.complete(banner.id)) {
+                    assertTrue(frame.bodyJson.orEmpty().contains(""""offerUndo":true"""))
+                    if (answer == "refused") {
+                        BrokerResponseFrame(frame.callId, 409, """{"error":"reminder_revision_changed"}""")
+                    } else {
+                        val reply = bannerReply(frame, disk.loadItems().single())
+                        if (answer == "old-agent") reply else reply.copy(
+                            bodyJson = reply.bodyJson.dropLast(1) + ""","undoCompletion":"$key"}""",
+                        )
+                    }
+                } else {
+                    assertEquals(RemindersApiRoutes.restore(banner.id), frame.path)
+                    assertEquals("""{"expectedRevision":5,"undoCompletion":"$key"}""", frame.bodyJson)
+                    if (answer == "changed") disk.upsertItem(banner.copy(revision = 7, title = "Newer edit"))
+                    if (answer == "unknown") null else bannerReply(frame, banner.copy(revision = 6))
+                }
+            }
+            fun open(epoch: Long) = RemindersStore(
+                disk, RemindersAgentClient(probe), RecordingAlarmScheduler(), { fixedNowMs }, { utcZone },
+                ownerScope = "a", epoch = epoch, elapsedProvider = { 100L },
+            )
+            val store = open(7)
+            assertEquals(answer != "refused", store.toggleComplete(banner.id))
+            if (answer == "refused" || answer == "old-agent") {
+                assertNull(store.uiState.value.completionOffer)
+                assertEquals(answer == "old-agent", disk.loadItems().single().completed)
+                if (answer == "refused") assertNotNull(store.uiState.value.completionProblem)
+                assertEquals(1, probe.requests.size)
+                continue
+            }
+            val offer = requireNotNull(store.uiState.value.completionOffer)
+            if (answer == "epoch") {
+                assertNull(open(8).uiState.value.completionOffer)
+                assertNull(open(7).uiState.value.completionOffer)
+                assertFalse(store.undoCompletion(offer))
+                assertEquals(1, probe.requests.size)
+                continue
+            }
+            val resumed = open(7)
+            assertEquals(answer == "confirmed", resumed.undoCompletion(offer))
+            assertFalse(resumed.undoCompletion(offer))
+            assertNull(open(7).uiState.value.completionOffer)
+            assertEquals(2, probe.requests.size)
+            when (answer) {
+                "confirmed" -> assertEquals(banner.copy(revision = 6), disk.loadItems().single())
+                "changed" -> assertEquals("Newer edit", disk.loadItems().single().title)
+                else -> assertTrue(disk.loadItems().single().completed)
+            }
+            if (answer != "confirmed") assertNotNull(resumed.uiState.value.completionProblem)
         }
     }
 
@@ -633,7 +894,29 @@ class RemindersLogicTest {
                         {
                           "tasks": [
                             {
+                              "taskId":"orphan",
+                              "kind":"personal-assistant.reminder",
+                              "ownerVisible":true,
+                              "state":{"status":"scheduled"},
+                              "promptInstructions":"Do not recreate the removed row",
+                              "metadata":{"alphaReminderId":"deleted-row"}
+                            },
+                            {
+                              "taskId":"ambiguous",
+                              "kind":"personal-assistant.reminder",
+                              "state":{"status":"scheduled"},
+                              "promptInstructions":"Missing visibility"
+                            },
+                            {
+                              "taskId":"failed",
+                              "kind":"personal-assistant.reminder",
+                              "ownerVisible":true,
+                              "state":{"status":"failed"},
+                              "promptInstructions":"Failed task"
+                            },
+                            {
                               "taskId":"invalid-trigger",
+                              "state":{"status":"scheduled"},
                               "kind":"personal-assistant.reminder",
                               "ownerVisible":true,
                               "promptInstructions":"Out of range",

@@ -13,7 +13,7 @@ import { useMachine as useComposer } from "../../gen/app__assistant__composer.re
 import type * as Search from "../../gen/app__assistant__search.effect.vibe";
 import { useMachine as useSearch } from "../../gen/app__assistant__search.react.ts";
 import { isIOS } from "../platform/index.vibe";
-import { holds } from "./assistant.vibe";
+import { holds, type ReplyChoice } from "./assistant.vibe";
 import type { MessageSelection } from "./message-actions.vibe";
 import { pictureOf } from "./attachments.vibe";
 import { MapsCardView, mapsCardsOf } from "./maps-cards.tsx";
@@ -94,7 +94,8 @@ interface HistoryProps {
   /** Opens Maps on what the newest agent message's Maps card shows, offered while that message's cards have not opened it. */
   onOpenMaps?: (card: MapsCard, message: number) => void;
   /** Sends an answer to the newest agent message's share question as the owner's words, once for that question. */
-  onChoose?: (question: string, value: string) => void;
+  onChoose: (offer: Omit<ReplyChoice, "route">) => void;
+  canChoose: boolean;
 }
 
 /** A row as last built for its line, with what it was built from. */
@@ -125,7 +126,7 @@ export function HeldConversation({ runtime, children }: { runtime: ManagedRuntim
 }
 
 /** Recorded rows and their controls are rebuilt only when their data or available actions change, and a row is kept for its line while neither does. */
-export function useMessageRows({ runtime, board, lines, later, chats, writing, replying, settled, canReadAloud, actions, onSettings, onPreview, onOpenMaps, onChoose }: HistoryProps): MessageRows {
+export function useMessageRows({ runtime, board, lines, later, chats, writing, replying, settled, canReadAloud, actions, onSettings, onPreview, onOpenMaps, onChoose, canChoose }: HistoryProps): MessageRows {
   const prepared = useMemo(() => lines.map((line) => {
     const seenCards = new Map<string, number>();
     const plain = line.mine || line.phoneCommand === true;
@@ -161,7 +162,8 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
       // spec/app/assistant/reply.md, "Each step the agent marked untold draws Alpha's step notice under its reply, live and read again, and a reply with no text that marks one is answered, never declined": a reply with no text that marks a step is its notices.
       if (text.trim() === "" && cards.length === 0 && choices.length === 0 && line.failure === undefined && line.notice === undefined && untold.length === 0 && !line.attachments?.length && line.quote === undefined) continue;
       const message = board.numbered(line.id);
-      const live = !line.mine && message > 0 && message === chats.messages && !replying;
+      const live = !line.mine && message > 0 && message <= chats.messages && !replying && chats.page.status === "Loaded"
+        && at === prepared.length - 1 && later === undefined && line.failure === undefined;
       const open = live && onOpenMaps !== undefined && Chats.enabled(chats, { type: "openedMaps", message }) ? onOpenMaps : undefined;
       const recorded = message > 0 && settled;
       const blank = text.trim() === "";
@@ -175,7 +177,8 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
       const stopReading = reading !== undefined && reading.message === message && Chats.enabled(chats, readAloud) ? reading.stop : undefined;
       const previous = prepared[at - 1]?.line;
       // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
-      const asked = live && onChoose !== undefined ? choices.filter((choice) => Chats.enabled(chats, { type: "answerQuestion", question: choice.id })) : [];
+      const seat = board.draftSeat;
+      const asked = live && seat !== undefined ? choices.filter((choice) => Chats.canAnswerQuestion(chats, choice.id)) : [];
       const forkable = !isIOS() && recorded && Chats.enabled(chats, { type: "fork", message, replying, holding: false });
       const quotable = Composer.enabled(writing, quote);
       const editable = Composer.enabled(writing, editAgain);
@@ -183,7 +186,7 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
       const emailable = addToEmail !== undefined && Chats.textForEmail(recorded, blank, line.mine);
       const readable = canReadAloud && recorded && !blank && Chats.enabled(chats, readAloud);
       rows.push(rowFor(line, [
-        text, previous?.mine === true, live, open, onChoose, asked.map((choice) => choice.id).join("\n"), onSettings, chats.chosen, chats.page.ticket, message,
+        text, previous?.mine === true, live, open, onChoose, asked.length > 0 && canChoose, seat, asked.map((choice) => choice.id).join("\n"), onSettings, chats.chosen, chats.page.ticket, message,
         forkable, quotable, editable, copyable && copy, emailable && addToEmail, actions?.openLink, stopReading, readable, onPreview,
       ], () => {
         const selection = { conversation: chats.chosen, page: chats.page.ticket, message };
@@ -196,9 +199,11 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
           quote: line.quote === undefined ? undefined : wordsOf({ mine: false, text: line.quote }),
           children: line.notice !== undefined || cards.length === 0 && choices.length === 0 && line.failure === undefined && untold.length === 0 ? undefined : <>
             {cards.map(({ key, card }) => <MapsCardView key={key} card={card} settled={!live} onOpen={open === undefined ? undefined : () => open(card, message)} />)}
-            {onChoose === undefined ? null : asked.map((choice) => (
+            {seat === undefined ? null : asked.map((choice) => (
               <div key={choice.id} className="flex flex-wrap gap-2">
-                {choice.options.map((option) => <Button key={option.value} variant="secondary" size="sm" onClick={() => onChoose(choice.id, option.value)}>{option.label}</Button>)}
+                {choice.options.map((option) => <Button key={option.value} variant="secondary" size="sm" disabled={!canChoose}
+                  data-story={`spec/app/assistant/chats.md, "Story: Act on Alpha's newest answer"`} data-quint="answerQuestion"
+                  onClick={() => onChoose({ seat, selection, line, question: choice.id, value: option.value })}>{option.label}</Button>)}
               </div>
             ))}
             <UntoldSteps untold={untold} />
@@ -220,7 +225,7 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
       }));
     }
     return { messages, messagesAfterLater: messagesAfterLater.length === 0 ? undefined : messagesAfterLater };
-  }, [actions, board, canReadAloud, chats, later, onChoose, onOpenMaps, onPreview, onSettings, prepared, replying, runtime, settled, writing]);
+  }, [actions, board, canChoose, canReadAloud, chats, later, onChoose, onOpenMaps, onPreview, onSettings, prepared, replying, runtime, settled, writing]);
 }
 
 // spec/app/assistant/search.md, "Story: Search my conversations"; spec/app/assistant/chats.md, "The list of conversations is read whenever it is shown"

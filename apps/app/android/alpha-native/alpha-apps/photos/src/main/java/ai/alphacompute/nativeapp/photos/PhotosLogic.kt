@@ -313,11 +313,6 @@ object PhotosOrganizer {
         val formatter = SimpleDateFormat("MMM d, yyyy 'at' h:mm a", Locale.US)
         return formatter.format(Date(epochMs))
     }
-
-    fun buildAskAlphaPrompt(item: PhotoItem): String {
-        val label = item.displayName.trim().ifEmpty { "this photo" }
-        return "Tell me about this photo ($label)."
-    }
 }
 
 sealed interface ParsedPhotosIntent {
@@ -407,6 +402,13 @@ class PhotosStore(
                 supportsReselection = supportsReselection,
             )
         }
+    }
+
+    // spec/app/photos/viewer.md, "Story: Share what I am looking at"
+    internal fun canAsk(item: PhotoItem, revision: Long): Boolean {
+        val state = uiState.value
+        return navigationRevision == revision && item.kind == MediaKind.IMAGE &&
+            state.libraryViewerItem === item && !state.isInfoSheetOpen
     }
 
     fun beginLibraryRead() {

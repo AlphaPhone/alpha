@@ -45,6 +45,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -217,7 +218,6 @@ private val PhotosDetailTitleStyle = TextStyle(
     letterSpacing = (-0.2).sp,
 )
 
-@Suppress("UNUSED_PARAMETER")
 @Composable
 fun PhotosScreen(
     uiState: PhotosUiState,
@@ -233,7 +233,7 @@ fun PhotosScreen(
     onCloseViewer: () -> Unit,
     onStepViewer: (Int) -> Unit,
     onShare: (PhotoItem) -> Unit,
-    onAskAlpha: (PhotoItem) -> Unit,
+    onAskAlpha: (PhotoItem, Bitmap) -> Unit,
     onOpenInfo: (PhotoItem) -> Unit,
     onCloseInfo: () -> Unit,
     onRequestDelete: (PhotoItem) -> Unit,
@@ -269,6 +269,7 @@ fun PhotosScreen(
                 onClose = onCloseViewer,
                 onStep = onStepViewer,
                 onShare = { onShare(activeViewer) },
+                onAskAlpha = { image -> onAskAlpha(activeViewer, image) },
                 onOpenInfo = { onOpenInfo(activeViewer) },
                 onCloseInfo = onCloseInfo,
                 onDelete = { onRequestDelete(activeViewer) },
@@ -1139,6 +1140,7 @@ private fun PhotoViewerScreen(
     onClose: () -> Unit,
     onStep: (Int) -> Unit,
     onShare: () -> Unit,
+    onAskAlpha: (Bitmap) -> Unit,
     onOpenInfo: () -> Unit,
     onCloseInfo: () -> Unit,
     onDelete: () -> Unit,
@@ -1382,7 +1384,16 @@ private fun PhotoViewerScreen(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (item.kind == MediaKind.IMAGE) fullBitmap?.let { image ->
+                        ViewerActionIcon(
+                            icon = Icons.Rounded.AutoAwesome,
+                            label = "Ask Alpha",
+                            modifier = Modifier.weight(1f),
+                            onClick = { if (chromeVisible) onAskAlpha(image) },
+                        )
+                    }
                     ViewerActionIcon(
+                        modifier = Modifier.weight(1f),
                         icon = Icons.Rounded.Share,
                         label = PHOTOS_SHARE_LABEL,
                         onClick = onShare,
@@ -1390,10 +1401,11 @@ private fun PhotoViewerScreen(
                     ViewerActionIcon(
                         icon = Icons.Rounded.Info,
                         label = "Info",
-                        modifier = if (chromeVisible) Modifier.photoButton("Info") else Modifier,
+                        modifier = Modifier.weight(1f).then(if (chromeVisible) Modifier.photoButton("Info") else Modifier),
                         onClick = onOpenInfo,
                     )
                     ViewerActionIcon(
+                        modifier = Modifier.weight(1f),
                         icon = Icons.Rounded.DeleteOutline,
                         label = PHOTOS_DELETE_LABEL,
                         onClick = onDelete,
@@ -1451,13 +1463,13 @@ private fun ViewerActionIcon(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = label,
+            contentDescription = null,
             tint = ViewerForeground,
             modifier = Modifier.size(22.dp),
         )

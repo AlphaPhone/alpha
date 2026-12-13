@@ -750,7 +750,8 @@ public final class AlphaAgentBrokerService extends Service {
             if (unary != null) notifyRequestError(unary, id, failCodeName(code), code.name());
             else notifyStreamEnd(stream, id, "failed", failCodeName(code));
         };
-        if (AlphaSuitePolicy.LOCAL_PII_PATH.equals(AlphaSuitePolicy.normalizePath(path))
+        String guardedPath = AlphaSuitePolicy.normalizePath(path);
+        if ((AlphaSuitePolicy.LOCAL_PII_PATH.equals(guardedPath) || AlphaSuitePolicy.CALENDAR_REOPEN.equals(guardedPath))
             && (stream != null || !policy.isAgentUnaryRequestAllowed(callingPkg, method, path, inlineBody, bodyFd != null)
                 || !AlphaIpcContract.isInteractiveAndUnlocked(this))) {
             closeQuietly(bodyFd);

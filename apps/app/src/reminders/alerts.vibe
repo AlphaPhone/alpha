@@ -12,7 +12,7 @@ import { Agent } from "../platform/index.vibe"
 import { PhoneReminders } from "../platform/index.vibe"
 import { attemptedWith, outcomeOf } from "../platform/index.vibe"
 import { Attempts } from "../runtime/index.vibe"
-import { type Job, answer, contained, due, reacting, receipted, run, started, together, untimed } from "../runtime/index.vibe"
+import { type Job, answer, contained, due, fieldsOf, filledStore, reacting, receipted, run, started, together, untimed } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { alertInstantMs, dueInstantMs, snoozeTargetMs } from "./recurrence.ts"
 import { AlertBannerShelf, RemindersLedger, RemindersShelf } from "./shelf.vibe"
@@ -205,13 +205,28 @@ function alertedItem(store: RemindersStoreApi, id: number, itemRevision: number)
 export effect function snoozeSelectedReminder(itemId: string, itemRevision: number): void!!(Alerts.Machine | Time | RemindersShelf) {
   const store = (try RemindersShelf).store
   const id = store.specIdForItem(itemId)
-  if (alertedItem(store, id, itemRevision)?.id !== itemId) return
+  if (!Number.isSafeInteger(itemRevision + 1) || alertedItem(store, id, itemRevision)?.id !== itemId) return
   const now = try (try Time).now()
   const until = snoozeTargetMs(now, "10m")
   const alerts = try Alerts.Machine
   if (Alerts.canSnoozeFromCalendar(try alerts.get(), id, itemRevision, until, now)) {
     try contained(alerts.send({ type: "snoozeFromCalendar", id, itemRevision, until, now }), "snoozing the selected reminder")
   }
+}
+
+// spec/app/reminders/alerts.md, "Calendar arms only the time and next item revision reserved by the same attempt"
+function snoozeReceipt(body: unknown, before: ReminderItemRecord, until: number): boolean {
+  const reply = fieldsOf(body)
+  const rows = fieldsOf(reply?.snapshot)?.items
+  const matching = Array.isArray(rows) ? rows.filter((row: unknown) => fieldsOf(row)?.id === before.id) : []
+  const exact = (value: unknown): boolean => {
+    const item = fieldsOf(value)
+    return item !== undefined && item.id === before.id && item.revision === before.revision + 1
+      && item.snoozedUntilMs === until && item.notifiedAtMs === null && item.completed === false && item.completedAtMs === null
+      && item.dueDate === before.dueDate && item.dueMinute === before.dueMinute && item.alertMinutes === before.alertMinutes
+      && item.agentTaskId === before.agentTaskId && item.title === before.title && item.notes === before.notes
+  }
+  return matching.length === 1 && exact(matching[0]) && exact(reply?.item)
 }
 
 effect function storeCalendarSnooze(id: number, itemRevision: number, until: number, attemptId: number): Event!!(Agent | Time | Attempts | KeyValueStore.KeyValueStore | Toasts | Said | RemindersShelf) {
@@ -222,19 +237,17 @@ effect function storeCalendarSnooze(id: number, itemRevision: number, until: num
   const key = try (try Attempts).key(attemptId)
   const agent = try Agent
   const outcome = effect {
-    try agent.call(HttpClientRequest.bodyJsonUnsafe(
+    const reply = try agent.call(HttpClientRequest.bodyJsonUnsafe(
       HttpClientRequest.post(`/api/alpha/reminders/items/${encodeURIComponent(item.id)}/snooze`),
       { untilMs: until, expectedRevision: itemRevision, idempotencyKey: key },
     ))
-    return { confirmed: true, known: true, changed: false }
-  } catch (failure) => ({
-    ...outcomeOf(failure),
-    changed: failure._tag === "Refused" && (failure.status === 404 || failure.status === 409),
-  })
+    const saved = snoozeReceipt(reply, item, until)
+    return { confirmed: saved, known: saved, offline: false }
+  } catch (failure) => ({ ...outcomeOf(failure), offline: failure._tag === "Unsent" })
   const { confirmed, known } = outcome
   const now = try (try Time).now()
-  if (outcome.changed) {
-    try say("Changed", true)
+  if (!confirmed && !outcome.offline) {
+    try say(known ? "Changed" : "Check Reminders", true)
     return { ...declined, confirmed, known }
   }
   if (until <= now || alertedItem(store, id, itemRevision)?.id !== item.id) return { ...declined, confirmed, known }
@@ -245,8 +258,10 @@ effect function storeCalendarSnooze(id: number, itemRevision: number, until: num
       ? { ...row, snoozedUntilMs: until, notifiedAtMs: null, revision: row.revision + 1, updatedAtMs: now }
       : row),
   }, now)
+  const saved = alertedItem(store, id, itemRevision + 1)
+  if (saved?.id !== item.id || saved.snoozedUntilMs !== until) return { ...declined, confirmed, known }
   try say("Snoozed 10 minutes")
-  return { type: "calendarSnoozeSaved", id, attemptId, itemRevision: item.revision + 1, stored: true, confirmed, known }
+  return { type: "calendarSnoozeSaved", id, attemptId, itemRevision: saved.revision, stored: true, confirmed, known }
 }
 
 effect function syncDismiss(id: number, attemptId: number): Event!!(Agent | Time | Attempts | KeyValueStore.KeyValueStore | RemindersShelf | Reminders.Machine | Alerts.Machine | AlertBannerShelf | PhoneReminders | RemindersLedger) {
@@ -355,8 +370,24 @@ const rescheduleRecurring = started(effect {
   })
 }, "rescheduling recurring reminder alerts after banner completion")
 
+// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+// spec/app/reminders/alerts.md, "Reopening after a restart re-arms every scheduled or snoozed alert and marks any in-flight sync unknown"
+function stored(key: string, start = Alerts.initial) {
+  const upgraded = (value: unknown): unknown => {
+    const entry = fieldsOf(value)
+    if (entry === undefined || entry.requestedItemRevision !== undefined) return value
+    const pending = typeof entry.requestedSnooze === "number" && Number.isSafeInteger(entry.requestedSnooze)
+      && entry.requestedSnooze > 0 && typeof entry.firedAt === "number" && entry.requestedSnooze > entry.firedAt
+      && fieldsOf(entry.attempt)?.outcome === "Sent"
+    return { ...entry, requestedSnooze: pending ? 0 : entry.requestedSnooze, requestedItemRevision: 0 }
+  }
+  return Layer.provide(Alerts.stored(key, start), filledStore(key, ({ entries, ...kept }) => ({
+    ...kept, entries: Array.isArray(entries) ? entries.map(upgraded) : entries,
+  }), Alerts.parseState))
+}
+
 /** Resident due-time alerting layer, kept across restarts and armed via `Time.until`. */
 export const reminderAlerts = together(
-  reacting(Alerts, { keep: 2, open: [{ type: "reopen" }], carry, timers }),
+  reacting({ ...Alerts, stored }, { keep: 2, open: [{ type: "reopen" }], carry, timers }),
   rescheduleRecurring,
 )
