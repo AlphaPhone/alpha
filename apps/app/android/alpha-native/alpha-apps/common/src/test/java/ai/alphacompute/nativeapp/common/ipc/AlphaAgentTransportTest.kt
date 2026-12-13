@@ -7,6 +7,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -136,6 +137,38 @@ class AlphaAgentTransportTest {
         fun simulateDisconnect() {
             disconnectCallback?.invoke()
         }
+    }
+
+    // spec/app/platform/index.md, "Story: Talk to the resident agent"
+    @Test
+    fun waitingRetriesOnceAndNeverReconnectsAReadyOrRetiredVisit() = runTest {
+        val pending = FakeBinderProbe(bindSucceeds = false)
+        val waiting = ResilientAlphaAgentTransport(pending)
+        waiting.connect()
+        waiting.awaitConnectionAttempt { true }
+        assertEquals(1, pending.unbindCalls)
+        waiting.awaitConnectionAttempt { false }
+        assertEquals(1, pending.unbindCalls)
+        val interrupted = launch { waiting.awaitConnectionAttempt { true } }
+        interrupted.cancel()
+        interrupted.join()
+        assertEquals(1, pending.unbindCalls)
+
+        val live = FakeBinderProbe(true, """{"state":"stopped"}""")
+        val owner = MutableStateFlow<ResidentSession?>(null)
+        val client = ResilientAlphaAgentTransport(object : BinderBrokerProbe by live {
+            override val ownerSession = owner
+        })
+        client.connect()
+        client.awaitConnectionAttempt { true }
+        assertEquals(0, live.unbindCalls)
+        assertTrue(client.retryWhileWaiting())
+        assertEquals(1, live.unbindCalls)
+        owner.value = requireNotNull(ResidentSession.read("""{"state":"running","ownerScope":"${"a".repeat(64)}","epoch":1}"""))
+        assertFalse(client.retryWhileWaiting())
+        assertEquals(1, live.unbindCalls)
+        assertTrue(live.capturedRequests.isEmpty())
+        assertTrue(pending.capturedRequests.isEmpty())
     }
 
     @Test

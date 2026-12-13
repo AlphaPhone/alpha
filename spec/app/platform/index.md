@@ -84,6 +84,14 @@ pure def lawUnregisteredExtensionNeverAdmitted(onPhone: bool): bool =
 > naming my phone as I asked, and to be told honestly whether a request
 > that broke may still have reached it.
 
+Inbox, Slack, Telegram, Signal, Wallet and Workflows wait for a verified
+owner session before showing account data. If a connection is still
+pending after five seconds in the foreground, the unlocked app retries
+once. **Retry** replaces the connection and its status subscription without
+repeating any request. If Alpha responds without a usable session,
+**Open Alpha Settings** opens the signed Settings app for the owner to
+review setup. It never signs in or changes a setting.
+
 ### The agent hears the device headers a request names, on the phone as in a browser
 
 A request or a streamed turn names the phone to the agent with eliza's
