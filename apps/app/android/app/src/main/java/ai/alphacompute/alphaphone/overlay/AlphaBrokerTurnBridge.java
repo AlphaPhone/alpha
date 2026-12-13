@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import org.json.JSONArray;
@@ -52,7 +53,8 @@ public final class AlphaBrokerTurnBridge {
             return size() > MAX_CACHED_ROOMS;
         }
     };
-    private final Map<TurnScope, String> activeConversations = new LinkedHashMap<>();
+    private record ConversationVisit(String id) {}
+    private final Map<TurnScope, ConversationVisit> activeConversations = new LinkedHashMap<>();
 
     public AlphaBrokerTurnBridge(
         AlphaHeadlessDeviceActionClient deviceActionClient,
@@ -153,24 +155,25 @@ public final class AlphaBrokerTurnBridge {
     String cachedRoomId(TurnScope scope, String conversationId) {
         if (scope == null || !scope.isValid() || conversationId == null || conversationId.isBlank()) return "";
         synchronized (roomLock) {
-            if (activeSession == null || !activeSession.equals(scope.session())) {
-                conversationRooms.clear();
-                activeConversations.clear();
-                activeSession = scope.session();
-                return "";
-            }
+            if (!scope.session().equals(activeSession)) return "";
             String room = conversationRooms.get(roomKey(scope, conversationId));
             return room == null ? "" : room;
         }
     }
 
-    private boolean isTurnScopeActive(TurnScope scope, String conversationId) {
-        if (scope == null || !scope.isValid()) return false;
+    private BooleanSupplier watchConversation(TurnScope scope, String id) {
+        if (scope == null || !scope.isValid() || id == null || id.isBlank()) return () -> false;
+        ConversationVisit visit;
         synchronized (roomLock) {
-            if (activeSession == null || !activeSession.equals(scope.session())) return false;
-            if (conversationId == null || conversationId.isEmpty()) return true;
-            return conversationId.equals(activeConversations.get(scope));
+            syncSessionLocked(scope.session());
+            visit = activeConversations.compute(scope, (key, previous) ->
+                previous != null && id.equals(previous.id()) ? previous : new ConversationVisit(id));
         }
+        return () -> {
+            synchronized (roomLock) {
+                return activeConversations.get(scope) == visit;
+            }
+        };
     }
 
     /** Returns a reviewer delegating gated {@code BROWSER_OPEN} cards to the shared owner review presenter. */
@@ -179,22 +182,10 @@ public final class AlphaBrokerTurnBridge {
     }
 
     private AlphaHeadlessViewOpenHandler.BrowserOpenReviewer browserReviewer(BooleanSupplier stillCurrent) {
-        if (reviewPresenter == null) return null;
-        return (title, detail, approveLabel, cancelLabel, choose) -> {
-            if (stillCurrent != null && !stillCurrent.getAsBoolean()) {
-                if (choose != null) choose.accept(null);
-                return;
-            }
-            reviewPresenter.showReview(
-                null,
-                "browser",
-                title,
-                detail,
-                approveLabel,
-                cancelLabel,
-                choose
-            );
-        };
+        var presenter = scopedReviewPresenter(stillCurrent);
+        if (presenter == null) return null;
+        return (title, detail, approveLabel, cancelLabel, choose) ->
+            presenter.showReview(null, "browser", title, detail, approveLabel, cancelLabel, choose);
     }
 
     /** Enriches a conversation turn with device-action enrollment headers, pre-turn pending reviews, and streaming Drive review. */
@@ -213,14 +204,9 @@ public final class AlphaBrokerTurnBridge {
             return PreparedTurn.passthrough(body, headers, browserReviewer());
         }
         String convId = AlphaMapsNavigationRelay.extractTurnConversationId(method, path);
-        if (scope != null && scope.isValid()) {
-            synchronized (roomLock) {
-                syncSessionLocked(scope.session());
-                if (!convId.isEmpty()) {
-                    activeConversations.put(scope, convId);
-                }
-            }
-        }
+        if (convId == null || convId.isBlank()) return PreparedTurn.passthrough(body, headers, null);
+        BooleanSupplier visit = watchConversation(scope, convId);
+        BooleanSupplier live = () -> visit.getAsBoolean() && (current == null || current.getAsBoolean());
         String turnPrompt = AlphaHeadlessViewOpenHandler.extractTurnPrompt(body);
         String turnScope = UUID.randomUUID().toString();
         Map<String, Object> mergedHeaders = new LinkedHashMap<>();
@@ -248,8 +234,8 @@ public final class AlphaBrokerTurnBridge {
             JSONObject payload = new JSONObject(new String(body, StandardCharsets.UTF_8));
             JSONObject metadata = payload.optJSONObject("metadata");
             sensitive = isMetadataSensitive(metadata) || sensitiveCheck.test(metadata);
-            boolean modified = false;
-            if (reviewCoordinator != null && !sensitive) {
+            boolean modified = metadata != null && metadata.remove("pendingReviews") != null;
+            if (reviewCoordinator != null && !sensitive && live.getAsBoolean()) {
                 preTurnReviews = reviewCoordinator.captureSnapshot(false);
                 if (preTurnReviews != null && !preTurnReviews.isEmpty()) {
                     AlphaHeadlessReviewCoordinator.attachPendingReviewsMetadata(payload, preTurnReviews);
@@ -259,14 +245,12 @@ public final class AlphaBrokerTurnBridge {
                 if (streamed && channel != null && reviewPresenter != null) {
                     String roomId = cachedRoomId(scope, convId);
                     if (!roomId.isEmpty()) {
-                        BooleanSupplier driveLive = () -> (current == null || current.getAsBoolean())
-                            && isTurnScopeActive(scope, convId);
                         driveReview = reviewCoordinator.driveReview(
                             channel,
                             turnScope,
                             roomId,
-                            driveLive,
-                            scopedReviewPresenter(driveLive)
+                            live,
+                            scopedReviewPresenter(live)
                         );
                         if (driveReview != null) {
                             if (metadata == null) {
@@ -285,26 +269,24 @@ public final class AlphaBrokerTurnBridge {
         } catch (JSONException ignored) {
         }
 
-        BooleanSupplier capturedDirectSource = (!sensitive && scope != null && scope.isValid() && !convId.isEmpty())
+        BooleanSupplier capturedDirectSource = !sensitive && live.getAsBoolean()
             ? safeDirectSource(directSourceCapture.get())
             : () -> false;
-        BooleanSupplier browserLive = () -> (current == null || current.getAsBoolean())
-            && isTurnScopeActive(scope, convId);
 
         return new PreparedTurn(
             this,
-            scope,
-            convId,
+            visit,
             outgoingBody,
             finalHeaders,
             turnPrompt,
             turnScope,
+            streamed,
             sensitive,
             hasDeviceHeaders,
             capturedDirectSource,
             preTurnReviews,
             driveReview,
-            browserReviewer(browserLive)
+            browserReviewer(live)
         );
     }
 
@@ -318,9 +300,23 @@ public final class AlphaBrokerTurnBridge {
         return observation != null && observation.optBoolean("sensitive", false);
     }
 
+    private record ScopedChoice(BooleanSupplier current, Consumer<Boolean> choose) implements Consumer<Boolean> {
+        @Override public void accept(Boolean answer) {
+            choose.accept(answer != null && !current.getAsBoolean() ? null : answer);
+        }
+    }
+
+    static boolean reviewCurrent(Consumer<Boolean> choose) {
+        return !(choose instanceof ScopedChoice scoped) || scoped.current().getAsBoolean();
+    }
+
     private AlphaHeadlessReviewCoordinator.ReviewPresenter scopedReviewPresenter(BooleanSupplier stillCurrent) {
         if (reviewPresenter == null) return null;
         return new AlphaHeadlessReviewCoordinator.ReviewPresenter() {
+            @Override public boolean isCurrent() {
+                return stillCurrent.getAsBoolean();
+            }
+
             @Override public void showReview(
                 String reviewId,
                 String kind,
@@ -328,13 +324,14 @@ public final class AlphaBrokerTurnBridge {
                 String detail,
                 String approveLabel,
                 String cancelLabel,
-                java.util.function.Consumer<Boolean> choose
+                Consumer<Boolean> choose
             ) {
-                if (stillCurrent != null && !stillCurrent.getAsBoolean()) {
+                if (!stillCurrent.getAsBoolean()) {
                     if (choose != null) choose.accept(null);
                     return;
                 }
-                reviewPresenter.showReview(reviewId, kind, title, detail, approveLabel, cancelLabel, choose);
+                reviewPresenter.showReview(reviewId, kind, title, detail, approveLabel, cancelLabel,
+                    choose == null ? null : new ScopedChoice(stillCurrent, choose));
             }
 
             @Override public void dismissReview(String reviewId) {
@@ -344,29 +341,22 @@ public final class AlphaBrokerTurnBridge {
     }
 
     private AlphaHeadlessDeviceActionClient.TrackedProposalReviewer trackedProposalReviewer(BooleanSupplier stillCurrent) {
-        if (reviewPresenter == null) {
-            return (reviewId, kind, title, detail, approveLabel, cancelLabel, choose) -> {
-                if (choose != null) choose.accept(null);
-            };
-        }
+        var presenter = scopedReviewPresenter(stillCurrent);
+        if (presenter != null) return presenter::showReview;
         return (reviewId, kind, title, detail, approveLabel, cancelLabel, choose) -> {
-            if (stillCurrent != null && !stillCurrent.getAsBoolean()) {
-                if (choose != null) choose.accept(null);
-                return;
-            }
-            reviewPresenter.showReview(reviewId, kind, title, detail, approveLabel, cancelLabel, choose);
+            if (choose != null) choose.accept(null);
         };
     }
 
     /** Per-turn state bound to one Binder conversation request or stream. */
     public static final class PreparedTurn implements AutoCloseable {
         private final AlphaBrokerTurnBridge owner;
-        private final TurnScope turnScopeKey;
-        private final String conversationId;
+        private final BooleanSupplier visit;
         private final byte[] body;
         private final Map<String, Object> headers;
         private final String turnPrompt;
         private final String turnScope;
+        private final boolean streamed;
         private final boolean sensitiveTurn;
         private final boolean hasDeviceHeaders;
         private final BooleanSupplier capturedDirectSource;
@@ -380,12 +370,12 @@ public final class AlphaBrokerTurnBridge {
 
         private PreparedTurn(
             AlphaBrokerTurnBridge owner,
-            TurnScope turnScopeKey,
-            String conversationId,
+            BooleanSupplier visit,
             byte[] body,
             Map<String, Object> headers,
             String turnPrompt,
             String turnScope,
+            boolean streamed,
             boolean sensitiveTurn,
             boolean hasDeviceHeaders,
             BooleanSupplier capturedDirectSource,
@@ -394,12 +384,12 @@ public final class AlphaBrokerTurnBridge {
             AlphaHeadlessViewOpenHandler.BrowserOpenReviewer browserReviewer
         ) {
             this.owner = owner;
-            this.turnScopeKey = turnScopeKey;
-            this.conversationId = conversationId == null ? "" : conversationId;
+            this.visit = visit;
             this.body = body;
             this.headers = headers;
             this.turnPrompt = turnPrompt;
             this.turnScope = turnScope;
+            this.streamed = streamed;
             this.sensitiveTurn = sensitiveTurn;
             this.hasDeviceHeaders = hasDeviceHeaders;
             this.capturedDirectSource = capturedDirectSource != null ? capturedDirectSource : () -> false;
@@ -417,12 +407,12 @@ public final class AlphaBrokerTurnBridge {
         ) {
             return new PreparedTurn(
                 null,
-                null,
-                "",
+                () -> false,
                 body,
                 headers,
                 null,
                 "",
+                false,
                 false,
                 false,
                 () -> false,
@@ -450,12 +440,13 @@ public final class AlphaBrokerTurnBridge {
 
         /** Feeds incremental SSE bytes to {@link AlphaDriveReview} and captures the terminal reply event. */
         public void onSseChunk(byte[] chunk) {
-            if (owner == null || chunk == null || chunk.length == 0) return;
+            if (!streamed || terminalEvent != null || chunk == null || chunk.length == 0) return;
             int start = 0;
             for (int end = 0; end < chunk.length; end++) {
                 if (chunk[end] != '\n') continue;
                 appendSseBytes(chunk, start, end - start);
                 flushSseLine();
+                if (terminalEvent != null) return;
                 start = end + 1;
             }
             appendSseBytes(chunk, start, chunk.length - start);
@@ -485,15 +476,21 @@ public final class AlphaBrokerTurnBridge {
             if (!jsonText.startsWith("{")) return;
             try {
                 JSONObject event = new JSONObject(jsonText);
-                if (driveReview != null) {
-                    driveReview.onProgress(event);
-                }
+                if (event.optBoolean("provisional", false)) return;
                 String type = event.optString("type", "");
-                if ("done".equals(type) || "reply_ready".equals(type) || "message".equals(type) || "final".equals(type)) {
+                if (failedReply(event) || "done".equals(type) || "message".equals(type) || "final".equals(type)
+                    || (type.isEmpty() && event.has("actionResults"))) {
                     terminalEvent = event;
+                } else if (driveReview != null) {
+                    driveReview.onProgress(event);
                 }
             } catch (JSONException ignored) {
             }
+        }
+
+        private static boolean failedReply(JSONObject event) {
+            return "error".equals(event.optString("type")) || !event.optString("failureKind", "").isBlank()
+                || event.has("cutOffEffect");
         }
 
         /** Runs post-turn device-action proposal polling and unified review coordination for a completed turn. */
@@ -502,17 +499,20 @@ public final class AlphaBrokerTurnBridge {
             completed = true;
             flushSseLine();
             close();
-            BooleanSupplier stillCurrent = () -> (current == null || current.getAsBoolean())
-                && owner.isTurnScopeActive(turnScopeKey, conversationId);
+            BooleanSupplier stillCurrent = () -> visit.getAsBoolean() && (current == null || current.getAsBoolean());
             if (channel == null || !stillCurrent.getAsBoolean()) return;
             JSONObject root = terminalEvent;
-            if (root == null && unaryReplyBody != null && unaryReplyBody.length > 0) {
+            if (!streamed) {
+                if (unaryReplyBody == null || unaryReplyBody.length == 0) return;
                 try {
                     root = new JSONObject(new String(unaryReplyBody, StandardCharsets.UTF_8));
                 } catch (JSONException ignored) {
+                    return;
                 }
             }
-            JSONArray actionResults = root != null ? root.optJSONArray("actionResults") : null;
+            if (root == null || root.optBoolean("provisional", false) || failedReply(root)
+                || "reply_ready".equals(root.optString("type"))) return;
+            JSONArray actionResults = root.optJSONArray("actionResults");
             String turnKey = AlphaHeadlessViewOpenHandler.extractTurnKey(root, turnScope);
             BooleanSupplier filesCurrent = () -> !sensitiveTurn
                 && stillCurrent.getAsBoolean()

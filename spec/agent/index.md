@@ -1850,15 +1850,23 @@ The old agent was launched with eliza's secret swap and personal-detail
 swap on (`legacy/android/app/src/main/java/ai/alphacompute/alphaphone/AlphaLocalAgentPlugin.java`,
 `ELIZA_SECRET_SWAP_ENABLED` and `ELIZA_PII_SWAP_ENABLED`), so a key, a
 number or an address the owner writes reaches the model only as a stable
-reference. The launch asks eliza's privacy service for both, while booting with
-`localPiiRedaction: false` so Settings › Privacy (`spec/app/settings/localPii.md`)
-loads or unloads the on-device neural PII model on demand via
-`/api/alpha/privacy/local-pii` without keeping weights resident when disabled.
+reference. The Android host accepts only `secretSwap` and `piiSwap` in
+its privacy settings. It requests both. Alpha starts the local inference
+plugin with `localPiiRedaction: false` in its own launch context. The
+resident then applies the owner's saved choice, or Settings › Privacy
+(`spec/app/settings/localPii.md`) sends a change through
+`/api/alpha/privacy/local-pii`. Enabling requires
+a working local detector. Disabling stops neural scanning and requests that
+the model release its weights. A disabled response confirms the scanning
+state. It cannot establish how much memory the device has reclaimed.
+The launch must protect secrets even when the neural detector is off.
 
 ```quint
 pure val secretSwap: bool = true
 pure val personalDetailSwap: bool = true
 pure def privacyAdmitted(secrets: bool, details: bool): bool = secrets == secretSwap and details == personalDetailSwap
+pure def lawSecretGuardAlwaysActive(secrets: bool, details: bool): bool =
+  privacyAdmitted(secrets, details) implies secrets
 ```
 
 ### The agent changes the owner's mail, calendar and Drive through Google only where the launch consents, and the pack's host file consents to none

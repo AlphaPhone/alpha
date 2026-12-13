@@ -663,6 +663,13 @@ public final class AlphaAgentBrokerService extends Service {
             if (unary != null) notifyRequestError(unary, id, failCodeName(code), code.name());
             else notifyStreamEnd(stream, id, "failed", failCodeName(code));
         };
+        if (AlphaSuitePolicy.LOCAL_PII_PATH.equals(AlphaSuitePolicy.normalizePath(path))
+            && (stream != null || !policy.isAgentUnaryRequestAllowed(callingPkg, method, path, inlineBody, bodyFd != null)
+                || !AlphaIpcContract.isInteractiveAndUnlocked(this))) {
+            closeQuietly(bodyFd);
+            reject.accept(FailCode.ROUTE_REFUSED);
+            return;
+        }
         boolean sync = signalRoute(path, SIGNAL_SYNC);
         if (sync && (stream != null || !SIGNAL_PACKAGE.equals(callingPkg) || !"POST".equals(method)
             || !SIGNAL_SYNC.equals(path) || bodyFd != null || inlineBody == null || inlineBody.length != 2
@@ -716,6 +723,9 @@ public final class AlphaAgentBrokerService extends Service {
         if (headers == null) return FailCode.NOT_READY;
         byte[] body = normalizeRequestBody(PfdStreams.unpack(inlineBody, handle.bodyFd, AlphaIpcContract.MAX_PFD_BODY_BYTES));
         if (handle.ended || !handle.current()) return FailCode.NOT_READY;
+        if (AlphaSuitePolicy.LOCAL_PII_PATH.equals(path) && !AlphaIpcContract.isInteractiveAndUnlocked(this)) {
+            return FailCode.ROUTE_REFUSED;
+        }
         if (request != null) return dispatchSignalSync(handle, unary, request, started);
         BooleanSupplier signalWipe = isSignalSignOut(method, path)
             ? AlphaAgentService.signalWipeReceipt(handle.session) : null;
@@ -883,8 +893,8 @@ public final class AlphaAgentBrokerService extends Service {
                 if (streamOk && brokerTurn != null) brokerTurn.onSseChunk(data);
                 if (viewScanner != null) {
                     dispatchView(viewScanner.acceptChunk(data));
-                    AlphaHeadlessViewOpenHandler.PreparedBrowserOpen browserOpen = viewScanner.latestBrowserOpen();
-                    if (browserOpen != null && browserOpen.atOnce()) {
+                    AlphaHeadlessViewOpenHandler.PreparedBrowserOpen browserOpen = viewScanner.takeBrowserOpen(false);
+                    if (browserOpen != null) {
                         AlphaHeadlessViewOpenHandler.dispatchBrowserOpenAsync(
                             AlphaAgentBrokerService.this,
                             handle.viewOrigin(),
@@ -915,7 +925,7 @@ public final class AlphaAgentBrokerService extends Service {
                 if (outcome.kind() == OutcomeKind.END) {
                     if (viewScanner != null) {
                         dispatchView(viewScanner.finish());
-                        AlphaHeadlessViewOpenHandler.PreparedBrowserOpen browserOpen = viewScanner.latestBrowserOpen();
+                        AlphaHeadlessViewOpenHandler.PreparedBrowserOpen browserOpen = viewScanner.takeBrowserOpen(true);
                         if (browserOpen != null) {
                             AlphaHeadlessViewOpenHandler.dispatchBrowserOpenAsync(
                                 AlphaAgentBrokerService.this,

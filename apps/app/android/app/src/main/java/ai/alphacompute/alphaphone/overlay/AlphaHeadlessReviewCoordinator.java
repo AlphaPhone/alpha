@@ -142,6 +142,8 @@ public final class AlphaHeadlessReviewCoordinator {
             Consumer<Boolean> choose
         );
 
+        default boolean isCurrent() { return true; }
+
         default void dismissReview(String reviewId) {}
     }
 
@@ -276,7 +278,7 @@ public final class AlphaHeadlessReviewCoordinator {
         }
 
         boolean settle(boolean approved) {
-            if (!settled.compareAndSet(false, true)) {
+            if (!settled.compareAndSet(false, true) || !presenter.isCurrent()) {
                 return false;
             }
             executor.accept(approved);
@@ -339,23 +341,33 @@ public final class AlphaHeadlessReviewCoordinator {
         }
         List<PendingReviewSummary> summaries = new ArrayList<>();
         Map<String, UUID> bindings = new LinkedHashMap<>();
+        List<ActiveReviewEntry> candidates;
         synchronized (activeReviews) {
-            for (ActiveReviewEntry entry : activeReviews.values()) {
-                if (summaries.size() >= MAX_PENDING_REVIEWS) break;
-                if (entry.settled.get()) continue;
-                if (!isValidReviewId(entry.reviewId) || !ALLOWED_PENDING_REVIEW_KINDS.contains(entry.kind)) continue;
-                String title = cleanSingleLine(entry.title, MAX_TITLE_CHARS);
-                if (title.isEmpty()) continue;
-                String detail = cleanMultiLine(entry.detail, MAX_DETAIL_CHARS);
-                summaries.add(new PendingReviewSummary(
-                    entry.reviewId,
-                    entry.kind,
-                    title,
-                    detail,
-                    "awaiting_decision"
-                ));
-                bindings.put(entry.reviewId, entry.binding);
+            candidates = List.copyOf(activeReviews.values());
+        }
+        for (ActiveReviewEntry entry : candidates) {
+            if (entry.settled.get()) continue;
+            if (!entry.presenter.isCurrent()) {
+                synchronized (activeReviews) {
+                    if (activeReviews.remove(entry.reviewId, entry) && entry.dismissWithoutDecision()) {
+                        entry.presenter.dismissReview(entry.reviewId);
+                    }
+                }
+                continue;
             }
+            if (summaries.size() >= MAX_PENDING_REVIEWS) continue;
+            if (!isValidReviewId(entry.reviewId) || !ALLOWED_PENDING_REVIEW_KINDS.contains(entry.kind)) continue;
+            String title = cleanSingleLine(entry.title, MAX_TITLE_CHARS);
+            if (title.isEmpty()) continue;
+            String detail = cleanMultiLine(entry.detail, MAX_DETAIL_CHARS);
+            summaries.add(new PendingReviewSummary(
+                entry.reviewId,
+                entry.kind,
+                title,
+                detail,
+                "awaiting_decision"
+            ));
+            bindings.put(entry.reviewId, entry.binding);
         }
         if (summaries.isEmpty()) {
             return PendingReviewsSnapshot.EMPTY;
@@ -474,6 +486,7 @@ public final class AlphaHeadlessReviewCoordinator {
         }
         Set<String> appliedIds = new LinkedHashSet<>();
         for (PendingReviewDecision decision : decisions) {
+            if (presenter != null && !presenter.isCurrent()) break;
             if (decision == null || !preTurnSnapshot.containsId(decision.reviewId())) {
                 continue;
             }
@@ -507,7 +520,7 @@ public final class AlphaHeadlessReviewCoordinator {
 
     /** Presents an {@code INBOX_COMPOSE_EMAIL} owner-review card and opens signed native Inbox on tap. */
     public boolean presentEmailDraft(EmailDraft draft, ReviewPresenter presenter) {
-        if (!enabled || closed.get() || draft == null || presenter == null) return false;
+        if (!enabled || closed.get() || draft == null || presenter == null || !presenter.isCurrent()) return false;
         String reviewId = makeReviewId("email", draft.requestMessageId());
         if (reviewId == null) return false;
         String dedupKey = draft.requestMessageId() + "|" + String.join(",", draft.to())
@@ -548,7 +561,9 @@ public final class AlphaHeadlessReviewCoordinator {
                 }
             }
         );
-        return registerAndPresent(entry, "Open email draft", "Cancel", presenter);
+        if (registerAndPresent(entry, "Open email draft", "Cancel", presenter)) return true;
+        seenEmailDraftKeys.remove(dedupKey);
+        return false;
     }
 
     /** Polls {@code /api/approvals}, Slack drafts, Telegram proposals, and Signal proposals asynchronously. */
@@ -560,7 +575,13 @@ public final class AlphaHeadlessReviewCoordinator {
         if (!enabled || closed.get() || channel == null || presenter == null) return;
         Set<String> safeSkip = skipReviewIds == null ? Set.of() : Set.copyOf(skipReviewIds);
         Rpc rpc = rpcForChannel(channel);
-        executor.execute(() -> pollAndReviewPending(rpc, presenter, safeSkip, Instant.now()));
+        Rpc currentRpc = (method, path, body) -> {
+            synchronized (channel.policy()) {
+                if (closed.get() || !presenter.isCurrent()) return CompletableFuture.completedFuture(null);
+                return rpc.request(method, path, body);
+            }
+        };
+        executor.execute(() -> pollAndReviewPending(currentRpc, presenter, safeSkip, Instant.now()));
     }
 
     /** Polls pending Calendar approvals and messaging drafts/proposals and presents owner-review cards. */
@@ -906,12 +927,15 @@ public final class AlphaHeadlessReviewCoordinator {
         String cancelLabel,
         ReviewPresenter presenter
     ) {
+        ActiveReviewEntry existing;
         synchronized (activeReviews) {
-            ActiveReviewEntry existing = activeReviews.get(entry.reviewId);
-            if (existing != null && !existing.settled.get()
-                && existing.revisionKey.equals(entry.revisionKey)) {
-                return false;
-            }
+            existing = activeReviews.get(entry.reviewId);
+        }
+        if (existing != null && !existing.settled.get() && existing.revisionKey.equals(entry.revisionKey)
+            && existing.presenter.isCurrent()) return false;
+        if (!presenter.isCurrent()) return false;
+        synchronized (activeReviews) {
+            if (closed.get() || activeReviews.get(entry.reviewId) != existing) return false;
             if (existing != null) {
                 existing.dismissWithoutDecision();
                 presenter.dismissReview(existing.reviewId);
@@ -928,9 +952,7 @@ public final class AlphaHeadlessReviewCoordinator {
             cancelLabel,
             choice -> {
                 synchronized (activeReviews) {
-                    if (activeReviews.get(entry.reviewId) == entry) {
-                        activeReviews.remove(entry.reviewId);
-                    }
+                    if (!activeReviews.remove(entry.reviewId, entry)) return;
                 }
                 if (choice == null) {
                     entry.dismissWithoutDecision();

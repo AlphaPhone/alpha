@@ -11,6 +11,7 @@ import ai.eliza.plugins.signin.DeviceCustody;
 import android.content.Context;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.util.UUID;
 
 final class AlphaAgentCredentials implements AgentCredentials {
@@ -20,6 +21,9 @@ final class AlphaAgentCredentials implements AgentCredentials {
 
  record Owner(String scope, int generation, String localDirectory) {
   boolean device() { return generation == 0; }
+  Path localStateDirectory(Context context) {
+   return context.getFilesDir().toPath().resolve("local-state").resolve(localDirectory);
+  }
  }
  private record Launch(long epoch, Owner owner) {}
 

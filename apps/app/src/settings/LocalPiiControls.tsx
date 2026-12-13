@@ -7,10 +7,11 @@ import { From } from "../runtime/index.vibe";
 import type { SettingsRuntime } from "./Settings.tsx";
 
 const detailByRow: Readonly<Record<PiiToggleRow, string>> = {
-  PiiRowLoaded: "Model loaded · protects personal details before cloud requests",
+  PiiRowLoaded: "Local protection ready · checks personal details before cloud requests",
+  PiiRowUnconfirmed: "Change unconfirmed · check the agent connection and try again",
   PiiRowLoading: "Loading model…",
   PiiRowUnloading: "Unloading model…",
-  PiiRowUnloaded: "Model unloaded · secret and notification protection stay on",
+  PiiRowUnloaded: "Local scanning off · secret and notification protection stay on",
   PiiRowUnavailable: "Unavailable · secret and notification protection stay on",
 };
 

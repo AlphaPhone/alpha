@@ -129,6 +129,7 @@ public final class AlphaBrokerTurnBridgeTest {
         return channel;
     }
 
+    // spec/app/assistant/index.md, "Story: Ask Alpha something"
     @Test
     public void unaryTurnAttachesDeviceHeadersPollsProposalsPresentsEmailDraftAndReviews() throws Exception {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
@@ -365,10 +366,80 @@ public final class AlphaBrokerTurnBridgeTest {
                 JSONObject sensitiveMeta = sensitivePayload.optJSONObject("metadata");
                 assertTrue(sensitiveMeta == null || !sensitiveMeta.has("pendingReviews"));
             }
+
+            var stale = coordinator.captureSnapshot(false);
+            assertTrue(stale.containsId("slack:slack-draft-1"));
+            byte[] replay = new JSONObject().put("text", "New conversation")
+                .put("metadata", new JSONObject().put("pendingReviews", stale.toJsonArray()))
+                .toString().getBytes(StandardCharsets.UTF_8);
+            try (var other = bridge.prepareTurn(DEFAULT_SCOPE, null, "POST",
+                "/api/conversations/22222222-3333-4444-8555-666666666666/messages",
+                replay, Map.of(), "alpha-headless-client-4", false, () -> true)) {
+                var outgoing = new JSONObject(new String(other.body(), StandardCharsets.UTF_8));
+                assertFalse(outgoing.getJSONObject("metadata").has("pendingReviews"));
+                assertTrue(coordinator.captureSnapshot(false).isEmpty());
+            }
         } finally {
             coordinator.close();
             deviceClient.close();
             exec.shutdownNow();
+        }
+    }
+
+    // spec/app/assistant/index.md, "Story: Ask Alpha something"
+    @Test
+    public void onlyAConfirmedStreamReplyMayDecideAnExistingCard() throws Exception {
+        AgentChannel channel = channelWithRoutes("[{\"method\":\"GET\",\"path\":\"/api/approvals\"}]", null,
+            (route, payload) -> null);
+        List<String> opened = new CopyOnWriteArrayList<>();
+        var coordinator = new AlphaHeadlessReviewCoordinator(true, null,
+            (to, cc, subject, body) -> opened.addAll(to), null);
+        AlphaHeadlessReviewCoordinator.ReviewPresenter presenter =
+            (id, kind, title, detail, approve, cancel, choose) -> {};
+        var bridge = new AlphaBrokerTurnBridge(null, coordinator, presenter, metadata -> false);
+        try {
+            assertTrue(coordinator.presentEmailDraft(new AlphaHeadlessReviewCoordinator.EmailDraft(
+                "draft-1", List.of("alex@example.com"), List.of(), "Status", "Checking in"), presenter));
+            var actions = new JSONArray().put(new JSONObject().put("action", "DECIDE_PENDING_REVIEW")
+                .put("data", new JSONObject().put("reviewId", "email:draft-1").put("decision", "approve")));
+            byte[] request = "{\"text\":\"Approve\"}".getBytes(StandardCharsets.UTF_8);
+            try (var unknown = bridge.prepareTurn(DEFAULT_SCOPE, channel, "POST",
+                "/api/conversations/unbound/messages", request, Map.of(), "assistant", false, () -> true)) {
+                assertSame(request, unknown.body());
+                assertTrue(unknown.headers().isEmpty());
+                assertNull(unknown.browserReviewer());
+            }
+            for (JSONObject incomplete : List.of(new JSONObject().put("type", "reply_ready"),
+                new JSONObject().put("provisional", true), new JSONObject().put("failureKind", "timeout"),
+                new JSONObject().put("type", "error"), new JSONObject().put("cutOffEffect", "applied"))) {
+                try (var turn = bridge.prepareTurn(DEFAULT_SCOPE, channel, "POST",
+                    "/api/conversations/" + CONV_ID + "/messages", request, Map.of(), "assistant", false, () -> true)) {
+                    turn.onTurnComplete(channel, incomplete.put("actionResults", actions).toString().getBytes(StandardCharsets.UTF_8), () -> true);
+                    assertTrue(opened.isEmpty());
+                }
+            }
+            String ready = "data: " + new JSONObject().put("type", "reply_ready").put("actionResults", actions) + "\n\n";
+            String done = "data: " + new JSONObject().put("type", "done").put("actionResults", actions);
+            for (String frames : List.of(
+                ready,
+                "data: " + new JSONObject().put("type", "done").put("provisional", true).put("actionResults", actions),
+                ready + "data: {\"type\":\"error\"}\n\n" + done,
+                ready + "data: " + new JSONObject().put("type", "done").put("failureKind", "timeout").put("actionResults", actions),
+                ready + "data: " + new JSONObject().put("type", "done").put("cutOffEffect", "applied").put("actionResults", actions),
+                ready + done
+            )) {
+                assertTrue(opened.isEmpty());
+                try (var turn = bridge.prepareTurn(DEFAULT_SCOPE, channel, "POST",
+                    "/api/conversations/" + CONV_ID + "/messages/stream", request,
+                    Map.of(), "assistant", true, () -> true)) {
+                    turn.onSseChunk(frames.getBytes(StandardCharsets.UTF_8));
+                    turn.onTurnComplete(channel, null, () -> true);
+                }
+            }
+            assertEquals(List.of("alex@example.com"), opened);
+        } finally {
+            coordinator.close();
+            channel.retire(1L);
         }
     }
 
@@ -472,6 +543,35 @@ public final class AlphaBrokerTurnBridgeTest {
         }
     }
 
+    private static AlphaBrokerTurnBridge.PreparedTurn conversationTurn(AlphaBrokerTurnBridge bridge, String id) {
+        return bridge.prepareTurn(DEFAULT_SCOPE, null, "POST", "/api/conversations/" + id + "/messages",
+            "{\"text\":\"Open this page\"}".getBytes(StandardCharsets.UTF_8), Map.of(), "assistant", false, () -> true);
+    }
+
+    // spec/app/browser/index.md, "Story: Let the agent open a page"
+    @Test
+    public void returningToTheSameConversationCannotReviveAnEarlierBrowserChoice() {
+        List<Consumer<Boolean>> cards = new ArrayList<>();
+        List<Boolean> choices = new ArrayList<>();
+        var bridge = new AlphaBrokerTurnBridge(null, null,
+            (id, kind, title, detail, approve, cancel, choose) -> cards.add(choose), metadata -> false);
+        try (var first = conversationTurn(bridge, CONV_ID)) {
+            first.browserReviewer().review("Open?", "https://example.com", "Open", "Cancel", choices::add);
+            assertEquals(1, cards.size());
+            try (var other = conversationTurn(bridge, "22222222-3333-4444-8555-666666666666");
+                 var returned = conversationTurn(bridge, CONV_ID)) {
+                cards.get(0).accept(true);
+                first.browserReviewer().review("Open?", "https://example.com/old", "Open", "Cancel", choices::add);
+                assertEquals(1, cards.size());
+                returned.browserReviewer().review("Open?", "https://example.com/new", "Open", "Cancel", choices::add);
+                assertEquals(2, cards.size());
+                cards.get(1).accept(true);
+                assertEquals(java.util.Arrays.asList(null, null, true), choices);
+            }
+        }
+    }
+
+    // spec/app/assistant/index.md, "Story: Ask Alpha something"
     @Test
     public void standaloneReviewCardDismissesOnProtectedSurfaceLockScreenAndHostDisconnect() throws Exception {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
@@ -503,6 +603,26 @@ public final class AlphaBrokerTurnBridgeTest {
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
 
             AlphaHeadlessReviewCoordinator.ReviewPresenter presenter = overlay.externalReviewPresenter();
+
+            List<Boolean> retired = new ArrayList<>();
+            presenter.showReview("before-switch", "email", "Open?", "Old owner's email", "Open", "Cancel", retired::add);
+            overlay.onResidentChanged();
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
+            assertFalse(overlay.hasStandaloneReviewWindowForTest());
+            assertEquals(1, retired.size());
+            assertNull(retired.get(0));
+
+            var bridge = new AlphaBrokerTurnBridge(null, null, presenter, metadata -> false);
+            try (var first = conversationTurn(bridge, CONV_ID)) {
+                first.browserReviewer().review("Open?", "https://example.com/old", "Open", "Cancel", retired::add);
+                try (var other = conversationTurn(bridge, "22222222-3333-4444-8555-666666666666");
+                     var returned = conversationTurn(bridge, CONV_ID)) {
+                    Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
+                    assertFalse(overlay.hasStandaloneReviewWindowForTest());
+                    assertEquals(2, retired.size());
+                    assertNull(retired.get(1));
+                }
+            }
 
             List<Boolean> sensitiveOutcome = new ArrayList<>();
             presenter.showReview(

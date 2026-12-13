@@ -15,6 +15,7 @@ import org.json.JSONObject;
 /** Least-privilege IPC authorization policy mapping each Alpha suite package to its allowed routes, slots, and capabilities. */
 public final class AlphaSuitePolicy {
     public static final String THIN_ACTIVITY = "ai.alphacompute.thinapp.ThinAppActivity";
+    public static final String LOCAL_PII_PATH = "/api/alpha/privacy/local-pii";
     private static final String OVERLAY_PACKAGE = "ai.alphacompute.os.overlay";
     private static final String CONTROL_LEASE_PATH = "/api/alpha/control/lease";
     private static final String NOTIFICATIONS_PATH = "/api/notifications";
@@ -157,7 +158,12 @@ public final class AlphaSuitePolicy {
     public boolean isAgentRouteAllowed(String packageName, String rawPath) {
         AppRule rule = ruleForPackage(packageName);
         String normalized = normalizePath(rawPath);
-        return rule != null && normalized != null && matchesPrefix(normalized, rule.agentRoutePrefixes());
+        if (rule == null || normalized == null) return false;
+        if (normalized.equals(LOCAL_PII_PATH) || normalized.startsWith(LOCAL_PII_PATH + "/")) {
+            return LOCAL_PII_PATH.equals(rawPath) && (AlphaIpcContract.CORE_PACKAGE.equals(packageName)
+                || "ai.alphacompute.os.settings".equals(packageName) && rule.agentRoutePrefixes().contains(LOCAL_PII_PATH));
+        }
+        return matchesPrefix(normalized, rule.agentRoutePrefixes());
     }
 
     public static boolean isTakeoverId(String id) {
@@ -180,6 +186,11 @@ public final class AlphaSuitePolicy {
         String packageName, String method, String path, byte[] inlineBody, boolean hasBodyDescriptor
     ) {
         String normalized = normalizePath(path);
+        if (LOCAL_PII_PATH.equals(normalized)) {
+            int length = inlineBody == null ? 0 : inlineBody.length;
+            return !hasBodyDescriptor && isAgentRouteAllowed(packageName, path)
+                && (("GET".equals(method) && length == 0) || ("POST".equals(method) && length > 0 && length <= 1024));
+        }
         if (OVERLAY_PACKAGE.equals(packageName) && CONTROL_LEASE_PATH.equals(normalized)) {
             return isKnownPackage(packageName)
                 && "POST".equals(method)
@@ -441,7 +452,7 @@ public final class AlphaSuitePolicy {
         put(rules, "os_overlay", null, "native", OVERLAY_PACKAGE,
             Set.of("/api/health", "/api/status", "/api/conversations", "/api/chat", "/api/alpha/control/state", "/api/alpha/control/stop", "/api/alpha/notifications/status"), Set.of(), Set.of(), false);
         put(rules, "os_settings", null, "native", "ai.alphacompute.os.settings",
-            Set.of("/api/health", "/api/status", "/api/auth/me", "/api/alpha/local-llm"),
+            Set.of("/api/health", "/api/status", "/api/auth/me", "/api/alpha/local-llm", LOCAL_PII_PATH),
             Set.of("/api/v1/user", "/api/v1/referrals", "/api/v1/subscriptions/", "/api/v1/subscription/", "/api/v1/billing/", "/api/v1/eliza/google/"),
             Set.of(), false);
         put(rules, "native_contacts", null, "native", "ai.alphacompute.native.contacts",

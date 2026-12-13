@@ -237,7 +237,10 @@ function labDevice(adb: Adb, avd: string) {
   }
   function tap(host: string, bounds: string, expectedWindow?: string, beforeInput?: () => void) {
     const { x, y, window, covered } = tapTarget(host, bounds, expectedWindow);
-    if (covered) throw new LabFailure("The keyboard covers the control. No tap was sent");
+    if (covered) {
+      const label = host === SETTINGS ? "See screen" : host === SHEET ? "sheet" : "voice";
+      throw new LabFailure("The keyboard covers the " + label + " control. No tap was sent");
+    }
     beforeInput?.();
     shell("input", "tap", String(x), String(y));
     return window;
@@ -245,6 +248,21 @@ function labDevice(adb: Adb, avd: string) {
   function control(host: string, label: string) {
     const xml = shell('f=$(mktemp /data/local/tmp/alpha-overlay.XXXXXX) || exit 1; trap \'rm -f "$f"\' EXIT; uiautomator dump "$f" >/dev/null && cat "$f"');
     return findControl(xml, host, label);
+  }
+  async function consentControl(enabled: boolean) {
+    const windowId = focusedWindow()?.[0];
+    if (!windowId) throw new LabFailure("Missing Settings window");
+    const row = control(SETTINGS, "See screen");
+    requireEvidence(["true", "false"].includes(row.checked), "See screen must expose its checked state");
+    const target = () => tapTarget(SETTINGS, row.bounds, windowId);
+    if (target().covered && row.checked !== String(enabled)) {
+      await waitFor(target, current => !current.covered, "The keyboard covers the See screen control. No tap was sent");
+      verifyDevice();
+      live();
+      const fresh = control(SETTINGS, "See screen");
+      requireEvidence(fresh.checked === row.checked && fresh.bounds === row.bounds, "See screen changed while the keyboard closed");
+    }
+    return { row, windowId };
   }
   function assist(activity: string) {
     live();
@@ -297,7 +315,7 @@ function labDevice(adb: Adb, avd: string) {
     }
     return window;
   }
-  return { shell, assist, verifyDevice, focus, live, on, focused, launcher, components, launch, settleOverlay, tap, control, open, closeIdleSheet, dismiss, capture };
+  return { shell, assist, verifyDevice, focus, live, on, focused, launcher, components, launch, settleOverlay, tap, control, consentControl, open, closeIdleSheet, dismiss, capture };
 }
 
 function verifyScreenshotAction(state: Readout, original: Readout, choice?: string): void {
@@ -327,7 +345,7 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
   const adb = execute ?? ((...args) => execFileSync(path.join(resolveAndroidSdkRoot(), "platform-tools/adb"),
     ["-s", serial, ...args], { encoding: "utf8", timeout: 20_000, maxBuffer: 4_194_304, stdio: ["ignore", "pipe", "pipe"] }));
   const {
-    shell, assist, verifyDevice, focus, live, on, focused, launcher, components, launch, settleOverlay, tap, control, open, closeIdleSheet, dismiss, capture,
+    shell, assist, verifyDevice, focus, live, on, focused, launcher, components, launch, settleOverlay, tap, control, consentControl, open, closeIdleSheet, dismiss, capture,
   } = labDevice(adb, avd);
   let staged: { window: string; revision: string } | undefined;
   async function tapOverlay(key: OverlayKey, host = SHEET, read = live) {
@@ -421,13 +439,11 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
     verifyDevice();
     live();
     await launch(SETTINGS, true);
-    const row = control(SETTINGS, "See screen");
-    requireEvidence(["true", "false"].includes(row.checked), "See screen must expose its checked state");
+    const { row, windowId } = await consentControl(enabled);
     if (!changed) requireEvidence(row.checked === String(original), "Settings and the overlay disagree on initial consent");
     if (row.checked !== String(enabled)) {
       live();
-      changed = true;
-      tap(SETTINGS, row.bounds);
+      tap(SETTINGS, row.bounds, windowId, () => { changed = true; });
       await sleepMs(250);
       requireEvidence(control(SETTINGS, "See screen").checked === String(enabled), "See screen did not change");
     }
