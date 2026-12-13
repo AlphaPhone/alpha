@@ -19,6 +19,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
@@ -26,6 +27,35 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class ClockActivityTest {
     private fun ClockActivity.clockTask() = ViewModelProvider(this)[ClockTask::class.java]
+
+    // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
+    @Test
+    fun nextAlarmShortcutsWithCollidingRequestCodesKeepTheirOwnStorageSource() {
+        val app = RuntimeEnvironment.getApplication()
+        val device = AndroidClockAlertScheduler(app)
+        val owner = "a".repeat(64)
+        val account = AndroidClockAlertScheduler(app, owner)
+        val local = "431eacd5-4e9f-5785-b6ec-2cef18863be8"
+        val scoped = "1c08fd07-4dc6-52d4-bdc3-535dd31c43ef"
+        assertEquals(
+            AndroidClockAlertScheduler.requestCodeFor("show:${device.wireId(local)}"),
+            AndroidClockAlertScheduler.requestCodeFor("show:${account.wireId(scoped)}"),
+        )
+        val first = requireNotNull(device.alarmShortcut(local))
+        val second = requireNotNull(account.alarmShortcut(scoped))
+        try {
+            assertFalse(first == second)
+            assertEquals(first, device.alarmShortcut(local))
+            val localTap = requireNotNull(shadowOf(first).savedIntent)
+            val scopedTap = requireNotNull(shadowOf(second).savedIntent)
+            assertFalse(localTap.filterEquals(scopedTap))
+            assertEquals(AlertAddress(null, local), AlertAddress.parse(localTap.getStringExtra(ClockAlertContract.EXTRA_ALERT_ID)))
+            assertEquals(AlertAddress(owner, scoped), AlertAddress.parse(scopedTap.getStringExtra(ClockAlertContract.EXTRA_ALERT_ID)))
+        } finally {
+            first.cancel()
+            second.cancel()
+        }
+    }
 
     // spec/app/clock/index.md, "Story: Move between Clock tabs and sheets"
     @Test

@@ -162,8 +162,11 @@ current account before opening its alarm store. Device alarms work even
 when the resident agent is stopped.
 
 Android keeps the next enabled alarm and each running timer while Clock is closed.
-Pausing, editing, deleting and dismissing update those native deadlines. Tapping a
-posted notification selects the matching ringing alert within its kind.
+Pausing, editing, deleting and dismissing update those native deadlines.
+Android's next alarm shortcut opens only the enabled alarm's own Clock
+store, with the same account check. Scheduling another alarm cannot
+redirect the shortcut to another store.
+Tapping a posted notification selects the matching ringing alert within its kind.
 It opens that tab unless an editor or picker is already open in the same
 store. Back cannot cancel an editor or picker hidden by a ring. It
 returns on its original tab when the alerts settle.
