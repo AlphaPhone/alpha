@@ -2913,6 +2913,23 @@ describe("Account", () => {
     await vi.waitFor(() => expect(statusText()).toContain("owner@alpha.test"));
   });
 
+  // spec/app/account/session.md, "A sign-in or sign-out the phone made outside Alpha is read back only while nothing is under way"
+  it("rechecks a visible phone on credential retirement, then ignores duplicate notifications", async () => {
+    const { scene, runtime } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Session.Machine, (s) => Session.currentSignIn(s) > 0 && s.work === "Resting");
+    const read = () => runtime.runPromise(Session.Machine.use((session) => session.get()));
+    const before = await read();
+    const hint = () => window.dispatchEvent(new Event("alpha-credential-retired"));
+    await drawn(hint);
+    expect((await read()).store.ticket).toBe(before.store.ticket);
+    scene.signedIn = false;
+    await drawn(() => { hint(); hint(); });
+    await waitFor(runtime, Session.Machine, (s) => s.account === 0 && s.known && s.work === "Resting");
+    expect((await read()).store.ticket).toBe(before.store.ticket + 1);
+    expect((await runtime.runPromise(AccountShelf.use((shelf) => Effect.succeed(shelf.snapshot())))).identity).toBeUndefined();
+    expect(scene.signOutCalls).toBe(0);
+  });
+
   it("reconciles an external phone sign-out and sign-in on resume, with the AI a tool left on the phone moved to Alpha Cloud (spec/app/account/session.md, \"Story: Keep my sign-in across a restart\")", async () => {
     const modes = [LLM_MODE_KEY, AI_MODE_KEY, VOICE_MODE_KEY];
     localStorage.setItem(AI_MODE_KEY, "local");

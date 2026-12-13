@@ -345,6 +345,9 @@ pure def stepThePromptNeedsTheControl(before: Phone, via: str, after: Phone, out
 On the standalone phone, a dial link fills the keypad once. The decoded
 number can contain a #. A failed call leaves the edited number in place.
 Saving a contact applies to the reviewed form and cannot clear a newer edit.
+In portrait the keys and call button sit together in the center of the
+space above Ask Alpha. A short screen keeps room for the number and a
+contact match, and lets the owner scroll to reach every key.
 
 ### Each digit, or each digit taken back, is judged by the phone and looked up among the contacts on the phone
 

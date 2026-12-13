@@ -8,6 +8,8 @@ web. Alerts and their channels are Android's: Settings shows what
 the phone reports ([Facts](./facts.md)) and opens Android's page for them
 ([Android](./android.md)). Recovering notification data, device roles and
 alert sounds is offered on the [Developer](./developer.md) page.
+In the separate Android Settings app, Device & privacy also offers Smooth
+display and a preference for restarting after inactivity.
 
 ## Story: Choose how Alpha looks
 
@@ -716,4 +718,68 @@ choice here.
 ```quint
 pure def stepTheKeptAppearanceIsTheOwners(before: Preferences, via: str, after: Preferences): bool =
   after.kept != before.kept implies ((via == "themeKept" and after.kept == before.theme) or via == "start")
+```
+
+## Story: Check which device settings took effect
+
+> As the owner using Device & privacy in the separate Settings app, I want
+> to know which display rate the phone accepted and whether my saved
+> restart choice will actually restart my phone.
+
+### Smooth display requests a rate supported by the panel and checks what Android reports
+
+The switch is available when the maximum rounds to at least 90 Hz.
+Without permission to modify system settings, it opens the permission
+page without writing. Turning it on requests the panel maximum. Turning
+it off requests 60 Hz. The page and hub cap the displayed peak at the
+panel maximum. An unreadable peak stays unknown and cannot switch
+Smooth display on. A change is confirmed only when Android accepted
+the write and reports that exact rate within the current panel limit.
+Rates below are in millihertz. Zero means no reading or no request.
+
+```quint
+pure def requestedPeak(limit: int, permitted: bool, smooth: bool): int =
+  if (limit < 89500 or not(permitted)) 0 else if (smooth) limit else 60000
+
+pure def displayPeak(limit: int, reading: int): int =
+  if (reading <= 0 or limit <= 0) 0 else if (reading > limit) limit else reading
+
+pure def smoothDisplayOn(limit: int, reading: int): bool =
+  displayPeak(limit, reading) >= 89500
+
+pure def peakConfirmed(requested: int, written: bool, currentLimit: int, reading: int): bool =
+  requested > 0 and written and reading == requested and requested <= currentLimit
+
+pure def lawPeakRequestStaysWithinThePanel(limit: int, permitted: bool, smooth: bool): bool =
+  val target = requestedPeak(limit, permitted, smooth)
+  target > 0 implies (permitted and limit >= 89500 and target <= limit)
+
+pure def lawAnUnknownPeakNeverShowsSmoothDisplay(limit: int): bool =
+  not(smoothDisplayOn(limit, 0))
+
+pure def lawOnlyAnObservedPeakIsConfirmed(requested: int, written: bool, currentLimit: int, reading: int): bool =
+  peakConfirmed(requested, written, currentLimit, reading) implies
+    (requested > 0 and displayPeak(currentLimit, reading) == requested)
+```
+
+### A saved inactivity timeout alone never counts as an active reboot timer
+
+Settings selects the choice it reads back. If it differs from the request,
+Settings reports that it could not confirm the preference. A nonzero
+timeout appears as active in the hub only when the system enforces it.
+This build saves a preference only. Permission to restart the phone
+does not establish that a timer runs.
+
+```quint
+type RebootChoice = RebootOff | After12Hours | After18Hours | After24Hours | After72Hours
+type RebootStatus = TimerOff | PreferenceOnly | TimerActive
+
+pure def rebootPreferenceSaved(requested: RebootChoice, observed: RebootChoice): bool =
+  requested == observed
+
+pure def rebootStatus(observed: RebootChoice, enforced: bool): RebootStatus =
+  if (observed == RebootOff) TimerOff else if (enforced) TimerActive else PreferenceOnly
+
+pure def lawAStoredTimeoutCannotStartATimer(observed: RebootChoice): bool =
+  rebootStatus(observed, false) != TimerActive
 ```

@@ -1960,7 +1960,7 @@ function validateLauncher3Module(enabled: boolean): ModuleCheck {
   };
 }
 
-function suiteModuleSelection(switches: ReadonlySet<string>): SuiteModuleSelection {
+function suiteModuleSelection(switches: ReadonlySet<string>, target: Target | undefined): SuiteModuleSelection {
   const explicit = [
     "with-launcher3",
     "with-control-bridge",
@@ -1986,7 +1986,7 @@ function suiteModuleSelection(switches: ReadonlySet<string>): SuiteModuleSelecti
     controlBridge: true,
     sandboxedPlay: true,
     themes: existsSync(place(`${SUITE_THEMES_DIR}/Android.bp`)),
-    heliboard: existsSync(place(`${SUITE_HELIBOARD_DIR}/Android.bp`)),
+    heliboard: target !== "Pixel10a" && existsSync(place(`${SUITE_HELIBOARD_DIR}/Android.bp`)),
     seedvault: existsSync(place(`${SUITE_SEEDVAULT_DIR}/Android.bp`)),
     nativeSuite: false,
   };
@@ -2596,8 +2596,8 @@ export function validateSuiteState(options: { readonly registryFile?: string; re
   };
 }
 
-const validateSuiteFor = (switches: ReadonlySet<string>, registryFile: string | undefined) => {
-  const selection = suiteModuleSelection(switches);
+const validateSuiteFor = (switches: ReadonlySet<string>, registryFile: string | undefined, target?: Target) => {
+  const selection = suiteModuleSelection(switches, target);
   return validateSuiteState({
     ...(registryFile === undefined ? {} : { registryFile }),
     selection,
@@ -2870,7 +2870,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
       if (target === "Pixel10a" && found.switches.has("with-heliboard")) {
         return yield* new UsageError({ message: "Alpha Pixel images use the compact dark LatinIME. Remove --with-heliboard." });
       }
-      const checked = yield* attempt(() => validateSuiteFor(found.switches, found.values.registry));
+      const checked = yield* attempt(() => validateSuiteFor(found.switches, found.values.registry, target));
       const withNativeUi = checked.modules.nativeSuite.enabled;
       if (existsSync(output)) {
         return yield* new UsageError({ message: `--output ${output} already exists; provide a new directory` });

@@ -1,6 +1,7 @@
 package ai.alphacompute.os.overlay.model
 
 import ai.alphacompute.ipc.AlphaIpcContract
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
 import ai.alphacompute.os.overlay.ipc.OverlayChatTransport
 
@@ -38,6 +39,7 @@ data class AssistTurn(
     val quotedText: String? = null,
     val errorAction: AlphaOverlayBrokerProtocol.ChatFailureAction = AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
     val showErrorRecovery: Boolean = false,
+    val canRetry: Boolean = false,
     val pendingEmail: Boolean = false,
 )
 
@@ -96,9 +98,17 @@ data class AssistSheetState(
     val selectedActionMessageKey: String? = null,
     val hasOriginal: Boolean = false,
 ) {
-    private val composerFree: Boolean
-        get() = !isSending && composerText.isEmpty() && pendingApproval == null &&
-            attachedScreenshots.isEmpty() && sharedAttachments.isEmpty() && editingTurnId == null && replyQuoteText == null
+    internal val composerNotice: String?
+        get() = statusMessage?.takeUnless { notice -> turns.lastOrNull()?.let { it.isError && it.answer == notice } == true }
+
+    private val textOnly: Boolean
+        get() = !isSending && pendingApproval == null && attachedScreenshots.isEmpty() &&
+            sharedAttachments.isEmpty() && editingTurnId == null && replyQuoteText == null
+
+    private val composerFree: Boolean get() = textOnly && composerText.isEmpty()
+
+    internal val plainDraft: Boolean
+        get() = textOnly && !isVoiceSessionActive && voicePartialTranscript.isEmpty() && !attachSheetOpen
 
     val canSwitchChat: Boolean get() = composerFree && !isVoiceSessionActive
 
@@ -135,15 +145,72 @@ internal class OwnerComposerVisit {
         data class KeepDraft(val state: AssistSheetState) : Submission
     }
 
+    // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
+    private class Draft(val scope: String, val visit: String, val conversation: String, val text: String) {
+        fun matches(session: ResidentSession, id: String?) =
+            scope == session.ownerScope && visit == session.assistantDraftVisit && conversation == id
+    }
+
+    private var draft: Draft? = null
+    private var unverifiedEdit = false
     private var editedText: String? = null
 
-    fun edit(state: AssistSheetState, text: String): AssistSheetState {
-        if (text != state.composerText) editedText = text
+    fun edit(
+        state: AssistSheetState,
+        text: String,
+        session: ResidentSession? = null,
+        conversation: String? = null,
+    ): AssistSheetState {
+        if (text == state.composerText) return state
+        editedText = text
+        unverifiedEdit = session == null && text.isNotEmpty()
+        if (session == null) {
+            draft = null
+        } else {
+            val previous = draft
+            val visit = session.assistantDraftVisit
+            val typed = state.composerText.isEmpty() ||
+                (previous != null && previous.text == state.composerText && previous.matches(session, conversation))
+            draft = if (typed && state.plainDraft && text.isNotEmpty() && visit != null && !conversation.isNullOrBlank()) {
+                Draft(session.ownerScope, visit, conversation, text)
+            } else null
+        }
         return AssistSheetReducer.updateComposer(state, text)
     }
 
     fun retire() {
         editedText = null
+    }
+
+    fun leaveForeground(connected: Boolean) {
+        retire()
+        if (!connected) draft = null
+    }
+
+    fun discardDraft() {
+        retire()
+        draft = null
+        unverifiedEdit = false
+    }
+
+    fun disconnect(state: AssistSheetState, idle: Boolean) {
+        retire()
+        draft = draft?.takeIf {
+            idle && state.plainDraft && it.text == state.composerText &&
+                state.turns.none { turn -> turn.isPending || turn.pendingEmail }
+        }
+    }
+
+    fun reconnect(state: AssistSheetState, session: ResidentSession, conversation: String?): AssistSheetState {
+        retire()
+        val next = if (unverifiedEdit) state.copy(composerText = "") else state
+        unverifiedEdit = false
+        val saved = draft?.takeIf {
+            next.plainDraft && next.composerText.isEmpty() && it.matches(session, conversation) &&
+                next.turns.none { turn -> turn.isPending || turn.pendingEmail }
+        }
+        draft = saved
+        return if (saved == null) next else next.copy(composerText = saved.text)
     }
 
     fun submitVoice(state: AssistSheetState, words: String, foreground: () -> Boolean): Submission {
@@ -159,12 +226,8 @@ internal class OwnerComposerVisit {
         val request = state.composerText
         val editedHere = editedText == request
         retire()
-        if (!request.startsWith(FILL_PREFIX, ignoreCase = true)) return Submission.Send
-
-        val suffix = request.substring(FILL_PREFIX.length)
-        if (suffix.isNotEmpty() && !suffix.first().isWhitespace()) return Submission.Send
-        val literal = suffix.drop(1)
-        if (!editedHere || !suffix.startsWith(' ') || literal.isBlank() || literal.length > MAX_DRAFT_LENGTH ||
+        val literal = AlphaIpcContract.localDraft(request, "Message Alpha") ?: return Submission.Send
+        if (!editedHere || literal.isBlank() || literal.length > MAX_DRAFT_LENGTH ||
             literal.any { it.isISOControl() || it == '\u2028' || it == '\u2029' } ||
             state.isSending || state.isVoiceListening || !foreground()
         ) return Submission.KeepDraft(state)
@@ -173,7 +236,6 @@ internal class OwnerComposerVisit {
     }
 
     private companion object {
-        const val FILL_PREFIX = "Fill Message Alpha with"
         const val MAX_DRAFT_LENGTH = 4_000
     }
 }
@@ -523,7 +585,7 @@ object AssistSheetReducer {
                 id = localNextId,
                 userPrompt = trimmed,
                 receipts = emptyList(),
-                answer = "I couldn’t see the active app screen from this Ask Alpha sheet.",
+                answer = AlphaIpcContract.screenRead(rawPrompt).reply("I couldn’t see the active app screen from this Ask Alpha sheet."),
                 isLocal = true,
             )
             val fromOwner = origin == SubmissionOrigin.Owner
@@ -591,6 +653,7 @@ object AssistSheetReducer {
         turnId: Int,
         reply: AlphaOverlayBrokerProtocol.BrokerChatReply,
     ): AssistSheetState {
+        if (state.turns.none { it.id == turnId && it.isPending }) return state
         val cleanAnswer = AntiSlopPolicy.stripCannedAckPrefix(reply.text)
         val maxSnap = reply.receipts.maxOfOrNull { it.readbackSnapId } ?: 0
         val updatedTurns = state.turns.map { turn ->
@@ -619,86 +682,81 @@ object AssistSheetReducer {
         )
     }
 
-    /** Settles a pending turn with an honest disconnected or error message, restoring screenshots for retry. */
+    // spec/app/assistant/index.md, "A stopped message that may have arrived is always checked, or the owner is told to look later"
+    internal fun stopSubmission(state: AssistSheetState, shown: AssistTurn?): AssistSheetState {
+        if (!state.isSending || shown?.isPending != true || state.turns.lastOrNull() !== shown) return state
+        if (shown.pendingEmail) return unconfirmedEmail(state, shown.id)
+        return state.copy(
+            turns = state.turns.dropLast(1) + shown.copy(isPending = false, isError = true),
+            isSending = false,
+            voicePhase = OverlayVoiceUiPhase.IDLE,
+            statusMessage = "Couldn’t confirm the reply stopped. Check this chat later.",
+        )
+    }
+
+    private fun unconfirmedEmail(state: AssistSheetState, turnId: Int) = state.copy(
+        turns = state.turns.filterNot { it.id == turnId },
+        isSending = false,
+        voicePhase = OverlayVoiceUiPhase.IDLE,
+        statusMessage = "Email delivery unconfirmed. Check this chat before trying again from Inbox.",
+    )
+
     fun failSubmission(
         state: AssistSheetState,
         turnId: Int,
         errorMessage: String,
         errorAction: AlphaOverlayBrokerProtocol.ChatFailureAction = AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
+        canRetry: Boolean = true,
+        receipts: List<AssistToolReceipt> = emptyList(),
     ): AssistSheetState {
-        if (state.turns.any { it.id == turnId && it.pendingEmail }) {
-            return state.copy(
-                turns = state.turns.filterNot { it.id == turnId },
-                isSending = false,
-                voicePhase = OverlayVoiceUiPhase.IDLE,
-                statusMessage = "Email delivery unconfirmed. Check this chat before trying again from Inbox.",
-            )
-        }
+        val pending = state.turns.firstOrNull { it.id == turnId && it.isPending } ?: return state
+        if (pending.pendingEmail) return unconfirmedEmail(state, turnId)
         val message = errorMessage.trim().ifEmpty { "Alpha Core is unavailable." }
         val resolvedAction = if (errorAction != AlphaOverlayBrokerProtocol.ChatFailureAction.NONE) {
             errorAction
         } else {
             AlphaOverlayBrokerProtocol.classifyChatFailureAction(0, "", message)
         }
-        var failedAttachments: List<ScreenshotAttachment> = emptyList()
         val updatedTurns = state.turns.map { turn ->
             if (turn.id == turnId) {
-                failedAttachments = turn.attachments
                 turn.copy(
-                    receipts = emptyList(),
+                    receipts = receipts,
                     answer = message,
                     isPending = false,
                     isError = true,
                     errorAction = resolvedAction,
-                    showErrorRecovery = true,
+                    showErrorRecovery = canRetry || resolvedAction != AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
+                    canRetry = canRetry,
                 )
             } else {
                 if (turn.showErrorRecovery) turn.copy(showErrorRecovery = false) else turn
             }
         }
-        val restoredScreenshots = if (state.attachedScreenshots.isEmpty() && failedAttachments.isNotEmpty()) {
-            failedAttachments
-        } else {
-            state.attachedScreenshots
-        }
         return state.copy(
             turns = updatedTurns,
-            attachedScreenshots = restoredScreenshots,
             isSending = false,
             voicePhase = if (state.voicePhase == OverlayVoiceUiPhase.THINKING) {
                 OverlayVoiceUiPhase.IDLE
             } else {
                 state.voicePhase
             },
+            nextSnapId = maxOf(state.nextSnapId, (receipts.maxOfOrNull { it.readbackSnapId } ?: 0) + 1),
             statusMessage = message,
         )
     }
 
-    /** Removes a failed turn and restores its prompt, quote, and screenshots for 1-tap retry. */
-    fun prepareRetryTurn(
-        state: AssistSheetState,
-        turnId: Int,
-    ): Pair<AssistSheetState, String>? {
-        if (state.isSending) return null
-        val target = state.turns.firstOrNull { it.id == turnId && it.isError } ?: return null
-        val remainingTurns = state.turns
-            .filterNot { it.id == turnId }
-            .map { if (it.showErrorRecovery) it.copy(showErrorRecovery = false) else it }
-        val restoredAttachments = if (target.attachments.isNotEmpty()) {
-            target.attachments
-        } else {
-            state.attachedScreenshots
-        }
-        val nextState = state.copy(
-            turns = remainingTurns,
-            attachedScreenshots = restoredAttachments,
+    // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"
+    fun prepareRetryTurn(state: AssistSheetState, turnId: Int): AssistSheetState? {
+        if (!state.canSwitchChat || state.attachSheetOpen || state.voicePartialTranscript.isNotEmpty()) return null
+        val target = state.turns.lastOrNull()?.takeIf { it.id == turnId && it.isError && it.showErrorRecovery && it.canRetry } ?: return null
+        return state.copy(
+            turns = state.turns.dropLast(1),
+            composerText = target.userPrompt,
+            attachedScreenshots = target.attachments,
             replyQuoteText = target.quotedText,
-            editingTurnId = null,
             selectedActionMessageKey = null,
-            attachSheetOpen = false,
             statusMessage = null,
         )
-        return nextState to target.userPrompt
     }
 
     /** Runs a full Ask Alpha chat turn over [transport], returning the settled state. */
@@ -743,7 +801,7 @@ object AssistSheetReducer {
             is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable ->
                 failSubmission(pendingState, turnId, outcome.reason)
             is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed ->
-                failSubmission(pendingState, turnId, outcome.message, outcome.action)
+                failSubmission(pendingState, turnId, outcome.message, outcome.action, outcome.canRetry, outcome.receipts)
         }
     }
 }

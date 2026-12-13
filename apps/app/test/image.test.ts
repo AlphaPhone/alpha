@@ -3312,6 +3312,14 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     const checked = await run("launcher-check", "--staged", output, "--apk", join(apksDir, "core-debug.apk"), "--aosp-source", source, "--aapt", fakeAapt);
     expect(checked).toMatchObject({ ok: true, value: { problems: [] } });
 
+    // spec/app/image/index.md, "A fresh native installation sets up the keyboard and protects private notifications"
+    expect(await run("suite", "validate")).toMatchObject({ ok: true, value: { modules: { heliboard: { enabled: true } } } });
+    const pixel = join(directory, "staged-headless-pixel");
+    const staged = await run("suite", "stage", "--target", "pixel10a", "--output", pixel, "--apks-dir", apksDir, "--aosp-source", source,
+      "--aapt", fakeAapt, "--apksigner", fakeApksigner);
+    expect(staged).toMatchObject({ ok: true, value: { modules: { heliboard: { enabled: false } } } });
+    expect(existsSync(join(pixel, "heliboard"))).toBe(false);
+
     const refusedOutput = join(directory, "staged-headless-no-launcher3");
     const refused = await run("suite", "stage", "--target", "cuttlefish", "--output", refusedOutput, "--apks-dir", apksDir, "--aosp-source", source,
       "--aapt", fakeAapt, "--apksigner", fakeApksigner, "--with-control-bridge");

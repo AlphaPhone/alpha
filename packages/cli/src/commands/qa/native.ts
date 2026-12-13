@@ -153,7 +153,7 @@ function* windowNodes(xml: string) {
     const text = windowText(/\btext="([^"]*)"/.exec(attrs)?.[1]);
     const description = windowText(/\bcontent-desc="([^"]*)"/.exec(attrs)?.[1]);
     const label = text || description;
-    yield { label, pkg, x: (l + r) / 2, y: (t + b) / 2, top: t, bottom: b, text, description, attrs,
+    yield { label, pkg, bounds: bounds[0], x: (l + r) / 2, y: (t + b) / 2, top: t, bottom: b, text, description, attrs,
       index, parent: parent?.attrs, parentIndex: parent?.index, sized: r > l && b > t };
   }
 }
@@ -210,16 +210,24 @@ async function externalRoute(phone: NativePhone, pkg: string) {
   return undefined;
 }
 
-async function launch(phone: NativePhone, pkg: string, route?: string, beforeInput?: () => Promise<void>): Promise<boolean> {
+/** Returns a safe diagnostic on failure. Android launch output and window titles can contain private data. */
+async function launch(phone: NativePhone, pkg: string, route?: string, beforeInput?: () => Promise<void>): Promise<string | undefined> {
   const entry = PIXEL_NATIVE_SUITE_ENTRIES.find(app => app.applicationId === pkg)?.launcherActivity;
   const args = route ?? (entry ? `${launcherIntent} -n ${pkg}/${entry}` : (await externalRoute(phone, pkg))?.args);
-  if (!args) return false;
+  if (!args) return pkg + " has no launch route";
   await beforeInput?.();
   await enterTouchMode(phone);
   await beforeInput?.();
   const started = await phone.adb.shell("am start -W " + args).catch(() => undefined);
-  if (started === undefined || /(?:^|\n)\s*(?:Error|Exception|Status:\s*(?!ok\b)\w)/.test(started)) return false;
-  return (await waitFor(async () => ((await focusedWindow(phone.adb)).startsWith(`${pkg}/`) ? true : undefined), 8000)) === true;
+  if (started === undefined) return pkg + " launch command failed";
+  if (/^\s*(?:Error|Exception)/m.test(started)) return pkg + " launch rejected by Android";
+  if (/^\s*Status:\s*timeout\b/m.test(started)) {
+    const wait = /^\s*WaitTime:\s*(\d+)\s*$/m.exec(started)?.[1];
+    return pkg + " launch timed out in Android" + (wait ? " after " + wait + " ms" : "");
+  }
+  if (/^\s*Status:\s*(?!ok\b)\w/m.test(started)) return pkg + " returned an unsuccessful launch status";
+  const focused = await waitFor(async () => (await focusedWindow(phone.adb)).startsWith(pkg + "/") ? true : undefined, 8000);
+  return focused ? undefined : pkg + " did not gain focus within 8 s of launch";
 }
 
 /** A touch on the status bar, as a person's finger leaves Android in touch mode, where no field takes focus by itself. */
@@ -517,10 +525,8 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
       let file: string | undefined;
       for (const pkg of LAUNCHERS) {
         if (!(await installed(phone, pkg))) { absent.push(pkg); continue; }
-        if (!(await launch(phone, pkg))) {
-          problems.push(`${pkg} did not open`);
-          continue;
-        }
+        const failure = await launch(phone, pkg);
+        if (failure) { problems.push(failure); continue; }
         await sleepMs(1200);
         const hidden = HIDDEN_AT_REST.includes(pkg);
         const observed = await waitFor(async () => nativeHostAtRest(await windows(phone), pkg) ? true : undefined, 6000);
@@ -548,10 +554,8 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
         const route = await externalRoute(phone, pkg);
         if (!route) { unavailable.push(pkg); continue; }
         seen.push(pkg + (route.picker ? " (file picker)" : " (launcher)"));
-        if (!(await launch(phone, pkg, route.args))) {
-          problems.push(`${pkg} did not open`);
-          continue;
-        }
+        const failure = await launch(phone, pkg, route.args);
+        if (failure) { problems.push(failure); continue; }
         const at = await waitFor(async () => restingDock(windowBlocks(await windows(phone))), 6000);
         file = await shot(phone, `floats-${pkg}`);
         const observed = windowBlocks(await windows(phone));
@@ -594,10 +598,8 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
       for (const pkg of LAUNCHERS) {
         if (!(await installed(phone, pkg))) { absent.push(pkg); continue; }
         await phone.adb.shell(`am force-stop ${pkg}`);
-        if (!(await launch(phone, pkg))) {
-          problems.push(`${pkg} did not open`);
-          continue;
-        }
+        const failure = await launch(phone, pkg);
+        if (failure) { problems.push(failure); continue; }
         await sleepMs(1200);
         const keyboard = await phone.adb.shell("dumpsys input_method | grep mInputShown");
         if (!(await focusedWindow(phone.adb)).startsWith(pkg + "/")) problems.push(`${pkg} lost focus`);
@@ -619,10 +621,8 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
       for (const app of APP_BAR_APPS) {
         const pkg = `ai.alphacompute.native.${app}`;
         if (!(await installed(phone, pkg))) { absent.push(pkg); continue; }
-        if (!(await launch(phone, pkg))) {
-          problems.push(`${app} did not open`);
-          continue;
-        }
+        const failure = await launch(phone, pkg);
+        if (failure) { problems.push(failure); continue; }
         const at = await waitFor(async () => {
           const frame = await dock(phone);
           return stowed(phone, frame) ? frame : undefined;
@@ -655,7 +655,9 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
     needsAgent: false,
     run: async (phone) => {
       if (!stowed(phone, await dock(phone))) return setup("Ask Alpha was not stowed; run drag-down-stows first");
-      if (!(await launch(phone, "ai.alphacompute.native.files"))) return setup("Files did not open");
+      const pkg = nativePackage("Files");
+      const failure = await launch(phone, pkg);
+      if (failure) return await installed(phone, pkg) ? fail(failure) : setup("Files is not installed");
       const at = await waitFor(() => dock(phone), 6000);
       const file = await shot(phone, "stow-survives-app-switch");
       return stowed(phone, at) ? pass(`over Files: ${describe(phone, at)}`, file) : fail(`over Files: ${describe(phone, at)}`, file);
@@ -731,7 +733,8 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
     needsAgent: false,
     run: async (phone) => {
       const pkg = nativePackage("Calendar");
-      if (!(await launch(phone, pkg))) return setup("Calendar did not open");
+      const failure = await launch(phone, pkg);
+      if (failure) return await installed(phone, pkg) ? fail(failure) : setup("Calendar is not installed");
       const windowType = await accessibilityOff(phone) ? APPLICATION_OVERLAY : ACCESSIBILITY_OVERLAY;
       const ready = await waitFor(async () => {
         const resting = await state(phone);
@@ -791,7 +794,8 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
         if (!await installed(phone, pkg)) continue;
         const route = await externalRoute(phone, pkg);
         if (!route) continue;
-        if (!await launch(phone, pkg, route.args)) return fail("Files did not take focus in " + pkg);
+        const failure = await launch(phone, pkg, route.args);
+        if (failure) return fail(failure);
         opened = true;
         break;
       }
@@ -859,7 +863,8 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
           return fail("Talk did not acquire the microphone", await shot(phone, "voice-start"));
         }
         for (const pkg of apps) {
-          if (!await launch(phone, pkg, undefined, stillRecording)) { problems.push(`${pkg} did not open`); break; }
+          const failure = await launch(phone, pkg, undefined, stillRecording);
+          if (failure) { problems.push(failure); break; }
           await sleepMs(1500);
           if (!(await focusedWindow(phone.adb)).startsWith(pkg + "/")) problems.push(`${pkg} lost focus`);
           if (!(await current()).recording) { problems.push(`recording stopped over ${pkg}`); break; }
@@ -888,13 +893,15 @@ const draftEditors = {
 } as const;
 type DraftApp = (typeof draftEditors)[keyof typeof draftEditors]["app"];
 type UnlinkedApp = "Signal" | "Slack" | "Telegram";
-type LiveApp = DraftApp | UnlinkedApp | "Assistant" | "Browser" | "Camera" | "Clock" | "Files" | "Inbox" | "Maps" | "Notes" | "Phone" | "Photos" | "Settings" | "Wallet" | "Workflows";
+type LiveApp = DraftApp | UnlinkedApp | "Assistant" | "Browser" | "Camera" | "Clock" | "Files" | "HUD" | "Inbox" | "Maps" | "Notes" | "Phone" | "Photos" | "Settings" | "Wallet" | "Workflows";
 
-const nativePackage = (app: LiveApp) => app === "Settings" ? "ai.alphacompute.os.settings" : "ai.alphacompute.native." + app.toLowerCase();
+const nativePackage = (app: LiveApp) => app === "Settings" ? "ai.alphacompute.os.settings"
+  : app === "HUD" ? "ai.alphacompute.os.overlay" : "ai.alphacompute.native." + app.toLowerCase();
 
 async function inFront(adb: Adb, app: LiveApp) {
   const top = await adb.shell("dumpsys activity activities | grep -m 1 topResumedActivity=");
   const component = nativePackage(app) + (app === "Settings" ? "/.AlphaSettingsHubActivity"
+    : app === "HUD" ? "/.AlphaPhoneUseHudActivity"
     : "/ai.alphacompute.nativeapp." + app.toLowerCase() + "." + app + "Activity");
   return top.includes(" u0 " + component + " ");
 }
@@ -945,11 +952,21 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     || (text !== "" && text === description && attrs.includes('class="android.widget.TextView"') && attrs.includes('clickable="true"')))) {
     throw new Error("Ask Alpha has a pending action, attachment, quote, edit or private screen. Leave it untouched.");
   }
-  const fields = nodes.filter((node) => node.attrs.includes('class="android.widget.EditText"'));
+  const editors = nodes.filter((node) => node.attrs.includes('class="android.widget.EditText"'));
+  const fieldNodes = new Set(editors);
+  const fields = pkg !== nativePackage("Messages") ? editors : editors.map((editor) => {
+    if (editor.label || !editor.attrs.includes('enabled="true"')) return editor;
+    const [child, other] = nodes.filter((node) => node.parentIndex === editor.index && node.label);
+    if (!child || other || child.bounds !== editor.bounds || !child.description || child.text
+      || !child.attrs.includes('class="android.view.View"') || !child.attrs.includes('clickable="false"')
+      || !child.attrs.includes('enabled="true"') || child.attrs.includes('password="true"')) return editor;
+    fieldNodes.add(child);
+    return { ...editor, description: child.description };
+  });
   const field = fields.length === 1 && fields[0]?.attrs.includes('enabled="true"') ? fields[0] : undefined;
   if (fields.some(({ attrs }) => attrs.includes('password="true"'))) throw new Error("A private field is visible.");
   if (pkg === ALPHA_PACKAGE && (fields.length > 1 || (fields.length === 1 && !field))) return undefined;
-  const controls = nodes.filter((node) => !fields.includes(node));
+  const controls = nodes.filter((node) => !fieldNodes.has(node));
   const captions = controls.filter(({ attrs }) => pkg !== ALPHA_PACKAGE || !attrs.includes(`resource-id="${ALPHA_PACKAGE}:id/alpha_overlay_inference_notice"`));
   const labels = captions.flatMap(({ label, description }) => {
     if (pkg === ALPHA_PACKAGE) return [label];
@@ -976,8 +993,10 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     if (control.includes('checked="true"')) return true;
     return control.includes('checked="false"') ? false : undefined;
   };
-  const buttonEnabled = (label: string) => {
-    const matches = controls.filter((node) => node.label === label || node.description === label);
+  const buttonEnabled = (label: string, value?: string) => {
+    const matches = controls.filter((node) => node.description === label || (node.label === label &&
+      (value === undefined || !node.attrs.includes('class="android.widget.TextView"')
+        || !node.attrs.includes('clickable="false"') || node.parent?.includes('clickable="true"'))));
     const match = matches[0];
     if (matches.length !== 1 || !match) return undefined;
     const caption = match.attrs.includes('clickable="false"') && (match.attrs.includes('class="android.widget.TextView"')
@@ -985,7 +1004,9 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     const owner = caption ? controls.find((node) => node.index === match.parentIndex) : match;
     if (!owner) return undefined;
     if (caption && (owner.label || !owner.attrs.includes('clickable="true"')
-      || nodes.some((node) => node.parentIndex === owner.index && node !== match && node.label))) return undefined;
+      || nodes.some((node) => node.parentIndex === owner.index && node !== match && node.label
+        && !(value !== undefined && node.text === value && !node.description && node.attrs.includes('clickable="false"')
+          && node.attrs.includes('class="android.widget.TextView"'))))) return undefined;
     if (!owner.attrs.includes('clickable="true"') && !owner.attrs.includes('class="android.widget.Button"')) return undefined;
     return owner.attrs.includes('enabled="true"') ? true : owner.attrs.includes('enabled="false"') ? false : undefined;
   };
@@ -1018,6 +1039,16 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     const matches = controls.filter((node) => node.label === label || node.description === label);
     return !!bar && matches.length === 1 && matches.every((node) => node.bottom <= bar.top);
   };
+  const rowAboveDock = (label: string, value: string) => {
+    const matches = controls.filter((node) => node.description === label || node.text === label);
+    const description = matches.find((node) => node.description === label && !node.text);
+    if (!bar || !description || matches.length !== 2) return false;
+    const row = controls.find((node) => node.index === description.parentIndex);
+    if (!row || row.bottom > bar.top || !row.attrs.includes('enabled="true"') || !row.attrs.includes('clickable="true"')) return false;
+    const captions = controls.filter((node) => node.parentIndex === row.index && node.text);
+    return captions.length === 2 && captions[0]?.text === label && captions[1]?.text === value
+      && [description, ...captions].every((node) => node.top >= row.top && node.bottom <= row.bottom && node.attrs.includes('clickable="false"'));
+  };
   const forms = pkg === nativePackage("Contacts") ? controls.filter(({ attrs }) =>
     attrs.includes('class="android.widget.ScrollView"') && attrs.includes('scrollable="true"')) : [];
   const contactViewport = dock && forms.length === 1 && forms[0] && forms[0].bottom <= dock.window.top ? forms[0] : undefined;
@@ -1039,7 +1070,7 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
   const rowHeight = Math.max(0, ...folderRows.map((row) => row.height));
   const visibleFolders = folderRows.filter((row) => row.clear && row.height === rowHeight).map((row) => row.position);
   const overlapsFolder = folderRows.some((row) => row.behindBar);
-  return { visibleFolders, overlapsFolder, aboveDock, contactViewport, labels, has, showsReplyEnd, selected, disabled, buttonEnabled, deviceAlerts, dialReadout, exposes, button, field, fields, review, dates,
+  return { visibleFolders, overlapsFolder, aboveDock, rowAboveDock, contactViewport, labels, has, showsReplyEnd, selected, disabled, buttonEnabled, deviceAlerts, dialReadout, exposes, button, field, fields, review, dates,
     selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
 }
 
@@ -1193,19 +1224,34 @@ async function confirmWindow(phone: NativePhone, app: LiveApp, matches: Matches,
 const empty = (ui: LiveWindow | undefined) => ui?.field && ui.field.description === "Message Alpha"
   && ["", "Message Alpha"].includes(ui.field.text) && ui.has("Ask Alpha sheet") && ui.has("Talk") && !ui.has("Send");
 
+export function liveDraft(ui: LiveWindow | undefined, prompt: string, text: string) {
+  if (!ui?.field?.attrs.includes('focused="true"') || ui.field.description !== "Message Alpha"
+    || !ui.has("Ask Alpha sheet") || ui.has(prompt)) return undefined;
+  if (text === "") return empty(ui) ? ui : undefined;
+  return ui.field.text === text && ui.button("Send") ? ui : undefined;
+}
+
 /** Wait for the exact owner review, then two consecutive idle observations of this turn's answer. */
-export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }: LiveStep) {
+export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }: LiveStep, privateValues = new Set<string>()) {
+  if (privateDraft) privateValues.add(privateDraft);
+  const checked = (ui: LiveWindow | undefined) => {
+    for (const value of privateValues) {
+      if (ui?.exposes(value)) throw new Error("Core echoed the private draft.");
+    }
+    return ui;
+  };
   let phase: "required" | "waiting" | "closed" | undefined = review ? "required" : undefined;
   let previous: string | undefined;
   let clipped = false;
   return {
+    checked,
     get waiting() { return phase === "waiting"; },
     get needsSpace() { return clipped; },
     observe(ui: LiveWindow | undefined, status: OverlayState | undefined) {
       clipped = false;
       const last = previous;
       previous = undefined;
-      if (privateDraft && ui?.exposes(privateDraft)) throw new Error("Core echoed the private draft.");
+      checked(ui);
       if (ui?.review) {
         if (!review || phase === "closed" || !ui.has("Ask Alpha sheet") || !ui.has("Stop")) {
           throw new Error("Unexpected review outside the current turn.");
@@ -1242,8 +1288,8 @@ export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }
 async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion }: LiveJourney, ctx: CliContext): Promise<NativeOutcome> {
   const { adb } = phone;
   const stage = (step: LiveStep) => step.shownPrompt ?? (step.privateDraft || step.review ? "the draft request" : step.prompt);
-  let recordTyping = !(app in unlinked);
-  const readCore = () => liveWindow(adb, ALPHA_PACKAGE);
+  let recordTyping = !(app in unlinked) && app !== "HUD";
+  const privateValues = new Set<string>();
   const keyboardFrame = async () => visibleKeyboardFrame(await adb.shell("dumpsys window displays"));
   const gestures = async () => (await adb.shell("cmd overlay lookup --user current android android:integer/config_navBarInteractionMode")).trim() === "2";
   let before = initial;
@@ -1258,6 +1304,8 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
       : "before " + stage(instruction), instruction === steps[0]);
     const step = typeof instruction === "function" ? instruction(visible) : instruction;
     const { prompt, privateDraft } = step;
+    const answer = stableReply(step, privateValues);
+    const readCore = async () => answer.checked(await liveWindow(adb, ALPHA_PACKAGE));
     await adb.shell("input keyevent KEYCODE_ASSIST");
     const open = await waitFor(async () => {
       const ui = await readCore();
@@ -1269,13 +1317,7 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     if (!await waitFor(keyboardFrame, phone.replyMs)) {
       return fail("No on-screen keyboard. Enable the software keyboard with hardware input on the disposable emulator.");
     }
-    const focusedDraft = async (text: string) => {
-      const ui = await readCore();
-      if (!ui?.field?.attrs.includes('focused="true"') || ui.field.description !== "Message Alpha"
-        || !ui.has("Ask Alpha sheet") || ui.has(prompt)) return undefined;
-      if (text === "") return empty(ui) ? ui : undefined;
-      return ui.field.text === text && ui.button("Send") ? ui : undefined;
-    };
+    const focusedDraft = async (text: string) => liveDraft(await readCore(), prompt, text);
     let prefix = "";
     for (const word of prompt.split(" ")) {
       const part = prefix ? " " + word : word;
@@ -1287,6 +1329,7 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
       prefix += part;
     }
     const draft = await waitFor(() => focusedDraft(prompt), phone.replyMs);
+    if (!draft) return fail("Could not verify the exact focused draft and Send. Check for keyboard corrections. No Send tap was attempted for this turn.");
     const visibleSend = async (ui: LiveWindow | undefined) => {
       const send = ui?.button("Send");
       const keyboard = await keyboardFrame();
@@ -1311,7 +1354,6 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
       typingScreenshots.push(file);
     }
     await tap(adb, send);
-    const answer = stableReply(step);
     let expanded = false;
     const minimize = await waitFor(async () => {
       if (!await inFront(adb, app)) throw new Error(app + " lost the foreground during the turn.");
@@ -1383,8 +1425,18 @@ const practiceStep = ({ selectedDate }: LiveWindow): LiveStep => {
 
 const emptyReminders: Matches = ({ has, labels }) => has("New reminder") && has("Today") && has("Scheduled") && !has("Save")
   && labels.filter((text) => text === "0").length >= 5 && !labels.some((text) => /^[1-9]\d*$/.test(text));
+const restingReminders: Matches = (ui) => emptyReminders(ui) && ui.has("New list") && ui.aboveDock("Reminders")
+  && ui.buttonEnabled("Reminders", "0") === true && ui.field?.description === "Search reminders"
+  && ui.field.text === "" && ui.field.attrs.includes('focused="false"');
 const blankBrowser: Matches = ({ has, field }) => field?.text === "" && field.description === "Search Google or type a URL"
   && has("Menu") && !has("Back to page") && !has("Close menu");
+const singleBlankTab: Matches = (ui) => blankBrowser(ui) && ui.has("Edit address") && ui.has("Tabs, 1 open")
+  && !ui.has("No bookmarks") && !ui.has("No history");
+const emptyLibrary = (section: "Bookmarks" | "History"): Matches => ({ has }) =>
+  ["Back to page", "Bookmarks", "History", "Downloads"].every(has)
+  && has("No bookmarks") === (section === "Bookmarks") && has("No history") === (section === "History")
+  && has("Clear history") === (section === "History")
+  && !["Close menu", "Retry", "Review replacement", "Reset browser data", "Remove bookmark", "Remove from history"].some(has);
 const addressDraft = (value: string): Matches => ({ has, field }) => field?.text === value && (field.description === "Address" || has("Address"))
   && has("Cancel editing") && has("Clear address") === (value !== "") && !has("Back to page");
 const reminderOverview: Matches = ({ field, has, labels, deviceAlerts }) => field?.text === "" && deviceAlerts && has("New reminder")
@@ -1395,7 +1447,7 @@ const savedReminder = (number: string): Matches => ({ fields, has }) => has("Edi
   && fields.length === 2 && fields[0]?.description === "Title" && fields[0].text === "Orchid bench " + number
   && fields[1]?.description === "Notes" && fields[1].text === "Scratch note " + number;
 const secondReminder = savedReminder("02");
-const reminderWithPriority: Matches = (ui) => secondReminder(ui) && ui.aboveDock("Priority") && ui.has("None");
+const reminderWithPriority: Matches = (ui) => secondReminder(ui) && ui.rowAboveDock("Priority", "None");
 const reminderPriority: Matches = ({ has, fields }) => fields.length === 0 && !has("Save")
   && ["Priority", "Back", "None", "Low", "Medium", "High"].every(has);
 const scrolledReminders: Matches = ({ field, has }) => field?.text === "Orchid" && has("Clear")
@@ -1462,6 +1514,10 @@ const notesOptions: LiveStep = {
 const emptyTrash: Matches = ({ aboveDock, has }) =>
   aboveDock("Close recently deleted") && aboveDock("No recently deleted notes.") && !has("Empty");
 const fileTools: Matches = ({ has }) => has("Filter files") && has("New folder") && has("Open a file") && has("Scan document");
+const filesHome: Matches = ({ has, fields }) => has("Files tools") && has("All files") && has("Internal storage")
+  && fields.length === 0 && !has("Filter files") && !has("Close filter");
+const filesFilter = (query: string): Matches => ({ has, field }) => field?.description === "Search files"
+  && field.text === query && has("Close filter") && has("Clear filter") === (query !== "");
 const signedOutInbox: Matches = ({ has, fields }) => fields.length === 0 && has("Inbox") && has("Sign in to Alpha")
   && has("Gmail reaches Alpha through your Alpha account.") && has("Sign in") && has("Try again");
 const emptyWallet: Matches = ({ has, fields }) => fields.length === 0 && has("Crypto") && has("Passes & Cards") && has("Refresh wallet")
@@ -1475,9 +1531,14 @@ const keypad = (two: boolean): Matches => ({ has, fields, labels, buttonEnabled,
   buttonEnabled("Place call") === two && dialReadout(two ? "2" : "") && has("*") && has("#")
   && !has("No recent calls") && fields.length === 0 && has("Backspace") === two
   && labels.filter((label) => label === "2").length === (two ? 2 : 1);
-const photoMode: Matches = ({ has }) => has("Take photo") && has("Switch camera") && has("Video") && !has("Start recording");
-const photoTimer = (setting: string): Matches => (ui) => photoMode(ui) && ui.has("Timer: " + setting) && !ui.has("Cancel capture");
-const mapWith = (next: "Light map" | "Dark map"): Matches => ({ has, field }) => field?.text === ""
+const readyPhoto: Matches = ({ has, buttonEnabled }) => buttonEnabled("Take photo") === true && has("Video")
+  && !has("Start recording") && !has("Stop recording") && !has("Cancel timer") && !has("Cancel capture")
+  && !has("Dismiss detected code") && !has("No camera hardware detected on this device");
+const dualLensPhoto: Matches = (ui) => readyPhoto(ui) && ui.has("Switch camera");
+const photoTimer = (setting: string): Matches => (ui) => readyPhoto(ui) && ui.buttonEnabled("Timer: " + setting, setting) === true;
+const mapWith = (next: "Light map" | "Dark map", query = ""): Matches => ({ has, field }) =>
+  field?.description === "Search" && field.attrs.includes('focused="false"')
+  && field.text === query && has("Clear search") === (query !== "")
   && has("Zoom in") && has("Zoom out") && has(next) && !has(next === "Dark map" ? "Light map" : "Dark map");
 
 const unlinked: Record<UnlinkedApp, Matches> = {
@@ -1497,7 +1558,32 @@ function withheldSetup(app: UnlinkedApp): LiveJourney {
   };
 }
 
+const idleHud = (pane: "phone" | "collapsed" | "digest"): Matches => ({ has, fields, buttonEnabled }) => {
+  if (fields.length || !has("Phone Use - Idle") || !has("No active Phone Use lease") || !has("Close HUD")
+    || ["Stop", "Take Over", "Resume", "Could not refresh Phone Use status."].some(has)) return false;
+  const phone = has("No active Phone Use session");
+  if (["Partial digest", "Notification feed unavailable", "Loading notifications", "Alpha Core is not connected"].some(has)) return false;
+  const digest = has("Notification digest") && has("Local filtering");
+  if (pane === "collapsed") return buttonEnabled("Expand HUD sheet") === true
+    && !has("Collapse HUD sheet") && !has("Phone Use") && !has("Digest") && !phone && !digest;
+  return !has("Expand HUD sheet") && buttonEnabled("Collapse HUD sheet") === true && has("Phone Use") && has("Digest")
+    && buttonEnabled(pane === "phone" ? "Digest" : "Phone Use") === true && phone === (pane === "phone") && digest === (pane === "digest");
+};
+
 export const liveJourneys: readonly LiveJourney[] = [
+  {
+    id: "live-hud-navigation", app: "HUD", criterion: "Ask Alpha reads only the idle HUD controls, changes tabs, collapses and reopens Digest, then returns to Phone Use",
+    initial: idleHud("phone"),
+    steps: [
+      { prompt: "What controls are visible", reply: /^Phone Use\s+Visible controls include Digest, Collapse HUD sheet\.$/u, after: idleHud("phone") },
+      { prompt: "Press Digest", reply: /^Done\.$/u, after: idleHud("digest") },
+      { prompt: "What controls are available", reply: /^Digest\s+Visible controls include Phone Use, Collapse HUD sheet\.$/u, after: idleHud("digest") },
+      { prompt: "Press Collapse HUD sheet", reply: /^Done\.$/u, after: idleHud("collapsed") },
+      { prompt: "What controls are visible right now", reply: /^Phone Use HUD\s+Visible controls include Expand HUD sheet\.$/u, after: idleHud("collapsed") },
+      { prompt: "Press Expand HUD sheet", reply: /^Done\.$/u, after: idleHud("digest") },
+      { prompt: "Press Phone Use", reply: /^Done\.$/u, after: idleHud("phone") },
+    ],
+  },
   withheldSetup("Signal"),
   withheldSetup("Slack"),
   withheldSetup("Telegram"),
@@ -1529,9 +1615,9 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   {
     id: "live-camera-preview", app: "Camera", criterion: "Ask Alpha identifies camera controls and leaves the synthetic preview in photo mode",
-    initial: photoMode,
+    initial: dualLensPhoto,
     steps: [
-      { prompt: "What controls are visible", reply: /^Camera photo mode\s+Visible controls include (?=.*Video)(?=.*Switch camera)/u, after: photoMode },
+      { prompt: "What controls are visible", reply: /^Camera photo mode\s+Visible controls include (?=.*Video)(?=.*Switch camera)/u, after: dualLensPhoto },
     ],
   },
   {
@@ -1545,12 +1631,14 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
-    id: "live-maps-style", app: "Maps", criterion: "Ask Alpha identifies the map, switches to the light map and restores the dark map",
+    id: "live-maps-style", app: "Maps", criterion: "Ask Alpha identifies the map, changes and restores its style, then fills and clears Search without submitting",
     initial: mapWith("Light map"),
     steps: [
       { prompt: "What controls are visible", reply: /^Maps\s+Visible controls include (?=.*Zoom in)(?=.*Light map)/u, after: mapWith("Light map") },
       { prompt: "Press Light map", reply: /^Done\.$/, after: mapWith("Dark map") },
       { prompt: "Press Dark map", reply: /^Done\.$/, after: mapWith("Light map") },
+      { prompt: "Fill Search with Orchid", reply: /^Done\.$/, after: mapWith("Light map", "Orchid") },
+      { prompt: "Press Clear search", reply: /^Done\.$/, after: mapWith("Light map") },
     ],
   },
   {
@@ -1602,11 +1690,16 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
-    id: "live-files-tools", app: "Files", criterion: "Ask Alpha opens Files tools and identifies the menu without selecting a file",
-    initial: ({ has }) => has("Files tools") && has("All files") && has("Internal storage") && !has("Filter files"),
+    id: "live-files-tools", app: "Files", criterion: "Ask Alpha reads Files tools, fills and clears Search files and closes the filter without opening a file",
+    initial: filesHome,
     steps: [
       { prompt: "Press Files tools", reply: /^Done\.$/, after: fileTools },
       { prompt: "What controls are visible", reply: /^Files tools\s+Visible controls include (?=.*Filter files)(?=.*New folder)/u, after: fileTools },
+      { prompt: "Press Filter files", reply: /^Done\.$/, after: filesFilter("") },
+      { prompt: "What controls are visible", reply: /^Filter files\s+Visible controls include (?=.*Search files)(?=.*Close filter)/u, after: filesFilter("") },
+      { prompt: "Fill Search files with Orchid", reply: /^Done\.$/, after: filesFilter("Orchid") },
+      { prompt: "Press Clear filter", reply: /^Done\.$/, after: filesFilter("") },
+      { prompt: "Press Close filter", reply: /^Done\.$/, after: filesHome },
     ],
   },
   {
@@ -1624,7 +1717,7 @@ export const liveJourneys: readonly LiveJourney[] = [
     steps: [
       { prompt: "Press Runtime status", reply: /^Done\.$/, after: runtimeStatus },
       { prompt: "Which panel is open", reply: /^The Assistant app is showing Runtime status\. Visible controls include Close runtime status\.$/u, after: runtimeStatus },
-      { prompt: "Press Close runtime status", reply: /^Done\.$/, after: assistantChat },
+      { prompt: "Press Close Runtime status", reply: /^Done\.$/, after: assistantChat },
       { prompt: "Fill Message Alpha in the Assistant app with Morning", privateDraft: "Morning", reply: /^Filled Message Alpha in the Assistant app\.$/u,
         after: ({ has, field }) => has("Threads") && has("Runtime status") && has("Send") && !has("Talk") && field?.text === "Morning" },
     ],
@@ -1642,7 +1735,7 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   {
     id: "live-browser-address", app: "Browser", criterion: "Ask Alpha reads the Browser controls, fills and clears a local address draft and returns to the same empty tab without navigating",
-    initial: (ui) => blankBrowser(ui) && ui.has("Edit address") && ui.has("Tabs, 1 open"),
+    initial: singleBlankTab,
     steps: [
       { prompt: "What controls are visible", after: blankBrowser,
         reply: /^Browser home\s+Visible controls include (?=.*Edit address)(?=.*Search Google or type a URL)/u },
@@ -1657,12 +1750,18 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
-    id: "live-browser-library", app: "Browser", criterion: "Ask Alpha opens the browser menu and enters the empty Library",
-    initial: blankBrowser,
+    id: "live-browser-library", app: "Browser", criterion: "Ask Alpha reads Bookmarks and History, omits owner-only actions and returns to the blank tab",
+    initial: singleBlankTab,
     steps: [
       { prompt: "Press Menu", reply: /^Done\.$/, after: ({ has }) => has("Close menu") && has("Library") },
-      { prompt: "Press Library", reply: /^Done\.$/, after: ({ has }) =>
-        has("Back to page") && has("Bookmarks") && has("History") && has("Downloads") && has("No bookmarks") && !has("Close menu") },
+      { prompt: "Press Library", reply: /^Done\.$/, after: emptyLibrary("Bookmarks") },
+      { prompt: "What controls are visible", after: emptyLibrary("Bookmarks"),
+        reply: /^Bookmarks\s+Visible controls include Back to page, Bookmarks, History\.$/u },
+      { prompt: "Press History", reply: /^Done\.$/, after: emptyLibrary("History") },
+      { prompt: "What controls are available", after: emptyLibrary("History"),
+        reply: /^History\s+Visible controls include Back to page, Bookmarks, History\.$/u },
+      { prompt: "Press Bookmarks", reply: /^Done\.$/, after: emptyLibrary("Bookmarks") },
+      { prompt: "Press Back to page", reply: /^Done\.$/, after: singleBlankTab },
     ],
   },
   {
@@ -1808,9 +1907,9 @@ export const liveJourneys: readonly LiveJourney[] = [
   {
     id: "live-reminders-list", app: "Reminders",
     criterion: "Ask Alpha opens the default list, reads the current sort and priority, shows completed reminders and restores the filter",
-    initial: (ui) => emptyReminders(ui) && ui.has("New list") && ui.has("Reminders"),
+    initial: restingReminders,
     steps: [
-      { prompt: "What controls are visible", reply: /^Reminders\s+Visible controls include [^\n]*\bReminders\b/u, after: emptyReminders },
+      { prompt: "What controls are visible", reply: /^Reminders\s+Visible controls include [^\n]*\bReminders\b/u, after: restingReminders },
       { prompt: "Press Reminders", reply: /^Done\.$/, after: emptyReminderList },
       { prompt: "What controls are available", reply: /^Reminders\s+Visible controls include (?=.*Sort and filter)(?=.*New reminder\.\.\.)/u, after: emptyReminderList },
       { prompt: "Press Sort and filter", reply: /^Done\.$/, after: reminderFilters(false) },
@@ -1877,16 +1976,16 @@ export const liveJourneys: readonly LiveJourney[] = [
 
 /** Walks the chosen criteria on the phone, one after another, and writes report.json beside their screenshots. */
 export async function runQaNative(flags: FlagValues<typeof nativeFlags>, ctx: CliContext): Promise<CommandResult<NativeReport>> {
-  const phoneFound = await pickSerial(flags.serial);
-  if ("refused" in phoneFound) return { ok: false, ...(phoneFound.usage ? { exitCode: 2 } : {}), message: phoneFound.refused };
-  const { serial } = phoneFound;
   const replyMs = Number(flags.timeout ?? "120") * 1000;
   if (!Number.isFinite(replyMs) || replyMs <= 0) return { ok: false, exitCode: 2, message: `--timeout takes seconds, not "${String(flags.timeout)}".` };
   const wanted = flags.only?.split(",").map((one) => one.trim()).filter((one) => one !== "");
   const live = liveJourneys.find((journey) => wanted?.includes(journey.id));
-  if (live && (flags.only !== live.id || flags["skip-agent"] || !flags.serial || !/^emulator-\d+$/.test(serial))) {
+  if (live && (flags.only !== live.id || flags["skip-agent"] || !flags.serial || !/^emulator-\d+$/.test(flags.serial))) {
     return { ok: false, exitCode: 2, message: `Use --only ${live.id} with --serial emulator-<port> on a disposable API 36 emulator and the live agent enabled.` };
   }
+  const phoneFound = await pickSerial(flags.serial);
+  if ("refused" in phoneFound) return { ok: false, ...(phoneFound.usage ? { exitCode: 2 } : {}), message: phoneFound.refused };
+  const { serial } = phoneFound;
   const criteria: readonly NativeCriterion[] = live
     ? [{ id: live.id, criterion: live.criterion, needsAgent: true, run: (phone) => walkLive(phone, live, ctx) }]
     : NATIVE_CRITERIA;

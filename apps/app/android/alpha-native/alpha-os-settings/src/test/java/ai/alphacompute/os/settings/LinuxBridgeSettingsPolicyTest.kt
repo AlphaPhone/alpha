@@ -9,7 +9,14 @@ import org.junit.Test
 
 class LinuxBridgeSettingsPolicyTest {
     @Test
+    fun setupCopyFeedbackConfirmsOnlyTheCopyOutcome() {
+        assertEquals("Copied Debian setup command. Paste in Linux Terminal.", SensitiveClipboard.setupCopyFeedback(true))
+        assertEquals("Could not copy the Debian setup command.", SensitiveClipboard.setupCopyFeedback(false))
+    }
+
+    @Test
     fun sensitiveClipboardUsesAndroidSensitiveExtraKeyAcrossSdkLevels() {
+        assertEquals("android.content.extra.IS_SENSITIVE", SensitiveClipboard.sensitiveExtraKey(29))
         assertEquals(
             "android.content.extra.IS_SENSITIVE",
             SensitiveClipboard.EXTRA_IS_SENSITIVE_COMPAT,

@@ -891,7 +891,11 @@ kind of review. The owner sees the exact first and last name. An edit or a
 retired form ends that approval. The receipt comes from Contacts' pending
 write and the address book's answer to it.
 The Files naming cards can offer their name field and cancellation.
-Confirming a rename is consequential. A packaged Files tools menu can
+Confirming a rename is consequential. In native Files the **Search files**
+button opens a field of the same name. **Filter files** in Files tools
+reaches that field too. Only the open field accepts a fill. **Clear
+filter** empties it, and **Close filter** returns to the listing. These
+controls share no query or result names. The thin Files tools menu can
 open Filter files for the folder or category it shows. The resulting
 form offers the Filter field, Apply filter and Close filter controls. Its offer follows
 the same listing and draft, and carries no query, folder or result names.
@@ -901,6 +905,14 @@ The receipt confirms the next complete answer for that exact filter in the
 same mounted form. A changed draft or folder retires the offer.
 In the launcher, a Reminders list is offered under its name. Its count
 is a separate value, so a change in count does not rename the control.
+On the native overview, typing in Ask Alpha leaves an idle **Search
+reminders** field unfocused. Minimizing chat keeps the default list
+visible for **Press Reminders**. If the owner was searching, the field
+keeps its focus and the keyboard still limits which rows are available.
+When a request names the title of the native screen, only a visible
+control of that name may answer the press. If the keyboard covers
+**Reminders**, Core reports that the control is unavailable without
+asking the agent to press **New reminder**.
 In Sort and filter, Ask Alpha can tell which sort and priority are
 selected in the current menu. Both the launcher and the native app
 keep those choices in the description. A question about the selection
@@ -1048,11 +1060,18 @@ group must still be in view and the control itself must be fully visible.
 Core can describe public selections such as the active Recents filter
 while keeping personal row contents and field values private.
 
+In native Files and Maps, **Search files** and **Search** keep their
+accessible names while empty, filled and cleared. The owner and Ask Alpha
+can identify the editable field even when the placeholder disappears.
+Typing into Ask Alpha leaves an idle Maps search unfocused. A search
+the owner had already focused keeps its focus when chat closes.
 Maps can edit Search, zoom, change map style,
 open a visible result by position and close results, directions, saved
 places or place details. The offer omits queries, places and coordinates.
 Camera can switch lenses or zoom on the live preview without publishing
-a scan or media path. In the Photo and Video previews the visible timer
+a scan or media path. The live image stays inside the viewfinder so it
+cannot cover the timer, lens switch or flash when the camera and screen
+have different aspect ratios. In the Photo and Video previews the visible timer
 button cycles from Off to 3s, then 10s and back to Off. A press confirms
 the new timer on the same preview without taking a picture or starting
 a recording. Photos can search, switch tabs, open a visible
@@ -1211,14 +1230,19 @@ thinking about a spoken turn cancel that reply and are sent as the next turn.
 Spoken words are never sent over a draft the owner typed, an owner review, an
 app's request to use the screen or a screen focus yield: they are added after
 the typed draft in the message box, unsent, and the sheet says so, asking the
-owner to answer a waiting review first. A turn joins the conversation a native
-Alpha app handed over while the agent still lists it; with none handed over it
-continues the agent's most recently updated conversation, the one every Alpha
-surface continues, and starts a new one only when the agent lists none, after
-a fork, when the owner requests a new chat or confirms Clear chat, or when
-the agent no longer has the conversation.
-When the
-owner types **Fill Message Alpha with** and a value into the eligible Core
+owner to answer a waiting review first.
+
+A native app can hand over a specific conversation. If Alpha cannot open
+that conversation, the owner can choose New chat. Alpha never redirects
+the turn to another conversation. With no handoff or selection, a turn
+continues the most recently updated chat. An empty list allows a new
+chat. A missing or malformed list does not. A fork, New chat or confirmed
+Clear chat also starts a new conversation. Once a message has been posted,
+a timeout, connection loss or missing route cannot authorize another post.
+Only a refusal known to precede delivery can allow a single retry for the
+same destination while the same owner and screen context remain current.
+
+When the owner types **Fill Message Alpha with** and a value into the eligible Core
 sheet and submits it, the phone replaces that exact command in the same
 composer with the literal value. It confirms only after reading that value
 back from the mounted composer. Turning off See screen, covering or retiring
@@ -1230,6 +1254,12 @@ An ordinary Core sheet can fill its own field even when the app behind it
 cannot supply an Assist description. A retired Assist visit cannot carry a
 fill into a newly opened sheet.
 These local sheet requests send no chat turn and read no app behind the sheet.
+An owner can start a local fill with **Please**. The sheet and the
+standalone Assistant keep the literal after the first separating space,
+including further spaces. A missing or invalid separator cannot send
+the draft to chat. In the native Browser, a fill addressed to a local
+field that fails the single-line command format stays on the phone.
+Neither the refusal nor later control descriptions repeat the draft.
 The split fallback sheet keeps the ambient Ask Alpha pill from covering its
 composer on Android 12 or later. The sheet accepts **Fill Message Alpha
 with** followed by a literal from an owner edit in its current unlocked,
@@ -1247,8 +1277,16 @@ automatic page context while preserving the owner’s draft and explicit
 shares. Before posting or retrying a request that needs the page, the sheet
 checks that the selected page, owner and See screen consent still match.
 If any changed, the request stops.
+Asking what else is on this screen uses the same current evidence as
+asking what is on it. If the question also asks to scroll up or down,
+the answer says that the screen has not scrolled. No gesture is issued.
+These questions grant no new access to a page or to another app.
 When the signed standalone Assistant is in front and See screen is on, an
 explicit request can name its current public navigation controls locally.
+Minimizing Ask Alpha leaves no visible or touchable dock over Assistant.
+It ends the screen visit. Opening the same conversation again on that
+host shows the last reply above the keyboard and asks for a fresh visit
+before using any controls. Changing the resident clears the conversation.
 Asking which panel is open names **Chat**, **Threads**, **Runtime status**
 or **Voice input** and lists only the controls offered on that visit.
 The phone keeps conversation titles, message text and runtime details

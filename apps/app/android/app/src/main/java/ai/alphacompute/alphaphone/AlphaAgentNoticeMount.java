@@ -28,8 +28,12 @@ final class AlphaAgentNoticeMount {
   void shown(String owner) throws Exception;
  }
 
+ record Visit(String owner, long retirement) {}
+
  private final Host host;
  private final Consumer<Exception> failed;
+ private volatile Visit requested = new Visit(null, 0);
+ private volatile long retired;
  private String mountedFor;
  private Mounted mounted;
 
@@ -52,20 +56,38 @@ final class AlphaAgentNoticeMount {
   return app != 0 && allowed.contains(app < 0 ? view : view.substring(0, app));
  }
 
- /** Shows `wanted`'s notices, or none for null, once every other account's are down; called from one thread at a time. */
- void settle(String wanted) {
+ // spec/app/platform/index.md, "The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's"
+ boolean follow(String owner, boolean ended) {
+  Visit before = requested;
+  if (!ended && Objects.equals(owner, before.owner())) return false;
+  long retirement = before.retirement() + (ended || before.owner() != null ? 1 : 0);
+  requested = new Visit(owner, retirement);
+  return true;
+ }
+
+ Visit admitted() {
+  Visit visit = requested;
+  return visit.owner() != null && visit.retirement() == retired ? visit : null;
+ }
+
+ void settle() {
+  Visit visit = requested;
+  String wanted = visit.owner();
+  boolean retiring = retired != visit.retirement();
   try {
-   if (mounted != null && !mountedFor.equals(wanted)) {
+   if (mounted != null && (retiring || !mountedFor.equals(wanted))) {
     Mounted leaving = mounted;
     mounted = null;
     mountedFor = null;
     leaving.retire().toCompletableFuture().get();
    }
    String shown = host.shown();
-   if (shown != null && !shown.equals(wanted)) {
+   if (shown != null && (retiring || !shown.equals(wanted))) {
     host.retire(shown);
     host.shown(null);
    }
+   retired = visit.retirement();
+   if (visit != requested) return;
    if (wanted != null && mounted == null) {
     host.shown(wanted);
     mounted = host.mount(wanted);

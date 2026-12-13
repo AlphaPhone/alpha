@@ -104,6 +104,11 @@ const SCENARIOS = [
   ["no-plan", "Account / No plan"],
   ["model-memory", "Local AI / Insufficient memory"],
   ["pii-retry", "Privacy / Model did not load"],
+  ...(P.nativeSuite ? [
+    ["display-60", "Device / 60 Hz panel"],
+    ["display-access", "Device / Modify settings access"],
+    ["device-unconfirmed", "Device / Unconfirmed changes"],
+  ] : []),
   ["photos-ask", "Photos / Before the first request"],
   ["photos-error", "Photos / Read failed"],
   ["photos-denied", "Photos / Access denied"],

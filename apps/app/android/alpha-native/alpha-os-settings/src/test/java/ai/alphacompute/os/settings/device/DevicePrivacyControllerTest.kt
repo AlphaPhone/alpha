@@ -440,6 +440,52 @@ class DevicePrivacyControllerTest {
         assertEquals(AutoRebootInterval.OFF, AutoRebootInterval.fromTimeoutMs(0L))
     }
 
+    // spec/app/settings/preferences.md, "Story: Check which device settings took effect"
+    @Test
+    fun smoothDisplayRespectsThePanelAndDoesNotPromptOnUnsupportedHardware() {
+        val adapter = FakeDevicePrivacyAdapter(DevicePrivacySnapshot(maxRefreshRateHz = 60f, peakRefreshRateHz = 120f))
+        val controller = DevicePrivacyController(adapter)
+        controller.refresh()
+
+        assertFalse(controller.state.value.smoothDisplayEnabled)
+        assertFalse(controller.setSmoothDisplay(true))
+        assertEquals(0, adapter.openedWriteSettingsCount)
+        adapter.snapshot = adapter.snapshot.copy(canWriteSystemSettings = true)
+        controller.refresh()
+        assertFalse(controller.setSmoothDisplay(true))
+        assertNull(adapter.lastPeakRefreshRate)
+
+        for (rate in listOf(89.95f, 90f, 144f)) {
+            adapter.snapshot = adapter.snapshot.copy(maxRefreshRateHz = rate, peakRefreshRateHz = 60f)
+            controller.refresh()
+            assertTrue(controller.setSmoothDisplay(true))
+            assertEquals(rate, adapter.lastPeakRefreshRate)
+            assertTrue(controller.state.value.smoothDisplayEnabled)
+            assertTrue(controller.setSmoothDisplay(false))
+            assertEquals(60f, adapter.lastPeakRefreshRate)
+        }
+    }
+
+    // spec/app/settings/preferences.md, "Story: Check which device settings took effect"
+    @Test
+    fun smoothDisplayRequiresReadbackEvenWhenTheWriteWasAccepted() {
+        val fake = FakeDevicePrivacyAdapter(DevicePrivacySnapshot(canWriteSystemSettings = true, maxRefreshRateHz = 120f))
+        val controller = DevicePrivacyController(object : DevicePrivacyAdapter by fake {
+            override fun setPeakRefreshRate(hz: Float) = true
+        })
+        controller.refresh()
+
+        assertFalse(controller.setSmoothDisplay(true))
+        assertFalse(controller.state.value.smoothDisplayEnabled)
+        assertNotNull(controller.state.value.statusNote)
+        fake.snapshot = fake.snapshot.copy(peakRefreshRateHz = 90f)
+        assertFalse(controller.setSmoothDisplay(false))
+        assertTrue(controller.state.value.smoothDisplayEnabled)
+        assertTrue(controller.state.value.hubSummaryLine.contains("90 Hz display"))
+        assertNotNull(controller.state.value.statusNote)
+    }
+
+    // spec/app/settings/preferences.md, "Story: Check which device settings took effect"
     @Test
     fun displayControlsWriteRealSettingsWhenPermittedAndOpenPermissionGateWhenDenied() {
         val adapter = FakeDevicePrivacyAdapter(
@@ -512,8 +558,9 @@ class DevicePrivacyControllerTest {
         assertTrue(controller.state.value.batteryLimitEnabled)
     }
 
+    // spec/app/settings/preferences.md, "Story: Check which device settings took effect"
     @Test
-    fun autoRebootTracksLockedInactivityAndRequiresPrivilegeToMarkDue() {
+    fun autoRebootTracksLockedInactivityAndRequiresEnforcementToMarkDue() {
         var nowMs = 1_000_000L
         val adapter = FakeDevicePrivacyAdapter(
             DevicePrivacySnapshot(
@@ -530,18 +577,36 @@ class DevicePrivacyControllerTest {
 
         controller.onScreenLockChanged(true)
         assertEquals(1_000_000L, controller.state.value.lockedSinceEpochMs)
+        assertFalse(controller.state.value.hubSummaryLine.contains("Auto-reboot"))
         assertEquals(18 * 3_600_000L, controller.state.value.remainingAutoRebootMs(nowMs))
         assertFalse(controller.state.value.isAutoRebootDue(nowMs + 20 * 3_600_000L))
 
         adapter.snapshot = adapter.snapshot.copy(autoRebootEnforceable = true)
         controller.refresh()
         assertEquals("18h", controller.state.value.hubStatusPill)
+        assertTrue(controller.state.value.hubSummaryLine.contains("Auto-reboot 18h"))
         assertFalse(controller.state.value.isAutoRebootDue(nowMs + 17 * 3_600_000L))
         assertTrue(controller.state.value.isAutoRebootDue(nowMs + 18 * 3_600_000L))
 
         controller.onScreenLockChanged(false)
         assertNull(controller.state.value.lockedSinceEpochMs)
         assertFalse(controller.state.value.isAutoRebootDue(nowMs + 24 * 3_600_000L))
+    }
+
+    // spec/app/settings/preferences.md, "Story: Check which device settings took effect"
+    @Test
+    fun unconfirmedRebootPreferenceKeepsThePreviousSelectionAndReportsTheFailure() {
+        val fake = FakeDevicePrivacyAdapter(DevicePrivacySnapshot(autoRebootInterval = AutoRebootInterval.HOURS_12))
+        val controller = DevicePrivacyController(object : DevicePrivacyAdapter by fake {
+            override fun setAutoRebootInterval(interval: AutoRebootInterval) = true
+        })
+        controller.refresh()
+        controller.selectAutoRebootInterval(AutoRebootInterval.HOURS_24)
+
+        assertEquals(AutoRebootInterval.HOURS_12, controller.state.value.autoRebootInterval)
+        assertNotNull(controller.state.value.statusNote)
+        assertFalse(controller.state.value.hubSummaryLine.contains("Auto-reboot"))
+        assertNull(controller.state.value.hubStatusPill)
     }
 
     @Test

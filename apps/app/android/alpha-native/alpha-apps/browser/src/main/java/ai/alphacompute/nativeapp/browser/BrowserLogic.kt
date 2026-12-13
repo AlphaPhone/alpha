@@ -183,6 +183,13 @@ data class BrowserUiState(
 
 internal const val MAX_BROWSER_TABS = 8
 
+internal class BrowserRecreation(
+    val owner: ResidentSession?,
+    val selected: PersistedTabEntry?,
+    val address: String?,
+    val homeQuery: String,
+)
+
 class BrowserStore(
     private val transport: AlphaAgentTransport,
     private val persistence: BrowserPersistence = InMemoryBrowserPersistence(),
@@ -191,6 +198,7 @@ class BrowserStore(
     private val privateBrowsingSupported: Boolean = true,
 ) {
     private val ownerSession = transport.ownerSession
+    private var draftOwner = ownerSession.value
     private val _uiState: MutableStateFlow<BrowserUiState>
     val uiState: StateFlow<BrowserUiState>
 
@@ -245,6 +253,78 @@ class BrowserStore(
         uiState = _uiState.asStateFlow()
     }
 
+    private fun rememberDraftOwner() {
+        val state = _uiState.value
+        if (draftOwner == null || (!state.isEditingOmnibox && state.tabs.none { it.homeQuery.isNotEmpty() })) {
+            draftOwner = ownerSession.value
+        }
+    }
+
+    internal fun ownerChanged() {
+        rememberDraftOwner()
+        revokeStaleSearches()
+    }
+
+    internal fun forRecreation(): BrowserRecreation? {
+        val state = _uiState.value
+        val tab = state.activeTab ?: return null
+        val saved = savedTabs ?: return null
+        val owner = ownerSession.value
+        if ((draftOwner != null && draftOwner !== owner) || state.clearing || tab.isPrivate ||
+            tab.pageTextSensitive || tab.pendingSearch != null ||
+            (!tab.committed && (tab.lastCommand?.action as? BrowserNavAction.LoadUrl)?.search != null) ||
+            (!tab.isBlank && BrowserUrlEngine.isSensitivePageUrl(tab.url))
+        ) return null
+        val selected = saved.singleOrNull { it.id == tab.id }
+        if (selected == null) {
+            if (saved.isNotEmpty() || !tab.isBlank || state.tabs.size != 1) return null
+        } else if (selected.url != tab.url || selected.updatedEpochMs != tab.updatedEpochMs ||
+            selected.isDesktopMode != tab.isDesktopMode
+        ) return null
+
+        fun eligible(input: String) = input.length <= BrowserUrlEngine.MAX_INPUT_LENGTH &&
+            !BrowserPageTextSanitizer.sensitiveDraft(input) &&
+            ("://" !in input || !BrowserUrlEngine.isSensitivePageUrl(input.trim()))
+
+        val address = state.omniboxText.takeIf { state.isEditingOmnibox && eligible(it) }
+        val query = tab.homeQuery.takeIf { tab.isBlank && eligible(it) }.orEmpty()
+        return BrowserRecreation(owner, selected, address, query)
+    }
+
+    internal fun enter(recreated: Boolean, previous: BrowserRecreation?, launch: () -> Unit) {
+        if (!recreated) return launch()
+        if (previous == null || previous.owner !== ownerSession.value) return
+        val saved = savedTabs ?: return
+        val state = _uiState.value
+        val selected = previous.selected
+        val tab = (if (selected == null) {
+            if (saved.isNotEmpty()) return
+            state.tabs.singleOrNull { it.isBlank }
+        } else {
+            if (saved.singleOrNull { it.id == selected.id } != selected) return
+            state.tabs.singleOrNull { it.id == selected.id && it.url == selected.url }
+        }) ?: return
+        _uiState.value = state.copy(
+            tabs = state.tabs.map { if (it === tab && it.isBlank) it.copy(homeQuery = previous.homeQuery) else it },
+            activeTabId = tab.id,
+            isEditingOmnibox = previous.address != null,
+            omniboxText = previous.address ?: tab.url,
+        )
+    }
+
+    internal fun editAddress(tabId: String, value: String) {
+        val state = _uiState.value
+        if (state.activeTabId == tabId && state.isEditingOmnibox) updateOmniboxText(value)
+    }
+
+    internal fun submitAddress(tabId: String, homeQuery: String?): Boolean {
+        val state = _uiState.value
+        val tab = state.activeTab ?: return false
+        if (tab.id != tabId || state.activeSheet != BrowserSheet.NONE || state.findState.active) return false
+        if (homeQuery == null) return state.isEditingOmnibox && submitOmnibox()
+        return !state.isEditingOmnibox && tab.isBlank && tab.homeQuery == homeQuery && submitOmnibox(homeQuery)
+    }
+
     internal fun updateHomeQuery(tabId: String, query: String) {
         replaceHomeQuery(tabId, query)
     }
@@ -262,6 +342,7 @@ class BrowserStore(
                     BrowserPageTextSanitizer.sensitiveDraft(query))
             ) return null
             if (tab.homeQuery == query) return before
+            if (tab.homeQuery.isEmpty()) rememberDraftOwner()
             val after = before.copy(tabs = before.tabs.map { if (it === tab) it.copy(homeQuery = query) else it })
             if (_uiState.compareAndSet(before, after)) return after
         }
@@ -272,6 +353,7 @@ class BrowserStore(
     }
 
     fun setEditingOmnibox(editing: Boolean) {
+        if (editing) rememberDraftOwner()
         _uiState.update { state ->
             val activeUrl = state.activeTab?.url.orEmpty()
             state.copy(
@@ -451,6 +533,7 @@ class BrowserStore(
             return null
         }
         searchReview = null
+        if (editAddress) rememberDraftOwner()
         val tab = createFreshTab(isPrivate = isPrivate)
         _uiState.update { state ->
             state.copy(

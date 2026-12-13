@@ -200,7 +200,7 @@ fun BrowserScreen(
     onHomePlaced: (String, MountedSearchPill, Boolean) -> Unit,
     onOmniboxChange: (String) -> Unit,
     onOmniboxFocusChange: (Boolean) -> Unit,
-    onSubmitOmnibox: () -> Unit,
+    onSubmitOmnibox: (String?) -> Unit,
     onBack: () -> Unit,
     onForward: () -> Unit,
     onReloadOrStop: () -> Unit,
@@ -253,13 +253,15 @@ fun BrowserScreen(
                 .windowInsetsPadding(ime),
         ) {
             if (uiState.isEditingOmnibox) {
-                BrowserAddressEditBar(
-                    palette = palette,
-                    value = uiState.omniboxText,
-                    onValueChange = onOmniboxChange,
-                    onSubmit = onSubmitOmnibox,
-                    onCancel = { onOmniboxFocusChange(false) },
-                )
+                key(uiState.activeTabId) {
+                    BrowserAddressEditBar(
+                        palette = palette,
+                        value = uiState.omniboxText,
+                        onValueChange = onOmniboxChange,
+                        onSubmit = { onSubmitOmnibox(null) },
+                        onCancel = { onOmniboxFocusChange(false) },
+                    )
+                }
             } else {
                 BrowserTopBar(
                     palette = palette,
@@ -311,10 +313,7 @@ fun BrowserScreen(
                             bookmarks = uiState.bookmarks,
                             history = uiState.history,
                             dockClearance = dockClearance,
-                            onSubmitQuery = { query ->
-                                onOmniboxChange(query)
-                                onSubmitOmnibox()
-                            },
+                            onSubmitQuery = { onSubmitOmnibox(it) },
                             onOpenUrl = onOpenUrl,
                         )
                     }
