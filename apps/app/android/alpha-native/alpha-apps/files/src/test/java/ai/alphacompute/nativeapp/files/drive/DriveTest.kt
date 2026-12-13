@@ -149,7 +149,7 @@ class DriveTest {
         val cloud = Cloud()
         cloud.roster.put(grant(other)).put(grant().put("connected", false))
             .put(grant().put("grantedCapabilities", JSONArray().put("google.drive.write")))
-        assertEquals(listOf(account, other), cloud.api.accounts())
+        assertEquals(DriveInventory(listOf(account, other), emptyList()), cloud.api.accounts())
         cloud.roster = JSONArray().put(grant()).put(grant())
         assertTrue(runCatching { cloud.api.accounts() }.isFailure)
         cloud.roster = JSONArray().put(grant().put("identity", JSONObject().put("email", account.email)))
@@ -162,7 +162,7 @@ class DriveTest {
 
     @Test fun entryDistinguishesMissingCoreFromMissingReadAccessAndKeepsUnconfirmedChangesVisible() {
         assertEquals(DriveAccessPrompt("Connecting to Alpha…", true), driveAccessPrompt(null, true))
-        assertEquals(DriveAccessPrompt("Couldn’t reach Alpha.", false), driveAccessPrompt(null, false))
+        assertEquals(DriveAccessPrompt("Couldn’t reach Alpha.", false, "Try again", true), driveAccessPrompt(null, false))
         assertEquals(DriveAccessPrompt("Checking Drive access…", true), driveAccessPrompt(DriveState(busy = true), false))
         val failure = "Change unconfirmed. Refresh and check Drive before trying again."
         assertEquals(DriveAccessPrompt(failure, false), driveAccessPrompt(DriveState(message = failure), false))
@@ -177,7 +177,7 @@ class DriveTest {
             .put(grant(other).put("configured", false))
         val store = connect(cloud)
         assertEquals(
-            DriveAccessPrompt("Allow Drive to read files from your Google account.", false),
+            DriveAccessPrompt(account.email, false, "Allow Drive access"),
             driveAccessPrompt(store.state.value, false),
         )
         assertEquals(listOf("$google/accounts"), cloud.sent.map { it.path })
@@ -189,6 +189,79 @@ class DriveTest {
         assertEquals(other, store.state.value.account)
         assertNull(driveAccessPrompt(store.state.value, false))
         assertFalse(store.state.value.canSelect)
+        assertTrue(cloud.writes.isEmpty())
+        store.close()
+    }
+
+    @Test fun gmailOnlyShowsTheLinkedAccountWithoutReadingFilesUntilDriveReturns() = runTest {
+        val cloud = Cloud()
+        val gmail = grant(other).put("grantedCapabilities", JSONArray().put("google.gmail.triage"))
+        cloud.roster = JSONArray().put(gmail)
+        val store = connect(cloud)
+        val before = store.state.value
+        assertEquals(DriveAccessPrompt(other.email, false, "Allow Drive access"), driveAccessPrompt(before, false))
+        assertNull(before.account)
+        assertTrue(before.accounts.isEmpty() && before.items.isEmpty())
+        assertEquals(listOf("$google/accounts"), cloud.sent.map { it.path })
+        cloud.roster = JSONArray().put(grant(other))
+        advanceTimeBy(30_001)
+        runCurrent()
+        assertEquals(other, store.state.value.account)
+        assertTrue(store.state.value.linkedEmails.isEmpty())
+        assertFalse(store.state.value.canSelect)
+        assertEquals(1, cloud.sent.count { it.path == files })
+        assertTrue(cloud.writes.isEmpty())
+        store.close()
+        assertEquals(DriveState(), store.state.value)
+    }
+
+    @Test fun noGoogleAccountAndSeveralLinkedAccountsNeedDifferentActions() = runTest {
+        val cloud = Cloud()
+        cloud.roster = JSONArray()
+        val store = connect(cloud)
+        assertEquals("Connect Google", driveAccessPrompt(store.state.value, false)?.action)
+        for (user in listOf(account, other)) {
+            cloud.roster.put(grant(user).put("grantedCapabilities", JSONArray().put("google.gmail.triage")))
+        }
+        advanceTimeBy(30_001)
+        runCurrent()
+        val prompt = requireNotNull(driveAccessPrompt(store.state.value, false))
+        assertEquals("Allow Drive access", prompt.action)
+        assertFalse(prompt.text.contains('@'))
+        assertTrue(cloud.sent.none { it.path == files })
+        store.close()
+    }
+
+    @Test fun temporaryFailureClearsVisibleContentAndRetriesWithoutSignIn() = runTest {
+        val cloud = Cloud()
+        val store = connect(cloud)
+        assertTrue(store.state.value.items.isNotEmpty())
+        cloud.special = { frame, _ -> if (frame.path == "$google/accounts") throw DriveFailure(503) else null }
+        advanceTimeBy(30_001)
+        runCurrent()
+        val offline = store.state.value
+        assertTrue(offline.items.isEmpty() && offline.accounts.isEmpty() && offline.linkedEmails.isEmpty())
+        assertEquals(DriveAccessPrompt("Couldn’t reach Drive.", false, "Try again", true), driveAccessPrompt(offline, false))
+        cloud.special = { _, _ -> null }
+        advanceTimeBy(30_001)
+        runCurrent()
+        assertEquals(account, store.state.value.account)
+        assertEquals("file_1", store.state.value.items.single().id)
+        assertTrue(cloud.writes.isEmpty())
+        store.close()
+    }
+
+    @Test fun aTemporaryFirstPageFailureNeverAsksTheOwnerToLinkGoogleAgain() = runTest {
+        val cloud = Cloud()
+        cloud.special = { frame, _ -> if (frame.path == files) throw DriveFailure(503) else null }
+        val store = connect(cloud)
+        val prompt = requireNotNull(driveAccessPrompt(store.state.value, false))
+        assertTrue(prompt.retryOnly)
+        assertEquals("Try again", prompt.action)
+        cloud.special = { _, _ -> null }
+        advanceTimeBy(30_001)
+        runCurrent()
+        assertEquals("file_1", store.state.value.items.single().id)
         assertTrue(cloud.writes.isEmpty())
         store.close()
     }

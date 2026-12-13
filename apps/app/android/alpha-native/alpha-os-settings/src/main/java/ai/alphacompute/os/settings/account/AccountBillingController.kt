@@ -1957,7 +1957,7 @@ class AccountBillingController(
         val message = when {
             reply.isPolicyDenied -> CLOUD_POLICY_NOTICE
             reply.isUnauthorized -> "Your Alpha Cloud session expired. Sign in again to continue."
-            else -> extractCloudError(reply.body) ?: reply.errorMessage ?: fallback
+            else -> fallback
         }
         _state.update { it.copy(errorMessage = message) }
     }
@@ -2306,6 +2306,7 @@ class AccountBillingController(
                 reply.isUnauthorized -> "Sign in to Alpha again to continue."
                 isMailLeaseRefusal(reply) -> "Refresh your accounts and verify your Alpha sign-in."
                 step == GoogleStep.DISCONNECT -> "Couldn’t confirm disconnection. Refresh your accounts."
+                step == GoogleStep.DRIVE -> "Couldn’t request Drive access. Try again."
                 reply.status == 400 -> "Couldn’t start Google sign-in. Try again."
                 else -> "Couldn’t connect to Google. Try again."
             }
@@ -2438,14 +2439,6 @@ class AccountBillingController(
             }
         }
 
-        private fun extractCloudError(body: String): String? {
-            val root = SettingsJson.parseObject(body) ?: return null
-            val nested = root.obj("error")
-            return nested?.str("message")
-                ?: nested?.str("code")
-                ?: root.str("message")
-                ?: root.str("error")
-        }
     }
 }
 

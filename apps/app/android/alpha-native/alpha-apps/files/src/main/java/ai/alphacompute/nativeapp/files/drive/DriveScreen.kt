@@ -82,15 +82,26 @@ import java.time.ZonedDateTime
 import kotlinx.coroutines.delay
 
 // spec/app/drive/index.md, "Story: Browse my Google Drive"
-internal data class DriveAccessPrompt(val text: String, val loading: Boolean)
+internal data class DriveAccessPrompt(
+    val text: String,
+    val loading: Boolean,
+    val action: String = "Account settings",
+    val retryOnly: Boolean = false,
+)
 
 internal fun driveAccessPrompt(state: DriveState?, connecting: Boolean): DriveAccessPrompt? = when {
     state == null && connecting -> DriveAccessPrompt("Connecting to Alpha…", true)
-    state == null -> DriveAccessPrompt("Couldn’t reach Alpha.", false)
+    state == null -> DriveAccessPrompt("Couldn’t reach Alpha.", false, "Try again", retryOnly = true)
     state.account != null -> null
     state.busy -> DriveAccessPrompt("Checking Drive access…", true)
     state.accounts.isNotEmpty() -> null
-    else -> DriveAccessPrompt(state.message ?: "Allow Drive to read files from your Google account.", false)
+    state.retryAccounts -> DriveAccessPrompt("Couldn’t reach Drive.", false, "Try again", retryOnly = true)
+    state.message != null -> DriveAccessPrompt(state.message, false)
+    state.linkedEmails.isNotEmpty() -> DriveAccessPrompt(
+        state.linkedEmails.singleOrNull() ?: "Choose a linked Google account in Settings.",
+        false, "Allow Drive access",
+    )
+    else -> DriveAccessPrompt("Connect a Google account to see your files.", false, "Connect Google")
 }
 
 @Composable
@@ -98,7 +109,7 @@ private fun DriveAccessPanel(prompt: DriveAccessPrompt, retry: () -> Unit, setti
     Column(Modifier.fillMaxSize().windowInsetsPadding(rememberAppBarOwnerInsets(Unit))) {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
             AlphaEditorialTitle("Drive", Modifier.weight(1f))
-            if (!prompt.loading) {
+            if (!prompt.loading && !prompt.retryOnly) {
                 IconButton(onClick = retry) { Icon(Icons.Rounded.Refresh, contentDescription = "Refresh") }
             }
         }
@@ -125,7 +136,9 @@ private fun DriveAccessPanel(prompt: DriveAccessPrompt, retry: () -> Unit, setti
                 textAlign = TextAlign.Center,
             )
             if (!prompt.loading) {
-                Button(onClick = settings, modifier = Modifier.heightIn(min = 48.dp)) { Text("Account settings") }
+                Button(onClick = if (prompt.retryOnly) retry else settings, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(prompt.action)
+                }
             }
         }
     }
