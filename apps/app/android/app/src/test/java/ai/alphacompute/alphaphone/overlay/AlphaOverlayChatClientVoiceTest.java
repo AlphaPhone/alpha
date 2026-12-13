@@ -2818,6 +2818,78 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test public void topVisitsOrderDifferentProcessesAndRejectOldDeathsClearsAndReplies() throws Exception {
+        var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
+        try {
+            var registry = IAlphaContextRegistry.Stub.asInterface(registryHost.get().onBind(new Intent()));
+            var packages = Shadows.shadowOf(app.getPackageManager());
+            var signer = new Signature("01");
+            useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(app.getPackageName()), signer);
+            var notes = "ai.alphacompute.native.notes";
+            var clock = "ai.alphacompute.native.clock";
+            installOverlayFixtureCaller(notes, signer, 22011);
+            installOverlayFixtureCaller(clock, signer, 22012);
+            installOverlayFixtureCaller(AlphaIpcContract.NATIVE_BROWSER_PACKAGE, signer, 22009);
+            long now = SystemClock.elapsedRealtimeNanos();
+            var left = new Binder();
+            var right = new Binder();
+            var browser = new BrowserSource();
+            ShadowBinder.setCallingUid(22011);
+            assertFalse(registry.publishForegroundContext(null, now, "notes", "invalid", "{}", false, 30_000L));
+            assertFalse(registry.publishForegroundContext(left, 0L, "notes", "invalid", "{}", false, 30_000L));
+            assertFalse(registry.publishForegroundContext(left, now + 10_000_000_000L, "notes", "future", "{}", false, 30_000L));
+            assertTrue(registry.publishForegroundContext(left, now - 4, "notes", "first", "{}", false, 30_000L));
+            var staleDeath = Shadows.shadowOf(left).getDeathRecipients().iterator().next();
+            ShadowBinder.setCallingUid(22012);
+            assertFalse(registry.publishForegroundContext(right, now - 4, "clock", "tie", "{}", false, 30_000L));
+            assertTrue(registry.publishForegroundContext(right, now - 3, "clock", "timer", "{}", false, 30_000L));
+            assertFalse(registry.clearForegroundContext(left, now - 3, true));
+            registry.clearContext("clock");
+            ShadowBinder.setCallingUid(22011);
+            assertFalse(registry.publishForegroundContext(left, now - 4, "notes", "late", "{}", false, 30_000L));
+            assertFalse(registry.clearForegroundContext(left, now - 4, true));
+            assertEquals(clock, AlphaContextRegistryService.currentActiveContextPackage());
+            ShadowBinder.setCallingUid(22009);
+            assertFalse(registry.registerBrowserVisit(browser, now - 4));
+            assertFalse(registry.publishForegroundContext(browser, now, "browser", "unscoped", "{}", false, 30_000L));
+            assertTrue(registry.registerBrowserVisit(browser, now - 2));
+            assertNull(AlphaContextRegistryService.currentActiveContextJson());
+            assertEquals("", AlphaContextRegistryService.currentForegroundRegisteredPackage());
+            assertTrue(registry.publishBrowserContext(browser, "page", "{}", false, 30_000L));
+            ShadowBinder.setCallingUid(22012);
+            assertFalse(registry.publishForegroundContext(right, now - 3, "clock", "late", "{}", false, 30_000L));
+            assertEquals(browser, AlphaContextRegistryService.currentBrowserSource());
+            ShadowBinder.setCallingUid(22011);
+            assertTrue(registry.publishForegroundContext(left, now - 1, "notes", "returned", "{}", false, 30_000L));
+            assertFalse(registry.clearForegroundContext(left, now - 4, true));
+            staleDeath.binderDied();
+            ShadowBinder.setCallingUid(22009);
+            assertFalse(registry.clearBrowserContext(browser, true));
+            assertFalse(registry.publishBrowserContext(browser, "late", "{}", false, 30_000L));
+            browser.death.binderDied();
+            assertEquals(notes, AlphaContextRegistryService.currentActiveContextPackage());
+            ShadowBinder.setCallingUid(22011);
+            assertTrue(registry.clearForegroundContext(left, now - 1, false));
+            assertNull(AlphaContextRegistryService.currentActiveContextJson());
+            assertTrue(registry.publishForegroundContext(left, now - 1, "notes", "ready", "{}", false, 30_000L));
+            assertTrue(registry.clearForegroundContext(left, now - 1, true));
+            assertFalse(registry.publishForegroundContext(left, now - 1, "notes", "released", "{}", false, 30_000L));
+            assertTrue(registry.publishForegroundContext(left, now, "notes", "new", "{}", false, 30_000L));
+            Shadows.shadowOf(left).getDeathRecipients().iterator().next().binderDied();
+            assertNull(AlphaContextRegistryService.currentActiveContextJson());
+            assertFalse(registry.publishForegroundContext(left, now, "notes", "dead", "{}", false, 30_000L));
+            registry.registerClient(right);
+            registry.publishContext("notes", "legacy", "{}", false, 30_000L);
+            assertEquals(notes, AlphaContextRegistryService.currentActiveContextPackage());
+            registry.clearContext("notes");
+            assertNull(AlphaContextRegistryService.currentActiveContextJson());
+        } finally {
+            ShadowBinder.reset();
+            registryHost.destroy();
+        }
+    }
+
     @Test public void lastClientDeathCannotEraseAReplacementPublishedBeforeCleanup() throws Exception {
         var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
         try {

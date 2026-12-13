@@ -793,6 +793,7 @@ class BrowserLogicTest {
         assertEquals(BrowserLibraryStatus.READY, store.uiState.value.libraryStatus)
     }
 
+    // spec/app/browser/index.md, "Picking another open tab shows it and uncovers the page"
     @Test
     fun screenActionsFollowRenderedBrowserLayersAndKeepAddressDraftsUnsubmitted() = runTest {
         val persistence = InMemoryBrowserPersistence()
@@ -990,7 +991,6 @@ class BrowserLogicTest {
         act("Tabs")
         val card = "Open tab in position 3"
         fun target(label: String) = requireNotNull(offer()).targets.single { it.label == label }.id
-        // spec/app/browser/index.md, "Picking another open tab shows it and uncovers the page"
         val covered = target(card)
         visible.remove(other)
         assertEquals(false, actions.perform(assistant, frames.capture(store.uiState.value), covered, ScreenInput.Press))

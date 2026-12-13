@@ -255,7 +255,9 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                         !AlphaCrossAppIntents.isUnlocked(this@AssistantActivity)
                     ) return@LaunchedEffect
                     val current = store.currentScreenState() ?: return@LaunchedEffect
-                    contextPublisher.publish(if (current === uiState) contextSnapshot else AssistantContextBuilder.fromState(current))
+                    reportScreenContext(
+                        contextPublisher, if (current === uiState) contextSnapshot else AssistantContextBuilder.fromState(current),
+                    )
                 }
 
                 LaunchedEffect(connectionState.mode) {
