@@ -10,6 +10,8 @@ import { Machine as Chats } from "../../gen/app__assistant__chats.effect.vibe";
 import { Machine as Composer } from "../../gen/app__assistant__composer.effect.vibe";
 import { Machine as Tabs } from "../../gen/app__browser.effect.vibe";
 import { Machine as Calendar } from "../../gen/app__calendar.effect.vibe";
+import { type Files as FilesState, Machine as Files } from "../../gen/app__files.effect.vibe";
+import { Machine as FilePreview } from "../../gen/app__files__preview.effect.vibe";
 import { defaultOrder } from "../../gen/app__home__tiles.effect.vibe";
 import { Machine as Inbox } from "../../gen/app__inbox.effect.vibe";
 import { Machine as Messages } from "../../gen/app__messages.effect.vibe";
@@ -31,6 +33,7 @@ import { replyBlocks } from "../../src/assistant/words.ts";
 import { idOf } from "../../src/browser/browser.vibe";
 import browser from "../../src/browser/index.tsx";
 import calendar from "../../src/calendar/index.tsx";
+import files from "../../src/files/index.tsx";
 import inbox from "../../src/inbox/index.tsx";
 import { NoteContent, numberOf } from "../../src/notes/content.vibe";
 import notes from "../../src/notes/index.tsx";
@@ -539,7 +542,17 @@ async function latestPhoneReply(chat: Chat, prompt: string) {
   }));
 }
 
-interface Page { testNote?: ReturnType<typeof captureTestNote>; readonly alpha: Alpha; readonly chat: Chat; readonly world: Scene; readonly agent: StartedAgent; readonly heard: Exchange[]; readonly cloudHeard: Exchange[]; readonly blockedTelegram: readonly string[] | undefined }
+interface Page {
+  testNote?: ReturnType<typeof captureTestNote>;
+  pdfSearch?: FilesState["search"];
+  readonly alpha: Alpha;
+  readonly chat: Chat;
+  readonly world: Scene;
+  readonly agent: StartedAgent;
+  readonly heard: Exchange[];
+  readonly cloudHeard: Exchange[];
+  readonly blockedTelegram: readonly string[] | undefined;
+}
 
 /** The owner-visible Browser tab count and committed addresses, including which address is in front. */
 async function browserOf({ alpha, world }: Page) {
@@ -646,6 +659,8 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   let ownerDiscarded = false;
   let refreshedList = false;
   let calendarResults: number | undefined;
+  let pdfCount: number | undefined;
+  let pdfPosition: number | undefined;
   let calendarToday = false;
   let sameTiles = false;
   let reading: Awaited<ReturnType<typeof expectedReading>> | undefined;
@@ -655,7 +670,9 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   const people = cancelled && JSON.stringify(world.telephony.people);
   let pending: MediaCard | undefined;
   const { askFirst, pendingReview } = one.setup;
-  const leaveReview = typeof askFirst === "boolean" || one.setup.leaveReview === true || pendingReview !== undefined || next?.setup.pendingReview !== undefined;
+  const pdfOperation = one.id === "notes-files.find-pdfs" ? "files_filter" : one.id === "notes-files.open-found-file" ? "files_open" : undefined;
+  const leaveReview = pdfOperation !== undefined || typeof askFirst === "boolean" || one.setup.leaveReview === true
+    || pendingReview !== undefined || next?.setup.pendingReview !== undefined;
   const held = new Map<string, MediaCard>();
   const volumeState = () => [world.settings.volumeAsks.length, world.settings.ringerMode, ...world.settings.volumes.map((stream) => stream.current)];
   const calendarState = () => [world.calendar.eventReads.length, world.calendar.writes.length, world.calendar.handedOff, world.calendar.handoffs.length, world.calendar.reviewed.length];
@@ -688,6 +705,21 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     volumeBefore = volumeState();
     calendarBefore = calendarState();
     const waitingBefore = new Set((await cardsOf(chat)).map((card) => card.id));
+    // spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view"
+    const fileData = () => ({ stored: world.files.stored, trash: world.files.trash, shared: world.files.shared, opened: world.files.opened });
+    const pdfBefore = pdfOperation === undefined ? undefined : {
+      data: structuredClone(fileData()), prior: new Set(world.telephony.enrollment?.journal.keys()),
+      search: files.runtime(alpha).runSync(Effect.flatMap(Files, (machine) => machine.get())).search,
+    };
+    if (pdfBefore) {
+      expect(waitingBefore.size).toBe(0);
+      expect(files.runtime(alpha).runSync(Effect.flatMap(FilePreview, (machine) => machine.get())).viewer).toBe(0);
+      if (pdfOperation === "files_open") {
+        expect(pdfBefore.search, "The PDF search changed before opening").toEqual(page.pdfSearch);
+      } else {
+        expect([...document.querySelectorAll("[data-alpha-device-receipt]")].filter(shown)).toHaveLength(0);
+      }
+    }
     const privacyBefore = typeof askFirst === "boolean" && one.replySource !== undefined ? await privacyOf(alpha) : undefined;
     if (privacyBefore && (one.replySource !== "phone" || one.setup.leaveReview !== askFirst || waitingBefore.size > 0
       || privacyBefore.askFirst !== askFirst || privacyBefore.pendingChoice !== undefined)) {
@@ -924,6 +956,47 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
       }, { timeout: 30_000, interval: 250 });
       await quiet(heard, 15_000);
     }
+    // spec/app/files/index.md, "The agent sets the owner's filter on Files on screen, and is told how many it found; otherwise it is told it failed"
+    // spec/app/files/index.md, "A position names a result on screen, counting from one; a request naming a position that is not shown names nothing and leaves no card, and a card keeps the files it showed"
+    if (pdfBefore) {
+      const actions = [...repliedDeviceActions(turn?.actions ?? [])];
+      const [request] = actions;
+      if (actions.length !== 1 || request?.[1] !== "Direct" || pdfBefore.prior.has(request[0])) throw new Error("Expected one fresh direct Files proposal");
+      const [id] = request;
+      expect(cards).toHaveLength(0);
+      await vi.waitFor(async () => {
+        await drawn(() => undefined);
+        const entry = world.telephony.enrollment?.journal.get(id);
+        if (!entry?.acknowledged) throw new Error("The phone has not acknowledged this Files request");
+        const runtime = files.runtime(alpha);
+        const { search } = runtime.runSync(Effect.flatMap(Files, (machine) => machine.get()));
+        const preview = runtime.runSync(Effect.flatMap(FilePreview, (machine) => machine.get()));
+        if (pdfOperation === "files_filter") {
+          expect(JSON.parse(entry.operation)).toMatchObject({ type: "files_filter", kind: "pdf" });
+          expect(search.query.ticket).toBeGreaterThan(pdfBefore.search.query.ticket);
+          expect(search).toMatchObject({ searching: true, complete: true, query: { status: "Loaded" }, filter: { kind: "Pdf", anyKind: false } });
+          expect(search.hits.length).toBeGreaterThan(0);
+          expect(search.hits.every((item) => item.kind === "Pdf")).toBe(true);
+          const expected = pdfBefore.data.stored.filter((file) => file.volume === "primary" && !file.directory && file.indexed !== false && file.mimeType === "application/pdf");
+          expect(search.hits.map((item) => item.name).sort()).toEqual(expected.map((file) => file.path.split("/").at(-1)).sort());
+          const rows = [...document.querySelectorAll('[role="group"][aria-label="Found"] button')].filter(shown);
+          expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual(search.hits.map((item) => item.name));
+          const count = `Showing ${rows.length} ${rows.length === 1 ? "item" : "items"} in Files.`;
+          expect([...document.querySelectorAll("[data-alpha-device-receipt]")].filter(shown).map((node) => node.textContent)).toEqual([count]);
+          expect(preview.viewer).toBe(0);
+          page.pdfSearch = structuredClone(search);
+          pdfCount = rows.length;
+        } else {
+          expect(JSON.parse(entry.operation)).toEqual({ type: "files_open", shown: 1 });
+          expect(search).toEqual(pdfBefore.search);
+          expect(preview).toMatchObject({ reachable: true, kind: "Pdf", content: { status: "Loaded" }, drawing: { status: "Loaded" } });
+          expect(preview.viewer).toBeGreaterThan(0);
+          pdfPosition = search.hits.findIndex((item) => item.id === preview.item && item.revision === preview.revision) + 1;
+          expect(pdfPosition).toBe(1);
+        }
+      }, { timeout: 10_000, interval: 100 });
+      expect(fileData()).toEqual(pdfBefore.data);
+    }
   } catch (cause) {
     error = cause instanceof Error ? cause.message.split("\n")[0] : String(cause);
   }
@@ -1036,6 +1109,8 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     state: {
       screen: { view: front, trail: shell.trail, assistant: shell.assistant, ...drawnNow,
         ...(calendarResults === undefined ? {} : { calendarResults }),
+        ...(pdfCount === undefined ? {} : { pdfCount }),
+        ...(pdfPosition === undefined ? {} : { pdfPosition }),
         ...(calendarToday ? { calendarToday } : {}),
         ...(driveDrawer ? { driveDrawer: true } : {}),
         ...(described ? { described } : {}),
