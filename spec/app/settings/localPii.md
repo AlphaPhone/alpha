@@ -31,6 +31,10 @@ the switch records the owner's preference. When the agent reconnects, it
 receives that choice even if the owner turned protection off while it was
 away. A disabled startup requests confirmation without warming the model.
 
+Settings waits for a known sign-in before reading or changing the preference.
+While the account is being checked or changed, the switch is locked.
+Only a confirmed sign-out allows the device's pending choice to be applied.
+
 Settings reads the resident's choice on start and on a change of account
 or resident. An unsent or unconfirmed choice for that owner takes
 precedence, including one made while the read is under way. A new choice
