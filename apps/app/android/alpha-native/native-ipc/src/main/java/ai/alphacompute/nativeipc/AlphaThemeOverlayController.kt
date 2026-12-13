@@ -1,7 +1,6 @@
 package ai.alphacompute.nativeipc
 
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
-import ai.alphacompute.nativeui.theme.AlphaThemeRegistry
 import ai.alphacompute.nativeui.theme.AlphaThemeSync
 import ai.alphacompute.themebridge.AlphaThemeBridge
 import ai.alphacompute.themebridge.AlphaThemeCatalog
@@ -177,50 +176,19 @@ class AlphaThemeOverlayController(
         return currentState()
     }
 
-    private fun buildRroTargets(mode: AlphaThemeMode, enabled: Map<String, Boolean?>): List<RroTargetStatus> {
-        val catalogSpec = AlphaThemeCatalog.findPack(mode.id)
-        val palette = AlphaThemeRegistry.paletteFor(mode)
-        if (catalogSpec == null || palette == null) {
-            return listOf(
-                RroTargetStatus("systemui", "SystemUI", "com.android.systemui", "Monet Dynamic Color", false, false),
-                RroTargetStatus("launcher3", "Launcher3", "com.android.launcher3", "Monet Dynamic Color", false, false),
-                RroTargetStatus("settings", "Settings", "com.android.settings", "Monet Dynamic Color", false, false),
-                RroTargetStatus("framework", "framework-res", "android", "Monet Dynamic Color", false, false),
-            )
+    // spec/app/settings/index.md, "A row opens only an admitted page that hangs from the page showing, at its top"
+    private fun buildRroTargets(mode: AlphaThemeMode, observed: Map<String, Boolean?>): List<RroTargetStatus> {
+        if (observed.isEmpty() || !mode.isCuratedPack) return emptyList()
+        val pack = AlphaThemeCatalog.findPack(mode.id) ?: return emptyList()
+        fun target(key: String, label: String, app: String, overlay: String): RroTargetStatus {
+            val enabled = observed[overlay] == true
+            return RroTargetStatus(key, label, app, overlay, activeOnSystem = enabled, enabledInOverlayManager = enabled)
         }
         return listOf(
-            RroTargetStatus(
-                targetKey = "systemui",
-                displayName = "SystemUI",
-                targetPackage = "com.android.systemui",
-                overlayPackage = catalogSpec.systemUiOverlay(),
-                activeOnSystem = enabled[catalogSpec.systemUiOverlay()] == true,
-                enabledInOverlayManager = enabled[catalogSpec.systemUiOverlay()] == true,
-            ),
-            RroTargetStatus(
-                targetKey = "launcher3",
-                displayName = "Launcher3",
-                targetPackage = "com.android.launcher3",
-                overlayPackage = catalogSpec.launcher3Overlay(),
-                activeOnSystem = enabled[catalogSpec.launcher3Overlay()] == true,
-                enabledInOverlayManager = enabled[catalogSpec.launcher3Overlay()] == true,
-            ),
-            RroTargetStatus(
-                targetKey = "settings",
-                displayName = "Settings",
-                targetPackage = "com.android.settings",
-                overlayPackage = catalogSpec.settingsOverlay(),
-                activeOnSystem = enabled[catalogSpec.settingsOverlay()] == true,
-                enabledInOverlayManager = enabled[catalogSpec.settingsOverlay()] == true,
-            ),
-            RroTargetStatus(
-                targetKey = "framework",
-                displayName = "framework-res",
-                targetPackage = "android",
-                overlayPackage = catalogSpec.frameworkOverlay(),
-                activeOnSystem = enabled[catalogSpec.frameworkOverlay()] == true,
-                enabledInOverlayManager = enabled[catalogSpec.frameworkOverlay()] == true,
-            ),
+            target("systemui", "SystemUI", "com.android.systemui", pack.systemUiOverlay()),
+            target("launcher3", "Launcher3", "com.android.launcher3", pack.launcher3Overlay()),
+            target("settings", "Settings", "com.android.settings", pack.settingsOverlay()),
+            target("framework", "framework-res", "android", pack.frameworkOverlay()),
         )
     }
 

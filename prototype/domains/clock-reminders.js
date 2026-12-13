@@ -763,7 +763,8 @@ function renderReminderEditorPage(rem) {
   const ed = rem.editor;
   if (ed.subpage) {
     const choices = ed.subpage === "Repeat"
-      ? ["None", "Daily", "Weekdays", "Weekends", "Weekly", "Biweekly", "Monthly", "Yearly"]
+      ? [P.nativeSuite ? "Never" : "None", "Daily", "Weekdays", "Weekends", "Weekly", "Biweekly", "Monthly",
+          ...(P.nativeSuite ? ["Every 3 months", "Every 6 months"] : []), "Yearly"]
       : ed.subpage === "Alert"
         ? ["No alert", "At due time", "5 minutes before", "15 minutes before", "30 minutes before", "1 hour before"]
         : ed.subpage === "Priority"
@@ -776,14 +777,16 @@ function renderReminderEditorPage(rem) {
         <div class="prod-stack">
           ${ui.listGroup({
             id: "rem-ed-sub-list",
-            rows: choices.map((c) => {
-              const label = field === "listId" ? (rem.lists.find((l) => l.id === c)?.name || c) : c;
+            rows: choices.map((c, index) => {
+              const list = field === "listId";
+              const label = list ? rem.lists[index].name : c;
+              const value = field === "repeat" && c === "Never" ? "None" : c;
               return ui.listRow({
                 id: `rem-sub-${String(c).toLowerCase().replace(/\s+/g, "-")}`,
                 title: esc(label),
-                trailing: ed[field] === c ? ui.icon("check", "ico-sm") : "",
+                trailing: ed[field] === value ? ui.icon("check", "ico-sm") : "",
                 act: "rem-ed-pick-sub",
-                attrs: { "data-field": field, "data-val": c },
+                attrs: { "data-field": field, "data-val": value, ...ui.native(list ? "Select list in position " + (index + 1) : c, list) },
               });
             }),
           })}
@@ -846,7 +849,7 @@ function renderReminderEditorPage(rem) {
         ${ui.listGroup({
           id: "rem-ed-options",
           rows: [
-            !P.nativeSuite || ed.hasDate ? ui.listRow({ title: "Repeat", trailing: `${esc(ed.repeat)}${ui.icon("chevronRight", "ico-sm")}`, act: "rem-ed-sub", attrs: { "data-sub": "Repeat", ...ui.native("Repeat") }, id: "rem-ed-opt-repeat" }) : "",
+            !P.nativeSuite || ed.hasDate ? ui.listRow({ title: "Repeat", trailing: `${P.nativeSuite && ed.repeat === "None" ? "Never" : esc(ed.repeat)}${ui.icon("chevronRight", "ico-sm")}`, act: "rem-ed-sub", attrs: { "data-sub": "Repeat", ...ui.native("Repeat") }, id: "rem-ed-opt-repeat" }) : "",
             !P.nativeSuite || ed.hasDate ? ui.listRow({ title: "Alert", trailing: `${esc(ed.alert)}${ui.icon("chevronRight", "ico-sm")}`, act: "rem-ed-sub", attrs: { "data-sub": "Alert", ...ui.native("Alert") }, id: "rem-ed-opt-alert" }) : "",
             ui.listRow({ title: "List", trailing: `${esc(listObj.name)}${ui.icon("chevronRight", "ico-sm")}`, act: "rem-ed-sub", attrs: { "data-sub": "List", ...ui.native("List") }, id: "rem-ed-opt-list" }),
             ui.listRow({ title: "Priority", trailing: `${esc(ed.priority)}${ui.icon("chevronRight", "ico-sm")}`, act: "rem-ed-sub", attrs: { "data-sub": "Priority", ...ui.native("Priority") }, id: "rem-ed-opt-priority" }),

@@ -57,6 +57,7 @@ import androidx.lifecycle.viewModelScope
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -440,7 +441,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     fun updateAgentGoogleConsent(gmailChanges: Boolean, calendarEdits: Boolean, driveChanges: Boolean, reviewed: SignInAccountInfo) =
         accountController.updateAgentGoogleConsent(gmailChanges, calendarEdits, driveChanges, reviewed)
 
-    fun refreshSystemUpdates() = updatesController.refresh()
+    fun refreshSystemUpdates(): Deferred<SystemUpdatesUiState?>? = updatesController.refresh()
 
     suspend fun observeSystemUpdates() = updatesController.observeWhileVisible()
 

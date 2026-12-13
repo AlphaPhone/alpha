@@ -404,6 +404,185 @@ class SignalAppTest {
         assertEquals("Verified", store.uiState.value.safetyNumberSheet?.state)
     }
 
+    private fun listedRow(
+        id: String,
+        preview: String = id,
+        message: String = "8",
+        request: String = "Accepted",
+        unread: Int = 1,
+        blocked: Boolean = false,
+    ): String = """{"chat":"$id","title":"$id","requestState":"$request","unread":$unread,"blocked":$blocked,
+        "lastMessage":{"chat":"$preview","id":$message,"text":"Preview","timestamp":100}}"""
+
+    private class ListedSignal(var rows: String) {
+        val calls = mutableListOf<Pair<String, Long>>()
+        var revision = 1
+        var history: String? = null
+        var receipt: suspend (String, Long) -> String = { chat, id -> """{"chat":"$chat","unread":0,"readUpTo":$id}""" }
+        val store: SignalStore
+
+        init {
+            val probe = FakeSignalProbe().apply { state = "connected" }
+            probe.intercept = { frame ->
+                when (frame.path.substringBefore('?')) {
+                    "/api/signal/account/status" -> BrokerResponseFrame(
+                        frame.callId, 200,
+                        """{"auth":{"stage":"Authenticated","deviceId":2,"credentialRev":$revision},"profile":{"aci":"aci:owner"}}""",
+                    )
+                    "/api/signal/account/chats" -> BrokerResponseFrame(frame.callId, 200, """{"chats":[$rows]}""")
+                    "/api/signal/account/history" -> history?.let { BrokerResponseFrame(frame.callId, 200, it) }
+                    "/api/signal/account/read" -> {
+                        val body = requireNotNull(JsonParser.parseObjectOrNull(frame.bodyJson))
+                        val chat = requireNotNull(body.stringOrNull("chat"))
+                        val id = requireNotNull(body.longOrNull("upTo"))
+                        calls.add(chat to id)
+                        BrokerResponseFrame(frame.callId, 200, receipt(chat, id))
+                    }
+                    else -> null
+                }
+            }
+            val client = BinderResidentAgentClient(probe, "signal-listed")
+            client.connect()
+            store = SignalStore(SignalApiClient(client))
+        }
+
+        fun menu(): SignalUiState {
+            store.setOverlay(SignalOverlay.LIST_OPTIONS)
+            return store.uiState.value
+        }
+    }
+
+    // spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread"
+    @Test
+    fun listedReadsUseOnlyMatchingPositivePreviewIdsInTheDisplayedSearchAndKeepLaterArrivals() = runTest {
+        val fixture = ListedSignal(
+            listOf(
+                listedRow("shown", unread = 2),
+                listedRow("shown-missing", preview = ""),
+                listedRow("shown-different", preview = "other"),
+                listedRow("shown-invalid", message = "8.5"),
+                listedRow("shown-empty", message = "0"),
+                listedRow("shown-request", request = "PendingRequest"),
+                listedRow("shown-blocked", blocked = true),
+                listedRow("shown-read", unread = 0),
+                listedRow("hidden"),
+            ).joinToString(","),
+        )
+        val store = fixture.store
+        fixture.receipt = { chat, _ -> """{"chat":"$chat","unread":1,"readUpTo":100}""" }
+        store.refreshStatusAndData()
+        store.updateSearchQuery("shown")
+        val menu = fixture.menu()
+        assertTrue(menu.canMarkListed)
+        assertFalse(menu.canOfferScreen())
+        assertFalse(store.markListedRead(menu))
+        assertEquals(listOf("shown" to 8L), fixture.calls)
+        val result = store.uiState.value
+        assertEquals(1, result.chatsById.getValue("shown").unreadCount)
+        assertEquals(1, result.chatsById.getValue("hidden").unreadCount)
+        assertEquals(SIGNAL_LISTED_FAILED, result.errorBanner)
+        assertNull(result.overlay)
+        assertNull(result.markingListed)
+    }
+
+    // spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread"
+    @Test
+    fun onlyConfirmedListedReadsLeaveTheUnreadFilterAndFailedRefreshesCannotReuseIt() = runTest {
+        val fixture = ListedSignal(listedRow("chat"))
+        val store = fixture.store
+        store.refreshStatusAndData()
+        val stale = fixture.menu()
+        store.setFilter(SignalChatFilter.UNREAD)
+        assertFalse(store.markListedRead(stale))
+        assertTrue(fixture.calls.isEmpty())
+        fixture.receipt = { _, _ -> """{"chat":"chat","unread":0,"readUpTo":9}""" }
+        assertFalse(store.markListedRead(fixture.menu()))
+        assertEquals(1, store.uiState.value.chats.single().unreadCount)
+        fixture.receipt = { _, _ -> """{"chat":"chat","unread":0,"readUpTo":8}""" }
+        assertTrue(store.markListedRead(fixture.menu()))
+        assertTrue(store.uiState.value.chats.isEmpty())
+        assertEquals(0, store.uiState.value.chatsById.getValue("chat").unreadCount)
+        assertEquals(SIGNAL_LISTED_DONE, store.uiState.value.statusMessage)
+        assertTrue(store.setFilter(SignalChatFilter.ALL))
+        fixture.rows = "null"
+        assertFalse(store.setFilter(SignalChatFilter.GROUPS))
+        store.dismissBanner()
+        assertFalse(store.markListedRead(fixture.menu()))
+        assertEquals(2, fixture.calls.size)
+    }
+
+    // spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread"
+    @Test
+    fun changingIdentityPageOrForegroundRetiresPendingAndQueuedMarks() = runTest {
+        for (change in listOf("account", "pause", "filter", "preview")) {
+            val fixture = ListedSignal(listedRow("first") + "," + listedRow("next"))
+            val store = fixture.store
+            val release = CompletableDeferred<Unit>()
+            fixture.receipt = { chat, id ->
+                release.await()
+                """{"chat":"$chat","unread":0,"readUpTo":$id}"""
+            }
+            store.refreshStatusAndData()
+            val origin = fixture.menu()
+            val pending = async(start = CoroutineStart.UNDISPATCHED) { store.markListedRead(origin) }
+            assertEquals(1, fixture.calls.size)
+            assertFalse(store.uiState.value.canOfferScreen())
+            assertFalse(store.markListedRead(origin))
+            when (change) {
+                "account" -> fixture.revision++
+                "pause" -> {
+                    store.setResumed(false)
+                    store.setResumed(true)
+                }
+                "filter" -> {
+                    store.setFilter(SignalChatFilter.UNREAD)
+                    store.setFilter(SignalChatFilter.ALL)
+                }
+                "preview" -> fixture.rows = listedRow("first", message = "9") + "," + listedRow("next")
+            }
+            store.refreshStatusAndData()
+            release.complete(Unit)
+            assertFalse(pending.await())
+            assertEquals(1, fixture.calls.size)
+            assertEquals(1, store.uiState.value.chatsById.getValue("first").unreadCount)
+            assertNull(store.uiState.value.markingListed)
+            assertNull(store.uiState.value.statusMessage)
+            if (change != "preview") assertNull(store.uiState.value.errorBanner)
+        }
+    }
+
+    // spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread"
+    @Test
+    fun historyUsesTheNewestDisplayedMessageAndRefusesAnOlderReceipt() = runTest {
+        val fixture = ListedSignal(listedRow("aci:maya"))
+        fixture.history = """{"chat":"aci:maya","messages":[
+            {"id":102,"timestamp":200,"text":"Newer"},
+            {"id":900,"timestamp":100,"text":"Older"}
+        ]}"""
+        fixture.receipt = { chat, _ -> """{"chat":"$chat","unread":0,"readUpTo":900}""" }
+        fixture.store.refreshStatusAndData()
+        fixture.store.openChat("aci:maya")
+        assertEquals(listOf("aci:maya" to 102L), fixture.calls)
+        assertEquals(1, fixture.store.uiState.value.activeChat?.unreadCount)
+    }
+
+    // spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread"
+    @Test
+    fun aListedReadTimeoutStopsTheQueueAndOpeningARequestNeverAcknowledgesIt() = runTest {
+        val fixture = ListedSignal(listedRow("first") + "," + listedRow("next") + "," + listedRow("aci:maya", request = "PendingRequest"))
+        val store = fixture.store
+        store.refreshStatusAndData()
+        store.openChat("aci:maya")
+        assertEquals("aci:maya", store.uiState.value.loadedHistoryChatId)
+        assertTrue(fixture.calls.isEmpty())
+        store.closeChat()
+        fixture.receipt = { _, _ -> kotlinx.coroutines.awaitCancellation() }
+        assertFalse(store.markListedRead(fixture.menu()))
+        assertEquals(1, fixture.calls.size)
+        assertNull(store.uiState.value.markingListed)
+        assertEquals(SIGNAL_LISTED_FAILED, store.uiState.value.errorBanner)
+    }
+
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
     fun phoneSyncCooldownIsTemporaryAndNeverRetriesOrHidesAnEmptyListOrRealError() = runTest {

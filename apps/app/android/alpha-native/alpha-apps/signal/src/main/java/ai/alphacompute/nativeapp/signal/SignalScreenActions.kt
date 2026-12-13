@@ -18,6 +18,9 @@ internal const val SIGNAL_CHAT_SEARCH_BUTTON = "Search in chat"
 internal const val SIGNAL_CHAT_SEARCH_FIELD = "Search messages in chat"
 internal const val SIGNAL_AI_DRAFT_LABEL = "AI Draft Reply"
 internal const val SIGNAL_SYNC_LABEL = "Sync from phone"
+internal const val SIGNAL_MARK_LISTED_LABEL = "Mark listed chats read"
+internal const val SIGNAL_LISTED_DONE = "Marked listed chats through their previews."
+internal const val SIGNAL_LISTED_FAILED = "Couldn't mark some listed chats as read."
 
 internal class SignalScreenMounts(private val changed: () -> Unit) {
     val buttons = ScreenPlacements(Unit, changed)
@@ -70,7 +73,7 @@ internal class SignalScreenFrameCache(private val mounts: SignalScreenMounts) {
 }
 
 internal fun SignalUiState.canOfferScreen(): Boolean =
-    isLinked && !checkingIdentity && !containsCredentials && !notOffered && !unreachable && !syncingFromPhone && !linkingBusy && !unlinkConfirmOpen && pendingProposal == null &&
+    isLinked && !checkingIdentity && !containsCredentials && !notOffered && !unreachable && !syncingFromPhone && markingListed == null && !linkingBusy && !unlinkConfirmOpen && pendingProposal == null &&
         overlay == null && !settingsOpen && !safetyBusy && safetyNumberSheet == null &&
         !photoViewerOpen && actionTarget == null && pendingDeleteMessage == null && mutatingMessageId == null &&
         editingMessage == null && replyingToMessage == null &&

@@ -339,11 +339,26 @@ private fun AlphaSettingsNavApp(
             LaunchedEffect(entry) {
                 entry.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.observeSystemUpdates() }
             }
-            SettingsDetail(SettingsHubSection.UPDATES, entry, navController, onRouteRendered) { back ->
+            val refresh = remember(entry, navController) {
+                UpdateRefreshVisit(
+                    foreground = { foregroundVisit().takeIf { navController.presents(entry) } },
+                    live = { viewModel.updatesState.value },
+                    refresh = viewModel::refreshSystemUpdates,
+                )
+            }
+            DisposableEffect(refresh) { onDispose { refresh.retire() } }
+            SideEffect { refresh.rendered(updatesState) }
+            SettingsDetail(
+                SettingsHubSection.UPDATES, entry, navController, onRouteRendered,
+                covered = refresh::covered, readButtons = refresh::buttons,
+            ) { back ->
                 SystemUpdatesScreen(
                     state = updatesState,
                     onBack = back,
-                    onRefresh = viewModel::refreshSystemUpdates,
+                    onRefresh = { viewModel.refreshSystemUpdates() },
+                    refreshModifier = Modifier.onGloballyPositioned { coordinates ->
+                        refresh.placed(coordinates::fullyVisibleInWindow)
+                    },
                     onCheckForUpdates = viewModel::checkForSystemUpdates,
                     onInstallUpdate = viewModel::installAvailableUpdate,
                     onContinueUpdate = { id ->

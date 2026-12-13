@@ -117,6 +117,7 @@ public final class AlphaFloatingOverlayController implements
     private static final String TAG = "AlphaFloatingOverlay";
     private static final int INLINE_EDITOR = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
     private static final float COMPOSER_SP = 15f;
+    private static final int COMPOSER_LINES = 4;
     private static final float SEARCH_SP = 14f;
     private static final String SHEET_SUFFIX = " on the Ask Alpha sheet";
     private static final String VOICE_DICTATION = "Voice dictation";
@@ -5541,7 +5542,8 @@ public final class AlphaFloatingOverlayController implements
         input.setBackgroundColor(Color.TRANSPARENT);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         input.setImeOptions(INLINE_EDITOR | EditorInfo.IME_ACTION_SEND);
-        input.setMaxLines(4);
+        input.setHorizontallyScrolling(false);
+        input.setMaxLines(COMPOSER_LINES);
         input.setPadding(dp(6), dp(6), dp(6), dp(6));
         input.addTextChangedListener(new TextWatcher() {
             private boolean startedEmpty;
@@ -6773,6 +6775,10 @@ public final class AlphaFloatingOverlayController implements
         boolean compact = imeBottomInsetPx > 0 && frame - statusTopInsetPx < dp(156);
         if (compact != compactKeyboard) {
             compactKeyboard = compact;
+            if (inputField != null) {
+                inputField.setHorizontallyScrolling(compact);
+                inputField.setMaxLines(compact ? 1 : COMPOSER_LINES);
+            }
             sheetCard.setPadding(sheetCard.getPaddingLeft(), compact ? 0 : dp(8), sheetCard.getPaddingRight(), 0);
             if (sheetHeaderRow != null) {
                 sheetHeaderRow.setMinimumHeight(compact ? 0 : dp(48));

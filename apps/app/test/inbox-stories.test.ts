@@ -14,6 +14,7 @@ import { waiting } from "../src/home/waiting.vibe";
 import { Letters, backFromDraft, begin, keepOpenDraft, nothing } from "../src/inbox/composer.vibe";
 import { Mail } from "../src/inbox/gmail.vibe";
 import inbox from "../src/inbox/index.tsx";
+import { sameTap } from "../src/inbox/notice-reader.vibe";
 import { grantOf } from "../src/inbox/notices.vibe";
 import { From, untimed } from "../src/runtime/index.vibe";
 import { closeAll, drawn, later, only, open, openOver, underAct, until } from "./alpha.tsx";
@@ -109,12 +110,22 @@ async function composeAndKeepFreshDraft(
 
 describe("Inbox story specifications", () => {
   it('expires a native tap before it can cross a mailbox visit (spec/app/inbox/notices.md, "Story: Open my message from a notice")', () => {
-    expect(mayClaimMailTap(true, true, 0)).toBe(true);
-    expect(mayClaimMailTap(true, true, 29_999)).toBe(true);
-    expect(mayClaimMailTap(true, true, 30_000)).toBe(false);
-    expect(mayClaimMailTap(true, true, -1)).toBe(false);
-    expect(mayClaimMailTap(false, true, 1)).toBe(false);
-    expect(mayClaimMailTap(true, false, 1)).toBe(false);
+    const tap = {
+      token: "one", grantId: "mail", credentialId: "session", userId: "owner",
+      generation: "1", messageId: "message", threadId: "thread", question: true,
+    };
+    const canClaim = (pending: typeof tap | null, age: number, reader = true) =>
+      mayClaimMailTap(sameTap(tap, pending), reader, age);
+    expect(canClaim({ ...tap }, 0)).toBe(true);
+    expect(canClaim({ ...tap }, 29_999)).toBe(true);
+    expect(canClaim(tap, 30_000)).toBe(false);
+    expect(canClaim(tap, -1)).toBe(false);
+    expect(canClaim(tap, 1, false)).toBe(false);
+    expect(canClaim(null, 1)).toBe(false);
+    for (const changed of [
+      { token: "other" }, { generation: "2" }, { credentialId: "new" }, { userId: "other" },
+      { grantId: "other" }, { messageId: "new" }, { threadId: "other" }, { question: false },
+    ]) expect(canClaim({ ...tap, ...changed }, 1)).toBe(false);
   });
 
   it('keeps an explicit unread choice before any automatic open (spec/app/inbox/marking.md, "Story: Mark mail read or unread")', async () => {

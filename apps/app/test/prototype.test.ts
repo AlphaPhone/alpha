@@ -20,16 +20,19 @@ async function preview(file: string) {
   const phone = page.getByRole("main");
   const action = (name: string) => phone.locator(`[data-story][data-quint="${name}"]`);
   const scenario = (name: string) => page.getByRole("combobox", { name: "State scenario" }).selectOption(name);
-  const ask = async (text: string) => {
+  const submit = async (text: string) => {
     await page.locator('[data-proto-id="proto-ask-alpha"]').click();
     const prompt = phone.getByRole("textbox", { name: "Ask Alpha" });
     await prompt.fill(text);
     await prompt.press("Enter");
+  };
+  const ask = async (text: string) => {
+    await submit(text);
     const answer = await phone.locator("[data-screen-reply]").last().innerText();
     await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
     return answer;
   };
-  return { action, ask, phone, page, scenario };
+  return { action, ask, submit, phone, page, scenario };
 }
 
 const accountBuilds = ["launcher", "native"] as const;
@@ -236,8 +239,24 @@ it('Keeps See screen with the owner and withholds native Ask Alpha reads and pre
   expect(await ask("Describe this screen")).toContain("Phone Use");
 });
 
+it('Reviews an ordinal on the native List page and changes the unsaved reminder without reporting list names (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const { ask, phone, page, submit } = await preview("index");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Reminders");
+  await phone.getByRole("button", { name: "New reminder", exact: true }).click();
+  const list = phone.locator('[data-proto-id="rem-ed-opt-list"]');
+  await list.click();
+  const read = await ask("What controls are visible");
+  expect(read).toContain("Select list in position 2");
+  expect(read).not.toMatch(/Work|Groceries|Personal/);
+  await submit("Press Select list in position 2");
+  await phone.getByRole("button", { name: "Approve" }).click();
+  await list.waitFor();
+  expect(await list.innerText()).toContain("Work");
+});
+
 it('Lets Ask Alpha return from a nested native Files folder to storage (spec/app/files/index.md, "Story: Browse my storage")', async () => {
-  const { phone, page } = await preview("index");
+  const { phone, page, submit } = await preview("index");
   await page.locator('[data-proto-id="proto-build"]').click();
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Files");
   const storage = phone.locator('[data-proto-id="fl-storage-internal"]');
@@ -250,10 +269,7 @@ it('Lets Ask Alpha return from a nested native Files folder to storage (spec/app
   await phone.locator('[data-native-control="Open folder in position 1"]').click();
   await options.click();
   await browse.waitFor();
-  await page.locator('[data-proto-id="proto-ask-alpha"]').click();
-  const prompt = phone.getByRole("textbox", { name: "Ask Alpha" });
-  await prompt.fill("Press Browse storage");
-  await prompt.press("Enter");
+  await submit("Press Browse storage");
   await storage.waitFor();
   await phone.getByRole("button", { name: "Open Ask Alpha" }).click();
   expect(await phone.locator("[data-screen-reply]").last().innerText()).toContain("Pressed “Browse storage”");
@@ -704,13 +720,18 @@ it('Leaves search and starts a new draft (spec/app/inbox/index.md, "Story: See m
 });
 
 it('Opens Drive navigation and searches the suggested files (spec/app/drive/index.md, "Story: Browse my Google Drive")', async () => {
-  const { action, phone, page } = await preview("drive");
+  const { action, phone, page, scenario } = await preview("drive");
   await action("openDrawer").click();
   await phone.getByRole("navigation", { name: "Drive navigation" }).waitFor();
   await page.reload();
   await action("openSearch").click();
   await phone.getByRole("searchbox", { name: "Search in Drive" }).fill("Budget");
   await phone.locator('[data-proto-id="drive-search-results"]').getByText("Q4 Budget & Forecast", { exact: true }).waitFor();
+  await page.reload();
+  await scenario("offline");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Drive");
+  await phone.getByRole("button", { name: "View Offline files" }).waitFor();
+  expect(await action("openSearch").isDisabled()).toBe(true);
 });
 
 it.each(accountBuilds)('Limits Signal read marks to the filtered %s list (spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread")', async (build) => {

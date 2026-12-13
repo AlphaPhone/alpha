@@ -154,6 +154,7 @@ internal fun SignalScreen(
     contactPhotoLoader: AlphaContactPhotoLoader? = null,
     onRetryStatus: () -> Unit,
     onSyncFromPhone: () -> Unit,
+    onMarkListedRead: () -> Unit,
     onSelectOnboardingChoice: (SignalOnboardingChoice) -> Unit = {},
     onDeviceNameChange: (String) -> Unit,
     onStartLink: () -> Unit,
@@ -337,6 +338,7 @@ internal fun SignalScreen(
                 onCreateChat = onCreateChat,
                 onCreateGroup = onCreateGroup,
                 onSyncFromPhone = onSyncFromPhone,
+                onMarkListedRead = onMarkListedRead,
                 onOpenSettings = { onOpenSettings(true) },
                 onEditProposal = onEditProposal,
                 onRequestUnlink = { onUnlinkConfirmChange(true) },
@@ -1163,6 +1165,16 @@ private fun SignalMigrateCard(
 }
 
 @Composable
+internal fun SignalMarkListedReadItem(enabled: Boolean, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(SIGNAL_MARK_LISTED_LABEL) },
+        modifier = Modifier.heightIn(min = 48.dp),
+        enabled = enabled,
+        onClick = onClick,
+    )
+}
+
+@Composable
 private fun SignalChatsListScreen(
     mounts: SignalScreenMounts,
     uiState: SignalUiState,
@@ -1175,6 +1187,7 @@ private fun SignalChatsListScreen(
     onCreateChat: (String, String?) -> Unit,
     onCreateGroup: (String, List<String>) -> Unit,
     onSyncFromPhone: () -> Unit,
+    onMarkListedRead: () -> Unit,
     onOpenSettings: () -> Unit,
     onEditProposal: () -> Unit,
     onRequestUnlink: () -> Unit,
@@ -1185,6 +1198,13 @@ private fun SignalChatsListScreen(
     val status = uiState.status
     val chatsById = remember(uiState.chats) { uiState.chats.associateBy { it.id } }
     val unreadChats = remember(uiState.chats) { uiState.chats.count { it.unreadCount > 0 } }
+    val visible = remember(uiState.chats, uiState.searchQuery) { uiState.listedChats }
+    val listState = rememberLazyListState()
+    LaunchedEffect(uiState.statusMessage, uiState.errorBanner) {
+        if (uiState.statusMessage == SIGNAL_LISTED_DONE || uiState.errorBanner == SIGNAL_LISTED_FAILED) {
+            listState.scrollToItem(0)
+        }
+    }
     val railFilters = remember(uiState.requestCount) { SignalChatFilter.railFilters(uiState.requestCount) }
 
     LaunchedEffect(uiState.searchEdit) {
@@ -1241,6 +1261,7 @@ private fun SignalChatsListScreen(
                                     onSyncFromPhone()
                                 },
                             )
+                            SignalMarkListedReadItem(uiState.canMarkListed, onMarkListedRead)
                             DropdownMenuItem(
                                 text = {
                                     Text(if (uiState.filter == SignalChatFilter.ARCHIVED) "All chats" else "Archived")
@@ -1320,6 +1341,7 @@ private fun SignalChatsListScreen(
         },
     ) { innerPadding ->
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
@@ -1396,17 +1418,6 @@ private fun SignalChatsListScreen(
                         isEncrypted = false,
                         onClick = { onOpenChat(hit.chatId, hit.chatTitle) },
                     )
-                }
-            }
-
-            val visible = if (uiState.searchQuery.isBlank()) {
-                uiState.chats
-            } else {
-                val needle = uiState.searchQuery.trim().lowercase()
-                uiState.chats.filter {
-                    it.title.lowercase().contains(needle) ||
-                        it.number?.lowercase()?.contains(needle) == true ||
-                        it.lastMessage?.lowercase()?.contains(needle) == true
                 }
             }
 
