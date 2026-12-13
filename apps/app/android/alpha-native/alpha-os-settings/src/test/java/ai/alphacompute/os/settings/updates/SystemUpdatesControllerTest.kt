@@ -172,7 +172,8 @@ class SystemUpdatesControllerTest {
         val launcherOffer = releaseManifest.replace("core", "launcher").replace("240", "999")
         val mixedManifest = """{"schema":"alpha-update/index-v1","releases":[$launcherOffer,$releaseManifest]}"""
         var compatible = false
-        var installResponse = """{"status":"permission-required"}"""
+        fun installStatus(status: String) = CorePluginReply(ok = true, result = SettingsJson.parseObject("""{"status":"$status"}"""))
+        var installReply = installStatus("permission-required")
         var updateState = """{"bridgeId":"headless","pending":false,"idle":true,"outcome":"installed"}"""
 
         val bridge = FakeUpdatesBridge().apply {
@@ -207,10 +208,7 @@ class SystemUpdatesControllerTest {
                                 ),
                             ),
                         )
-                        "installUpdate" -> CorePluginReply(
-                            ok = true,
-                            result = SettingsJson.parseObject(installResponse),
-                        )
+                        "installUpdate" -> installReply
                         "openUpdatePermissionSettings" -> CorePluginReply(
                             ok = true,
                             result = SettingsJson.parseObject("""{"status":"opened"}"""),
@@ -315,13 +313,13 @@ class SystemUpdatesControllerTest {
         advanceUntilIdle()
         assertFalse(controller.state.value.installPermissionRequired)
 
-        installResponse = """{"status":"unsupported"}"""
+        installReply = installStatus("unsupported")
         controller.installAvailableUpdate()
         advanceUntilIdle()
         assertTrue(controller.state.value.errorMessage.orEmpty().contains("does not support"))
         assertNull(controller.state.value.statusMessage)
 
-        installResponse = """{"status":"in-progress"}"""
+        installReply = installStatus("in-progress")
         updateState = """{"pending":true,"phase":"downloading"}"""
         controller.installAvailableUpdate()
         runCurrent()
@@ -333,7 +331,43 @@ class SystemUpdatesControllerTest {
 
         val observing = backgroundScope.launch(dispatcher) { controller.observeWhileVisible() }
         runCurrent()
-        installResponse = """{"status":"started"}"""
+        updateState = "{}"
+        for (rejection in listOf(
+            CorePluginReply(ok = false, errorCode = "DISCONNECTED", disconnected = true),
+            CorePluginReply(ok = false, errorCode = "UNAUTHORIZED"),
+        )) {
+            installReply = rejection
+            controller.installAvailableUpdate()
+            runCurrent()
+            assertFalse(controller.state.value.busy)
+            assertNotNull(controller.state.value.errorMessage)
+        }
+        for (missingAck in listOf(
+            CorePluginReply(ok = false, errorCode = "TIMEOUT"),
+            CorePluginReply(ok = false, errorCode = "BROKER_ERROR"),
+            CorePluginReply(ok = true, result = SettingsJson.parseObject("{}")),
+        )) {
+            installReply = missingAck
+            updateState = "{}"
+            val before = bridge.calls.count { it.second == "installUpdate" }
+            controller.installAvailableUpdate()
+            runCurrent()
+            assertTrue(controller.state.value.busy)
+            controller.installAvailableUpdate()
+            runCurrent()
+            updateState = """{"pending":true,"phase":"downloading"}"""
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertTrue(controller.state.value.coordinatorState.pending)
+            controller.installAvailableUpdate()
+            runCurrent()
+            updateState = """{"pending":false,"idle":true}"""
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertFalse(controller.state.value.busy)
+            assertEquals(before + 1, bridge.calls.count { it.second == "installUpdate" })
+        }
+        installReply = installStatus("started")
         updateState = "{}"
         controller.installAvailableUpdate()
         assertNull(controller.refresh())

@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings.updates
 
+import ai.alphacompute.os.settings.bridge.CorePluginReply
 import ai.alphacompute.os.settings.bridge.SettingsJson
 import ai.alphacompute.os.settings.bridge.SettingsJsonValue
 import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
@@ -291,14 +292,17 @@ class SystemUpdatesController(
     }
 
     // spec/app/update/index.md, "After a check from Settings, the status row says what it found"
-    private suspend fun readCoordinator(): HeadlessUpdateState? {
-        val reply = try {
-            bridge.corePluginCall("AlphaDevice", "updateState", "{}")
+    private suspend fun callUpdate(method: String, args: String = "{}"): CorePluginReply? =
+        try {
+            bridge.corePluginCall("AlphaDevice", method, args)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            return null
+            null
         }
+
+    private suspend fun readCoordinator(): HeadlessUpdateState? {
+        val reply = callUpdate("updateState") ?: return null
         return reply.result?.takeIf { reply.ok && it.bool("pending") != null }?.let { parseHeadlessUpdateState(it) }
     }
 
@@ -529,33 +533,33 @@ class SystemUpdatesController(
                 "manifestSha256" to offer.manifestSha256.takeIf { it.isNotBlank() }?.let { SettingsJson.quote(it) },
                 "automatic" to "false",
             )
-            val reply = bridge.corePluginCall("AlphaDevice", "installUpdate", payload)
+            val reply = callUpdate("installUpdate", payload)
             val readback = readCoordinator()
-            val hasReadback = readback != null
-            val coord = readback ?: _state.value.coordinatorState
-
-            val status = reply.result?.str("status")
+            val status = reply?.takeIf { it.ok }?.result?.str("status")
+            val refusal = reply?.takeIf {
+                !it.ok && (it.disconnected || it.errorCode in setOf("INVALID", "UNAUTHORIZED", "UNIMPLEMENTED", "UNAVAILABLE"))
+            }
             _state.update { current ->
-                val settled = current.copy(installing = false)
-                val reported = when {
-                    !reply.ok -> settled.copy(errorMessage = reply.errorMessage ?: "Update install request failed.")
+                val settled = current.copy(installing = false, coordinatorState = readback ?: current.coordinatorState)
+                when {
+                    refusal != null -> settled.copy(errorMessage = refusal.errorMessage ?: "Update install request failed.")
                     status == "permission-required" -> settled.copy(installPermissionRequired = true,
                         statusMessage = "Grant install permission for Alpha Core to stage OTA updates.")
                     status in setOf("offer-withdrawn", "offer-unavailable", "offer-response-changed") -> settled.copy(
                         availableOffer = null, checkStatus = UpdateCheckStatus.WITHDRAWN,
                         statusMessage = "This update offer changed on the channel. Check for updates again.")
                     status == "unsupported" -> settled.copy(errorMessage = "This Alpha Core build does not support installing this update.")
-                    status == "started" || status == "in-progress" -> settled.copy(
-                        brokerConnected = hasReadback, installPermissionRequired = false, installing = !hasReadback,
-                        statusMessage = when {
-                            !hasReadback -> "Alpha Core accepted the request. Its current installation state is unavailable."
-                            coord.pending -> "Alpha Core is preparing the update."
-                            else -> "Alpha Core reports no active installation."
-                        })
-                    else -> settled.copy(errorMessage = "Alpha Core did not confirm starting this installation.")
+                    status == "failed" -> settled.copy(errorMessage = "Update install request failed.")
+                    else -> {
+                        val accepted = status == "started" || status == "in-progress"
+                        val attempt = if (accepted) current.copy(installPermissionRequired = false) else current
+                        if (readback != null) attempt.observed(readback) else attempt.copy(
+                            brokerConnected = false,
+                            statusMessage = if (accepted) "Alpha Core accepted the request. Its current installation state is unavailable."
+                                else "Waiting for Alpha Core to confirm whether installation started.",
+                        )
+                    }
                 }
-                if (hasReadback && (status == "started" || status == "in-progress")) reported.observed(coord)
-                else reported.copy(coordinatorState = coord)
             }
         }
     }

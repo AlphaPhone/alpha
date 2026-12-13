@@ -12,6 +12,7 @@ import android.os.Parcel
 import java.io.ByteArrayInputStream
 import java.io.FileDescriptor
 import java.nio.charset.StandardCharsets
+import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -21,11 +22,16 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -528,6 +534,8 @@ class AlphaOverlayAgentClientTest {
             assertEquals(lookup + listOf(target, target), frames.map { it.path })
             val (first, retry) = frames.takeLast(2)
             assertEquals(first.bodyUtf8, retry.bodyUtf8)
+            assertEquals(4, UUID.fromString(JSONObject(first.bodyUtf8).getString("clientMessageId")).version())
+            assertFalse(JSONObject(first.headersJson).has("X-Alpha-Calendar-Completion"))
             assertTrue(first.callId != retry.callId)
             if (refusedAgain) {
                 val failed = outcome as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed
@@ -855,12 +863,14 @@ class AlphaOverlayAgentClientTest {
     fun temporaryUpdateFailuresRetryOnlyBindingAndStopAfterConnecting() = runBlocking {
         lateinit var connection: ServiceConnection
         val waits = mutableListOf<Long>()
+        val deadlineStarted = CompletableDeferred<Unit>()
+        val deadlineCancelled = CompletableDeferred<Unit>()
         val transport = FakeTransport(
             onBind = { bound, attempt ->
                 connection = bound
                 when (attempt) {
-                    1, 5 -> bound.onServiceConnected(null, FakeBinder())
-                    2 -> Unit
+                    1 -> bound.onServiceConnected(null, FakeBinder())
+                    2, 5 -> Unit
                     3 -> bound.onNullBinding(null)
                     4 -> bound.onServiceConnected(null, null)
                     else -> error("Unexpected bind after recovery")
@@ -869,12 +879,19 @@ class AlphaOverlayAgentClientTest {
             },
             onRequest = { _, _, _ -> error("Rebinding must not issue a request") },
         )
-        val client = AlphaOverlayAgentClient(null, transport, recoveryScope = this, waitForRebind = { waits.add(it) })
+        val client = AlphaOverlayAgentClient(null, transport, recoveryScope = this, waitForRebind = { duration ->
+            if (duration == AlphaOverlayAgentClient.REBIND_WAIT_TIMEOUT_MS) {
+                deadlineStarted.complete(Unit)
+                try { awaitCancellation() } finally { deadlineCancelled.complete(Unit) }
+            } else waits.add(duration)
+        })
         assertTrue(client.bind())
         val old = connection
         old.onBindingDied(null)
         assertFalse(client.connected.value)
-        repeat(5) { yield() }
+        withTimeout(2_000L) { deadlineStarted.await() }
+        connection.onServiceConnected(null, FakeBinder())
+        withTimeout(2_000L) { deadlineCancelled.await() }
         assertTrue(client.connected.value)
         assertEquals(listOf(500L, 1_500L, 4_500L), waits)
         old.onNullBinding(null)
@@ -920,57 +937,68 @@ class AlphaOverlayAgentClientTest {
     // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
     @Test
     fun manualReconnectGetsOneBindAfterExhaustionAndDoesNotRepeatAnAction() = runBlocking {
-        val waits = mutableListOf<Long>()
-        val transport = FakeTransport(
-            onBind = { connection, attempt ->
-                if (attempt == 6) connection.onServiceConnected(null, FakeBinder())
-                attempt == 6
-            },
-            onRequest = { _, _, _ -> error("Reconnect cannot send anything") },
-        )
-        val client = AlphaOverlayAgentClient(null, transport, recoveryScope = this, waitForRebind = { waits.add(it) })
-        assertFalse(client.bind())
-        assertFalse(client.canReconnect.value)
-        client.reconnect()
-        assertEquals(1, transport.bindCalls.get())
-        repeat(5) { yield() }
-        assertTrue(client.canReconnect.value)
-        assertEquals(4, transport.bindCalls.get())
-        client.reconnect()
-        repeat(5) { yield() }
-        assertEquals(5, transport.bindCalls.get())
-        assertTrue(client.canReconnect.value)
-        client.reconnect()
-        assertTrue(client.connected.value)
-        assertFalse(client.canReconnect.value)
-        client.reconnect()
-        client.pauseRecovery()
-        client.reconnect()
-        client.unbind()
-        client.reconnect()
-        assertEquals(6, transport.bindCalls.get())
-        assertEquals(listOf(500L, 1_500L, 4_500L), waits)
+        for (acceptedWithoutCallback in listOf(false, true)) {
+            val waits = mutableListOf<Long>()
+            val attempts = mutableListOf<ServiceConnection>()
+            val transport = FakeTransport(
+                onBind = { connection, attempt ->
+                    attempts.add(connection)
+                    if (attempt == 6) connection.onServiceConnected(null, FakeBinder())
+                    acceptedWithoutCallback || attempt == 6
+                },
+                onRequest = { _, _, _ -> error("Reconnect cannot send anything") },
+            )
+            val client = AlphaOverlayAgentClient(null, transport, recoveryScope = this, waitForRebind = { waits.add(it) })
+            assertEquals(acceptedWithoutCallback, client.bind())
+            assertFalse(client.canReconnect.value)
+            client.reconnect()
+            assertEquals(1, attempts.size)
+            withTimeout(2_000L) { client.canReconnect.first { it } }
+            assertEquals(4, attempts.size)
+            assertFalse(client.bind())
+            assertNull(client.fetchControlState())
+            client.reconnect()
+            attempts.first().onServiceConnected(null, FakeBinder())
+            assertFalse(client.connected.value)
+            withTimeout(2_000L) { client.canReconnect.first { it } }
+            assertEquals(5, attempts.size)
+            client.reconnect()
+            assertTrue(client.connected.value)
+            assertFalse(client.canReconnect.value)
+            client.reconnect()
+            client.pauseRecovery()
+            client.reconnect()
+            client.unbind()
+            client.reconnect()
+            assertEquals(6, attempts.size)
+            val deadline = AlphaOverlayAgentClient.REBIND_WAIT_TIMEOUT_MS
+            val backoffs = listOf(500L, 1_500L, 4_500L)
+            val expectedWaits = if (acceptedWithoutCallback) backoffs.flatMap { listOf(deadline, it) } + listOf(deadline, deadline) else backoffs
+            assertEquals(expectedWaits, waits)
+        }
     }
 
     // spec/app/assistant/chats.md, "The conversation showing, and the one a fork came from, are remembered through a restart and read again"
     @Test
     fun stopOrUnbindCancelsPendingRetryEvenIfAnOldCallbackArrives() = runBlocking {
-        for (stop in listOf(false, true)) {
+        for (stop in listOf(false, true)) for (accepted in listOf(false, true)) {
             val gate = CompletableDeferred<Unit>()
             val waiting = CompletableDeferred<Unit>()
+            val finished = CompletableDeferred<Unit>()
             lateinit var connection: ServiceConnection
             val transport = FakeTransport(
-                onBind = { bound, _ -> connection = bound; false },
+                onBind = { bound, _ -> connection = bound; accepted },
                 onRequest = { _, _, _ -> error("No request while disconnected") },
             )
             val client = AlphaOverlayAgentClient(null, transport, recoveryScope = this, waitForRebind = {
                 waiting.complete(Unit)
-                gate.await()
+                try { gate.await() } finally { finished.complete(Unit) }
             })
-            assertFalse(client.bind())
+            assertEquals(accepted, client.bind())
             yield()
             assertTrue(waiting.isCompleted)
             if (stop) client.pauseRecovery() else client.unbind()
+            withTimeout(2_000L) { finished.await() }
             gate.complete(Unit)
             connection.onServiceConnected(null, FakeBinder())
             yield()

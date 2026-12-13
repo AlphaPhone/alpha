@@ -96,6 +96,28 @@ public final class AlphaBrokerTurnBridgeTest {
         new AlphaAgentService.Session(1L, "owner-alpha-1")
     );
 
+    // spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit"
+    @Test public void onlyAnOwnerMarkedPlainRequestFromItsOwnClientCanOpenCalendarDirectly() throws Exception {
+        for (String caller : List.of(ASSISTANT_CALLER, "ai.alphacompute.os.overlay")) {
+            boolean sheet = !caller.equals(ASSISTANT_CALLER);
+            var metadata = new JSONObject().put("source", sheet ? "os-overlay" : "native-assistant");
+            var payload = new JSONObject().put("metadata", metadata);
+            var scope = new AlphaBrokerTurnBridge.TurnScope(caller, DEFAULT_SCOPE.session(), caller, true);
+            assertTrue(AlphaBrokerTurnBridge.directCalendarInput(scope, payload));
+            assertFalse(AlphaBrokerTurnBridge.directCalendarInput(
+                new AlphaBrokerTurnBridge.TurnScope(caller, DEFAULT_SCOPE.session(), caller, false), payload));
+            for (String key : List.of("askBeforeActing", "quote", "pendingReviews", "attachments", "reviewedEmail")) {
+                metadata.put(key, true);
+                assertFalse(AlphaBrokerTurnBridge.directCalendarInput(scope, payload));
+                metadata.remove(key);
+            }
+            assertFalse(AlphaBrokerTurnBridge.directCalendarInput(scope, payload.put("images", new JSONArray())));
+            payload.remove("images");
+            metadata.put("source", sheet ? "native-assistant" : "os-overlay");
+            assertFalse(AlphaBrokerTurnBridge.directCalendarInput(scope, payload));
+        }
+    }
+
     private record RecordedReview(
         String reviewId,
         String kind,
@@ -151,6 +173,34 @@ public final class AlphaBrokerTurnBridgeTest {
         AgentChannel channel = new AgentChannel(policy, socket);
         assertTrue(channel.open(1L, "broker-turn-bridge-token", Path.of("/tmp/alpha-broker-turn-bridge-test.sock")));
         return channel;
+    }
+
+    @Test
+    public void issuedDeviceRpcCannotReachAnotherServingEpochOnTheSameChannel() throws Exception {
+        var calls = new AtomicInteger();
+        String context = AlphaHeadlessDeviceActionClient.ROUTE_CONTEXT;
+        var channel = channelWithRoutes("[{\"method\":\"GET\",\"path\":\"" + context + "\"}]", null, (path, payload) -> {
+            calls.incrementAndGet();
+            return new JSONObject();
+        });
+        var exec = Executors.newSingleThreadExecutor();
+        try {
+            var client = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, query -> null,
+                new AlphaHeadlessDeviceActionClient.DeviceActionExecutor() {
+                    @Override public boolean isAppInstalled(String key) { return false; }
+                    @Override public boolean openComposeDraft(String number, String name, String body) { return false; }
+                }, exec);
+            var old = client.rpcForChannel(channel, 1L);
+            assertNotNull(old.request("GET", context, null, Map.of()).get(5, TimeUnit.SECONDS));
+            assertTrue(channel.retire(1L));
+            assertTrue(channel.open(2L, "broker-turn-bridge-token-2", Path.of("/tmp/alpha-broker-turn-bridge-test.sock")));
+            assertNull(old.request("GET", context, null, Map.of()).get(5, TimeUnit.SECONDS));
+            assertNotNull(client.rpcForChannel(channel, 2L).request("GET", context, null, Map.of()).get(5, TimeUnit.SECONDS));
+            assertEquals(2, calls.get());
+        } finally {
+            channel.retire(channel.policy().servingEpoch());
+            exec.shutdownNow();
+        }
     }
 
     // spec/app/assistant/index.md, "Story: Ask Alpha something"
@@ -342,7 +392,7 @@ public final class AlphaBrokerTurnBridgeTest {
                     .toString()
                     .getBytes(StandardCharsets.UTF_8);
 
-                prepared.onTurnComplete(channel, replyBytes, () -> true);
+                prepared.onTurnComplete(channel, 200, replyBytes, () -> true);
                 assertTrue(emailShown.await(5, TimeUnit.SECONDS));
                 assertTrue(slackShown.await(5, TimeUnit.SECONDS));
                 assertTrue(smsShown.await(5, TimeUnit.SECONDS));
@@ -438,7 +488,7 @@ public final class AlphaBrokerTurnBridgeTest {
                 new JSONObject().put("type", "error"), new JSONObject().put("cutOffEffect", "applied"))) {
                 try (var turn = bridge.prepareTurn(DEFAULT_SCOPE, channel, "POST",
                     "/api/conversations/" + CONV_ID + "/messages", request, Map.of(), "assistant", false, () -> true)) {
-                    turn.onTurnComplete(channel, incomplete.put("actionResults", actions).toString().getBytes(StandardCharsets.UTF_8), () -> true);
+                    turn.onTurnComplete(channel, 200, incomplete.put("actionResults", actions).toString().getBytes(StandardCharsets.UTF_8), () -> true);
                     assertTrue(opened.isEmpty());
                 }
             }
@@ -457,7 +507,7 @@ public final class AlphaBrokerTurnBridgeTest {
                     "/api/conversations/" + CONV_ID + "/messages/stream", request,
                     Map.of(), "assistant", true, () -> true)) {
                     turn.onSseChunk(frames.getBytes(StandardCharsets.UTF_8));
-                    turn.onTurnComplete(channel, null, () -> true);
+                    turn.onTurnComplete(channel, 200, null, () -> true);
                 }
             }
             assertEquals(List.of("alex@example.com"), opened);
@@ -1076,7 +1126,7 @@ public final class AlphaBrokerTurnBridgeTest {
                 String id = submitted.getString("clientMessageId");
                 assertEquals(id, java.util.UUID.fromString(id).toString());
                 byte[] reply = directCalendarReply("msg-cal-live", "prop-cal-live");
-                liveTurn.onTurnComplete(channel, reply, () -> true);
+                liveTurn.onTurnComplete(channel, 200, reply, () -> true);
                 assertTrue(directLaunchLatch.await(5, TimeUnit.SECONDS));
                 assertEquals(1, calendarDraftsLaunched.get());
             }
@@ -1100,7 +1150,7 @@ public final class AlphaBrokerTurnBridgeTest {
                 var submitted = new JSONObject(new String(formerForegroundTurn.body(), StandardCharsets.UTF_8));
                 assertEquals("existing-request", submitted.getString("clientMessageId"));
                 byte[] reply = directCalendarReply("msg-cal-former-fg", "prop-cal-former-fg");
-                formerForegroundTurn.onTurnComplete(channel, reply, () -> true);
+                formerForegroundTurn.onTurnComplete(channel, 200, reply, () -> true);
                 assertTrue(reviewCardShownLatch.await(5, TimeUnit.SECONDS));
                 assertEquals(1, calendarDraftsLaunched.get());
                 assertTrue(reviewedKinds.contains(AlphaHeadlessDeviceActionClient.TRACKED_REVIEW_KIND));
@@ -1132,7 +1182,7 @@ public final class AlphaBrokerTurnBridgeTest {
                 overlay.onForegroundWindowChanged("ai.alphacompute.native.wallet", "WalletActivity", true, false);
                 Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
                 byte[] reply = directCalendarReply("msg-cal-sensitive", "prop-cal-sensitive");
-                sensitiveTransitionTurn.onTurnComplete(channel, reply, () -> true);
+                sensitiveTransitionTurn.onTurnComplete(channel, 200, reply, () -> true);
                 exec.submit(() -> {}).get(5, TimeUnit.SECONDS);
                 Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
                 assertEquals(1, calendarDraftsLaunched.get());
@@ -1318,7 +1368,7 @@ public final class AlphaBrokerTurnBridgeTest {
                 )) {
                 }
                 staleByOwnerSwitch.onTurnComplete(
-                    channel,
+                    channel, 200,
                     directCalendarReply("msg-cal-stale-1", "prop-cal-stale-1"),
                     () -> true
                 );
@@ -1343,7 +1393,7 @@ public final class AlphaBrokerTurnBridgeTest {
                 sessionStillLive::get
             )) {
                 midPollSessionSwitch.onTurnComplete(
-                    channel,
+                    channel, 200,
                     directCalendarReply("msg-cal-mid-poll", "prop-cal-mid-poll"),
                     sessionStillLive::get
                 );
