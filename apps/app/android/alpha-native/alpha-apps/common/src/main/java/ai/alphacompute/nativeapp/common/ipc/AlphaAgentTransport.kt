@@ -374,49 +374,6 @@ object BinderJsonCodec {
         return (conversation?.opt("id") as? String)?.takeIf(AlphaIpcContract::isConversationId)
     }
 
-    fun buildChatRequestBody(
-        prompt: String,
-        threadId: String? = null,
-        attachments: List<String> = emptyList(),
-        images: List<ChatImageAttachment> = emptyList(),
-        askBeforeActing: Boolean = false,
-    ): String {
-        val cleanAttachments = attachments.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        return buildString {
-            append("""{"message":"""")
-            append(escape(prompt))
-            append('"')
-            if (!threadId.isNullOrBlank()) {
-                append(""","threadId":"""")
-                append(escape(threadId))
-                append('"')
-            }
-            if (cleanAttachments.isNotEmpty()) {
-                append(""","attachments":[""")
-                cleanAttachments.forEachIndexed { index, item ->
-                    if (index > 0) append(',')
-                    append('"').append(escape(item)).append('"')
-                }
-                append(']')
-            }
-            if (images.isNotEmpty()) {
-                append(""","images":[""")
-                images.forEachIndexed { index, img ->
-                    if (index > 0) append(',')
-                    append("""{"data":"""").append(escape(img.base64Data))
-                    append("""","mimeType":"""").append(escape(img.mimeType))
-                    append("""","name":"""").append(escape(img.name))
-                    append(""""}""")
-                }
-                append(']')
-            }
-            if (askBeforeActing) {
-                append(""","metadata":{"askBeforeActing":true}""")
-            }
-            append(""","source":"native-assistant"}""")
-        }
-    }
-
     fun buildNoteAskRequestBody(title: String, body: String, uncheckedItems: List<String>): String {
         val itemsJson = uncheckedItems.joinToString(",") { "\"${escape(it)}\"" }
         return """{"title":"${escape(title)}","body":"${escape(body)}","uncheckedItems":[$itemsJson],"source":"native-notes"}"""
@@ -855,49 +812,18 @@ class ResilientAlphaAgentTransport(
         route: ConversationRoute,
         admitDestination: (String?) -> Boolean,
     ): AssistantAgentReply {
-        if (_connectionState.value.mode == TransportMode.BINDER_LIVE) {
-            val sender = when {
-                session != null -> probe.forSession(session)
-                ownerSession === ResidentSession.unavailable -> probe
-                else -> throw AssistantSendFailure(AssistantSendProblem.OFFLINE)
-            }
-            val askBeforeActing = askBeforeActingProvider()
-            trySendViaConversations(
-                sender, session, route, prompt, threadId, attachments, images, askBeforeActing, admitDestination,
-            )?.let { return it }
-            if (route != ConversationRoute.Latest || !admitDestination(null)) {
-                throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
-            }
-            val frame = BrokerRequestFrame(
-                callId = nextCallId("chat"),
-                method = "POST",
-                path = AlphaBinderContract.PATH_CHAT,
-                headersJson = AssistantReplyEnvelope.headers,
-                bodyJson = BinderJsonCodec.buildChatRequestBody(prompt, threadId, attachments, images, askBeforeActing),
-            )
-            val response = sender.request(frame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
-                ?: throw AssistantSendFailure(AssistantSendProblem.UNKNOWN)
-            return requireLiveConversationReply(frame.callId, response)
+        if (_connectionState.value.mode != TransportMode.BINDER_LIVE) throw AssistantSendFailure(AssistantSendProblem.OFFLINE)
+        val sender = when {
+            session != null -> probe.forSession(session)
+            ownerSession === ResidentSession.unavailable -> probe
+            else -> throw AssistantSendFailure(AssistantSendProblem.OFFLINE)
         }
-        throw AssistantSendFailure(AssistantSendProblem.OFFLINE)
-    }
-
-    private suspend fun trySendViaConversations(
-        sender: BinderBrokerProbe,
-        session: ResidentSession?,
-        route: ConversationRoute,
-        prompt: String,
-        threadId: String?,
-        attachments: List<String>,
-        images: List<ChatImageAttachment>,
-        askBeforeActing: Boolean,
-        admitDestination: (String?) -> Boolean,
-    ): AssistantAgentReply? {
+        val askBeforeActing = askBeforeActingProvider()
         val convId = when (route) {
             ConversationRoute.Latest -> resolveConversationId(sender, admitDestination)
             is ConversationRoute.New -> createConversation(sender)
             is ConversationRoute.Existing -> route.id.takeIf(AlphaIpcContract::isConversationId)
-        } ?: return null
+        } ?: throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
         if (!admitDestination(convId)) throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
         cachedConversation = session to convId
         val history = (route as? ConversationRoute.New)?.earlierTurns.orEmpty()
@@ -945,8 +871,8 @@ class ResilientAlphaAgentTransport(
     private suspend fun resolveConversationId(
         sender: BinderBrokerProbe,
         admitDestination: (String?) -> Boolean,
-    ): String? {
-        conversationId?.takeIf { it.isNotBlank() }?.let { return it }
+    ): String {
+        conversationId?.let { return it }
         val listResp = sender.request(
             BrokerRequestFrame(
                 callId = nextCallId("conv-list"),
@@ -954,7 +880,6 @@ class ResilientAlphaAgentTransport(
                 path = AlphaBinderContract.PATH_CONVERSATIONS,
             ),
         ) ?: throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
-        if (listResp.errorCode == null && (listResp.status == 404 || listResp.status == 405)) return null
         if (!listResp.isSuccess) throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
         val entries = runCatching { org.json.JSONObject(listResp.bodyJson.orEmpty()).getJSONArray("conversations") }.getOrNull()
             ?: throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
