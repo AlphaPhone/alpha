@@ -94,8 +94,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
             AlphaHeadlessDeviceActionClient.CalendarNextReadResult.unavailable();
         AlphaHeadlessDeviceActionClient.CalendarAvailabilityReadResult calendarAvailabilityResult =
             AlphaHeadlessDeviceActionClient.CalendarAvailabilityReadResult.unavailable();
-        boolean allowBrowserOpen = true;
-        boolean allowBrowserSearch = true;
+        ActionOpenReceipt browserReply;
 
         @Override public boolean isAppInstalled(String appKey) {
             return installedApps.contains(appKey);
@@ -232,16 +231,17 @@ public final class AlphaHeadlessDeviceActionClientTest {
             return calendarAvailabilityResult;
         }
 
-        @Override public boolean openBrowserUrl(String url, boolean newTab) {
-            if (!allowBrowserOpen) return false;
+        @Override public ActionOpenReceipt openBrowserUrl(String url, boolean newTab, long epoch) {
             events.add("browser-open:" + url + ":" + newTab);
-            return true;
+            return browserReply != null ? browserReply : new ActionOpenReceipt(true,
+                "{\"view\":\"browser\",\"url\":" + JSONObject.quote(url) + "}", null);
         }
 
-        @Override public boolean searchBrowser(String query, String site) {
-            if (!allowBrowserSearch) return false;
+        @Override public ActionOpenReceipt searchBrowser(String query, String site, long epoch) {
             events.add("browser-search:" + query + ":" + (site == null ? "" : site));
-            return true;
+            return browserReply != null ? browserReply : new ActionOpenReceipt(true,
+                "{\"view\":\"browser\",\"query\":" + JSONObject.quote(query)
+                    + (site == null ? "" : ",\"site\":" + JSONObject.quote(site)) + "}", null);
         }
     }
 
@@ -1626,6 +1626,38 @@ public final class AlphaHeadlessDeviceActionClientTest {
             threw.set(true);
         }
         assertFalse(threw.get());
+    }
+
+    @Test public void browserDispatchNeedsAnAcknowledgmentForTheSamePageOrSearch() throws Exception {
+        for (String scenario : List.of("wrong-url", "wrong-query", "wrong-site", "refused", "timeout", "stale", "missing", "wrong-view")) {
+            FakeDeviceActionExecutor exec = new FakeDeviceActionExecutor();
+            exec.browserReply = switch (scenario) {
+                case "refused" -> new ActionOpenReceipt(false, null, "RouteRefused");
+                case "timeout" -> new ActionOpenReceipt(false, null, "Timeout");
+                case "stale" -> new ActionOpenReceipt(false, null, "Stale");
+                case "missing" -> new ActionOpenReceipt(true, null, null);
+                case "wrong-view" -> new ActionOpenReceipt(true, "{\"view\":\"files\",\"url\":\"https://example.com/\"}", null);
+                case "wrong-query" -> new ActionOpenReceipt(true, "{\"view\":\"browser\",\"query\":\"other\",\"site\":\"https://example.com/\"}", null);
+                case "wrong-site" -> new ActionOpenReceipt(true, "{\"view\":\"browser\",\"query\":\"fixture\",\"site\":\"https://example.org/\"}", null);
+                default -> new ActionOpenReceipt(true, "{\"view\":\"browser\",\"url\":\"https://example.org/\"}", null);
+            };
+            var client = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, query -> null, exec, testExecutor);
+            var operation = scenario.equals("wrong-site") || scenario.equals("wrong-query")
+                ? new JSONObject().put("type", "browser_search").put("query", "fixture").put("site", "https://example.com/")
+                : new JSONObject().put("type", "browser_navigate").put("url", "https://example.com/").put("newTab", true);
+            var proposal = proposalJson("browser-" + scenario, TEST_DIGEST, TEST_ENROLLMENT_ID, "pending",
+                "2026-12-09T19:00:00Z", operation);
+            List<RecordedRpc> calls = new ArrayList<>();
+            var result = client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(calls, proposal), 1L,
+                (title, detail, approve, cancel, decide) -> decide.accept(true)).get(0).get(5, TimeUnit.SECONDS);
+            assertEquals(scenario, scenario.equals("refused") ? AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNAVAILABLE
+                : AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNKNOWN, result);
+            var receipt = lastReceipt(calls);
+            assertEquals(scenario, scenario.equals("refused") ? "failed" : "unknown", receipt.getString("outcome"));
+            assertFalse(receipt.has("result"));
+            assertFalse(receipt.toString().contains("example."));
+            assertEquals(1, exec.events.size());
+        }
     }
 
     @Test public void browserNavigateAndBrowserSearchRequireOwnerReviewAndOmitReceiptResult() throws Exception {
