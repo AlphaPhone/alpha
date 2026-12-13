@@ -189,10 +189,11 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                     availability == null && task.isCurrent()
                 }
 
-                BackHandler(enabled = uiState.draft != null || uiState.selectedEventId != null) {
+                BackHandler(enabled = uiState.draft != null || uiState.selectedEventId != null || uiState.selectedReminder != null) {
                     when {
                         uiState.draft != null -> store.closeDraft()
                         uiState.selectedEventId != null -> store.closeEventDetail()
+                        uiState.selectedReminder != null -> store.closeReminder(uiState)
                     }
                 }
 
@@ -220,6 +221,12 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                         }
                     },
                     onOpenEvent = { store.openEvent(it) },
+                    onOpenReminder = { reminder ->
+                        if (isActivityResumed && task.isCurrent() && availability == null && !isFinishing &&
+                            AlphaCrossAppIntents.isUnlocked(this@CalendarActivity)
+                        ) store.openReminder(uiState, reminder)
+                    },
+                    onCloseReminder = { store.closeReminder(uiState) },
                     onCloseEventDetail = store::closeEventDetail,
                     onNewEvent = { store.openNewEventDraft() },
                     onNewEventAtHour = { date, hour ->
@@ -340,6 +347,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
         agentOpen = null
         feedRead?.cancel()
         feedRead = null
+        store.leaveCalendar()
         store.cancelDeleteEvent()
         contextPublisher.clear()
         super.onPause()
@@ -423,7 +431,8 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
         return store.calendarScreenSurface(state) { matches ->
             val expected = store.uiState.value
             val pickingDay = state.state.selectedDate != expected.selectedDate && expected.panel == CalendarPanel.Closed &&
-                expected.viewMode == CalendarViewMode.DAY && expected.draft == null && expected.selectedEventId == null
+                (expected.viewMode == CalendarViewMode.DAY || expected.viewMode == CalendarViewMode.AGENDA) &&
+                expected.draft == null && expected.selectedEventId == null && expected.selectedReminder == null
             val openingEvent = state.state.canOpenVisibleEventRows() && expected.selectedEvent != null && expected.draft == null
             fun current(live: CalendarUiState) = live === expected ||
                 ((pickingDay || openingEvent) && live.navigationRevision == expected.navigationRevision)
@@ -583,7 +592,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
             return
         }
         val state = store.uiState.value
-        if (state.draft != null || state.pendingDeletion != null) return
+        if (state.draft != null || state.pendingDeletion != null || state.selectedReminder != null) return
         val beginExtra = if (intent.hasExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME)) {
             intent.getLongExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, -1L)
         } else {

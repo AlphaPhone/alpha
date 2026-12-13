@@ -22,6 +22,7 @@ internal const val EDIT_EVENT_LABEL = "Edit event"
 internal const val CANCEL_EVENT_DRAFT_LABEL = "Cancel"
 internal const val CLOSE_CALENDAR_APPROVAL_LABEL = "Done"
 internal const val DISMISS_CALENDAR_STATUS_LABEL = "Dismiss"
+internal const val CLOSE_REMINDER_LABEL = "Back to calendar"
 internal val calendarHourLabels = List(24) { "New event at ${it.toString().padStart(2, '0')}:00" }
 private const val CALENDAR_SCREEN_CONTROL_LIMIT = 60
 
@@ -38,7 +39,7 @@ class CalendarScreenFrame internal constructor(
     internal val drawnEvent: CalendarEvent? = null,
 )
 
-internal fun CalendarUiState.canOpenVisibleEventRows(): Boolean = draft == null && selectedEvent == null &&
+internal fun CalendarUiState.canOpenVisibleEventRows(): Boolean = draft == null && selectedEvent == null && selectedReminder == null &&
     pendingDeletion == null && (panel is CalendarPanel.Search || (panel == CalendarPanel.Closed &&
         (viewMode == CalendarViewMode.DAY || viewMode == CalendarViewMode.AGENDA)))
 
@@ -49,6 +50,27 @@ internal fun CalendarStore.calendarScreenSurface(
     val state = frame.state
     if (uiState.value !== state || state.pendingDeletion != null || state.draft?.approvalPending == true) return null
     suspend fun confirmState(matches: (CalendarUiState) -> Boolean) = confirm { matches(it.state) }
+
+    // spec/app/calendar/index.md, "Opening a reminder shows that reminder by itself until I go back"
+    if (state.selectedReminder != null) {
+        if (state.draft != null || state.selectedEventId != null || state.panel != CalendarPanel.Closed ||
+            CLOSE_REMINDER_LABEL !in frame.visibleNavigation
+        ) return null
+        return ScreenSurface("calendar", "calendar-reminder", listOf(
+            ScreenControl.Button(CLOSE_REMINDER_LABEL) {
+                if (!closeReminder(state)) return@Button false
+                confirm { drawn ->
+                    val current = drawn.state
+                    current === uiState.value && current.selectedDate == state.selectedDate &&
+                        current.viewMode == state.viewMode && current.panel == CalendarPanel.Closed &&
+                        current.draft == null && current.selectedEventId == null && current.selectedReminder == null &&
+                        CLOSE_REMINDER_LABEL !in drawn.visibleNavigation && (if (state.viewMode == CalendarViewMode.AGENDA) {
+                            CalendarViewMode.DAY.label in drawn.visibleNavigation
+                        } else state.selectedDate.toString() in drawn.visibleNavigation)
+                }
+            },
+        ))
+    }
 
     state.draft?.let { draft ->
         val fields = frame.visibleDraftControls.filterIsInstance<CalendarDraftField>().map { field ->
@@ -144,7 +166,8 @@ internal fun CalendarStore.calendarScreenSurface(
         return ScreenSurface("calendar", "calendar-event-detail", controls)
     }
 
-    fun isLanding(current: CalendarUiState): Boolean = current.draft == null && current.selectedEvent == null
+    fun isLanding(current: CalendarUiState): Boolean =
+        current.draft == null && current.selectedEvent == null && current.selectedReminder == null
     fun onPanel(expected: CalendarPanel): (CalendarUiState) -> Boolean = { isLanding(it) && it.panel == expected }
     val month = state.panel == CalendarPanel.Month
     val day = state.panel == CalendarPanel.Closed && state.viewMode == CalendarViewMode.DAY
@@ -177,8 +200,9 @@ internal fun CalendarStore.calendarScreenSurface(
             })
             for (mode in listOf(CalendarViewMode.DAY, CalendarViewMode.AGENDA)) {
                 add(ScreenControl.Button(mode.label) {
+                    val date = if (mode == CalendarViewMode.AGENDA && state.viewMode != mode) state.today else state.selectedDate
                     selectViewMode(mode)
-                    confirmState { isLanding(it) && it.panel == CalendarPanel.Closed && it.viewMode == mode }
+                    confirmState { isLanding(it) && it.panel == CalendarPanel.Closed && it.viewMode == mode && it.selectedDate == date }
                 })
             }
             for ((label, delta) in listOf(PREV_PERIOD_LABEL to -1, NEXT_PERIOD_LABEL to 1)) {
@@ -253,6 +277,7 @@ internal fun CalendarStore.calendarScreenSurface(
         if (day) {
             for ((hour, label) in calendarHourLabels.withIndex()) {
                 if (label !in frame.visibleNavigation || CalendarDateMath.formatTimelineHour(hour) !in frame.visibleNavigation ||
+                    state.reminders.any { it.coversHour(state.selectedDate, hour) } ||
                     hour == 23 && !CalendarDateMath.supports(state.selectedDate.plusDays(1))
                 ) continue
                 add(ScreenControl.Button(label) {

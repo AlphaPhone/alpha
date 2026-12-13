@@ -2069,6 +2069,14 @@ public final class AlphaFloatingOverlayControllerTest {
         }
         assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(nativeAction("calendar", "calendar-day", "button", "Choose day 1")), 1));
         assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(nativeAction("calendar", "calendar-month", "field", "Choose day 1")), 1));
+        var reminder = AlphaNativeScreen.Offer.parse(calendar,
+            List.of(nativeAction("calendar", "calendar-reminder", "button", "Back to calendar")), 1);
+        assertNotNull(reminder);
+        assertTrue(reminder.summary().contains("Reminder"));
+        for (String label : List.of("Open reminder", "Complete", "Close event", "Back to calendar for Call")) {
+            assertNull(AlphaNativeScreen.Offer.parse(calendar,
+                List.of(nativeAction("calendar", "calendar-reminder", "button", label)), 1));
+        }
         var first = nativeAction("calendar", "calendar-day", "button", "Choose date 2026-12-31");
         var second = nativeAction("calendar", "calendar-day", "button", "Choose date 2027-01-01");
         var retry = nativeAction("calendar", "calendar-day", "button", "Retry");

@@ -3,6 +3,8 @@ package ai.alphacompute.nativeapp.calendar
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import java.time.LocalDate
+import java.time.ZoneId
 import java.time.ZoneOffset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
@@ -11,9 +13,81 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNotNull
 import org.junit.Test
 
+internal fun emptyReminderDays(frame: BrokerRequestFrame): String {
+    assertEquals("GET", frame.method)
+    assertNull(frame.bodyJson)
+    val from = frame.path.substringAfter("?from=").substringBefore('&')
+    val until = frame.path.substringAfter("&until=")
+    assertEquals(CalendarReminderDays.path(LocalDate.parse(from), LocalDate.parse(until)), frame.path)
+    return """{"version":1,"from":"$from","until":"$until","items":[]}"""
+}
+
 class CalendarFeedTest {
+    private val row = """{"id":"rem_1","title":"Call","dueDate":"2028-02-29","dueMinute":930,
+        "completedAtMs":null,"alertMinutes":30,"recurrence":"daily","revision":3,"snoozedUntilMs":1835438400000,
+        "history":[{"dueAtMs":1835352000000,"completedAtMs":1835352600000,"skippedDates":0}]}"""
+    private fun page(rows: String) = """{"version":1,"from":"2028-02-01","until":"2028-05-01","items":[$rows]}"""
+
+    // spec/app/calendar/index.md, "Calendar shows the reminders it is told of for the day it shows, among that day's events"
+    @Test fun calendarReadsCivilReminderDaysWithoutACloudConnection() = runTest {
+        val zone = ZoneId.of("Asia/Kathmandu")
+        val start = LocalDate.of(2028, 2, 1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val end = LocalDate.of(2028, 5, 1).atStartOfDay(zone).toInstant().toEpochMilli()
+        var code = 200
+        var body = page(row)
+        val queries = mutableListOf<String>()
+        val probe = Agent(reply = {
+            if (!it.path.startsWith(CalendarRemoteRoutes.REMINDER_DAYS)) null else {
+                assertEquals("GET", it.method)
+                assertNull(it.bodyJson)
+                queries += it.path
+                BrokerResponseFrame(it.callId, code, body)
+            }
+        }, isConnected = true)
+        val client = BinderCalendarRemoteSyncClient(probe, NoOpCloudBrokerProbe)
+        val data = client.fetchRemoteSnapshot(start, end, zone)
+        assertEquals(listOf("/api/alpha/calendar/reminder-days?from=2028-02-01&until=2028-05-01"), queries)
+        assertFalse(data.remindersIncomplete)
+        val reminder = data.reminders.single()
+        assertEquals(LocalDate.of(2028, 2, 29), reminder.dueDate)
+        assertEquals(930, reminder.dueMinute)
+        assertEquals(1835438400000L, reminder.snoozedUntilMs)
+        assertEquals(1835352600000L, reminder.history.single().completedAtMs)
+        assertFalse(data.cloudConnected)
+        body = page("")
+        val empty = client.fetchRemoteSnapshot(start, end, zone)
+        assertTrue(empty.reminders.isEmpty())
+        assertFalse(empty.remindersIncomplete)
+        code = 413
+        assertTrue(client.fetchRemoteSnapshot(start, end, zone).remindersIncomplete)
+        code = 200
+        body = page("$row,$row")
+        val bad = client.fetchRemoteSnapshot(start, end, zone)
+        assertTrue(bad.reminders.isEmpty())
+        assertTrue(bad.remindersIncomplete)
+    }
+
+    // spec/app/calendar/index.md, "A day is empty only when every source it may read answered whole with nothing, no calendar is hidden, and there are no reminders"
+    @Test fun partialOrDifferentReminderPagesCannotProveAnEmptyDay() {
+        val from = LocalDate.of(2028, 2, 1)
+        val until = from.plusMonths(3)
+        val good = page(row)
+        for (bad in listOf(
+            "{}", good.replace("2028-02-01", "2028-01-31"), good.replace("2028-02-29", "2028-05-01"),
+            good.replace("2028-02-29", "2028-02-31"), good.replace("930", "1440"), good.replace("930", "\"930\""),
+            good.replace("daily", "unknown"), good.replace("930", "930.3"), good.replace("930", "930,\"notes\":1"),
+            good.replace("\"revision\":3", "\"revision\":0"), good.replace("1835352000000", "-1"),
+            good.replace("\"version\":1", "\"version\":2"), good.replace("Call", " "), page("$row,null"),
+            page(List(257) { row.replace("rem_1", "rem_$it") }.joinToString(",")),
+        )) assertNull(CalendarReminderDays.read(bad, from, until))
+        assertNull(CalendarReminderDays.path(from, from))
+        assertNull(CalendarReminderDays.path(from, from.plusDays(93)))
+        assertNotNull(CalendarReminderDays.path(from, from.plusDays(92)))
+    }
+
     private val one = """{"accounts":[{"grantId":"one","email":"one@example.org"}]}"""
     private val two = """{"accounts":[{"grantId":"one","email":"one@example.org"},{"grantId":"two"}]}"""
     private val sameEvent = """{"calendarId":"primary","events":[{
@@ -50,7 +124,21 @@ class CalendarFeedTest {
     fun onlyACompleteCurrentFeedCanReportSyncedOrNoEvents() = runTest {
         var response = 200 to """{"events":[]}"""
         val cloud = Cloud(one) { response }
-        val store = CalendarStore(remoteSyncClient = BinderCalendarRemoteSyncClient(Agent(), cloud))
+        val disconnected = CalendarStore(remoteSyncClient = BinderCalendarRemoteSyncClient(Agent(), cloud))
+        disconnected.syncRemoteSources()
+        assertTrue(disconnected.uiState.value.syncStatus.remindersIncomplete)
+        assertNull(disconnected.uiState.value.syncStatus.lastSyncedLabel)
+        assertFalse(CalendarContextBuilder.fromState(disconnected.uiState.value).summary.contains("No events"))
+        val agent = Agent(reply = { frame ->
+            val reply = when {
+                frame.path.startsWith(CalendarRemoteRoutes.REMINDER_DAYS) -> emptyReminderDays(frame)
+                frame.path.startsWith(CalendarRemoteRoutes.AGENT_CALENDAR_FEED) -> """{"state":"complete","events":[]}"""
+                frame.path == CalendarRemoteRoutes.AGENT_CALENDAR_LIST -> """{"calendars":[]}"""
+                else -> error("unexpected route")
+            }
+            BrokerResponseFrame(frame.callId, 200, reply)
+        }, isConnected = true)
+        val store = CalendarStore(remoteSyncClient = BinderCalendarRemoteSyncClient(agent, cloud))
         store.syncRemoteSources()
         assertEquals("Synced", store.uiState.value.syncStatus.lastSyncedLabel)
         for (bad in listOf(

@@ -29,6 +29,7 @@ import org.json.JSONException
 import org.json.JSONObject
 
 object CalendarRemoteRoutes {
+    const val REMINDER_DAYS = "/api/alpha/calendar/reminder-days"
     const val AGENT_CALENDAR_FEED = "/api/lifeops/calendar/feed"
     const val AGENT_CALENDAR_LIST = "/api/lifeops/calendar/calendars"
     const val AGENT_CALENDAR_EVENTS = "/api/lifeops/calendar/events"
@@ -49,6 +50,8 @@ data class CalendarRemoteSnapshot(
     val cloudAccountEmail: String? = null,
     val incomplete: Boolean = false,
     val sourcesChecked: Boolean = true,
+    val reminders: List<CalendarReminder> = emptyList(),
+    val remindersIncomplete: Boolean = false,
 )
 
 data class CloudRequestFrame(
@@ -320,8 +323,17 @@ class BinderCalendarRemoteSyncClient(
         var cloudConnected = false
         var cloudEmail: String? = null
         var incomplete = false
+        var reminders: List<CalendarReminder>? = null
 
         if (agentLive || agentProbe.isConnected) {
+            val from = Instant.ofEpochMilli(windowStartMs).atZone(zone).toLocalDate()
+            val until = Instant.ofEpochMilli(windowEndMs).atZone(zone).toLocalDate()
+            val days = CalendarReminderDays.path(from, until)
+            if (days != null) {
+                reminders = brokerCall {
+                    agentProbe.request(BrokerRequestFrame(nextCallId("cal-days"), "GET", days))
+                }?.takeIf { it.isSuccess }?.let { CalendarReminderDays.read(it.bodyJson, from, until) }
+            }
             val encodedMin = urlEncode(timeMin)
             val encodedMax = urlEncode(timeMax)
             val encodedTz = urlEncode(zone.id)
@@ -464,6 +476,8 @@ class BinderCalendarRemoteSyncClient(
             cloudAccountEmail = cloudEmail,
             incomplete = incomplete,
             sourcesChecked = agentConnected && cloudReady,
+            reminders = reminders.orEmpty(),
+            remindersIncomplete = reminders == null,
         )
     }
 

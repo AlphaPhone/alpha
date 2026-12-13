@@ -479,6 +479,7 @@ final class AlphaNativeScreen {
                 new Control("button", "Close search"), new Control("field", "Search events")),
             CALENDAR_NEW_EVENT, CALENDAR_DRAFT,
             CALENDAR_EDIT_EVENT, CALENDAR_DRAFT,
+            "calendar-reminder", Set.of(new Control("button", "Back to calendar")),
             "calendar-event-detail", withButtons(Set.of(CALENDAR_DISMISS), "Close event", "Edit event"))),
         new App(NATIVE_CLOCK, "Clock", Map.of(
             "clock-alarms", withButtons(CLOCK_TABS, "New alarm"),
@@ -1058,6 +1059,7 @@ final class AlphaNativeScreen {
                 case "calendar-search" -> "Search events";
                 case CALENDAR_NEW_EVENT -> "New event";
                 case CALENDAR_EDIT_EVENT -> "Edit event";
+                case "calendar-reminder" -> "Reminder";
                 case "calendar-event-detail" -> "Event details";
                 case "browser-home" -> "Browser home";
                 case "browser-page" -> "Browser page";
