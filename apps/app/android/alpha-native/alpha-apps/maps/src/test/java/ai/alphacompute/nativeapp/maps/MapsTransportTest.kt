@@ -193,6 +193,100 @@ class MapsTransportTest {
         }
     }
 
+    // spec/app/maps/index.md, "The card shares the place or the arrival time, opens its website, or opens it in the phone's maps app"
+    @Test
+    fun googleSaveShareAndCopyStayOffAcrossMixedResultsAndStaleCardActions() = runTest {
+        val coordinates = """{"latitude":36,"longitude":-122}"""
+        val remote = HybridMapsRemoteService(Probe { request ->
+            CloudProxyResponse(request.callId, 200, """{"places":[
+                {"id":"g","providerId":"google","name":"Gallery","phone":"+12025550123","coordinate":$coordinates},
+                {"id":"o","name":"Cafe","coordinate":$coordinates}
+            ],"providerId":"osm"}""")
+        }, Fallback())
+        val saved = InMemorySavedPlacesPersistence()
+        val store = MapsStore(remote, saved)
+        val (google, open) = store.submitSearch("landmarks")
+        assertEquals("osm", open.providerId)
+        assertEquals("+12025550123", google.phone)
+        assertTrue(store.uiState.value.googleMapMissing)
+        store.selectPlace(open)
+        assertFalse(store.uiState.value.googleMapMissing)
+        assertTrue(store.uiState.value.mayExport(open))
+        val cafe = requireNotNull(store.saveSelectedPlace(SavedPlaceSlot.FAVORITE))
+        store.selectPlace(google)
+        assertTrue(store.uiState.value.googleMapMissing)
+        assertFalse(store.uiState.value.mayExport(open))
+        assertFalse(store.uiState.value.mayExport(google))
+        assertFalse(store.isSelectedPlaceFavorite())
+        for (slot in SavedPlaceSlot.entries) assertNull(store.saveSelectedPlace(slot))
+        assertEquals(listOf(cafe), saved.loadAll())
+        store.selectPlace(open)
+        store.setActiveSheet(MapsSheet.SAVED_PLACES)
+        assertFalse(store.uiState.value.mayExport(open))
+        assertNull(store.saveSelectedPlace(SavedPlaceSlot.HOME))
+        store.dropPin(origin)
+        assertFalse(store.uiState.value.googleMapMissing)
+        assertTrue(store.uiState.value.mayExport(store.uiState.value.selectedPlace))
+        assertTrue(store.saveSelectedPlace(SavedPlaceSlot.HOME) != null)
+    }
+
+    // spec/app/maps/index.md, "The place on the card is saved under a name, renamed under another, or forgotten"
+    @Test
+    fun providerAliasesAndHandoffsDoNotTurnCloudContentIntoALocalPin() = runTest {
+        val db = InMemorySavedPlacesPersistence()
+        val legacy = SavedPlaceEntry("old", "Old", "", "", SavedPlaceSlot.FAVORITE, origin, "eliza-cloud-google")
+        db.upsert(legacy)
+        val store = MapsStore(HybridMapsRemoteService(Probe { null }, Fallback()), db)
+        store.selectSavedPlace(legacy)
+        assertTrue(store.isSelectedPlaceFavorite())
+        assertFalse(store.uiState.value.mayExport(store.uiState.value.selectedPlace))
+        assertNull(store.saveSelectedPlace(SavedPlaceSlot.HOME))
+        for (route in listOf("place", "navigate")) {
+            for (provider in listOf(null, "google-places", "GOOGLE_MAPS", "eliza-cloud-google", "eliza-cloud")) {
+                val intent = VerifiedAgentOpen(
+                    "alpha://maps/$route?lat=36&lng=-122&providerPlaceId=remote", null, 1, null,
+                    provider?.let { """{"provider":"$it"}""" },
+                )
+                assertTrue(MapsAgentOpenHandler.apply(store, intent))
+                val place = requireNotNull(store.uiState.value.selectedPlace)
+                assertEquals("remote", place.id)
+                assertFalse(place.canKeepOrShare)
+                assertNull(store.saveSelectedPlace(SavedPlaceSlot.WORK))
+            }
+        }
+        for ((reference, allowed) in listOf("36,-122" to true, "35,-120" to false)) {
+            val intent = VerifiedAgentOpen(
+                "alpha://maps/place?lat=36&lng=-122&providerPlaceId=coordinates:$reference", null, 1, null, null,
+            )
+            assertTrue(MapsAgentOpenHandler.apply(store, intent))
+            assertEquals(allowed, requireNotNull(store.uiState.value.selectedPlace).canKeepOrShare)
+        }
+        assertEquals(listOf(legacy), db.loadAll())
+        store.deleteSavedPlace(legacy.id)
+        assertTrue(db.loadAll().isEmpty())
+        store.handleParsedIntent(requireNotNull(MapsIntentParser.parseUri("google.navigation:q=36,-122")))
+        assertTrue(requireNotNull(store.uiState.value.selectedPlace).canKeepOrShare)
+    }
+
+    // spec/app/maps/connection.md, "Google's content is drawn only on Google's own map, whose only credit is the Google Maps badge"
+    @Test
+    fun googleEnvelopeOrItemRequiresItsOwnRasterWhileAnOpenRouteRemainsDrawable() {
+        for (field in listOf("\"providerId\":\"eliza-cloud-google\"", "\"attribution\":\"Google Maps\"")) {
+            val data = """{"places":[{"providerId":"osm","name":"Park","coordinate":{"latitude":36,"longitude":-122}}],$field}"""
+            val place = requireNotNull(MapsJsonCodec.parseCloudSearchResponse(data)).places.single()
+            assertFalse(place.canKeepOrShare)
+            assertTrue(MapsUiState(selectedPlace = place).googleMapMissing)
+        }
+        fun route(envelope: String, row: String) = requireNotNull(MapsJsonCodec.parseCloudRouteResponse(
+            """{"providerId":"$envelope","routes":[{"providerId":"$row","distanceMeters":12,"durationSeconds":2,
+                "geometry":[{"latitude":36,"longitude":-122},{"latitude":37,"longitude":-121}]}]}""",
+            TravelMode.WALK,
+        ))
+        assertTrue(MapsUiState(activeRoute = route("google", "osm")).googleMapMissing)
+        assertTrue(MapsUiState(activeRoute = route("osm", "google")).googleMapMissing)
+        assertFalse(MapsUiState(activeRoute = route("osm", "osm")).googleMapMissing)
+    }
+
     @Test
     fun mismatchedCloudCallCannotSupplySearchResults() = runTest {
         val fallback = Fallback()
