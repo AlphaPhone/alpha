@@ -3,6 +3,9 @@ packages:
   - packages/*
   - vibestack/studio
 
+patchedDependencies:
+  vibelang-vite@0.0.13: patches/vibelang-vite@0.0.13.patch
+
 # One version of each shared dependency; a package writes "catalog:".
 # Effect and VibeLang are pinned exactly in the root package.json instead,
 # where `spec init` reads them: VibeLang 0.0.13 accepts Effect 4.1.1 only.
