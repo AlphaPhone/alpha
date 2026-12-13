@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
@@ -52,7 +53,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
 
     private Context app;
 
-    private static final class RecordingListener implements AlphaOverlayChatClient.Listener {
+    private static class RecordingListener implements AlphaOverlayChatClient.Listener {
         final List<String> replies = new CopyOnWriteArrayList<>();
         final List<String> errors = new CopyOnWriteArrayList<>();
         final List<AlphaOverlayChatClient.TurnError> failures = new CopyOnWriteArrayList<>();
@@ -1132,6 +1133,69 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         }
     }
 
+    // spec/app/settings/facts.md, "Story: Ask Alpha to change a volume"
+    @Test public void systemOnlyTurnNeedsTheSameUnlockedOwnerAndHonorsReviewWithoutFiles() throws Exception {
+        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        var lock = org.robolectric.Shadows.shadowOf(app.getSystemService(android.app.KeyguardManager.class));
+        for (String scenario : List.of("direct", "ask-first", "sensitive", "owner", "restart", "lock")) {
+            var session = new AtomicReference<>(new AlphaAgentService.Session(1, "owner"));
+            var events = new CopyOnWriteArrayList<String>();
+            var polled = new CountDownLatch(1);
+            var channel = newTestChannel("Turning it down", new ArrayList<>(), new ArrayList<>(), polled);
+            assertTrue(channel.open(1, "system-only", Path.of("/tmp/system-only.sock")));
+            var listener = new RecordingListener() {
+                @Override public void onAssistantDone(String text, boolean spoken) {
+                    switch (scenario) {
+                        case "owner" -> session.set(new AlphaAgentService.Session(1, "other"));
+                        case "restart" -> session.set(new AlphaAgentService.Session(2, "owner"));
+                        case "lock" -> lock.setIsDeviceLocked(true);
+                    }
+                    super.onAssistantDone(text, spoken);
+                }
+                @Override public void onProposalReview(String title, String detail, String approve, String cancel,
+                    java.util.function.Consumer<Boolean> choose) {
+                    events.add("review");
+                    choose.accept(true);
+                }
+            };
+            var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+            try (var client = new AlphaOverlayChatClient(app, listener, null, null, null, session::get)) {
+                client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+                boolean ask = scenario.equals("ask-first");
+                client.setAskBeforeActingSupplierForTest(() -> ask);
+                var device = new AlphaHeadlessDeviceActionClient(slot -> "a".repeat(64), query -> null,
+                    new AlphaHeadlessDeviceActionClient.DeviceActionExecutor() {
+                        @Override public boolean isAppInstalled(String name) { return false; }
+                        @Override public boolean supportsSystemControls() { return true; }
+                        @Override public boolean openComposeDraft(String number, String name, String text) { return false; }
+                        @Override public AlphaHeadlessDeviceActionClient.SystemVolumeResult applySystemVolume(
+                            AlphaHeadlessDeviceActionClient.SystemVolumeOperation op) {
+                            events.add(op.stream() + "-" + op.change());
+                            return new AlphaHeadlessDeviceActionClient.SystemVolumeResult(true, op.stream(), 30, false);
+                        }
+                    }, executor, () -> ask);
+                client.setDeviceActionClientForTest(device);
+                var screen = new AlphaOverlayChatClient.ScreenSnapshot("viewer", "Viewer", null,
+                    scenario.equals("sensitive"), false, "", 0);
+                client.sendPrompt("Lower media volume", screen, false, false, null, null);
+                assertTrue(scenario, polled.await(5, TimeUnit.SECONDS));
+                var afterPoll = executor.submit(() -> executor.submit(() -> List.copyOf(events)));
+                var observed = afterPoll.get(5, TimeUnit.SECONDS).get(5, TimeUnit.SECONDS);
+                assertEquals("system.controls.v1", device.prepareTurnHeaders(channel)
+                    .get(AlphaHeadlessDeviceActionClient.HEADER_DEVICE_CAPABILITIES));
+                assertEquals(scenario, switch (scenario) {
+                    case "direct" -> List.of("media-down");
+                    case "ask-first" -> List.of("review", "media-down");
+                    default -> List.of();
+                }, observed);
+            } finally {
+                executor.shutdownNow();
+                lock.setIsDeviceLocked(false);
+                channel.retire(1);
+            }
+        }
+    }
+
     private static AgentChannel newTestChannel(String replyText) {
         return newTestChannel(replyText, new ArrayList<>());
     }
@@ -1141,6 +1205,11 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
     }
 
     private static AgentChannel newTestChannel(String replyText, List<JSONObject> requests, List<String> registrations) {
+        return newTestChannel(replyText, requests, registrations, null);
+    }
+
+    private static AgentChannel newTestChannel(String replyText, List<JSONObject> requests, List<String> registrations,
+        CountDownLatch volumePoll) {
         ChannelPolicy policy = new ChannelPolicy();
         assertTrue(policy.loadRouteTable(
             ChannelPolicy.CallerKind.RENDERER,
@@ -1149,6 +1218,11 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                     "{\"method\":\"GET\",\"path\":\"/api/client-devices/capabilities\",\"stream\":false},"
                     + "{\"method\":\"GET\",\"path\":\"/api/client-devices/context\",\"stream\":false},"
                     + "{\"method\":\"POST\",\"path\":\"/api/client-devices/register\",\"stream\":false},")
+                + (volumePoll == null ? "" :
+                    "{\"method\":\"GET\",\"path\":\"/api/client-devices/proposals\",\"stream\":false},"
+                    + "{\"method\":\"POST\",\"path\":\"/api/client-devices/proposals/control/decision\",\"stream\":false},"
+                    + "{\"method\":\"POST\",\"path\":\"/api/client-devices/proposals/control/claim\",\"stream\":false},"
+                    + "{\"method\":\"POST\",\"path\":\"/api/client-devices/proposals/control/receipt\",\"stream\":false},")
                 + "{\"method\":\"POST\",\"path\":\"/api/conversations\",\"stream\":false},"
                 + "{\"method\":\"GET\",\"path\":\"/api/conversations\",\"stream\":false},"
                 + "{\"method\":\"POST\",\"path\":\"/api/conversations/conv-boot/messages/stream\",\"stream\":true}]"
@@ -1179,6 +1253,18 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                                 registrations.add(sent.getJSONArray("capabilities").toString());
                                 result.put("body", "{\"installationId\":\"agent\",\"enrollmentId\":\"registered\"}");
                             }
+                            case "/api/client-devices/proposals" -> {
+                                result.put("body", """
+                                    {"proposals":[{"id":"control","digest":"%s","state":"pending","expiresAt":"%s",
+                                      "payload":{"action":"device_action","version":1,"installationId":"agent",
+                                        "enrollmentId":"registered","requestMessageId":"request",
+                                        "operation":{"type":"system_volume","stream":"media","change":"down"}}}]}
+                                    """.formatted("d".repeat(64), java.time.Instant.now().plusSeconds(60)));
+                                volumePoll.countDown();
+                            }
+                            case "/api/client-devices/proposals/control/claim" -> result.put("body", "{\"attemptId\":\"attempt\"}");
+                            case "/api/client-devices/proposals/control/decision", "/api/client-devices/proposals/control/receipt" ->
+                                result.put("body", "{}");
                             default -> throw new IOException("Unexpected device request");
                         }
                         String frame = new JSONObject().put("id", id).put("ok", true).put("result", result) + "\n";
@@ -1200,11 +1286,17 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                     }
                     String body = req.getJSONObject("payload").getString("bodyBase64");
                     requests.add(new JSONObject(new String(Base64.getDecoder().decode(body), StandardCharsets.UTF_8)));
-                    String sse = "data: " + new JSONObject().put("type", "done").put("fullText", replyText) + "\n\n";
-                    String frames = new JSONObject().put("id", id).put("stream", "response").put("status", 200) + "\n"
+                    var terminal = new JSONObject().put("type", "done").put("fullText", replyText);
+                    if (volumePoll != null) terminal.put("userMessageId", "request").put("actionResults", new JSONArray("""
+                        [{"action":"PROPOSE_DEVICE_ACTION","data":{"proposalId":"control","state":"pending",
+                          "executed":false,"approvalRequired":false,"directRequest":true,"awaitingDeviceExecution":true}}]
+                        """));
+                    String sse = "data: " + terminal + "\n\n";
+                    String frames = new JSONObject().put("id", id).put("stream", "response").put("status", 200)
+                        .put("headers", new JSONObject().put("content-type", "text/event-stream")) + "\n"
                         + new JSONObject().put("id", id).put("stream", "chunk")
                             .put("dataBase64", Base64.getEncoder().encodeToString(sse.getBytes(StandardCharsets.UTF_8))) + "\n"
-                        + new JSONObject().put("id", id).put("stream", "end") + "\n";
+                        + new JSONObject().put("id", id).put("stream", "complete") + "\n";
                     return new ByteArrayInputStream(frames.getBytes(StandardCharsets.UTF_8));
                 } catch (JSONException invalid) {
                     throw new IOException(invalid);

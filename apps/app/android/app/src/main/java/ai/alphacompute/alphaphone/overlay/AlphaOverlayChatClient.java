@@ -2620,12 +2620,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         ScreenSnapshot source, BooleanSupplier visit, boolean spoken, boolean sensitive, boolean plainRequest) throws JSONException {
         var fallback = AlphaFilesReply.negotiate(metadata, headers, sensitive, false, false);
         if (sensitive) return;
-        var owner = AlphaAgentService.servingSession(appContext);
+        var owner = servingSession.get();
         if (owner == null) return;
-        BooleanSupplier lifetime = () -> owner.equals(AlphaAgentService.servingSession(appContext))
+        BooleanSupplier lifetime = () -> owner.equals(servingSession.get())
             && AlphaIpcContract.isInteractiveAndUnlocked(appContext);
         var visitAtRequest = listener.readVisit();
         reply.readOwner = () -> visitAtRequest.getAsBoolean() && lifetime.getAsBoolean();
+        reply.filesOwner = lifetime;
         if (fallback == AlphaFilesReply.Mode.NONE) return;
         boolean local = source != null && "ai.alphacompute.native.files".equals(source.packageName);
         BooleanSupplier direct = () -> plainRequest && source != null && visit.getAsBoolean() && lifetime.getAsBoolean()
@@ -2639,7 +2640,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             if (reply.filesFrame == null) mode = AlphaFilesReply.negotiate(metadata, headers, false, spoken, false);
         }
         reply.filesMode = mode;
-        reply.filesOwner = lifetime;
         reply.filesSource = direct;
     }
 

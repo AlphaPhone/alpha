@@ -90,7 +90,8 @@ export async function launchFor(cloud: Cloud, key: DeviceKey, state: string, ext
   fs.writeFileSync(file, JSON.stringify({
     schema: 1, character: read("character.json"), policy: { actions: { allowed: policy.actions.allowed }, plugins: policy.plugins }, model,
     account: { userId: key.accountId, organizationId: key.organizationId }, embeddings: host.embeddings, persistMemory: host.persistMemory,
-    callerRole: host.callerRole, views: host.views, privacy: host.privacy, google: host.google, ...(extra ?? { workflowWorker: await pinnedWorker() }),
+    callerRole: host.callerRole, hostContextRevision: host.hostContextRevision, views: host.views, privacy: host.privacy, google: host.google,
+    ...(extra ?? { workflowWorker: await pinnedWorker() }),
   }), { mode: 0o600 });
   return file;
 }

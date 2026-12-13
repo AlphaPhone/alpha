@@ -71,10 +71,9 @@ import org.json.JSONObject;
  *
  * <p>Enrolls this device with {@code /api/client-devices/*} using the shared hardware-backed
  * {@link AlphaMediaEnrollmentPlugin} key slot, attaches {@code x-eliza-device-*} headers to
- * Headless Core turns, and polls pending client-device proposals across telephony, contacts,
- * and local phone calendar capabilities. Every proposal is strictly gated behind an explicit
- * owner-review card; Headless Core never auto-approves, never silently sends SMS, never places
- * silent phone calls, and fails closed when Android runtime permissions are missing.
+ * Headless Core turns, and polls pending client-device proposals. A system control can skip
+ * review only for a matching direct request while Ask before Alpha acts is off.
+ * Headless Core never silently sends SMS or places calls.
  */
 public final class AlphaHeadlessDeviceActionClient {
     private static final String TAG = "AlphaHeadlessDevAct";
@@ -1639,6 +1638,10 @@ public final class AlphaHeadlessDeviceActionClient {
         return op instanceof FilesFolderCreateOperation || op instanceof FilesOpenOperation || op instanceof FilesFilterOperation;
     }
 
+    private static boolean isSystemControl(DeviceOperation op) {
+        return op instanceof SystemVolumeOperation || op instanceof SystemAppearanceOperation || op instanceof SystemTextSizeOperation;
+    }
+
     private static TrackedProposalReviewer asTrackedReviewer(ProposalReviewer reviewer) {
         return (reviewId, kind, title, detail, approveLabel, cancelLabel, choose) ->
             reviewer.review(title, detail, approveLabel, cancelLabel, choose);
@@ -1761,7 +1764,7 @@ public final class AlphaHeadlessDeviceActionClient {
             boolean exactEnvelope = "device_action".equals(payload.opt("action")) && Integer.valueOf(1).equals(payload.opt("version"))
                 && id.equals(entry.opt("id")) && enrollmentId.equals(payload.opt("enrollmentId")) && !payload.has("workflow");
             if (isFilesOperation(op) && (!exactEnvelope || (payload.has("requestMessageId") && request.isBlank()))) continue;
-            if (!exactEnvelope && (op instanceof SystemAppearanceOperation || op instanceof SystemTextSizeOperation)) request = "";
+            if (!exactEnvelope && isSystemControl(op)) request = "";
             if (op instanceof CalendarCreateLocalOperation && (!exactEnvelope || !plainCalendarDraft(operation))) request = "";
             if ((op instanceof BrowserNavigateOperation || op instanceof BrowserSearchOperation)
                 && (!exactEnvelope || !plainBrowserOpen(operation))) request = "";
@@ -2285,7 +2288,7 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
-    private static boolean displayCurrent(EnrollmentState state, PendingDeviceProposal proposal, FilesTurn turn, Instant now) {
+    private static boolean systemControlCurrent(EnrollmentState state, PendingDeviceProposal proposal, FilesTurn turn, Instant now) {
         try {
             return state.servingEpoch() > 0 && state.capabilities().contains(CAP_SYSTEM_CONTROLS_V1)
                 && state.enrollmentId() != null && !state.enrollmentId().isBlank()
@@ -2298,8 +2301,8 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
-    /** Display requests carry the owner's message independently of the negotiated Files mode. */
-    private static boolean directlyRequestedDisplay(EnrollmentState state, PendingDeviceProposal proposal, FilesTurn turn) {
+    /** System controls carry the owner's message independently of the negotiated Files mode. */
+    private static boolean directlyRequestedSystemControl(EnrollmentState state, PendingDeviceProposal proposal, FilesTurn turn) {
         if (turn == null || !state.agentId().equals(proposal.installationId())) return false;
         var reply = turn.reply();
         return !reply.messageId().isBlank() && reply.messageId().equals(proposal.requestMessageId())
@@ -2318,9 +2321,7 @@ public final class AlphaHeadlessDeviceActionClient {
             || op instanceof FilesOpenOperation
             || op instanceof PhotosFilterOperation
             || op instanceof PhotosOpenOperation
-            || op instanceof SystemVolumeOperation
-            || op instanceof SystemAppearanceOperation
-            || op instanceof SystemTextSizeOperation) {
+            || isSystemControl(op)) {
             return true;
         }
         if (op instanceof SmsComposeOperation sms) {
@@ -2351,12 +2352,12 @@ public final class AlphaHeadlessDeviceActionClient {
         DeviceOperation op = proposal.operation();
         boolean files = isFilesOperation(op);
         var read = turn != null && !proposal.workflow() && readCapability(op) != null ? turn.readTurn() : null;
-        boolean display = op instanceof SystemTextSizeOperation || op instanceof SystemAppearanceOperation;
+        boolean systemControl = isSystemControl(op);
         BooleanSupplier live = read != null ? () -> read.matches(proposal, state, turn.reply())
             && !Instant.MAX.equals(parseProposalExpiryOrMax(proposal.expiresAt()))
             && parseProposalExpiryOrMax(proposal.expiresAt()).isAfter(actionExecutor.now())
-            : display
-            ? () -> displayCurrent(state, proposal, turn, actionExecutor.now())
+            : systemControl
+            ? () -> systemControlCurrent(state, proposal, turn, actionExecutor.now())
             : () -> !files || (turn != null && turn.admits(proposal, state, actionExecutor.now()));
         if (!live.getAsBoolean()) {
             if (read != null) read.show(READ_UNCONFIRMED);
@@ -2366,7 +2367,7 @@ public final class AlphaHeadlessDeviceActionClient {
         boolean directOpen = !askFirst && admitsDirectOpen(proposal, state, turn);
         boolean direct = directOpen ||
             (!askFirst && canExecuteDirectlyWithoutReview(proposal) && (!files || turn.requestedDirectly(proposal))
-                && (!display || directlyRequestedDisplay(state, proposal, turn)));
+                && (!systemControl || directlyRequestedSystemControl(state, proposal, turn)));
         if (files && !direct && turn.mode() == AlphaFilesReply.Mode.SPOKEN) {
             return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
         }
