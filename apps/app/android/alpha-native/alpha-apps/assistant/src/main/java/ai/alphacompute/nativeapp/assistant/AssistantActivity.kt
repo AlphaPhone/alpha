@@ -356,6 +356,8 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                         if (currentVoice() && store.uiState.value.composerRightAction == ComposerRightAction.MIC) handleVoiceMicTap()
                     },
                     onCloseVoice = { id, state -> currentVoice() && store.closeVoiceSheet(id, state) },
+                    onStopVoice = { if (currentVoice()) store.stopVoiceConversation(uiState.voiceVisit, ::cancelSendJob) },
+                    onInterruptVoice = { if (currentVoice()) store.interruptVoiceReply(playback) },
                     onToggleVoiceMicMuted = {
                         if (currentVoice() && uiState.isVoiceMicMuted == store.uiState.value.isVoiceMicMuted) store.toggleVoiceMicMuted()
                     },
@@ -549,8 +551,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         screenOff?.close()
         if (isFinishing) camera.finish(false)
         cancelAttachmentRead()
-        activeSendJob?.cancel()
-        activeSendJob = null
+        cancelSendJob()
         contextPublisher.close()
         owner = null
         store.release()
@@ -588,9 +589,14 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             cancelAttachmentRead()
             return
         }
-        activeSendJob?.cancel()
-        activeSendJob = null
+        cancelSendJob()
         store.cancelSending()
+    }
+
+    private fun cancelSendJob() {
+        val job = activeSendJob
+        activeSendJob = null
+        job?.cancel()
     }
 
     override fun onPostResume() {

@@ -402,8 +402,9 @@ public final class AlphaHeadlessWidgetSync {
         ChannelSummary tg = parseChatList(telegramJson, "Telegram");
         ChannelSummary sig = parseChatList(signalJson, "Signal");
         int smsUnread = sms == null ? 0 : Math.max(0, sms);
-        int totalUnread = (int) Math.min(Integer.MAX_VALUE,
-            (long) smsUnread + tg.unreadCount() + sig.unreadCount() + slack.unreadCount());
+        long unread = (long) smsUnread + tg.unreadCount() + sig.unreadCount() + slack.unreadCount();
+        int totalUnread = (int) Math.min(Integer.MAX_VALUE, unread);
+        AlphaCommsWidgetProvider.Source source = null;
         List<String> connected = new ArrayList<>();
         if (sms != null) connected.add(smsUnread > 0 ? "Messages (" + smsUnread + ")" : "Messages");
         if (tg.available()) connected.add("Telegram");
@@ -416,9 +417,14 @@ public final class AlphaHeadlessWidgetSync {
                 ? tg.latestTitle()
                 : (!sig.latestTitle().isEmpty() ? sig.latestTitle() : slack.latestTitle());
             headline = latest.isEmpty() ? "Messages" : latest;
+            if (!latest.isEmpty()) {
+                if (unread == tg.unreadCount()) source = AlphaCommsWidgetProvider.Source.TELEGRAM;
+                else if (unread == sig.unreadCount()) source = AlphaCommsWidgetProvider.Source.SIGNAL;
+                else if (unread == slack.unreadCount()) source = AlphaCommsWidgetProvider.Source.SLACK;
+            }
         }
         String status = connected.isEmpty() ? "Unavailable" : complete ? "Live" : "Partial";
-        AlphaCommsWidgetProvider.updateSummary(appContext, headline, String.join(", ", connected), totalUnread, status);
+        AlphaCommsWidgetProvider.updateSummary(appContext, headline, String.join(", ", connected), totalUnread, status, source);
         return true;
     }
 
@@ -471,15 +477,14 @@ public final class AlphaHeadlessWidgetSync {
                     }
                 }
                 String durationText = ringing ? "Time's up" : formatDuration(remainingMs);
-                String summary = label.isEmpty() ? "Timer active" : label;
-                AlphaClockWidgetProvider.updateSummary(appContext, summary, durationText);
+                AlphaClockWidgetProvider.updateSummary(appContext, durationText, label.isEmpty() ? "Timer" : label);
                 if (started.get() && !ringing && remainingMs > 0L && remainingMs <= SYNC_INTERVAL_MS) {
                     timerDeadline = scheduler.schedule(() -> queueSync(true), remainingMs, TimeUnit.MILLISECONDS);
                 }
                 return true;
             }
         }
-        AlphaClockWidgetProvider.updateSummary(appContext, elapsed, elapsed == null ? null : "Time's up");
+        AlphaClockWidgetProvider.updateSummary(appContext, elapsed == null ? null : "Time's up", elapsed);
         return true;
     }
 

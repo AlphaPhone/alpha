@@ -846,7 +846,14 @@ pure def lawANoticeIsShownOnlyWhereTheOwnerIs(home: Home, shell: S::Shell, besid
 
 ### The agent cannot choose an app, open the shade, or rearrange Home on its own
 
-Home refuses these machine events from the agent. When the owner types
+On the [split image](../image/), Launcher3 owns the workspace, its
+shortcuts and their saved positions. The owner adds a shortcut from Apps
+list and moves or removes it on Home. Asking Alpha for a layout change
+gets [editing instructions](../../agent/). Launcher3 offers only the
+mounted Apps list button or Search apps field for an explicit command.
+It never offers an icon, widget, drop target or layout change to Alpha.
+
+Classic Alpha Home refuses these machine events from the agent. When the owner types
 or says “Press Notes”, the [screen-control rule](../assistant/context.md)
 may press that exact visible control on the owner's behalf. The owner's
 request and Home visit must still be current. An unrequested action,
