@@ -14,6 +14,7 @@ import ai.alphacompute.nativeapp.common.ui.AlphaSectionLabel
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
 import ai.alphacompute.nativeapp.common.ui.ContactPhotoAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
+import ai.alphacompute.nativeapp.common.ui.alphaSheetInsets
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.content.Context
 import android.content.Intent
@@ -54,6 +55,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1409,6 +1411,8 @@ private fun ContactDetailBottomSheet(
         ))
     }
     ModalBottomSheet(
+        contentWindowInsets = { alphaSheetInsets() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
@@ -1876,6 +1880,8 @@ private fun BlockedNumbersBottomSheet(
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(
+        contentWindowInsets = { alphaSheetInsets() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {

@@ -25,6 +25,7 @@ import ai.alphacompute.nativeapp.common.ui.AlphaEntrySheet
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
+import ai.alphacompute.nativeapp.common.ui.alphaSheetInsets
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -108,6 +109,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -919,9 +921,6 @@ private fun TelegramChatsListScreen(
     onDismissBanner: () -> Unit,
 ) {
     val unreadChats = remember(uiState.chats) { TelegramReceiptResolver.unreadChatCount(uiState.chats) }
-    val owner = uiState.status?.user
-    val ownerAvatar = rememberTelegramAvatar(mediaLoader, owner?.peerKey, owner?.photoVersion)
-
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -942,21 +941,6 @@ private fun TelegramChatsListScreen(
                         text = "Telegram",
                         modifier = Modifier.weight(1f),
                     )
-                    if (owner != null) {
-                        Box(
-                            modifier = Modifier
-                                .padding(end = 4.dp)
-                                .clip(CircleShape)
-                                .clickable(onClick = onEditProfileClick)
-                                .padding(4.dp),
-                        ) {
-                            CircularAvatarImage(
-                                name = owner.displayName,
-                                avatarBitmap = ownerAvatar,
-                                size = 32.dp,
-                            )
-                        }
-                    }
                     IconButton(onClick = onNewChatClick) {
                         Icon(
                             Icons.Outlined.Edit,
@@ -1073,7 +1057,7 @@ private fun TelegramChatsListScreen(
                         val hitAvatar = rememberTelegramAvatar(
                             mediaLoader = mediaLoader,
                             peer = hit.chat,
-                            photoVersion = matchedChat?.photoVersion ?: hit.fromPhotoVersion,
+                            photoVersion = uiState.chatPhotoVersion(hit.chat, matchedChat, hit),
                         )
                         ChatListRow(
                             title = title.telegramListLabel(),
@@ -1106,6 +1090,7 @@ private fun TelegramChatsListScreen(
             items(displayedChats, key = { it.chat }) { chat ->
                 TelegramChatRow(
                     chat = chat,
+                    photoVersion = uiState.chatPhotoVersion(chat.chat, chat),
                     isSavedMessages = uiState.isSavedMessages(chat),
                     current = { list.showsItem(chat.chat) },
                     savedRows = savedRows,
@@ -1130,6 +1115,7 @@ internal fun TelegramMessage.telegramListPreview(rowChat: String = chat): String
 @Composable
 private fun TelegramChatRow(
     chat: TelegramChat,
+    photoVersion: String?,
     isSavedMessages: Boolean,
     current: () -> Boolean,
     savedRows: ScreenPlacements<String>,
@@ -1139,7 +1125,7 @@ private fun TelegramChatRow(
     val last = chat.lastMessage
     val title = if (isSavedMessages) TELEGRAM_SAVED_LABEL else chat.title.telegramListLabel()
     val isUnread = chat.unread > 0
-    val avatarBitmap = if (isSavedMessages) null else rememberTelegramAvatar(mediaLoader, chat.chat, chat.photoVersion)
+    val avatarBitmap = if (isSavedMessages) null else rememberTelegramAvatar(mediaLoader, chat.chat, photoVersion)
     val receipt = TelegramReceiptResolver.resolveForChatList(chat)
     val timeLabel = ChatTimeFormatter.formatListTimestamp(last?.epochMs)
     val senderPrefix = when {
@@ -1354,7 +1340,7 @@ private fun TelegramConversationScreen(
     var fullscreenPhoto by remember(mediaLoader, chat.chat, uiState.status?.user?.peerKey) { mutableStateOf<Pair<ImageBitmap, String>?>(null) }
     val listState = rememberLazyListState()
     val isSavedMessages = uiState.isSavedMessages(chat)
-    val headerAvatar = if (isSavedMessages) null else rememberTelegramAvatar(mediaLoader, chat.chat, chat.photoVersion)
+    val headerAvatar = if (isSavedMessages) null else rememberTelegramAvatar(mediaLoader, chat.chat, uiState.chatPhotoVersion(chat.chat, chat))
     val pinnedMessage = uiState.activePinnedMessage
     LaunchedEffect(uiState.messages.size) {
         if (uiState.messages.isNotEmpty()) {
@@ -1768,12 +1754,15 @@ private fun TelegramConversationScreen(
             "\uD83D\uDC40",
         )
         ModalBottomSheet(
+            contentWindowInsets = { alphaSheetInsets() },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             onDismissRequest = { onActionTarget(null) },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
                     .padding(bottom = 16.dp),
             ) {

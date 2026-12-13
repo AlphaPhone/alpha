@@ -421,12 +421,12 @@ class SlackApiClient(
 
         internal fun extractAvatarUrl(json: JsonObject, vararg keys: String): String? {
             for (key in keys) {
-                json.nonBlankStringOrNull(key)?.let { return it }
+                SlackAvatarResolver.safeAvatarUrl(json.nonBlankStringOrNull(key))?.let { return it }
             }
             val profile = json.objectOrNull("profile")
             if (profile != null) {
                 for (key in keys) {
-                    profile.nonBlankStringOrNull(key)?.let { return it }
+                    SlackAvatarResolver.safeAvatarUrl(profile.nonBlankStringOrNull(key))?.let { return it }
                 }
             }
             return null

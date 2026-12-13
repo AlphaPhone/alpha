@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 private const val RECENT_SYNC = "Sync already requested."
+private const val SYNC_REQUESTED = "Sync requested from your phone."
 
 enum class SignalOverlay { NEW_CHAT, LIST_OPTIONS, CHAT_OPTIONS, DISAPPEARING }
 
@@ -836,7 +837,7 @@ class SignalStore(
                 return false
             }
             val notice = if (result is SignalApiResult.Ok) {
-                "Sync requested from your phone."
+                SYNC_REQUESTED
             } else {
                 "Phone sync is unavailable. Refreshed chats on this device."
             }
@@ -879,6 +880,7 @@ class SignalStore(
                         chatsById = mergedById,
                         activeChatSnapshot = refreshedSnapshot,
                         requestCount = res.value.requestCount,
+                        statusMessage = current.statusMessage.takeUnless { it == SYNC_REQUESTED && isBackgroundPoll && sorted.isNotEmpty() },
                         loadingChats = false,
                         unreachable = false,
                         errorBanner = if (isBackgroundPoll && !current.unreachable) current.errorBanner else null,

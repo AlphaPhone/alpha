@@ -9,6 +9,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -43,7 +46,7 @@ class TelegramMediaLoader<T : Any>(
         val r = revision?.trim().orEmpty()
         if (p.isEmpty() || r.isEmpty()) return null
         val key = photoCacheKey(p, r)
-        return photoCache.getOrLoad(key) {
+        return photoCache.getOrLoad(key, rememberMiss = false) {
             try {
                 val bytes = fetchPhotoBytes(p, r) ?: return@getOrLoad null
                 withContext(ioDispatcher) {
@@ -109,6 +112,19 @@ class TelegramMediaLoader<T : Any>(
     }
 }
 
+internal fun TelegramUiState.chatPhotoVersion(peer: String, row: TelegramChat?, hit: TelegramMessage? = null): String? {
+    if (status?.user?.peerKey == peer) return null
+    val primary = row?.takeIf { it.chat == peer }?.photoVersion
+    if (!primary.isNullOrBlank()) return primary
+    val query = searchQuery.trim()
+    if (query.isNotEmpty()) {
+        val matches = searchResults?.takeIf { it.query == query }?.chats.orEmpty()
+        (contactMatches.asSequence() + matches.asSequence())
+            .firstOrNull { it.chat == peer && !it.photoVersion.isNullOrBlank() }?.photoVersion?.let { return it }
+    }
+    return hit?.takeIf { !it.out && it.chat == peer && it.from == peer }?.fromPhotoVersion
+}
+
 @Composable
 internal fun rememberTelegramAvatar(
     mediaLoader: TelegramMediaLoader<ImageBitmap>?,
@@ -120,7 +136,8 @@ internal fun rememberTelegramAvatar(
     var bitmap by remember(mediaLoader, cleanPeer, cleanRev) {
         mutableStateOf(mediaLoader?.peekPhoto(cleanPeer, cleanRev))
     }
-    LaunchedEffect(mediaLoader, cleanPeer, cleanRev) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(mediaLoader, cleanPeer, cleanRev, lifecycle) {
         if (mediaLoader == null || cleanPeer.isEmpty() || cleanRev.isEmpty()) {
             bitmap = null
             return@LaunchedEffect
@@ -130,7 +147,9 @@ internal fun rememberTelegramAvatar(
             bitmap = cached
             return@LaunchedEffect
         }
-        bitmap = mediaLoader.loadPhoto(cleanPeer, cleanRev)
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            bitmap = mediaLoader.loadPhoto(cleanPeer, cleanRev)
+        }
     }
     return bitmap
 }

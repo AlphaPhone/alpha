@@ -87,6 +87,25 @@ class SlackWave3AvatarsTest {
     }
 
     @Test
+    fun unsafeFirstImageDoesNotMaskALaterSafeProfilePhotoAndFailuresCanRecover() = runTest {
+        val parsed = SlackApiClient.parseUser(requireNotNull(JsonParser.parseObjectOrNull(
+            """{"id":"U42","name":"Test","image":"http://localhost/no","profile":{"image_72":"https://avatars.slack-edge.com/user.png"}}""",
+        )))
+        val url = SlackAvatarResolver.forUser(parsed)
+        assertEquals("https://avatars.slack-edge.com/user.png", url)
+        var calls = 0
+        val loader = SlackAvatarLoader<String>(
+            fetchBytes = { if (++calls == 1) throw java.io.IOException() else byteArrayOf(1) },
+            decode = { "photo" },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+        assertNull(loader.load(url))
+        assertEquals("photo", loader.load(url))
+        assertEquals("photo", loader.load(url))
+        assertEquals(2, calls)
+    }
+
+    @Test
     fun avatarLoaderCachesSafeUrlsAndRecoversAfterCancellation() = runTest {
         val calls = AtomicInteger(0)
         val started = CompletableDeferred<Unit>()

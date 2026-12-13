@@ -80,7 +80,7 @@ class CancellationSafeImageCache<T : Any>(
         pending.forEach { it.complete(null) }
     }
 
-    suspend fun getOrLoad(key: String, loader: suspend () -> T?): T? {
+    suspend fun getOrLoad(key: String, rememberMiss: Boolean = true, loader: suspend () -> T?): T? {
         val startedGeneration = generation.get()
         while (true) {
             val deferred: CompletableDeferred<T?>
@@ -125,7 +125,7 @@ class CancellationSafeImageCache<T : Any>(
                     val emitted = synchronized(lock) {
                         inFlight.remove(key, deferred)
                         val stillValid = generation.get() == startedGeneration
-                        if (stillValid) storeLocked(key, result)
+                        if (stillValid && (result != null || rememberMiss)) storeLocked(key, result)
                         if (stillValid) result else null
                     }
                     deferred.complete(emitted)

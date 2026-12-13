@@ -57,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -74,6 +75,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -186,6 +188,28 @@ fun AlphaSearchTriggerPill(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun alphaSheetInsets(): WindowInsets {
+    val density = LocalDensity.current
+    val system = WindowInsets.navigationBarsIgnoringVisibility.union(WindowInsets.displayCutout)
+    val dock = dockInsetPx(system.getBottom(density), density.density, aboveAppBar = false)
+    return system.union(rememberOwnerIme(Unit)).union(WindowInsets(bottom = dock))
+}
+
+internal fun filterSegmentWidths(available: Int, required: List<Int>): IntArray {
+    val widths = required.toIntArray()
+    if (widths.sum() >= available) return widths
+    var left = available
+    var count = required.size
+    for (i in required.indices.sortedByDescending { required[it] }) {
+        widths[i] = maxOf(required[i], left / count)
+        left -= widths[i]
+        count--
+    }
+    return widths
+}
+
 @Composable
 fun <T> AlphaSegmentedFilterRail(
     items: List<T>,
@@ -202,56 +226,74 @@ fun <T> AlphaSegmentedFilterRail(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 0.dp,
     ) {
-        Row(
+        Layout(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
                 .selectableGroup()
                 .padding(3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            items.forEach { item ->
-                val isSelected = item == selected
-                val badge = badgeOf(item)
-                Surface(
-                    selected = isSelected,
-                    onClick = { onSelect(item) },
-                    modifier = itemModifier(item).semantics { role = Role.RadioButton },
-                    shape = CircleShape,
-                    color = if (isSelected) MaterialTheme.colorScheme.onBackground else Color.Transparent,
-                    tonalElevation = 0.dp,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            content = {
+                items.forEach { item ->
+                    val isSelected = item == selected
+                    val badge = badgeOf(item)
+                    Surface(
+                        selected = isSelected,
+                        onClick = { onSelect(item) },
+                        modifier = itemModifier(item).semantics { role = Role.RadioButton },
+                        shape = CircleShape,
+                        color = if (isSelected) MaterialTheme.colorScheme.onBackground else Color.Transparent,
+                        tonalElevation = 0.dp,
                     ) {
-                        Text(
-                            text = labelOf(item),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.background
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 1,
-                        )
-                        if (badge > 0) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                        ) {
                             Text(
-                                text = badge.toString(),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
+                                text = labelOf(item),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                 color = if (isSelected) {
-                                    MaterialTheme.colorScheme.background.copy(alpha = 0.85f)
+                                    MaterialTheme.colorScheme.background
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                                 maxLines = 1,
                             )
+                            if (badge > 0) {
+                                Text(
+                                    text = badge.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.background.copy(alpha = 0.85f)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
+                }
+            },
+        ) { tabs, constraints ->
+            val gap = 2.dp.roundToPx()
+            val gaps = gap * (tabs.size - 1).coerceAtLeast(0)
+            val minimum = 48.dp.roundToPx()
+            val widths = filterSegmentWidths(
+                (constraints.minWidth - gaps).coerceAtLeast(0),
+                tabs.map { maxOf(minimum, it.maxIntrinsicWidth(Constraints.Infinity)) },
+            )
+            val buttons = tabs.mapIndexed { index, tab ->
+                tab.measure(constraints.copy(minWidth = widths[index], maxWidth = widths[index]))
+            }
+            val height = maxOf(constraints.minHeight, buttons.maxOfOrNull { it.height } ?: 0)
+            layout(maxOf(constraints.minWidth, widths.sum() + gaps), height) {
+                var left = 0
+                for (button in buttons) {
+                    button.placeRelative(left, (height - button.height) / 2)
+                    left += button.width + gap
                 }
             }
         }

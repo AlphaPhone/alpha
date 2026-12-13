@@ -10,6 +10,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -45,7 +48,7 @@ class SlackAvatarLoader<T : Any>(
 
     suspend fun load(rawUrl: String?): T? {
         val safeUrl = SlackAvatarResolver.safeAvatarUrl(rawUrl) ?: return null
-        return cache.getOrLoad(safeUrl) {
+        return cache.getOrLoad(safeUrl, rememberMiss = false) {
             try {
                 withContext(ioDispatcher) {
                     val bytes = fetchBytes(safeUrl) ?: return@withContext null
@@ -90,7 +93,8 @@ internal fun rememberSlackAvatar(
     var bitmap by remember(avatarLoader, safeUrl) {
         mutableStateOf(if (safeUrl != null) avatarLoader?.peek(safeUrl) else null)
     }
-    LaunchedEffect(avatarLoader, safeUrl) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(avatarLoader, safeUrl, lifecycle) {
         if (avatarLoader == null || safeUrl == null) {
             bitmap = null
             return@LaunchedEffect
@@ -100,7 +104,9 @@ internal fun rememberSlackAvatar(
             bitmap = cached
             return@LaunchedEffect
         }
-        bitmap = avatarLoader.load(safeUrl)
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            bitmap = avatarLoader.load(safeUrl)
+        }
     }
     return bitmap
 }

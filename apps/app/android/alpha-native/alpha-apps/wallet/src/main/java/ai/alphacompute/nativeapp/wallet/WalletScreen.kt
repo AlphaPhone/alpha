@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.wallet
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeapp.common.screen.showsGroup
+import ai.alphacompute.nativeapp.common.ui.alphaSheetInsets
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -55,6 +56,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
@@ -339,6 +341,8 @@ internal fun WalletScreen(
         WalletSheet.NONE -> Unit
         WalletSheet.RECEIVE -> {
             ModalBottomSheet(
+                contentWindowInsets = { alphaSheetInsets() },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                 onDismissRequest = onCloseSheet,
                 containerColor = palette.sheetBg,
                 contentColor = palette.fg,
@@ -358,6 +362,8 @@ internal fun WalletScreen(
         }
         WalletSheet.SEND -> {
             ModalBottomSheet(
+                contentWindowInsets = { alphaSheetInsets() },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                 properties = ModalBottomSheetProperties(
                     securePolicy = if (uiState.requiresSecureWindow) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit,
                 ),
@@ -381,6 +387,8 @@ internal fun WalletScreen(
         }
         WalletSheet.REVIEW_TRANSFER -> {
             ModalBottomSheet(
+                contentWindowInsets = { alphaSheetInsets() },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                 properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
                 onDismissRequest = onCloseSheet,
                 containerColor = palette.sheetBg,
@@ -400,6 +408,8 @@ internal fun WalletScreen(
         }
         WalletSheet.ADD_PASS -> {
             ModalBottomSheet(
+                contentWindowInsets = { alphaSheetInsets() },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                 onDismissRequest = onCloseSheet,
                 containerColor = palette.sheetBg,
                 contentColor = palette.fg,
@@ -426,6 +436,8 @@ internal fun WalletScreen(
             val selected = uiState.selectedPass
             if (selected != null) {
                 ModalBottomSheet(
+                    contentWindowInsets = { alphaSheetInsets() },
+                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                     onDismissRequest = onCloseSheet,
                     containerColor = palette.sheetBg,
                     contentColor = palette.fg,

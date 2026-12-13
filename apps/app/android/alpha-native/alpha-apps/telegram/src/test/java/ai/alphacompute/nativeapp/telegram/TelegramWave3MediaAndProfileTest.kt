@@ -370,6 +370,43 @@ class TelegramWave3MediaAndProfileTest {
     }
 
     @Test
+    fun aSearchAvatarUsesOnlyTheExactPeerAndCurrentSearch() {
+        val local = TelegramChat("chat:22", "Group")
+        val sent = TelegramMessage(1L, local.chat, 1L, "hi", false, from = "user:8", fromPhotoVersion = "555")
+        val blank = TelegramUiState(chats = listOf(local), searchQuery = "Group")
+        assertNull(blank.chatPhotoVersion(local.chat, local, sent))
+        val search = TelegramSearchResults("Group", listOf(local.copy(photoVersion = "-991")), listOf(sent))
+        val loaded = blank.copy(searchResults = search)
+        assertEquals("-991", loaded.chatPhotoVersion(local.chat, local, sent))
+        assertEquals("-991", loaded.chatPhotoVersion(local.chat, local))
+        assertNull(loaded.copy(searchQuery = "Other").chatPhotoVersion(local.chat, local))
+        val dm = sent.copy(chat = "user:8")
+        assertEquals("555", blank.chatPhotoVersion(dm.chat, null, dm))
+        assertNull(blank.chatPhotoVersion(dm.chat, null, dm.copy(out = true)))
+    }
+
+    @Test
+    fun aMissingAvatarCanRecoverOnTheNextVisitWithoutRetryingInlineMedia() = runTest {
+        var attempts = 0
+        var reads = 0
+        val loader = TelegramMediaLoader<String>(
+            fetchPhotoBytes = { _, _ -> if (++attempts == 1) null else sampleJpegBytes },
+            fetchMediaBytes = { _, _, _ -> reads++; null },
+            decodePhoto = { "photo" },
+            decodeMedia = { "media" },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+        assertNull(loader.loadPhoto("user:42", null))
+        assertNull(loader.loadPhoto("user:42", "55"))
+        assertEquals("photo", loader.loadPhoto("user:42", "55"))
+        assertEquals("photo", loader.loadPhoto("user:42", "55"))
+        assertEquals(2, attempts)
+        assertNull(loader.loadMedia("user:42", 1L, "6"))
+        assertNull(loader.loadMedia("user:42", 1L, "6"))
+        assertEquals(1, reads)
+    }
+
+    @Test
     fun mediaLoaderDeduplicatesAndRecoversCleanlyAfterCancellation() = runTest {
         val fetches = AtomicInteger(0)
         val started = CompletableDeferred<Unit>()
