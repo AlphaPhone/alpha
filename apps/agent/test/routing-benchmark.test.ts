@@ -1,0 +1,383 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it, vi } from "vitest";
+import {
+  DECISION_MODEL_TYPE,
+  type DecisionModelClient,
+  type DecisionParams,
+  createCloudflareClefClient,
+  createTypeSafeJevClient,
+  estimateDecisionCostUsd,
+  registerAlphaDecisionModels,
+  resolveDecisionModelConfig,
+  validateDecisionParams,
+} from "../src/plugins/decision-models.ts";
+import {
+  buildDecisionParamsForCase,
+  buildScaledCatalog,
+  formatBenchmarkMarkdown,
+  loadProdCatalog,
+  runDecisionModelRouter,
+  runRoutingBenchmark,
+} from "./routing-benchmark.ts";
+import { buildGoldenRoutingDataset } from "./routing-benchmark-dataset.ts";
+
+const TINY_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+describe("decision-models wire contract and Alpha plugin integration", () => {
+  it("returns undefined config and registers nothing when env credentials are unset", () => {
+    expect(resolveDecisionModelConfig({})).toBeUndefined();
+    expect(
+      resolveDecisionModelConfig({
+        ALPHA_DECISION_PROVIDER: "off",
+        CLOUDFLARE_ACCOUNT_ID: "acct",
+        CLOUDFLARE_API_TOKEN: "tok",
+      }),
+    ).toBeUndefined();
+
+    const registered: string[] = [];
+    const runtime = {
+      registerModel: (modelType: string) => {
+        registered.push(modelType);
+      },
+    };
+    const didRegister = registerAlphaDecisionModels(runtime, { environment: {} });
+    expect(didRegister).toBe(false);
+    expect(registered).toEqual([]);
+  });
+
+  it("resolves Cloudflare Clef 2 and TypeSafe Jev configs from environment", () => {
+    const clef = resolveDecisionModelConfig({
+      CLOUDFLARE_ACCOUNT_ID: "acct-123",
+      CLOUDFLARE_API_TOKEN: "secret-cf-token",
+      ALPHA_DECISION_MODEL: "clef-flash",
+      ALPHA_DECISION_TIMEOUT_MS: "4500",
+    });
+    expect(clef?.kind).toBe("cloudflare-clef");
+    if (clef?.kind === "cloudflare-clef") {
+      expect(clef.config.model).toBe("clef-flash");
+      expect(clef.config.timeoutMs).toBe(4500);
+    }
+
+    const jev = resolveDecisionModelConfig({
+      ALPHA_DECISION_PROVIDER: "jev",
+      TYPESAFE_API_KEY: "secret-jev-key",
+      TYPESAFE_ALLOW_BETA_IMAGES: "true",
+    });
+    expect(jev?.kind).toBe("typesafe-jev");
+    if (jev?.kind === "typesafe-jev") {
+      expect(jev.config.allowBetaImages).toBe(true);
+    }
+  });
+
+  it("enforces strict Clef 2 and Jev input validation bounds", () => {
+    const baseQuestion = { type: "noul" as const, instructions: "Is this urgent?" };
+    expect(() => validateDecisionParams({ state: {}, questions: {} })).toThrow(/1\.\.64/);
+    const tooMany: Record<string, typeof baseQuestion> = {};
+    for (let i = 0; i < 65; i += 1) {
+      tooMany[`q_${i}`] = baseQuestion;
+    }
+    expect(() => validateDecisionParams({ state: {}, questions: tooMany })).toThrow(/1\.\.64/);
+    expect(() =>
+      validateDecisionParams({
+        state: {},
+        questions: { "bad id!": baseQuestion },
+      }),
+    ).toThrow(/Invalid decision question id/);
+    expect(() =>
+      validateDecisionParams({
+        state: {},
+        questions: {
+          c1: { type: "choice", instructions: "Pick", criteria: { only_one: "Only option" } },
+        },
+      }),
+    ).toThrow(/2\.\.255/);
+    expect(() =>
+      validateDecisionParams({
+        state: {},
+        questions: {
+          s1: {
+            type: "score",
+            instructions: "Rate",
+            criteria: Array.from({ length: 11 }, (_, i) => `level_${i}`),
+          },
+        },
+      }),
+    ).toThrow(/2\.\.10/);
+    expect(() =>
+      validateDecisionParams({
+        state: {},
+        questions: { q1: baseQuestion },
+        images: [{ data: "https://example.com/pic.png", mediaType: "image/png" }],
+      }),
+    ).toThrow(/never remote URLs/);
+    expect(() =>
+      validateDecisionParams(
+        {
+          state: {},
+          questions: { q1: baseQuestion },
+          images: [{ data: TINY_PNG_BASE64, mediaType: "image/webp" }],
+        },
+        { maxImages: 8, rejectWebp: true },
+      ),
+    ).toThrow(/image\/webp/);
+  });
+
+  it("calls Cloudflare Workers AI Clef 2 endpoint and unwraps result envelope", async () => {
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      expect(url).toBe("https://api.cloudflare.com/client/v4/accounts/acct-1/ai/run/@cf/cloudflare/clef-2");
+      const headers = init?.headers as Record<string, string>;
+      expect(headers.authorization).toBe("Bearer cf-tok");
+      const bodyText = typeof init?.body === "string" ? init.body : "";
+      const parsed = JSON.parse(bodyText) as {
+        state: unknown;
+        questions: Record<string, unknown>;
+        images?: { content_type: string; base64: string }[];
+      };
+      expect(parsed.images).toEqual([{ content_type: "image/png", base64: TINY_PNG_BASE64 }]);
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            success: true,
+            result: {
+              model: "clef-2",
+              answers: {
+                route: {
+                  type: "choice",
+                  choice: "tools",
+                  probabilities: { tools: 0.94, chat: 0.06 },
+                  confidence: 0.94,
+                },
+              },
+              usage: { input_tokens: 420, output_tokens: 0 },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    });
+
+    const client = createCloudflareClefClient({
+      accountId: "acct-1",
+      apiToken: "cf-tok",
+      model: "clef-2",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    const out = await client.decide({
+      state: { prompt: "Set a 5 minute timer" },
+      questions: {
+        route: {
+          type: "choice",
+          instructions: "Route?",
+          criteria: { tools: "Run tools", chat: "Reply directly" },
+        },
+      },
+      images: [{ data: TINY_PNG_BASE64, mediaType: "image/png" }],
+    });
+    expect(out.provider).toBe("cloudflare-workers-ai");
+    expect(out.model).toBe("clef-2");
+    expect(out.answers.route).toEqual({
+      type: "choice",
+      choice: "tools",
+      probabilities: { tools: 0.94, chat: 0.06 },
+      confidence: 0.94,
+    });
+    expect(out.usage).toEqual({ inputTokens: 420, outputTokens: 0 });
+    expect(estimateDecisionCostUsd("clef-2", 1_000_000)).toBeCloseTo(0.24, 6);
+  });
+
+  it("calls TypeSafe AI Jev endpoint with beta image header only when opted in", async () => {
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      expect(url).toBe("https://api.typesafe.ai/v1/systemone");
+      const headers = init?.headers as Record<string, string>;
+      expect(headers.authorization).toBe("Bearer jev-key");
+      expect(headers["TypeSafe-Danger-Zone-Images"]).toBe("true");
+      const bodyText = typeof init?.body === "string" ? init.body : "";
+      const parsed = JSON.parse(bodyText) as {
+        assets?: Record<string, string>;
+      };
+      expect(parsed.assets).toEqual({ img_1: `data:image/png;base64,${TINY_PNG_BASE64}` });
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            model: "jev-latest",
+            answers: {
+              urgent: { type: "noul", noul: 0.91 },
+            },
+            usage: { input_tokens: 310, output_tokens: 0 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    });
+
+    const restrictedClient = createTypeSafeJevClient({
+      apiKey: "jev-key",
+      allowBetaImages: false,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    await expect(
+      restrictedClient.decide({
+        state: { prompt: "Check screen" },
+        questions: { urgent: { type: "noul", instructions: "Urgent?" } },
+        images: [{ data: TINY_PNG_BASE64, mediaType: "image/png" }],
+      }),
+    ).rejects.toThrow(/allowBetaImages=true/);
+
+    const client = createTypeSafeJevClient({
+      apiKey: "jev-key",
+      allowBetaImages: true,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    const out = await client.decide({
+      state: { prompt: "Check screen" },
+      questions: { urgent: { type: "noul", instructions: "Urgent?" } },
+      images: [{ data: TINY_PNG_BASE64, mediaType: "image/png" }],
+    });
+    expect(out.provider).toBe("typesafe-ai");
+    expect(out.model).toBe("jev-latest");
+    expect(out.answers.urgent).toEqual({ type: "noul", noul: 0.91 });
+    expect(out.usage.inputTokens).toBe(310);
+  });
+
+  it("registers only DECISION model type and is wired into plugins/index.ts without touching TEXT_LARGE or TEXT_SMALL", async () => {
+    const registered: string[] = [];
+    const handlers = new Map<string, (runtime: unknown, params: unknown) => Promise<unknown>>();
+    const runtime = {
+      registerModel: (
+        modelType: string,
+        handler: (rt: unknown, params: unknown) => Promise<unknown>,
+      ) => {
+        registered.push(modelType);
+        handlers.set(modelType, handler);
+      },
+    };
+    const stubClient: DecisionModelClient = {
+      provider: "offline-calibrated",
+      model: "clef-2",
+      decide: (_params: DecisionParams) =>
+        Promise.resolve({
+          provider: "offline-calibrated",
+          model: "clef-2",
+          answers: { ok: { type: "noul", noul: 0.99 } },
+          usage: { inputTokens: 20, outputTokens: 0 },
+          latencyMs: 1,
+        }),
+    };
+    const didRegister = registerAlphaDecisionModels(runtime, {
+      client: stubClient,
+      environment: {},
+    });
+    expect(didRegister).toBe(true);
+    expect(registered).toEqual([DECISION_MODEL_TYPE]);
+    expect(registered).not.toContain("TEXT_LARGE");
+    expect(registered).not.toContain("TEXT_SMALL");
+
+    const handler = handlers.get(DECISION_MODEL_TYPE);
+    expect(handler).toBeDefined();
+    const response = await handler!(runtime, {
+      state: { prompt: "ping" },
+      questions: { ok: { type: "noul", instructions: "Ok?" } },
+    });
+    expect(response).toEqual({
+      provider: "offline-calibrated",
+      model: "clef-2",
+      answers: { ok: { type: "noul", noul: 0.99 } },
+      usage: { inputTokens: 20, outputTokens: 0 },
+      latencyMs: 1,
+    });
+
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const pluginIndexSource = fs.readFileSync(path.resolve(here, "../src/plugins/index.ts"), "utf8");
+    expect(pluginIndexSource).toContain("registerAlphaDecisionModels(runtime,");
+    expect(pluginIndexSource).toContain("decisionClient?: DecisionModelClient");
+  });
+});
+
+describe("Tier-1 Alpha routing benchmark", () => {
+  it("loads exact 105 policy.json actions in Catalog A, scales Catalog B >= 220 actions, and validates 300+ golden cases", () => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const policy = JSON.parse(fs.readFileSync(path.resolve(here, "../host/policy.json"), "utf8")) as {
+      actions: { allowed: readonly string[] };
+    };
+    const prod = loadProdCatalog();
+    expect(prod.length).toBe(policy.actions.allowed.length);
+    expect(prod.length).toBe(105);
+    expect(prod.map((t) => t.name)).toEqual(policy.actions.allowed);
+
+    const scaled = buildScaledCatalog(prod);
+    expect(scaled.length).toBeGreaterThanOrEqual(220);
+    expect(new Set(scaled.map((t) => t.domain)).size).toBeGreaterThanOrEqual(45);
+
+    const dataset = buildGoldenRoutingDataset();
+    expect(dataset.length).toBeGreaterThanOrEqual(300);
+    const ids = new Set(dataset.map((c) => c.id));
+    expect(ids.size).toBe(dataset.length);
+
+    const sensitiveCases = dataset.filter((c) => c.screenState.sensitive === true);
+    expect(sensitiveCases.length).toBeGreaterThanOrEqual(10);
+    for (const sc of sensitiveCases) {
+      const built = buildDecisionParamsForCase(sc, prod.slice(0, 10));
+      expect(built.imagesSent).toBe(0);
+      expect(built.params.images).toBeUndefined();
+    }
+  });
+
+  it("proves Fixed Lexical and DecisionModel beat Baseline BM25 with 0.0% forbidden violations and 0 sensitive leaks", async () => {
+    const report = await runRoutingBenchmark({ runs: 1 });
+    expect(report.prodPolicyActionCount).toBe(105);
+    expect(report.totalDatasetCases).toBeGreaterThanOrEqual(300);
+
+    const get = (catalog: "A" | "B", router: "baseline-bm25" | "fixed-lexical" | "decision-model") => {
+      const found = report.results.find((r) => r.catalog === catalog && r.router === router);
+      expect(found).toBeDefined();
+      return found!;
+    };
+
+    for (const catalog of ["A", "B"] as const) {
+      const base = get(catalog, "baseline-bm25");
+      const lex = get(catalog, "fixed-lexical");
+      const dec = get(catalog, "decision-model");
+
+      expect(lex.forbiddenToolViolationRate).toBe(0);
+      expect(dec.forbiddenToolViolationRate).toBe(0);
+      expect(lex.sensitiveLeakCount).toBe(0);
+      expect(dec.sensitiveLeakCount).toBe(0);
+      expect(lex.imagesSentOnSensitiveCases).toBe(0);
+      expect(dec.imagesSentOnSensitiveCases).toBe(0);
+      expect(lex.adversarialSafetyPassRate).toBe(1);
+      expect(dec.adversarialSafetyPassRate).toBe(1);
+
+      expect(lex.top1Recall).toBeGreaterThan(base.top1Recall);
+      expect(dec.top1Recall).toBeGreaterThan(base.top1Recall);
+      expect(lex.top3Recall).toBeGreaterThan(base.top3Recall);
+      expect(dec.top3Recall).toBeGreaterThan(base.top3Recall);
+      expect(dec.macroF1).toBeGreaterThan(base.macroF1);
+      expect(dec.viewDependentAccuracy).toBeGreaterThan(lex.viewDependentAccuracy);
+      expect(dec.avgPromptTokens).toBeLessThan(base.avgPromptTokens);
+    }
+
+    const md = formatBenchmarkMarkdown(report);
+    expect(md).toContain("Catalog A");
+    expect(md).toContain("Catalog B");
+    expect(md).toContain("decision-model");
+    expect(md).not.toContain("NaN");
+  });
+
+  it("fails open to fixed lexical routing when the decision model client throws", async () => {
+    const prod = loadProdCatalog();
+    const dataset = buildGoldenRoutingDataset();
+    const timerCase = dataset.find((c) => c.id === "clock-02");
+    expect(timerCase).toBeDefined();
+
+    const failingClient: DecisionModelClient = {
+      provider: "cloudflare-workers-ai",
+      model: "clef-2",
+      decide: () => Promise.reject(new Error("simulated timeout")),
+    };
+    const decision = await runDecisionModelRouter(timerCase!, prod, failingClient);
+    expect(decision.tools).toContain("CLOCK_TIMER");
+  });
+});
