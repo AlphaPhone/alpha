@@ -471,6 +471,8 @@ describe("qa/stories & qa/cache polyglot discovery and import closures", () => {
   it("invalidates a cached Android journey when its generated app or shared Gradle inputs change", () => {
     const journey = "android/native/chat/src/test/java/ChatTest.kt";
     const shared = "android/ipc/src/main/java/Envelope.java";
+    const helper = "android/ipc/src/main/java/cache/Store.java";
+    const output = "android/ipc/build/generated/src/main/java/Generated.java";
     const host = "android/app/src/launcher/java/Composer.kt";
     const script = "android/native/chat/build.gradle";
     const policy = "android/ipc/src/main/assets/policy.json";
@@ -488,6 +490,8 @@ describe("qa/stories & qa/cache polyglot discovery and import closures", () => {
         "}",
       ].join("\n"),
       [shared]: 'class Envelope { final String message = "hello"; }',
+      [helper]: "package cache; public class Store {}",
+      [output]: "class Generated {}",
       [policy]: "{}",
       [host]: "class Composer",
       "other/android/src/main/java/Other.java": "class Other {}",
@@ -499,7 +503,9 @@ describe("qa/stories & qa/cache polyglot discovery and import closures", () => {
     settleIndex(root);
     fs.writeFileSync(path.join(root, "other/android/src/main/java/Other.java"), "class Other { int n; }");
     expect(planQa(root).stories[0]!.status).toBe("cached");
-    for (const file of [shared, host, script, policy, "android/host.json"]) {
+    fs.appendFileSync(path.join(root, output), "\n");
+    expect(planQa(root).stories[0]!.status).toBe("cached");
+    for (const file of [shared, helper, host, script, policy, "android/host.json"]) {
       const original = fs.readFileSync(path.join(root, file));
       fs.appendFileSync(path.join(root, file), "\n");
       expect(planQa(root).stories[0]!).toMatchObject({ status: "stale", selected: true });

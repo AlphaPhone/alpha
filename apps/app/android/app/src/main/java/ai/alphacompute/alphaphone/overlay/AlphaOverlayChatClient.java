@@ -39,6 +39,7 @@ import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -174,15 +175,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     /** A new recording can reuse the delivery path and its launch guard, never the previous words. */
     private record VoiceRoute(VoiceScope scope, Consumer<String> deliver, BooleanSupplier permitted,
-        AlphaHeadlessViewOpenHandler.ViewOrigin launch, boolean draftOnly) {
+        AlphaHeadlessViewOpenHandler.ViewOrigin launch, boolean draftOnly, boolean allowLive) {
         VoiceRoute moveTo(VoiceScope next, Consumer<String> destination) {
-            return new VoiceRoute(next, destination, permitted, launch, draftOnly);
+            return new VoiceRoute(next, destination, permitted, launch, draftOnly, allowLive);
         }
 
         VoiceRoute bindIfServing(AgentChannel channel) {
             if (launch != null) return this;
             var origin = new AlphaHeadlessViewOpenHandler.ViewOrigin(channel);
-            return origin.epoch() > 0 ? new VoiceRoute(scope, deliver, permitted, origin, draftOnly) : this;
+            return origin.epoch() > 0 ? new VoiceRoute(scope, deliver, permitted, origin, draftOnly, allowLive) : this;
         }
 
         boolean sameLaunch() {
@@ -208,6 +209,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         String recordingId = "";
         String transcriptionId;
         boolean recording = true;
+        boolean waitingForRead;
+        boolean checkingLive;
+        String liveId;
+        String liveTurn;
+        final Set<String> emptyTurns = new HashSet<>();
+        String liveFinal;
+        AlphaAgentService.Session owner;
 
         VoiceCapture(VoiceRoute route, String heardBefore) {
             this.route = route;
@@ -435,7 +443,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private final AtomicReference<Object> controlStopping = new AtomicReference<>();
     private final AtomicReference<Object> controlStateRead = new AtomicReference<>();
     private final AtomicReference<String> latestSpeechRequest = new AtomicReference<>();
-    private final AtomicReference<String> sounding = new AtomicReference<>();
+    private record Playback(String requestId, String playbackId) {}
+    private final AtomicReference<Playback> sounding = new AtomicReference<>();
+    private final AtomicReference<String> readAloudRequest = new AtomicReference<>();
     private final AtomicLong activeTurnGeneration = new AtomicLong();
     private final AtomicLong spokenTurn = new AtomicLong();
     private final AtomicBoolean voicePaused = new AtomicBoolean(false);
@@ -1473,9 +1483,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     /** Reads an individual assistant message aloud via local TTS regardless of prior Talk mute state. */
     boolean readMessageAloud(String text) {
-        if (closed.get() || text == null || text.isBlank()) return false;
+        if (closed.get() || text == null || text.isBlank() || voiceCapture != null || voicePaused.get()
+            || !recorderReleased() || spokenTurn.get() != 0L) return false;
         speakerMuted.set(false);
-        return speakText(text);
+        return speakText(text, true);
     }
 
     /** Stops active TTS playback without tearing down any active turn or microphone state. */
@@ -1516,6 +1527,19 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         toggleVoiceInput(VoiceScope.AMBIENT, deliver);
     }
 
+    /** Finish only a current, acquired microphone. Never toggle into a new capture. */
+    boolean finishCurrentRecording() {
+        VoiceCapture capture = voiceCapture;
+        if (capture == null || !currentVoiceCapture(capture) || !capture.recording) return false;
+        if (!voiceOwnerCurrent(capture)) {
+            retireVoiceCapture();
+            return false;
+        }
+        if (!recorderStarted()) return false;
+        stopVoiceCapture(capture);
+        return true;
+    }
+
     boolean finishAmbientRecording() {
         VoiceCapture capture = voiceCapture;
         if (capture == null || capture.route.scope() != VoiceScope.AMBIENT || !capture.recording) return false;
@@ -1526,7 +1550,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     /** A locally started recording can begin offline. A bound one must stay with its original resident. */
     private VoiceRoute nativeVoiceRoute(VoiceScope scope, Consumer<String> deliver) {
         Object owner = voiceOwner;
-        return new VoiceRoute(scope, deliver, () -> owner == voiceOwner, null, false);
+        return new VoiceRoute(scope, deliver, () -> owner == voiceOwner, null, false, true);
     }
 
     private void toggleVoiceInput(VoiceScope scope, Consumer<String> deliver) {
@@ -1572,7 +1596,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     void continueHandedOffVoice(String conversation, String heardBefore, Consumer<String> deliver,
         ResultReceiver finalWords, BooleanSupplier current, boolean draftOnly) {
-        var route = new VoiceRoute(VoiceScope.AMBIENT, deliver, current, null, draftOnly);
+        var route = new VoiceRoute(VoiceScope.AMBIENT, deliver, current, null, draftOnly, false);
         if (closed.get() || voiceCapture != null || voicePaused.get() || !route.current()) {
             AlphaVoiceContinuation.decline(finalWords);
             return;
@@ -3788,60 +3812,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             });
             return;
         }
-        if ("liveCaptureBargeIn".equals(eventName)) {
-            if (speaking.get()) {
-                interruptSpeechAndListen();
-            }
+        if (eventName.startsWith("liveCapture")) {
+            if (data != null) onVoiceThread(() -> receiveLocalStream(eventName, data, timestampMs));
             return;
         }
-        if ("liveCaptureFrames".equals(eventName) && data != null) {
-            double peak = data.optDouble("peak", data.optDouble("level", data.optDouble("rms", 0.0)));
-            float rawLevel = (float) Math.max(0.0, Math.min(1.0, peak));
-            AlphaVoiceNoiseGate.LevelBargeInGuard.LevelOutcome outcome =
-                bargeInGuard.onLevelSample(rawLevel, timestampMs, speaking.get());
-            lastAdjustedVoiceLevel = outcome.normalizedDisplayLevel();
-            listener.onVoiceLevelChanged(outcome.normalizedDisplayLevel());
-            if (speaking.get() && outcome.shouldBargeIn()) {
-                interruptSpeechAndListen();
-            }
-            return;
-        }
-        if ("liveCaptureTranscript".equals(eventName) && data != null) {
-            JSONObject soFar = data.optJSONObject("soFar");
-            if (soFar != null) {
-                String partial = soFar.optString("text", "").trim();
-                if (!partial.isEmpty()) {
-                    listener.onVoicePartialTranscript(partial);
-                    if (speaking.get() && bargeInGuard.shouldAcceptTranscriptBargeIn(partial, lastAdjustedVoiceLevel)) {
-                        interruptSpeechAndListen();
-                    }
-                }
-            }
-            JSONObject finalObj = data.optJSONObject("final");
-            if (finalObj != null) {
-                String text = SpokenDomainNormalizer.normalize(finalObj.optString("text", "").trim());
-                if (!text.isEmpty()) {
-                    listener.onVoiceTranscript(text);
-                }
-            }
-            return;
-        }
-        if ("transcript".equals(eventName) && data != null) {
-            String text = SpokenDomainNormalizer.normalize(data.optString("text", "").trim());
-            if (!text.isEmpty()) {
-                listener.onVoiceTranscript(text);
-            }
-        } else if (("partial".equals(eventName) || "partialTranscript".equals(eventName)) && data != null) {
-            String partial = data.optString("text", "").trim();
-            if (!partial.isEmpty()) {
-                listener.onVoicePartialTranscript(partial);
-            }
-        } else if (("heardSoFar".equals(eventName) || "bargeIn".equals(eventName)) && data != null) {
-            String heard = data.optString("text", "").trim();
-            if (speaking.get() && bargeInGuard.shouldAcceptTranscriptBargeIn(heard, lastAdjustedVoiceLevel)) {
-                interruptSpeechAndListen();
-            }
-        } else if (("playbackEnded".equals(eventName) || "playbackFailed".equals(eventName)
+        if (("playbackEnded".equals(eventName) || "playbackFailed".equals(eventName)
             || "playbackStopped".equals(eventName)) && data != null) {
             playbackEnded(data.optString("playbackId", ""));
         } else if (("level".equals(eventName) || "rms".equals(eventName)) && data != null) {
@@ -3913,9 +3888,42 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             finishVoiceCapture(capture, "Voice unavailable", null);
             return;
         }
-        listener.onVoiceState(true, "Listening...");
+        listener.onVoiceState(true, "Starting microphone...");
         // Opening the sheet and notifying the host can synchronously retire this handoff.
         if (!currentVoiceCapture(capture) || !canAcquireRecorder(capture)) return;
+        if (capture.route.allowLive() && capture.route.launch() != null && !capture.route.draftOnly() && capture.prefix == null
+            && capture.heardBefore.isEmpty()) {
+            capture.owner = servingSession.get();
+        }
+        if (!voiceOwnerCurrent(capture)) {
+            retireVoiceCapture();
+            return;
+        }
+        String read = readAloudRequest.get();
+        if (read == null) {
+            acquireAfterRead(capture, dispatcher);
+            return;
+        }
+        capture.waitingForRead = true;
+        latestSpeechRequest.compareAndSet(read, null);
+        Consumer<Boolean> stopped = ok -> onVoiceThread(() -> {
+            if (!currentVoiceCapture(capture) || !capture.waitingForRead) return;
+            capture.waitingForRead = false;
+            if (!voiceOwnerCurrent(capture) || !capture.recording) finishVoiceCapture(capture, "", null);
+            else if (!ok || readAloudRequest.get() != null || latestSpeechRequest.get() != null) {
+                finishVoiceCapture(capture, "Voice unavailable", null);
+            } else acquireAfterRead(capture, dispatcher);
+        });
+        stopSpeech(read, stopped);
+        if (capture.waitingForRead) voiceHandler.postDelayed(() -> stopped.accept(false), 2000L);
+    }
+
+    private void acquireAfterRead(VoiceCapture capture, SpeechDispatch dispatcher) {
+        if (capture.owner != null) checkLiveCapture(capture, dispatcher);
+        else startDraftRecording(capture, dispatcher);
+    }
+
+    private void startDraftRecording(VoiceCapture capture, SpeechDispatch dispatcher) {
         boolean accepted = dispatcher.dispatch(
             VOICE_CAPTURE_PLUGIN,
             "startRecording",
@@ -3927,7 +3935,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     if (!capture.recordingId.isEmpty() && "recording".equals(result.optString("status"))) {
                         confirmedRecorder = capture.recordingId;
                     }
-                    if (!capture.route.current()) retireVoiceCapture();
+                    if (!voiceOwnerCurrent(capture)) retireVoiceCapture();
+                    else if (capture.recording && recorderStarted()) listener.onVoiceState(true, "Listening...");
                 }
             }),
             (code, message) -> onVoiceThread(() -> {
@@ -3938,7 +3947,165 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (!accepted) finishVoiceCapture(capture, "Voice unavailable", null);
     }
 
+    private boolean voiceOwnerCurrent(VoiceCapture capture) {
+        return capture.route.current() && (capture.owner == null ||
+            (capture.route.launch() != null && capture.owner.epoch() == capture.route.launch().epoch()
+                && capture.owner.equals(servingSession.get())));
+    }
+
+    private void checkLiveCapture(VoiceCapture capture, SpeechDispatch dispatcher) {
+        capture.checkingLive = true;
+        Consumer<JSONObject> ready = status -> onVoiceThread(() -> {
+            if (!currentVoiceCapture(capture) || !capture.checkingLive) return;
+            capture.checkingLive = false;
+            if (!capture.recording || !voiceOwnerCurrent(capture)) {
+                finishVoiceCapture(capture, "", null);
+                return;
+            }
+            if (status == null || !Boolean.TRUE.equals(status.opt("available"))
+                || !Boolean.TRUE.equals(status.opt("permission")) || !Boolean.TRUE.equals(status.opt("nativeTransport"))) {
+                startDraftRecording(capture, dispatcher);
+                return;
+            }
+            startLocalStream(capture, dispatcher);
+        });
+        if (!dispatcher.dispatch(VOICE_CAPTURE_PLUGIN, "liveCaptureStatus", "overlay-probe-" + UUID.randomUUID(),
+            new JSONObject(), ready, (code, message) -> ready.accept(null))) ready.accept(null);
+        if (capture.checkingLive) voiceHandler.postDelayed(() -> ready.accept(null), 2000L);
+    }
+
+    private void startLocalStream(VoiceCapture capture, SpeechDispatch dispatcher) {
+        String id = UUID.randomUUID().toString();
+        capture.liveId = id;
+        JSONObject options = new JSONObject(Map.of("captureId", id, "nativeAsr", true, "echoCancel", true,
+            "ownerId", Long.toString(capture.owner.epoch())));
+        boolean accepted = dispatcher.dispatch(VOICE_CAPTURE_PLUGIN, "startLiveCapture", id, options,
+            reply -> onVoiceThread(() -> {
+                if (!currentVoiceCapture(capture) || !id.equals(capture.liveId) || !capture.recording) return;
+                if (!voiceOwnerCurrent(capture) || reply == null || !id.equals(reply.opt("captureId"))
+                    || !Boolean.TRUE.equals(reply.opt("nativeAsr"))) {
+                    retireVoiceCapture();
+                    return;
+                }
+                capture.recordingId = id;
+                confirmedRecorder = id;
+                listener.onVoiceState(true, "Listening...");
+                voiceHandler.postDelayed(() -> {
+                    if (currentVoiceCapture(capture) && capture.recording && id.equals(capture.liveId)) {
+                        retireVoiceCapture();
+                    }
+                }, 59_000L);
+            }),
+            (code, message) -> onVoiceThread(() -> {
+                if (!currentVoiceCapture(capture) || !id.equals(capture.liveId) || !capture.recording) return;
+                if (capture.recordingId.isEmpty() && voiceOwnerCurrent(capture)
+                    && ("UNIMPLEMENTED".equals(code) || "Native voice enrollment unavailable".equals(message))) {
+                    capture.liveId = null;
+                    startDraftRecording(capture, dispatcher);
+                } else {
+                    retireVoiceCapture();
+                    listener.onVoiceState(false, "Voice unavailable");
+                }
+            }));
+        if (!accepted && currentVoiceCapture(capture) && id.equals(capture.liveId) && capture.recordingId.isEmpty()) {
+            capture.liveId = null;
+            if (voiceOwnerCurrent(capture)) startDraftRecording(capture, dispatcher);
+            else finishVoiceCapture(capture, "", null);
+        }
+    }
+
+    private void receiveLocalStream(String event, JSONObject data, long now) {
+        VoiceCapture capture = voiceCapture;
+        if (capture == null || capture.liveId == null || !capture.liveId.equals(data.opt("captureId"))
+            || !currentVoiceCapture(capture)) return;
+        if (!voiceOwnerCurrent(capture)) {
+            retireVoiceCapture();
+            return;
+        }
+        if (data.has("error") && !data.isNull("error")) {
+            capture.liveFinal = null;
+            retireVoiceCapture();
+            listener.onVoiceState(false, "Voice unavailable");
+            return;
+        }
+        if ("liveCaptureEnded".equals(event)) {
+            if (capture.recording) retireVoiceCapture();
+            return;
+        }
+        if (capture.recordingId.isEmpty()) return;
+        if ("liveCaptureFrames".equals(event) && capture.recording) {
+            float level = (float) Math.max(0, Math.min(1, data.optDouble("peak", 0)));
+            var outcome = bargeInGuard.onLevelSample(level, now, speaking.get());
+            lastAdjustedVoiceLevel = outcome.normalizedDisplayLevel();
+            listener.onVoiceLevelChanged(lastAdjustedVoiceLevel);
+            if (speaking.get() && outcome.shouldBargeIn()) interruptSpeechAndListen();
+            return;
+        }
+        if ("liveCaptureBargeIn".equals(event) && capture.recording && speaking.get()) {
+            interruptSpeechAndListen();
+            return;
+        }
+        if (!"liveCaptureTranscript".equals(event) || capture.liveFinal != null) return;
+        JSONObject segment = data.optJSONObject("final");
+        boolean finished = segment != null;
+        if (!finished) segment = data.optJSONObject("soFar");
+        if (segment == null || !(segment.opt("turnId") instanceof String turn) || turn.isBlank()
+            || !(segment.opt("text") instanceof String words) || capture.emptyTurns.contains(turn)) return;
+        if (capture.liveTurn != null && !turn.equals(capture.liveTurn)) return;
+        if (words.isBlank()) {
+            if (!finished) return;
+            capture.emptyTurns.add(turn);
+            capture.liveTurn = capture.recording ? null : turn;
+            listener.onVoicePartialTranscript("");
+            return;
+        }
+        capture.liveTurn = turn;
+        if (finished) {
+            capture.liveFinal = words.trim();
+            if (capture.recording) stopLocalStream(capture, false);
+        } else if (capture.recording) {
+            listener.onVoicePartialTranscript(words.trim());
+            if (speaking.get() && bargeInGuard.shouldAcceptTranscriptBargeIn(words, lastAdjustedVoiceLevel)) {
+                interruptSpeechAndListen();
+            }
+        }
+    }
+
+    private void stopLocalStream(VoiceCapture capture, boolean discard) {
+        if (!capture.recording) return;
+        capture.recording = false;
+        drainingCapture = capture;
+        String id = capture.liveId;
+        if (!discard) listener.onVoiceState(false, "Transcribing...");
+        Consumer<JSONObject> ended = reply -> onVoiceThread(() -> {
+            if (drainingCapture != capture) return;
+            boolean closedCleanly = reply != null && id.equals(reply.opt("captureId"))
+                && Boolean.TRUE.equals(reply.opt("serverClosed"));
+            recorderDrained(capture, closedCleanly);
+            if (!currentVoiceCapture(capture)) return;
+            String words = !discard && closedCleanly && voiceOwnerCurrent(capture) ? capture.liveFinal : null;
+            finishVoiceCapture(capture, closedCleanly ? "" : "Voice unavailable",
+                words == null ? null : new JSONObject(Map.of("text", words)));
+        });
+        var dispatcher = existingSpeechDispatch();
+        if (dispatcher == null || !dispatcher.dispatch(VOICE_CAPTURE_PLUGIN, "stopLiveCapture",
+            "overlay-end-" + id, new JSONObject(Map.of("captureId", id, "discard", discard)), ended,
+            (code, message) -> ended.accept(null))) ended.accept(null);
+    }
+
     private void stopVoiceCapture(VoiceCapture capture) {
+        if (capture.waitingForRead || capture.checkingLive) {
+            retireVoiceCapture();
+            return;
+        }
+        if (capture.liveId != null) {
+            if (!voiceOwnerCurrent(capture)) {
+                retireVoiceCapture();
+                return;
+            }
+            stopLocalStream(capture, false);
+            return;
+        }
         capture.recording = false;
         if (drainingCapture != null) {
             finishVoiceCapture(capture, "", null);
@@ -3974,7 +4141,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (capture == null) return;
         if (capture.prefix != null) capture.prefix.close();
         listener.onVoiceState(false, "");
-        if (drainingCapture != null || capture.pendingCompletion != null) return;
+        if (drainingCapture != null || capture.pendingCompletion != null || capture.waitingForRead || capture.checkingLive) return;
+        if (capture.liveId != null) {
+            stopLocalStream(capture, true);
+            return;
+        }
         if (capture.transcriptionId == null) {
             cancelRecorder(capture);
             return;
@@ -4062,7 +4233,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private void completeVoiceCapture(VoiceCapture capture, VoiceCompletion completion) {
         voiceCapture = null;
         listener.onVoiceState(false, completion.status());
-        if (!capture.route.current()) return;
+        if (!voiceOwnerCurrent(capture)) return;
         String text = (capture.heardBefore + " " + completion.recognized()).trim();
         if (text.isEmpty()) return;
         if (capture.route.draftOnly() || capture.unverifiedPrefix || completion.recognized().isEmpty()) listener.onVoiceDraft(text);
@@ -4079,16 +4250,28 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     private void stopSpeech(String speech) {
+        stopSpeech(speech, ignored -> {});
+    }
+
+    private void stopSpeech(String speech, Consumer<Boolean> stopped) {
         sounding.set(null);
         setSpeakingState(false);
         if (speech == null) return;
         SpeechDispatch dispatcher = existingSpeechDispatch();
-        if (dispatcher == null) return;
+        if (dispatcher == null) {
+            stopped.accept(false);
+            return;
+        }
         try {
             JSONObject options = new JSONObject().put("requestId", speech);
             dispatcher.dispatch(VOICE_CAPTURE_PLUGIN, "cancel", "cancel-" + speech, options, r -> {}, (code, message) -> {});
-            dispatcher.dispatch(VOICE_CAPTURE_PLUGIN, "stopPlayback", "stop-" + speech, options, r -> {}, (code, message) -> {});
-        } catch (JSONException ignored) {
+            boolean accepted = dispatcher.dispatch(VOICE_CAPTURE_PLUGIN, "stopPlayback", "stop-" + speech, options, r -> {
+                readAloudRequest.compareAndSet(speech, null);
+                stopped.accept(true);
+            }, (code, message) -> stopped.accept(false));
+            if (!accepted) stopped.accept(false);
+        } catch (Exception unavailable) {
+            stopped.accept(false);
         }
     }
 
@@ -4096,13 +4279,23 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (spokenTurn.get() != 0L) speakText(text);
     }
 
+    private void speechRequestEnded(String requestId) {
+        if (!latestSpeechRequest.compareAndSet(requestId, null)) return;
+        readAloudRequest.compareAndSet(requestId, null);
+        setSpeakingState(false);
+    }
+
     private void playbackEnded(String playbackId) {
-        String current = sounding.get();
-        boolean ends = current != null && (playbackId.isEmpty() || current.equals(playbackId));
-        if (ends && sounding.compareAndSet(current, null)) setSpeakingState(false);
+        Playback current = sounding.get();
+        if (current == null || (!playbackId.isEmpty() && !current.playbackId().equals(playbackId))) return;
+        if (sounding.compareAndSet(current, null)) speechRequestEnded(current.requestId());
     }
 
     boolean speakText(String text) {
+        return speakText(text, false);
+    }
+
+    private boolean speakText(String text, boolean readAloud) {
         if (closed.get() || speakerMuted.get() || text == null || text.isBlank()) return false;
         SpeechDispatch dispatcher;
         try {
@@ -4112,6 +4305,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             return false;
         }
         String requestId = "overlay-tts-" + UUID.randomUUID();
+        if (readAloud) readAloudRequest.set(requestId);
         stopSpeech(latestSpeechRequest.getAndSet(requestId));
         setSpeakingState(true);
         JSONObject opts = new JSONObject();
@@ -4130,8 +4324,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 opts,
                 result -> {
                     String playbackId = result == null ? "" : result.optString("playbackId", "");
-                    if (playbackId.isEmpty() || !requestId.equals(latestSpeechRequest.get())) {
-                        if (requestId.equals(latestSpeechRequest.get())) setSpeakingState(false);
+                    if (!requestId.equals(latestSpeechRequest.get())) return;
+                    if (playbackId.isEmpty()) {
+                        speechRequestEnded(requestId);
                         return;
                     }
                     JSONObject playOpts = new JSONObject();
@@ -4140,7 +4335,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                         playOpts.put("replace", true);
                     } catch (JSONException ignored) {
                     }
-                    sounding.set(playbackId);
+                    sounding.set(new Playback(requestId, playbackId));
                     boolean playAccepted;
                     try {
                         playAccepted = dispatcher.dispatch(
@@ -4154,22 +4349,14 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     } catch (RuntimeException failed) {
                         playAccepted = false;
                     }
-                    if (!playAccepted) {
-                        latestSpeechRequest.compareAndSet(requestId, null);
-                        playbackEnded(playbackId);
-                    }
+                    if (!playAccepted) playbackEnded(playbackId);
                 },
-                (code, message) -> {
-                    if (requestId.equals(latestSpeechRequest.get())) setSpeakingState(false);
-                }
+                (code, message) -> speechRequestEnded(requestId)
             );
         } catch (RuntimeException failed) {
             accepted = false;
         }
-        if (!accepted && requestId.equals(latestSpeechRequest.get())) {
-            latestSpeechRequest.compareAndSet(requestId, null);
-            setSpeakingState(false);
-        }
+        if (!accepted) speechRequestEnded(requestId);
         return accepted;
     }
 

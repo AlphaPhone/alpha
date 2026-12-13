@@ -63,7 +63,9 @@ describe("U1: sharded test receipts, typecheck receipts, and remote spec-cache s
       const prefix = [path.join(modules, "vitest/node_modules"), modules, path.resolve(root, "../node_modules")].join(path.delimiter);
       const win = process.platform === "win32";
       const shim = "node_modules/.bin/" + (win ? "vitest.cmd" : "vitest");
-      const launch = win ? `@SET "NODE_PATH=${prefix};%NODE_PATH%"` : `export NODE_PATH="${prefix}:$NODE_PATH"`;
+      const initial = win ? `@SET "NODE_PATH=${prefix}"` : `export NODE_PATH="${prefix}"`;
+      const append = win ? `@SET "NODE_PATH=${prefix};%NODE_PATH%"` : `export NODE_PATH="${prefix}:$NODE_PATH"`;
+      const launch = `${initial}\n${append}`;
       write("node_modules/vitest/package.json", JSON.stringify({ name: "vitest" }));
       write(shim, launch);
       const key = (...entries: string[]) => {

@@ -2,7 +2,7 @@ package ai.alphacompute.nativeapp.reminders
 
 import ai.alphacompute.nativeapp.common.ipc.AlertAddress
 import ai.alphacompute.nativeapp.common.ipc.AlertSession
-import ai.alphacompute.nativeapp.common.ipc.AlertSourceSelector
+import ai.alphacompute.nativeapp.common.ipc.AlertSourceMenu
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
@@ -174,10 +174,8 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
             val uiState = store.uiState.collectAsState().value
             val contextSnapshot = remember(uiState) { RemindersContextBuilder.fromState(uiState) }
 
-            LaunchedEffect(isActivityResumed, contextSnapshot) {
-                if (isActivityResumed && source?.resident != null && source == brokerProbe.alertSession.value) {
-                    contextPublisher.publish(contextSnapshot)
-                }
+            PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot) {
+                source?.resident != null && source == brokerProbe.alertSession.value
             }
 
             val needsNotifications = uiState.items.any {
@@ -217,9 +215,11 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                 onSetSortMenuOpen = store::setSortMenuOpen,
                 onSetEditorPage = store::setEditorPage,
                 uiState = uiState,
-                sourceSelector = {
-                    AlertSourceSelector(source, available) { selected ->
-                        if (store === this@RemindersActivity.store && !store.hasActiveDraft()) task.select(selected)
+                sourceSelector = { cover ->
+                    AlertSourceMenu(source, available, cover) { selected ->
+                        if (store === this@RemindersActivity.store && available == brokerProbe.alertSession.value &&
+                            !store.hasActiveDraft()
+                        ) task.select(selected)
                     }
                 },
                 onUpdateListDraft = store::updateListDraft,

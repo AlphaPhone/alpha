@@ -46,9 +46,32 @@ internal val driveContext = ForegroundContextSnapshot(
 internal fun validDriveOpen(uri: String, payload: String?, nonce: String?): Boolean =
     uri == "alpha://drive/" && payload == """{"view":"Drive"}""" && nonce != null && noncePattern.matches(nonce)
 
+// spec/app/drive/index.md, "Story: Browse my Google Drive"
+internal class DriveContextLease(private val publish: () -> Unit, private val clear: () -> Unit) {
+    private var top = false
+    private var current: (() -> Boolean)? = null
+
+    fun setTopResumed(active: Boolean) {
+        if (top == active) return
+        top = active
+        renew()
+    }
+
+    fun bind(check: (() -> Boolean)?) {
+        current = check
+        renew()
+    }
+
+    fun renew() {
+        clear()
+        if (top && current?.invoke() == true) publish()
+    }
+}
+
 class DriveActivity : ComponentActivity() {
     private val probe by lazy { AndroidBinderBrokerProbe(applicationContext) }
     private val publisher by lazy { AlphaContextPublisher.create(applicationContext, driveContext.view) }
+    private val lease = DriveContextLease({ publisher.publish(driveContext) }, { publisher.clear() })
     private var renewal: Job? = null
     private val platform = MutableStateFlow<IBinder?>(null)
     private var connection: ServiceConnection? = null
@@ -118,7 +141,13 @@ class DriveActivity : ComponentActivity() {
         connect()
     }
 
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        lease.setTopResumed(isTopResumedActivity)
+    }
+
     override fun onPause() {
+        lease.setTopResumed(false)
         screen?.close()
         screen = null
         disconnect()
@@ -133,6 +162,7 @@ class DriveActivity : ComponentActivity() {
 
     private fun clearContext() {
         renewal?.cancel()
+        lease.bind(null)
         publisher.disconnect()
     }
 
@@ -196,13 +226,11 @@ class DriveActivity : ComponentActivity() {
                 connecting = false
                 store = DriveStore(lifecycleScope, api, current).also { it.connect() }
                 publisher.connect()
-                publisher.publish(driveContext)
+                lease.bind(current)
                 renewal = lifecycleScope.launch {
                     while (current()) {
                         delay(driveContext.leaseMs * 3 / 4)
-                        if (!current()) break
-                        publisher.clear()
-                        publisher.publish(driveContext)
+                        lease.renew()
                     }
                 }
                 acknowledge(session)

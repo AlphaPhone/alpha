@@ -62,6 +62,32 @@ public final class AlphaAccessibilityServiceSystemSheetTest {
         }
     }
 
+    @Test public void onlyNarrowSystemUiVolumeWindowsReserveAnEdgeOfTheChat() {
+        String ui = "com.android.systemui";
+        Assert.assertEquals(new AlphaAccessibilityService.VolumeRail(false, 901, 901, 802, 1059, 1759),
+            AlphaAccessibilityService.volumeRail(ui, "VolumeDialog", 901, 802, 1059, 1759, SCREEN_WIDTH, SCREEN_HEIGHT, null));
+        Assert.assertEquals(new AlphaAccessibilityService.VolumeRail(true, 901, 21, 802, 179, 1759),
+            AlphaAccessibilityService.volumeRail(ui, "Volume: Media", 21, 802, 179, 1759, SCREEN_WIDTH, SCREEN_HEIGHT, null));
+        Assert.assertNull(AlphaAccessibilityService.volumeRail("other", "VolumeDialog", 901, 802, 1059, 1759, SCREEN_WIDTH, SCREEN_HEIGHT, null));
+        Assert.assertNull(AlphaAccessibilityService.volumeRail(ui, "NavigationBar", 901, 802, 1059, 1759, SCREEN_WIDTH, SCREEN_HEIGHT, null));
+        Assert.assertNull(AlphaAccessibilityService.volumeRail(ui, "VolumeDialog", 0, 0, 1080, 2424, SCREEN_WIDTH, SCREEN_HEIGHT, null));
+        Assert.assertNull(AlphaAccessibilityService.volumeRail(ui, "VolumeDialog", 450, 802, 608, 1759, SCREEN_WIDTH, SCREEN_HEIGHT, null));
+    }
+
+    @Test public void translatedRailRequiresAVisibleSystemUiVolumeControl() {
+        String ui = "com.android.systemui";
+        var slider = new FakeSheetNode(true, ui + ":id/volume_row_slider", 940, 870, 990, 1340);
+        var root = new FakeSheetNode(true, null, 901, 802, 1059, 1759, slider);
+        for (String title : List.of("Lautstärke", "音量", "مستوى الصوت", "")) {
+            Assert.assertNotNull(AlphaAccessibilityService.volumeRail(ui, title, 901, 802, 1059, 1759,
+                SCREEN_WIDTH, SCREEN_HEIGHT, root));
+            Assert.assertNull(AlphaAccessibilityService.volumeRail("other", title, 901, 802, 1059, 1759,
+                SCREEN_WIDTH, SCREEN_HEIGHT, root));
+        }
+        var hidden = new FakeSheetNode(false, ui + ":id/volume_dialog", 901, 802, 1059, 1759);
+        Assert.assertNull(AlphaAccessibilityService.volumeRail(ui, null, 901, 802, 1059, 1759, SCREEN_WIDTH, SCREEN_HEIGHT, hidden));
+    }
+
     @Test
     public void autofillSaveRootInAndroidPackageIsDetected() {
         FakeSheetNode root = new FakeSheetNode(

@@ -1030,20 +1030,24 @@ export function workspacePackages(root: string, observe?: (directory: string) =>
 }
 
 function testNodePath(root: string): string {
-  const raw = process.env.NODE_PATH ?? "";
-  if (!raw || !/^(?:pnpm exec )?vitest run(?: [\w./:=@-]+)*$/.test(packageScripts(root).test ?? "")) return raw;
+  let value = process.env.NODE_PATH ?? "";
+  if (!value) return value;
+  const { test, pretest, posttest } = packageScripts(root);
+  if (pretest || posttest || (test !== "vitest run" && test !== "pnpm exec vitest run")) return value;
   const bin = localBin("vitest", root);
   const vitest = packageLocation("vitest", root);
-  if (!bin || !vitest) return raw;
+  if (!bin || !vitest) return value;
   const prefix = [path.join(vitest, "node_modules"), path.dirname(vitest), path.resolve(vitest, "../../../node_modules")].join(path.delimiter);
-  if (raw !== prefix && !raw.startsWith(prefix + path.delimiter)) return raw;
-  const assignment = process.platform === "win32" ? `@SET "NODE_PATH=${prefix};%NODE_PATH%"` : `export NODE_PATH="${prefix}:$NODE_PATH"`;
+  if (!value.startsWith(prefix)) return value;
+  const win = process.platform === "win32";
+  const assignment = (entry: string) => win ? `@SET "NODE_PATH=${entry}"` : `export NODE_PATH="${entry}"`;
+  let lines: string[];
   try {
-    if (!fs.readFileSync(bin, "utf8").split(/\r?\n/).some((line) => line.trim() === assignment)) return raw;
+    lines = fs.readFileSync(bin, "utf8").split(/\r?\n/).map((line) => line.trim()).filter((line) => /NODE_PATH=/i.test(line));
   } catch {
-    return raw;
+    return value;
   }
-  let value = raw;
+  if (lines.length !== 2 || lines[0] !== assignment(prefix) || lines[1] !== assignment(prefix + (win ? ";%NODE_PATH%" : ":$NODE_PATH"))) return value;
   while (value === prefix || value.startsWith(prefix + path.delimiter)) value = value.slice(prefix.length + 1);
   return value;
 }

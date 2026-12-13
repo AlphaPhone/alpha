@@ -6,7 +6,7 @@ import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlertAddress
 import ai.alphacompute.nativeapp.common.ipc.AlertSession
-import ai.alphacompute.nativeapp.common.ipc.AlertSourceSelector
+import ai.alphacompute.nativeapp.common.ipc.AlertSourceMenu
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.ipc.openScopedAlert
@@ -187,10 +187,8 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
             val uiState = store.uiState.collectAsState().value
             val contextSnapshot = remember(uiState) { ClockContextBuilder.fromState(uiState) }
 
-            LaunchedEffect(isActivityResumed, contextSnapshot) {
-                if (isActivityResumed && source?.resident != null && source == brokerProbe.alertSession.value) {
-                    contextPublisher.publish(contextSnapshot)
-                }
+            PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot) {
+                source?.resident != null && source == brokerProbe.alertSession.value
             }
 
             LaunchedEffect(isActivityResumed, uiState.agentLive) {
@@ -269,7 +267,13 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
             CompositionLocalProvider(LocalClockScreenMounts provides screenMounts) {
                 ClockScreen(
                     uiState = uiState,
-                    sourceSelector = { AlertSourceSelector(source, available, ::openStorage) },
+                    sourceSelector = {
+                        AlertSourceMenu(source, available, cover = { ClockMenuCover(true) }) { next ->
+                            if (store === this@ClockActivity.store && available == brokerProbe.alertSession.value) {
+                                openStorage(next)
+                            }
+                        }
+                    },
                     privateRing = source != null,
                     onSelectTab = store::selectTab,
                     onNewAlarm = { store.openNewAlarmDraft() },

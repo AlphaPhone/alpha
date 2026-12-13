@@ -23,12 +23,20 @@ async function preview(file: string) {
   return { action, phone, page, scenario };
 }
 
-it.each(["launcher", "native"])('Keeps the current plan on returning from the %s billing portal (spec/app/account/billing.md, "Only the signed-in owner can open the billing portal for an eligible account")', async (build) => {
-  const { phone, page, action } = await preview("account");
+const accountBuilds = ["launcher", "native"] as const;
+
+async function billingPreview(build: (typeof accountBuilds)[number]) {
+  const account = await preview("account");
+  const { page } = account;
   await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
   if (build === "native") await page.locator('[data-proto-id="proto-build"]').click();
   else await page.reload();
   await page.clock.pauseAt(new Date("2026-01-01T01:00:00Z"));
+  return account;
+}
+
+it.each(accountBuilds)('Keeps the current plan on returning from the %s billing portal (spec/app/account/billing.md, "Only the signed-in owner can open the billing portal for an eligible account")', async (build) => {
+  const { phone, page, action } = await billingPreview(build);
   await phone.getByRole("tab", { name: "Billing" }).click();
   const plan = phone.locator('[data-proto-id="billing-standing-card"]');
   const current = await plan.textContent();
@@ -60,12 +68,8 @@ it.each(["launcher", "native"])('Keeps the current plan on returning from the %s
   expect(await code.inputValue()).toBe("");
 });
 
-it.each(["launcher", "native"])('Keeps one %s subscription reserved until Cloud confirms it (spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async (build) => {
-  const { phone, page, action, scenario } = await preview("account");
-  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
-  if (build === "native") await page.locator('[data-proto-id="proto-build"]').click();
-  else await page.reload();
-  await page.clock.pauseAt(new Date("2026-01-01T01:00:00Z"));
+it.each(accountBuilds)('Keeps one %s subscription reserved until Cloud confirms it (spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async (build) => {
+  const { phone, page, action, scenario } = await billingPreview(build);
   await scenario("no-plan");
   const tab = (name: string) => phone.getByRole("tab", { name, exact: true });
   const selected = action("reviewPlan").and(phone.getByRole("button", { name: /^Subscribe to Plus/ }));
