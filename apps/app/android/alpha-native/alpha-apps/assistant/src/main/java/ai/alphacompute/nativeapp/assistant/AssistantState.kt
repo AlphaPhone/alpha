@@ -234,6 +234,7 @@ object AssistantShareIntentParser {
         streamUris: List<String>,
         explicitPrompt: String? = null,
         sourcePackage: String? = null,
+        legacySourcePackage: String? = null,
     ): AssistantSharePayload? {
         val isScreenshotAction = action == AssistantScreenshotCodec.ACTION_ADD_SCREENSHOT_TO_CHAT
         val isSendAction = action == "android.intent.action.SEND" || action == "android.intent.action.SEND_MULTIPLE"
@@ -252,18 +253,20 @@ object AssistantShareIntentParser {
                 null
             }
         }
-        val cleanSubject = subject?.trim().orEmpty()
-        val cleanText = text?.trim().orEmpty()
-        if (isScreenshotAction && AssistantScreenshotCodec.isSelfScreenshotSource(sourcePackage)) {
+        if (AssistantScreenshotCodec.isSelfScreenshotSource(sourcePackage) ||
+            AssistantScreenshotCodec.isSelfScreenshotSource(legacySourcePackage)
+        ) {
             return AssistantSharePayload(
-                draftText = cleanText,
-                suggestedDisplayName = cleanSubject.takeIf { it.isNotEmpty() },
+                draftText = "",
+                suggestedDisplayName = null,
                 imageUris = emptyList(),
                 nonImageUris = emptyList(),
-                isScreenshotAction = true,
+                isScreenshotAction = isScreenshotAction,
                 blockedSelfCapture = true,
             )
         }
+        val cleanSubject = subject?.trim().orEmpty()
+        val cleanText = text?.trim().orEmpty()
         val validUris = streamUris
             .map { it.trim() }
             .filter { AssistantScreenshotCodec.isAllowedAttachmentUri(it) }
@@ -464,6 +467,7 @@ class AssistantStore(
 
     // spec/app/assistant/composer.md, "Text another area hands to Ask Alpha goes only into an empty composer, as a draft the owner sends"
     internal fun stageShare(payload: AssistantSharePayload, nowMs: Long, coldStart: Boolean): Boolean {
+        if (payload.blockedSelfCapture) return false
         val state = currentScreenState()
         if (state == null || (activeSession == null && (!coldStart || state.activeThread != null))) {
             setAttachmentNotice("Reconnect to Alpha, then share again.")

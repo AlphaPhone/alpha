@@ -421,6 +421,17 @@ internal fun PhoneUseScreen(
 
         item(key = "appfunctions_group") {
             SettingsCardGroup {
+                if (state.discoveredFunctions.isEmpty()) {
+                    item {
+                        SettingsActionRow(
+                            title = if (state.appFunctionsAvailable) {
+                                "No enabled app actions found"
+                            } else {
+                                "App action discovery unavailable"
+                            },
+                        )
+                    }
+                }
                 state.discoveredFunctions.forEach { fn ->
                     item {
                         SettingsActionRow(

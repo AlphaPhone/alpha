@@ -843,17 +843,18 @@ function opSnapshotId(op: ControlOpPayload, currentSnapId: number): number {
   }
 }
 
-function parseDiscoveredFunctionsFromResult(result: Record<string, unknown>): readonly DiscoveredAppFunction[] {
-  const rawList = Array.isArray(result.functions) ? result.functions : [];
-  const fallbackPkg = typeof result.packageName === "string" ? result.packageName.trim() : "";
+function parseDiscoveredFunctionsFromResult(
+  result: Record<string, unknown> | undefined,
+  packageName: string,
+): readonly DiscoveredAppFunction[] | undefined {
+  if (result === undefined || result.packageName !== packageName
+    || !Array.isArray(result.functions) || result.functions.length > 16) return undefined;
   const parsed: DiscoveredAppFunction[] = [];
-  for (const item of rawList.slice(0, 16)) {
+  for (const item of result.functions) {
     const rec = asRecord(item);
     const functionId = readString(rec, "functionId");
-    const packageName = readString(rec, "packageName") ?? fallbackPkg;
-    if (functionId === undefined || !FUNCTION_ID_PATTERN.test(functionId) || !isValidPackageName(packageName) || isBlockedTarget(packageName)) {
-      continue;
-    }
+    if (rec.enabled !== true || (rec.packageName !== undefined && rec.packageName !== packageName)
+      || functionId === undefined || !FUNCTION_ID_PATTERN.test(functionId)) return undefined;
     const displayName = readString(rec, "displayName");
     const description = readString(rec, "description");
     const rawParams = Array.isArray(rec.parameters) ? rec.parameters : [];
@@ -1461,6 +1462,7 @@ export class AlphaControlCoordinator {
       op: resolvedOp,
       createdAtMs: nowMs,
     };
+    if (op.type === "app_functions_discover") this.appFunctionsByPackage.delete(targetPackage);
     this.pending = pending;
     return {
       ok: true,
@@ -1533,6 +1535,18 @@ export class AlphaControlCoordinator {
     nowMs: number,
     { textVerified, pressAccepted, unconfirmed }: { readonly textVerified: boolean; readonly pressAccepted: boolean; readonly unconfirmed: boolean },
   ): { readonly ok: true; readonly receipt: ControlReceiptRecord; readonly effects: readonly CoordinatorEffect[] } {
+    if (completed.op.type === "app_functions_discover") {
+      if (outcome === "done") {
+        const functions = parseDiscoveredFunctionsFromResult(result, completed.expectedPackage);
+        if (functions === undefined) {
+          outcome = "refused";
+          refusalCode = "APP_FUNCTIONS_FAILED";
+        } else {
+          this.registerDiscoveredFunctions(completed.expectedPackage, functions);
+        }
+      }
+      if (outcome !== "done") result = undefined;
+    }
     const record: ControlReceiptRecord = {
       opId: completed.opId,
       leaseId: completed.leaseId,
@@ -1559,15 +1573,6 @@ export class AlphaControlCoordinator {
     } else if (outcome === "done") {
       if (postSnapshotId !== undefined && postSnapshotId > this.lastReadbackSnapId) {
         this.lastReadbackSnapId = postSnapshotId;
-      }
-      if (completed.op.type === "app_functions_discover" && result !== undefined) {
-        const discovered = parseDiscoveredFunctionsFromResult(result);
-        const pkg = typeof result.packageName === "string" && isValidPackageName(result.packageName)
-          ? result.packageName
-          : completed.expectedPackage;
-        if (isValidPackageName(pkg)) {
-          this.registerDiscoveredFunctions(pkg, discovered);
-        }
       }
     } else if (unconfirmed) {
       this.needsReconcile = true;

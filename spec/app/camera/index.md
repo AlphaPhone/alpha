@@ -969,6 +969,15 @@ the owner never answers its own request. The shutter is marked as a control
 with a consequence while a press would take a photo or start a recording,
 so such a press waits for the owner's review too.
 
+In standalone Camera, approving the proposal in Ask Alpha opens the
+viewfinder. Only **Take photo** on its live request card can fire the
+agent's shutter. **Decline** ends the request. The ordinary shutter and
+volume keys remain the owner's own actions. A missing requested lens, loss
+of camera access, a protected screen, leaving the viewfinder or losing the
+original Core session ends the request. The signed request expires fifteen
+seconds after dispatch. If the shutter already fired and its result can no
+longer be confirmed, Alpha receives an uncertain outcome without photo data.
+
 ```quint
 pure def canAgentShown(s: Camera, by: Actor): bool = G::canReshown(s.agent, by) and ready(s) and chosenLens(s) == s.lens
 
