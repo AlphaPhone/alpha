@@ -22,6 +22,7 @@ import java.util.Locale
 import java.util.UUID
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -215,9 +216,13 @@ class BinderNotesVoiceTranscriber(
                 path = NotesVoiceContract.PATH_TRANSCRIPTION,
                 bodyJson = NotesTranscriptionCodec.buildTranscriptionRequestBody(chunk),
             )
-            val response = runCatching {
+            val response = try {
                 probe.request(frame, NotesVoiceContract.TRANSCRIPTION_TIMEOUT_MS)
-            }.getOrNull() ?: return VoiceTranscriptionResult.Unavailable("Alpha Core transcription timed out.")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            } ?: return VoiceTranscriptionResult.Unavailable("Alpha Core transcription timed out.")
 
             if (response.errorCode != null) {
                 return VoiceTranscriptionResult.Unavailable(
@@ -349,102 +354,129 @@ data class RecordedVoiceFile(
     val durationMs: Long,
 )
 
-class NotesVoiceRecorder(context: Context, private val session: ResidentSession?) {
-    private val appContext = context.applicationContext
-    private var recorder: MediaRecorder? = null
+internal interface VoiceCapture {
+    fun start(output: File)
+    fun peak(): Int
+    fun pause()
+    fun resume()
+    fun stop()
+    fun release()
+}
+
+private class AndroidVoiceCapture(context: Context) : VoiceCapture {
+    @Suppress("DEPRECATION")
+    private val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(context) else MediaRecorder()
+
+    override fun start(output: File) {
+        recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+        recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+        recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+        recorder.setAudioSamplingRate(NotesVoiceContract.TARGET_SAMPLE_RATE)
+        recorder.setAudioChannels(1)
+        recorder.setAudioEncodingBitRate(64_000)
+        recorder.setOutputFile(output.absolutePath)
+        recorder.prepare()
+        recorder.start()
+    }
+
+    override fun peak(): Int = recorder.maxAmplitude
+    override fun pause() = recorder.pause()
+    override fun resume() = recorder.resume()
+    override fun stop() = recorder.stop()
+    override fun release() = recorder.release()
+}
+
+internal class NotesVoiceRecorder(
+    private val directory: File,
+    private val capture: () -> VoiceCapture,
+    private val clock: () -> Long,
+) {
+    constructor(context: Context, session: ResidentSession?) : this(
+        File(context.filesDir, notesStorageName("voice_notes", session)),
+        { AndroidVoiceCapture(context.applicationContext) },
+        SystemClock::elapsedRealtime,
+    )
+
+    private var recorder: VoiceCapture? = null
     private var activeFile: File? = null
     private var startedElapsedMs: Long = 0L
+    private var pausedAt: Long? = null
 
     val isRecording: Boolean
         get() = recorder != null
 
     fun start(clipId: String): Boolean {
-        cancelAndDelete()
-        val dir = File(appContext.filesDir, notesStorageName("voice_notes", session))
-        if (!dir.exists()) dir.mkdirs()
-        val outputFile = File(dir, "voice_${clipId.replace(Regex("[^A-Za-z0-9_-]"), "_")}.m4a")
-        return runCatching {
-            val instance = createRecorder()
-            instance.setAudioSource(MediaRecorder.AudioSource.MIC)
-            instance.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            instance.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            instance.setAudioSamplingRate(NotesVoiceContract.TARGET_SAMPLE_RATE)
-            instance.setAudioChannels(1)
-            instance.setAudioEncodingBitRate(64_000)
-            instance.setOutputFile(outputFile.absolutePath)
-            instance.prepare()
-            instance.start()
+        if (isRecording || !clipId.matches(Regex("[A-Za-z0-9_-]{1,128}"))) return false
+        return try {
+            if (!directory.isDirectory && !directory.mkdirs()) return false
+            val output = File(directory, "voice_$clipId.m4a")
+            if (!output.createNewFile()) return false
+            activeFile = output
+            val instance = capture()
             recorder = instance
-            activeFile = outputFile
-            startedElapsedMs = SystemClock.elapsedRealtime()
+            instance.start(output)
+            startedElapsedMs = clock()
             true
-        }.getOrElse {
-            runCatching { outputFile.delete() }
-            release()
+        } catch (_: Exception) {
+            cancelAndDelete()
             false
         }
     }
 
-    fun elapsedMs(): Long {
-        if (recorder == null || startedElapsedMs <= 0L) return 0L
-        return (SystemClock.elapsedRealtime() - startedElapsedMs).coerceAtLeast(0L)
+    fun elapsedMs(): Long =
+        if (isRecording) ((pausedAt ?: clock()) - startedElapsedMs).coerceAtLeast(0L) else 0L
+
+    // spec/app/notes/recording.md, "The owner pauses and goes on, from Notes or from the notification, and a call pauses the recording"
+    fun changePause(pause: Boolean): Boolean {
+        val current = recorder ?: return false
+        val since = pausedAt
+        if (pause == (since != null)) return false
+        return try {
+            if (since == null) {
+                current.pause()
+                pausedAt = clock()
+            } else {
+                current.resume()
+                startedElapsedMs += (clock() - since).coerceAtLeast(0L)
+                pausedAt = null
+            }
+            true
+        } catch (_: RuntimeException) {
+            false
+        }
     }
 
     fun readNormalizedAmplitude(): Float {
         val current = recorder ?: return 0.08f
-        val amp = runCatching { current.maxAmplitude }.getOrDefault(0)
+        val amp = runCatching { current.peak() }.getOrDefault(0)
         return NotesTranscriptionCodec.normalizeAmplitude(amp)
     }
 
     fun stopAndSave(): RecordedVoiceFile? {
-        val current = recorder ?: return null
-        val file = activeFile
         val elapsed = elapsedMs()
-        recorder = null
-        activeFile = null
-        startedElapsedMs = 0L
-        val stoppedCleanly = runCatching {
-            current.stop()
-            true
-        }.getOrDefault(false)
-        runCatching { current.release() }
-        if (!stoppedCleanly || file == null || !file.isFile || file.length() <= 0L) {
-            runCatching { file?.delete() }
-            return null
-        }
-        return RecordedVoiceFile(
-            filePath = file.absolutePath,
-            durationMs = elapsed.coerceAtLeast(500L),
-        )
+        val file = finish(keep = true) ?: return null
+        return RecordedVoiceFile(file.absolutePath, elapsed.coerceAtLeast(500L))
     }
 
-    fun cancelAndDelete() {
+    private fun finish(keep: Boolean): File? {
         val current = recorder
         val file = activeFile
         recorder = null
         activeFile = null
         startedElapsedMs = 0L
-        if (current != null) {
-            runCatching { current.stop() }
-            runCatching { current.release() }
-        }
-        if (file != null) {
-            runCatching { file.delete() }
-        }
+        pausedAt = null
+        val stopped = current != null && runCatching { current.stop() }.isSuccess
+        if (current != null) runCatching { current.release() }
+        if (file != null && keep && stopped && runCatching { file.isFile && file.length() > 0L }.getOrDefault(false)) return file
+        if (file != null) runCatching { file.delete() }
+        return null
     }
 
-    fun release() {
-        cancelAndDelete()
+    fun cancelAndDelete() {
+        finish(keep = false)
     }
 
-    @Suppress("DEPRECATION")
-    private fun createRecorder(): MediaRecorder {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            MediaRecorder(appContext)
-        } else {
-            MediaRecorder()
-        }
-    }
+    fun release() = cancelAndDelete()
 }
 
 class NotesVoicePlayer {
@@ -469,7 +501,9 @@ class NotesVoicePlayer {
             return VoicePlaybackUiState()
         }
         return runCatching {
-            val mp = MediaPlayer().apply {
+            val mp = MediaPlayer()
+            player = mp
+            mp.apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -478,12 +512,11 @@ class NotesVoicePlayer {
                 )
                 setDataSource(filePath)
                 prepare()
-                setOnCompletionListener {
-                    runCatching { seekTo(0) }
+                setOnCompletionListener { completed ->
+                    if (player === completed) runCatching { completed.seekTo(0) }
                 }
                 start()
             }
-            player = mp
             currentClipId = clipId
             currentDurationMs = mp.duration.toLong().takeIf { it > 0L } ?: fallbackDurationMs
             pollState()

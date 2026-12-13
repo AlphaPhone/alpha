@@ -3,12 +3,17 @@ package ai.alphacompute.nativeapp.notes
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.file.Files
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -156,6 +161,277 @@ class NotesVoiceLogicTest {
         } finally {
             tempWav.delete()
         }
+    }
+
+    @Test
+    fun recorderOwnsOnlyItsNewFileAndReleasesExactlyOnceAcrossStartupAndStopFailures() {
+        val folder = Files.createTempDirectory("notes-recording").toFile()
+        try {
+            val old = File(folder, "voice_first.m4a").apply { writeText("saved") }
+            var opened = 0
+            var released = 0
+            var elapsed = 0L
+            var failure = "start"
+            val recorder = NotesVoiceRecorder(folder, {
+                opened++
+                object : VoiceCapture {
+                    override fun start(output: File) {
+                        if (failure != "empty") output.writeText("new")
+                        check(failure != "start")
+                    }
+                    override fun peak() = 12_000
+                    override fun pause() = Unit
+                    override fun resume() = Unit
+                    override fun stop() = check(failure != "stop")
+                    override fun release() { released++ }
+                }
+            }, { elapsed })
+            assertFalse(recorder.start("first"))
+            assertFalse(recorder.start("bad/name"))
+            assertEquals(0, opened)
+            assertFalse(recorder.start("second"))
+            assertEquals(1, released)
+            assertFalse(recorder.isRecording)
+            for (fault in listOf("stop", "empty", "discard")) {
+                failure = fault
+                assertTrue(recorder.start("second"))
+                assertFalse(recorder.start("third"))
+                if (fault == "discard") recorder.cancelAndDelete()
+                assertNull(recorder.stopAndSave())
+                recorder.release()
+                assertEquals(opened, released)
+                assertEquals(listOf(old), folder.listFiles()!!.toList())
+            }
+            failure = ""
+            assertTrue(recorder.start("second"))
+            elapsed = 2_500L
+            assertEquals(2_500L, recorder.elapsedMs())
+            val finished = requireNotNull(recorder.stopAndSave())
+            recorder.release()
+            assertEquals(2_500L, finished.durationMs)
+            assertEquals("new", File(finished.filePath).readText())
+            assertEquals("saved", old.readText())
+            assertEquals(5, released)
+            val blocked = NotesVoiceRecorder(old, { error("No capture on a full disk") }, { 0L })
+            assertFalse(blocked.start("clip"))
+            val unavailable = NotesVoiceRecorder(folder, { throw IllegalStateException() }, { 0L })
+            assertFalse(unavailable.start("clip"))
+            assertFalse(File(folder, "voice_clip.m4a").exists())
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
+    // spec/app/notes/recording.md, "The owner pauses and goes on, from Notes or from the notification, and a call pauses the recording"
+    @Test
+    fun pausesPreserveElapsedAudioAndFailedResumeCanStillSaveIt() {
+        val folder = Files.createTempDirectory("voice-pause").toFile()
+        try {
+            var now = 30L
+            var resumeBlocked = false
+            val events = mutableListOf<String>()
+            val recorder = NotesVoiceRecorder(folder, {
+                object : VoiceCapture {
+                    override fun start(output: File) { output.writeText("audio") }
+                    override fun peak() = 1
+                    override fun pause() { events.add("pause") }
+                    override fun resume() { check(!resumeBlocked); events.add("resume") }
+                    override fun stop() { events.add("stop") }
+                    override fun release() { events.add("release") }
+                }
+            }, { now })
+            assertFalse(recorder.changePause(true))
+            assertTrue(recorder.start("test"))
+            now += 1_500
+            assertTrue(recorder.changePause(true))
+            assertFalse(recorder.changePause(true))
+            now += 85_000
+            assertEquals(1_500L, recorder.elapsedMs())
+            assertTrue(recorder.changePause(false))
+            assertFalse(recorder.changePause(false))
+            now += 2_500
+            assertTrue(recorder.changePause(true))
+            resumeBlocked = true
+            now += 60_000
+            assertFalse(recorder.changePause(false))
+            val clip = requireNotNull(recorder.stopAndSave())
+            assertEquals(4_000L, clip.durationMs)
+            assertEquals("audio", File(clip.filePath).readText())
+            assertEquals(listOf("pause", "resume", "pause", "stop", "release"), events)
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
+    // spec/app/notes/recording.md, "Story: Discard a recording"
+    @Test
+    fun onlyKeepIsOfferedToChatAndAnOldDiscardCannotReachTheNextQuestionOrTake() = runTest {
+        val store = NotesStore(ResilientAlphaAgentTransport(probe = createOfflineProbe()))
+        val id = store.createNote(openInEditor = true)
+        val assistant = Any()
+        val actions = ScreenActions<Any, NotesScreenFrame>(store::notesScreenSurface)
+        val frames = NotesScreenFrames { current, control ->
+            current === store.uiState.value && control == NotesScreenControl.STOP_RECORDING
+        }
+        fun recording() = requireNotNull(store.uiState.value.voiceRecording)
+        fun frame() = frames.capture(store.uiState.value, setOf(NotesScreenControl.KEEP_RECORDING, NotesScreenControl.STOP_RECORDING))
+        store.beginVoiceRecording(id)
+        val first = recording()
+        assertFalse(store.confirmVoiceDiscard(first))
+        assertTrue(store.reviewVoiceDiscard(first, true))
+        val shown = recording()
+        store.setRecordingPaused(shown, true, true, 800)
+        store.updateVoiceRecordingMeter(10_000L, 1f)
+        store.setRecordingPaused(shown, false, true, 10_000)
+        assertTrue(recording().paused)
+        assertEquals(800L, recording().elapsedMs)
+        val current = frame()
+        val keep = requireNotNull(actions.offer(assistant, current)).targets.single()
+        assertEquals("Keep", keep.label)
+        assertEquals(true, actions.perform(assistant, current, keep.id, ScreenInput.Press))
+        assertTrue(recording().paused)
+        assertNull(recording().discardReview)
+        assertTrue(store.reviewVoiceDiscard(recording(), true))
+        assertFalse(store.confirmVoiceDiscard(shown))
+        val reviewedAgain = recording()
+        store.setRecordingPaused(reviewedAgain, true, false, 800)
+        store.setRecordingPaused(reviewedAgain, false, false, 800)
+        assertFalse(recording().paused)
+        assertTrue(store.confirmVoiceDiscard(reviewedAgain))
+        assertNull(store.uiState.value.voiceRecording)
+        store.beginVoiceRecording(id)
+        assertTrue(store.reviewVoiceDiscard(recording(), true))
+        assertFalse(store.confirmVoiceDiscard(reviewedAgain))
+        assertNotNull(recording().discardReview)
+    }
+
+    @Test
+    fun delayedPermissionAndRecordingResultsStayWithTheOriginalVisitAndNote() {
+        val store = NotesStore(ResilientAlphaAgentTransport(probe = createOfflineProbe()))
+        val id = store.createNote(initialTitle = "First")
+        val visit = requireNotNull(store.uiState.value.editor).visit
+        assertEquals(id, store.uiState.value.recordingTarget(visit))
+        store.closeEditor()
+        store.openNote(id)
+        assertNull(store.uiState.value.recordingTarget(visit))
+        val other = store.createNote(initialTitle = "Second")
+        val editor = requireNotNull(store.uiState.value.editor)
+        store.beginVoiceRecording(other)
+        assertNull(store.uiState.value.recordingTarget(editor.visit))
+        assertNull(store.finishVoiceRecording(id, "wrong", 500))
+        assertEquals(other, store.uiState.value.voiceRecording?.noteId)
+        store.deleteNote(other)
+        assertNull(store.finishVoiceRecording(other, "gone", 500))
+        assertNull(store.uiState.value.voiceRecording)
+        assertEquals("Recording could not be saved.", store.uiState.value.voiceStatusMessage)
+        assertTrue(store.uiState.value.notes.single().voiceClips.isEmpty())
+    }
+
+    @Test
+    fun failedClipWritesRemainPlayableAndRetryWithoutDuplicatingOrDeletingTheRecording() {
+        val db = InMemoryNotesPersistence()
+        var full = false
+        val persistence = object : NotesPersistence by db {
+            override fun upsert(note: NoteEntry) {
+                check(!full)
+                db.upsert(note)
+            }
+        }
+        val store = NotesStore(ResilientAlphaAgentTransport(probe = createOfflineProbe()), persistence)
+        val id = store.createNote()
+        store.beginVoiceRecording(id)
+        full = true
+        assertNull(store.finishVoiceRecording(id, "file.m4a", 1_500L, "clip"))
+        assertNull(store.uiState.value.voiceRecording)
+        assertTrue(store.uiState.value.voiceStatusMessage.orEmpty().contains("not saved"))
+        assertEquals("clip", store.uiState.value.editingNote?.voiceClips?.single()?.id)
+        store.retryVoiceSaves()
+        assertTrue(db.loadAll().single().voiceClips.isEmpty())
+        full = false
+        store.retryVoiceSaves()
+        store.retryVoiceSaves()
+        assertEquals("clip", db.loadAll().single().voiceClips.single().id)
+        full = true
+        assertFalse(store.removeVoiceClip(id, "clip"))
+        assertEquals("clip", store.uiState.value.editingNote?.voiceClips?.single()?.id)
+        full = false
+        assertTrue(store.removeVoiceClip(id, "clip"))
+        assertTrue(db.loadAll().single().voiceClips.isEmpty())
+    }
+
+    @Test
+    fun interruptedVoiceSaveSurvivesRotationOnlyForItsOriginalSessionNoteAndRevision() {
+        fun session(owner: String, epoch: Long) = requireNotNull(
+            ResidentSession.read("""{"state":"running","epoch":$epoch,"ownerScope":"${owner.repeat(64)}"}"""),
+        )
+        val source = File.createTempFile("notes-test-", ".m4a")
+        try {
+            val transport = ResilientAlphaAgentTransport(probe = createOfflineProbe())
+            for (scenario in listOf("same", "other-owner", "new-session", "updated", "removed", "missing-audio")) {
+                source.writeText("audio")
+                val db = InMemoryNotesPersistence()
+                val store = NotesStore(transport, object : NotesPersistence by db {
+                    override fun upsert(note: NoteEntry) {
+                        check(note.voiceClips.isEmpty())
+                        db.upsert(note)
+                    }
+                })
+                val id = store.createNote(initialTitle = "Recording")
+                store.beginVoiceRecording(id)
+                assertNull(store.finishVoiceRecording(id, source.absolutePath, 750L, "clip"))
+                val pending = requireNotNull(store.pendingVoiceSave())
+                val task = NotesTask()
+                task.rememberEditor(store.uiState.value.editor, session("a", 1), pending)
+                when (scenario) {
+                    "updated" -> db.upsert(db.loadAll().single().copy(updatedEpochSec = pending.revision + 1))
+                    "removed" -> db.delete(id)
+                    "missing-audio" -> assertTrue(source.delete())
+                }
+                val rotated = NotesStore(transport, db)
+                task.restoreEditor(rotated, null)
+                assertNull(rotated.uiState.value.editor)
+                val owner = when (scenario) {
+                    "other-owner" -> session("b", 1)
+                    "new-session" -> session("a", 2)
+                    else -> session("a", 1)
+                }
+                task.restoreEditor(rotated, owner)
+                task.restoreEditor(rotated, session("a", 1))
+                rotated.retryVoiceSaves()
+                val expected = if (scenario == "same") listOf("clip") else emptyList()
+                assertEquals(scenario, expected, db.loadAll().flatMap { it.voiceClips }.map { it.id })
+                assertEquals(scenario, expected, rotated.uiState.value.notes.flatMap { it.voiceClips }.map { it.id })
+                assertNull(rotated.uiState.value.voiceRecording)
+            }
+        } finally {
+            source.delete()
+        }
+    }
+
+    @Test
+    fun deletedClipCannotAppendItsDelayedTranscriptToTheNote() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val transcript = CompletableDeferred<String>()
+        val store = NotesStore(
+            ResilientAlphaAgentTransport(probe = createOfflineProbe()),
+            voiceTranscriber = object : NotesVoiceTranscriber {
+                override suspend fun transcribeFile(filePath: String): VoiceTranscriptionResult {
+                    started.complete(Unit)
+                    return VoiceTranscriptionResult.Success(transcript.await(), local = true)
+                }
+            },
+        )
+        val id = store.createNote(initialBody = "Keep")
+        store.beginVoiceRecording(id)
+        val clip = requireNotNull(store.finishVoiceRecording(id, "old.m4a", 1000L))
+        val pending = async { store.transcribeVoiceClip(id, clip.id) }
+        started.await()
+        assertFalse(store.transcribeVoiceClip(id, clip.id))
+        assertTrue(store.removeVoiceClip(id, clip.id))
+        transcript.complete("Old words")
+        assertFalse(pending.await())
+        assertNull(store.uiState.value.transcribingClipId)
+        assertEquals("Keep", store.uiState.value.editingNote?.body)
     }
 
     @Test
