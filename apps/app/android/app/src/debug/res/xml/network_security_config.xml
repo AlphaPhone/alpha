@@ -6,6 +6,14 @@
    <certificates src="user" />
   </trust-anchors>
  </base-config>
+ <domain-config cleartextTrafficPermitted="false">
+  <domain includeSubdomains="false">cdn.signal.org</domain>
+  <domain includeSubdomains="false">cdn2.signal.org</domain>
+  <domain includeSubdomains="false">cdn3.signal.org</domain>
+  <trust-anchors>
+   <certificates src="@raw/signal_messenger" />
+  </trust-anchors>
+ </domain-config>
  <domain-config cleartextTrafficPermitted="true">
   <domain includeSubdomains="false">localhost</domain>
   <domain includeSubdomains="false">127.0.0.1</domain>
