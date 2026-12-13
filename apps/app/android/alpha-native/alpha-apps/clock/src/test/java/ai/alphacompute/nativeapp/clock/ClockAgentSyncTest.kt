@@ -169,6 +169,89 @@ class ClockAgentSyncTest {
     }
 
     @Test
+    fun onlyAnUntouchedEmptyDeviceStopwatchCanFollowTheAccount() {
+        val device = InMemoryClockPersistence()
+        var mono = 50_000L
+        val store = ClockStore(persistence = device, wallClockMs = { 100_000L }, monotonicClockMs = { mono })
+        store.selectTab(ClockTab.STOPWATCH)
+        val opened = store.uiState.value
+        assertTrue(store.canFollowStopwatch(opened, keepDevice = false))
+        assertFalse(store.canFollowStopwatch(opened, keepDevice = true))
+        assertFalse(store.canFollowStopwatch(opened.copy(selectedTab = ClockTab.TIMER), false))
+        assertFalse(store.canFollowStopwatch(opened.copy(alarmDraft = AlarmDraft(visit = 1L)), false))
+        assertFalse(store.canFollowStopwatch(opened.copy(timerCreatorVisit = 1L), false))
+        assertFalse(store.canFollowStopwatch(opened.copy(cityPickerVisit = 1L), false))
+        store.startStopwatch()
+        assertFalse(store.canFollowStopwatch(store.uiState.value, false))
+        mono += 200L
+        store.pauseStopwatch()
+        assertFalse(store.canFollowStopwatch(store.uiState.value, false))
+        store.resetStopwatch()
+        assertFalse(store.canFollowStopwatch(opened, false))
+        assertTrue(store.canFollowStopwatch(store.uiState.value, false))
+        device.putMeta("clock_stopwatch_state", ClockJsonCodec.encodeStopwatch(
+            ClockRemoteStopwatch("paused", null, 0L, emptyList(), 4, 100_000L),
+        ))
+        assertFalse(store.canFollowStopwatch(store.uiState.value, false))
+        device.putMeta("clock_stopwatch_state", "unreadable")
+        assertFalse(store.canFollowStopwatch(store.uiState.value, false))
+    }
+
+    @Test
+    fun onlyAFreshRunningSnapshotCanOpenAndPopulateTheSeparateAccountStore() = runTest {
+        val watch = ClockRemoteStopwatch("running", 82_000L, 100_000L, emptyList(), 3, 82_000L)
+        val remote = ClockRemoteSnapshot(8, 83_000L, emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), watch)
+        val paused = watch.copy(status = "paused", startedAtMs = null)
+        fun stored(value: ClockRemoteStopwatch) = ClockAccountStorageSnapshot(
+            meta = mapOf("clock_stopwatch_state" to ClockJsonCodec.encodeStopwatch(value)),
+        )
+        var opened: ClockRemoteSnapshot? = null
+        suspend fun discover(
+            snapshot: ClockRemoteSnapshot? = remote,
+            cached: ClockAccountStorageSnapshot? = null,
+            live: Boolean = true,
+            tab: ClockTab = ClockTab.STOPWATCH,
+            failed: Boolean = false,
+        ) = ClockStore.discoverAccountItems(
+            tab = tab,
+            hasResident = live,
+            fetchRemoteSnapshot = { snapshot },
+            readStoredAccount = { if (failed) error("Storage unavailable") else cached },
+            onRunningStopwatch = { opened = it },
+        )
+        assertTrue(discover(null))
+        assertTrue(discover(live = false, cached = stored(watch)))
+        assertTrue(discover(failed = true))
+        discover(tab = ClockTab.ALARMS)
+        discover(remote.copy(stopwatch = null))
+        discover(remote.copy(stopwatch = paused))
+        discover(remote.copy(stopwatch = watch.copy(startedAtMs = Long.MAX_VALUE)))
+        discover(cached = stored(paused.copy(revision = 4)))
+        discover(cached = stored(paused))
+        discover(cached = ClockAccountStorageSnapshot(meta = mapOf("clock_dirty_stopwatch" to "1")))
+        discover(cached = ClockAccountStorageSnapshot(meta = mapOf("clock_remote_version" to "9")))
+        assertNull(opened)
+        assertTrue(discover())
+        assertEquals(remote, opened)
+
+        var mono = 50_000L
+        val probe = FakeClockBrokerProbe()
+        val account = ClockStore(
+            persistence = InMemoryClockPersistence(), agentClient = ClockAgentClient(probe),
+            wallClockMs = { 100_000L }, monotonicClockMs = { mono },
+        )
+        assertTrue(account.syncWithAgent(requireNotNull(opened)))
+        assertTrue(probe.requests.isEmpty())
+        assertEquals(118_000L, account.uiState.value.stopwatch.currentElapsedMs)
+        mono += 5_000L
+        account.tick()
+        assertEquals(123_000L, account.uiState.value.stopwatch.currentElapsedMs)
+        val device = ClockStore(persistence = InMemoryClockPersistence())
+        assertFalse(device.syncWithAgent(opened))
+        assertEquals(StopwatchState(), device.uiState.value.stopwatch)
+    }
+
+    @Test
     fun readOnlyAccountStorageProbeSkipsMissingFileWithoutCreatingIt() {
         val dir = Files.createTempDirectory("alpha-clock-probe").toFile()
         try {

@@ -1726,7 +1726,21 @@ class ClockStore(
         return record
     }
 
-    suspend fun syncWithAgent(): Boolean {
+    internal fun canFollowStopwatch(shown: ClockUiState, keepDevice: Boolean): Boolean {
+        val current = uiState.value
+        if (keepDevice || agentClient != null || !shown.canBrowseClock(ClockTab.STOPWATCH) ||
+            !current.canBrowseClock(ClockTab.STOPWATCH) || current.screenRevision != shown.screenRevision ||
+            shown.stopwatch != StopwatchState() || current.stopwatch != StopwatchState()
+        ) return false
+        return runCatching {
+            val saved = persistence.loadMeta(META_STOPWATCH_STATE)
+            saved == null || ClockJsonCodec.parseStopwatch(saved)?.status == "reset"
+        }.getOrDefault(false)
+    }
+
+    suspend fun syncWithAgent(): Boolean = syncWithAgent(null)
+
+    internal suspend fun syncWithAgent(initial: ClockRemoteSnapshot?): Boolean {
         val client = agentClient ?: return false
         if (!client.isLive) {
             _uiState.update { it.copy(agentLive = false, isSyncing = false) }
@@ -1734,13 +1748,13 @@ class ClockStore(
         }
         return syncMutex.withLock {
             _uiState.update { it.copy(isSyncing = true, agentLive = true) }
-            val remote = client.fetchSnapshot()
+            val remote = initial ?: client.fetchSnapshot()
             if (remote == null) {
                 _uiState.update { it.copy(isSyncing = false, agentLive = client.isLive) }
                 return@withLock false
             }
             applyRemoteSnapshotLocked(remote, clearLocalDirty = false)
-            val needsPush = hasPendingLocalChangesLocked(remote)
+            val needsPush = initial == null && hasPendingLocalChangesLocked(remote)
             if (needsPush) {
                 val now = wallClockMs()
                 val mergedState = _uiState.value
@@ -2501,6 +2515,7 @@ class ClockStore(
             hasResident: Boolean,
             fetchRemoteSnapshot: suspend () -> ClockRemoteSnapshot?,
             readStoredAccount: suspend () -> ClockAccountStorageSnapshot?,
+            onRunningStopwatch: (ClockRemoteSnapshot) -> Unit = {},
         ): Boolean {
             val snapshot = if (hasResident) {
                 try {
@@ -2520,7 +2535,22 @@ class ClockStore(
             } catch (_: Exception) {
                 return true
             }
+            if (tab == ClockTab.STOPWATCH && snapshot != null && confirmedRunning(stored, snapshot)) {
+                onRunningStopwatch(snapshot)
+            }
             return hasAccountItems(tab, stored, snapshot)
+        }
+
+        private fun confirmedRunning(stored: ClockAccountStorageSnapshot?, snapshot: ClockRemoteSnapshot): Boolean {
+            val watch = snapshot.stopwatch ?: return false
+            val started = watch.startedAtMs ?: return false
+            if (watch.status != "running" || started !in 1L..System.currentTimeMillis()) return false
+            val meta = stored?.meta ?: return true
+            if (meta[META_DIRTY_STOPWATCH] == "1" || snapshot.version < (meta[META_REMOTE_VERSION]?.toIntOrNull() ?: 0)) return false
+            val raw = meta[META_STOPWATCH_STATE] ?: return true
+            val local = ClockJsonCodec.parseStopwatch(raw) ?: return false
+            return watch == local || watch.revision > local.revision ||
+                (watch.revision == local.revision && watch.updatedAtMs > local.updatedAtMs)
         }
     }
 }

@@ -39,6 +39,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import android.content.pm.PackageManager
@@ -71,7 +72,8 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
         screenMounts.visibleControls(page, rowViewportBottom())
     }
     private var renderedClock: ClockUiState? = null
-    private var screenForeground = false
+    private var screenForeground by mutableStateOf(false)
+    private var keepDeviceStopwatch = false
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -113,6 +115,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
         openStorage(null)
 
         if (savedInstanceState != null) {
+            keepDeviceStopwatch = savedInstanceState.getBoolean(STATE_KEEP_DEVICE_STOPWATCH)
             notificationAccess = ClockNotificationAccess(requested = savedInstanceState.getBoolean(STATE_PERMISSION_REQUESTED))
             savedInstanceState.getString(STATE_SELECTED_TAB)?.let { savedTabName ->
                 ClockTab.entries.firstOrNull { it.name == savedTabName }?.let { store.selectTab(it) }
@@ -139,7 +142,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
         }
     }
 
-    private fun openStorage(source: AlertSession?) {
+    private fun openStorage(source: AlertSession?, initial: ClockRemoteSnapshot? = null) {
         if (source != null && source != brokerProbe.alertSession.value) return
         if (::database.isInitialized) {
             if (source == activeSource) return
@@ -174,7 +177,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
         setShowWhenLocked(ringing)
         setTurnScreenOn(ringing)
         activeSource = source
-        if (source?.resident != null) sessionScope.launch { store.syncWithAgent() }
+        if (source?.resident != null) sessionScope.launch { opened.syncWithAgent(initial) }
     }
 
     @Composable
@@ -253,8 +256,10 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
             val tab = uiState.selectedTab
             val browsing = uiState.canBrowseClock(tab)
             var accountItems by remember(available, tab, isActivityResumed) { mutableStateOf(false) }
-            LaunchedEffect(available, tab, isActivityResumed, browsing) {
-                if (source != null || available == null || !isActivityResumed || !browsing) return@LaunchedEffect
+            val focused = tab != ClockTab.STOPWATCH || (screenForeground && LocalWindowInfo.current.isWindowFocused)
+            LaunchedEffect(available, tab, isActivityResumed, browsing, focused) {
+                if (tab != ClockTab.STOPWATCH) keepDeviceStopwatch = false
+                if (source != null || available == null || !isActivityResumed || !browsing || !focused) return@LaunchedEffect
                 val client = available.resident?.let { ClockAgentClient(brokerProbe.forSession(it)) }
                 fun current() = this@ClockActivity.store === store && isActivityResumed &&
                     available == brokerProbe.alertSession.value && store.uiState.value.canBrowseClock(tab)
@@ -269,6 +274,16 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                             readClockAccountStorageReadOnly(applicationContext, available.ownerScope)
                         }
                     },
+                    onRunningStopwatch = { snapshot ->
+                        if (current() && client?.isLive == true && hasWindowFocus() && screenForeground &&
+                            !screenMounts.covered && !isFinishing && openJob?.isActive != true &&
+                            canNavigateAlerts(activeSource, available, brokerProbe.alertSession.value) &&
+                            store.canFollowStopwatch(uiState, keepDeviceStopwatch)
+                        ) {
+                            openStorage(available, snapshot)
+                            if (activeSource == available) this@ClockActivity.store.selectTab(ClockTab.STOPWATCH)
+                        }
+                    },
                 )
                 if (!current()) return@LaunchedEffect
                 accountItems = present
@@ -279,6 +294,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                     !canNavigateAlerts(source, next, brokerProbe.alertSession.value) || !store.uiState.value.canBrowseClock(tab)
                 ) return
                 if (next != null && !accountItems) return
+                if (next == null && tab == ClockTab.STOPWATCH) keepDeviceStopwatch = true
                 openStorage(next)
                 if (next == activeSource) this@ClockActivity.store.selectTab(tab)
             }
@@ -366,6 +382,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_KEEP_DEVICE_STOPWATCH, keepDeviceStopwatch)
         outState.putString(STATE_SELECTED_TAB, store.uiState.value.selectedTab.name)
         outState.putBoolean(STATE_PERMISSION_REQUESTED, notificationAccess.requested)
         val address = AlertAddress.parse(intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_ID)) ?: return
@@ -528,7 +545,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                 brokerProbe.openScopedAlert(
                     intent,
                     address,
-                    openStorage = ::openStorage,
+                    openStorage = { openStorage(it) },
                     agentRoute = { ClockAgentOpenHandler.apply(store, it) },
                     openItem = { openAlert(intent, it) },
                 )
@@ -584,6 +601,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
     }
 
     companion object {
+        private const val STATE_KEEP_DEVICE_STOPWATCH = "keep_device_stopwatch"
         private const val STATE_SELECTED_TAB = "clock_selected_tab"
         private const val STATE_POSTED_ALERT = "clock_posted_alert"
         private const val STATE_PERMISSION_REQUESTED = "clock_notification_permission_requested"
