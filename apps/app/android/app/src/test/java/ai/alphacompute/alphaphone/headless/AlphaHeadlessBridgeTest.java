@@ -9,9 +9,11 @@ import static org.junit.Assert.assertTrue;
 import ai.alphacompute.alphaphone.widget.AlphaBriefWidgetProvider;
 import ai.alphacompute.alphaphone.widget.AlphaClockWidgetProvider;
 import ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider;
+import ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider.Source;
 import ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider;
 import ai.alphacompute.alphaphone.widget.AlphaMailWidgetProvider;
 import ai.alphacompute.alphaphone.widget.AlphaWidgetTheme;
+import ai.eliza.os.agent.AgentService;
 import android.app.Application;
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -350,6 +352,44 @@ public final class AlphaHeadlessBridgeTest {
         assertFalse(prefs.contains("comms_summary_detail"));
         assertEquals("Unavailable", prefs.getString("comms_summary_status", ""));
         assertFalse(prefs.contains("comms_unread_source"));
+    }
+
+    // spec/app/home/cards.md, "Story: Open my day from a card"
+    @Test
+    public void commsRetiresOnlyTheChangedSourceAndRejectsAnEarlierReadWithoutDroppingClock() {
+        long epoch = AgentService.channel().policy().servingEpoch();
+        var duringRead = new AtomicReference<Runnable>();
+        var signal = new AtomicReference<>("{\"chats\":[{\"title\":\"Old chat\",\"unread\":4}]}");
+        var sync = new AlphaHeadlessWidgetSync(app, (method, path, body, headers) -> {
+            if (path.equals("/api/alpha/clock")) return ok("{\"timers\":[]}");
+            if (!path.startsWith("/api/signal/")) return ok("{}");
+            var snapshot = signal.get();
+            var change = duringRead.getAndSet(null);
+            if (change != null) change.run();
+            return ok(snapshot);
+        }, () -> true, () -> 0, System::currentTimeMillis);
+        var prefs = app.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
+        assertTrue(sync.syncOnce(p -> p == AlphaCommsWidgetProvider.class).commsUpdated());
+        sync.commsChanged(Source.SIGNAL, epoch + 1);
+        sync.commsChanged(Source.TELEGRAM, epoch);
+        assertEquals("Signal: Old chat", prefs.getString("comms_summary_headline", null));
+        assertEquals("SIGNAL", prefs.getString("comms_unread_source", null));
+
+        duringRead.set(() -> {
+            signal.set("{\"chats\":[{\"title\":\"Later arrival\",\"unread\":1}]}");
+            sync.commsChanged(Source.SIGNAL, epoch);
+        });
+        var raced = sync.syncOnce(p -> p == AlphaCommsWidgetProvider.class || p == AlphaClockWidgetProvider.class);
+        assertFalse(raced.commsUpdated());
+        assertTrue(raced.clockUpdated());
+        assertFalse(prefs.contains("comms_summary_headline"));
+        assertFalse(prefs.contains("comms_summary_detail"));
+        assertFalse(prefs.contains("comms_unread_source"));
+        assertEquals(0, prefs.getInt("comms_unread_count", -1));
+        assertTrue(sync.syncOnce(p -> p == AlphaCommsWidgetProvider.class).commsUpdated());
+        assertEquals("Signal: Later arrival", prefs.getString("comms_summary_headline", null));
+        assertEquals(1, prefs.getInt("comms_unread_count", -1));
+        assertEquals("SIGNAL", prefs.getString("comms_unread_source", null));
     }
 
     @Test

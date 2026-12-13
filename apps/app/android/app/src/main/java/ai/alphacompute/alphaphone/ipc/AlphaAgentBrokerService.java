@@ -8,6 +8,7 @@ import ai.alphacompute.alphaphone.AlphaMapsNavigationRelay;
 import ai.alphacompute.alphaphone.linux.AlphaLinuxLoopbackBridge;
 import ai.alphacompute.alphaphone.overlay.AlphaBrokerTurnBridge;
 import ai.alphacompute.alphaphone.signal.SignalDeviceSync;
+import ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider.Source;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaAgentBroker;
@@ -849,7 +850,8 @@ public final class AlphaAgentBrokerService extends Service {
         var privacy = localPii ? AlphaLocalPiiChoice.begin(this, handle.session, method, body) : null;
         if (localPii && privacy == null) return FailCode.NOT_READY;
         AgentChannel.Listener listener = unary != null
-            ? requestListener(handle, unary, turn.clientId(), turnPrompt, signalWipe, brokerTurn, recordRooms, privacy, changesTimers(method, path))
+            ? requestListener(handle, unary, turn.clientId(), turnPrompt, signalWipe, brokerTurn, recordRooms, privacy, changesTimers(method, path),
+                changedComms(method, path))
             : streamListener(handle, stream, turn.clientId(), turnPrompt, brokerTurn);
         // spec/app/account/provider.md, "The agent answers with the owner's key, with Cloud while the plan allows, or not at all"
         return handle.dispatch(() -> {
@@ -884,10 +886,36 @@ public final class AlphaAgentBrokerService extends Service {
     }
 
     private static boolean signalRoute(String path, String expected) {
+        return expected.equals(decodedRoute(path));
+    }
+
+    private static String decodedRoute(String path) {
         String route = AlphaSuitePolicy.normalizePath(path);
-        if (route == null) return false;
+        if (route == null) return null;
         for (int i = 0; i < 3 && route.indexOf('%') >= 0; i++) route = android.net.Uri.decode(route);
-        return expected.equals(route) || (expected + "/").equals(route);
+        return route.endsWith("/") ? route.substring(0, route.length() - 1) : route;
+    }
+
+    // spec/app/home/cards.md, "Story: Open my day from a card"
+    static Source changedComms(String method, String path) {
+        if (!"POST".equals(method) && !"DELETE".equals(method)) return null;
+        String route = decodedRoute(path);
+        if (route == null) return null;
+        if ("DELETE".equals(method)) {
+            return route.matches("/api/signal/account/chats/[^/]+") ? Source.SIGNAL : null;
+        }
+        if (route.startsWith("/api/signal/account/")) {
+            return route.matches("/api/signal/account/(sign-out|read|delete|chats/[^/]+/(archive|mute|block|clear|request)|groups/[^/]+/leave)")
+                ? Source.SIGNAL : null;
+        }
+        if (route.startsWith("/api/telegram/account/")) {
+            return route.matches("/api/telegram/account/(sign-out|read|delete|mute)") ? Source.TELEGRAM : null;
+        }
+        if (route.startsWith("/api/slack/accounts/")) {
+            return route.matches("/api/slack/accounts/[^/]+/(sign-out|messages/delete|conversations/[^/]+/(mark|mute))")
+                ? Source.SLACK : null;
+        }
+        return null;
     }
 
     // The account plugin can report SignedOut even when its loopback disconnect failed.
@@ -922,7 +950,7 @@ public final class AlphaAgentBrokerService extends Service {
     private AgentChannel.Listener requestListener(ActiveHandle handle, IAlphaRequestCallback cb, String clientId,
                                                   String turnPrompt, BooleanSupplier signalWipe,
                                                   AlphaBrokerTurnBridge.PreparedTurn brokerTurn, boolean recordRooms,
-                                                  AlphaLocalPiiChoice.Receipt privacy, boolean refreshClock) {
+                                                  AlphaLocalPiiChoice.Receipt privacy, boolean refreshClock, Source comms) {
         return new AgentChannel.Listener() {
             @Override public void head(String id, long index, int status, Map<String, String> headers) {}
             @Override public void chunk(String id, long index, byte[] data) {}
@@ -951,6 +979,7 @@ public final class AlphaAgentBrokerService extends Service {
                             if (rejectUnconfirmedWipe(cb, id, outcome.status(), signalWipe)) return;
                             if (outcome.status() >= 200 && outcome.status() < 300) {
                                 if (refreshClock) AlphaHeadlessWidgetSync.onTimerChange();
+                                if (comms != null) AlphaHeadlessWidgetSync.onCommsChange(comms, handle.session.epoch());
                                 if (recordRooms && turnBridge != null) {
                                     turnBridge.recordConversationRooms(handle.turnScope(), replyBody);
                                 }
