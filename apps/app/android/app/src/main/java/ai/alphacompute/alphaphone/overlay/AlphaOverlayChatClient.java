@@ -276,6 +276,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
         default long reviewOfferTurn() { return 0L; }
         default AlphaHeadlessDeviceActionClient.CalendarReadSource captureCalendarRead() { return null; }
+        default Consumer<String> captureCalendarAnswer(AlphaAgentService.Session owner, String conversation, String prompt) {
+            return null;
+        }
         default void onTrackedProposalReview(
             String reviewId,
             String kind,
@@ -2497,7 +2500,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 var outgoingHeaders = devClient == null ? turnHeaders : devClient.browserTurnHeaders(turnHeaders, reply.filesMode);
                 if (devClient != null && !sensitiveTurn && !AlphaHeadlessViewOpenHandler.isTurnSensitive(appContext, metadata)) {
                     reply.calendarSource = calendarRead;
-                    reply.calendarRequest = devClient.calendarRequest(payload.getString("clientMessageId"), convId, epoch, outgoingHeaders);
+                    var offer = devClient.calendarRequest(payload.getString("clientMessageId"), convId, epoch, outgoingHeaders);
+                    if (offer != null && reply.calendarSession != null && reply.filesOwner.getAsBoolean()) {
+                        reply.calendarRequest = offer.forResident(reply.calendarSession, payload.optString("text", ""),
+                            listener.captureCalendarAnswer(reply.calendarSession, convId, prompt));
+                    }
                 }
                 byte[] requestBody = payload.toString().getBytes(StandardCharsets.UTF_8);
                 StreamTurnResult result = streamTurnInternal(
@@ -2634,6 +2641,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         BooleanSupplier lifetime = () -> owner.equals(AlphaAgentService.servingSession(appContext))
             && AlphaIpcContract.isInteractiveAndUnlocked(appContext);
         reply.filesOwner = lifetime;
+        reply.calendarSession = owner;
         if (fallback == AlphaFilesReply.Mode.NONE) return;
         boolean local = source != null && "ai.alphacompute.native.files".equals(source.packageName);
         BooleanSupplier direct = () -> plainRequest && source != null && visit.getAsBoolean() && lifetime.getAsBoolean()
@@ -3443,7 +3451,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                                         epoch == conversationEpoch && convId.equals(activeConversationId()) &&
                                         owner.getAsBoolean() && !isActiveContextSensitive(),
                                     reply.filesSource, reply.filesFrame, listener::dismissTrackedProposalReview,
-                                    reply.calendarDraftAllowed, reply.calendarRequest, reply.calendarSource);
+                                    reply.calendarDraftAllowed, reply.calendarRequest == null ? null
+                                        : reply.calendarRequest.confirmedBy(failedStatus, reply.calendarTerminal), reply.calendarSource);
                                 devClient.pollAndReviewPendingProposalsAsync(channel, listener::onTrackedProposalReview, filesTurn);
                             }
                             if (ended && reply.viewOrigin != null && current.getAsBoolean() && (reply.views == null || !reply.views.hasHandoff())
@@ -3532,7 +3541,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         final String prompt;
         final boolean quiet;
         final boolean calendarDraftAllowed;
+        AlphaAgentService.Session calendarSession;
         AlphaHeadlessDeviceActionClient.CalendarRequest calendarRequest;
+        JSONObject calendarTerminal;
         AlphaHeadlessDeviceActionClient.CalendarReadSource calendarSource;
         final StringBuilder words = new StringBuilder();
         int stepCount;
@@ -3697,7 +3708,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (done || "reply_ready".equals(type)) {
             reply.ready = true;
             reply.done = done;
-            if (done) reply.filesReply = AlphaFilesReply.from(obj);
+            if (done) {
+                reply.filesReply = AlphaFilesReply.from(obj);
+                if (reply.calendarRequest != null) reply.calendarTerminal = obj;
+            }
             if (done && screen != null && screen.canShare() && !screen.ownedDirectActionApp) reply.leaseRequest = leaseRequest(obj);
             String full = firstNonBlank(obj.optString("fullText", ""), obj.optString("text", ""), obj.optString("content", ""), extractNestedText(obj));
             if (obj.has("fullText") || !full.isEmpty()) {
