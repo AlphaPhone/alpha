@@ -905,6 +905,10 @@ On the native overview, typing in Ask Alpha leaves an idle **Search
 reminders** field unfocused. Minimizing chat keeps the default list
 visible for **Press Reminders**. If the owner was searching, the field
 keeps its focus and the keyboard still limits which rows are available.
+When a request names the title of the native screen, only a visible
+control of that name may answer the press. If the keyboard covers
+**Reminders**, Core reports that the control is unavailable without
+asking the agent to press **New reminder**.
 In Sort and filter, Ask Alpha can tell which sort and priority are
 selected in the current menu. Both the launcher and the native app
 keep those choices in the description. A question about the selection
