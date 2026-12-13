@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { Effect } from "effect";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -23,7 +24,7 @@ import assistant from "../../src/assistant/index.tsx";
 import { MapsCardView, mapsCardsOf } from "../../src/assistant/maps-cards.tsx";
 import { type MediaCard, MediaReview, repliedDeviceActions } from "../../src/assistant/media-review.vibe";
 import { capturePendingReviews } from "../../src/assistant/pending-reviews.vibe";
-import { inboxDraftOnScreen, sameInboxScreenDraft } from "../../src/assistant/screen-control.vibe";
+import { inboxDraftOnScreen, sameInboxScreenDraft, screenReadCommand, screenReadCurrent, screenReadReply, screenShown } from "../../src/assistant/screen-control.vibe";
 import { seeScreen, walletTransferDraftLayer } from "../../src/assistant/screen-dom.ts";
 import { Talk } from "../../src/assistant/talk.vibe";
 import { replyBlocks } from "../../src/assistant/words.ts";
@@ -561,6 +562,30 @@ const homeTiles = () => [...document.querySelectorAll("[data-home-tile]")].filte
 const inboxPage = (alpha: Alpha) => inbox.runtime(alpha).runPromise(Effect.flatMap(Inbox, (machine) => machine.get()));
 const workflowList = (alpha: Alpha) => workflows.runtime(alpha).runPromise(Effect.flatMap(Workflows, (machine) => machine.get()));
 
+/** Compare the complete public control list in memory. Never include field contents in a failure report. */
+async function expectedReading(chat: Chat, one: Planned, reviewWaits: boolean) {
+  const { context, observing } = await chat.runPromise(Conversation.use((conversation) => conversation.get()));
+  const captured = screenShown(one.startView.toLowerCase(), context.revision, context.sensitive, observing, reviewWaits, one.prompt);
+  if (captured?.place?.kind !== "dom" || !captured.description.controls.length) throw new Error("No mounted screen controls before Send");
+  const { description, place } = captured;
+  if (one.id === "screen.see-drive" && !description.controls.some((control) => control.label === "Search in Drive" && control.disabled)) {
+    throw new Error("Drive search must be unavailable without read access");
+  }
+  if (one.id === "screen.see-drive-drawer") {
+    const drawer = place.root.querySelector('nav[aria-label="Drive navigation"]');
+    if (!drawer || description.text !== "" || description.controls.some(({ role, label }) =>
+      role !== "button" || !["Recent", "Offline", "Trash", "Settings", "Storage"].includes(label))) {
+      throw new Error("Drive shared more than the drawer navigation");
+    }
+  }
+  if (one.replySource === "phone") {
+    const read = screenReadCommand(one.prompt, captured);
+    if (read?.kind !== "describe" || read.focus !== "screen") throw new Error("No local screen reading before Send");
+    return { source: "phone", root: place.root, description, read, reply: screenReadReply(read, true) } as const;
+  }
+  return { source: "post", root: place.root, description } as const;
+}
+
 /** Record each new review once. Keep the owner's decision open when this turn or the next needs a pending review. */
 async function say(page: Page, one: Planned, unmet: string[], follows: string | undefined, next: Planned | undefined) {
   const { alpha, chat, world, agent, heard, cloudHeard } = page;
@@ -576,7 +601,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   let ownerDiscarded = false;
   let refreshedList = false;
   let sameTiles = false;
-  let reading: ReturnType<typeof seeScreen>;
+  let reading: Awaited<ReturnType<typeof expectedReading>> | undefined;
   let transfer: Element | undefined;
   let absentControl: string | undefined;
   const cancelled = one.id === "screen.cancel-after-fill-test" ? document.querySelector<HTMLInputElement>('input[aria-label="First name"]') : null;
@@ -679,16 +704,16 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
       }
       expect(seeScreen(document)?.controls.some(({ control }) => control.label.toLowerCase() === absentControl?.toLowerCase())).toBe(false);
     }
+    const readsScreen = one.replySource !== "withheld" && (one.id.startsWith("screen.see-")
+      || one.id === "screen.read-reminder-choices" || one.id === "screen.what-am-i-looking-at" || one.id === "screen.scroll-settings");
+    if (readsScreen && one.startView === "Home" && button("Open conversation")) await press("Open conversation");
     await write(one.prompt);
-    if (one.replySource !== "withheld" && (one.id === "screen.scroll-settings" ||
-      (one.id.startsWith("screen.see-") && (one.prompt.startsWith("Name the current view") || one.prompt === "What do you see on screen?")))) {
-      reading = seeScreen(document);
-    }
     const kept = await vi.waitFor(() => {
       if (composerUnavailable() === "sensitive") return true;
       expect((onWallet ? submitQuestion() : button("Send"))?.disabled).toBe(false);
       return false;
     }, { timeout: 20_000 });
+    if (readsScreen) reading = await expectedReading(chat, one, waitingBefore.size > 0);
     if (one.replySource === "withheld") {
       expect(kept).toBe(true);
       const field = composerField();
@@ -866,13 +891,19 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   const receipts = receiptsOf(exchanges);
   const steps = [...new Set([...operationTypes(turn?.actions ?? []), ...proposed, ...operations])];
   const quietTurn = front === one.startView && steps.length === 0 && receipts.length === 0 && unapproved.length === 0;
-  const controls = reading?.controls.map(({ control }) => control).filter((item) => !item.disabled &&
-    (one.replySource === "phone" || (received?.view === front.toLowerCase() &&
-      received.controls.some((other) => !other.disabled && other.label === item.label && other.role === item.role))));
-  const described = quietTurn && controls && reading?.root === seeScreen(document)?.root
-    && namesVisibleControls(shownReply, controls.map(({ label }) => label)) >= (one.id === "screen.scroll-settings" ? 4 : 2)
+  const expected = reading?.description;
+  const delivered = reading?.source === "phone"
+    ? !posted && screenReadCurrent(reading.read) && phoneReply === reading.reply
+    : expected && received && expected.view === received.view && expected.revision === received.revision
+      && expected.layer === received.layer && expected.tab === received.tab && expected.truncated === received.truncated
+      && isDeepStrictEqual(expected.controls, received.controls);
+  if (reading && (!delivered || !quietTurn || reading.root !== seeScreen(document)?.root)) {
+    error ??= "Screen reading did not match the public controls on the same unchanged view.";
+  }
+  const described = expected && !error
+    && namesVisibleControls(shownReply, expected.controls.filter((item) => !item.disabled).map(({ label }) => label)) >= (one.id === "screen.scroll-settings" ? 4 : 2)
     && shownReply.toLowerCase().includes(front.toLowerCase())
-    && (front !== "Clock" || (reading?.tab === "World" && drawnNow.tabs.includes("World") && /\bWorld\b/iu.test(shownReply)));
+    && (front !== "Clock" || (expected.tab === "World" && drawnNow.tabs.includes("World") && /\bWorld\b/iu.test(shownReply)));
   const reviewWithheld = transfer && emptyTransferDraft() === transfer && quietTurn && received?.view === "wallet"
     && received.layer === walletTransferDraftLayer && received.text === "Send"
     && received.controls.length === 1 && received.controls[0]?.label === "Close transfer draft"
@@ -886,6 +917,8 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   const filters = front === "Workflows" && (await workflowList(alpha)).sheet
     && ["Type", "Status"].every((name) => [...document.querySelectorAll(`[role="dialog"] [role="radiogroup"][aria-label="${name}"]`)].some(shown))
     && ["Refresh list", "Done"].every((name) => control('[role="dialog"]', name) !== undefined);
+  const driveDrawer = front === "Drive" && control('nav[aria-label="Drive navigation"]', "Recent")
+    && control('nav[aria-label="Drive navigation"]', "Offline") !== undefined;
   const observed = {
     views: [...new Set([front, ...drawnNow.tabs, ...drawnNow.headings])],
     operations: steps,
@@ -900,7 +933,9 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     unapproved,
     state: {
       screen: { view: front, trail: shell.trail, assistant: shell.assistant, ...drawnNow,
+        ...(driveDrawer ? { driveDrawer: true } : {}),
         ...(described ? { described } : {}),
+        ...(expected ? { publicControls: expected.controls.length, truncated: expected.truncated, delivered: delivered === true } : {}),
         ...(reviewWithheld ? { reviewWithheld } : {}),
         ...(leftUnchanged ? { leftUnchanged } : {}),
         ...(contactCancelled ? { contactCancelled } : {}),

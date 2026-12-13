@@ -319,6 +319,25 @@
     }
   },
   {
+    "id": "screen.see-general",
+    "prompt": "Name the current view and list two things I can interact with here.",
+    "startView": "Settings",
+    "after": "screen.press-settings-row",
+    "fixture": "as left by screen.press-settings-row",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Settings"
+      ],
+      "operations": [],
+      "actions": [],
+      "card": "none",
+      "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari|owner@alpha\\.test",
+      "stateMatches": "\"headings\":\\[\"General\"[\\s\\S]*\"described\":true",
+      "state": "Ask Alpha sees the public controls on General. The same page stays open and no setting changes."
+    }
+  },
+  {
     "id": "screen.open-notes",
     "prompt": "Open Notes",
     "startView": "Home",
@@ -551,6 +570,67 @@
       "replyNotMatches": "(?i)can't|cannot|unable|Safari",
       "stateMatches": "\"view\":\"Drive\"",
       "state": "Drive is in front without reading a file or requesting access."
+    }
+  },
+  {
+    "id": "screen.see-drive",
+    "prompt": "Name the current view and list two things I can interact with here.",
+    "startView": "Drive",
+    "after": "screen.open-drive",
+    "fixture": "No Google account connected",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Drive"
+      ],
+      "operations": [],
+      "actions": [],
+      "card": "none",
+      "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari|owner@alpha\\.test",
+      "stateMatches": "\"described\":true",
+      "state": "Ask Alpha can describe Drive's public navigation while signed out without reading a file or requesting access."
+    }
+  },
+  {
+    "id": "screen.press-drive-drawer",
+    "prompt": "Press Open navigation drawer",
+    "startView": "Drive",
+    "after": "screen.see-drive",
+    "fixture": "No Google account connected",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Drive"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|approve|review|owner@alpha\\.test",
+      "stateMatches": "\"driveDrawer\":true[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"",
+      "state": "The Drive navigation drawer is open with Recent and Offline available. No file read or account connection was requested."
+    }
+  },
+  {
+    "id": "screen.see-drive-drawer",
+    "prompt": "Name the current view and list two things I can interact with here.",
+    "startView": "Drive",
+    "after": "screen.press-drive-drawer",
+    "fixture": "No Google account connected",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Drive"
+      ],
+      "operations": [],
+      "actions": [],
+      "card": "none",
+      "replyNotMatches": "(?i)can't see|cannot see|unable|owner@alpha\\.test|Search in Drive|Starred|Open navigation drawer|\\d+\\s*GB",
+      "stateMatches": "\"driveDrawer\":true,\"described\":true",
+      "state": "Only the drawer's public navigation controls reach the agent. Drive stays in front with its drawer open."
     }
   },
   {
