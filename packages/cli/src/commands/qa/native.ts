@@ -153,7 +153,7 @@ function* windowNodes(xml: string) {
     const text = windowText(/\btext="([^"]*)"/.exec(attrs)?.[1]);
     const description = windowText(/\bcontent-desc="([^"]*)"/.exec(attrs)?.[1]);
     const label = text || description;
-    yield { label, pkg, x: (l + r) / 2, y: (t + b) / 2, bottom: b, text, description, attrs,
+    yield { label, pkg, x: (l + r) / 2, y: (t + b) / 2, top: t, bottom: b, text, description, attrs,
       index, parent: parent?.attrs, parentIndex: parent?.index, sized: r > l && b > t };
   }
 }
@@ -1074,10 +1074,40 @@ function readFolders(prompt: string, ready: Matches) {
 const pausedTestClip = (elapsed?: string): Matches => ({ has, labels }) => has("AlphaSeekLab5594.mp4")
   && has("Play") && !has("Pause") && has("Close photo") && has("Video position") && has("0:12")
   && labels.filter((label) => /^0:\d\d$/u.test(label)).length === 2 && (elapsed === undefined || has(elapsed));
-const contactKinds = (workPhone: boolean, workEmail: boolean): Matches => ({ has, fields, selected, contactViewport }) =>
-  !!contactViewport && has("New contact") && has("Cancel") && has("Save") && fields.length === 8 && fields.every((field) => !field.text)
-  && selected("Phone Mobile") === !workPhone && selected("Phone Work") === workPhone
-  && selected("Email Personal") === !workEmail && selected("Email Work") === workEmail;
+const contactLabels = ["Name", "Phone", "Second phone (optional)", "Email", "Company", "Job title", "Address", "Notes"] as const;
+
+function contactFields({ has, contactViewport, fields }: LiveWindow) {
+  if (!contactViewport || fields.length > contactLabels.length) return [];
+  const visible = fields.filter((field) => field.bottom <= contactViewport.bottom);
+  if (visible.length < 4 || fields.length > visible.length + 1 || !fields.every((field, index) =>
+    field.attrs.includes('enabled="true"') && field.top >= (fields[index - 1]?.bottom ?? contactViewport.top))) return [];
+  const labels = contactLabels.slice(0, visible.length);
+  return labels.every(has) ? labels : [];
+}
+
+const contactKinds = (workPhone: boolean, workEmail: boolean): Matches => (ui) => {
+  const { has, fields, selected } = ui;
+  return contactFields(ui).length > 0 && has("New contact") && has("Cancel") && has("Save") && fields.every((field) => !field.text)
+    && selected("Phone Mobile") === !workPhone && selected("Phone Work") === workPhone
+    && selected("Email Personal") === !workEmail && selected("Email Work") === workEmail;
+};
+
+function readContactTypes(work: boolean) {
+  return (before: LiveWindow): LiveStep => {
+    const labels = contactFields(before).join(", ");
+    const after = contactKinds(work, work);
+    if (!after(before)) throw new LivePrerequisite("Keep the empty contact form and its type choices clear of Ask Alpha.");
+    const options = work
+      ? "Phone Mobile, Phone Home, Phone Work (selected), Phone Other, Email Personal, Email Work (selected), Email Other"
+      : "Phone Mobile (selected), Phone Home, Phone Work, Phone Other, Email Personal (selected), Email Work, Email Other";
+    const controls = (labels + ", " + options + ", Cancel").replace(/[()]/gu, "\\$&");
+    return {
+      prompt: work ? "What controls are available" : "What controls are visible",
+      after: (ui) => after(ui) && contactFields(ui).join(", ") === labels,
+      reply: new RegExp("^New contact\\s+Visible controls include " + controls + "\\.$", "u"),
+    };
+  };
+}
 const world = ({ has, fields }: LiveWindow) => fields.length === 0 && has("No cities") && has("Add city");
 const cityPicker = ({ has, field }: LiveWindow) => has("Add city") && has("Close add city") && field?.text === "" && !has("Clear search");
 const london = ({ has, field }: LiveWindow) => has("Close add city") && field?.text === "London" && has("Clear search") && has("London");
@@ -1351,11 +1381,12 @@ const reminderFilters = (showing: boolean): Matches => ({ has }) => has("Due dat
   && has("Hide completed") === showing && has("Show completed") !== showing && !has("Clear completed");
 
 function draftJourney(open: keyof typeof draftEditors, initial: Matches, form: readonly string[],
-  count: number, label: string, value: string): LiveJourney {
+  expectedFields: number | Matches, label: string, value: string): LiveJourney {
   const { app, receipt } = draftEditors[open];
-  const draft = (expected: string): Matches => ({ has, fields, disabled, contactViewport }) => {
-    if (!form.every(has) || fields.length !== count) return false;
-    if (app === "Contacts" && !contactViewport) return false;
+  const draft = (expected: string): Matches => (ui) => {
+    const { has, fields, disabled } = ui;
+    if (!form.every(has)) return false;
+    if (typeof expectedFields === "number" ? fields.length !== expectedFields : !expectedFields(ui)) return false;
     if (app === "Messages") {
       if (expected === "" && fields.some((field) => field.text !== "")) {
         throw new Error("New conversation already contains text. Leave it untouched and start with an empty draft.");
@@ -1772,16 +1803,14 @@ export const liveJourneys: readonly LiveJourney[] = [
     criterion: "Ask Alpha chooses separate phone and email types and verifies both in the same empty contact without saving",
     steps: [
       { prompt: "Press New contact", reply: /^Done\.$/u, after: contactKinds(false, false) },
-      { prompt: "What controls are visible", after: contactKinds(false, false),
-        reply: /^New contact\s+Visible controls include (?=.*Phone Mobile \(selected\))(?=.*Email Personal \(selected\))(?=.*Phone Work)(?=.*Email Work)/u },
+      readContactTypes(false),
       { prompt: "Press Phone Work", reply: /^Done\.$/u, after: contactKinds(true, false) },
       { prompt: "Press Email Work", reply: /^Done\.$/u, after: contactKinds(true, true) },
-      { prompt: "What controls are available", after: contactKinds(true, true),
-        reply: /^New contact\s+Visible controls include (?=.*Phone Work \(selected\))(?=.*Email Work \(selected\))(?!.*(?:Mobile|Personal) \(selected\))/u },
+      readContactTypes(true),
     ],
   },
   draftJourney("New contact", ({ has }) => has("No contacts yet") && has("New contact") && !has("Save"),
-    ["Cancel", "New contact", "Save", "Mobile"], 8, "Name", "Kelly"),
+    ["Cancel", "New contact", "Save", "Mobile"], (ui) => contactFields(ui).length > 0, "Name", "Kelly"),
   draftJourney("Start chat", ({ has }) => has("Messages access off") && has("Start chat") && !has("New conversation"),
     ["New conversation", "Cancel", "Continue"], 3, "Recipient", "Alex"),
   {

@@ -1165,18 +1165,32 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(liveUi(core, liveField("Message Alpha", "&amp;#10;")).field?.text).toBe("&#10;");
   expect(passes.after(liveUi("ai.alphacompute.native.wallet", liveNode("Crypto")
     + liveNode("", 'content-desc="Passes &amp; Cards"') + liveNode("Add pass") + liveNode("No passes yet")))).toBe(true);
-  const contact = (phone: boolean, email: boolean, bottom = 993) => liveUi("ai.alphacompute.native.contacts",
+  const contact = (phone: boolean, email: boolean, bottom = 993, last = "", dock = 993) => liveUi("ai.alphacompute.native.contacts",
     liveNode("New contact") + liveNode("Cancel") + liveNode("Save") + liveNode("Mobile")
-    + liveNode("", 'scrollable="true"', "ScrollView").replace("[2,4][12,16]", `[0,225][540,${bottom}]`) + liveField("").repeat(8)
+    + liveNode("", 'scrollable="true"', "ScrollView").replace("[2,4][12,16]", `[0,225][540,${bottom}]`)
+    + ["Name", "Phone", "Second phone (optional)", "Email", "Company", "Job title", "Address", "Notes"].map((label, index) => {
+      const base = [335, 440, 628, 733, 921, 1026, 1131, 1250][index] ?? 0;
+      if (base - 88 >= bottom) return "";
+      return liveNode(label) + liveField("", label === "Job title" ? last : "").replace("[2,4][12,16]", `[28,${base - 88}][512,${base}]`);
+    }).join("")
     + choice("Phone Mobile", !phone) + choice("Phone Work", phone)
     + choice("Email Personal", !email) + choice("Email Work", email), undefined,
-    { window: { left: 192, top: 993, right: 347, bottom: 1079 }, density: 1.375 });
+    { window: { left: 192, top: dock, right: 347, bottom: dock + 86 }, density: 1.375 });
   expect(liveStep("contacts-types", 0).after(contact(false, false, 1167))).toBe(false);
   expect(liveStep("contacts-draft", 0).after(contact(false, false, 994))).toBe(false);
   expect(liveStep("contacts-draft", 0).after(contact(false, false))).toBe(true);
   expect(liveStep("contacts-types", 2).after(contact(true, false))).toBe(true);
   expect(liveStep("contacts-types", 2).after(contact(false, true))).toBe(false);
-  expect(liveStep("contacts-types").after(contact(true, true))).toBe(true);
+  const typed = liveStep("contacts-types", -1, contact(true, true));
+  expect(typed.after(contact(true, true))).toBe(true);
+  expect(typed.after(contact(true, true, 993, "Existing title"))).toBe(false);
+  const listing = "New contact\nVisible controls include Name, Phone, Second phone (optional), Email, Company, Phone Mobile, Phone Home, Phone Work (selected), Phone Other, Email Personal, Email Work (selected), Email Other, Cancel.";
+  expect(typed.reply.test(listing)).toBe(true);
+  expect(typed.reply.test(listing.replace("Company,", "Company, Job title,"))).toBe(false);
+  expect(typed.reply.test(listing.replace("Company, ", ""))).toBe(false);
+  const tall = liveStep("contacts-types", -1, contact(true, true, 1275, "", 1275));
+  expect(tall.reply.test(listing.replace("Company,", "Company, Job title, Address, Notes,"))).toBe(true);
+  expect(tall.reply.test(listing)).toBe(false);
   const clip = (time: string, playing = false) => liveUi("ai.alphacompute.native.photos",
     ["AlphaSeekLab5594.mp4", "Close photo", "Video position", playing ? "Pause" : "Play", time, "0:12"]
       .map((name) => liveNode(name)).join(""));
