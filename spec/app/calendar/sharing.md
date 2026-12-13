@@ -61,6 +61,17 @@ Check is the only way from the calendars to a read, the answer is shown
 before Share, and Cancel, Back, Home or leaving Home and Calendar closes the
 sheet with nothing shared.
 
+On the split phone, Calendar shows the exact window in the phone's time
+zone. A visit to another app, loss of focus, a change of owner or a
+different request closes the review. The phone checks the selected local
+calendars again on Share. Only the same answer for the same selection,
+window and visit can go back. A changed source or answer, a failed check
+or an expired request shares nothing. Alpha receives the count of selected
+calendars, the window, the free or busy result, the clipped intervals with
+their all-day and tentative flags and the number of transparent events
+ignored. Names, account labels, titles, places, notes and guests stay on
+the phone.
+
 ```quint
 type Checking = Closed | Choosing | Reading | Answered | Sharing
 type Availability = { checking: Checking, offered: Set[str], ticked: Set[str], answer: Answer }
@@ -75,7 +86,9 @@ pure def canShowCalendars(s: Availability, calendars: Set[str]): bool = s.checki
 pure def showCalendars(s: Availability, calendars: Set[str]): Availability =
   { checking: Choosing, offered: calendars, ticked: Set(), answer: Unknown }
 
-pure def canTick(s: Availability, calendar: str): bool = s.checking == Choosing and s.offered.contains(calendar)
+pure def canTick(s: Availability, calendar: str): bool =
+  s.checking == Choosing and s.offered.contains(calendar)
+    and (s.ticked.contains(calendar) or s.ticked.size() < maxChosen)
 
 pure def tick(s: Availability, calendar: str): Availability =
   { ...s, ticked: if (s.ticked.contains(calendar)) s.ticked.exclude(Set(calendar)) else s.ticked.union(Set(calendar)) }
@@ -97,13 +110,21 @@ pure def canClose(s: Availability): bool = s.checking != Closed
 pure def close(s: Availability): Availability = initial
 
 pure def alwaysOnlyTickedOfferedCalendarsAreRead(s: Availability): bool =
-  s.ticked.subseteq(s.offered)
+  s.ticked.subseteq(s.offered) and s.ticked.size() <= maxChosen
     and ((s.checking == Reading or s.checking == Answered or s.checking == Sharing) implies checkOffered(s.ticked.size()))
 
 pure def alwaysOnlyAFreeOrBusyAnswerIsShown(s: Availability): bool =
   (s.checking == Answered or s.checking == Sharing) iff s.answer != Unknown
 
 pure def sometimesAnAnswerIsShared(s: Availability): bool = s.checking == Sharing
+
+pure def shareReviewed(s: Availability, sameVisit: bool, sameSources: bool, sameAnswer: bool): bool =
+  s.checking == Sharing and s.answer != Unknown and checkOffered(s.ticked.size())
+    and sameVisit and sameSources and sameAnswer
+
+pure def lawChangedReviewSharesNothing(s: Availability, sameVisit: bool, sameSources: bool, sameAnswer: bool): bool =
+  (not(sameVisit) or not(sameSources) or not(sameAnswer)) implies
+    not(shareReviewed(s, sameVisit, sameSources, sameAnswer))
 ```
 
 ## Story: Let a reviewed step read my phone's calendars for the range I approved
