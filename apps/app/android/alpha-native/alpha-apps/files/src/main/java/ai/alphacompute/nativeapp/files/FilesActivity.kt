@@ -782,7 +782,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                 store.setStatusMessage(when {
                     result.uncertain.isNotEmpty() -> "Check the destination before retrying"
                     result.failed.isNotEmpty() -> "$action ${result.succeeded.size} of ${selected.size}. ${result.failed.values.first()}"
-                    result.pendingIndex.isNotEmpty() -> "Copied. Categories may take a moment to update."
+                    result.pendingIndex.isNotEmpty() -> "$action. Categories may take a moment to update."
                     else -> "$action ${selected.size} " + if (selected.size == 1) "item" else "items"
                 })
             } catch (cancelled: CancellationException) {

@@ -50,6 +50,20 @@ class FilesTransferTest {
         assertFalse(target.resolve("New").exists())
     }
 
+    @Test fun changingFoldersIndexesOnlyCommittedVisibleDestinations() {
+        val target = root.resolve("Home").apply { mkdir() }
+        val one = root.resolve("Park Plan.txt").apply { writeText("Park") }
+        val two = root.resolve("Grocery List.txt").apply { writeText("Limes") }
+        val hidden = root.resolve(".private").apply { writeText("Private") }
+        val result = transfer(listOf(one.entry(), two.entry(), hidden.entry()), target, move = true)
+        assertEquals(3, result.succeeded.size)
+        assertEquals(setOf(target.resolve(one.name).path, target.resolve(two.name).path), result.pendingIndex)
+        assertEquals("Private", target.resolve(hidden.name).readText())
+        val keep = root.resolve("stay").apply { writeText("Keep") }
+        assertTrue(transfer(listOf(keep.entry()), target, move = true, current = { false }).pendingIndex.isEmpty())
+        assertEquals("Keep", keep.readText())
+    }
+
     @Test fun copiesAndMovesMixedTreesWithoutOverwritingAndReportsEachItem() {
         val from = root.resolve("From").apply { mkdir() }
         val to = root.resolve("To").apply { mkdir() }
@@ -75,7 +89,7 @@ class FilesTransferTest {
         val moved = root.resolve("Moved").apply { mkdir() }
         moved.resolve("collision").writeText("do not replace")
         val result = transfer(items, moved, move = true)
-        assertTrue(result.pendingIndex.isEmpty())
+        assertEquals(setOf(moved.resolve("Folder/inner").path, moved.resolve("note").path), result.pendingIndex)
         assertEquals(copy.succeeded, result.succeeded)
         assertEquals(copy.failed.keys, result.failed.keys)
         assertTrue(result.uncertain.isEmpty())

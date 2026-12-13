@@ -131,7 +131,7 @@ internal object FilesTransfer {
             val done = linkedSetOf<String>()
             val failed = linkedMapOf<String, String>()
             val unsure = linkedSetOf<String>()
-            val copied = linkedSetOf<String>()
+            val pendingIndex = linkedSetOf<String>()
             val (folder, folderKey) = try {
                 checkItem(current())
                 val directory = verified(base, destination)
@@ -163,8 +163,9 @@ internal object FilesTransfer {
                     } else {
                         checkItem(entry.uriString == null && AndroidFilesRepository.fileToEntry(source.toFile()) == entry)
                     }
+                    val moved = mutableListOf<Pair<Path, Any>>()
                     val incoming = if (move) {
-                        visit(source, null, sameVolume, ::authorized, created)
+                        visit(source, null, sameVolume, ::authorized, moved)
                         source
                     } else {
                         authorized()
@@ -183,15 +184,17 @@ internal object FilesTransfer {
                     committing = true
                     Files.move(incoming, target)
                     if (Files.notExists(incoming, NOFOLLOW_LINKS) && target.attrs().fileKey() == incomingKey) {
-                        if (!move) for ((path, key) in created.drop(1)) {
+                        val indexed = mutableListOf<String>()
+                        for ((path, key) in if (move) moved else created.drop(1)) {
                             val relative = incoming.relativize(path)
-                            if (relative.any { it.toString().startsWith(".") }) continue
                             val published = target.resolve(relative)
-                            if (published.toRealPath() != published) throw Refused("Copy changed")
+                            if (base.relativize(published).any { it.toString().startsWith(".") }) continue
+                            checkItem(published.toRealPath() == published)
                             val attributes = published.attrs()
-                            checkItem(attributes.fileKey() == key, "Copy changed")
-                            if (attributes.isRegularFile) copied.add(published.toString())
+                            checkItem(attributes.fileKey() == key)
+                            if (attributes.isRegularFile) indexed.add(published.toString())
                         }
+                        pendingIndex.addAll(indexed)
                         done.add(entry.id)
                     } else {
                         unsure.add(entry.id)
@@ -212,7 +215,7 @@ internal object FilesTransfer {
                     }
                 }
             }
-            return Result(done, failed, unsure, copied)
+            return Result(done, failed, unsure, pendingIndex)
         } finally {
             busy.set(false)
         }
@@ -226,7 +229,7 @@ internal object FilesTransfer {
         to: Path?,
         sameVolume: (Path) -> Boolean,
         authorized: () -> Unit,
-        created: MutableList<Pair<Path, Any>>,
+        visited: MutableList<Pair<Path, Any>>,
         depth: Int = 0,
     ) {
         authorized()
@@ -237,10 +240,10 @@ internal object FilesTransfer {
         if (before.isDirectory) {
             if (to != null) {
                 Files.createDirectory(to)
-                created.add(to to requireNotNull(to.attrs().fileKey()))
+                visited.add(to to requireNotNull(to.attrs().fileKey()))
             }
             Files.newDirectoryStream(from).use { children ->
-                for (child in children) visit(child, to?.resolve(child.fileName), sameVolume, authorized, created, depth + 1)
+                for (child in children) visit(child, to?.resolve(child.fileName), sameVolume, authorized, visited, depth + 1)
             }
         } else if (to != null) {
             val digest = MessageDigest.getInstance("SHA-256")
@@ -258,10 +261,12 @@ internal object FilesTransfer {
                 return digest.digest()
             }
             val expected = FileChannel.open(to, CREATE_NEW, WRITE).use { output ->
-                created.add(to to requireNotNull(to.attrs().fileKey()))
+                visited.add(to to requireNotNull(to.attrs().fileKey()))
                 read(from, output).also { output.force(true) }
             }
             checkItem(expected.contentEquals(read(to, null)), "Copy check failed")
+        } else {
+            visited.add(from to requireNotNull(before.fileKey()))
         }
         checkItem(from.attrs().sameRevision(before))
     }
