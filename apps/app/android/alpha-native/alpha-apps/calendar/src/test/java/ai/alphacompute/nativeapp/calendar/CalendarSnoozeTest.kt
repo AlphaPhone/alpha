@@ -1,3 +1,4 @@
+// spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
 package ai.alphacompute.nativeapp.calendar
 
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
@@ -15,7 +16,6 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-// spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
 class CalendarSnoozeTest {
     private val day = LocalDate.of(2028, 2, 29)
     private val zone = ZoneId.of("Asia/Kathmandu")
