@@ -52,10 +52,11 @@ function thinOffer() {
 
 async function actThin(label: string, value?: string) {
   const offeredId = () => thinOffer()?.controls.find((control) => control.label === label && (control.role === "field") === (value !== undefined))?.id;
-  await expect.poll(offeredId, { timeout: 4_000 }).toBeDefined();
+  const poll = { timeout: 4_000, message: label };
+  await expect.poll(offeredId, poll).toBeDefined();
   const id = offeredId() ?? "";
   const outcome = thinBridge()?.perform(id, value);
-  await expect.poll(() => outcome === "pending" ? thinBridge()?.status(id) : outcome).toBe("applied");
+  await expect.poll(() => outcome === "pending" ? thinBridge()?.status(id) : outcome, poll).toBe("applied");
   return id;
 }
 
