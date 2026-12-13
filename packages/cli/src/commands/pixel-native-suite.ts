@@ -406,6 +406,28 @@ export function readSingleApkSignerSha256(apkFile: string, apksignerPath: string
   return digest;
 }
 
+function requestedSuiteVersion(suiteDir: string): string | undefined {
+  const file = path.join(suiteDir, "build-manifest.json");
+  if (!existsSync(file)) return undefined;
+  const code = readJsonRecord(file, "suite build manifest").requestedVersionCode;
+  if (code === undefined || code === "") return undefined;
+  if (typeof code !== "string" || !/^[1-9][0-9]{0,9}$/.test(code) || Number(code) > 2_100_000_000) {
+    throw new Error("Invalid requestedVersionCode in suite build manifest");
+  }
+  return code;
+}
+
+function verifySuiteIdentity(apk: string, applicationId: string, requested: string | undefined, aapt: string): void {
+  const badging = execFileSync(aapt, ["dump", "badging", apk], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const identity = /^package: name='([^']+)' versionCode='([1-9][0-9]*)'/m.exec(badging);
+  if (identity?.[1] !== applicationId) {
+    throw new Error(`Suite APK ${path.basename(apk)} must declare package ${applicationId}`);
+  }
+  if (requested !== undefined && identity[2] !== requested) {
+    throw new Error(`Suite APK ${path.basename(apk)} versionCode ${identity[2]} does not match requested ${requested}`);
+  }
+}
+
 /** Confirms a Headless Core APK belongs to Alpha, declares Autofill, and declares no CATEGORY_HOME. */
 export function assertHeadlessCoreManifest(apkFile: string, aaptPath: string): void {
   const isAapt2 = path.basename(aaptPath).startsWith("aapt2");
@@ -1267,6 +1289,11 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
     if (cert !== signerSha256) {
       throw new Error(`Suite APK ${name} signer ${cert} does not match release-signer.json ${signerSha256}`);
     }
+  }
+  const requested = requestedSuiteVersion(options.suiteApksDir);
+  verifySuiteIdentity(headlessCoreApk, CORE_PACKAGE, requested, options.aapt);
+  for (const { entry, filename } of nativeSources) {
+    verifySuiteIdentity(path.join(options.suiteApksDir, filename), entry.applicationId, requested, options.aapt);
   }
   assertHeadlessCoreManifest(headlessCoreApk, options.aapt);
 
