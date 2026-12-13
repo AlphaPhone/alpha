@@ -792,8 +792,10 @@ skips malformed records and keeps the valid ones.
 A Clock sync may send just changed alarms and timers. The response
 contains the merged snapshot. An omitted World Clock list keeps all
 cities. A phone replacing the list sends the version it read in
-`worldBaseVersion`. A mismatch returns 409 with `clock_world_conflict`
-and no partial write, including when the requested list is empty.
+`worldBaseVersion`. An older phone can echo the same ordered cities
+without this field while syncing timers or alarms. A changed list
+without a base version or any mismatched base version returns 409 with
+`clock_world_conflict` and no partial write, even for an empty list.
 
 ```quint
 import merge as Merge from "../kit/merge"

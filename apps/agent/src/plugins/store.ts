@@ -7,6 +7,7 @@ import type {
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { type StopwatchCommand, clockDeletions, clockRecordReplaced, nextDueDate, stopwatchCommanded } from "../../gen/agent.ts";
 import { type Stopwatch, initial as resetStopwatch, validStopwatch } from "../../gen/app__clock__stopwatch.ts";
 import { type CivilDate, type Repeat, validDate } from "../../gen/app__reminders__recurrence.ts";
@@ -620,7 +621,10 @@ export class AlphaAppsStore {
 
   /** Merge an incoming Clock snapshot using per-entity revision / updatedAt LWW and tombstones. */
   syncClock(incoming: ClockSync): ClockSnapshot {
-    if (incoming.worldBaseVersion !== undefined && incoming.worldBaseVersion !== this.clock.version) {
+    const cityConflict = incoming.worldBaseVersion === undefined
+      ? incoming.world !== undefined && !isDeepStrictEqual(incoming.world, this.clock.world)
+      : incoming.worldBaseVersion !== this.clock.version;
+    if (cityConflict) {
       throw new ClockWorldConflictError("The city list may have changed. Refresh Clock and try again.");
     }
     const nowMs = this.now();

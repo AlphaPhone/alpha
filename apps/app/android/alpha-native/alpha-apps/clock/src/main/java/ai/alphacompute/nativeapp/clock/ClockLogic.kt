@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.clock
 
+import ai.alphacompute.nativeapp.common.ipc.AgentOpenTarget
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
@@ -606,6 +607,9 @@ sealed interface ParsedClockIntent {
     ) : ParsedClockIntent
 }
 
+private fun AgentOpenTarget.isClockRoute(): Boolean =
+    pathSegments.size <= 1 && AlphaAgentOpenRouter.hostMatchesView(host, "clock")
+
 object ClockIntentParser {
     const val ACTION_SET_ALARM = "android.intent.action.SET_ALARM"
     const val ACTION_SET_TIMER = "android.intent.action.SET_TIMER"
@@ -617,7 +621,7 @@ object ClockIntentParser {
 
     fun resolveTabFromUri(rawUri: String?, payloadJson: String? = null): ClockTab? {
         val target = AlphaAgentOpenRouter.parse(rawUri, payloadJson) ?: return null
-        if (!AlphaAgentOpenRouter.hostMatchesView(target.host, "clock")) return null
+        if (!target.isClockRoute()) return null
         val segment = target.firstSegment()?.lowercase(Locale.ROOT)
         return when (segment) {
             null, "" -> {
@@ -2756,7 +2760,7 @@ object ClockAgentOpenHandler {
         }
         val target = verified.parseTarget()
         val shown = current.uiState.value
-        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "clock") ||
+        if (target == null || !target.isClockRoute() ||
             shown.alarmDraft != null || shown.timerCreatorVisit != null || shown.showAddCitySheet
         ) {
             return refuse()

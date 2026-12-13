@@ -1197,6 +1197,7 @@ class ClockLogicTest {
             ),
         )
         assertNull(ClockIntentParser.parse(action = ClockIntentParser.ACTION_VIEW, dataUri = "alpha://clock/unknown"))
+        assertNull(ClockIntentParser.parse(action = ClockIntentParser.ACTION_VIEW, dataUri = "alpha://clock/timer/unknown"))
         assertNull(ClockIntentParser.parse(action = ClockIntentParser.ACTION_VIEW, dataUri = "alpha://notes/timer"))
     }
 
@@ -1242,6 +1243,7 @@ class ClockLogicTest {
         device.closeAddCitySheet()
 
         for (route in listOf(
+            "timer/unknown?seconds=10",
             "unknown", "new_alarm?hour=24", "set_alarm?hour=7&minute=60", "set_alarm?minute=1",
             "timers?seconds=-1", "timers?seconds=1.5", "timer?length=86401", "stopwatch?action=unknown",
             "world?city=", "world?city=Atlantis", "world?q=India", "world?city=Asia%2FKolkata", "world?city=Tok",

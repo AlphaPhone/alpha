@@ -544,14 +544,24 @@ describe("Alpha product plugin: Clock actions, provider, and routes", () => {
     const version = store.getClock().version;
     const city = store.addWorldCity({ city: "Tokyo", timeZone: "Asia/Tokyo" });
     const snapshot = store.getClock();
-    const stale = await put({ world: [], worldBaseVersion: version, deletedTimerIds: ["gone"] });
-    expect(stale).toMatchObject({ status: 409, body: { error: "clock_world_conflict" } });
+    for (const replacement of [
+      { world: [], worldBaseVersion: version },
+      { world: [city], worldBaseVersion: version },
+      { world: [], version: version + 1 },
+      { world: [{ ...city, city: "Kyoto" }] },
+    ]) {
+      const stale = await put({ ...replacement, deletedTimerIds: ["gone"] });
+      expect(stale).toMatchObject({ status: 409, body: { error: "clock_world_conflict" } });
+      expect(store.getClock()).toEqual(snapshot);
+    }
     for (const body of [
       { worldBaseVersion: 0 }, { worldBaseVersion: "1", world: [] },
       { worldBaseVersion: snapshot.version, world: [null] }, { world: [city, city] },
     ]) expect((await put(body)).status).toBe(400);
     expect(store.getClock()).toEqual(snapshot);
-    expect((await put({ world: [], worldBaseVersion: snapshot.version })).status).toBe(200);
+    expect((await put({ world: [city], deletedTimerIds: ["old"] })).status).toBe(200);
+    expect(store.getClock()).toMatchObject({ world: [city], deletedTimerIds: ["old"] });
+    expect((await put({ world: [], worldBaseVersion: store.getClock().version })).status).toBe(200);
     expect(store.getClock().world).toEqual([]);
   });
 
