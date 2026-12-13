@@ -417,6 +417,7 @@ class AssistantStateTest {
         store.updateComposer("Private unsent fixture")
         val threadId = store.uiState.value.activeThreadId
         var panel = AssistantPanel.CHAT
+        var search: AssistantSearch? = null
         lateinit var actions: ScreenActions<Any, AssistantNavigationFrame>
         lateinit var navigation: AssistantScreenNavigation
         var rendered: AssistantNavigationFrame? = null
@@ -438,6 +439,12 @@ class AssistantStateTest {
             if (control == AssistantNavigationControl.OPEN_RUNTIME || control == AssistantNavigationControl.CLOSE_RUNTIME) {
                 store.setRuntimeSheetOpen(control == AssistantNavigationControl.OPEN_RUNTIME)
             }
+            if (control == AssistantNavigationControl.OPEN_ATTACH) store.setAttachSheetOpen(true)
+            if (control == AssistantNavigationControl.OPEN_SEARCH) {
+                store.setAttachSheetOpen(false)
+                search = AssistantSearch("")
+            }
+            if (control == AssistantNavigationControl.CLOSE_SEARCH) search = null
             val accepted = if (control == AssistantNavigationControl.CLOSE_VOICE_INPUT) {
                 val current = store.uiState.value
                 store.closeVoiceSheet(current.voiceVisit, current)
@@ -448,7 +455,10 @@ class AssistantStateTest {
             }
             accepted
         }
-        fun commit() = navigation.committed(store.uiState.value, { panel }, navigate)
+        fun commit() {
+            val drawn = search
+            navigation.committed(store.uiState.value, { panel.takeIf { search === drawn } }, drawn, { search = it }, navigate)
+        }
         navigation.placed(AssistantNavigationControl.OPEN_THREADS) { true }
         navigation.placed(AssistantNavigationControl.OPEN_RUNTIME) { true }
         navigation.placed(AssistantComposerControl) { true }
@@ -479,6 +489,51 @@ class AssistantStateTest {
         assertFalse(returnReceipt.isCompleted)
         navigation.removed(AssistantNavigationControl.CLOSE_RUNTIME)
         assertTrue(returnReceipt.await() == true)
+        assertEquals(threadId to "Private unsent fixture", store.uiState.value.let { it.activeThreadId to it.composerText })
+
+        navigation.placed(AssistantNavigationControl.OPEN_ATTACH) { true }
+        val attach = requireNotNull(offer()).targets.single { it.label == "Attach" }
+        val attachReceipt = async(start = CoroutineStart.UNDISPATCHED) { press(attach.id) }
+        panel = AssistantPanel.CHAT
+        commit()
+        assertNull(offer())
+        panel = AssistantPanel.ATTACH
+        navigation.placed(AssistantNavigationControl.OPEN_SEARCH) { true }
+        assertTrue(attachReceipt.await() == true)
+        val openSearch = requireNotNull(offer()).targets.single()
+        assertEquals("Search chat", openSearch.label)
+        val searchReceipt = async(start = CoroutineStart.UNDISPATCHED) { press(openSearch.id) }
+        navigation.placed(AssistantSearchControl) { true }
+        navigation.placed(AssistantNavigationControl.CLOSE_SEARCH) { true }
+        commit()
+        assertNull(offer())
+        navigation.removed(AssistantNavigationControl.OPEN_SEARCH)
+        assertTrue(searchReceipt.await() == true)
+        val inline = requireNotNull(offer())
+        assertEquals(listOf("Search messages", "Close search"), inline.targets.map { it.label })
+        val query = inline.targets.first().id
+        assertFalse(actions.perform(owner, navigation.current(), query, ScreenInput.Fill("line\nbreak")) == true)
+        val queryReceipt = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(owner, navigation.current(), query, ScreenInput.Fill("  Orchid"))
+        }
+        assertFalse(queryReceipt.isCompleted)
+        assertNull(offer())
+        commit()
+        assertTrue(queryReceipt.await() == true)
+        assertEquals("  Orchid", search?.query)
+        val edited = requireNotNull(offer()).targets.first().id
+        search = AssistantSearch("owner edit")
+        assertNull(offer())
+        commit()
+        assertFalse(actions.perform(owner, navigation.current(), edited, ScreenInput.Fill("stale")) == true)
+        val closeSearch = requireNotNull(offer()).targets.single { it.label == "Close search" }
+        val closeReceipt = async(start = CoroutineStart.UNDISPATCHED) { press(closeSearch.id) }
+        commit()
+        assertFalse(closeReceipt.isCompleted)
+        navigation.removed(AssistantNavigationControl.CLOSE_SEARCH)
+        navigation.removed(AssistantSearchControl)
+        assertTrue(closeReceipt.await() == true)
+        assertNull(search)
         assertEquals(threadId to "Private unsent fixture", store.uiState.value.let { it.activeThreadId to it.composerText })
 
         val literal = "  New unsent café draft\n"

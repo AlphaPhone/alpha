@@ -392,6 +392,8 @@ internal fun ClockScreen(
     val alarmDraft = uiState.alarmDraft
     val picker = uiState.cityPicker
 
+    BackHandler(enabled = ringing != null && uiState.hasOpenEditor) {}
+
     when {
         ringing != null -> RingingAlertScreen(
             alert = if (privateRing) ringing.copy(

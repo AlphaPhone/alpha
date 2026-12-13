@@ -8259,8 +8259,9 @@ public final class AlphaFloatingOverlayController implements
         if (handleLocalBrowserRequest(request, source)) return;
         if (pendingAttachments.isEmpty() && source != Submission.SUGGESTED) {
             if (handleLocalAssistantRequest(request, speakReply)) return;
-        } else if (AlphaNativeScreen.AssistantCommand.parse(request) instanceof AlphaNativeScreen.AssistantFill) {
-            return;
+        } else {
+            var command = AlphaNativeScreen.AssistantCommand.parse(request);
+            if (command != null && command.appOnly()) return;
         }
         closeAttachMediaSheet();
         closeExpandedMessageActions();
@@ -8400,7 +8401,7 @@ public final class AlphaFloatingOverlayController implements
         var assist = coreAssistVisit;
         boolean localAssistant = assist != null && assist.localAssistant();
         boolean fill = command instanceof AlphaNativeScreen.AssistantFill;
-        if (!fill && !localAssistant) return false;
+        if (!localAssistant && !command.appOnly()) return false;
         var visit = new ComposerVisit(sheetPresentation, assist, sheetCard, inputField);
         if (!clearSheetCommand(visit, request)) return true;
         if (!fill) appendMessageBubble(true, request.trim());
@@ -8408,7 +8409,8 @@ public final class AlphaFloatingOverlayController implements
         if (!seeScreenEnabled) {
             showLocalAssistantReply(screenRead.reply("Turn on See screen to use the app’s controls."), speakReply);
         } else if (!localAssistant) {
-            showLocalAssistantReply("Open the Assistant app and ask from there to fill its draft.", speakReply);
+            showLocalAssistantReply(fill ? "Open the Assistant app and ask from there to fill its draft."
+                : "Open the Assistant app and ask from there to use its controls.", speakReply);
         } else if (command instanceof AlphaNativeScreen.AssistantFill draft && !draft.valid()) {
             showLocalAssistantReply("Enter a draft between 1 and 4,000 characters.", speakReply);
         } else {

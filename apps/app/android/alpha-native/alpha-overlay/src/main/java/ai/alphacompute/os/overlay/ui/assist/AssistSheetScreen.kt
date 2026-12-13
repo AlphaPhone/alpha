@@ -78,7 +78,9 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -1855,8 +1857,9 @@ private fun ReceiptRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun OgVoiceDockRow(
+internal fun OgVoiceDockRow(
     phase: OverlayVoiceUiPhase,
     voiceLevel: Float,
     isSpeakerMuted: Boolean,
@@ -1871,12 +1874,12 @@ private fun OgVoiceDockRow(
     val tokens = LocalAlphaOverlayDockTokens.current
     val shape = RoundedCornerShape(tokens.composerRadius)
     val phaseAnnouncement = when (phase) {
-        OverlayVoiceUiPhase.LISTENING -> "Voice listening"
+        OverlayVoiceUiPhase.LISTENING -> "Listening"
         OverlayVoiceUiPhase.PAUSED -> "Microphone muted"
-        OverlayVoiceUiPhase.TRANSCRIBING -> "Voice transcribing"
-        OverlayVoiceUiPhase.THINKING -> "Voice thinking"
-        OverlayVoiceUiPhase.SPEAKING -> "Voice speaking"
-        OverlayVoiceUiPhase.IDLE -> "Voice idle"
+        OverlayVoiceUiPhase.TRANSCRIBING -> "Transcribing"
+        OverlayVoiceUiPhase.THINKING -> "Thinking"
+        OverlayVoiceUiPhase.SPEAKING -> "Speaking"
+        OverlayVoiceUiPhase.IDLE -> "Idle"
     }
     val micMuted = phase == OverlayVoiceUiPhase.PAUSED
     val canToggleMic = phase == OverlayVoiceUiPhase.LISTENING || phase == OverlayVoiceUiPhase.PAUSED
@@ -1885,7 +1888,11 @@ private fun OgVoiceDockRow(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
-            .semantics { contentDescription = phaseAnnouncement },
+            .semantics(mergeDescendants = true) {
+                contentDescription = "Voice conversation"
+                stateDescription = phaseAnnouncement
+                liveRegion = LiveRegionMode.Polite
+            },
         shape = shape,
         color = tokens.composerSurface,
         border = BorderStroke(
@@ -1893,31 +1900,37 @@ private fun OgVoiceDockRow(
             color = if (phase == OverlayVoiceUiPhase.LISTENING) tokens.alphaBlue else tokens.border,
         ),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            AlphaVoiceWaveform(
-                phase = phase,
-                voiceLevel = voiceLevel,
-                barCount = 35,
-                reducedMotion = reducedMotion,
+            val interrupt = if (phase == OverlayVoiceUiPhase.SPEAKING) {
+                Modifier
+                    .semantics { contentDescription = "Interrupt and listen" }
+                    .clickable(role = Role.Button, onClick = onInterrupt)
+            } else Modifier
+            Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clickable(
-                        enabled = phase == OverlayVoiceUiPhase.SPEAKING,
-                        onClickLabel = "Interrupt and listen",
-                        role = Role.Button,
-                        onClick = onInterrupt,
-                    ),
-            )
+                    .widthIn(min = 48.dp)
+                    .height(48.dp)
+                    .then(interrupt)
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                AlphaVoiceWaveform(
+                    phase = phase,
+                    voiceLevel = voiceLevel,
+                    barCount = 35,
+                    reducedMotion = reducedMotion,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
 
             IconButton(
                 onClick = onToggleMute,
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = if (isSpeakerMuted) AlphaLucideIcons.VolumeX else AlphaLucideIcons.Volume2,
@@ -1931,12 +1944,16 @@ private fun OgVoiceDockRow(
                 onClick = { if (micMuted) onResume() else onPause() },
                 enabled = canToggleMic,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .alpha(if (canToggleMic) 1f else 0.35f),
             ) {
                 Icon(
-                    imageVector = if (micMuted) AlphaLucideIcons.MicOff else AlphaLucideIcons.Mic,
-                    contentDescription = if (micMuted) "Unmute microphone" else "Mute microphone",
+                    imageVector = if (micMuted || !canToggleMic) AlphaLucideIcons.MicOff else AlphaLucideIcons.Mic,
+                    contentDescription = when {
+                        !canToggleMic -> "Microphone paused while Alpha responds"
+                        micMuted -> "Unmute microphone"
+                        else -> "Mute microphone"
+                    },
                     tint = if (micMuted) tokens.muted else tokens.ink,
                     modifier = Modifier.size(19.dp),
                 )
@@ -1946,7 +1963,7 @@ private fun OgVoiceDockRow(
                 onClick = onStop,
                 shape = CircleShape,
                 color = tokens.alphaBlue,
-                modifier = Modifier.size(42.dp),
+                modifier = Modifier.size(48.dp).semantics { role = Role.Button },
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(

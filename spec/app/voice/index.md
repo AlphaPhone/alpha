@@ -1336,6 +1336,11 @@ pure val eval_witness_sometimesListeningWhileAlphaThinks = (
 
 ### Interrupt stops Alpha speaking and listens for the next turn
 
+The conversation bar announces the current phase. Only during a spoken
+reply does the waveform offer **Interrupt and listen**. Each button has
+at least 48 dp of touch space in each direction. The bar can wrap on a
+narrow screen. With reduced motion the bars stay still.
+
 ```quint
 pure def canInterrupt(v: Voice): bool = v.phase == Speaking
 

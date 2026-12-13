@@ -500,8 +500,12 @@ pure val queryValues = Set("", "account")
 
 ### An unlock or lock asks Android, and a row opens only at the revision still listed in this visit
 
-Expiry closes the view immediately. Android also checks that the unlock
-is current, and that edits name the revision that the owner chose.
+In the separate Android app the vault locks after two minutes, even
+while the page stays open. Expiry clears the list, search, reveals,
+editor and deletion prompt. A late authentication answer cannot bring
+them back. The phone checks the same visit and account at delivery
+and checks the displayed revision before reading, editing or deleting.
+A change from Autofill invalidates an older edit of that password.
 
 ```quint
 pure def canVaultUnlock(s: Facts): bool = s.vault.front and s.vault.phase == VaultLocked
@@ -542,7 +546,12 @@ pure def sometimesVaultEntriesAreListed(s: Facts): bool = s.vault.phase == Vault
 ### Revealing or copying passes the displayed revision to Android, and deletion first asks for confirmation
 
 The native vault reveals inside Android and copies directly to Android's
-clipboard for its own bounded time. Alpha receives only the outcome. A
+clipboard. The separate Settings app marks the copy sensitive, withholds
+the entry name and reports success only after the clipboard accepts the
+write. After 45 seconds it tries to clear its own copy. It checks the
+unique label again when the window regains focus if Android denied
+access. A newer copy is left alone. If Settings exits before cleanup,
+expiry depends on Android. Alpha receives only the outcome. A
 delete sends the exact revision after a separate confirmation. Closing or
 locking the vault dismisses that confirmation.
 

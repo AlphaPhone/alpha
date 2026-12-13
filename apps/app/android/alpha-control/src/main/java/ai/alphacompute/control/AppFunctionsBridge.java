@@ -179,10 +179,7 @@ public final class AppFunctionsBridge {
         int apiLevel();
         boolean isAvailable();
         List<Map<String, Object>> queryMetadataDocuments(String targetPackage) throws Exception;
-        Boolean checkFunctionEnabled(String targetPackage, String functionId);
-        default CompletableFuture<Boolean> checkFunctionEnabledAsync(String targetPackage, String functionId) {
-            return CompletableFuture.completedFuture(checkFunctionEnabled(targetPackage, functionId));
-        }
+        CompletableFuture<Boolean> checkFunctionEnabledAsync(String targetPackage, String functionId);
         ExecutionOutcome executeFunction(
             String targetPackage,
             String functionId,
@@ -282,12 +279,18 @@ public final class AppFunctionsBridge {
         if (validatedParams == null) {
             return ExecutionOutcome.refused("INVALID_PARAMETERS");
         }
-        Boolean liveEnabled = backend.checkFunctionEnabled(pkg, fnId);
-        if (Boolean.FALSE.equals(liveEnabled)) {
-            return ExecutionOutcome.refused("APP_FUNCTION_DISABLED");
-        }
         try {
+            Boolean enabled = backend.checkFunctionEnabledAsync(pkg, fnId)
+                .get(Math.min(timeoutMs, 2_000L), TimeUnit.MILLISECONDS);
+            if (enabled == null) return ExecutionOutcome.refused("APP_FUNCTIONS_FAILED");
+            if (!enabled) return ExecutionOutcome.refused("APP_FUNCTION_DISABLED");
+            if (Thread.currentThread().isInterrupted()) return ExecutionOutcome.refused("APP_FUNCTION_CANCELLED");
             return backend.executeFunction(pkg, fnId, validatedParams, timeoutMs);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return ExecutionOutcome.refused("APP_FUNCTION_CANCELLED");
+        } catch (java.util.concurrent.ExecutionException | TimeoutException unavailable) {
+            return ExecutionOutcome.refused("APP_FUNCTIONS_FAILED");
         } catch (SecurityException denied) {
             return ExecutionOutcome.refused("APP_FUNCTION_DENIED");
         } catch (RuntimeException failed) {
@@ -564,8 +567,8 @@ public final class AppFunctionsBridge {
         }
 
         @Override
-        public Boolean checkFunctionEnabled(String targetPackage, String functionId) {
-            return null;
+        public CompletableFuture<Boolean> checkFunctionEnabledAsync(String targetPackage, String functionId) {
+            return CompletableFuture.completedFuture(null);
         }
 
         @Override
@@ -672,15 +675,6 @@ public final class AppFunctionsBridge {
                 }
             } finally {
                 session.close();
-            }
-        }
-
-        @Override
-        public Boolean checkFunctionEnabled(String targetPackage, String functionId) {
-            try {
-                return checkFunctionEnabledAsync(targetPackage, functionId).get(2, TimeUnit.SECONDS);
-            } catch (Exception ignored) {
-                return null;
             }
         }
 

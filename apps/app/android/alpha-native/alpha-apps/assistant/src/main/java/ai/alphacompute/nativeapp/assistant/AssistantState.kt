@@ -177,6 +177,9 @@ data class AssistantUiState(
             else -> ComposerRightAction.MIC
         }
 
+    internal val canOpenAttachments: Boolean
+        get() = !isSending && attachmentRead == null && remainingAttachmentSlots > 0
+
     val remainingAttachmentSlots: Int
         get() = (AssistantScreenshotCodec.MAX_ATTACHMENTS - attachedScreenshots.size).coerceAtLeast(0)
 }

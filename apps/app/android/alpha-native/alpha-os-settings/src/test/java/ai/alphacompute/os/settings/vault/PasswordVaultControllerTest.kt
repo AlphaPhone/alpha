@@ -5,6 +5,7 @@ import ai.alphacompute.os.settings.bridge.CorePluginReply
 import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
 import ai.alphacompute.os.settings.bridge.SettingsJson
 import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
+import ai.alphacompute.os.settings.screens.VaultAuthentication
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.security.GeneralSecurityException
@@ -13,7 +14,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -76,6 +79,7 @@ class PasswordVaultControllerTest {
         ),
     ) : PasswordSystemAdapter {
         val copiedSecrets = mutableListOf<Pair<String, String>>()
+        var copyResult: () -> Boolean = { true }
         var autofillSettingsOpenedWith: String? = null
         var credentialSettingsOpenedCount = 0
         var protonOpenedCount = 0
@@ -101,6 +105,7 @@ class PasswordVaultControllerTest {
             return true
         }
         override fun copySecretToClipboard(label: String, secret: String): Boolean {
+            if (!copyResult()) return false
             copiedSecrets.add(label to secret)
             return true
         }
@@ -207,7 +212,7 @@ class PasswordVaultControllerTest {
         val adapter = FakePasswordSystemAdapter()
         val controller = PasswordVaultController(bridge, vault, adapter, dispatcher, dispatcher)
         controller.refreshStatus()
-        advanceUntilIdle()
+        runCurrent()
 
         assertFalse(controller.state.value.unlocked)
         assertEquals(true, controller.state.value.autofill.coreVaultAvailable)
@@ -216,11 +221,11 @@ class PasswordVaultControllerTest {
 
         controller.openNewEntryEditor()
         assertEquals(null, controller.state.value.editorDraft)
-        controller.onRevealAuthenticated("pw-1")
+        controller.onRevealAuthenticated(VaultRow("pw-1", 1, 0L))
         assertTrue(controller.state.value.revealedEntryIds.isEmpty())
 
         controller.onUnlockAuthenticated()
-        advanceUntilIdle()
+        runCurrent()
         assertTrue(controller.state.value.unlocked)
 
         controller.openNewEntryEditor()
@@ -233,26 +238,31 @@ class PasswordVaultControllerTest {
             )
         }
         controller.saveEditorDraft()
-        advanceUntilIdle()
+        runCurrent()
         assertEquals(1, controller.state.value.entries.size)
         val entryId = controller.state.value.entries.first().id
+        val selection = controller.state.value.run { row(entries.single()) }
 
-        controller.openEditEntryEditor(entryId)
+        controller.openEditEntryEditor(selection)
+        runCurrent()
         assertNull(controller.state.value.editorDraft)
         assertNotNull(controller.state.value.errorMessage)
 
-        controller.onRevealAuthenticated(entryId)
+        controller.onRevealAuthenticated(selection)
+        runCurrent()
         assertTrue(entryId in controller.state.value.revealedEntryIds)
-        controller.copyPassword(entryId)
+        controller.copyPassword(entryId, 1, controller.state.value.unlockVisit)
+        runCurrent()
         assertEquals(1, adapter.copiedSecrets.size)
         assertEquals("VaultPassword#2026", adapter.copiedSecrets.first().second)
         assertFalse(controller.state.value.statusMessage.orEmpty().contains("VaultPassword#2026"))
 
-        controller.openEditEntryEditor(entryId)
+        controller.openEditEntryEditor(selection)
+        runCurrent()
         assertNotNull(controller.state.value.editorDraft)
         controller.updateEditorDraft { it.copy(username = "updated@alpha.test") }
         controller.saveEditorDraft()
-        advanceUntilIdle()
+        runCurrent()
         assertEquals("updated@alpha.test", controller.state.value.entries.first().username)
         assertEquals(2, controller.state.value.entries.first().revision)
 
@@ -274,12 +284,286 @@ class PasswordVaultControllerTest {
         assertTrue(controller.state.value.revealedEntryIds.isEmpty())
 
         controller.onUnlockAuthenticated()
-        advanceUntilIdle()
+        runCurrent()
         assertEquals(1, controller.state.value.entries.size)
-        controller.deleteEntry(entryId)
-        advanceUntilIdle()
+        controller.deleteEntry(controller.state.value.run { row(entries.single()) })
+        runCurrent()
         assertTrue(controller.state.value.entries.isEmpty())
         controller.close()
+    }
+
+    @Test
+    fun clipboardRefusalOrExceptionClearsPriorSuccessAndNeverDisplaysCredentialDetails() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val vault = AlphaKeystorePasswordVault(
+            File(tempFolder.newFolder("vault-copy"), "vault.enc"),
+            AesGcmVaultCipher(AesGcmVaultCipher.generateEphemeralKey()),
+        )
+        val row = vault.save(VaultCredentialDraft(label = "Private site", password = "test secret")).single()
+        val adapter = FakePasswordSystemAdapter()
+        val controller = PasswordVaultController(FakeVaultBridge(), vault, adapter, dispatcher, dispatcher)
+        try {
+            controller.onUnlockAuthenticated()
+            runCurrent()
+            val visit = controller.state.value.unlockVisit
+            fun copy() {
+                controller.copyPassword(row.id, row.revision, visit)
+                runCurrent()
+            }
+            copy()
+            assertEquals("Alpha password", adapter.copiedSecrets.single().first)
+            assertEquals("Password copied.", controller.state.value.statusMessage)
+            adapter.copyResult = { false }
+            copy()
+            assertNull(controller.state.value.statusMessage)
+            assertEquals("Could not copy the password.", controller.state.value.errorMessage)
+            controller.refreshStatus()
+            runCurrent()
+            assertNull(controller.state.value.statusMessage)
+            adapter.copyResult = { throw SecurityException(row.label + row.password) }
+            copy()
+            assertNull(controller.state.value.statusMessage)
+            assertEquals("Could not copy the password.", controller.state.value.errorMessage)
+            controller.copyPassword("removed", row.revision, visit)
+            runCurrent()
+            assertNull(controller.state.value.statusMessage)
+            assertEquals("This password is no longer available.", controller.state.value.errorMessage)
+            adapter.copyResult = { true }
+            copy()
+            assertEquals(2, adapter.copiedSecrets.size)
+            assertNull(controller.state.value.errorMessage)
+        } finally {
+            controller.close()
+        }
+    }
+
+    @Test
+    fun delayedCopyCannotCrossALockExpiryOrSavedRevisionChange() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val vault = AlphaKeystorePasswordVault(
+            File(tempFolder.newFolder("vault-copy-visit"), "vault.enc"),
+            AesGcmVaultCipher(AesGcmVaultCipher.generateEphemeralKey()),
+        )
+        val draft = VaultCredentialDraft(label = "Private site", password = "first value")
+        val row = vault.save(draft).single()
+        val adapter = FakePasswordSystemAdapter()
+        val controller = PasswordVaultController(FakeVaultBridge(), vault, adapter, dispatcher, dispatcher)
+        var now = 1_000L
+        try {
+            AlphaAutofillSession.monotonicClockMs = { now }
+            controller.onUnlockAuthenticated()
+            runCurrent()
+            val old = controller.state.value.unlockVisit
+            controller.copyPassword(row.id, row.revision, old)
+            controller.lockVault()
+            controller.onUnlockAuthenticated()
+            runCurrent()
+            val current = controller.state.value.unlockVisit
+            controller.copyPassword(row.id, row.revision, old)
+            runCurrent()
+            assertTrue(adapter.copiedSecrets.isEmpty())
+            assertTrue(controller.state.value.unlocked)
+
+            vault.save(draft.copy(editingId = row.id, editingRevision = row.revision, password = "second value"))
+            controller.copyPassword(row.id, row.revision, current)
+            runCurrent()
+            assertTrue(adapter.copiedSecrets.isEmpty())
+            assertEquals("This password changed. Unlock the vault again.", controller.state.value.errorMessage)
+
+            controller.lockVault()
+            controller.onUnlockAuthenticated()
+            runCurrent()
+            val latest = controller.state.value
+            controller.copyPassword(row.id, row.revision, latest.unlockVisit)
+            runCurrent()
+            assertTrue(adapter.copiedSecrets.isEmpty())
+            controller.copyPassword(row.id, latest.entries.single().revision, latest.unlockVisit)
+            now += AlphaAutofillSession.UNLOCK_TTL_MS
+            runCurrent()
+            assertFalse(controller.state.value.unlocked)
+            assertTrue(controller.state.value.entries.isEmpty())
+            assertTrue(adapter.copiedSecrets.isEmpty())
+        } finally {
+            controller.close()
+            AlphaAutofillSession.resetClockForTest()
+        }
+    }
+
+    @Test
+    fun vaultPromptWaitsForTheSameVisibleVisitAndRetiresOnExit() {
+        var selected = true
+        var locks = 0
+        var accepted = 0
+        var canceled = 0
+        val auth = VaultAuthentication({ selected }) { locks++ }
+        auth.resume()
+        val unlock = checkNotNull(auth.begin(true) { canceled++ })
+        auth.stop()
+        auth.answer(unlock) { accepted++ }
+        assertEquals(0, accepted)
+        assertEquals(0, locks)
+        auth.resume()
+        auth.answer(unlock) { accepted++ }
+        assertEquals(1, accepted)
+
+        val reveal = checkNotNull(auth.begin(false) { canceled++ })
+        auth.pause()
+        auth.answer(reveal) { accepted++ }
+        assertEquals(1, accepted)
+        auth.resume()
+        assertEquals(2, accepted)
+        val edit = checkNotNull(auth.begin(false) { canceled++ })
+        auth.stop()
+        auth.resume()
+        auth.answer(edit) { accepted++ }
+        assertEquals(1, locks)
+        assertEquals(1, canceled)
+
+        val leaving = checkNotNull(auth.begin(true) { canceled++ })
+        selected = false
+        auth.pause()
+        selected = true
+        auth.resume()
+        auth.answer(leaving) { accepted++ }
+        assertEquals(2, accepted)
+        assertEquals(2, canceled)
+        assertFalse(auth.current())
+    }
+
+    @Test
+    fun unlockTimesOutWhileVisibleAndNeverRevivesAnOldSelectionOrForm() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val vault = AlphaKeystorePasswordVault(
+            File(tempFolder.newFolder("vault-expiry"), "vault.enc"),
+            AesGcmVaultCipher(AesGcmVaultCipher.generateEphemeralKey()),
+        )
+        vault.save(VaultCredentialDraft(label = "Account", password = "initial"))
+        val controller = PasswordVaultController(FakeVaultBridge(), vault, FakePasswordSystemAdapter(), dispatcher, dispatcher)
+        var selected = true
+        try {
+            AlphaAutofillSession.monotonicClockMs = { testScheduler.currentTime }
+            controller.onUnlockAuthenticated { selected }
+            selected = false
+            runCurrent()
+            assertFalse(controller.state.value.unlocked)
+            selected = true
+            controller.onUnlockAuthenticated { selected }
+            runCurrent()
+            val original = controller.state.value.run { row(entries.single()) }
+            controller.onRevealAuthenticated(original)
+            runCurrent()
+            controller.openEditEntryEditor(original)
+            runCurrent()
+            controller.updateEditorDraft { it.copy(password = "unsaved") }
+            controller.updateSearchQuery("account")
+            advanceTimeBy(AlphaAutofillSession.UNLOCK_TTL_MS - 1L)
+            assertTrue(original.id in controller.state.value.revealedEntryIds)
+            assertNotNull(controller.state.value.editorDraft)
+            AlphaAutofillSession.markUnlocked()
+            advanceTimeBy(1L)
+            runCurrent()
+            val expired = controller.state.value
+            assertFalse(expired.unlocked)
+            assertTrue(expired.entries.isEmpty())
+            assertTrue(expired.revealedEntryIds.isEmpty())
+            assertTrue(expired.searchQuery.isEmpty())
+            assertNull(expired.editorDraft)
+
+            controller.onUnlockAuthenticated { selected }
+            runCurrent()
+            controller.onRevealAuthenticated(original)
+            runCurrent()
+            controller.openEditEntryEditor(original, authenticated = true)
+            runCurrent()
+            controller.deleteEntry(original)
+            runCurrent()
+            assertNull(controller.state.value.editorDraft)
+            assertTrue(controller.state.value.revealedEntryIds.isEmpty())
+            assertEquals("initial", vault.loadAll().single().password)
+            val latest = controller.state.value.run { row(entries.single()) }
+            controller.onRevealAuthenticated(latest)
+            selected = false
+            runCurrent()
+            assertFalse(controller.state.value.unlocked)
+        } finally {
+            controller.close()
+            AlphaAutofillSession.resetClockForTest()
+        }
+    }
+
+    @Test
+    fun aSessionChangeDuringEncryptionPreventsTheFinalWrite() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val real = AesGcmVaultCipher(AesGcmVaultCipher.generateEphemeralKey())
+        var sameSession = true
+        val cipher = object : VaultCipher by real {
+            override fun encrypt(plaintext: ByteArray, aad: ByteArray): ByteArray =
+                real.encrypt(plaintext, aad).also { sameSession = false }
+        }
+        val vault = AlphaKeystorePasswordVault(File(tempFolder.newFolder("vault-expired-write"), "vault.enc"), cipher)
+        val controller = PasswordVaultController(FakeVaultBridge(), vault, FakePasswordSystemAdapter(), dispatcher, dispatcher)
+        try {
+            controller.onUnlockAuthenticated(session = { sameSession })
+            runCurrent()
+            controller.openNewEntryEditor()
+            controller.updateEditorDraft { it.copy(label = "Account", password = "test") }
+            controller.saveEditorDraft()
+            runCurrent()
+            assertFalse(sameSession)
+            assertFalse(vault.hasVaultFile())
+            assertFalse(controller.state.value.unlocked)
+            assertNull(controller.state.value.editorDraft)
+        } finally {
+            controller.close()
+        }
+    }
+
+    @Test
+    fun editsFromAnotherVaultInstanceCannotBeRevealedOverwrittenOrDeletedByStaleRows() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val file = File(tempFolder.newFolder("vault-revision"), "vault.enc")
+        val cipher = AesGcmVaultCipher(AesGcmVaultCipher.generateEphemeralKey())
+        val vault = AlphaKeystorePasswordVault(file, cipher)
+        val other = AlphaKeystorePasswordVault(file, cipher)
+        val draft = VaultCredentialDraft(label = "Account", password = "first")
+        vault.save(draft)
+        val controller = PasswordVaultController(FakeVaultBridge(), vault, FakePasswordSystemAdapter(), dispatcher, dispatcher)
+        try {
+            controller.onUnlockAuthenticated()
+            runCurrent()
+            val selected = controller.state.value.run { row(entries.single()) }
+            controller.openEditEntryEditor(selected, authenticated = true)
+            runCurrent()
+            assertNotNull(controller.state.value.editorDraft)
+            controller.updateEditorDraft { it.copy(password = "conflict") }
+            other.save(draft.copy(editingId = selected.id, editingRevision = selected.revision, password = "new value"))
+            controller.saveEditorDraft()
+            runCurrent()
+            assertNotNull(controller.state.value.errorMessage)
+            assertEquals("new value", other.loadAll().single().password)
+            controller.dismissEditor()
+            controller.onRevealAuthenticated(selected)
+            runCurrent()
+            assertTrue(controller.state.value.revealedEntryIds.isEmpty())
+            controller.openEditEntryEditor(selected, authenticated = true)
+            runCurrent()
+            assertNull(controller.state.value.editorDraft)
+            controller.deleteEntry(selected)
+            runCurrent()
+            assertNotNull(controller.state.value.errorMessage)
+            assertEquals("new value", other.loadAll().single().password)
+
+            val current = other.loadAll().single()
+            val edit = draft.copy(editingId = current.id, editingRevision = current.revision)
+            assertTrue(runCatching { vault.save(edit) { false } }.isFailure)
+            assertTrue(runCatching { vault.delete(current.id, current.revision) { false } }.isFailure)
+            assertEquals("new value", other.loadAll().single().password)
+            other.delete(current.id, current.revision)
+            assertTrue(runCatching { vault.save(edit) }.isFailure)
+            assertTrue(other.loadAll().isEmpty())
+        } finally {
+            controller.close()
+        }
     }
 
     @Test
