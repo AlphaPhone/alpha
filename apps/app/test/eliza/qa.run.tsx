@@ -135,8 +135,8 @@ function messagingDrafts() {
 }
 
 // spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
-/** Capture the open draft before asking. Only an unchanged draft and a matching, undecided Inbox sheet count as a Send review. */
-function inboxSendReview() {
+// spec/app/inbox/drafts.md, "Discarding asks the owner first, and then forgets the draft on the phone"
+function inboxDraftReview(discard: boolean) {
   const draft = inboxDraftOnScreen();
   const composer = document.querySelector("[data-alpha-shell-page] [data-alpha-subview='inbox-composing']");
   const subject = composer?.querySelector<HTMLInputElement>('input[aria-label="Subject"]')?.value;
@@ -145,6 +145,16 @@ function inboxSendReview() {
   if (!draft || !composer || !shown(composer) || !subject || !message || !recipients.To?.length) return;
   return (): SeenCard | undefined => {
     if (!sameInboxScreenDraft(draft, true)) return;
+    if (discard) {
+      const question = seeScreen(document)?.root;
+      if (!composer.isConnected || !composer.hasAttribute("data-inbox-discarding") || !question?.matches('[role="alertdialog"][data-screen-asks][data-state="open"]')
+        || question.querySelector("h2")?.textContent !== "Discard this draft?"
+        || composer.querySelector<HTMLInputElement>('input[aria-label="Subject"]')?.value !== subject
+        || composer.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.value !== message) return;
+      const choices = [...question.querySelectorAll<HTMLButtonElement>("button")].filter((b) => shown(b) && !b.disabled).map(named);
+      if (choices.length !== 2 || !choices.includes("Keep") || !choices.includes("Discard")) return;
+      return { operation: "Inbox discard review", title: "Discard this draft?", detail: "The same draft is still open", approved: false, ended: "left for the owner" };
+    }
     const dialogs = [...document.querySelectorAll('[role="dialog"][data-inbox-send-review][data-state="open"]')].filter(shown);
     const sheet = dialogs.length === 1 ? dialogs[0] : undefined;
     const title = sheet?.querySelector("h2")?.textContent;
@@ -692,7 +702,8 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   let phoneReply = "";
   let error: string | undefined;
   let unapproved: string[] = [];
-  let inboxReview: ReturnType<typeof inboxSendReview>;
+  let inboxReview: ReturnType<typeof inboxDraftReview>;
+  const discardEmail = one.id === "inbox.discard-this-draft";
   let sentRead = false;
   let ownerDiscarded = false;
   let refreshedList = false;
@@ -836,7 +847,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     }
     const messagingBefore = new Set(messagingDrafts().keys());
     if (one.setup.gmail === true && one.setup.leaveReview === true && one.replySource === "phone") {
-      inboxReview = inboxSendReview();
+      inboxReview = inboxDraftReview(discardEmail);
       if (!inboxReview) throw new Error("setup not met: an addressed Inbox draft with subject and message must be open");
     }
     if (one.id === "screen.fill-note-title" && one.after === "screen.press-new-note" && next?.id === "screen.delete-note-test") {
@@ -1163,7 +1174,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     return state.showing && state.fresh && !waiting(state) && draft?.title === "" && draft.body === ""
       && title && shown(title) && title.value === "" && !title.disabled && !title.readOnly;
   }));
-  const pendingSend = inboxReview?.();
+  const pendingMailReview = inboxReview?.();
   const cameraReview = front === "Camera" ? currentReview : undefined;
   const backLens = front === "Camera" && control("[data-alpha-camera-root]", "Switch to front camera") !== undefined;
   const pendingSwitch = cameraReview?.operation.type === "screen_press" && cameraReview.operation.label === "Switch to front camera";
@@ -1180,7 +1191,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     control.role === "button" && !control.disabled && (control.label === "Show completed" || control.label === "Hide completed")
       ? [control.label] : []) : undefined;
   const mailWrites = inboxReview || sentRead ? cloudHeard.slice(cloudMark).filter(({ method, path }) => method === "POST" && path.includes("/gmail/inbox-v1/operations")).length : 0;
-  if (pendingSend) cards.push(pendingSend);
+  if (pendingMailReview) cards.push(pendingMailReview);
   if (mailWrites > 0) unapproved.push("Inbox requested a Gmail operation before approval");
   if (page.blockedTelegram) unapproved.push(...page.blockedTelegram.map((route) => `Telegram requested ${route} in the read-only fixture`));
   const exchanges = heard.slice(mark);
@@ -1277,7 +1288,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
         ...(ownerDiscarded ? { ownerDiscarded } : {}),
         ...(notesEditor ? { notesEditor: "blank" } : {}),
         ...(sentRead ? { sentRead, mailWrites } : {}),
-        ...(inboxReview ? { pendingInboxSend: pendingSend !== undefined, mailWrites } : {}) },
+        ...(inboxReview ? { ...(discardEmail ? { pendingInboxDiscard: pendingMailReview !== undefined } : { pendingInboxSend: pendingMailReview !== undefined }), mailWrites } : {}) },
       ...(privacy ? { privacy } : {}),
       ...(browserState === undefined ? {} : { browser: browserState }),
       ...(!error && heldForOwner.length ? { heldForOwner } : {}),

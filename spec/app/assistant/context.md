@@ -1457,6 +1457,12 @@ must have a valid recipient, no unfinished address or unsaved edit, and
 no prior or uncertain send. Only the owner can confirm in Inbox. Neither
 the request nor a repeat can press a Send control or approve that review.
 
+In the launcher, a request to discard the current email draft can only
+open Inbox’s existing Keep or Discard question. The same saved revision
+and account must still be in front, without another review or uncertain
+send. The question itself keeps the draft intact. Back sets a draft
+aside and is never a substitute for Discard.
+
 On the launcher's Privacy page in Settings, typing a request to turn
 **Ask before Alpha acts** on or off opens a local owner review only
 for the same visible, enabled switch in the opposite state. The request
