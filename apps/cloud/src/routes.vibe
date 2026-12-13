@@ -10,8 +10,13 @@ function wireRoute(route: TableRoute) {
   return { method: wireVerb[route.verb], path: route.path, ...(query.length === 0 ? {} : { query }) }
 }
 
-/** The table the app hands eliza's `ElizaCloud` plugin: one group of Alpha's routes under `/api`, each request id as eliza's own routes take it. */
-export const elizaCloudRoutes = [{ prefixes: ["/api"], id: "[A-Za-z0-9][A-Za-z0-9._:@+-]{0,511}", routes: cloudTable.map(wireRoute) }]
+// The most specific prefix wins. Keep Drive's file ID syntax local to its routes.
+const drivePrefix = "/api/v1/eliza/google/drive"
+const isDrive = (route: TableRoute) => route.path.startsWith(`${drivePrefix}/`)
+export const elizaCloudRoutes = [
+  { prefixes: ["/api"], id: "[A-Za-z0-9][A-Za-z0-9._:@+-]{0,511}", routes: cloudTable.filter((route) => !isDrive(route)).map(wireRoute) },
+  { prefixes: [drivePrefix], id: "[A-Za-z0-9_-]{1,256}", routes: cloudTable.filter(isDrive).map(wireRoute) },
+]
 
 function samePath(route: TableRoute, device: DeviceRoute): boolean {
   const segments = route.path.slice(1).split("/")

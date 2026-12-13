@@ -641,7 +641,7 @@ class AccountBillingControllerTest {
         val failed = controller.state.value
         val issue = requireNotNull(failed.googleError)
         assertEquals(GoogleStep.DRIVE, issue.step)
-        assertTrue(issue.message.contains("Google"))
+        assertEquals("Couldn’t request Drive access. Try again.", issue.message)
         assertFalse(issue.message.contains("invalid_request") || issue.message.contains("private fixture detail"))
         assertNull(failed.errorMessage)
         assertFalse(failed.awaitingGoogleReturn)
