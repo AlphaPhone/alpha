@@ -75,7 +75,7 @@ export function SettingsGeneralPage({ wifi, bluetooth, mobileData, theme, alerts
       {said ? <SettingsResetNotice said={said} /> : null}
       {showCarrier ? (
         <ListGroup>
-          <SettingsNavRow title="Carrier & SIM setup" detail="IMEI, SIM status and activation" icon={<CardSim />} onOpen={onOpen && (() => onOpen("carrier"))} {...at(13)} />
+          <SettingsNavRow title="Carrier & SIM setup" data-screen-label="Carrier & SIM setup" detail="IMEI, SIM status and activation" icon={<CardSim />} onOpen={onOpen && (() => onOpen("carrier"))} {...at(13)} />
         </ListGroup>
       ) : null}
       <ListGroup>

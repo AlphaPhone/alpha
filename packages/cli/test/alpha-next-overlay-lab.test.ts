@@ -3,8 +3,8 @@
 // spec/app/voice/index.md, "Story: Go where the conversation takes me"
 import { expect, test, vi } from "vitest";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "../src/commands/pixel-native-suite.ts";
-import { isSerial } from "../src/commands/qa/device-adb.ts";
-import { hostResult, initialBlocker, liveDraft, liveJourneys, liveWindow, lockedOverlayResult, nativeHostAtRest, NATIVE_CRITERIA, NATIVE_DOCK_HOSTS, overlayState, parseLiveWindow, replyAfterPrompt, stableReply, transcriptFrame, voiceControl } from "../src/commands/qa/native.ts";
+import { focusedKeyboard, isSerial } from "../src/commands/qa/device-adb.ts";
+import { hostResult, initialBlocker, liveDraft, liveJourneys, liveSend, liveWindow, lockedOverlayResult, nativeHostAtRest, NATIVE_CRITERIA, NATIVE_DOCK_HOSTS, overlayState, parseLiveWindow, replyAfterPrompt, stableReply, transcriptFrame, voiceControl } from "../src/commands/qa/native.ts";
 import { runOverlayLab } from "../src/commands/alpha-next-overlay-lab.ts";
 
 const flags = { serial: "emulator-5630", avd: "alpha_disposable_36", dryRun: false };
@@ -656,9 +656,9 @@ function liveNode(text: string, attrs = "", kind = "TextView") {
   return `<node class="android.widget.${kind}" bounds="[2,4][12,16]" text="${text.replaceAll('"', "&quot;")}" ${attrs}/>`;
 }
 
-function liveUi(pkg: string, nodes: string, review?: { title: string; detail: string }, dock?: Parameters<typeof parseLiveWindow>[3]) {
+function liveUi(pkg: string, nodes: string, review?: { title: string; detail: string }, dock?: Parameters<typeof parseLiveWindow>[3], keyboardTop?: number) {
   const xml = "<hierarchy>" + nodes.replaceAll("<node ", `<node package="${pkg}" `) + "</hierarchy>";
-  const parsed = parseLiveWindow(xml, pkg, review, dock);
+  const parsed = parseLiveWindow(xml, pkg, review, dock, keyboardTop);
   if (!parsed) throw new Error("Expected a usable window");
   return parsed;
 }
@@ -1286,6 +1286,18 @@ test('live journeys distinguish missing Files access and the opposite map style 
   expect(digest.reply.test("Digest\n\nVisible controls include Phone Use, Collapse HUD sheet.\nPrivate note")).toBe(false);
   expect(liveStep("hud-navigation", 3).after(hud("collapsed", liveNode("Digest")))).toBe(false);
 
+  const updates = liveStep("settings-updates", 1);
+  const status = (enabled: boolean, extra = "") => liveUi("ai.alphacompute.os.settings", liveNode("System updates")
+    + liveNode("", `content-desc="Refresh update status" enabled="${enabled}" clickable="true"`, "Button") + extra);
+  expect(updates.after(status(true))).toBe(true);
+  expect(updates.after(status(false))).toBe(false);
+  expect(updates.after(status(true, liveNode("Open Android settings?")))).toBe(false);
+  expect(updates.reply.test("System updates\n\nVisible controls include Back, Refresh update status, Install.")).toBe(false);
+  const picker = liveStep("reminders-choices", 4);
+  expect(picker.after(liveUi("ai.alphacompute.native.reminders", liveNode("List") + liveNode("Back") + liveNode("Reminders")))).toBe(true);
+  expect(picker.after(liveUi("ai.alphacompute.native.reminders", liveNode("List") + liveNode("Back") + liveNode("Reminders") + liveNode("Save")))).toBe(false);
+  expect(picker.reply.test("List\n\nVisible controls include Back, Select list in position 1.")).toBe(true);
+  expect(picker.reply.test("List\n\nVisible controls include Back, Select list in position 1, Private list.")).toBe(false);
   const searchReminders = liveJourneys.find((entry) => entry.id === "live-reminders-search");
   const overview = (source: string) => liveUi("ai.alphacompute.native.reminders", liveField("Search reminders") + source
     + ["New reminder", "Today", "Scheduled", "All", "Reminders", "17", "17"].map((label) => liveNode(label)).join(""));
@@ -1328,9 +1340,25 @@ test('live journeys distinguish missing Files access and the opposite map style 
   expect(matches.reply.test(found)).toBe(true);
   expect(matches.reply.test(found + " Scratch note 02")).toBe(false);
   expect(matches.reply.test(found + " Open reminder in position 17.")).toBe(false);
+  const searchRows = (keyboardTop?: number, listTop = 214) => {
+    const rows = [12, 13, 14, 15, 16].map((position, index) => {
+      const top = 117 + 154 * index;
+      return '<node clickable="true" bounds="[22,' + top + '][518,' + (top + 153) + ']">'
+        + liveNode("Orchid bench " + position) + liveNode("Scratch note " + position) + "</node>";
+    }).join("");
+    const tree = '<node class="android.widget.EditText" text="Orchid" enabled="true" focused="true" bounds="[87,145][397,181]">'
+      + liveNode("", 'content-desc="Search reminders"', "View") + "</node>" + liveNode("Clear") + liveNode("New reminder")
+      + '<node scrollable="true" bounds="[0,' + listTop + '][540,1200]"><node bounds="[22,214][518,1200]">' + rows + "</node></node>";
+    return liveUi("ai.alphacompute.native.reminders", tree, undefined, undefined, keyboardTop);
+  };
+  const scroll = liveJourneys.find((entry) => entry.id === "live-reminders-scroll");
+  expect(scroll?.initial(searchRows(746))).toBe(true);
+  for (const ui of [searchRows(), searchRows(720), searchRows(900), searchRows(746, 275)]) expect(scroll?.initial(ui)).toBe(false);
   const scrolled = liveStep("reminders-scroll", 0);
-  const aboveKeyboard = "Search reminders\n\nVisible controls include Search reminders, Open reminder in position 13, Open reminder in position 14, Open reminder in position 15.";
+  const aboveKeyboard = "Search reminders\n\nVisible controls include New reminder, Open reminder in position 13, Open reminder in position 14, Open reminder in position 15, Search reminders, Clear.";
   expect(scrolled.reply.test(aboveKeyboard)).toBe(true);
+  expect(scrolled.reply.test(aboveKeyboard.replace("13,", "13, Open reminder in position 13,"))).toBe(false);
+  expect(scrolled.reply.test(aboveKeyboard.replace("Clear.", "Clear, Save."))).toBe(false);
   for (const hidden of [1, 12, 16, 17]) expect(scrolled.reply.test(aboveKeyboard + " Open reminder in position " + hidden)).toBe(false);
   const saved = (notes: string, rows = "", top = 804) => liveUi("ai.alphacompute.native.reminders", liveNode("Edit reminder") + liveNode("Back")
     + liveNode("Save") + liveField("Title", "Orchid bench 02") + liveField("Notes", notes) + rows, undefined,
@@ -1400,18 +1428,61 @@ test('live drafts wait for the owner and the exact new receipt (spec/app/assista
     expect(answer.observe(receipt, idleSheet)).toMatchObject({ description: "Minimize chat" });
     expect(() => answer.observe(review, active)).toThrow("Unexpected review");
   }
+  const select = liveStep("reminders-choices");
+  const press = stableReply(select);
+  const earlier = liveNode("Press List") + liveNode("Done.");
+  const fresh = liveAnswer(earlier + liveNode("Press Select list in position 1") + liveNode("Done."));
+  expect(press.hasPriorReceipt(liveAnswer(earlier + liveNode("What controls are visible")
+    + liveNode("List&#10;&#10;Visible controls include Back, Select list in position 1.")))).toBe(false);
+  expect(press.hasPriorReceipt(fresh)).toBe(true);
+  const back = stableReply(liveStep("reminders-return", 0));
+  expect(back.hasPriorReceipt(fresh)).toBe(false);
+  expect(back.hasPriorReceipt(liveAnswer(liveNode("Press Back") + liveNode("Done.")))).toBe(true);
+  expect(() => stableReply(select).observe(fresh, idleSheet)).toThrow("without the required owner review");
+  const choice = liveNode("Ask Alpha sheet") + liveNode("Stop") + liveNode("Press “Select list in position 1”")
+    + liveNode("Reminders&#10;&#10;Select list in position 1 for this draft. The reminder stays unsaved.")
+    + decision("Decline") + decision("Approve");
+  expect(press.observe(liveUi(core, choice, select.review), active)).toBeUndefined();
+  expect(press.observe(liveAnswer(earlier), idleSheet)).toBeUndefined();
+  expect(press.observe(liveAnswer(earlier), idleSheet)).toBeUndefined();
+  expect(press.observe(liveAnswer(liveNode("Done.")), overlayState("mode=SHEET sheetDetent=HALF turnInFlight=false"))).toBeUndefined();
+  expect(press.needsSpace).toBe(true);
+  expect(press.observe(fresh, idleSheet)).toBeUndefined();
+  expect(press.observe(fresh, idleSheet)).toMatchObject({ description: "Minimize chat" });
 });
 
-test('the Assistant journey types Runtime consistently and still requires an exact focused draft (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+test('the Assistant journey keeps the exact Runtime draft and Send above the same keyboard during capture (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
   const close = liveStep("assistant-draft", 2);
-  const draft = (text: string, focused = true) => liveUi(core, liveNode("Ask Alpha sheet")
-    + liveNode(text, 'content-desc="Message Alpha" enabled="true" focused="' + focused + '"', "EditText")
-    + liveNode("", 'content-desc="Send" enabled="true" clickable="true" resource-id="' + core + ':id/alpha_overlay_send"', "ImageButton"));
+  const draft = (text: string, focused = true, field = "[85,668][444,712]", send = "[452,661][510,719]") => liveUi(core, liveNode("Ask Alpha sheet")
+    + liveNode(text, 'content-desc="Message Alpha" enabled="true" focused="' + focused + '"', "EditText").replace("[2,4][12,16]", field)
+    + liveNode("", 'content-desc="Send" enabled="true" clickable="true" resource-id="' + core + ':id/alpha_overlay_send"', "ImageButton").replace("[2,4][12,16]", send));
   expect(close.prompt).toBe("Press Close Runtime status");
   const typed = draft(close.prompt);
   expect(liveDraft(typed, close.prompt, close.prompt)).toBe(typed);
   expect(liveDraft(draft("Press Close runtime status"), close.prompt, close.prompt)).toBeUndefined();
   expect(liveDraft(draft(close.prompt, false), close.prompt, close.prompt)).toBeUndefined();
+  const display = [
+    "Display: mDisplayId=0 (organized)",
+    "  mCurrentFocus=Window{11c9f21 u0 AskAlphaOverlaySheet}",
+    "  WindowInsetsStateController",
+    "    InsetsSource id=ac1d0001 type=navigationBars frame=[0,1167][540,1200] visible=true flags=SUPPRESS_SCRIM|ANIMATE_RESIZING sideHint=BOTTOM",
+    "    InsetsSource id=3 type=ime frame=[0,746][540,1200] visibleFrame=[0,746][540,1200] visible=true flags= sideHint=BOTTOM",
+    "  Control map:",
+  ].join("\n");
+  const keyboard = focusedKeyboard(display, sheet);
+  const target = liveSend(typed, keyboard);
+  expect(liveSend(typed, keyboard, target)).toMatchObject({ x: 481, y: 690 });
+  for (const dump of [
+    display.replace(sheet, "Settings"), display.replace("u0 ", "u10 "), display.replace("mDisplayId=0", "mDisplayId=1"),
+    display + "\nmCurrentFocus=null", display.replaceAll("visible=true", "visible=false"),
+    display.replace("746", "1199"), display.replace("746", "718"), display.replace("[0,746]", "[86,746]"),
+    display.replace("[0,746][540", "[0,746][509"), display.replace("type=navigationBars", "type=statusBars"),
+  ]) expect(liveSend(typed, focusedKeyboard(dump, sheet))).toBeUndefined();
+  for (const moved of [display.replace("11c9f21", "aa"), display.replaceAll("746", "747"), display.replace("1167", "1168")]) {
+    expect(liveSend(typed, focusedKeyboard(moved, sheet), target)).toBeUndefined();
+  }
+  expect(liveSend(draft(close.prompt, true, "[85,664][444,712]"), keyboard, target)).toBeUndefined();
+  expect(liveSend(draft(close.prompt, true, undefined, "[448,661][506,719]"), keyboard, target)).toBeUndefined();
   const fill = liveStep("assistant-draft", 3);
   expect(liveDraft(draft(fill.prompt.replace("Morning", "morning")), fill.prompt, fill.prompt)).toBeUndefined();
   const manual = (text: string, send: boolean, extra = "", field = "Voice prompt", focused = false) =>

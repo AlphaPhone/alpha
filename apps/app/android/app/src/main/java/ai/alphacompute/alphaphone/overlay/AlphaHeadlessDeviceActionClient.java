@@ -7,6 +7,7 @@ import ai.alphacompute.alphaphone.AlphaMediaEnrollmentPlugin;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaSuitePolicyLoader;
 import ai.alphacompute.control.AlphaAccessibilityService;
+import ai.alphacompute.ipc.AlphaDialHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.eliza.os.agent.AgentChannel;
@@ -1689,25 +1690,23 @@ public final class AlphaHeadlessDeviceActionClient {
         return new SmsComposeOperation("contact", query, body, false);
     }
 
+    // spec/app/phone/index.md, "A number handed to Phone opens the keypad with it filled in, and never dials"
     private static PhoneKeypadOperation parsePhoneKeypadOperation(JSONObject operation) {
-        String number = optTrimmedString(operation, "number");
-        if (number != null && !PHONE_NUMBER_PATTERN.matcher(number).matches()) {
-            return null;
-        }
-        return new PhoneKeypadOperation(number);
+        if (operation.length() == 1) return new PhoneKeypadOperation(null);
+        return operation.length() == 2 && operation.opt("number") instanceof String number
+            && PHONE_NUMBER_PATTERN.matcher(number).matches() ? new PhoneKeypadOperation(number) : null;
     }
 
     private static PhoneDialOperation parsePhoneDialOperation(JSONObject operation) {
         JSONObject target = operation.optJSONObject("target");
-        if (target == null) return null;
-        String kind = target.optString("kind", "").trim();
-        if ("number".equals(kind)) {
-            String number = optTrimmedString(target, "number");
-            return number == null ? null : new PhoneDialOperation("number", number);
+        if (operation.length() != 2 || target == null || target.length() != 2) return null;
+        if ("number".equals(target.opt("kind")) && target.opt("number") instanceof String number
+            && PHONE_NUMBER_PATTERN.matcher(number).matches()) {
+            return new PhoneDialOperation("number", number);
         }
-        if ("contact".equals(kind)) {
-            String query = optTrimmedString(target, "query");
-            return query == null ? null : new PhoneDialOperation("contact", query);
+        if ("contact".equals(target.opt("kind")) && target.opt("query") instanceof String query
+            && !query.isBlank() && query.equals(sanitizeSafeText(query, 128))) {
+            return new PhoneDialOperation("contact", query);
         }
         return null;
     }
@@ -2878,7 +2877,8 @@ public final class AlphaHeadlessDeviceActionClient {
         ResolvedContact resolved
     ) throws Exception {
         boolean isContact = dial.isContactTarget();
-        if (resolved == null || resolved.phoneNumber() == null || resolved.phoneNumber().isBlank()) {
+        String destination = resolved == null || resolved.ambiguous() ? null : normalizePhoneNumber(resolved.phoneNumber());
+        if (destination == null) {
             if (resolved != null && resolved.ambiguous()) {
                 postResultReceipt(rpc, state, id, digest, attemptId, "failed",
                     new JSONObject()
@@ -2896,7 +2896,7 @@ public final class AlphaHeadlessDeviceActionClient {
                     .put("contact", isContact));
             return ExecutionOutcome.NOT_FOUND;
         }
-        String handler = sanitizeSafeText(actionExecutor.openPhoneDial(resolved.phoneNumber()), 256);
+        String handler = sanitizeSafeText(actionExecutor.openPhoneDial(destination), 256);
         if (handler == null || handler.isEmpty()) {
             postResultReceipt(rpc, state, id, digest, attemptId, "failed",
                 new JSONObject()
@@ -3764,17 +3764,7 @@ public final class AlphaHeadlessDeviceActionClient {
     /** Normalizes a raw Android phone number into Quint {@code PhoneNumber} ({@code ^\\+?[0-9]{2,20}$}) or null. */
     static String normalizePhoneNumber(String raw) {
         if (raw == null || raw.isBlank()) return null;
-        String trimmed = raw.trim();
-        StringBuilder out = new StringBuilder(trimmed.length());
-        for (int i = 0; i < trimmed.length(); i++) {
-            char ch = trimmed.charAt(i);
-            if (ch == '+' && out.length() == 0) {
-                out.append('+');
-            } else if (ch >= '0' && ch <= '9') {
-                out.append(ch);
-            }
-        }
-        String candidate = out.toString();
+        String candidate = AlphaDialHandoff.dialText(raw);
         return PHONE_NUMBER_PATTERN.matcher(candidate).matches() ? candidate : null;
     }
 

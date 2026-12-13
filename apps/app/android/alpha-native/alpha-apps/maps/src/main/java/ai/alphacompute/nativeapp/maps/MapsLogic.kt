@@ -68,6 +68,23 @@ data class MapsUiState(
     val favoritePlaces: List<SavedPlaceEntry>
         get() = savedPlaces.filter { it.slot == SavedPlaceSlot.FAVORITE }
 
+    // spec/app/maps/connection.md, "Google's content is drawn only on Google's own map, whose only credit is the Google Maps badge"
+    internal val googleMapMissing: Boolean
+        get() = selectedPlace?.google == true || activeRoute?.google == true ||
+            (activeSheet == MapsSheet.SEARCH_RESULTS && searchResults.any { it.google })
+
+    // spec/app/maps/index.md, "The card shares the place or the arrival time, opens its website, or opens it in the phone's maps app"
+    internal fun showsPlace(shown: MapPlace?) =
+        activeSheet == MapsSheet.PLACE_DETAIL && shown != null && shown === selectedPlace
+
+    internal fun mayExport(shown: MapPlace?) = showsPlace(shown) && shown?.canKeepOrShare == true
+
+    internal fun savedEntry(place: MapPlace) = savedPlaces.firstOrNull {
+        it.providerId == place.providerId && !place.unverifiedReference && it.providerId.isGoogleProvider() == place.google &&
+            ((place.id.isNotBlank() && (it.id == place.id || it.providerPlaceId == place.id)) ||
+                (place.providerId.isBlank() && it.point == place.point))
+    }
+
     val currentNavigationStep: RouteStep?
         get() = activeRoute?.steps?.getOrNull(activeStepIndex)
 }
@@ -245,7 +262,7 @@ class MapsStore(
         }
 
         if (request != requestId) return emptyList()
-        val firstPoint = outcome.places.firstOrNull()?.point
+        val firstPoint = outcome.places.firstOrNull()?.takeIf { it.canKeepOrShare }?.point
         _uiState.update { state ->
             state.copy(
                 isSearching = false,
@@ -269,6 +286,7 @@ class MapsStore(
     }
 
     private fun showPlace(place: MapPlace, centerCamera: Boolean) {
+        val recenter = centerCamera && place.canKeepOrShare
         _uiState.update { state ->
             state.copy(
                 selectedPlace = place,
@@ -276,9 +294,9 @@ class MapsStore(
                 activeRoute = null,
                 isNavigating = false,
                 activeStepIndex = 0,
-                cameraCenter = if (centerCamera) place.point else state.cameraCenter,
-                cameraFromFix = !centerCamera && state.cameraFromFix,
-                zoom = if (centerCamera) state.zoom.coerceAtLeast(15.0) else state.zoom,
+                cameraCenter = if (recenter) place.point else state.cameraCenter,
+                cameraFromFix = !recenter && state.cameraFromFix,
+                zoom = if (recenter) state.zoom.coerceAtLeast(15.0) else state.zoom,
                 isFollowingUser = if (centerCamera) false else state.isFollowingUser,
                 statusMessage = null,
             )
@@ -313,7 +331,8 @@ class MapsStore(
     }
 
     fun saveSelectedPlace(slot: SavedPlaceSlot): SavedPlaceEntry? {
-        val place = _uiState.value.selectedPlace ?: return null
+        val state = _uiState.value
+        val place = state.selectedPlace?.takeIf { state.mayExport(it) } ?: return null
         val entry = SavedPlaceEntry(
             id = when (slot) {
                 SavedPlaceSlot.HOME -> "slot-home"
@@ -347,10 +366,7 @@ class MapsStore(
 
     fun isSelectedPlaceFavorite(): Boolean {
         val selected = _uiState.value.selectedPlace ?: return false
-        return _uiState.value.savedPlaces.any { saved ->
-            saved.id == selected.id ||
-                (saved.point.latitude == selected.point.latitude && saved.point.longitude == selected.point.longitude)
-        }
+        return _uiState.value.savedEntry(selected) != null
     }
 
     suspend fun requestDirectionsToSelected(
@@ -722,7 +738,9 @@ class MapsStore(
             val discardRoute = state.routeFromFix || state.isNavigating
             state.copy(
                 userFix = null,
-                cameraCenter = if (state.cameraFromFix) state.selectedPlace?.point ?: MapsUiState().cameraCenter else state.cameraCenter,
+                cameraCenter = if (state.cameraFromFix) {
+                    state.selectedPlace?.takeIf { it.canKeepOrShare }?.point ?: MapsUiState().cameraCenter
+                } else state.cameraCenter,
                 cameraFromFix = false,
                 locationPermissionGranted = available,
                 isLocatingUser = false,
@@ -898,14 +916,20 @@ object MapsPlaceContactUtils {
     fun formatWebsiteHost(safeUrl: String): String =
         PublicWebLink.parse(safeUrl, allowHttp = true)?.host?.removePrefix("www.") ?: safeUrl
 
-    fun sanitizeDialablePhone(raw: String?): String? {
-        val value = raw?.trim() ?: return null
-        if (value.length !in 3..96 || value.any { it.isISOControl() }) return null
-        val base = value.replace(extensionSuffix, "").removePrefix("+")
+    // spec/app/maps/index.md, "The card shares the place or the arrival time, opens its website, or opens it in the phone's maps app"
+    data class PlaceNumber(val digits: String, val mainOnly: Boolean)
+
+    fun sanitizeDialablePhone(raw: String?): String? = placeNumber(raw)?.digits
+
+    fun placeNumber(raw: String?): PlaceNumber? {
+        if (raw == null || raw.length !in 3..96 || raw.any { it.isISOControl() }) return null
+        val value = raw.trim()
+        val line = value.replace(extensionSuffix, "")
+        val base = line.removePrefix("+")
         if (base.any { it !in '0'..'9' && it !in "().- " && !it.isWhitespace() }) return null
         val digits = base.filter { it in '0'..'9' }
         if (digits.length !in 3..15) return null
-        return if (value.startsWith('+')) "+$digits" else digits
+        return PlaceNumber(if (value.startsWith('+')) "+$digits" else digits, line != value)
     }
 
     fun formatOpeningHours(raw: String?): String? {
@@ -952,7 +976,11 @@ object MapsAgentOpenHandler {
         val query = target.queryOrPayload("q", "query", "search")
         val name = target.queryOrPayload("name", "label")
         val address = target.queryOrPayload("address", "formattedAddress")
-        val providerPlaceId = target.queryOrPayload("providerPlaceId", "placeId")
+        val providerPlaceId = target.queryOrPayload("providerPlaceId", "placeId")?.trim()?.takeIf { it.isNotEmpty() }
+        val providers = listOfNotNull(
+            target.query("provider"), target.query("providerId"), target.payloadString("provider"), target.payloadString("providerId"),
+        ).map { it.trim() }.filter { it.isNotEmpty() }
+        val provider = providers.firstOrNull { it.isGoogleProvider() } ?: providers.firstOrNull().orEmpty()
         val mode = TravelMode.fromWire(target.queryOrPayload("mode", "travelMode"))
 
         fun refuse(): Boolean {
@@ -982,6 +1010,13 @@ object MapsAgentOpenHandler {
                 }
             }
         } else null
+
+        val localCoordinates = providerPlaceId?.takeIf { it.startsWith("coordinates:") }
+            ?.let { MapsProjection.parseCoordinateQuery(it.substringAfter(':')) }
+            ?.let { GeoPoint(MapsProjection.clampLatitude(it.latitude), MapsProjection.normalizeLongitude(it.longitude)) }
+        val unresolved = (providerPlaceId != null || provider.isNotBlank()) && !provider.isGoogleProvider() &&
+            provider !in setOf("osm", "osm-nominatim", "eliza-cloud-osm") &&
+            !((provider.isEmpty() || provider == "coordinates") && point != null && point == localCoordinates)
 
         suspend fun directions(place: MapPlace): Boolean {
             store.selectPlace(place)
@@ -1057,11 +1092,13 @@ object MapsAgentOpenHandler {
             "directions", "navigate" -> {
                 if (point != null) {
                     val targetPlace = MapPlace(
-                        id = providerPlaceId?.trim()?.takeIf { it.isNotEmpty() } ?: "agent-${point.latitude}-${point.longitude}",
+                        id = providerPlaceId ?: "agent-${point.latitude}-${point.longitude}",
                         name = name?.trim()?.takeIf { it.isNotEmpty() } ?: "Destination",
                         address = address?.trim()?.takeIf { it.isNotEmpty() } ?: MapsProjection.formatCoordinates(point),
                         category = "Destination",
                         point = point,
+                        providerId = provider,
+                        unverifiedReference = unresolved,
                     )
                     return directions(targetPlace)
                 }
@@ -1117,11 +1154,13 @@ object MapsAgentOpenHandler {
                 if (store.uiState.value.isNavigating && (point != null || query != null)) return refuse()
                 if (point != null) {
                     val targetPlace = MapPlace(
-                        id = providerPlaceId?.trim()?.takeIf { it.isNotEmpty() } ?: "agent-${point.latitude}-${point.longitude}",
+                        id = providerPlaceId ?: "agent-${point.latitude}-${point.longitude}",
                         name = name?.trim()?.takeIf { it.isNotEmpty() } ?: "Selected Place",
                         address = address?.trim()?.takeIf { it.isNotEmpty() } ?: MapsProjection.formatCoordinates(point),
                         category = "Place",
                         point = point,
+                        providerId = provider,
+                        unverifiedReference = unresolved,
                     )
                     store.selectPlace(targetPlace, centerCamera = true)
                     verified.reply(true, """{"view":"maps","action":"place"}""", null)

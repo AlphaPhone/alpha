@@ -88,7 +88,7 @@ export interface Page {
   readonly close: () => Promise<void>;
 }
 
-type PromptAction = "insert" | "clear" | "submit" | {
+type PromptAction = "clear" | "submit" | {
   readonly messageId: string;
   readonly card: PageCard;
   readonly control: CardControl;
@@ -98,7 +98,12 @@ export async function actOnPrompt(page: Pick<Page, "evaluate">, prompt: string, 
   return (await page.evaluate(`(${LOOK})(${JSON.stringify(prompt)}, ${JSON.stringify(known)}, null, ${JSON.stringify(action)})`)) === true;
 }
 
-const LOOK = String.raw`(prompt, known, draft, action) => {
+export async function insertPrompt(page: Pick<Page, "evaluate">, qa: Pick<QaCase, "id" | "prompt">, known: readonly string[]) {
+  const result = await page.evaluate(`(${LOOK})(${JSON.stringify(qa.prompt)}, ${JSON.stringify(known)}, null, "insert", ${JSON.stringify(qa.id)})`);
+  return result === "narrow-calendar" || result === "no-signal-onboarding" ? result : result === true;
+}
+
+const LOOK = String.raw`(prompt, known, draft, action, id) => {
   const seen = (el) => {
     if (!el || el.closest("[inert],[hidden]")) return false;
     const r = el.getBoundingClientRect();
@@ -113,7 +118,8 @@ const LOOK = String.raw`(prompt, known, draft, action) => {
     && !["data-alpha-review-send", "data-alpha-bar-send", "data-alpha-draft-send"].some((attribute) => el.hasAttribute(attribute)));
   const draftContext = Boolean(sheet?.querySelector('[role="group"][aria-label="Attached"],button[aria-label="Remove quote"],button[aria-label="Stop editing"]'));
   const privacy = field?.parentElement?.parentElement?.querySelector(':scope > [data-alpha-unavailable="sensitive"]');
-  const withheld = Boolean(privacy && !privacy.closest('[hidden],[inert],[aria-hidden="true"]')
+  const sensitive = privacy && !privacy.closest('[hidden],[inert],[aria-hidden="true"]');
+  const withheld = Boolean(sensitive
     && [...field.parentElement.querySelectorAll(':scope > button[aria-label="Send"]:disabled')].some(seen) && !submit);
   const opener = first('button[aria-label="Open conversation"]', '[aria-label="Assistant controls"] button[aria-label="Type"]', 'button[aria-label="Open Alpha"]');
   const log = document.querySelector('[role="log"][aria-label="Conversation"]');
@@ -151,7 +157,19 @@ const LOOK = String.raw`(prompt, known, draft, action) => {
     };
     if (typeof action === "string") {
       if (!field || field.readOnly || !prompt || cards.length || JSON.stringify(messageIds) !== JSON.stringify(known)) return false;
-      if (action === "insert") return field === document.activeElement && field.value === "" && document.execCommand("insertText", false, prompt);
+      if (action === "insert") {
+        if (field !== document.activeElement || field.value !== "") return false;
+        if (id === "screen.press-calendar-search") {
+          if (!first('[data-alpha-view="Calendar"]')) return false;
+          if (!document.documentElement.hasAttribute("data-alpha-wide")) return "narrow-calendar";
+        }
+        if (id === "screen.see-signal-signed-out") {
+          const hub = first('[data-alpha-view="Signal"] [data-signal-surface="onboarding"]');
+          if (!hub || hub.closest('[aria-hidden="true"]')) return "no-signal-onboarding";
+          if (hub.dataset.alphaSensitive !== "true" || !sensitive) return false;
+        }
+        return document.execCommand("insertText", false, prompt);
+      }
       if (field.value !== prompt) return false;
       if (action === "submit") return !withheld && activate(submit);
       if (!withheld || field !== document.activeElement) return false;

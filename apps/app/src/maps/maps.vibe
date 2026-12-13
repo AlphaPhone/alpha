@@ -20,7 +20,7 @@ import { type CloudClient, Cloud, Device, type LocationGrant as Grant, Location,
 import { type Job, Time, answer, due, following, reacting, run, started, stream, together, untimed } from "../runtime/index.vibe"
 import { Atlas, type AtlasStore, type Coverage, type Spot, type FirstAnswer, type TileAnswer, type View, type Way, atlasLayer, withoutDetails } from "./atlas.vibe"
 import { type Point, coordinateOf, measured, meters, normalizeLng, openingOf, pointOf, tileUnder } from "./geometry.ts"
-import { dropHandedQuery, handedQuery, offerHandedQuery, watchHandoff } from "./handoff.ts"
+import { dropHandedQuery, handedQuery, offerHandedQuery, placeNumber, watchHandoff } from "./handoff.ts"
 
 type CloudPlace = Awaited<ReturnType<CloudClient["mapsPlacesSearch"]>>["places"][number]
 
@@ -578,8 +578,8 @@ effect function handed(place: number, kind: HandOff): void!!(Screen.Machine | Ti
     });
     when "MapsApp": sync(() => opened(`geo:${where}?q=${encodeURIComponent(`${where}(${spot.name})`)}`));
     when "Call": sync(() => {
-      const digits = spot.phone?.replace(/[^+0-9]/g, "") ?? ""
-      if (/\d/.test(digits)) opened(`tel:${digits}`)
+      const number = placeNumber(spot.phone)
+      if (number !== undefined) opened(`tel:${number.digits}`)
     });
     when "CopyNumber": Effect.void;
   })

@@ -362,6 +362,7 @@ class AssistantStore(
     }
 
     private var playback: Playback = Playback.Idle
+    internal val playbackVisit: Any get() = playback
 
     private fun selectedThreadId(loaded: List<AssistantThread>): String {
         val selected = persistence.selectedThreadId
@@ -954,15 +955,26 @@ class AssistantStore(
         return true
     }
 
+    // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+    internal fun leaveVoiceScreen(allowHandoff: Boolean, onReplySpoken: () -> Unit): AssistantVoiceHandoff? {
+        if (!_uiState.value.isVoiceSheetOpen && activeSession === transport.ownerSession.value &&
+            voiceBridge.hasMicPermission()
+        ) return null
+        if (allowHandoff) handOffVoice(onReplySpoken)?.let { return it }
+        closeVoiceSheet()
+        return null
+    }
+
     /**
      * Ends this app's voice session so Ask Alpha can continue it. A reply still being thought about or spoken is
      * still spoken here, and [onReplySpoken] runs once it has been; otherwise the session is handed over at once.
      */
     fun handOffVoice(onReplySpoken: () -> Unit): AssistantVoiceHandoff? {
         val state = _uiState.value
-        if (!state.isVoiceSheetOpen || state.isVoiceMicMuted || !voiceAllowed()) return null
+        if (!state.isVoiceSheetOpen || state.isVoiceMicMuted || !voiceAllowed() || !voiceBridge.hasMicPermission()) return null
         val replyPending = state.isSending || state.voicePhase == VoiceUiPhase.SPEAKING
-        if (!replyPending && state.voiceMode != VoiceCaptureMode.LISTENING_SPEECH_API) return null
+        val queued = state.voiceMode == VoiceCaptureMode.PREPARING && voiceBridge.hasPendingCapture
+        if (!replyPending && !queued && state.voiceMode != VoiceCaptureMode.LISTENING_SPEECH_API) return null
         val waiting = state.copy(voiceInput = null, voicePhase = VoiceUiPhase.IDLE, voiceRmsLevel = 0f, isVoiceMicMuted = false)
         if (currentScreenState() !== state || !_uiState.compareAndSet(state, waiting)) return null
         handedOffReply = if (replyPending) onReplySpoken else null
@@ -1400,6 +1412,10 @@ class AssistantStore(
             onPartial = { markListening(it) },
             onFinal = received@{ finalText ->
                 if (!admitted()) return@received
+                if (!voiceBridge.hasMicPermission()) {
+                    retireVoice()
+                    return@received
+                }
                 val accepted = changeRecognizingInput(
                     visit,
                     { it.copy(mode = VoiceCaptureMode.IDLE, transcript = finalText) },

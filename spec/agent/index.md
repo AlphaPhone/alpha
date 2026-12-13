@@ -132,6 +132,18 @@ later activity may receive the same Android service, but it starts a
 new binding. A temporary service disconnect leaves Android free to
 reconnect the current binding.
 
+A failed binding can retry after 500, 1,500 and 4,500 milliseconds.
+Once those attempts run out, the owner can choose **Reconnect** in
+the visible, unlocked chat. This only restores the connection. It
+cannot replay a message, voice request or approval.
+
+Core shares a single outstanding wake check across status queries,
+subscriptions and requests that find the resident unavailable. A
+failed check frees the next attempt. A refused runtime inventory
+waits for an explicit restart, a changed owner or a replacement
+runtime. Temporary verification I/O failures use the same bounded
+restart delays as other recoverable starts.
+
 ```quint
 pure def overlayBindingCurrent(wanted: bool, active: int, callback: int): bool =
   wanted and active > 0 and callback == active
@@ -189,6 +201,12 @@ dialogue, draft values or instructions from the screen.
 When the owner names an available app to open on Home, or asks to
 press a visible control or fill a field unambiguously, the planner
 can require the corresponding offered tool for that request.
+After one matching screen proposal, the hosted planner can finish with
+only the pending status. The call and result must follow the current
+owner request, agree on their identifier and match the admitted operation.
+A preview awaiting the phone and a preview awaiting owner review are
+distinct. Neither proves execution. This reply needs no tool, earlier
+conversation, field value or screen text. The phone checks the outcome.
 On a phone whose Home supplies no control description, the on-device
 provider can still propose `VIEWS` for an exact request to open or show
 one app. Core leaves unrelated launcher text and links out of that request.
@@ -2053,7 +2071,10 @@ and shared control labels. A read-only Photos album can be identified as an
 open photo album using its fixed description. A native app can supply a
 fixed public heading for its current view and layer, including a nested
 picker such as **Priority** in Reminders, the **New list** editor or a
-notice such as **Contacts off**.
+notice such as **Contacts off**. In native Settings, Ask Alpha can name
+**Account**, **Passwords & autofill**, **System updates**, **AI engine & API keys**
+and **Device & privacy** from their fixed headings. The titles reveal no
+account details, keys, build information or privacy choices.
 The whole native heading must match the public title for that app and layer.
 A heading alone grants no actions. The same layer can have a different
 public title in the launcher. For example, Inbox calls its list **Inbox**

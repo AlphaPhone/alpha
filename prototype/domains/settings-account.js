@@ -1497,8 +1497,9 @@ function renderNativeSettings(S, ctx) {
     });
   } else if (page === "Play") {
     body = group([row("Install Play services", "os-owner-control", { disabled: true })]);
-  } else if (page === "LocalAI" || page === "Linux") {
-    body = group([row(page === "Linux" ? "Refresh status" : "Refresh local AI status", "os-status")])
+  } else if (["SystemUpdates", "LocalAI", "Linux"].includes(page)) {
+    const refresh = { SystemUpdates: "Refresh update status", Linux: "Refresh status", LocalAI: "Refresh local AI status" };
+    body = group([row(refresh[page], "os-status")])
       + ui.banner({ text: sys.statusChecked ? "No device connected to this prototype." : "Device status unavailable." });
   } else if (page === "Account" || page === "Passwords") {
     body = renderSettingsSubPage(S, ctx);

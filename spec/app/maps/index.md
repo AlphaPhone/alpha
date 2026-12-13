@@ -766,8 +766,14 @@ none; a saved place reads "Saved on this device", the phone's position
 card is handed on, and an arrival time only with a route, as the time of
 arrival. A place with a dialable number is called through the phone's
 dialer, on the build that has Phone: Phone opens with the number filled in
-and nothing dials until the owner does it there. Its number is copied only
-from a place that is not Google's. A place Google served is never shared.
+and nothing dials until the owner does it there. The card accepts one
+main line with 3 to 15 digits, an optional leading plus and ordinary
+spacing, parentheses, dots or hyphens. With an extension of 1 to 10 digits
+marked by ext, ext., x or ;ext=, it offers “Call main number” and sends
+only that line. Ambiguous numbers, post-dial instructions, control
+characters and fields over 96 characters offer no call. Copy keeps the
+listed number including its extension, only for places that are not
+Google's. A place Google served is never shared.
 The card's row holds Directions, Save, Share and Website, as v119's did
 (prototype/template.html:2459-2466): Share opens Alpha's share panel, which
 offers Email, the phone's share sheet (which, where the phone has none,

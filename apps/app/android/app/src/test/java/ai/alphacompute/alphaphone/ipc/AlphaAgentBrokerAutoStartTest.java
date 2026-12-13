@@ -253,18 +253,62 @@ public final class AlphaAgentBrokerAutoStartTest {
         assertEquals(1, startCalls.get());
     }
 
+    // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
     @Test
-    public void brokerTriggersResidentAgentStartOnStatusQueryAndSubscriptionWhenNotReady() throws Exception {
+    public void oneSlowWakeDoesNotExhaustRequestWorkersOrPreventAnotherAttempt() throws Exception {
+        var service = Robolectric.buildService(AlphaAgentBrokerService.class).get();
+        var closed = newClosedChannel();
+        service.setChannelSupplierForTest(() -> closed);
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var attempts = new AtomicInteger();
+        service.setEnsureAgentStartedForTest(() -> {
+            attempts.incrementAndGet();
+            started.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            throw new IllegalStateException("Start deferred");
+        });
+        try {
+            var first = turn(service, "first");
+            assertTrue(started.await(3, TimeUnit.SECONDS));
+            for (int poll = 0; poll < 160; poll++) service.statusAndEnsureStarted();
+            assertEquals("NotReady", turn(service, "during").get(3, TimeUnit.SECONDS));
+            assertEquals(1, attempts.get());
+            release.countDown();
+            assertEquals("NotReady", first.get(3, TimeUnit.SECONDS));
+            assertEquals("NotReady", turn(service, "retry").get(3, TimeUnit.SECONDS));
+            assertEquals(2, attempts.get());
+        } finally {
+            release.countDown();
+            service.onDestroy();
+        }
+    }
+
+    @Test
+    public void brokerTriggersResidentAgentStartOnStatusQueryWhenNotReady() throws Exception {
         AgentChannel closedChannel = newClosedChannel();
         AlphaAgentBrokerService service = Robolectric.buildService(AlphaAgentBrokerService.class).get();
         CountDownLatch statusStart = new CountDownLatch(1);
         service.setChannelSupplierForTest(() -> closedChannel);
         service.setEnsureAgentStartedForTest(statusStart::countDown);
+        try {
+            String statusJson = service.statusAndEnsureStarted();
+            assertTrue(statusJson.contains("state"));
+            assertTrue(statusStart.await(3, TimeUnit.SECONDS));
+        } finally {
+            service.onDestroy();
+        }
+    }
 
-        String statusJson = service.statusAndEnsureStarted();
-        assertTrue(statusJson.contains("state"));
-        assertTrue(statusStart.await(3, TimeUnit.SECONDS));
-
+    @Test
+    public void brokerTriggersResidentAgentStartOnStatusSubscriptionWhenNotReady() throws Exception {
+        AgentChannel closedChannel = newClosedChannel();
+        AlphaAgentBrokerService service = Robolectric.buildService(AlphaAgentBrokerService.class).get();
+        service.setChannelSupplierForTest(() -> closedChannel);
         CountDownLatch subStart = new CountDownLatch(1);
         CountDownLatch subEvent = new CountDownLatch(1);
         service.setEnsureAgentStartedForTest(subStart::countDown);
@@ -275,8 +319,12 @@ public final class AlphaAgentBrokerAutoStartTest {
 
             @Override public void onEnd(String subId, String kind, String failCode) {}
         };
-        service.subscribeStatusForTest("ai.alphacompute.native.signal:10", "sub-1", eventCb);
-        assertTrue(subEvent.await(3, TimeUnit.SECONDS));
-        assertTrue(subStart.await(3, TimeUnit.SECONDS));
+        try {
+            service.subscribeStatusForTest("ai.alphacompute.native.signal:10", "sub-1", eventCb);
+            assertTrue(subEvent.await(3, TimeUnit.SECONDS));
+            assertTrue(subStart.await(3, TimeUnit.SECONDS));
+        } finally {
+            service.onDestroy();
+        }
     }
 }

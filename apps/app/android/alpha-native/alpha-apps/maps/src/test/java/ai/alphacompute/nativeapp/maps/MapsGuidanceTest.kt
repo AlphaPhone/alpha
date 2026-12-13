@@ -348,6 +348,35 @@ class MapsGuidanceTest {
         assertFalse(store.beginNetworkLookup(shown))
     }
 
+    // spec/app/maps/index.md, "Losing the location ends what held it"
+    @Test
+    fun losingLocationForgetsAFixBehindCardsThatCannotRecenterTheMap() = runTest {
+        val centers = mutableListOf<GeoPoint?>()
+        val observer = object : MapsRemoteService by remote {
+            override suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome {
+                centers.add(near)
+                return remote.searchPlaces(query, near)
+            }
+        }
+        val maps = MapsStore(observer, elapsedMs = { now })
+        for (place in listOf(
+            MapPlace("one", "Park", point = end, providerId = "google"),
+            MapPlace("two", "Cafe", point = end, unverifiedReference = true),
+        )) {
+            maps.setLocationPermissionGranted(true)
+            maps.onUserLocationUpdated(start, 5f)
+            maps.recenterOnUserLocation()
+            maps.selectPlace(place)
+            assertEquals(start, maps.uiState.value.cameraCenter)
+            assertTrue(maps.uiState.value.cameraFromFix)
+            maps.setLocationPermissionGranted(false)
+            assertEquals(MapsUiState().cameraCenter, maps.uiState.value.cameraCenter)
+            maps.setActiveSheet(MapsSheet.NONE)
+            maps.submitSearch("Monument")
+            assertEquals(MapsUiState().cameraCenter, centers.last())
+        }
+    }
+
     @Test
     fun ageAndAccuracyBoundariesMatchTheGuidanceModel() {
         fun fix(age: Long, accuracy: Float = 50f) = MapsLocationFix(start, accuracy, false, now - age)

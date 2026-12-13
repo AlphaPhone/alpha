@@ -26,6 +26,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONException
+import org.json.JSONObject
 
 object MapsCloudContract {
     const val MAX_BYTES = 2 * 1024 * 1024
@@ -169,6 +171,12 @@ enum class MapsDataSource(val label: String) {
     DIRECT_GEODESIC("Offline Estimate"),
 }
 
+// spec/app/maps/index.md, "The place on the card is saved under a name, renamed under another, or forgotten"
+internal fun String.isGoogleProvider(): Boolean {
+    val key = trim().lowercase(Locale.ROOT).replace('_', '-').replace('.', '-')
+    return key == "google" || key.startsWith("google-") || key == "eliza-cloud-google" || key == "googlemaps" || key == "googleplaces"
+}
+
 data class MapPlace(
     val id: String,
     val name: String,
@@ -180,7 +188,11 @@ data class MapPlace(
     val website: String? = null,
     val openingHours: String? = null,
     val source: MapsDataSource = MapsDataSource.OPENSTREETMAP,
-)
+    val google: Boolean = providerId.isGoogleProvider(),
+    val unverifiedReference: Boolean = false,
+) {
+    internal val canKeepOrShare get() = !google && !unverifiedReference && providerId != "eliza-cloud"
+}
 
 data class RouteStep(
     val instruction: String,
@@ -197,6 +209,7 @@ data class RoutePlan(
     val steps: List<RouteStep>,
     val attribution: String,
     val source: MapsDataSource,
+    val google: Boolean = attribution.contains("Google Maps", ignoreCase = true),
 ) {
     val supportsGuidance = source != MapsDataSource.DIRECT_GEODESIC &&
         (source != MapsDataSource.OPENSTREETMAP || mode != TravelMode.TRANSIT) &&
@@ -437,39 +450,50 @@ object MapsJsonCodec {
         )
     }
 
+    private fun cloudObject(json: String): JSONObject? = try {
+        JSONObject(json)
+    } catch (_: JSONException) {
+        null
+    }
+
+    private fun JSONObject.text(key: String) = (opt(key) as? String)?.trim()?.takeIf { it.isNotEmpty() }
+    private fun JSONObject.number(key: String) = (opt(key) as? Number)?.toDouble()?.takeIf { it.isFinite() }
+    private fun JSONObject.googleData() = text("providerId").orEmpty().isGoogleProvider() ||
+        text("provider").orEmpty().isGoogleProvider() || text("attribution")?.contains("Google Maps", ignoreCase = true) == true
+
+    private fun JSONObject.point(): GeoPoint? {
+        val lat = number("latitude") ?: return null
+        val lng = number("longitude") ?: return null
+        return GeoPoint(lat, lng).takeIf { it.valid() }
+    }
+
     fun parseCloudSearchResponse(json: String): MapsSearchOutcome? {
-        val placesArray = extractArrayBlock(json, "places") ?: return null
-        val attribution = BinderJsonCodec.extractStringField(json, "attribution") ?: "Alpha Cloud Maps"
-        val defaultProvider = BinderJsonCodec.extractStringField(json, "providerId") ?: "alpha-cloud"
-        val items = splitTopLevelObjects(placesArray).mapNotNull { obj ->
-            val name = BinderJsonCodec.extractStringField(obj, "name") ?: return@mapNotNull null
-            val coordObj = extractObjectBlock(obj, "coordinate") ?: return@mapNotNull null
-            val lat = extractNumberField(coordObj, "latitude") ?: return@mapNotNull null
-            val lng = extractNumberField(coordObj, "longitude") ?: return@mapNotNull null
-            val point = GeoPoint(lat, lng).takeIf { it.valid() } ?: return@mapNotNull null
-            val id = BinderJsonCodec.extractStringField(obj, "id")
-                ?: "cloud-${lat.hashCode()}-${lng.hashCode()}"
-            val address = BinderJsonCodec.extractStringField(obj, "address").orEmpty()
-            val providerId = BinderJsonCodec.extractStringField(obj, "providerId") ?: defaultProvider
-            val categories = BinderJsonCodec.extractStringArrayField(obj, "categories")
+        val envelope = cloudObject(json) ?: return null
+        val rows = envelope.optJSONArray("places") ?: return null
+        val attribution = envelope.text("attribution") ?: "Alpha Cloud Maps"
+        val defaultProvider = envelope.text("providerId") ?: envelope.text("provider")
+        val google = envelope.googleData()
+        val items = (0 until rows.length()).mapNotNull { index ->
+            val row = rows.optJSONObject(index) ?: return@mapNotNull null
+            val name = row.text("name") ?: return@mapNotNull null
+            val point = row.optJSONObject("coordinate")?.point() ?: return@mapNotNull null
+            val provider = row.text("providerId") ?: row.text("provider") ?: defaultProvider
             MapPlace(
-                id = id,
+                id = row.text("id") ?: "cloud-${point.latitude.hashCode()}-${point.longitude.hashCode()}",
                 name = name,
-                address = address,
-                category = categories.firstOrNull().orEmpty(),
+                address = row.text("address").orEmpty(),
+                category = (row.optJSONArray("categories")?.opt(0) as? String).orEmpty(),
                 point = point,
-                providerId = providerId,
-                phone = BinderJsonCodec.extractStringField(obj, "phone"),
-                website = BinderJsonCodec.extractStringField(obj, "website"),
-                openingHours = BinderJsonCodec.extractStringField(obj, "openingHours"),
+                providerId = provider.orEmpty(),
+                phone = row.text("phone"),
+                website = row.text("website"),
+                openingHours = row.text("openingHours"),
                 source = MapsDataSource.ALPHA_CLOUD,
+                google = google || row.googleData(),
+                unverifiedReference = provider == null,
             )
         }
-        return MapsSearchOutcome(
-            places = items,
-            source = MapsDataSource.ALPHA_CLOUD,
-            attribution = attribution,
-        )
+        return MapsSearchOutcome(items, MapsDataSource.ALPHA_CLOUD, attribution)
     }
 
     fun parseNominatimSearchResponse(json: String, near: GeoPoint?): List<MapPlace> {
@@ -511,37 +535,26 @@ object MapsJsonCodec {
     }
 
     fun parseCloudRouteResponse(json: String, requestedMode: TravelMode): RoutePlan? {
-        val routesArray = extractArrayBlock(json, "routes") ?: return null
-        val firstRoute = splitTopLevelObjects(routesArray).firstOrNull() ?: return null
-        val distance = extractNumberField(firstRoute, "distanceMeters") ?: return null
-        val duration = extractNumberField(firstRoute, "durationSeconds") ?: return null
-        val attribution = BinderJsonCodec.extractStringField(firstRoute, "attribution")
-            ?: BinderJsonCodec.extractStringField(json, "attribution")
-            ?: "Alpha Cloud Maps"
-
-        val geomArray = extractArrayBlock(firstRoute, "geometry").orEmpty()
-        val geometry = splitTopLevelObjects(geomArray).mapNotNull { ptObj ->
-            val lat = extractNumberField(ptObj, "latitude") ?: return@mapNotNull null
-            val lng = extractNumberField(ptObj, "longitude") ?: return@mapNotNull null
-            GeoPoint(MapsProjection.clampLatitude(lat), MapsProjection.normalizeLongitude(lng))
-        }
+        val envelope = cloudObject(json) ?: return null
+        val firstRoute = envelope.optJSONArray("routes")?.optJSONObject(0) ?: return null
+        val distance = firstRoute.number("distanceMeters") ?: return null
+        val duration = firstRoute.number("durationSeconds") ?: return null
+        val attribution = firstRoute.text("attribution") ?: envelope.text("attribution") ?: "Alpha Cloud Maps"
+        val points = firstRoute.optJSONArray("geometry") ?: return null
+        val geometry = (0 until points.length()).map { points.optJSONObject(it)?.point() ?: return null }
         if (geometry.size < 2) return null
 
-        val stepsArray = extractArrayBlock(firstRoute, "steps").orEmpty()
-        val steps = splitTopLevelObjects(stepsArray).mapNotNull { stepObj ->
-            val instruction = BinderJsonCodec.extractStringField(stepObj, "instruction") ?: return@mapNotNull null
-            val coordObj = extractObjectBlock(stepObj, "coordinate")
-            val lat = coordObj?.let { extractNumberField(it, "latitude") } ?: geometry.first().latitude
-            val lng = coordObj?.let { extractNumberField(it, "longitude") } ?: geometry.first().longitude
-            val stepMeters = extractNumberField(stepObj, "distanceMeters") ?: 0.0
-            val maneuver = BinderJsonCodec.extractStringField(stepObj, "maneuver") ?: "straight"
-            RouteStep(
-                instruction = instruction,
-                maneuver = maneuver,
-                distanceMeters = stepMeters,
-                point = GeoPoint(MapsProjection.clampLatitude(lat), MapsProjection.normalizeLongitude(lng)),
-            )
-        }
+        val steps = firstRoute.optJSONArray("steps")?.let { rows ->
+            (0 until rows.length()).mapNotNull { index ->
+                val step = rows.optJSONObject(index) ?: return@mapNotNull null
+                RouteStep(
+                    instruction = step.text("instruction") ?: return@mapNotNull null,
+                    maneuver = step.text("maneuver") ?: "straight",
+                    distanceMeters = step.number("distanceMeters") ?: 0.0,
+                    point = step.optJSONObject("coordinate")?.point() ?: geometry.first(),
+                )
+            }
+        }.orEmpty()
 
         return RoutePlan(
             mode = requestedMode,
@@ -551,6 +564,7 @@ object MapsJsonCodec {
             steps = steps,
             attribution = attribution,
             source = MapsDataSource.ALPHA_CLOUD,
+            google = envelope.googleData() || firstRoute.googleData(),
         )
     }
 

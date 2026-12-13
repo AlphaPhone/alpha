@@ -25,7 +25,7 @@ import { navigated } from "../src/maps/relay.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
 import { cloudPlace, cloudRoute, gallery, harbour, move, speech } from "./fakes/maps.ts";
-import { scene } from "./fakes/scene.ts";
+import { alphaImage, scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import { submitTyped } from "./review-support.tsx";
 
@@ -816,6 +816,44 @@ describe("Maps in a browser", () => {
 
     // spec/app/maps/index.md, "A place outside every region the provider covers keeps its coordinates and says so"
     expect([document.body.textContent?.includes("Outside Test data coverage"), Boolean(button("Directions"))]).toEqual([true, true]);
+  });
+
+  it.each([
+    ["+1 (415) 555-0100", "+14155550100", "Call +1 (415) 555-0100"],
+    ["415-555-0100 ext. 23", "4155550100", "Call main number 4155550100"],
+    ["415-555-0100;ext=23", "4155550100", "Call main number 4155550100"],
+    ["415+5550100", "", ""],
+    ["415-555-0100,23", "", ""],
+    ["415-555-0100 or 555-0101", "", ""],
+  ])('Hands only the main number to Phone for %s (spec/app/maps/index.md, "Story: Search for a place")', async (phone, expected, label) => {
+    // spec/app/maps/index.md, "The card shares the place or the arrival time, opens its website, or opens it in the phone's maps app"
+    const world = alphaImage();
+    const cloudNumber = /^[+0-9() .-]{3,80}$/.test(phone);
+    world.maps.places = [cloudNumber ? { ...harbour, phone } : harbour];
+    const opened = vi.spyOn(globalThis, "open").mockReturnValue(null);
+    onTestFinished(() => { opened.mockRestore(); });
+    const { alpha, runtime } = await openMaps(world, (s) => s.link.provider !== 0 && s.dialer);
+    await searchFor(alpha, runtime, "harbour");
+    await press("Harbour Cafe");
+    await until(alpha, runtime, Screen, (s) => s.place !== 0 && s.details.status === "Loaded");
+    const place = (await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).place;
+    const store = runtime.runSync(Atlas);
+    const spot = store.spot(place);
+    if (spot === undefined) throw new Error("expected the selected place");
+    if (!cloudNumber) await drawn(() => { store.numberOf({ ...spot, phone }); });
+    expect(store.spot(place)?.phone).toBe(phone);
+    expect(document.body.textContent).toContain(phone);
+    expect(opened).not.toHaveBeenCalled();
+    if (expected === "") {
+      expect(button(/^Call /)).toBeUndefined();
+      await act(async () => { await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.send({ type: "handOn", kind: "Call" }))); });
+      await later(alpha, 10);
+      expect(opened).not.toHaveBeenCalled();
+      return;
+    }
+    await press(label);
+    await drawn(() => vi.waitFor(() => expect(opened).toHaveBeenCalledTimes(1)));
+    expect(opened).toHaveBeenCalledWith("tel:" + expected, "_blank", "noopener,noreferrer");
   });
 
   it("Search as I type, start from a place by its name and swap the ends (spec/app/maps/index.md, \"Story: Search for a place\"; spec/app/maps/index.md, \"Story: Get directions\")", async () => {

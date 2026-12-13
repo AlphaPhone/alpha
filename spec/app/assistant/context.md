@@ -792,9 +792,12 @@ links as navigation buttons. The visible **Resident Agent** card opens the
 same Local AI page through its own named control. A hub press confirms
 when the exact destination it opened has drawn and is in front. Each
 subpage offers Back once it is visible. Account, AI engine & API keys,
-Passwords & autofill, System updates and Device & privacy report only
-their fixed heading and Back. They share no account details, credentials,
-update activity or privacy settings.
+Passwords & autofill and Device & privacy report only their fixed heading
+and Back. They share no account details, credentials or privacy settings.
+System updates offers Back and the fully visible, enabled **Refresh update status**
+button. Refresh reads local and Core status. It confirms only when that read
+succeeds and the same visit draws its result. No update details, update check,
+installation or restart controls are shared. A reboot dialog covers the page.
 The Local AI and Linux Terminal pages report their headings. With the
 Local AI status connection ready, Ask Alpha can press the fully visible
 **Refresh local AI status** button. It confirms when the same page reflects
@@ -925,6 +928,10 @@ In Sort and filter, Ask Alpha can tell which sort and priority are
 selected in the current menu. Both the launcher and the native app
 keep those choices in the description. A question about the selection
 leaves the menu and reminders unchanged.
+In a native reminder's List picker, **Select list in position N** uses the
+fully visible row's position in the displayed order. After review it
+selects that list on the same draft without sharing names or identifiers
+or saving the reminder. A change of order or visit cancels the offer.
 Reminders can open a new-list draft and fill its name or choose its color or icon.
 Creating or saving the list is consequential.
 In the native app only the new list's name is editable by Ask Alpha.

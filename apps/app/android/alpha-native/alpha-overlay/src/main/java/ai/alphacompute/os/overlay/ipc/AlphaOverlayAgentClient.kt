@@ -136,6 +136,8 @@ class AlphaOverlayAgentClient internal constructor(
 
     private val _connected = MutableStateFlow(false)
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
+    private val _canReconnect = MutableStateFlow(false)
+    internal val canReconnect = _canReconnect.asStateFlow()
 
     private inner class BrokerConnection : ServiceConnection {
         var ready = CompletableDeferred<IBinder?>()
@@ -215,10 +217,15 @@ class AlphaOverlayAgentClient internal constructor(
         retryJob?.cancel()
         retryJob = null
         retryCount = 0
+        _canReconnect.value = false
     }
 
     private fun scheduleRebindLocked() {
-        if (!wantsBinding || retryJob != null || retryCount >= REBIND_DELAYS_MS.size) return
+        if (!wantsBinding || retryJob != null) return
+        if (retryCount >= REBIND_DELAYS_MS.size) {
+            _canReconnect.value = true
+            return
+        }
         val backoff = REBIND_DELAYS_MS[retryCount++]
         retryJob = recoveryScope.launch {
             waitForRebind(backoff)
@@ -255,6 +262,7 @@ class AlphaOverlayAgentClient internal constructor(
     }
 
     private fun bindLocked(): Boolean {
+        _canReconnect.value = false
         val attempt = BrokerConnection()
         connection = attempt
         val accepted = try {
@@ -273,6 +281,15 @@ class AlphaOverlayAgentClient internal constructor(
             if (remoteBroker?.isBinderAlive == false) releaseBindingLocked()
             if (connection != null || retryJob != null) return _connected.value
             return bindLocked()
+        }
+    }
+
+    // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
+    internal fun reconnect() {
+        synchronized(bindLock) {
+            if (!wantsBinding || !_canReconnect.value || remoteBroker != null || retryJob != null) return
+            releaseBindingLocked()
+            bindLocked()
         }
     }
 

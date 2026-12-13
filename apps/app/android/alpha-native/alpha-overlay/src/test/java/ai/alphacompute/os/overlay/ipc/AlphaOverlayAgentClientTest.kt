@@ -917,6 +917,41 @@ class AlphaOverlayAgentClientTest {
         client.unbind()
     }
 
+    // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
+    @Test
+    fun manualReconnectGetsOneBindAfterExhaustionAndDoesNotRepeatAnAction() = runBlocking {
+        val waits = mutableListOf<Long>()
+        val transport = FakeTransport(
+            onBind = { connection, attempt ->
+                if (attempt == 6) connection.onServiceConnected(null, FakeBinder())
+                attempt == 6
+            },
+            onRequest = { _, _, _ -> error("Reconnect cannot send anything") },
+        )
+        val client = AlphaOverlayAgentClient(null, transport, recoveryScope = this, waitForRebind = { waits.add(it) })
+        assertFalse(client.bind())
+        assertFalse(client.canReconnect.value)
+        client.reconnect()
+        assertEquals(1, transport.bindCalls.get())
+        repeat(5) { yield() }
+        assertTrue(client.canReconnect.value)
+        assertEquals(4, transport.bindCalls.get())
+        client.reconnect()
+        repeat(5) { yield() }
+        assertEquals(5, transport.bindCalls.get())
+        assertTrue(client.canReconnect.value)
+        client.reconnect()
+        assertTrue(client.connected.value)
+        assertFalse(client.canReconnect.value)
+        client.reconnect()
+        client.pauseRecovery()
+        client.reconnect()
+        client.unbind()
+        client.reconnect()
+        assertEquals(6, transport.bindCalls.get())
+        assertEquals(listOf(500L, 1_500L, 4_500L), waits)
+    }
+
     // spec/app/assistant/chats.md, "The conversation showing, and the one a fork came from, are remembered through a restart and read again"
     @Test
     fun stopOrUnbindCancelsPendingRetryEvenIfAnOldCallbackArrives() = runBlocking {

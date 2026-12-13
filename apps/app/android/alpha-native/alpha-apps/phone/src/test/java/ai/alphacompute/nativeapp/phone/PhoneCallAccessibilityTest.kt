@@ -130,6 +130,35 @@ class PhoneCallAccessibilityTest {
         return controls
     }
 
+    // spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises"
+    @Test
+    @Config(qualifiers = "w640dp-h320dp-land-mdpi")
+    fun landscapeCanScrollTheCallButtonAndLastKeypadRowAboveAskAlpha() {
+        state.value = PhoneUiState(selectedTab = PhoneTab.KEYPAD, dialInput = "2")
+        screen(640, 320) { _, frame ->
+            val panel = frame().single {
+                it.boundsInRoot.width > 320f && it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null
+            }
+            val range = panel.config[SemanticsProperties.VerticalScrollAxisRange]
+            assertTrue(range.maxValue() > 0f)
+            assertTrue(panel.config[SemanticsActions.ScrollBy].action!!.invoke(0f, range.maxValue()))
+            frame()
+            val shown = frame()
+            val call = controls(shown, "Place call").getValue("Place call")
+            val row = shown.filter { node ->
+                node.config.getOrNull(SemanticsProperties.Role) == Role.Button &&
+                    node.config.getOrNull(SemanticsProperties.Text)?.any { it.text in listOf("*", "0", "#") } == true
+            }
+            assertEquals(3, row.size)
+            for (key in row) {
+                val box = key.touchBoundsInRoot
+                assertTrue(box.toString(), box.width >= 48 && box.height >= 48 && box.bottom <= dockTop)
+                assertFalse(call.touchBoundsInRoot.overlaps(box))
+            }
+            assertTrue(actions.isEmpty())
+        }
+    }
+
     // spec/app/phone/index.md, "Story: Know when a call is live"
     @Test
     @Config(qualifiers = "w640dp-h320dp-land-mdpi")
