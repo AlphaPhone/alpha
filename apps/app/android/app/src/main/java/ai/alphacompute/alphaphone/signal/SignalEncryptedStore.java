@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -742,6 +743,15 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     ) {
         synchronized (lock) {
             String resolvedChatId = chatId.trim();
+            // A linked contact may still own a number-keyed thread. Reuse only an established, unique ACI.
+            String aci = contactAci(chatAci);
+            if ("direct".equals(chatType) && aci != null && aci.equals(contactAci(resolvedChatId)) &&
+                !chats.containsKey(resolvedChatId)) {
+                Map<String, String> addresses = new LinkedHashMap<>();
+                for (ChatRecord row : chats.values()) indexChat(addresses, row);
+                String key = contactChatId(addresses, aci, chatNumber == null || chatNumber.isBlank() ? null : chatNumber);
+                if (key != null && key.equals(addresses.get(aci))) resolvedChatId = key;
+            }
             String resolvedMsgId = (messageId == null || messageId.isBlank())
                 ? "msg-" + UUID.randomUUID()
                 : messageId.trim();
@@ -1139,6 +1149,49 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
     }
 
+    private static final Pattern BARE_ACI = Pattern.compile(
+        "(?i)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}");
+    private static final Pattern E164 = Pattern.compile("[+][1-9][0-9]{6,14}");
+
+    private static String contactAci(String value) {
+        String bare = normalizeBareAci(value);
+        if (bare == null || !BARE_ACI.matcher(bare).matches() ||
+            "00000000-0000-0000-0000-000000000000".equals(bare)) return null;
+        return bare.toLowerCase(Locale.ROOT);
+    }
+
+    /** Empty means conflicting owners. Never choose the first row, a display name or a phone suffix. */
+    private static void bindAddress(Map<String, String> index, String address, String owner) {
+        if (address != null) index.merge(address, owner, (first, next) -> first.equals(next) ? first : "");
+    }
+
+    private static void indexChat(Map<String, String> index, ChatRecord chat) {
+        bindAddress(index, contactAci(chat.id()), chat.id());
+        bindAddress(index, contactAci(chat.aci()), chat.id());
+        if (E164.matcher(chat.id()).matches()) bindAddress(index, chat.id(), chat.id());
+        if (chat.number() != null && E164.matcher(chat.number()).matches()) bindAddress(index, chat.number(), chat.id());
+    }
+
+    private String contactChatId(Map<String, String> index, String aci, String number) {
+        String byAci = aci == null ? null : index.get(aci);
+        String byNumber = number == null ? null : index.get(number);
+        if ("".equals(byAci) || "".equals(byNumber) ||
+            (byAci != null && byNumber != null && !byAci.equals(byNumber))) return null;
+        String key = byAci != null ? byAci : byNumber;
+        if (key == null) return aci != null ? aci : number;
+        ChatRecord prior = chats.get(key);
+        if (prior == null || !"direct".equals(prior.type())) return null;
+        if (prior.aci() != null && !prior.aci().isBlank() &&
+            (aci == null || !aci.equals(contactAci(prior.aci())))) return null;
+        String idAci = contactAci(key);
+        if (idAci != null && !idAci.equals(aci)) return null;
+        if (number != null && prior.number() != null && !prior.number().isBlank() && !number.equals(prior.number())) return null;
+        if (number != null && E164.matcher(key).matches() && !number.equals(key)) return null;
+        // Only upgrade an unbound row stored under that exact phone number.
+        if (byAci == null && !key.equals(number)) return null;
+        return key;
+    }
+
     /**
      * Upserts a bounded batch of contacts received from a {@code SyncMessage.Contacts} stream in a single
      * atomic encrypted-store write, enriching existing direct chats and inserting only contacts the primary
@@ -1149,33 +1202,39 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         if (contacts == null || contacts.isEmpty() || maxContacts <= 0) return 0;
         synchronized (lock) {
             if (!matchesLinkedDevice(expected)) return 0;
-            String cleanSelfAci = normalizeBareAci(expected.aci());
+            String cleanSelfAci = contactAci(expected.aci());
+            Map<String, String> addresses = new LinkedHashMap<>();
+            for (ChatRecord row : chats.values()) indexChat(addresses, row);
+            int count = Math.min(maxContacts, contacts.size());
+            Map<String, String> pairs = new LinkedHashMap<>();
+            for (int i = 0; i < count; i++) {
+                var contact = contacts.get(i);
+                if (contact == null || contact.number() == null) continue;
+                String aci = contactAci(contact.aci());
+                String number = contact.number().trim();
+                if (aci != null && E164.matcher(number).matches()) {
+                    bindAddress(pairs, number, aci);
+                    bindAddress(pairs, aci, number);
+                }
+            }
             Map<String, ChatRecord> originals = new LinkedHashMap<>();
             Map<String, SignalThumbnail> images = new LinkedHashMap<>();
-            for (int index = 0; index < Math.min(maxContacts, contacts.size()); index++) {
+            for (int index = 0; index < count; index++) {
                 SignalProtoWire.ContactDetails contact = contacts.get(index);
                 if (contact == null) continue;
-                String cleanAci = normalizeBareAci(contact.aci());
+                String cleanAci = contactAci(contact.aci());
+                if (cleanAci == null && contact.aci() != null && !contact.aci().isBlank()) continue;
                 String cleanNumber = contact.number() == null ? null : contact.number().trim();
                 if (cleanNumber != null && cleanNumber.isEmpty()) cleanNumber = null;
-                String cleanName = contact.name() == null ? null : contact.name().trim();
-                if (cleanName != null && cleanName.isEmpty()) cleanName = null;
-
-                String chatId = cleanAci != null ? cleanAci : cleanNumber;
-                if (chatId == null) continue;
-
+                if (cleanNumber != null && !E164.matcher(cleanNumber).matches()) continue;
+                if ("".equals(pairs.get(cleanAci)) || "".equals(pairs.get(cleanNumber))) continue;
+                String chatId = contactChatId(addresses, cleanAci, cleanNumber);
+                if (chatId == null || originals.containsKey(chatId)) continue;
                 ChatRecord prior = chats.get(chatId);
-                if (prior == null && cleanNumber != null && cleanAci != null) {
-                    ChatRecord byNumber = chats.get(cleanNumber);
-                    if (byNumber != null && !"group".equals(byNumber.type())) {
-                        prior = byNumber;
-                        chatId = byNumber.id();
-                    }
-                }
-                if (originals.containsKey(chatId) || (prior != null && !"direct".equals(prior.type()))) continue;
                 if (prior == null && !contact.hasInboxPosition() && !contact.archived()) continue;
-                if (prior != null && cleanAci != null && prior.aci() != null && !prior.aci().isBlank()
-                    && !cleanAci.equalsIgnoreCase(prior.aci())) continue;
+                String cleanName = contact.name() == null ? null : contact.name().trim();
+                if (isRawIdentifierTitle(cleanName, chatId, prior == null ? null : prior.aci(),
+                    prior == null ? null : prior.number(), cleanAci, cleanNumber, null)) cleanName = null;
 
                 boolean isSelf = cleanSelfAci != null && cleanAci != null && cleanSelfAci.equalsIgnoreCase(cleanAci);
                 String finalNumber = cleanNumber != null ? cleanNumber : (prior != null ? prior.number() : null);
@@ -1226,6 +1285,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 );
                 originals.put(chatId, prior);
                 chats.put(chatId, next);
+                indexChat(addresses, next);
                 images.put(chatId, contact.thumbnail());
             }
             return commitSyncedChats(originals, images, "contacts_synced");
@@ -1348,6 +1408,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         if (candidate == null) return true;
         String trimmed = candidate.trim();
         if (trimmed.isEmpty()) return true;
+        if (contactAci(trimmed) != null || E164.matcher(trimmed).matches()) return true;
         if (chatId != null && trimmed.equalsIgnoreCase(chatId.trim())) return true;
         if (priorAci != null && trimmed.equalsIgnoreCase(priorAci.trim())) return true;
         if (priorNumber != null && trimmed.equals(priorNumber.trim())) return true;

@@ -2007,7 +2007,8 @@ class SignalStore(
                 compareByDescending<SignalChat> { it.pinned }
                     .thenByDescending { it.lastMessageAt ?: 0L }
                     .thenByDescending { it.unreadCount > 0 }
-                    .thenBy { it.title.lowercase(Locale.ROOT) },
+                    // The linked phone supplied inbox order for rows without local message history.
+                    .thenBy { if ((it.lastMessageAt ?: 0L) == 0L) "" else it.title.lowercase(Locale.ROOT) },
             )
 
         fun isSensitiveThread(chatId: String, messages: List<SignalMessage>): Boolean =

@@ -31,6 +31,17 @@ import org.junit.Test
 
 class SignalAppTest {
     @Test
+    fun unmessagedChatsKeepThePhoneInboxOrderWhilePinsAndNewerMessagesStayFirst() {
+        val first = SignalChat(id = "first", type = "direct", title = "Zulu")
+        val second = first.copy(id = "second", title = "Alpha", lastMessageAt = 0L)
+        val recent = first.copy(id = "recent", lastMessageAt = 20L)
+        val pinned = first.copy(id = "pin", pinned = true)
+        val rows = listOf(first, recent, pinned, second)
+        assertEquals(listOf("pin", "recent", "first", "second"), SignalStore.sortChats(rows).map { it.id })
+        assertEquals(listOf("second", "first"), SignalStore.sortChats(listOf(second, first)).map { it.id })
+    }
+
+    @Test
     fun unnamedPeopleUseOnlyAnExactUnambiguousContactAndKeepTheOriginalRoutingIdentity() {
         val id = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb"
         val phone = "+14155550101"

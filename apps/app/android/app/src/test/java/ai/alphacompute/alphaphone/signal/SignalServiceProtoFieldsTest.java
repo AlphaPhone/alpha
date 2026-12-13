@@ -256,6 +256,91 @@ public class SignalServiceProtoFieldsTest {
     }
 
     @Test
+    public void aBoundNumberKeepsItsThreadAndNameAcrossAciOnlyRefreshesAndMessages() throws Exception {
+        Path dir = Files.createTempDirectory("signal-contact-address");
+        try {
+            Path file = dir.resolve("store.enc");
+            var cipher = SignalEncryptedStore.aesGcmCipher(new byte[32]);
+            var store = new SignalEncryptedStore(file, cipher);
+            var account = new SignalEncryptedStore.AccountState(
+                UUID.randomUUID().toString(), null, null, 2, "Fixture", "fixture", null, 1, 2, "YWJj", null, 1L);
+            store.saveAccount(account);
+            String phone = "+14155550101";
+            String aci = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb";
+            String alias = "ACI:" + aci.toUpperCase(java.util.Locale.ROOT);
+            store.recordMessage(phone, "direct", "River", phone, null, "m1", phone, "River",
+                "inbound", "First", 1000L, false);
+            assertEquals(1, store.upsertSyncedContacts(account, List.of(
+                new SignalProtoWire.ContactDetails(alias, phone, null, 0, false, 0, false)), 1));
+            assertEquals(aci, store.findChat(phone).aci());
+            store = new SignalEncryptedStore(file, cipher);
+            for (String placeholder : List.of(aci, alias, phone)) {
+                assertEquals(1, store.upsertSyncedContacts(account, List.of(
+                    new SignalProtoWire.ContactDetails(alias, null, placeholder, 0, false, 0, false)), 1));
+                assertEquals(1, store.listChats(10).size());
+                assertEquals("River", store.findChat(phone).title());
+                assertEquals(phone, store.findChat(aci).id());
+            }
+            store.recordMessage(aci, "direct", aci, null, aci, "m2", aci, aci,
+                "inbound", "Second", 2000L, false);
+            assertEquals(1, store.listChats(10).size());
+            assertEquals(2, store.listMessages(phone, 10, 0).size());
+            assertEquals("River", store.findChat(phone).title());
+            assertEquals(1, store.upsertSyncedContacts(account, List.of(
+                new SignalProtoWire.ContactDetails(aci, null, "River Lane", 0, false)), 1));
+            assertEquals("River Lane", store.findChat(phone).title());
+            assertEquals(2, store.findChat(phone).unreadCount());
+        } finally {
+            deleteRecursively(dir);
+        }
+    }
+
+    @Test
+    public void ambiguousOrConflictingDirectIdentifiersCannotRelabelAnotherChat() throws Exception {
+        Path dir = Files.createTempDirectory("signal-contact-conflict");
+        try {
+            var store = new SignalEncryptedStore(dir.resolve("store.enc"), SignalEncryptedStore.aesGcmCipher(new byte[32]));
+            var account = new SignalEncryptedStore.AccountState(
+                UUID.randomUUID().toString(), null, null, 2, "Fixture", "fixture", null, 1, 2, "YWJj", null, 1L);
+            store.saveAccount(account);
+            String one = "+14155550101";
+            String two = "+14155550102";
+            String first = UUID.randomUUID().toString();
+            String other = UUID.randomUUID().toString();
+            store.recordMessage(one, "direct", "First", one, first, "m1", one, "First", "inbound", "One", 1L, false);
+            store.recordMessage(two, "direct", "Other", two, other, "m2", two, "Other", "inbound", "Two", 2L, false);
+            for (var update : List.of(
+                new SignalProtoWire.ContactDetails(first, two, "Wrong", 0, false, 1, false),
+                new SignalProtoWire.ContactDetails(UUID.randomUUID().toString(), one, "Wrong", 0, false, 1, false),
+                new SignalProtoWire.ContactDetails("PNI:" + first, one, "Wrong", 0, false, 1, false),
+                new SignalProtoWire.ContactDetails(null, one, "Wrong", 0, false, 1, false)
+            )) {
+                assertEquals(0, store.upsertSyncedContacts(account, List.of(update), 1));
+            }
+            assertEquals(2, store.listChats(10).size());
+            assertEquals("First", store.findChat(one).title());
+            assertEquals("Other", store.findChat(two).title());
+            String third = "+14155550103";
+            assertEquals(0, store.upsertSyncedContacts(account, List.of(
+                new SignalProtoWire.ContactDetails(first, third, "Wrong", 0, false, 1, false),
+                new SignalProtoWire.ContactDetails(other, third, "Wrong", 0, false, 1, false)), 2));
+            store.recordMessage(third, "direct", "Third", third, "aci:" + first, "m3", third, "Third",
+                "inbound", "Three", 3L, false);
+            assertEquals(0, store.upsertSyncedContacts(account, List.of(
+                new SignalProtoWire.ContactDetails(first, null, "Ambiguous", 0, false, 0, false)), 1));
+            assertEquals(3, store.listChats(10).size());
+            assertEquals("Third", store.findChat(third).title());
+            String group = UUID.randomUUID().toString();
+            store.upsertGroup(group, "Book club", List.of(), List.of(), 0, false, null);
+            assertEquals(0, store.upsertSyncedContacts(account, List.of(
+                new SignalProtoWire.ContactDetails(group, null, "Wrong", 0, false, 1, false)), 1));
+            assertEquals("Book club", store.findChat(group).title());
+        } finally {
+            deleteRecursively(dir);
+        }
+    }
+
+    @Test
     public void decodeSyncContactsBlobAndIngestBoundedContactDetailsStream() throws Exception {
         UUID selfUuid = UUID.fromString("eeeeeeee-1111-4222-8333-ffffffffffff");
         UUID aliceUuid = UUID.fromString("aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb");
