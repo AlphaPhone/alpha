@@ -474,13 +474,7 @@ class ClockAlarmReceiver : BroadcastReceiver() {
         val scheduler = AndroidClockAlertScheduler(context, owner)
         try {
             if (itemId == null) {
-                rescheduleAll(
-                    persistence,
-                    scheduler,
-                    clockChanged = action == Intent.ACTION_TIME_CHANGED || action == Intent.ACTION_TIMEZONE_CHANGED,
-                    reboot = action == Intent.ACTION_BOOT_COMPLETED,
-                    restoreRingingTimers = action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED,
-                )
+                rescheduleAll(persistence, scheduler, action)
                 return
             }
             val id = itemId
@@ -551,27 +545,28 @@ class ClockAlarmReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun rescheduleAll(
+    // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
+    internal fun rescheduleAll(
         persistence: ClockPersistence,
         scheduler: ClockAlertScheduler,
-        clockChanged: Boolean,
-        reboot: Boolean,
-        restoreRingingTimers: Boolean,
+        action: String,
+        now: Long = System.currentTimeMillis(),
+        zone: ZoneId = ZoneId.systemDefault(),
     ) {
-        val now = System.currentTimeMillis()
-        val zone = ZoneId.systemDefault()
+        val clockChanged = action == Intent.ACTION_TIME_CHANGED || action == Intent.ACTION_TIMEZONE_CHANGED
+        val restoreRinging = action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED
         for (alarm in persistence.loadAlarmsInZone(now, zone, scheduler)) {
             if (!alarm.enabled) continue
             val snooze = if (clockChanged) persistence.loadMeta(snoozeKey(alarm.id))?.toLongOrNull() else null
-            val updated = restoreAlarm(alarm, now, zone, clockChanged, snooze, reboot)
+            val updated = restoreAlarm(alarm, now, zone, clockChanged, snooze, restoreRinging)
             if (updated != alarm) persistence.upsertAlarm(updated)
             if (!updated.enabled || (alarm.isRinging && !updated.isRinging)) scheduler.cancelAlarm(updated.id)
             if (updated.enabled) scheduler.scheduleAlarm(updated)
         }
         for (timer in persistence.loadTimers()) {
-            val current = if (restoreRingingTimers && timer.status == TimerStatus.RINGING) timer.at(now) else timer
+            val current = if (restoreRinging && timer.status == TimerStatus.RINGING) timer.at(now) else timer
             if (current != timer) persistence.upsertTimer(current)
-            if (shouldScheduleTimer(current, restoreRingingTimers)) scheduler.scheduleTimer(current)
+            if (shouldScheduleTimer(current, restoreRinging)) scheduler.scheduleTimer(current)
         }
     }
 
@@ -653,11 +648,11 @@ class ClockAlarmReceiver : BroadcastReceiver() {
             zone: ZoneId,
             clockChanged: Boolean,
             snooze: Long?,
-            reboot: Boolean = false,
+            restoreRinging: Boolean = false,
         ): AlarmRecord {
             if (!alarm.enabled) return alarm
             if (alarm.timedOutAt(now)) return alarm.finishOccurrence(now, zone, missed = true)
-            if (alarm.isRinging && !reboot) return alarm
+            if (alarm.isRinging && !restoreRinging) return alarm
             if (alarm.nextTriggerEpochMs in 1L..now) return alarm.copy(isRinging = false)
             if (alarm.isRinging) return alarm.finishOccurrence(now, zone, missed = true)
             if (alarm.nextTriggerEpochMs > now && (!clockChanged || alarm.nextTriggerEpochMs == snooze)) return alarm
