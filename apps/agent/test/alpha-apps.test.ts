@@ -2859,6 +2859,16 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             text: "[answer] Sort and filter is open in Reminders. I can see Due date, Title (selected), All priorities, and High priority (selected).", toolCalls: [],
           });
         }
+        for (const reminderMenu of [sorting, nativeSorting, { ...nativeSorting, reading: { layer: "reminders-sort-filter", text: "Sort and filter" } }]) {
+          expect(await ask("Which menu is open?", reminderMenu)).toMatchObject({ text: "[answer] Sort and filter is open.", toolCalls: [] });
+          const hosted = await ask("Which menu is open?", { ...reminderMenu, hosted: true, hostScreen: 'view: reminders\n- option "High priority"' });
+          expect(hosted).toMatchObject({ toolChoice: "none", tools: [] });
+          expect(JSON.stringify(hosted)).toContain("Sort and filter is open.");
+          expect(JSON.stringify(hosted)).not.toMatch(/Private search|High priority/u);
+        }
+        expect(await ask("Which menu is open?", { ...nativeSorting, reading: {
+          layer: "reminders-filters", text: "Sort and filter\nPrivate list",
+        } })).toMatchObject({ text: "[answer] The current view is Reminders. The menu title is unavailable.", toolCalls: [] });
         expect(await ask(whichOptions, { ...nativeSorting, reading: { ...nativeSorting.reading, truncated: true } })).toMatchObject({
           text: "[answer] Option “Title” (selected). Option “High priority” (selected). The screen description is partial.", toolCalls: [],
         });
@@ -3081,6 +3091,21 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           view: "reminders", reading: { layer: "reminders-editor-priority", text: "Priority" },
           displayed: [{ role: "button", label: "High" }],
         })).toMatchObject({ text: "[answer] Priority is open in Reminders.", toolCalls: [] });
+        for (const [view, layer, text, label, expected] of [
+          ["clock", "clock-timers", "Timers", "Pause", "Timers is open in Clock."],
+          ["messages", "messages-search", "Search conversations", "Clear search", "Search conversations is open in Messages."],
+          ["files", "files-preview-audio", "Audio preview", "Pause audio", "Audio preview is open in Files."],
+          ["photos", "photos-camera-video", "Camera video", "Play video", "Camera video is open in Photos."],
+          ["notes", "notes-link-remove-review", "Remove web source?", "Cancel", "“Remove web source?” is open in Notes."],
+          ["workflows", "workflows-add-more", "Add to Workflows", "Clock alarms", "Add to Workflows is open in Workflows."],
+        ] as const) {
+          const current = { view, displayed: [{ role: "button", label }] } as const;
+          expect(await ask("Which panel is open?", { ...current, reading: { layer, text } }))
+            .toMatchObject({ text: "[answer] " + expected, toolCalls: [] });
+          const extra = await ask("Which panel is open?", { ...current, reading: { layer, text: text + "\nPrivate detail" } });
+          expect(extra).toMatchObject({ text: expect.stringContaining("The current view is "), toolCalls: [] });
+          expect(JSON.stringify(selections.at(-1)?.messages)).not.toContain("Private detail");
+        }
         const settings = { view: "settings", displayed: [{ role: "button", label: "Back" }] } as const;
         for (const [layer, text] of [
           ["settings-os-account", "Account"],
