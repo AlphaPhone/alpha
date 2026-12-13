@@ -33,12 +33,28 @@ class CalendarLogicTest {
     private val fixedToday: LocalDate = LocalDate.of(2026, 12, 8)
 
     // spec/app/calendar/index.md, "Story: See reminders among my events"
+    // spec/app/calendar/presentation.md, "Schedule shows upcoming events and reminders through the end of next month"
+    @Test fun scheduleIncludesTheNamedLastDayButNoDayOfTheFollowingMonth() {
+        for ((start, last) in listOf(
+            LocalDate.of(2027, 1, 31) to LocalDate.of(2027, 2, 28),
+            LocalDate.of(2028, 1, 1) to LocalDate.of(2028, 2, 29),
+            LocalDate.of(2028, 12, 1) to LocalDate.of(2029, 1, 31),
+            LocalDate.of(9999, 12, 1) to LocalDate.of(9999, 12, 31),
+        )) {
+            assertEquals(last, CalendarDateMath.scheduleLast(start))
+            val row = CalendarReminder("one", "Call", last, 1439, revision = 1)
+            val later = row.copy(id = "other", dueDate = last.plusDays(1))
+            val groups = CalendarDateMath.schedule(emptyList(), listOf(later, row), start, utc)
+            assertEquals(listOf(last to listOf(row)), groups)
+        }
+    }
+
     @Test
     fun aDatedReminderSharesTheTimelineButNeverAnEventOrStorageIdentity() = runTest {
         val due = CalendarReminder("same", "Private call", fixedToday, 575, revision = 4)
         val morning = due.copy(id = "untimed", dueMinute = null)
         val future = due.copy(id = "tomorrow", dueDate = fixedToday.plusDays(1))
-        val after = due.copy(id = "after", dueDate = fixedToday.plusDays(30))
+        val after = due.copy(id = "after", dueDate = CalendarDateMath.scheduleLast(fixedToday))
         val start = fixedToday.atTime(9, 30).toInstant(ZoneOffset.UTC).toEpochMilli()
         val meeting = CalendarEvent(
             "same", "provider", "1", "Home", CalendarSource.DEVICE, "Private meeting",
@@ -60,9 +76,10 @@ class CalendarLogicTest {
         assertTrue(due.coversHour(fixedToday, 10))
         assertFalse(due.coversHour(fixedToday.plusDays(1), 9))
         val schedule = CalendarDateMath.schedule(state.events, state.reminders, fixedToday, utc)
-        assertEquals(listOf(fixedToday, future.dueDate), schedule.map { it.first })
+        assertEquals(listOf(fixedToday, future.dueDate, after.dueDate), schedule.map { it.first })
         assertEquals(listOf(morning, meeting, due), schedule.first().second)
-        assertEquals(listOf(future), schedule.last().second)
+        assertEquals(listOf(future), schedule[1].second)
+        assertEquals(listOf(after), schedule.last().second)
         assertEquals(listOf(morning, meeting, due, future, after), state.searchEntries("private", utc))
         assertFalse(store.openReminder(state, future))
         assertFalse(store.openReminder(state, due.copy()))
@@ -93,7 +110,8 @@ class CalendarLogicTest {
         assertNull(store.uiState.value.selectedReminder)
         assertFalse(store.openReminder(state, due))
         store.selectViewMode(CalendarViewMode.AGENDA)
-        assertFalse(store.openReminder(store.uiState.value, after))
+        assertTrue(store.openReminder(store.uiState.value, after))
+        assertTrue(store.closeReminder(store.uiState.value))
         assertTrue(store.openReminder(store.uiState.value, future))
         assertFalse(store.closeReminder(detail))
         assertTrue(store.closeReminder(store.uiState.value))
@@ -179,6 +197,11 @@ class CalendarLogicTest {
         assertEquals(listOf(previous, latest), completed.completions(zone))
         val saved = completed.copy(history = listOf(previous, latest))
         assertEquals(saved.history, saved.completions(zone))
+        assertEquals(saved.history, saved.completions(ZoneId.of("Asia/Kathmandu")))
+        val full = (32L downTo 1L).map { prior ->
+            CalendarReminderCompletion(due - prior * 86_400_000L, due - prior * 86_400_000L + 1_000L)
+        }
+        assertEquals(full.drop(1) + latest, completed.copy(history = full).completions(zone))
         assertEquals(listOf(previous), completed.copy(completedAtMs = null).completions(zone))
     }
 

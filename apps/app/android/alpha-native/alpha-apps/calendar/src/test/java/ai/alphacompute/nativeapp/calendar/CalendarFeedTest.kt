@@ -61,6 +61,10 @@ class CalendarFeedTest {
         val empty = client.fetchRemoteSnapshot(start, end, zone)
         assertTrue(empty.reminders.isEmpty())
         assertFalse(empty.remindersIncomplete)
+        code = 206
+        val partial = client.fetchRemoteSnapshot(start, end, zone)
+        assertTrue(partial.remindersIncomplete)
+        assertTrue(partial.reminders.isEmpty())
         code = 413
         assertTrue(client.fetchRemoteSnapshot(start, end, zone).remindersIncomplete)
         code = 200

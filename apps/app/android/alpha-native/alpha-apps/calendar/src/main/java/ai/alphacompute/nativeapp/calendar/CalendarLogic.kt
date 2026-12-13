@@ -148,9 +148,8 @@ data class CalendarReminder(
 
     internal fun completions(zone: ZoneId): List<CalendarReminderCompletion> {
         val done = completedAtMs ?: return history
-        val due = dueAt(zone)
-        return if (history.any { it.completedAtMs == done && it.dueAtMs == due }) history
-            else history + CalendarReminderCompletion(due, done)
+        return if (history.any { it.completedAtMs == done }) history
+            else history.takeLast(31) + CalendarReminderCompletion(dueAt(zone), done)
     }
 }
 
@@ -395,10 +394,14 @@ data class CalendarUiState(
     val reminders: List<CalendarReminder> = emptyList(),
     val selectedReminder: CalendarReminder? = null,
 ) {
+    private val disconnected: Boolean
+        get() = !permissions.readCalendar && !syncStatus.agentConnected && !syncStatus.cloudConnected && events.isEmpty()
+
     internal val emptyNotice: String?
-        get() = syncStatus.readNotice ?: if (!permissions.readCalendar && !syncStatus.agentConnected &&
-            !syncStatus.cloudConnected && events.isEmpty()
-        ) "Connect a calendar to see your schedule." else null
+        get() = syncStatus.readNotice ?: if (disconnected) "Connect a calendar to see your schedule." else null
+
+    internal val scheduleNotice: String?
+        get() = if (disconnected) "Not connected" else syncStatus.readNotice
 
     internal fun searchEntries(query: String, zone: ZoneId): List<CalendarEntry> {
         val q = query.trim()
@@ -621,15 +624,20 @@ object CalendarDateMath {
         return result
     }
 
+    // spec/app/calendar/presentation.md, "Schedule shows upcoming events and reminders through the end of next month"
+    internal fun scheduleLast(start: LocalDate): LocalDate =
+        YearMonth.from(start).plusMonths(1).atEndOfMonth().coerceAtMost(LocalDate.of(9999, 12, 31))
+
     internal fun schedule(
         events: List<CalendarEvent>,
         reminders: List<CalendarReminder>,
         start: LocalDate,
         zone: ZoneId,
     ): List<Pair<LocalDate, List<CalendarEntry>>> {
-        if (reminders.isEmpty()) return groupAgendaEvents(events, start, 30, zone)
+        val days = scheduleLast(start).toEpochDay() - start.toEpochDay() + 1
+        if (reminders.isEmpty()) return groupAgendaEvents(events, start, days.toInt(), zone)
         val byDate = reminders.groupBy { it.dueDate }
-        return (0L until 30).mapNotNull { offset ->
+        return (0L until days).mapNotNull { offset ->
             val date = start.plusDays(offset)
             val rows = eventsOnDate(events, date, zone) + byDate[date].orEmpty()
             if (rows.isEmpty()) null else date to rows.sortedBy {
@@ -1190,7 +1198,7 @@ class CalendarStore(
             CalendarPanel.Month -> false
             is CalendarPanel.Search -> panel.query.isNotBlank() && item.title.contains(panel.query.trim(), true)
             CalendarPanel.Closed -> if (shown.viewMode == CalendarViewMode.AGENDA) {
-                item.dueDate >= shown.selectedDate && item.dueDate < shown.selectedDate.plusDays(30)
+                item.dueDate in shown.selectedDate..CalendarDateMath.scheduleLast(shown.selectedDate)
             } else item.dueDate == shown.selectedDate
         }
         if (!visible) return false

@@ -530,7 +530,7 @@ fun CalendarScreen(
                         today = today,
                         events = uiState.events,
                         reminders = uiState.reminders,
-                        readNotice = uiState.emptyNotice,
+                        readNotice = uiState.scheduleNotice,
                         zone = zone,
                         onOpen = open,
                         onSwitchToDay = { onSelectViewMode(CalendarViewMode.DAY) },
@@ -1465,7 +1465,8 @@ private fun OgCalendarScheduleView(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "Schedule  -  From ${CalendarDateMath.shortDate(selectedDate)}",
+                text = "Schedule through ${CalendarDateMath.shortDate(CalendarDateMath.scheduleLast(selectedDate))}",
+                modifier = Modifier.weight(1f),
                 fontSize = 13.sp,
                 color = palette.muted,
             )
@@ -1710,7 +1711,7 @@ private fun CalendarReminderPage(
     navigation: ScreenPlacements<CalendarPanel>,
     onBack: () -> Unit,
 ) {
-    val history = remember(reminder, zone) { reminder.completions(zone).sortedByDescending { it.completedAtMs } }
+    val history = remember(reminder, zone) { reminder.completions(zone).sortedBy { it.completedAtMs }.takeLast(32) }
     val stamp = remember(zone) { DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT).withZone(zone) }
     fun dateAndTime(ms: Long) = stamp.format(Instant.ofEpochMilli(ms))
     val status = reminder.status(today, nowMinutes, zone)

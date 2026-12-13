@@ -332,7 +332,7 @@ class BinderCalendarRemoteSyncClient(
             if (days != null) {
                 reminders = brokerCall {
                     agentProbe.request(BrokerRequestFrame(nextCallId("cal-days"), "GET", days))
-                }?.takeIf { it.isSuccess }?.let { CalendarReminderDays.read(it.bodyJson, from, until) }
+                }?.takeIf { it.status == 200 && it.isSuccess }?.let { CalendarReminderDays.read(it.bodyJson, from, until) }
             }
             val encodedMin = urlEncode(timeMin)
             val encodedMax = urlEncode(timeMax)
