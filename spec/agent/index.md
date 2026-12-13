@@ -1017,7 +1017,13 @@ press New note” the planner requests only the offered Notes view. The
 launcher checks the newly visible list before pressing New note once,
 as described in `spec/app/notes/editor.md`. For a quoted request, a
 pending review or a missing or partial screen, the planner does not
-select Notes automatically. The model can also choose a view by name.
+select Notes automatically. An explicit request to show Downloads, All
+files, Documents or the Files Trash from Home or Files uses its own
+declared view, even if there is a button with the same name. The phone
+must offer that view on a complete, current screen with no pending review.
+A request to find files by kind uses the Files filter. Opening a result
+by position refers only to the current list.
+The model can also choose a view by name.
 The phone decides whether to open it.
 An app the phone does not admit, or any app over a sensitive screen,
 stays closed (`spec/app/assistant/index.md`, "Story: Let
