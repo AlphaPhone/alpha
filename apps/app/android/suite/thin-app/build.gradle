@@ -98,6 +98,7 @@ dependencies {
     implementation "androidx.core:core-splashscreen:${rootProject.hasProperty('coreSplashScreenVersion') ? rootProject.ext.coreSplashScreenVersion : '1.2.0'}"
     implementation "androidx.webkit:webkit:${rootProject.hasProperty('androidxWebkitVersion') ? rootProject.ext.androidxWebkitVersion : '1.17.1'}"
     testImplementation "junit:junit:${rootProject.hasProperty('junitVersion') ? rootProject.ext.junitVersion : '4.13.2'}"
+    testMapsImplementation 'org.robolectric:robolectric:4.16.1'
     testMessagesImplementation 'org.robolectric:robolectric:4.16.1'
 }
 

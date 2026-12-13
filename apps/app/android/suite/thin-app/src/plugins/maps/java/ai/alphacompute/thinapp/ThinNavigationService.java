@@ -156,14 +156,10 @@ public final class ThinNavigationService extends Service {
         if (manager == null) return false;
         ensureChannel(manager);
         String heading = bounded(title);
-        Notification notice = new Notification.Builder(context, CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_menu_directions)
+        Notification notice = navigationNotice(context)
             .setContentTitle(heading.isEmpty() ? "Arrived" : heading)
             .setContentText(bounded(text))
-            .setContentIntent(showMaps(context))
             .setAutoCancel(true)
-            .setCategory(Notification.CATEGORY_NAVIGATION)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .build();
         manager.notify(ARRIVAL_NOTIFICATION_ID, notice);
         return true;
@@ -282,7 +278,7 @@ public final class ThinNavigationService extends Service {
         NotificationChannel channel = new NotificationChannel(CHANNEL, "Maps navigation", NotificationManager.IMPORTANCE_LOW);
         channel.setDescription("Shows the next turn while Maps navigation is running");
         channel.setShowBadge(false);
-        channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        channel.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
         manager.createNotificationChannel(channel);
     }
 
@@ -293,18 +289,29 @@ public final class ThinNavigationService extends Service {
         return PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
+    private static Notification.Builder navigationNotice(Context context) {
+        Notification redacted = new Notification.Builder(context, CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_menu_directions)
+            .setContentTitle("Maps navigation")
+            .setCategory(Notification.CATEGORY_NAVIGATION)
+            .setShowWhen(false)
+            .build();
+        return new Notification.Builder(context, CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_menu_directions)
+            .setCategory(Notification.CATEGORY_NAVIGATION)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setPublicVersion(redacted)
+            .setContentIntent(showMaps(context));
+    }
+
     private Notification notification(Session session) {
         ensureChannel(getSystemService(NotificationManager.class));
-        Notification.Builder builder = new Notification.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_menu_directions)
+        Notification.Builder builder = navigationNotice(this)
             .setContentTitle(session == null || session.title.isEmpty() ? "Navigation" : session.title)
             .setContentText(session == null ? "" : session.text)
-            .setContentIntent(showMaps(this))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setShowWhen(false)
-            .setCategory(Notification.CATEGORY_NAVIGATION)
-            .setVisibility(Notification.VISIBILITY_PUBLIC);
+            .setShowWhen(false);
         if (session != null) {
             Intent stopIntent = intent(this, ACTION_STOP, session)
                 .putExtra(EXTRA_REASON, "notification")
