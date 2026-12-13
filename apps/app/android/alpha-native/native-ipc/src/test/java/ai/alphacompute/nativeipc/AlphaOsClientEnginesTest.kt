@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeipc
 
+import ai.alphacompute.control.AppFunctionsBridge
 import ai.alphacompute.control.AvfTerminalBridge
 import ai.alphacompute.control.ReversibleProfileController.SettingKey
 import ai.alphacompute.control.ReversibleProfileController.SettingStore
@@ -26,6 +27,51 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AlphaOsClientEnginesTest {
+
+    @Test
+    fun phoneUseListsOnlyVerifiedLiveActionsAndClearsThemOnFailedRefresh() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val client = AlphaOsClient(dispatcher = dispatcher, ioDispatcher = dispatcher)
+        fun phone() = client.state.value.phoneUse
+        fun action(id: String, enabled: Boolean) = AppFunctionsBridge.FunctionSchema(
+            id, "org.mozilla.firefox", "", "", "", "", enabled, emptyList(),
+        )
+        try {
+            assertFalse(phone().appFunctionsAvailable)
+            assertTrue(phone().discoveredFunctions.isEmpty())
+            assertFalse(phone().controlTierLabel.contains("AppFunctions"))
+            client.refreshAppFunctions { AppFunctionsBridge.DiscoveryOutcome.success(36, "", emptyList()) }
+            advanceUntilIdle()
+            assertTrue(phone().appFunctionsAvailable)
+            assertTrue(phone().discoveredFunctions.isEmpty())
+            assertFalse(phone().controlTierLabel.contains("AppFunctions"))
+
+            client.refreshAppFunctions {
+                AppFunctionsBridge.DiscoveryOutcome.success(36, "", listOf(action("open", true), action("remove", false)))
+            }
+            advanceUntilIdle()
+            assertEquals(listOf("open"), phone().discoveredFunctions.map { it.displayName })
+            assertTrue(phone().controlTierLabel.contains("AppFunctions"))
+            client.refreshAppFunctions { AppFunctionsBridge.DiscoveryOutcome.refused("APP_FUNCTIONS_DENIED", 36, "") }
+            assertTrue(phone().discoveredFunctions.isEmpty())
+            advanceUntilIdle()
+            assertFalse(phone().appFunctionsAvailable)
+            assertFalse(phone().controlTierLabel.contains("AppFunctions"))
+
+            var superseded = false
+            client.refreshAppFunctions {
+                superseded = true
+                AppFunctionsBridge.DiscoveryOutcome.success(36, "", listOf(action("stale", true)))
+            }
+            client.refreshAppFunctions { throw SecurityException() }
+            advanceUntilIdle()
+            assertFalse(superseded)
+            assertFalse(phone().appFunctionsAvailable)
+            assertTrue(phone().discoveredFunctions.isEmpty())
+        } finally {
+            client.close()
+        }
+    }
 
     @Test
     fun accessibilityStartsUnconfirmedAndRejectsUnrelatedServices() = runTest {

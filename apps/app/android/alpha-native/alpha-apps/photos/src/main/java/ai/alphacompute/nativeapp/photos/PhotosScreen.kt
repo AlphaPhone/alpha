@@ -1152,16 +1152,17 @@ private fun PhotoViewerScreen(
     var chromeVisible by remember(item.uriString) { mutableStateOf(true) }
 
     var loadFailed by remember(item) { mutableStateOf(false) }
+    var videoDecoded by remember(item) { mutableStateOf(false) }
     val fullBitmap by produceState<Bitmap?>(
-        initialValue = thumbnailCache.getCached(item, 2048)
-            ?: thumbnailCache.getCached(item, 360),
-        key1 = item.uriString,
+        initialValue = thumbnailCache.getCached(item, 2048),
+        key1 = item,
     ) {
         if (item.kind == MediaKind.IMAGE) {
             val decoded = thumbnailCache.loadFullImage(context, item, 2048)
             if (decoded != null) value = decoded else loadFailed = true
         }
     }
+    val decoded = if (item.kind == MediaKind.VIDEO) videoDecoded else fullBitmap != null
 
     Box(
         modifier = Modifier
@@ -1170,7 +1171,8 @@ private fun PhotoViewerScreen(
     ) {
         if (item.kind == MediaKind.VIDEO) {
             NativeVideoPlayer(
-                uriString = item.uriString,
+                item = item,
+                onDecoded = { videoDecoded = it },
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
@@ -1179,7 +1181,7 @@ private fun PhotoViewerScreen(
                     .fillMaxSize()
                     .semantics {
                         contentDescription = item.displayName
-                        customActions = listOf(
+                        if (decoded) customActions = listOf(
                             CustomAccessibilityAction(if (chromeVisible) "Hide controls" else "Show controls") {
                                 chromeVisible = !chromeVisible
                                 true
@@ -1191,9 +1193,10 @@ private fun PhotoViewerScreen(
                             },
                         )
                     }
-                    .pointerInput(item.uriString) {
+                    .pointerInput(item, decoded) {
+                        if (!decoded) return@pointerInput
                         detectTransformGestures { _, pan, zoom, _ ->
-                            val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                            val nextScale = (scale * zoom).coerceIn(1f, 8f)
                             scale = nextScale
                             if (nextScale <= 1.01f) {
                                 offset = Offset.Zero
@@ -1207,7 +1210,8 @@ private fun PhotoViewerScreen(
                             }
                         }
                     }
-                    .pointerInput(item.uriString) {
+                    .pointerInput(item, decoded) {
+                        if (!decoded) return@pointerInput
                         detectTapGestures(
                             onTap = { chromeVisible = !chromeVisible },
                             onDoubleTap = {
@@ -1230,6 +1234,7 @@ private fun PhotoViewerScreen(
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxSize()
+                            .photoTarget(PhotoTarget.Decoded(item))
                             .graphicsLayer(
                                 scaleX = scale,
                                 scaleY = scale,
@@ -1345,7 +1350,11 @@ private fun PhotoViewerScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    IconButton(onClick = onOpenInfo, modifier = if (chromeVisible) Modifier.photoButton(PHOTOS_INFO_LABEL) else Modifier) {
+                    IconButton(
+                        onClick = onOpenInfo,
+                        enabled = decoded,
+                        modifier = if (chromeVisible && decoded) Modifier.photoButton(PHOTOS_INFO_LABEL) else Modifier,
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Info,
                             contentDescription = PHOTOS_INFO_LABEL,
@@ -1355,7 +1364,7 @@ private fun PhotoViewerScreen(
                     }
                 }
 
-                Row(
+                if (decoded) Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
@@ -1463,11 +1472,12 @@ private fun ViewerActionIcon(
 
 @Composable
 private fun NativeVideoPlayer(
-    uriString: String,
+    item: PhotoItem,
+    onDecoded: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val uriString = item.uriString
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var playOnReady by remember(uriString) { mutableStateOf(true) }
     var playbackFailed by remember(uriString) { mutableStateOf(false) }
     var videoViewRef by remember(uriString) { mutableStateOf<VideoView?>(null) }
     var mediaPlayerRef by remember(uriString) { mutableStateOf<MediaPlayer?>(null) }
@@ -1492,7 +1502,6 @@ private fun NativeVideoPlayer(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
                 seeks?.retire()
-                playOnReady = false
                 runCatching { videoViewRef?.pause() }
                 isPlaying = false
             }
@@ -1523,16 +1532,30 @@ private fun NativeVideoPlayer(
         return
     }
 
+    val ready = seeks
     Box(modifier = modifier.background(ViewerBlack)) {
         AndroidView(
             factory = { ctx ->
                 VideoView(ctx).apply {
-                    setVideoURI(Uri.parse(uriString))
+                    fun fail() {
+                        seeks = null
+                        mediaPlayerRef = null
+                        playbackFailed = true
+                        isPlaying = false
+                        onDecoded(false)
+                    }
                     setOnPreparedListener { mp ->
+                        if (videoViewRef !== this || playbackFailed) return@setOnPreparedListener
+                        seeks = null
+                        isPlaying = false
+                        onDecoded(false)
                         mediaPlayerRef = mp
-                        val duration = mp.duration.coerceAtLeast(0)
+                        val duration = runCatching { mp.duration }.getOrDefault(0)
+                        if (duration <= 0) {
+                            fail()
+                            return@setOnPreparedListener
+                        }
                         durationMs = duration
-                        positionMs = mp.currentPosition
                         val session = VideoSeeks(
                             uri = uriString,
                             durationMs = duration,
@@ -1546,38 +1569,60 @@ private fun NativeVideoPlayer(
                             write = { ms -> mp.seekTo(ms.toLong(), MediaPlayer.SEEK_CLOSEST) },
                             show = { positionMs = it },
                         )
-                        seeks = session
                         mp.setOnSeekCompleteListener { player ->
-                            if (player === mp && seeks === session) session.completed()
+                            if (player !== mp || mediaPlayerRef !== mp || videoViewRef !== this) return@setOnSeekCompleteListener
+                            if (seeks === session) {
+                                session.completed()
+                            } else if (seeks == null) {
+                                val first = runCatching {
+                                    check(!mp.isPlaying && mp.videoWidth > 0 && mp.videoHeight > 0)
+                                    mp.currentPosition.takeIf { it in 0..duration }
+                                }.getOrNull()
+                                if (first == null) {
+                                    fail()
+                                } else {
+                                    positionMs = first
+                                    seeks = session
+                                    onDecoded(true)
+                                }
+                            }
                         }
-                        mp.isLooping = false
-                        val volume = if (isMuted) 0f else 1f
-                        mp.setVolume(volume, volume)
-                        if (playOnReady && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                            start()
-                            isPlaying = true
-                        }
+                        runCatching {
+                            pause()
+                            mp.isLooping = false
+                            val volume = if (isMuted) 0f else 1f
+                            mp.setVolume(volume, volume)
+                            mp.seekTo(0L, MediaPlayer.SEEK_CLOSEST)
+                        }.onFailure { fail() }
                     }
-                    setOnErrorListener { _, _, _ ->
-                        seeks = null
-                        mediaPlayerRef = null
-                        playbackFailed = true
-                        isPlaying = false
+                    setOnErrorListener { player, _, _ ->
+                        if (videoViewRef === this && (mediaPlayerRef == null || mediaPlayerRef === player)) fail()
                         true
                     }
-                    setOnCompletionListener {
+                    setOnCompletionListener { player ->
+                        if (mediaPlayerRef !== player || videoViewRef !== this) return@setOnCompletionListener
                         seeks?.retire()
-                        playOnReady = false
                         isPlaying = false
                         positionMs = durationMs
                     }
                     videoViewRef = this
+                    setVideoURI(Uri.parse(uriString))
                 }
             },
             modifier = Modifier
                 .fillMaxWidth()
-                .align(Alignment.Center),
+                .align(Alignment.Center)
+                .then(if (ready == null) Modifier else Modifier.photoTarget(PhotoTarget.Decoded(item, ready)) {
+                    val view = videoViewRef
+                    seeks === ready && view != null && view.isAttachedToWindow && view.holder.surface.isValid &&
+                        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                        runCatching { mediaPlayerRef?.isPlaying == isPlaying }.getOrDefault(false)
+                }),
         )
+
+        if (ready == null) {
+            CircularProgressIndicator(color = ViewerForeground, modifier = Modifier.align(Alignment.Center).size(28.dp))
+        }
 
         Surface(
             modifier = Modifier
@@ -1600,9 +1645,8 @@ private fun NativeVideoPlayer(
                 val togglePlayback: () -> Boolean = toggle@{
                     val view = videoViewRef ?: return@toggle false
                     if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@toggle false
-                    if (playing != isPlaying || mediaPlayerRef == null || playing != view.isPlaying) return@toggle false
-                    seeks?.retire()
-                    playOnReady = !playing
+                    if (ready == null || seeks !== ready || playing != isPlaying || playing != view.isPlaying) return@toggle false
+                    ready.retire()
                     if (playing) {
                         view.pause()
                         positionMs = view.currentPosition
@@ -1617,9 +1661,9 @@ private fun NativeVideoPlayer(
                 }
                 IconButton(
                     onClick = { togglePlayback() },
-                    enabled = mediaPlayerRef != null,
-                    modifier = if (mediaPlayerRef == null) Modifier
-                        else Modifier.photoTarget(PhotoTarget.Button(playbackLabel), togglePlayback),
+                    enabled = ready != null,
+                    modifier = if (ready == null) Modifier
+                        else Modifier.photoTarget(PhotoTarget.Playback(ready, playbackLabel), togglePlayback) { isPlaying == playing },
                 ) {
                     Icon(
                         imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -1661,7 +1705,9 @@ private fun NativeVideoPlayer(
                 val muteLabel = if (muted) "Unmute" else "Mute"
                 val toggleMute: () -> Boolean = toggle@{
                     val player = mediaPlayerRef ?: return@toggle false
-                    if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || muted != isMuted) return@toggle false
+                    if (ready == null || seeks !== ready || muted != isMuted ||
+                        !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                    ) return@toggle false
                     val volume = if (muted) 1f else 0f
                     if (runCatching { player.setVolume(volume, volume) }.isFailure) return@toggle false
                     isMuted = !muted
@@ -1669,9 +1715,9 @@ private fun NativeVideoPlayer(
                 }
                 IconButton(
                     onClick = { toggleMute() },
-                    enabled = mediaPlayerRef != null,
-                    modifier = if (mediaPlayerRef == null) Modifier
-                        else Modifier.photoTarget(PhotoTarget.Button(muteLabel), toggleMute),
+                    enabled = ready != null,
+                    modifier = if (ready == null) Modifier
+                        else Modifier.photoTarget(PhotoTarget.Playback(ready, muteLabel), toggleMute) { isMuted == muted },
                 ) {
                     Icon(
                         imageVector = if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,

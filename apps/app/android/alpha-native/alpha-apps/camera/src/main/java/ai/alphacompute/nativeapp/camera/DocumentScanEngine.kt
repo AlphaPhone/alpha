@@ -1,18 +1,17 @@
 package ai.alphacompute.nativeapp.camera
 
+import ai.alphacompute.nativeapp.common.ui.ChatAttachmentImages
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
-import android.graphics.Matrix
+import android.graphics.ImageDecoder
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
-import androidx.exifinterface.media.ExifInterface
 import android.net.Uri
 import android.provider.MediaStore
 import java.io.File
@@ -184,32 +183,30 @@ object DocumentPdfExporter {
         pageId: String,
     ): File? = withContext(Dispatchers.IO) {
         runCatching {
-            val source = decodeRotatedBitmap(rawImageFile, MAX_DECODE_EDGE_PX) ?: return@runCatching null
-            val cropRect = estimateCropForBitmap(source)
-            val x = (cropRect.left * source.width).roundToInt().coerceIn(0, source.width - 1)
-            val y = (cropRect.top * source.height).roundToInt().coerceIn(0, source.height - 1)
-            val w = (cropRect.widthFraction * source.width).roundToInt().coerceIn(1, source.width - x)
-            val h = (cropRect.heightFraction * source.height).roundToInt().coerceIn(1, source.height - y)
-            val cropped = Bitmap.createBitmap(source, x, y, w, h)
-            val enhanced = applyDocumentFilter(cropped, filter)
-            if (cropped !== source && cropped !== enhanced) {
-                cropped.recycle()
-            }
-            if (source !== enhanced) {
-                source.recycle()
-            }
             if (!outputDir.exists()) outputDir.mkdirs()
             val outFile = File(outputDir, "page_$pageId.jpg")
+            var page = decodePage(rawImageFile)
             try {
+                val crop = estimateCropForBitmap(page)
+                val x = (crop.left * page.width).roundToInt().coerceIn(0, page.width - 1)
+                val y = (crop.top * page.height).roundToInt().coerceIn(0, page.height - 1)
+                val w = (crop.widthFraction * page.width).roundToInt().coerceIn(1, page.width - x)
+                val h = (crop.heightFraction * page.height).roundToInt().coerceIn(1, page.height - y)
+                val cropped = Bitmap.createBitmap(page, x, y, w, h)
+                if (page !== cropped) page.recycle()
+                page = cropped
+                val filtered = applyDocumentFilter(page, filter)
+                if (page !== filtered) page.recycle()
+                page = filtered
                 FileOutputStream(outFile).use { stream ->
-                    check(enhanced.compress(Bitmap.CompressFormat.JPEG, 92, stream))
+                    check(page.compress(Bitmap.CompressFormat.JPEG, 92, stream))
                 }
                 outFile
             } catch (error: Exception) {
                 outFile.delete()
                 throw error
             } finally {
-                enhanced.recycle()
+                page.recycle()
             }
         }.getOrNull()
     }
@@ -224,7 +221,7 @@ object DocumentPdfExporter {
         var pageCount = 0
         try {
             for (file in pageFiles) {
-                val bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: return@withContext null
+                val bitmap = decodePage(file)
                 try {
                     val isLandscape = bitmap.width > bitmap.height
                     val pageW = if (isLandscape) PAGE_HEIGHT_PX else PAGE_WIDTH_PX
@@ -262,16 +259,7 @@ object DocumentPdfExporter {
 
     suspend fun loadPageThumbnail(filePath: String, targetPx: Int = 180): Bitmap? =
         withContext(Dispatchers.IO) {
-            runCatching {
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(filePath, bounds)
-                val maxDim = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
-                var sample = 1
-                while (maxDim / (sample * 2) >= targetPx) {
-                    sample *= 2
-                }
-                BitmapFactory.decodeFile(filePath, BitmapFactory.Options().apply { inSampleSize = sample })
-            }.getOrNull()
+            runCatching { decodePage(File(filePath), targetPx) }.getOrNull()
         }
 
     private fun writePdfToMediaStore(
@@ -373,35 +361,17 @@ object DocumentPdfExporter {
         return out
     }
 
-    private fun decodeRotatedBitmap(file: File, maxEdgePx: Int): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, bounds)
-        val rawW = bounds.outWidth
-        val rawH = bounds.outHeight
-        if (rawW <= 0 || rawH <= 0) return null
-        var sample = 1
-        while (rawW / sample > maxEdgePx * 2 || rawH / sample > maxEdgePx * 2) {
-            sample *= 2
-        }
-        val decoded = BitmapFactory.decodeFile(
-            file.absolutePath,
-            BitmapFactory.Options().apply { inSampleSize = sample },
-        ) ?: return null
-        val orientation = runCatching {
-            ExifInterface(file.absolutePath).getAttributeInt(
-                ExifInterface.TAG_ORIENTATION,
-                ExifInterface.ORIENTATION_NORMAL,
-            )
-        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-        val matrix = Matrix()
-        when (orientation) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
-            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
-            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
-            else -> return decoded
-        }
-        val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-        if (rotated !== decoded) decoded.recycle()
-        return rotated
+    // spec/app/files/scan.md, "Story: Make the PDF, and keep the photo"
+    internal fun pageDimensions(width: Int, height: Int, targetPx: Int = MAX_DECODE_EDGE_PX): Pair<Int, Int> {
+        require(width > 0 && height > 0 && targetPx > 0)
+        return ChatAttachmentImages.targetDimensions(width, height, minOf(targetPx, MAX_DECODE_EDGE_PX))
     }
+
+    private fun decodePage(file: File, targetPx: Int = MAX_DECODE_EDGE_PX): Bitmap =
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+            val size = info.size
+            val (width, height) = pageDimensions(size.width, size.height, targetPx)
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            if (width != size.width || height != size.height) decoder.setTargetSize(width, height)
+        }
 }

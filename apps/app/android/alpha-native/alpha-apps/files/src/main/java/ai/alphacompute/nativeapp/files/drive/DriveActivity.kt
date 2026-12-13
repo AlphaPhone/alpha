@@ -129,7 +129,7 @@ class DriveActivity : ComponentActivity() {
             return
         }
         if (session !== probe.ownerSession.value || platform.value?.isBinderAlive != true ||
-            store == null || !AlphaCrossAppIntents.isUnlocked(this)
+            store?.active() != true || !AlphaCrossAppIntents.isUnlocked(this)
         ) {
             request.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
             return

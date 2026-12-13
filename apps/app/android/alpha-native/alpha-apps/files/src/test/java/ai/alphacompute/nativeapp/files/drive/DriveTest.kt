@@ -9,6 +9,7 @@ import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -457,6 +458,87 @@ class DriveTest {
         assertEquals(other, store.state.value.account)
         store.close()
         assertEquals(DriveState(), store.state.value)
+    }
+
+    // spec/app/drive/index.md, "Shared Google account or connectivity changes update readiness, flag narrowed write consent, refresh on recovery, and cut off disallowed work"
+    @Test fun relinkingTheSameGoogleIdentityRetiresRowsAndNeverReleasesEarlierTrash() = runTest {
+        val original = grant().put("linkedAt", "2026-01-01T00:00:00.000Z")
+        val relinked = grant().put("linkedAt", "2026-01-01T00:00:00.001Z")
+        for (pendingTrash in listOf(true, false)) {
+            val cloud = Cloud()
+            cloud.roster = JSONArray().put(original)
+            cloud.current = original
+            val store = connect(cloud)
+            store.open(store.state.value, store.state.value.items.single())
+            runCurrent()
+            store.review(store.state.value, DriveAction.TRASH)
+            val shown = store.state.value
+            assertTrue(shown.review != null)
+            if (pendingTrash) store.confirm(shown, "")
+            cloud.current = relinked
+            cloud.roster = JSONArray().put(relinked)
+            advanceTimeBy(if (pendingTrash) 5_001L else 30_001L)
+            store.confirm(shown, "")
+            runCurrent()
+            assertTrue(store.state.value.accounts.isEmpty())
+            assertNull(store.state.value.account)
+            assertTrue(store.state.value.items.isEmpty())
+            assertNull(store.state.value.review)
+            assertTrue(cloud.writes.isEmpty())
+            store.close()
+        }
+    }
+
+    @Test fun navigatingCannotReplaceAnUnfinishedGoogleAccountCheck() = runTest {
+        val cloud = Cloud()
+        cloud.roster.put(grant(other))
+        val gate = CompletableDeferred<Unit>()
+        cloud.special = { frame, _ ->
+            if (frame.path == "$google/status") {
+                gate.await()
+                grant().put("linkedAt", "malformed")
+            } else null
+        }
+        val store = connect(cloud)
+        store.choose(store.state.value, account)
+        runCurrent()
+        val checking = store.state.value
+        assertTrue(checking.busy)
+        assertNull(checking.account)
+        store.navigate(checking, DriveLocation(DriveSection.FILES))
+        gate.complete(Unit)
+        runCurrent()
+        assertFalse(store.state.value.busy)
+        assertNull(store.state.value.account)
+        assertTrue(store.state.value.accounts.isEmpty())
+        assertTrue(cloud.sent.none { it.path == files })
+        store.close()
+    }
+
+    @Test fun identicalRefreshStillDeliversTheLiveActionSnapshotToASlowCollector() = runTest {
+        val store = connect(Cloud())
+        val gate = CompletableDeferred<Unit>()
+        val rendered = mutableListOf<DriveState>()
+        backgroundScope.launch {
+            store.state.collect {
+                rendered.add(it)
+                if (rendered.size == 1) gate.await()
+            }
+        }
+        runCurrent()
+        val old = rendered.single()
+        store.navigate(old, old.location)
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(rendered.last() === store.state.value)
+        store.select(old, old.items.single())
+        assertTrue(store.state.value.selection.isEmpty())
+        val current = rendered.last()
+        store.select(current, current.items.single())
+        assertEquals(setOf("file_1"), store.state.value.selection)
+        store.close()
+        assertFalse(store.active())
     }
 
     @Test fun revocationOrNarrowingClearsVisibleFilesAndDisarmsAnOpenReview() = runTest {

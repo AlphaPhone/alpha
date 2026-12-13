@@ -42,6 +42,7 @@ import ai.alphacompute.os.settings.vault.AndroidPasswordSystemAdapter
 import ai.alphacompute.os.settings.vault.PasswordVaultController
 import ai.alphacompute.os.settings.vault.PasswordVaultUiState
 import ai.alphacompute.os.settings.vault.VaultCredentialDraft
+import ai.alphacompute.os.settings.vault.VaultRow
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipDescription
@@ -436,34 +437,48 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun refreshPasswordVaultStatus() = vaultController.refreshStatus()
 
-    fun onVaultUnlockAuthenticated() = vaultController.onUnlockAuthenticated()
+    fun onVaultUnlockAuthenticated(current: () -> Boolean) {
+        val owner = residentSession.value
+        val signedIn = accountState.value.signIn.signedIn
+        val credentialId = accountState.value.signIn.credentialId
+        vaultController.onUnlockAuthenticated(
+            session = {
+                val live = accountState.value.signIn
+                owner === residentSession.value && live.signedIn == signedIn && live.credentialId == credentialId
+            },
+            current = current,
+        )
+    }
+
+    fun vaultVisible(visit: Long): Boolean = vaultController.visible(visit)
 
     fun onVaultAuthFailed(reason: String) = vaultController.onAuthenticationFailed(reason)
 
     fun lockPasswordVault() = vaultController.lockVault()
 
-    fun onVaultRevealAuthenticated(entryId: String) = vaultController.onRevealAuthenticated(entryId)
+    fun onVaultRevealAuthenticated(row: VaultRow) = vaultController.onRevealAuthenticated(row)
 
     fun hideRevealedVaultPassword(entryId: String) = vaultController.hideRevealedPassword(entryId)
 
-    fun copyVaultPassword(entryId: String) = vaultController.copyPassword(entryId)
+    fun copyVaultPassword(entryId: String, revision: Int, visit: Long) =
+        vaultController.copyPassword(entryId, revision, visit)
 
     fun updateVaultSearchQuery(query: String) = vaultController.updateSearchQuery(query)
 
     fun openNewVaultEntry() = vaultController.openNewEntryEditor()
 
-    fun openEditVaultEntry(entryId: String) = vaultController.openEditEntryEditor(entryId)
+    fun openEditVaultEntry(row: VaultRow, authenticated: Boolean) = vaultController.openEditEntryEditor(row, authenticated)
 
     fun updateVaultDraft(transform: (VaultCredentialDraft) -> VaultCredentialDraft) =
         vaultController.updateEditorDraft(transform)
 
     fun generateVaultPassword() = vaultController.generatePasswordIntoDraft()
 
-    fun saveVaultDraft() = vaultController.saveEditorDraft()
+    fun saveVaultDraft(visit: Long) = vaultController.saveEditorDraft(visit)
 
     fun dismissVaultEditor() = vaultController.dismissEditor()
 
-    fun deleteVaultEntry(entryId: String) = vaultController.deleteEntry(entryId)
+    fun deleteVaultEntry(row: VaultRow) = vaultController.deleteEntry(row)
 
     fun openAutofillSettings(preferProton: Boolean) = vaultController.openAutofillSettings(preferProton)
 

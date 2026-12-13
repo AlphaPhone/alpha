@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ui.ownerTextField
 import ai.alphacompute.nativeapp.common.ui.rememberComposerInput
 import ai.alphacompute.ipc.HostedInference
 import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
@@ -1521,7 +1522,7 @@ internal fun AssistantBottomComposer(
                     modifier = Modifier
                         .fillMaxWidth()
                         .assistantControl(navigation, AssistantComposerControl)
-                        .semantics { contentDescription = AssistantComposerControl.label },
+                        .ownerTextField(AssistantComposerControl.label),
                 )
             }
 
@@ -1849,7 +1850,7 @@ private fun VoiceCaptureBottomSheet(
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .semantics { contentDescription = prompt.label }
+                        .ownerTextField(prompt.label)
                         .then(if (canFillPrompt) Modifier.assistantControl(navigation, prompt) else Modifier),
                 )
             }
@@ -1950,7 +1951,7 @@ internal fun AssistantInlineSearchBar(
                             field()
                         }
                     },
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Search messages" },
+                    modifier = Modifier.fillMaxWidth().ownerTextField("Search messages"),
                 )
                 if (query.isNotBlank()) {
                     Text(

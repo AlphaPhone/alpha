@@ -29,7 +29,7 @@ internal data class DriveState(
     val busy: Boolean = false,
     val writing: Boolean = false,
     val message: String? = null,
-    val listingTicket: Long = 0L,
+    val requestId: Long = 0L,
     val retryAccounts: Boolean = false,
     val linkedEmails: List<String> = emptyList(),
 ) {
@@ -65,12 +65,12 @@ internal class DriveStore(
 ) {
     private val model = MutableStateFlow(DriveState())
     val state = model.asStateFlow()
-    private var ticket = 0L
     private var work: Job? = null
     private var watch: Job? = null
     private var closed = false
+    private var sequence = 0L
 
-    private fun active() = !closed && isCurrent()
+    fun active() = !closed && isCurrent()
 
     fun close() {
         closed = true
@@ -145,8 +145,9 @@ internal class DriveStore(
     ) {
         work?.cancel()
         // spec/app/drive/index.md, "Only the newest listing ticket's answer updates the view"
+        val requestId = ++sequence
         val loading = pending.copy(
-            busy = true, writing = writing, review = null, undo = false, message = null, listingTicket = ++ticket,
+            busy = true, writing = writing, review = null, undo = false, message = null, requestId = requestId,
         )
         model.value = loading
         work = scope.launch {
@@ -159,7 +160,7 @@ internal class DriveStore(
                 when {
                     failure?.lostAccess == true -> DriveState(
                         message = if (writing) "Change unconfirmed. Check your Drive account in Settings."
-                        else "Drive access changed. Check your account in Settings.",
+                        else "Drive access could not be verified. Refresh or check your account in Settings.",
                     )
                     writing && failure?.status != 412 -> DriveState(
                         message = "Change unconfirmed. Refresh and check Drive before trying again.",
@@ -177,7 +178,7 @@ internal class DriveStore(
             if (active() && model.value === loading) {
                 model.value = next.copy(
                     busy = false, writing = false, undo = false,
-                    listingTicket = if (next.accounts.isEmpty()) 0L else loading.listingTicket,
+                    requestId = if (next.accounts.isEmpty()) 0L else requestId,
                 )
             }
         }
@@ -201,10 +202,10 @@ internal class DriveStore(
 
     fun choose(snapshot: DriveState, account: DriveAccount) {
         if (!accepts(snapshot) || account !in snapshot.accounts) return
-        val base = DriveState(accounts = snapshot.accounts, account = account)
-        run(base) {
+        val pending = DriveState(accounts = snapshot.accounts)
+        run(pending) {
             api.verify(account)
-            page(base)
+            page(pending.copy(account = account))
         }
     }
 

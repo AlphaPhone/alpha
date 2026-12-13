@@ -342,8 +342,136 @@ class CameraLogicTest {
         assertTrue(CameraFormatters.createMediaDisplayName(isVideo = true, nowMs = 1_700_000_000_000L).endsWith(".mp4"))
     }
 
+    // spec/app/camera/index.md, "An agent may name a lens, but approval still belongs to the owner looking through it"
     @Test
-    fun agentOpenCaptureRouteSwitchesToPhotoLensAndTriggersCaptureCallback() {
+    fun coldExplicitLensCannotFollowHardwareFallbackInEitherDirection() {
+        for (wanted in CameraLens.entries) {
+            val store = CameraStore()
+            store.updatePermissions(hasCamera = true, hasAudio = false)
+            val lens = wanted.wireId
+            val verified = VerifiedAgentOpen(
+                "alpha://camera/capture?lens=$lens", "claim", 1, "nonce", """{"lens":"$lens"}""",
+            ) { _, _, _, _ -> }
+            lateinit var request: AgentPhotoRequest
+            assertTrue(CameraAgentOpenHandler.apply(store, verified) { request = it })
+            val cold = store.uiState.value
+            assertFalse(request.canConfirm(cold, wanted, cold))
+            store.updateHardwareCapabilities(wanted != CameraLens.BACK, wanted != CameraLens.FRONT, false, 1f, 2f, 1f)
+            val bound = store.uiState.value
+            assertEquals(wanted.flipped(), bound.lens)
+            assertEquals(AlphaAgentOpenContract.FAIL_NOT_READY, request.refusal(bound))
+            assertFalse(request.canConfirm(bound, bound.lens, bound))
+            assertFalse(bound.isCapturingPhoto)
+        }
+    }
+
+    // spec/app/camera/index.md, "The owner is shown the request only over a live viewfinder, and approves or declines it"
+    @Test
+    fun reviewRequiresCurrentLiveFrameAndAFreeUnprotectedShutter() {
+        val verified = VerifiedAgentOpen("alpha://camera/capture", "claim", 1, null, null)
+        val anyLens = AgentPhotoRequest(verified, null)
+        val front = AgentPhotoRequest(verified, CameraLens.FRONT)
+        val store = CameraStore(CameraUiState(hasCameraPermission = true, isCameraReady = true))
+        val back = store.uiState.value
+        assertTrue(anyLens.canConfirm(back, CameraLens.BACK, back))
+        assertFalse(front.canConfirm(back, CameraLens.BACK, back))
+        assertTrue(store.switchLens())
+        val shown = store.uiState.value
+        assertTrue(front.canConfirm(shown, CameraLens.FRONT, shown))
+        assertFalse(front.canConfirm(shown, null, shown))
+        assertFalse(front.canConfirm(shown, CameraLens.BACK, shown))
+        assertFalse(anyLens.canConfirm(shown, CameraLens.FRONT, back))
+        val sensitive = shown.copy(detectedCode = QrPayloadParser.parse("private text"))
+        assertEquals("Protected", front.refusal(sensitive))
+        for (blocked in listOf(
+            sensitive, shown.copy(hasCameraPermission = false), shown.copy(countdownRemainingSec = 2),
+            shown.copy(isCapturingPhoto = true), shown.copy(isRecordingVideo = true), shown.copy(isSavingPdf = true),
+            shown.copy(launchMode = CameraLaunchMode.STILL_IMAGE_SECURE), shown.copy(mode = CameraMode.VIDEO),
+            shown.copy(externalOutputUri = "content://test/destination"), shown.copy(errorMessage = "Camera off"),
+        )) assertFalse(front.canConfirm(blocked, CameraLens.FRONT, shown))
+        assertTrue(store.switchLens())
+        assertTrue(store.switchLens())
+        assertFalse(front.canConfirm(store.uiState.value, CameraLens.FRONT, shown))
+        store.markPhotoCaptureStarted()
+        store.retirePhotoCapture()
+        assertFalse(store.uiState.value.isCapturingPhoto)
+        assertNull(store.uiState.value.lastCapturedMedia)
+    }
+
+    // spec/app/camera/agent.md, "Story: Take a photo for Alpha"
+    @Test
+    fun missingCallbackRetiresOneShutterAndLateRepliesCannotChangeTheNextCapture() {
+        val verified = VerifiedAgentOpen("alpha://camera/capture", "claim", 1, "nonce", null)
+        val request = AgentPhotoRequest(verified, null)
+        val shown = CameraUiState(hasCameraPermission = true, isCameraReady = true, zoomRatio = 2f)
+        val store = CameraStore(shown)
+        store.markPhotoCaptureStarted()
+        var detached = 0
+        request.interruptShutter(store) {
+            assertTrue(store.uiState.value.isCapturingPhoto)
+            assertFalse(request.claimImageResult())
+            detached++
+        }
+        val waiting = store.uiState.value
+        assertEquals(1, detached)
+        assertFalse(waiting.isCapturingPhoto)
+        assertFalse(waiting.isCameraReady)
+        assertEquals(1L, waiting.photoBinding)
+        assertEquals(2f, waiting.zoomRatio, 0f)
+        assertNull(waiting.lastCapturedMedia)
+        store.updateHardwareCapabilities(true, true, true, 1f, 4f, waiting.zoomRatio)
+        val rebound = store.uiState.value
+        assertFalse(request.canConfirm(rebound, rebound.lens, shown))
+        val next = AgentPhotoRequest(verified, null)
+        assertFalse(next.canConfirm(rebound, rebound.lens, shown))
+        assertTrue(next.canConfirm(rebound, rebound.lens, rebound))
+        store.markPhotoCaptureStarted()
+        val manual = store.uiState.value
+        request.interruptShutter(store) { error("Detached the next shutter") }
+        assertFalse(request.claimImageResult())
+        assertEquals(manual, store.uiState.value)
+        store.markPhotoCaptured("content://media/manual")
+        assertEquals("content://media/manual", store.uiState.value.lastCapturedMedia?.uriString)
+    }
+
+    // spec/app/camera/agent.md, "Story: Take a photo for Alpha"
+    @Test
+    fun losingAdmissionWhileResolvingDimensionsLeavesManualShutterAlone() {
+        val verified = VerifiedAgentOpen("alpha://camera/capture", "claim", 1, "nonce", null)
+        val request = AgentPhotoRequest(verified, null)
+        val store = CameraStore(CameraUiState(hasCameraPermission = true, isCameraReady = true))
+        store.markPhotoCaptureStarted()
+        assertTrue(request.claimImageResult())
+        store.markPhotoCaptured("content://media/approved")
+        store.markPhotoCaptureStarted()
+        val manual = store.uiState.value
+        request.interruptShutter(store) { error("Detached manual capture") }
+        assertFalse(request.claimImageResult())
+        assertTrue(manual.isCameraReady && manual.isCapturingPhoto)
+        assertEquals(manual, store.uiState.value)
+    }
+
+    @Test
+    fun signedCaptureRejectsUnsupportedOrConflictingLensesAndMissingCallback() {
+        for ((suffix, payload) in listOf(
+            "?lens=invalid" to null, "?lens=" to null, "?lens=back" to """{"lens":"front"}""",
+            "?facing=front&lens=back" to null, "?mode=video" to null,
+        )) {
+            var failure: String? = null
+            val request = VerifiedAgentOpen("alpha://camera/capture$suffix", "claim", 1, "nonce", payload) {
+                _, _, _, error -> failure = error
+            }
+            assertFalse(CameraAgentOpenHandler.apply(CameraStore(), request) { error("Unexpected review") })
+            assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, failure)
+        }
+        val navigation = VerifiedAgentOpen("alpha://camera/capture", "claim", 1, "nonce", null)
+        assertFalse(CameraAgentOpenHandler.apply(CameraStore(), navigation) { error("Unreceipted capture") })
+        val verified = VerifiedAgentOpen("alpha://camera/capture", "claim", 1, "nonce", null) { _, _, _, _ -> }
+        assertFalse(CameraAgentOpenHandler.apply(CameraStore(), verified))
+    }
+
+    @Test
+    fun agentOpenCaptureRouteRequestsReviewOnThePhotoLens() {
         val store = CameraStore()
         store.updateHardwareCapabilities(
             hasBackCamera = true,
@@ -361,13 +489,14 @@ class CameraLogicTest {
             ticket = 1,
             nonce = "n-cam-1",
             payload = null,
+            replySink = { _, _, _, _ -> },
         )
 
         assertTrue(
             CameraAgentOpenHandler.apply(
                 store = store,
                 verified = verified,
-                onTriggerPhotoCapture = { capturedRef = it },
+                onTriggerPhotoCapture = { capturedRef = it.verified },
             ),
         )
         assertEquals(CameraMode.PHOTO, store.uiState.value.mode)

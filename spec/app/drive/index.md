@@ -45,6 +45,13 @@ when both read and write grants are active. Reads reuse
 [Undo](../../kit/undo.md), and owner-only checks reuse
 [Actor](../../kit/actor.md).
 
+In the separate Android app, switching accounts hides the old rows and
+keeps the new account unavailable until its connection is verified.
+When Google supplies a link time, a different link time retires the
+previous connection even if its address and grant ID are unchanged.
+An unverified connection cannot keep a pending change on screen.
+A fresh list owns its actions even when every displayed row is unchanged.
+
 ```quint
 import read as R from "../../kit/read"
 import attempt as A from "../../kit/attempt"
