@@ -664,6 +664,7 @@ public final class AlphaFloatingOverlayController implements
     private static final class MessageEntry {
         final String id;
         final boolean user;
+        final long turn;
         String text;
         final ViewGroup container;
         final AlphaShimmerLabelView bubble;
@@ -676,7 +677,8 @@ public final class AlphaFloatingOverlayController implements
         TextView readAloudAction;
         ImageView readAloudIcon;
 
-        MessageEntry(String id, boolean user, String text, ViewGroup container, AlphaShimmerLabelView bubble) {
+        MessageEntry(String id, boolean user, String text, ViewGroup container, AlphaShimmerLabelView bubble, long turn) {
+            this.turn = turn;
             this.id = id;
             this.user = user;
             this.text = text;
@@ -3205,6 +3207,10 @@ public final class AlphaFloatingOverlayController implements
         showReviewCard(null, title, detail, safeApprove, safeCancel, false, choose);
     }
 
+    @Override public long reviewOfferTurn() {
+        return uiTurnEpoch.get();
+    }
+
     @Override public void onTrackedProposalReview(
         String reviewId,
         String kind,
@@ -3249,7 +3255,8 @@ public final class AlphaFloatingOverlayController implements
         long generation = interactionGeneration.get();
         Object presentation = sheetPresentation;
         mainHandler.post(() -> {
-            if (generation != interactionGeneration.get() || presentation != sheetPresentation) {
+            if (generation != interactionGeneration.get() || presentation != sheetPresentation
+                || !AlphaBrokerTurnBridge.reviewCurrent(choose)) {
                 if (choose != null) choose.accept(requireCoreVisit ? Boolean.FALSE : null);
                 return;
             }
@@ -3374,6 +3381,19 @@ public final class AlphaFloatingOverlayController implements
         return button;
     }
 
+    // spec/app/assistant/cards.md, "A pending phone-step review card stays anchored to the turn that offered it"
+    private int reviewPosition(ReviewRequest request) {
+        long offer = AlphaBrokerTurnBridge.reviewOfferTurn(request.choose());
+        if (offer == 0L) return -1;
+        for (int i = messageEntries.size() - 1; i >= 0; i--) {
+            var entry = messageEntries.get(i);
+            if (entry.turn != offer) continue;
+            int index = messagesList.indexOfChild(entry.container);
+            if (index >= 0) return index + 1;
+        }
+        return -1;
+    }
+
     private void presentReviewCard(ReviewRequest request) {
         String title = request.title();
         String detail = request.detail();
@@ -3479,7 +3499,7 @@ public final class AlphaFloatingOverlayController implements
 
         card.addView(choices, choicesLp);
         screenReviewRow = card;
-        messagesList.addView(card, cardLp);
+        messagesList.addView(card, reviewPosition(request), cardLp);
         if (imeBottomInsetPx > 0) {
             syncSettledSheetGeometry(computeSheetBounds());
         }
@@ -8716,7 +8736,7 @@ public final class AlphaFloatingOverlayController implements
             wrapper.addView(row, rowLp);
         }
 
-        MessageEntry entry = new MessageEntry(id, user, safeText, wrapper, bubble);
+        MessageEntry entry = new MessageEntry(id, user, safeText, wrapper, bubble, uiTurnEpoch.get());
         if (!user) {
             entry.hasReplyText = !thinking && !safeText.isEmpty();
             LinearLayout progressContainer = new LinearLayout(ctx);

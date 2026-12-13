@@ -8,7 +8,7 @@ import { Window } from "happy-dom";
 import { afterEach, describe, expect, test } from "vitest";
 import { coverage, coverageLines, deviceReports } from "../src/commands/qa/coverage.ts";
 import type { Serial } from "../src/commands/qa/device-adb.ts";
-import { actOnPrompt, openPage } from "../src/commands/qa/device-page.ts";
+import { actOnPrompt, insertPrompt, openPage } from "../src/commands/qa/device-page.ts";
 import { type DeviceCaseResult, shotsOf } from "../src/commands/qa/device-run.ts";
 import type { StoreTurn } from "../src/commands/qa/device-store.ts";
 import { deviceRunEvidence, dropScreenshots, earlierResults } from "../src/commands/qa/device.ts";
@@ -930,17 +930,66 @@ function deviceWebView(markup: string) {
     node.getBoundingClientRect = () => new window.DOMRect(0, i * 10, 80, 10);
   });
   const visible = (_x: number, y: number) => controls[Math.floor(y / 10)] ?? null;
-  Object.assign(document, { hasFocus: () => true, elementFromPoint: visible });
+  const commands: string[] = [];
+  Object.assign(document, {
+    hasFocus: () => true, elementFromPoint: visible,
+    execCommand: (command: string) => { commands.push(command); return true; },
+  });
   const page = {
     evaluate: (source: string): Promise<unknown> => Promise.resolve<unknown>(runInNewContext(source, {
       document, Node: window.Node, innerWidth: 360, innerHeight: 640, devicePixelRatio: 1,
       visualViewport: { scale: 1, offsetLeft: 0, offsetTop: 0 },
     })),
   };
-  return { window, document, page, pressed };
+  return { window, document, page, pressed, commands };
 }
 
 describe("device QA preserves the owner's drafts and reviews", () => {
+  test('Calendar search requires a wide view before typing (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
+    const { window, document, page, commands } = deviceWebView(
+      '<div data-alpha-view="Calendar"></div><section aria-label="Ask Alpha"><div><textarea data-alpha-composer></textarea></div></section>',
+    );
+    try {
+      document.querySelector("textarea")!.focus();
+      const insert = () => insertPrompt(page, { id: "screen.press-calendar-search", prompt: "Press Search events" }, []);
+      expect(await insert()).toBe("narrow-calendar");
+      expect(commands).toEqual([]);
+      document.documentElement.setAttribute("data-alpha-wide", "");
+      expect(await insert()).toBe(true);
+      expect(commands).toEqual(["insertText"]);
+    } finally {
+      await window.happyDOM.close();
+    }
+  });
+
+  test('only private Signal onboarding receives the withheld question (spec/app/signal/index.md, "Story: Link and use my Signal account on my phone")', async () => {
+    const { window, document, page, commands } = deviceWebView(
+      '<div data-alpha-view="Signal"><div data-alpha-sensitive="true"></div></div>' +
+      '<section aria-label="Ask Alpha"><span data-alpha-unavailable="sensitive"></span><div><textarea data-alpha-composer></textarea></div></section>',
+    );
+    try {
+      document.querySelector("textarea")!.focus();
+      const insert = () => insertPrompt(page, { id: "screen.see-signal-signed-out", prompt: "What is on screen?" }, []);
+      const hub = document.querySelector("[data-alpha-sensitive]")!;
+      expect(await insert()).toBe("no-signal-onboarding");
+      hub.setAttribute("data-signal-surface", "chats");
+      expect(await insert()).toBe("no-signal-onboarding");
+      hub.setAttribute("data-signal-surface", "onboarding");
+      hub.removeAttribute("data-alpha-sensitive");
+      expect(await insert()).toBe(false);
+      hub.setAttribute("data-alpha-sensitive", "true");
+      const reason = document.querySelector("[data-alpha-unavailable]")!;
+      reason.setAttribute("data-alpha-unavailable", "away");
+      expect(await insert()).toBe(false);
+      expect(commands).toEqual([]);
+      reason.setAttribute("data-alpha-unavailable", "sensitive");
+      expect(await insert()).toBe(true);
+      expect(commands).toEqual(["insertText"]);
+    } finally {
+      await window.happyDOM.close();
+    }
+  });
+
   test('a replacement draft or conversation never receives a QA submission (spec/app/assistant/index.md, "Story: Ask Alpha something")', async () => {
     const { window, document, page, pressed } = deviceWebView(
       '<section aria-label="Ask Alpha"><div><textarea data-alpha-composer></textarea><button aria-label="Send">Send</button></div></section>',
@@ -953,7 +1002,7 @@ describe("device QA preserves the owner's drafts and reviews", () => {
         context.innerHTML = markup;
         document.querySelector("section")!.appendChild(context);
         field.value = "";
-        expect(await actOnPrompt(page, "test", [], "insert")).toBe(false);
+        expect(await insertPrompt(page, { id: "test", prompt: "test" }, [])).toBe(false);
         field.value = "test";
         expect(await actOnPrompt(page, "test", [], "submit")).toBe(false);
         expect(await actOnPrompt(page, "test", [], "clear")).toBe(false);

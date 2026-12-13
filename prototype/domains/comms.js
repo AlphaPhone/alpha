@@ -3,6 +3,7 @@ const P = (window.AlphaProto = window.AlphaProto || {});
 const { ui, icon, alphaMark, svgAvatar } = P;
 const { esc } = ui;
 
+const MAX_DIAL_DIGITS = 40;
 const KEYPAD_KEYS = [
   ["1", ""], ["2", "ABC"], ["3", "DEF"],
   ["4", "GHI"], ["5", "JKL"], ["6", "MNO"],
@@ -543,7 +544,7 @@ function renderPhone(S) {
     const isEmergency = digitsOnly === "911" || digitsOnly === "112";
     body = `<div class="keypad-wrap" data-proto-id="phone-keypad">
       <div class="keypad-display">
-        <input class="keypad-input" type="tel" aria-label="Phone number" placeholder=" " value="${esc(num)}" data-input="phone-number" data-proto-id="phone-number-input"${P.nativeSuite ? ' maxlength="16"' : ""} />
+        <input class="keypad-input" type="tel" aria-label="Phone number" placeholder=" " value="${esc(num)}" data-input="phone-number" data-proto-id="phone-number-input" maxlength="${MAX_DIAL_DIGITS}" />
         ${matched ? `<button type="button" class="keypad-match-pill" data-act="phone-dial-matched" data-number="${esc(matched.phones[0].number)}" data-name="${esc(matched.name)}" data-proto-id="phone-keypad-match">
           <strong>${esc(matched.name)}</strong><span style="color:var(--muted-foreground)" class="tabular">${esc(matched.phones[0].number)}</span>
         </button>` : ""}
@@ -553,7 +554,7 @@ function renderPhone(S) {
         ${isEmergency ? `<p role="status" style="margin:0;font-size:var(--text-sm);color:var(--destructive)" data-proto-id="phone-emergency-hint">Emergency number · owner dials directly</p>` : ""}
       </div>
       <div class="keypad-grid" role="group" aria-label="Keypad">
-        ${KEYPAD_KEYS.map(([d, letters]) => `<button type="button" class="keypad-key" data-act="phone-digit" data-digit="${esc(d)}"${P.nativeSuite && num.length >= 16 ? " disabled" : offered ? ` data-native-control="${d}"` : ""} aria-label="${esc(d)}" data-proto-id="keypad-key-${d === "*" ? "star" : d === "#" ? "hash" : d}">
+        ${KEYPAD_KEYS.map(([d, letters]) => `<button type="button" class="keypad-key" data-act="phone-digit" data-digit="${esc(d)}"${num.length >= MAX_DIAL_DIGITS ? " disabled" : offered ? ` data-native-control="${d}"` : ""} aria-label="${esc(d)}" data-proto-id="keypad-key-${d === "*" ? "star" : d === "#" ? "hash" : d}">
           <span class="keypad-digit">${esc(d)}</span>
           <span class="keypad-letters">${esc(letters)}</span>
         </button>`).join("")}
@@ -1486,7 +1487,7 @@ P.registerDomain("comms", {
       if (S.scenario === "offline") S.scenario = "happy";
     },
     "phone-digit": (S, el) => {
-      if (S.comms.phoneNumber.length < (P.nativeSuite ? 16 : 40)) S.comms.phoneNumber += el.dataset.digit || "";
+      if (S.comms.phoneNumber.length < MAX_DIAL_DIGITS) S.comms.phoneNumber += el.dataset.digit || "";
     },
     "phone-bksp": (S) => { S.comms.phoneNumber = S.comms.phoneNumber.slice(0, -1); },
     "phone-dial-recent": (S, el) => {
@@ -1963,7 +1964,10 @@ P.registerDomain("comms", {
     "phone-contact-name": (S, el) => { if (S.comms.phoneContactDraft) S.comms.phoneContactDraft.name = el.value; },
     "phone-contact-phone": (S, el) => { if (S.comms.phoneContactDraft) S.comms.phoneContactDraft.phone = el.value; },
     "phone-contact-label": (S, el) => { if (S.comms.phoneContactDraft) S.comms.phoneContactDraft.label = el.value; },
-    "phone-number": (S, el) => { S.comms.phoneNumber = el.value; },
+    "phone-number": (S, el) => {
+      const digits = el.value.replace(/[^\d+*#]/g, "");
+      if (digits.length <= MAX_DIAL_DIGITS) S.comms.phoneNumber = digits;
+    },
     "vm-seek": (S, el) => { S.comms.voicemailPos = Number(el.value) || 0; },
     "sms-query": (S, el) => { S.comms.smsQuery = el.value; },
     "sms-ask": (S, el) => { S.comms.smsAsk = el.value; },

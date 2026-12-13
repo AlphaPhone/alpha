@@ -71,8 +71,9 @@ class AssistantOgParityTest {
         var beginCalls = 0
         var endCalls = 0
 
-        override fun hasMicPermission(): Boolean =
-            mode == VoiceCaptureMode.PREPARING || mode == VoiceCaptureMode.LISTENING_SPEECH_API
+        override var hasPendingCapture = false
+        var permission = mode == VoiceCaptureMode.PREPARING || mode == VoiceCaptureMode.LISTENING_SPEECH_API
+        override fun hasMicPermission(): Boolean = permission
         override fun isRecognizerAvailable(): Boolean = hasMicPermission()
 
         override fun beginCapture(
@@ -353,6 +354,56 @@ class AssistantOgParityTest {
         voice.endedCallback?.invoke()
         voice.readyCallback?.invoke()
         assertEquals(VoiceUiPhase.MUTED, store.uiState.value.voicePhase)
+    }
+
+    // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+    @Test
+    fun switchingAppsBeforeRecognizerReadinessHandsOffOnceEvenWhenListeningAgainAfterSpeech() = runTest {
+        for (afterReply in listOf(false, true)) {
+            val voice = LevelFakeVoiceBridge(VoiceCaptureMode.PREPARING)
+            val speech = FakeSpeechOutput()
+            val store = AssistantStore(RecordingTransport(), voiceBridge = voice, speechOutput = speech)
+            store.openVoiceSheet { _, _ -> error("Retired recognizer submitted locally") }
+            if (afterReply) {
+                voice.readyCallback?.invoke()
+                store.submitPrompt("Go Home", fromVoice = true)
+                assertEquals(VoiceUiPhase.SPEAKING, store.uiState.value.voicePhase)
+                requireNotNull(speech.lastOnDone)()
+            }
+            assertEquals(VoiceUiPhase.STARTING, store.uiState.value.voicePhase)
+            voice.hasPendingCapture = true
+            val handoff = store.leaveVoiceScreen(true) { error("No reply is pending") }
+            assertEquals(AssistantVoiceHandoff("", false), handoff)
+            voice.readyCallback?.invoke()
+            voice.partialCallback?.invoke("late")
+            voice.finalCallback?.invoke("late")
+            speech.lastOnDone?.invoke()
+            assertFalse(store.uiState.value.isVoiceSheetOpen)
+            assertFalse(store.uiState.value.voiceHoldsScreen)
+            assertEquals(if (afterReply) 2 else 1, voice.beginCalls)
+            assertNull(store.leaveVoiceScreen(true) { error("Duplicate handoff") })
+        }
+    }
+
+    @Test
+    fun aStartingSheetWithoutItsOwnLivePermittedRecordingCannotHandOff() {
+        for (reason in listOf("no recording", "permission", "owner", "mute", "stop")) {
+            val voice = LevelFakeVoiceBridge(VoiceCaptureMode.PREPARING)
+            var allowed = true
+            val store = AssistantStore(RecordingTransport(), voiceBridge = voice, voiceAllowed = { allowed })
+            store.openVoiceSheet { _, _ -> error("Interrupted capture submitted locally") }
+            voice.hasPendingCapture = reason != "no recording"
+            when (reason) {
+                "permission" -> voice.permission = false
+                "owner" -> allowed = false
+                "mute" -> store.toggleVoiceMicMuted()
+                "stop" -> store.closeVoiceSheet()
+            }
+            assertNull(store.leaveVoiceScreen(true) { error("Stale handoff") })
+            voice.readyCallback?.invoke()
+            voice.finalCallback?.invoke("late")
+            assertFalse(store.uiState.value.isVoiceSheetOpen)
+        }
     }
 
     @Test

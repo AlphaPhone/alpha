@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -124,6 +125,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
@@ -443,6 +445,7 @@ internal fun PhoneScreen(
 
             PhoneTab.KEYPAD -> KeypadTab(
                 dialInput = uiState.dialInput,
+                checkingDialTarget = uiState.checkingDialTarget,
                 contacts = uiState.contacts,
                 onDialChar = onDialChar,
                 onBackspace = onDialBackspace,
@@ -1128,14 +1131,13 @@ private fun <Source : Any, Mount : Any> Modifier.mountedPhoneRow(
     }
 }
 
-internal class PortraitKeypad(width: Dp, available: Dp) {
-    private val dock = 112.dp
+internal class PortraitKeypad(width: Dp, available: Dp, dock: Dp) {
     private val readoutAndMatch = 132.dp
     private val call = 72.dp
     val gap = ((available - dock - call - 72.dp * 4 - readoutAndMatch * 2) / 6).coerceIn(6.dp, 12.dp)
     private val reserved = dock + readoutAndMatch + call + gap * 5
     val height = available.coerceAtLeast(reserved + 48.dp * 4)
-    val diameter = minOf((height - reserved) / 4, width / 3, 72.dp).coerceAtLeast(48.dp)
+    val diameter = minOf((height - reserved - readoutAndMatch - gap) / 4, width / 3, 72.dp).coerceAtLeast(48.dp)
     private val free = height - dock - call - diameter * 4 - gap * 4
     val bottom = dock + minOf(free / 2, free - readoutAndMatch - gap)
 }
@@ -1144,6 +1146,7 @@ internal class PortraitKeypad(width: Dp, available: Dp) {
 @Composable
 private fun KeypadTab(
     dialInput: String,
+    checkingDialTarget: Boolean,
     contacts: List<ContactEntry>,
     onDialChar: (String) -> Unit,
     onBackspace: () -> Unit,
@@ -1200,7 +1203,7 @@ private fun KeypadTab(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .clickable { onCall(match.phoneNumber, match.name) }
+                        .clickable(enabled = !checkingDialTarget) { onCall(match.phoneNumber, match.name) }
                         .padding(horizontal = 8.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1362,7 +1365,7 @@ private fun KeypadTab(
                 modifier = Modifier
                     .size(72.dp)
                     .clip(CircleShape)
-                    .clickable(enabled = dialInput.isNotEmpty(), role = Role.Button) {
+                    .clickable(enabled = !checkingDialTarget && dialInput.isNotEmpty(), role = Role.Button) {
                         onCall(dialInput, null)
                     },
             ) {
@@ -1378,11 +1381,14 @@ private fun KeypadTab(
     }
 
     BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = 20.dp).navigationBarsPadding()) {
+        val insets = rememberAppBarOwnerInsets(PhoneTab.KEYPAD)
+        val nav = WindowInsets.navigationBars
+        val dock = with(LocalDensity.current) { (insets.getBottom(this) - nav.getBottom(this)).coerceAtLeast(0).toDp() }
         val wide = maxWidth >= 480.dp && maxHeight < 540.dp
         val panel = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
         if (wide) {
-            val height = maxOf(maxHeight, 228.dp)
-            Row(panel.height(height), verticalAlignment = Alignment.CenterVertically) {
+            val height = maxOf(maxHeight - dock, 228.dp)
+            Row(panel.padding(bottom = dock).height(height), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(bottom = 12.dp)) {
                     details()
                     Spacer(Modifier.height(8.dp))
@@ -1393,7 +1399,7 @@ private fun KeypadTab(
                 }
             }
         } else {
-            val pad = PortraitKeypad(maxWidth, maxHeight)
+            val pad = PortraitKeypad(maxWidth, maxHeight, dock)
             Column(panel.height(pad.height)) {
                 details()
                 Spacer(Modifier.height(pad.gap))

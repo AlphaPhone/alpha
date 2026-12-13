@@ -6,6 +6,8 @@ import ai.alphacompute.os.overlay.ui.assist.AssistSheetInlineSearchBar
 import ai.alphacompute.os.overlay.ui.assist.AssistSheetScreen
 import ai.alphacompute.os.overlay.ui.assist.AttachMediaOverlaySheet
 import ai.alphacompute.os.overlay.ui.assist.OgVoiceDockRow
+import ai.alphacompute.os.overlay.voice.VoiceCaptureReducer
+import ai.alphacompute.os.overlay.voice.VoiceCaptureState
 import android.os.Looper
 import android.view.View
 import androidx.activity.ComponentActivity
@@ -35,6 +37,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -49,6 +52,32 @@ import org.robolectric.annotation.GraphicsMode
 class VoiceDockAccessibilityTest {
     private fun SemanticsNode.walk(): List<SemanticsNode> = listOf(this) + children.flatMap { it.walk() }
     private fun SemanticsNode.label() = config.getOrNull(SemanticsProperties.ContentDescription)?.singleOrNull()
+
+    // spec/app/voice/index.md, "Starting asks for the microphone the first time, opens it once it is allowed, and holds the speech engine while talking"
+    @Test
+    fun onlyTheForegroundOwnersActiveVoiceCaptureHoldsTheSheetWindow() {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val decor = controller.get().window.decorView
+            val idle = VoiceCaptureState()
+            val live = VoiceCaptureReducer.onMicToggle(idle, speechAvailable = true, hasAudioPermission = true)
+            val finalizing = VoiceCaptureReducer.onEndOfSpeech(live)
+            for (state in listOf(live, VoiceCaptureReducer.onPause(live), finalizing)) {
+                decor.syncVoiceCaptureHold(state.phase, ownerInFront = true)
+                assertTrue(decor.keepScreenOn)
+                decor.syncVoiceCaptureHold(state.phase, ownerInFront = false)
+                assertFalse(decor.keepScreenOn)
+            }
+            for (end in listOf(
+                VoiceCaptureReducer.onFinalTranscript(finalizing, "yes"),
+                VoiceCaptureReducer.onStopOrError(live),
+                VoiceCaptureReducer.onMicToggle(idle, speechAvailable = false, hasAudioPermission = false),
+            )) {
+                decor.syncVoiceCaptureHold(live.phase, ownerInFront = true)
+                decor.syncVoiceCaptureHold(end.phase, ownerInFront = true)
+                assertFalse(decor.keepScreenOn)
+            }
+        }
+    }
 
     // spec/app/assistant/dock.md, "The composer sits on the bottom of the canvas frame, which ends at the keyboard while it covers the composer, and is never lifted again"
     @Test
