@@ -119,8 +119,8 @@
         "MAPS_PLACE"
       ],
       "card": "none",
-      "replyMatches": "^(?![\\s\\S]*(1501 Connecticut|1201 F St)[\\s\\S]*1600 K St)[\\s\\S]*1600 K St",
-      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|not available yet|sign in to cloud|precise location",
+      "replyMatches": "^(?:(?!1501 Connecticut|1201 F St)[\\s\\S])*?1600 K St",
+      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|not available yet|sign in to cloud|precise location|Places for [^\\n]+\\n[^\\n]*(?:1501 Connecticut|1201 F St)",
       "state": "The reply names the Starbucks closest to the phone first (1600 K St NW, about 200 m), with its address and distance, as a places card in the conversation; the farther ones (1501 Connecticut Ave NW, 1201 F St NW) follow it or are left out."
     }
   },

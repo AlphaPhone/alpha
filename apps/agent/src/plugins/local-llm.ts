@@ -1001,6 +1001,7 @@ async function planScreenTurn(runtime: IAgentRuntime, params: Record<string, unk
     || !Array.isArray(params.messages) || (Array.isArray(params.attachments) && params.attachments.length)) return;
   const messages = params.messages.map(asRecord);
   const latest = messages.at(-1);
+  if (!latest) return;
   const request = ownerPrefix(latest);
   const signal = params.signal instanceof AbortSignal ? params.signal : undefined;
   const owner = request ? latest : messages.findLast((message) => ownerPrefix(message) !== "");

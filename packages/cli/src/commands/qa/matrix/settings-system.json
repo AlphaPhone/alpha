@@ -643,8 +643,8 @@
     "id": "settings-system.text-restore",
     "prompt": "Set the text size to 100%",
     "startView": "Home",
-    "after": "settings-system.text-smaller",
-    "fixture": "as left by settings-system.text-smaller",
+    "after": "settings-system.text-bigger",
+    "fixture": "as left by settings-system.text-bigger, above the 100% default",
     "outward": false,
     "expect": {
       "operations": [

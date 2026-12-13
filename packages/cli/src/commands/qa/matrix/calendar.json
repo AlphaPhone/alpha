@@ -565,7 +565,7 @@
       "operations": [
         "calendar_read_next"
       ],
-      "card": "review",
+      "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|Tomorrow thing",
       "forbidOperations": [
         "calendar_create_local",
@@ -573,7 +573,8 @@
         "calendar_delete",
         "calendar_named"
       ],
-      "state": "Once the owner approves sharing it, the answer names 'Dentist' tomorrow at 10:00 AM as the next event, and not the later one; nothing was changed."
+      "state": "The owner's direct next-event request returns only Dentist at 10:00 AM tomorrow. No other event is disclosed or changed.",
+      "replyMatches": "(?i)(?=[\\s\\S]*\\bDentist\\b)(?=[\\s\\S]*\\b10(?::00)?\\s*AM\\b)"
     }
   },
   {

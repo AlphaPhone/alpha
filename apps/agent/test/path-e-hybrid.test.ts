@@ -63,8 +63,10 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(character.system).toContain("Being in Browser never blocks opening other apps with `VIEWS`");
     expect(character.system).toContain("Open Contacts with `VIEWS` (`contacts`)");
     expect(character.system).toContain("run `MAPS_PLACE` first and then call `VIEWS` `maps`");
+    expect(character.system).toContain("Searches stay in chat.");
+    expect(character.system).toContain("Show a prior place: `MAPS_SELECT`");
     expect(character.system).toContain("`MAPS_NAVIGATION_START` (`tool_search`)");
-    expect(character.system).toContain("`MAPS_WHERE_AM_I` (`tool_search`)");
+    expect(character.system).toContain("Current city/area: `MAPS_WHERE_AM_I`");
     expect(character.system).toContain("`NOTES_LIST`");
     expect(character.system).toContain("`NOTES_GET`");
     expect(character.system).toContain("`new-reminder`");
@@ -93,13 +95,15 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
   });
 
   it("freezes the ASCII-sorted Layer-0 core tool set, 21 direct device ops, exact 27 provider names, and macOS core parity", () => {
-    expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(16);
+    expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(18);
     const sorted = [...ALPHA_LAYER0_CORE_TOOLS].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     expect(ALPHA_LAYER0_CORE_TOOLS).toEqual(sorted);
     expect(ALPHA_LAYER0_DOMAIN_TOOLS).toContain("MAPS_PLACE");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("DEVICE_CONTROL");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("INBOX_COMPOSE_EMAIL");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("MAPS_PLACE");
+    expect(ALPHA_LAYER0_CORE_TOOLS).toContain("MAPS_SELECT");
+    expect(ALPHA_LAYER0_CORE_TOOLS).toContain("MAPS_WHERE_AM_I");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("PROPOSE_DEVICE_ACTION");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("VIEWS");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("WEB_SEARCH");

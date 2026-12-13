@@ -313,7 +313,8 @@ Alpha cannot block a number yet, naming no other app or Android setting to block
 it with. To keep the session's top-level tool prefix immutable across turns,
 Alpha registers its frozen ASCII-sorted Layer-0 core tool set (`CLOCK_ALARM`,
 `CLOCK_STOPWATCH`, `CLOCK_TIMER`, `DECIDE_PENDING_REVIEW`, `DEVICE_CONTROL`,
-`INBOX_COMPOSE_EMAIL`, `MAPS_PLACE`, `NOTES_CREATE`, `PROPOSE_DEVICE_ACTION` with its 21 direct device operations,
+`INBOX_COMPOSE_EMAIL`, `MAPS_PLACE`, `MAPS_SELECT`, `MAPS_WHERE_AM_I`,
+`NOTES_CREATE`, `PROPOSE_DEVICE_ACTION` with its 21 direct device operations,
 `REMINDERS_MANAGE`, `VIEWS`, `WEB_SEARCH`, `WORKFLOW`, plus `get_live_context`, `run_action`,
 and `tool_search`, and on macOS desktop builds the registered coding/desktop
 tools `COMPUTER_USE`, `EDIT`, `FILE`, `READ`, `SHELL`, `WRITE`) while
@@ -341,10 +342,12 @@ A quoted email title or body names the Subject or
 Message field only when both are present in the open draft. Sending
 still requires the owner's review in Inbox.
 
-The model searches from the phone's current location for nearby places,
-chooses the first matching result in distance order for a nearest place,
-and uses that place's provider identity when asked for directions. A current
-location lookup answers which city the person is in. A note with only a title
+Nearby searches use the phone's current location and leave the results in
+the conversation. The nearest place is the first match in distance order.
+When asked to show that place on the map, the agent selects it by its
+provider identity. Directions use that same identity and leave Start for
+the owner. A current location lookup answers which city the person is in.
+A note with only a title
 has an empty body. When asked to write content, the model drafts and saves it
 in one note creation. It proposes a new named Notes folder for phone approval.
 It moves a named note using a folder the phone reports, or no folder when

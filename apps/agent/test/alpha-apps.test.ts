@@ -2808,9 +2808,10 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           hosted: true, history, view: "reminders", displayed: [{ role: "button", label: "Sort and filter" }],
         } as const;
         const sort = await ask("Press Sort and filter", sortingTurn);
+        expect(sort).toHaveProperty("messages.0.content", expect.stringMatching(/^Press Sort and filter\n/u));
         expect(sort).toMatchObject({
           toolChoice: "required",
-          messages: [{ role: "user", content: expect.stringMatching(/^Press Sort and filter\n/u) }],
+          messages: [{ role: "user" }],
           tools: [{ name: proposalTool.name, parameters: { properties: {
             operation: { anyOf: [{ properties: { type: { enum: ["screen_press"] }, label: { enum: ["Sort and filter"] } } }] },
           } } }],
@@ -2822,14 +2823,16 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(JSON.stringify(masked)).not.toMatch(/Quick add reminder|Unlisted/u);
         const finish = { operation: { type: "screen_press", label: "Sort and filter" }, result: pending };
         const pendingPress = await ask("Press Sort and filter", { ...sortingTurn, continuation: finish });
-        expect(pendingPress).toMatchObject({ toolChoice: "none", tools: [], messages: [{ content: expect.stringContaining("I’ve prepared that action.") }] });
+        expect(pendingPress).toMatchObject({ toolChoice: "none", tools: [], messages: [{ role: "user" }] });
+        expect(pendingPress).toHaveProperty("messages.0.content", expect.stringContaining("I’ve prepared that action."));
         expect(JSON.stringify(pendingPress)).not.toMatch(/Quick add reminder|Sort and filter|Unlisted|pending-screen-proposal/);
         const reviewFill = await ask(ownerCommand, { ...phoneDraft, hosted: true, history, continuation: {
           operation: phoneFill, hostCue: cueWithContactKinds(phoneReference), result: {
             ...fillPending, data: { proposalId: "review-fill", state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true },
           },
         } });
-        expect(reviewFill).toMatchObject({ toolChoice: "none", tools: [], messages: [{ content: expect.stringContaining("Review this action on your phone.") }] });
+        expect(reviewFill).toMatchObject({ toolChoice: "none", tools: [], messages: [{ role: "user" }] });
+        expect(reviewFill).toHaveProperty("messages.0.content", expect.stringContaining("Review this action on your phone."));
         expect(JSON.stringify(reviewFill)).not.toContain(phone);
         expect(JSON.stringify(reviewFill)).not.toContain(phoneReference);
         for (const continuation of [
@@ -3194,7 +3197,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(await ask("Which panel is open?", { ...current, reading: { layer, text } }))
             .toMatchObject({ text: "[answer] " + expected, toolCalls: [] });
           const extra = await ask("Which panel is open?", { ...current, reading: { layer, text: text + "\nPrivate detail" } });
-          expect(extra).toMatchObject({ text: expect.stringContaining("The current view is "), toolCalls: [] });
+          expect(extra).toMatchObject({ toolCalls: [] });
+          expect(extra).toHaveProperty("text", expect.stringContaining("The current view is "));
           expect(JSON.stringify(selections.at(-1)?.messages)).not.toContain("Private detail");
         }
         const settings = { view: "settings", displayed: [{ role: "button", label: "Back" }] } as const;
