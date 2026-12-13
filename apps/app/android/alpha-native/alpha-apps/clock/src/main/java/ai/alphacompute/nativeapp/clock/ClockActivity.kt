@@ -42,6 +42,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
@@ -471,7 +472,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
             putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)
             putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
             val parsed = currentUri?.takeIf { it.isNotBlank() && it != "silent" }?.let {
-                runCatching { Uri.parse(it) }.getOrNull()
+                runCatching { it.toUri() }.getOrNull()
             }
             putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, parsed)
         }
@@ -481,7 +482,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
     private fun openExactAlarmSettings() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
-                data = Uri.parse("package:$packageName")
+                data = "package:$packageName".toUri()
             }
             runCatching { startActivity(intent) }
         }

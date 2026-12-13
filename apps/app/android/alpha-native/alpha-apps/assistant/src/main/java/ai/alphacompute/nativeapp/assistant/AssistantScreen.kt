@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ui.ownerTextField
 import ai.alphacompute.nativeapp.common.ui.rememberComposerInput
 import ai.alphacompute.ipc.HostedInference
 import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
@@ -205,6 +206,7 @@ internal fun AssistantScreen(
     onRetryLastPrompt: () -> Unit,
 ) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val attachSheetState = if (uiState.isAttachSheetOpen) rememberModalBottomSheetState(skipPartiallyExpanded = true) else null
     val runtimeSheetState = if (uiState.isRuntimeSheetOpen) rememberModalBottomSheetState(skipPartiallyExpanded = true) else null
     val voice = uiState.voiceInput
     val voiceSheetState = if (voice == null) null else key(uiState.voiceVisit) {
@@ -215,8 +217,24 @@ internal fun AssistantScreen(
     val activeTurns = uiState.visibleTurns
     val page = uiState.noticePage
     val effectiveModelLabel = inferenceProvider?.label ?: connectionState.modelLabel.ifBlank { AlphaBinderContract.DEFAULT_LOCAL_MODEL }
+    var search by remember(uiState.editorVisit, uiState.activeThreadId, page) { mutableStateOf<AssistantSearch?>(null) }
+    var searchMatchIndex by remember(uiState.editorVisit, uiState.activeThreadId, page) { mutableIntStateOf(0) }
+    val drawnSearch = search
+    val searchOpen = drawnSearch != null
+    val searchQuery = drawnSearch?.query.orEmpty()
+    fun changeSearch(next: AssistantSearch?) {
+        search = next
+        searchMatchIndex = 0
+    }
+    fun openSearch() {
+        if (!searchOpen) changeSearch(AssistantSearch(""))
+        onAttachSheetOpenChange(false)
+    }
     val navigate: suspend (AssistantNavigationControl) -> Boolean = navigate@{ control ->
         when (control) {
+            AssistantNavigationControl.OPEN_ATTACH -> onAttachSheetOpenChange(true)
+            AssistantNavigationControl.OPEN_SEARCH -> openSearch()
+            AssistantNavigationControl.CLOSE_SEARCH -> changeSearch(null)
             AssistantNavigationControl.OPEN_THREADS -> drawerState.open()
             AssistantNavigationControl.CLOSE_THREADS -> drawerState.close()
             AssistantNavigationControl.OPEN_RUNTIME -> onRuntimeSheetOpenChange(true)
@@ -228,6 +246,8 @@ internal fun AssistantScreen(
     }
     val drawerSettled = !drawerState.isAnimationRunning && drawerState.targetValue == drawerState.currentValue
     val drawerPosition = drawerState.currentOffset
+    val attachExpanded = attachSheetState != null && attachSheetState.currentValue == SheetValue.Expanded &&
+        attachSheetState.targetValue == SheetValue.Expanded
     val runtimeExpanded = runtimeSheetState != null && runtimeSheetState.currentValue == SheetValue.Expanded &&
         runtimeSheetState.targetValue == SheetValue.Expanded
     val voiceExpanded = voiceSheetState != null && voiceSheetState.currentValue == SheetValue.Expanded &&
@@ -237,16 +257,20 @@ internal fun AssistantScreen(
             val chatDrawn = drawerState.isClosed && navigation.drawerWidth > 0 &&
                 drawerPosition == -navigation.drawerWidth.toFloat()
             when {
-                !drawerSettled -> null
+                !drawerSettled || search !== drawnSearch -> null
+                attachSheetState != null -> AssistantPanel.ATTACH.takeIf {
+                    attachExpanded && chatDrawn && voiceSheetState == null && runtimeSheetState == null
+                }
                 voiceSheetState != null && uiState.canFillVoicePrompt -> AssistantPanel.VOICE_FALLBACK.takeIf {
                     voiceExpanded && chatDrawn && runtimeSheetState == null
                 }
                 runtimeSheetState != null -> AssistantPanel.RUNTIME.takeIf { runtimeExpanded }
                 drawerState.isOpen && drawerPosition == 0f -> AssistantPanel.THREADS
+                chatDrawn && searchOpen -> AssistantPanel.SEARCH
                 chatDrawn -> AssistantPanel.CHAT
                 else -> null
             }
-        }) { control ->
+        }, drawnSearch, ::changeSearch) { control ->
             withContext(scope.coroutineContext.minusKey(Job)) { navigate(control) }
         }
     }
@@ -258,9 +282,6 @@ internal fun AssistantScreen(
         uiState.isSending ||
         (uiState.lastError != null && !uiState.isSending)
 
-    var searchOpen by remember(uiState.activeThreadId, page) { mutableStateOf(false) }
-    var searchQuery by remember(uiState.activeThreadId, page) { mutableStateOf("") }
-    var searchMatchIndex by remember(uiState.activeThreadId, page) { mutableIntStateOf(0) }
     val searchMatchTurnIndices = remember(activeTurns, searchQuery) {
         val needle = searchQuery.trim()
         if (needle.isEmpty()) {
@@ -293,6 +314,7 @@ internal fun AssistantScreen(
     }
 
     LaunchedEffect(
+        searchOpen,
         page,
         activeTurns.size,
         uiState.isSending,
@@ -316,9 +338,7 @@ internal fun AssistantScreen(
     }
 
     BackHandler(enabled = !drawerState.isOpen && searchOpen) {
-        searchOpen = false
-        searchQuery = ""
-        searchMatchIndex = 0
+        changeSearch(null)
     }
 
     BackHandler(enabled = !drawerState.isOpen && !searchOpen && uiState.selectedTurnId != null) {
@@ -530,14 +550,20 @@ internal fun AssistantScreen(
                     .padding(innerPadding),
             ) {
                 if (searchOpen) {
+                    val close = AssistantNavigationControl.CLOSE_SEARCH
+                    DisposableEffect(navigation) {
+                        onDispose {
+                            navigation.removed(AssistantSearchControl)
+                            navigation.removed(close)
+                        }
+                    }
                     AssistantInlineSearchBar(
                         query = searchQuery,
+                        fieldModifier = Modifier.assistantControl(navigation, AssistantSearchControl),
+                        closeModifier = Modifier.assistantControl(navigation, close),
                         matchCount = searchMatchTurnIndices.size,
                         activeIndex = searchMatchIndex,
-                        onQueryChange = {
-                            searchQuery = it
-                            searchMatchIndex = 0
-                        },
+                        onQueryChange = { changeSearch(AssistantSearch(it)) },
                         onPrevious = {
                             if (searchMatchTurnIndices.isNotEmpty()) {
                                 searchMatchIndex = (searchMatchIndex - 1 + searchMatchTurnIndices.size) % searchMatchTurnIndices.size
@@ -548,11 +574,7 @@ internal fun AssistantScreen(
                                 searchMatchIndex = (searchMatchIndex + 1) % searchMatchTurnIndices.size
                             }
                         },
-                        onClose = {
-                            searchOpen = false
-                            searchQuery = ""
-                            searchMatchIndex = 0
-                        },
+                        onClose = { changeSearch(null) },
                     )
                 }
             if (!hasTranscriptItems) {
@@ -730,16 +752,15 @@ internal fun AssistantScreen(
         }
     }
 
-    if (uiState.isAttachSheetOpen) {
+    if (attachSheetState != null) {
         AttachMediaBottomSheet(
+            navigation = navigation,
+            sheetState = attachSheetState,
             onPhotoLibrary = onPickPhotoLibrary,
             onTakePhoto = onTakePhoto,
             onFiles = onPickFiles,
             onCaptureScreenshot = onCaptureScreenshot,
-            onSearchChat = {
-                onAttachSheetOpenChange(false)
-                searchOpen = true
-            },
+            onSearchChat = ::openSearch,
             onDismiss = { onAttachSheetOpenChange(false) },
         )
     }
@@ -1279,7 +1300,10 @@ private fun AssistantBottomDock(
     onStopVoice: () -> Unit,
 ) {
     DisposableEffect(navigation) {
-        onDispose { navigation.removed(AssistantComposerControl) }
+        onDispose {
+            navigation.removed(AssistantComposerControl)
+            navigation.removed(AssistantNavigationControl.OPEN_ATTACH)
+        }
     }
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -1364,7 +1388,7 @@ private fun AssistantBottomDock(
                     editorVisit = uiState.editorVisit,
                     value = uiState.composerText,
                     hasAttachments = uiState.attachedScreenshots.isNotEmpty(),
-                    attachEnabled = !uiState.isSending && uiState.attachmentRead == null && uiState.remainingAttachmentSlots > 0,
+                    attachEnabled = uiState.canOpenAttachments,
                     rightAction = uiState.composerRightAction,
                     onValueChange = onComposerChange,
                     onOpenAttachSheet = onOpenAttachSheet,
@@ -1471,11 +1495,11 @@ internal fun AssistantBottomComposer(
             IconButton(
                 onClick = onOpenAttachSheet,
                 enabled = attachEnabled,
-                modifier = Modifier.size(48.dp),
+                modifier = Modifier.size(48.dp).assistantControl(navigation, AssistantNavigationControl.OPEN_ATTACH),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
-                    contentDescription = "Attach",
+                    contentDescription = AssistantNavigationControl.OPEN_ATTACH.label,
                     tint = if (attachEnabled) {
                         MaterialTheme.colorScheme.onSurface
                     } else {
@@ -1521,7 +1545,7 @@ internal fun AssistantBottomComposer(
                     modifier = Modifier
                         .fillMaxWidth()
                         .assistantControl(navigation, AssistantComposerControl)
-                        .semantics { contentDescription = AssistantComposerControl.label },
+                        .ownerTextField(AssistantComposerControl.label),
                 )
             }
 
@@ -1849,7 +1873,7 @@ private fun VoiceCaptureBottomSheet(
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .semantics { contentDescription = prompt.label }
+                        .ownerTextField(prompt.label)
                         .then(if (canFillPrompt) Modifier.assistantControl(navigation, prompt) else Modifier),
                 )
             }
@@ -1904,6 +1928,8 @@ internal fun AssistantInlineSearchBar(
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onClose: () -> Unit,
+    fieldModifier: Modifier = Modifier,
+    closeModifier: Modifier = Modifier,
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -1927,31 +1953,29 @@ internal fun AssistantInlineSearchBar(
                 modifier = Modifier.size(18.dp),
             )
             Column(modifier = Modifier.weight(1f)) {
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                    cursorBrush = SolidColor(AlphaCobalt),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { if (matchCount > 0) onNext() }),
-                    decorationBox = { field ->
-                        AssistantFieldTarget {
-                            if (query.isEmpty()) {
-                                Text(
-                                    text = "Search messages...",
-                                    modifier = Modifier.clearAndSetSemantics {},
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            field()
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Search messages" },
-                )
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = "Search messages...",
+                            modifier = Modifier.clearAndSetSemantics {},
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                        cursorBrush = SolidColor(AlphaCobalt),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { if (matchCount > 0) onNext() }),
+                        decorationBox = { field -> AssistantFieldTarget(field) },
+                        modifier = fieldModifier.fillMaxWidth().ownerTextField(AssistantSearchControl.label),
+                    )
+                }
                 if (query.isNotBlank()) {
                     Text(
                         text = if (matchCount == 0) "0 of 0" else "${activeIndex + 1} of $matchCount",
@@ -1985,11 +2009,11 @@ internal fun AssistantInlineSearchBar(
             }
             IconButton(
                 onClick = onClose,
-                modifier = Modifier.size(48.dp),
+                modifier = closeModifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
-                    contentDescription = "Close search",
+                    contentDescription = AssistantNavigationControl.CLOSE_SEARCH.label,
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -2000,6 +2024,8 @@ internal fun AssistantInlineSearchBar(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AttachMediaBottomSheet(
+    navigation: AssistantScreenNavigation,
+    sheetState: SheetState,
     onPhotoLibrary: () -> Unit,
     onTakePhoto: () -> Unit,
     onFiles: () -> Unit,
@@ -2007,7 +2033,10 @@ private fun AttachMediaBottomSheet(
     onSearchChat: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val search = AssistantNavigationControl.OPEN_SEARCH
+    DisposableEffect(navigation) {
+        onDispose { navigation.removed(search) }
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -2064,9 +2093,9 @@ private fun AttachMediaBottomSheet(
 
             AttachSheetTile(
                 icon = Icons.Outlined.Search,
-                label = "Search chat",
+                label = search.label,
                 onClick = onSearchChat,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().assistantControl(navigation, search),
             )
         }
     }

@@ -104,6 +104,7 @@ data class AssistantUiState(
     val noticePage: AssistantNoticePage? = null,
     internal val editorVisit: Long = 0,
     internal val recoveredBlank: Boolean = false,
+    internal val unclaimedVoiceDraft: Boolean = false,
 ) {
     internal val failedTurn: AssistantTurn?
         get() = failedTurnId?.let { id -> activeThread?.turns?.lastOrNull()?.takeIf { it.id == id && it.author == TurnAuthor.USER } }
@@ -177,6 +178,9 @@ data class AssistantUiState(
             else -> ComposerRightAction.MIC
         }
 
+    internal val canOpenAttachments: Boolean
+        get() = !isSending && attachmentRead == null && remainingAttachmentSlots > 0
+
     val remainingAttachmentSlots: Int
         get() = (AssistantScreenshotCodec.MAX_ATTACHMENTS - attachedScreenshots.size).coerceAtLeast(0)
 }
@@ -234,6 +238,7 @@ object AssistantShareIntentParser {
         streamUris: List<String>,
         explicitPrompt: String? = null,
         sourcePackage: String? = null,
+        legacySourcePackage: String? = null,
     ): AssistantSharePayload? {
         val isScreenshotAction = action == AssistantScreenshotCodec.ACTION_ADD_SCREENSHOT_TO_CHAT
         val isSendAction = action == "android.intent.action.SEND" || action == "android.intent.action.SEND_MULTIPLE"
@@ -252,18 +257,20 @@ object AssistantShareIntentParser {
                 null
             }
         }
-        val cleanSubject = subject?.trim().orEmpty()
-        val cleanText = text?.trim().orEmpty()
-        if (isScreenshotAction && AssistantScreenshotCodec.isSelfScreenshotSource(sourcePackage)) {
+        if (AssistantScreenshotCodec.isSelfScreenshotSource(sourcePackage) ||
+            AssistantScreenshotCodec.isSelfScreenshotSource(legacySourcePackage)
+        ) {
             return AssistantSharePayload(
-                draftText = cleanText,
-                suggestedDisplayName = cleanSubject.takeIf { it.isNotEmpty() },
+                draftText = "",
+                suggestedDisplayName = null,
                 imageUris = emptyList(),
                 nonImageUris = emptyList(),
-                isScreenshotAction = true,
+                isScreenshotAction = isScreenshotAction,
                 blockedSelfCapture = true,
             )
         }
+        val cleanSubject = subject?.trim().orEmpty()
+        val cleanText = text?.trim().orEmpty()
         val validUris = streamUris
             .map { it.trim() }
             .filter { AssistantScreenshotCodec.isAllowedAttachmentUri(it) }
@@ -386,7 +393,7 @@ class AssistantStore(
     }
 
     private fun plainDraft(previous: AssistantUiState): PlainDraft? {
-        if (previous.composerText.isBlank() || previous.recalledTurnId != null ||
+        if (previous.composerText.isBlank() || previous.unclaimedVoiceDraft || previous.recalledTurnId != null ||
             !previous.copy(composerText = "").canStartEmptyThread
         ) return null
         return PlainDraft(
@@ -459,11 +466,12 @@ class AssistantStore(
 
     fun updateComposer(text: String) {
         retireWaitingDraft()
-        _uiState.update { it.copy(composerText = text, recalledTurnId = null, selectedTurnId = null) }
+        _uiState.update { it.copy(composerText = text, unclaimedVoiceDraft = false, recalledTurnId = null, selectedTurnId = null) }
     }
 
     // spec/app/assistant/composer.md, "Text another area hands to Ask Alpha goes only into an empty composer, as a draft the owner sends"
     internal fun stageShare(payload: AssistantSharePayload, nowMs: Long, coldStart: Boolean): Boolean {
+        if (payload.blockedSelfCapture) return false
         val state = currentScreenState()
         if (state == null || (activeSession == null && (!coldStart || state.activeThread != null))) {
             setAttachmentNotice("Reconnect to Alpha, then share again.")
@@ -939,6 +947,7 @@ class AssistantStore(
             }
         }
         if (!before.current()) return false
+        captureAttempt++
         voiceAutoSubmitCallback = null
         voiceBridge.endCapture()
         if (before.voicePhase == VoiceUiPhase.SPEAKING) stopSpeech()
@@ -954,18 +963,33 @@ class AssistantStore(
         if (!state.isVoiceSheetOpen || state.isVoiceMicMuted || !voiceAllowed()) return null
         val replyPending = state.isSending || state.voicePhase == VoiceUiPhase.SPEAKING
         if (!replyPending && state.voiceMode != VoiceCaptureMode.LISTENING_SPEECH_API) return null
+        val waiting = state.copy(voiceInput = null, voicePhase = VoiceUiPhase.IDLE, voiceRmsLevel = 0f, isVoiceMicMuted = false)
+        if (currentScreenState() !== state || !_uiState.compareAndSet(state, waiting)) return null
         handedOffReply = if (replyPending) onReplySpoken else null
         if (!replyPending) voiceAutoSubmitCallback = null
-        _uiState.update {
-            it.copy(voiceInput = null, voicePhase = VoiceUiPhase.IDLE, voiceRmsLevel = 0f, isVoiceMicMuted = false)
-        }
+        val session = activeSession
+        val attempt = ++captureAttempt
+        val heard = state.voiceTranscript.trim()
         val finalWords = if (replyPending) {
             voiceBridge.endCapture()
             null
         } else {
-            voiceBridge.finishForHandoff()
+            // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+            voiceBridge.finishForHandoff { recognized ->
+                if (captureAttempt != attempt) return@finishForHandoff
+                captureAttempt++
+                val words = recognized?.trim()?.takeIf { it.isNotEmpty() } ?: heard
+                if (words.isEmpty() || session == null || session !== activeSession ||
+                    !waiting.canStartEmptyThread || waiting.isAttachSheetOpen ||
+                    !voiceAllowed() || !voiceBridge.hasMicPermission() || currentScreenState() !== waiting
+                ) return@finishForHandoff
+                _uiState.compareAndSet(
+                    waiting,
+                    waiting.copy(composerText = words, unclaimedVoiceDraft = true, recoveredBlank = waiting.threads.isEmpty()),
+                )
+            }
         }
-        return AssistantVoiceHandoff(state.voiceInput?.transcript.orEmpty().trim(), replyPending, finalWords)
+        return AssistantVoiceHandoff(heard, replyPending, finalWords)
     }
 
     /** The owner came back before a handed-off reply was spoken: it is still spoken here, and nothing is handed over. */
@@ -981,7 +1005,6 @@ class AssistantStore(
     }
 
     internal fun retireVoice() {
-        captureAttempt++
         handedOffReply = null
         closeVoiceSheet()
         _uiState.update { it.copy(voiceVisit = it.voiceVisit + 1, readingAloudTurnId = null) }
@@ -1097,6 +1120,7 @@ class AssistantStore(
         }
 
         stopReadAloud()
+        captureAttempt++
         voiceBridge.endCapture()
         val existingThread = currentState.activeThread
         val editIndex = editingTurn?.let { edit -> currentState.visibleTurns.indexOfFirst { it.id == edit.id } } ?: -1
@@ -1188,6 +1212,7 @@ class AssistantStore(
             state.copy(
                 threads = updatedThreads,
                 composerText = if (explicitPrompt == null) "" else state.composerText,
+                unclaimedVoiceDraft = explicitPrompt != null && state.unclaimedVoiceDraft,
                 attachedScreenshots = if (explicitPrompt == null) {
                     emptyList()
                 } else {

@@ -2,7 +2,6 @@ package ai.alphacompute.os.overlay.model
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -12,6 +11,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import java.net.URLEncoder
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -167,7 +167,7 @@ object OverlayRichTextParser {
 
     fun launchCardAction(context: Context, card: OverlayCardSpec): Boolean {
         if (card.isMapsCard || card.mapsQuery.isNotBlank() || (card.latitude != null && card.longitude != null)) {
-            val uri = Uri.parse(buildMapsUriString(card))
+            val uri = buildMapsUriString(card).toUri()
             val targeted = Intent(Intent.ACTION_VIEW, uri).apply {
                 setPackage(NATIVE_MAPS_PACKAGE)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -187,7 +187,7 @@ object OverlayRichTextParser {
         }
         val uriText = card.webUri.trim()
         if (uriText.startsWith("https://", ignoreCase = true)) {
-            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(uriText)).apply {
+            val webIntent = Intent(Intent.ACTION_VIEW, uriText.toUri()).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             return runCatching {

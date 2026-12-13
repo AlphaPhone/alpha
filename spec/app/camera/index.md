@@ -812,7 +812,10 @@ pure def recordingTakesBack(s: Camera): bool = F::pending(s.film)
 ### Volume keys fire the available shutter while Camera is ready for the owner
 
 The hardware keys adjust volume while Camera is covered, asking about the
-microphone, or reviewing a capture request.
+microphone, or reviewing a capture request. In the native Camera app
+one physical press can fire only once. A repeat or release belongs to
+that press. Starting video silently requires the on-screen button.
+A volume key can still stop an active recording.
 
 ```quint
 pure def volumeShutter(s: Camera): bool =
@@ -826,6 +829,11 @@ pure def volumeShutter(s: Camera): bool =
 The last capture can open as soon as the phone saves it. While Camera shows
 that newly saved video, the tile can fill in its thumbnail from that same
 owned video. If the thumbnail is unavailable, the tile shows the video icon.
+The native Camera tile says **Open last video** or **Open last photo**
+according to the capture it opens. A thumbnail for an earlier item never
+fills it. On returning to Camera, consider only completed, nonempty
+items that Camera owns. For items added in the same second the newer
+library row wins.
 
 ```quint
 pure def savedVideoThumbnail(s: Camera): int =
@@ -968,6 +976,15 @@ is the owner's alone: it is left out of what Alpha is told of the screen
 the owner never answers its own request. The shutter is marked as a control
 with a consequence while a press would take a photo or start a recording,
 so such a press waits for the owner's review too.
+
+In standalone Camera, approving the proposal in Ask Alpha opens the
+viewfinder. Only **Take photo** on its live request card can fire the
+agent's shutter. **Decline** ends the request. The ordinary shutter and
+volume keys remain the owner's own actions. A missing requested lens, loss
+of camera access, a protected screen, leaving the viewfinder or losing the
+original Core session ends the request. The signed request expires fifteen
+seconds after dispatch. If the shutter already fired and its result can no
+longer be confirmed, Alpha receives an uncertain outcome without photo data.
 
 ```quint
 pure def canAgentShown(s: Camera, by: Actor): bool = G::canReshown(s.agent, by) and ready(s) and chosenLens(s) == s.lens

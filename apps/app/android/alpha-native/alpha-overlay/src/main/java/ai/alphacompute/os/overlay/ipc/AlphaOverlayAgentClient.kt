@@ -1,5 +1,7 @@
 package ai.alphacompute.os.overlay.ipc
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
 import ai.alphacompute.nativeapp.common.ipc.NotificationDigestPolicy
 import ai.alphacompute.nativeapp.common.ipc.ReviewedEmailTurn
@@ -668,16 +670,11 @@ class AlphaOverlayAgentClient internal constructor(
         private val appContext: Context,
     ) : BinderTransport {
         override fun bindService(connection: ServiceConnection): Boolean {
-            if (!ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents.hasTrustedCore(appContext)) return false
+            if (!AlphaCrossAppIntents.hasTrustedCore(appContext)) return false
             val intent = Intent(AlphaOverlayBrokerProtocol.ACTION_AGENT_BROKER).apply {
                 setPackage(AlphaOverlayBrokerProtocol.CORE_PACKAGE)
             }
-            val bindFlags = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                Context.BIND_AUTO_CREATE or Context.BIND_INCLUDE_CAPABILITIES
-            } else {
-                Context.BIND_AUTO_CREATE
-            }
-            return appContext.bindService(intent, connection, bindFlags)
+            return appContext.bindService(intent, connection, AlphaBinderContract.agentBrokerBindFlags())
         }
 
         override fun unbindService(connection: ServiceConnection) {

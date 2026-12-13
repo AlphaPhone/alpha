@@ -214,6 +214,15 @@ the shell's trail if Camera is directly behind Photos. Crop, edit and item
 info take Back first. An item opened from the grid returns to the grid.
 Back from a borrowed Camera capture releases the temporary read and leaves
 its dedicated Photos activity, returning to the same Camera task.
+The standalone Android viewer also accepts an ordinary one-item read
+grant. It displays only that item, even if its URI also appears in the
+library. Playback stays available. Info, Share, Delete, Ask Alpha and
+browsing to another item require opening it from the library. Back or
+Close finishes the preview in one step and returns to the caller.
+Loading, rotating or resuming the preview keeps the library hidden and
+screen controls private. Losing the read grant ends the preview. During
+a library refresh, actions wait until the same revision returns.
+
 The borrowed viewer reads only the exact granted file. Each video byte
 range reports its real length and ends at the requested byte or the end of
 that file. Closing the viewer retires the stream, including pending reads.
@@ -231,9 +240,12 @@ While See screen is off or the destination is protected, the sheet takes
 no fresh observation. Stopping the turn retires its pending observation.
 A missing observation does not undo the handoff.
 
-For an ordinary photo or video the owner opened in standalone Photos,
-Ask Alpha can press Back from photo when its Library or album grid is still
-mounted. The press is confirmed when that exact grid is showing again.
+For an ordinary item the owner opened in standalone Photos, Ask Alpha
+can press Close photo or Close video while the Library or album grid is
+still mounted. The press is confirmed when that exact grid is showing
+again. The viewer and its Info button name the current media type.
+Previous item and Next item can move between photos and videos. Each
+newly opened clip starts paused at zero.
 
 ```quint
 pure def cameraBack(s: Viewer): bool =

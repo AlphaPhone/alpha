@@ -1,6 +1,7 @@
 // spec/app/inbox/notices.md, "Story: Open my message from a notice"
 package ai.alphacompute.alphaphone;
 
+import ai.alphacompute.alphaphone.headless.AlphaHeadlessWidgetSync;
 import ai.eliza.plugins.notifications.MailBackgroundDelivery;
 import ai.eliza.plugins.notifications.MailHistoryReconciliation;
 import ai.eliza.plugins.notifications.MailNoticePoster;
@@ -177,6 +178,10 @@ public final class InboxNoticeDelivery {
  public static void disconnectSucceeded(Context context, String expected, byte[] request, byte[] reply) throws Exception {
   if (expected == null) throw new SecurityException("Missing Google account");
   String grant = disconnectedGrant(request, reply);
+  if (BuildConfig.ALPHA_CORE_HEADLESS) {
+   disconnectCredential(context, expected);
+   AlphaHeadlessWidgetSync.shared(context).mailDisconnected(grant);
+  }
   get(context).withdraw(grant, () -> disconnectCredential(context, expected));
  }
 

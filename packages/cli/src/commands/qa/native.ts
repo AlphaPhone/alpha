@@ -1122,7 +1122,7 @@ function readFolders(prompt: string, ready: Matches) {
 }
 
 const pausedTestClip = (elapsed?: string): Matches => ({ has, labels }) => has("AlphaSeekLab5594.mp4")
-  && has("Play") && !has("Pause") && has("Close photo") && has("Video position") && has("0:12")
+  && has("Play") && !has("Pause") && has("Close video") && has("Video position") && has("0:12")
   && labels.filter((label) => /^0:\d\d$/u.test(label)).length === 2 && (elapsed === undefined || has(elapsed));
 const contactLabels = ["Name", "Phone", "Second phone (optional)", "Email", "Company", "Job title", "Address", "Notes"] as const;
 
@@ -1288,7 +1288,8 @@ export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }
 async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion }: LiveJourney, ctx: CliContext): Promise<NativeOutcome> {
   const { adb } = phone;
   const stage = (step: LiveStep) => step.shownPrompt ?? (step.privateDraft || step.review ? "the draft request" : step.prompt);
-  let recordTyping = !(app in unlinked) && app !== "HUD";
+  const manualVoice = id.startsWith("live-assistant-voice-");
+  let recordTyping = !(app in unlinked) && app !== "HUD" && !manualVoice;
   const privateValues = new Set<string>();
   const keyboardFrame = async () => visibleKeyboardFrame(await adb.shell("dumpsys window displays"));
   const gestures = async () => (await adb.shell("cmd overlay lookup --user current android android:integer/config_navBarInteractionMode")).trim() === "2";
@@ -1297,6 +1298,12 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
   const typingScreenshots: string[] = [];
   for (const [index, instruction] of steps.entries()) {
     if (!await gestures()) return fail("Select gesture navigation on the disposable emulator before recording the live journey.");
+    if (manualVoice) {
+      const access = await adb.shell("dumpsys package " + nativePackage(app) + " | grep 'android.permission.RECORD_AUDIO: granted='");
+      if (!/^android\.permission\.RECORD_AUDIO: granted=false(?:, [^\n]*)?$/u.test(access.trim())) {
+        return setup("Start with microphone access denied for the standalone Assistant on the disposable emulator.");
+      }
+    }
     if (!await inFront(adb, app) || (await adb.shell("cmd role get-role-holders --user 0 android.app.role.ASSISTANT")).trim() !== ALPHA_PACKAGE) {
       return fail("Keep " + app + " in front with Alpha Core assigned as assistant.");
     }
@@ -1496,6 +1503,21 @@ function draftJourney(open: keyof typeof draftEditors, initial: Matches, form: r
 
 const assistantChat: Matches = ({ has, field }) => has("Threads") && has("Runtime status") && has("Talk")
   && !has("Close threads") && !has("Close runtime status") && (field?.text === "" || field?.text === "Message Alpha");
+const assistantActions: Matches = ({ has }) => has("Actions") && has("Search chat");
+const assistantSearch = (query: string): Matches => ({ has, fields }) =>
+  has("Close search") && has("Talk") && !has("Send") && fields.length === 2
+  && fields.every(({ attrs }) => attrs.includes('enabled="true"') && attrs.includes('focused="false"'))
+  && fields.some(({ description, text }) => description === "Search messages" && text === query)
+  && fields.some(({ description, text }) => description === "Message Alpha" && text === "");
+const manualPrompt = (text: string): Matches => ({ has, field, buttonEnabled }) =>
+  field?.description === "Voice prompt" && field.text === text && field.attrs.includes('enabled="true"')
+  && field.attrs.includes('focused="false"')
+  && buttonEnabled("Close voice input") === true && buttonEnabled("Send message") === (text !== "")
+  && !["Stop listening", "Send voice turn", "Talk", "Send"].some(has);
+const emptyPrompt: LiveStep = {
+  prompt: "Which panel is open", after: manualPrompt(""),
+  reply: /^The Assistant app is showing Voice input\. Visible controls include (?:Voice prompt, Close voice input|Close voice input, Voice prompt)\.$/u,
+};
 const threads: Matches = ({ has }) => has("Close threads") && has("New") && has("No conversations yet");
 const runtimeStatus: Matches = ({ has, labels }) => has("Close runtime status") && labels.some((label) => label.startsWith("Control bridge:"));
 const settingsHub: Matches = ({ has, fields }) => fields.length === 0 && has("Alpha OS") && has("Resident Agent")
@@ -1700,6 +1722,36 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Fill Search files with Orchid", reply: /^Done\.$/, after: filesFilter("Orchid") },
       { prompt: "Press Clear filter", reply: /^Done\.$/, after: filesFilter("") },
       { prompt: "Press Close filter", reply: /^Done\.$/, after: filesHome },
+    ],
+  },
+  {
+    id: "live-assistant-voice-close", app: "Assistant", criterion: "Ask Alpha identifies an empty manual voice prompt and closes it without recording",
+    initial: emptyPrompt.after,
+    steps: [emptyPrompt, { prompt: "Press Close voice input", reply: /^Done\.$/u, after: assistantChat }],
+  },
+  {
+    id: "live-assistant-voice-draft", app: "Assistant", criterion: "Ask Alpha fills the manual voice prompt and withholds its text, Close and Send from the follow-up",
+    initial: emptyPrompt.after,
+    steps: [
+      { ...emptyPrompt, prompt: "What panel is visible right now" },
+      { prompt: "Fill Voice prompt in the Assistant app with Orchid", privateDraft: "Orchid",
+        reply: /^Filled Voice prompt in the Assistant app\.$/u, after: manualPrompt("Orchid") },
+      { prompt: "What controls are visible", after: manualPrompt("Orchid"),
+        reply: /^The Assistant app is showing Voice input\. Visible controls include Voice prompt\.$/u },
+    ],
+  },
+  {
+    id: "live-assistant-search", app: "Assistant", criterion: "Ask Alpha opens Actions, searches only the app's chat and returns with the composer unchanged",
+    initial: assistantChat,
+    steps: [
+      { prompt: "Press Attach in the Assistant app", reply: /^Done\.$/u, after: assistantActions },
+      { prompt: "Which panel is open", reply: /^The Assistant app is showing Actions\. Visible controls include Search chat\.$/u, after: assistantActions },
+      { prompt: "Press Search chat in the Assistant app", reply: /^Done\.$/u, after: assistantSearch("") },
+      { prompt: "Please fill Search messages in the Assistant app with Orchid", privateDraft: "Orchid",
+        reply: /^Filled Search messages in the Assistant app\.$/u, after: assistantSearch("Orchid") },
+      { prompt: "What controls are visible", after: assistantSearch("Orchid"),
+        reply: /^The Assistant app is showing Search chat\. Visible controls include (?:Search messages, Close search|Close search, Search messages)\.$/u },
+      { prompt: "Press Close search in the Assistant app", reply: /^Done\.$/u, after: assistantChat },
     ],
   },
   {
@@ -1960,11 +2012,11 @@ export const liveJourneys: readonly LiveJourney[] = [
     criterion: "Ask Alpha names the controls without the filename, seeks the same paused clip twice and closes the viewer",
     steps: [
       { prompt: "What controls are visible", after: pausedTestClip(),
-        reply: /^Photo viewer\s+Visible controls include (?=.*Video position)(?=.*Play)(?![\s\S]*(?:AlphaSeekLab|0:\d\d|content:\/\/|Pause))/iu },
+        reply: /^Video viewer\s+Visible controls include (?=.*Close video)(?=.*Video position)(?=.*Play)(?![\s\S]*(?:AlphaSeekLab|0:\d\d|content:\/\/|Pause))/iu },
       { prompt: "Fill Video position with 8.2", after: pausedTestClip("0:08"), reply: /^Done\.$/u },
       { prompt: "Fill Video position with 1.2", after: pausedTestClip("0:01"), reply: /^Done\.$/u },
-      { prompt: "Press Close photo", reply: /^Done\.$/u,
-        after: ({ has }) => has("Library") && has("AlphaSeekLab5594.mp4") && !has("Video position") && !has("Close photo") },
+      { prompt: "Press Close video", reply: /^Done\.$/u,
+        after: ({ has }) => has("Library") && has("AlphaSeekLab5594.mp4") && !has("Video position") && !has("Close video") },
     ],
   },
   {

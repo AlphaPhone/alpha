@@ -102,6 +102,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
@@ -1783,7 +1785,7 @@ private fun SlackMessageText(
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-private fun SlackMessageRow(
+internal fun SlackMessageRow(
     message: SlackMessage,
     directory: Map<String, SlackUser>,
     unknown: Set<String>,
@@ -1811,6 +1813,12 @@ private fun SlackMessageRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .semantics {
+                onClick(label = "Show message actions") {
+                    onLongPress()
+                    true
+                }
+            }
             .combinedClickable(
                 onClick = {},
                 onLongClick = {

@@ -38,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import java.lang.ref.WeakReference
@@ -624,7 +625,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         ) ?: return
         val targetUrl = parsed.url ?: return
         if (BrowserUrlEngine.isAlphaAppLinkCallback(targetUrl) &&
-            BrowserWebViewPool.launchSafeExternalScheme(this, Uri.parse(targetUrl))
+            BrowserWebViewPool.launchSafeExternalScheme(this, targetUrl.toUri())
         ) {
             return
         }

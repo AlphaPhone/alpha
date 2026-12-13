@@ -198,6 +198,14 @@ public final class NotificationPrivacyFilterTest {
     public void testUnicodeObfuscationRealWorldOtpAndFailClosedVisibility() {
         String[] otpSamples = new String[] {
             "Verification code is 4 8 2 9 1 0",
+            "Your verification code is A1B2C3",
+            "Verification code\nEnter A1B2C3 to continue.",
+            "Security code: Please use the code A1B2C3.",
+            "Security code: ４xｙ-６ｇＴ",
+            "OTP: q8\u200bF3m2",
+            "Q2W3E4 is your sign-in code",
+            "Use A1b2C3 to sign in",
+            "Your one-time code is: x7pL",
             "Security code 48-29-10",
             "Ｖｅｒｉｆｉｃａｔｉｏｎ ｃｏｄｅ ｉｓ 𝟜𝟠𝟚𝟡𝟙𝟘",
             "G-482910 is your Google code",
@@ -231,6 +239,12 @@ public final class NotificationPrivacyFilterTest {
 
         String[] benignSamples = new String[] {
             "Your zip code is 94107",
+            "Your promo code is A1B2C3",
+            "Order A1B2C3 was sent. Verification code required at pickup.",
+            "Verification code required at pickup. Order A1B2C3 has shipped.",
+            "Your tracking code is A1B2C3",
+            "One-time discount code: A1B2C3",
+            "Your verification code is ready",
             "Your US zip code is 94107",
             "Use promo code 2026 for 20% off",
             "Your referral code is 8842",

@@ -97,6 +97,7 @@ data class AssistSheetState(
     val readingAloudTurnId: Int? = null,
     val selectedActionMessageKey: String? = null,
     val hasOriginal: Boolean = false,
+    internal val conversationVisit: Long = 0L,
 ) {
     internal val composerNotice: String?
         get() = statusMessage?.takeUnless { notice -> turns.lastOrNull()?.let { it.isError && it.answer == notice } == true }
@@ -185,6 +186,15 @@ internal class OwnerComposerVisit {
     fun leaveForeground(connected: Boolean) {
         retire()
         if (!connected) draft = null
+    }
+
+    // spec/app/assistant/composer.md, "Text another area hands to Ask Alpha goes only into an empty composer, as a draft the owner sends"
+    fun beginShare(share: ScreenshotIntentPayload?, hasStreams: Boolean): Boolean {
+        if (draft != null || unverifiedEdit || share == null || share.blockedSelfCapture ||
+            (hasStreams && share.imageUris.isEmpty() && share.nonImageUris.isEmpty())
+        ) return false
+        retire()
+        return true
     }
 
     fun discardDraft() {
@@ -430,6 +440,7 @@ object AssistSheetReducer {
         }
         return state.copy(
             turns = forkedTurns,
+            conversationVisit = state.conversationVisit + 1,
             composerText = "",
             replyQuoteText = null,
             editingTurnId = null,
@@ -486,6 +497,7 @@ object AssistSheetReducer {
             .maxOfOrNull { it.readbackSnapId } ?: 0
         return state.copy(
             turns = persistedTurns,
+            conversationVisit = state.conversationVisit + 1,
             nextSnapId = maxOf(state.nextSnapId, maxReceiptSnap + 1),
         )
     }
@@ -629,6 +641,7 @@ object AssistSheetReducer {
         )
         val nextState = state.copy(
             turns = baseTurns + pendingTurn,
+            conversationVisit = if (editIndex >= 0) state.conversationVisit + 1 else state.conversationVisit,
             composerText = "",
             sharedAttachments = emptyList(),
             attachedScreenshots = emptyList(),

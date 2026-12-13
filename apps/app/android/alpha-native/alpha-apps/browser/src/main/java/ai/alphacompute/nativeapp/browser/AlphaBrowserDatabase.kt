@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.os.CancellationSignal
+import androidx.core.database.sqlite.transaction
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
@@ -228,14 +229,10 @@ class SqliteBrowserPersistence(
 
     override fun replaceDamagedBookmarks(expected: List<BookmarkEntry>): Boolean {
         val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
+        return db.transaction {
             if (expected != loadBookmarks()) return false
             db.delete(BrowserDbSchema.TABLE_BOOKMARKS, null, null)
-            db.setTransactionSuccessful()
-            return true
-        } finally {
-            db.endTransaction()
+            true
         }
     }
 
@@ -334,8 +331,7 @@ class SqliteBrowserPersistence(
 
     override fun recordHistory(entry: HistoryEntry) {
         val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             db.delete(
                 BrowserDbSchema.TABLE_HISTORY,
                 "${BrowserDbSchema.COL_URL} = ?",
@@ -363,9 +359,6 @@ class SqliteBrowserPersistence(
                 )
                 """.trimIndent(),
             )
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
@@ -387,27 +380,19 @@ class SqliteBrowserPersistence(
     override fun deleteHistoryEntries(ids: Set<String>) {
         if (ids.isEmpty()) return
         val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             ids.chunked(BrowserDbSchema.MAX_HISTORY_ENTRIES).forEach { batch ->
                 val slots = batch.joinToString(",") { "?" }
                 db.delete(BrowserDbSchema.TABLE_HISTORY, "${BrowserDbSchema.COL_ID} IN ($slots)", batch.toTypedArray())
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
     override fun clearHistoryAndTabs() {
         val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             db.delete(BrowserDbSchema.TABLE_HISTORY, null, null)
             db.delete(BrowserDbSchema.TABLE_TABS, null, null)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
@@ -452,8 +437,7 @@ class SqliteBrowserPersistence(
         val old = previous.associateBy { it.id }
         val retained = tabs.mapTo(mutableSetOf()) { it.id }
         val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             for (id in old.keys) {
                 if (id !in retained) db.delete(BrowserDbSchema.TABLE_TABS, "${BrowserDbSchema.COL_ID}=?", arrayOf(id))
             }
@@ -470,9 +454,6 @@ class SqliteBrowserPersistence(
                 }
                 check(db.replaceOrThrow(BrowserDbSchema.TABLE_TABS, null, values) != -1L)
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 }

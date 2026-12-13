@@ -11,6 +11,7 @@ import ai.alphacompute.os.settings.vault.AlphaVaultContract
 import ai.alphacompute.os.settings.vault.PasswordVaultUiState
 import ai.alphacompute.os.settings.vault.VaultCredentialDraft
 import ai.alphacompute.os.settings.vault.VaultCredentialRecord
+import ai.alphacompute.os.settings.vault.VaultRow
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -77,25 +78,97 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 
+internal class VaultAuthentication(private val selected: () -> Boolean, private val lockVault: () -> Unit) {
+    class Request(val unlock: Boolean, val cancel: () -> Unit) {
+        var reply: (() -> Unit)? = null
+    }
+
+    private var pending: Request? = null
+    private var resumed = false
+    private var retired = false
+
+    fun active() = !retired && selected()
+
+    fun current() = resumed && active()
+
+    fun begin(unlock: Boolean, cancel: () -> Unit): Request? {
+        if (!current() || pending != null) return null
+        return Request(unlock, cancel).also { pending = it }
+    }
+
+    fun answer(request: Request, reply: () -> Unit) {
+        if (request !== pending || request.reply != null) return
+        if (!selected()) return close()
+        request.reply = reply
+        deliver()
+    }
+
+    private fun deliver() {
+        val reply = pending?.reply ?: return
+        if (!current()) return
+        pending = null
+        reply()
+    }
+
+    fun resume(beforeReply: () -> Unit = {}) {
+        resumed = true
+        if (!current()) return
+        beforeReply()
+        deliver()
+    }
+
+    fun pause() {
+        resumed = false
+        if (!selected()) close()
+    }
+
+    fun stop() {
+        pause()
+        if (!retired && pending?.unlock != true) lock()
+    }
+
+    private fun cancel() {
+        val previous = pending
+        pending = null
+        runCatching { previous?.cancel?.invoke() }
+    }
+
+    fun cancelRow() {
+        if (pending?.unlock == false) cancel()
+    }
+
+    fun lock() {
+        cancel()
+        lockVault()
+    }
+
+    fun close() {
+        if (retired) return
+        retired = true
+        lock()
+    }
+}
+
 @Composable
 fun PasswordVaultScreen(
     state: PasswordVaultUiState,
+    current: () -> Boolean,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
-    onUnlockAuthenticated: () -> Unit,
+    onUnlockAuthenticated: (() -> Boolean) -> Unit,
     onAuthenticationFailed: (String) -> Unit,
     onLockVault: () -> Unit,
-    onRevealAuthenticated: (String) -> Unit,
+    onRevealAuthenticated: (VaultRow) -> Unit,
     onHidePassword: (String) -> Unit,
-    onCopyPassword: (String) -> Unit,
+    onCopyPassword: (String, Int, Long) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onOpenNewEntry: () -> Unit,
-    onOpenEditEntry: (String) -> Unit,
+    onOpenEditEntry: (VaultRow, Boolean) -> Unit,
     onUpdateDraft: ((VaultCredentialDraft) -> VaultCredentialDraft) -> Unit,
     onGeneratePassword: () -> Unit,
-    onSaveDraft: () -> Unit,
+    onSaveDraft: (Long) -> Unit,
     onDismissEditor: () -> Unit,
-    onDeleteEntry: (String) -> Unit,
+    onDeleteEntry: (VaultRow) -> Unit,
     onOpenAutofillSettings: (preferProton: Boolean) -> Unit,
     onOpenCredentialProviderSettings: () -> Unit,
     onOpenSecurityLockSettings: () -> Unit,
@@ -104,7 +177,9 @@ fun PasswordVaultScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var deleteTarget by remember { mutableStateOf<VaultCredentialRecord?>(null) }
+    val auth = remember(lifecycleOwner, current) { VaultAuthentication(current, onLockVault) }
+    val visit = state.unlockVisit
+    var deleteTarget by remember(auth, state.unlocked, visit) { mutableStateOf<VaultRow?>(null) }
 
     DisposableEffect(context) {
         val activity = context.findActivity()
@@ -114,39 +189,51 @@ fun PasswordVaultScreen(
         }
     }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(auth) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                onLockVault()
-            } else if (event == Lifecycle.Event.ON_RESUME) {
-                onRefresh()
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> auth.pause()
+                Lifecycle.Event.ON_STOP -> auth.stop()
+                Lifecycle.Event.ON_RESUME -> auth.resume(onRefresh)
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            auth.close()
         }
+    }
+
+    val unlocked = state.unlocked
+    DisposableEffect(auth, unlocked, visit) {
+        onDispose { if (unlocked) auth.cancelRow() }
     }
 
     fun authenticateAndRun(
         title: String,
         subtitle: String,
+        unlock: Boolean = false,
         onSuccess: () -> Unit,
     ) {
         if (!state.autofill.deviceSecure) {
             onAuthenticationFailed("Set a screen lock (PIN, pattern, or biometric) in Android Security Settings first.")
             return
         }
+        val cancellation = CancellationSignal()
+        val request = auth.begin(unlock, cancellation::cancel) ?: return
         launchBiometricOrDeviceAuth(
             context = context,
+            cancellation = cancellation,
             title = title,
             subtitle = subtitle,
-            onSuccess = onSuccess,
-            onFailure = onAuthenticationFailed,
+            onSuccess = { auth.answer(request, onSuccess) },
+            onFailure = { reason -> auth.answer(request) { onAuthenticationFailed(reason) } },
         )
     }
 
-    deleteTarget?.let { target ->
+    deleteTarget?.let { row ->
+        val target = state.resolve(row) ?: return@let
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text("Delete saved credential?") },
@@ -156,9 +243,10 @@ fun PasswordVaultScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val id = target.id
-                        deleteTarget = null
-                        onDeleteEntry(id)
+                        if (auth.current() && deleteTarget === row) {
+                            deleteTarget = null
+                            onDeleteEntry(row)
+                        }
                     },
                 ) {
                     Text("Delete", color = MaterialTheme.colorScheme.error)
@@ -177,7 +265,7 @@ fun PasswordVaultScreen(
             draft = draft,
             onUpdateDraft = onUpdateDraft,
             onGeneratePassword = onGeneratePassword,
-            onSave = onSaveDraft,
+            onSave = { if (auth.current()) onSaveDraft(visit) },
             onDismiss = onDismissEditor,
         )
     }
@@ -187,7 +275,7 @@ fun PasswordVaultScreen(
         onNavigateBack = onBack,
         actions = {
             if (state.unlocked) {
-                IconButton(onClick = onLockVault) {
+                IconButton(onClick = auth::lock) {
                     Icon(
                         imageVector = Icons.Rounded.Lock,
                         contentDescription = "Lock vault",
@@ -298,7 +386,8 @@ fun PasswordVaultScreen(
                                     authenticateAndRun(
                                         title = AlphaVaultContract.UNLOCK_TITLE,
                                         subtitle = AlphaVaultContract.UNLOCK_SUBTITLE,
-                                        onSuccess = onUnlockAuthenticated,
+                                        unlock = true,
+                                        onSuccess = { onUnlockAuthenticated(auth::active) },
                                     )
                                 },
                                 modifier = Modifier.fillMaxWidth(),
@@ -329,7 +418,7 @@ fun PasswordVaultScreen(
                                     Text("Add credential")
                                 }
                                 OutlinedButton(
-                                    onClick = onLockVault,
+                                    onClick = auth::lock,
                                     modifier = Modifier.weight(1f),
                                 ) {
                                     Icon(
@@ -394,7 +483,8 @@ fun PasswordVaultScreen(
                 item(key = "vault_entries_group") {
                     SettingsCardGroup {
                         state.visibleEntries.forEach { entry ->
-                            val isRevealed = entry.id in state.revealedEntryIds
+                            val row = state.row(entry)
+                            val isRevealed = row.id in state.revealedEntryIds
                             item {
                                 VaultEntryRow(
                                     entry = entry,
@@ -402,37 +492,34 @@ fun PasswordVaultScreen(
                                     onRequestReveal = {
                                         authenticateAndRun(
                                             title = "Reveal password",
-                                            subtitle = "Verify your identity to view the password for ${entry.label}.",
-                                            onSuccess = { onRevealAuthenticated(entry.id) },
+                                            subtitle = "Verify your identity to view this password.",
+                                            onSuccess = { onRevealAuthenticated(row) },
                                         )
                                     },
-                                    onHide = { onHidePassword(entry.id) },
+                                    onHide = { onHidePassword(row.id) },
                                     onCopyPassword = {
                                         if (isRevealed) {
-                                            onCopyPassword(entry.id)
+                                            onCopyPassword(row.id, row.revision, row.visit)
                                         } else {
                                             authenticateAndRun(
                                                 title = "Copy password",
-                                                subtitle = "Verify your identity to copy the password for ${entry.label}.",
-                                                onSuccess = { onCopyPassword(entry.id) },
+                                                subtitle = "Verify your identity to copy this password.",
+                                                onSuccess = { onCopyPassword(row.id, row.revision, row.visit) },
                                             )
                                         }
                                     },
                                     onEdit = {
                                         if (isRevealed) {
-                                            onOpenEditEntry(entry.id)
+                                            onOpenEditEntry(row, false)
                                         } else {
                                             authenticateAndRun(
                                                 title = "Edit credential",
-                                                subtitle = "Verify your identity to edit the password for ${entry.label}.",
-                                                onSuccess = {
-                                                    onRevealAuthenticated(entry.id)
-                                                    onOpenEditEntry(entry.id)
-                                                },
+                                                subtitle = "Verify your identity to edit this password.",
+                                                onSuccess = { onOpenEditEntry(row, true) },
                                             )
                                         }
                                     },
-                                    onDelete = { deleteTarget = entry },
+                                    onDelete = { deleteTarget = row },
                                 )
                             }
                         }
@@ -873,30 +960,30 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 
 private fun launchBiometricOrDeviceAuth(
     context: Context,
+    cancellation: CancellationSignal,
     title: String,
     subtitle: String,
     onSuccess: () -> Unit,
     onFailure: (String) -> Unit,
 ) {
-    val builder = BiometricPrompt.Builder(context)
-        .setTitle(title)
-        .setSubtitle(subtitle)
-
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        builder.setAllowedAuthenticators(
-            BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                BiometricManager.Authenticators.BIOMETRIC_WEAK or
-                BiometricManager.Authenticators.DEVICE_CREDENTIAL,
-        )
-    } else {
-        @Suppress("DEPRECATION")
-        builder.setDeviceCredentialAllowed(true)
-    }
-
-    val prompt = builder.build()
-    val cancellation = CancellationSignal()
-    val executor = context.mainExecutor
     runCatching {
+        val builder = BiometricPrompt.Builder(context)
+            .setTitle(title)
+            .setSubtitle(subtitle)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            builder.setAllowedAuthenticators(
+                BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                    BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            builder.setDeviceCredentialAllowed(true)
+        }
+
+        val prompt = builder.build()
+        val executor = context.mainExecutor
         prompt.authenticate(
             cancellation,
             executor,
@@ -906,15 +993,11 @@ private fun launchBiometricOrDeviceAuth(
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
-                    onFailure(errString?.toString().orEmpty().ifBlank { "Authentication cancelled." })
-                }
-
-                override fun onAuthenticationFailed() {
-                    onFailure("Biometric was not recognized. Try again.")
+                    onFailure("Authentication was not completed.")
                 }
             },
         )
-    }.onFailure { error ->
-        onFailure(error.message ?: "Biometric authentication is unavailable on this device.")
+    }.onFailure {
+        onFailure("Biometric authentication is unavailable on this device.")
     }
 }
