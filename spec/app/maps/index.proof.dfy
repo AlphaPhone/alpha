@@ -1941,7 +1941,7 @@ lemma GoBackB2C2(m: Maps, res: Stepped)
 lemma GoBackB3C0(m: Maps, res: Stepped)
   requires inv(m) && canGoBack(m)
   requires m.trip.guidance.Stopped? && !m.renaming && !choosingStart(m) && (m.place != 0 && !m.directions && m.fromEvent > 0 && !m.searching && m.trip.guidance.Stopped?)
-  requires res == Stepped((m.(question := Question.NoQuestion, review := kit__review_dismiss(m.review), explaining := false, notice := unnamed(m.notice))).(place := 0, details := cleared(m.details), trip := app__maps__navigation_forgetRoute(m.trip), sheet := Sheet.Peek, review := voided(m.review), copyNotice := CopyNotice.Uncopied, copying := false, fromEvent := 0, startPlace := 0, origins := cleared(m.origins), originsFound := 0), [OpenEvent(m.fromEvent)])
+  requires res == Stepped((m.(question := Question.NoQuestion, review := kit__review_dismiss(m.review), explaining := false, notice := unnamed(m.notice))).(place := 0, restricted := false, details := cleared(m.details), trip := app__maps__navigation_forgetRoute(m.trip), sheet := Sheet.Peek, review := voided(m.review), copyNotice := CopyNotice.Uncopied, copying := false, fromEvent := 0, startPlace := 0, origins := cleared(m.origins), originsFound := 0), [OpenEvent(m.fromEvent)])
   ensures alwaysTheSheetFitsTheMode(res.state)
   ensures alwaysDirectionsAreForThePlace(res.state)
   ensures alwaysARouteBelongsToThePlace(res.state)
@@ -1975,7 +1975,7 @@ lemma GoBackB3C0(m: Maps, res: Stepped)
 lemma GoBackB3C1(m: Maps, res: Stepped)
   requires inv(m) && canGoBack(m)
   requires m.trip.guidance.Stopped? && !m.renaming && !choosingStart(m) && (m.place != 0 && !m.directions && m.fromEvent > 0 && !m.searching && m.trip.guidance.Stopped?)
-  requires res == Stepped((m.(question := Question.NoQuestion, review := kit__review_dismiss(m.review), explaining := false, notice := unnamed(m.notice))).(place := 0, details := cleared(m.details), trip := app__maps__navigation_forgetRoute(m.trip), sheet := Sheet.Peek, review := voided(m.review), copyNotice := CopyNotice.Uncopied, copying := false, fromEvent := 0, startPlace := 0, origins := cleared(m.origins), originsFound := 0), [OpenEvent(m.fromEvent)])
+  requires res == Stepped((m.(question := Question.NoQuestion, review := kit__review_dismiss(m.review), explaining := false, notice := unnamed(m.notice))).(place := 0, restricted := false, details := cleared(m.details), trip := app__maps__navigation_forgetRoute(m.trip), sheet := Sheet.Peek, review := voided(m.review), copyNotice := CopyNotice.Uncopied, copying := false, fromEvent := 0, startPlace := 0, origins := cleared(m.origins), originsFound := 0), [OpenEvent(m.fromEvent)])
   ensures alwaysTheTripKeepsItsRules(res.state)
   ensures alwaysTheConnectionKeepsItsRules(res.state)
   ensures stepAnotherPlaceForgetsTheOldRoute(m, "goBack", res.state)
@@ -2007,7 +2007,7 @@ lemma GoBackB3C1(m: Maps, res: Stepped)
 lemma GoBackB3C2(m: Maps, res: Stepped)
   requires inv(m) && canGoBack(m)
   requires m.trip.guidance.Stopped? && !m.renaming && !choosingStart(m) && (m.place != 0 && !m.directions && m.fromEvent > 0 && !m.searching && m.trip.guidance.Stopped?)
-  requires res == Stepped((m.(question := Question.NoQuestion, review := kit__review_dismiss(m.review), explaining := false, notice := unnamed(m.notice))).(place := 0, details := cleared(m.details), trip := app__maps__navigation_forgetRoute(m.trip), sheet := Sheet.Peek, review := voided(m.review), copyNotice := CopyNotice.Uncopied, copying := false, fromEvent := 0, startPlace := 0, origins := cleared(m.origins), originsFound := 0), [OpenEvent(m.fromEvent)])
+  requires res == Stepped((m.(question := Question.NoQuestion, review := kit__review_dismiss(m.review), explaining := false, notice := unnamed(m.notice))).(place := 0, restricted := false, details := cleared(m.details), trip := app__maps__navigation_forgetRoute(m.trip), sheet := Sheet.Peek, review := voided(m.review), copyNotice := CopyNotice.Uncopied, copying := false, fromEvent := 0, startPlace := 0, origins := cleared(m.origins), originsFound := 0), [OpenEvent(m.fromEvent)])
   ensures stepArrivalAwayIsToldOnce(m, "goBack", res.state, res.out)
   ensures stepScreenOffOnlyForThisJourney(m, res.state, res.out)
   ensures stepEndKeepsTheRoute(m, "goBack", res.state)
@@ -2147,7 +2147,7 @@ lemma GoBackB4C2(m: Maps, res: Stepped)
 lemma GoBackB5C0(m: Maps, res: Stepped)
   requires inv(m) && canGoBack(m)
   requires m.trip.guidance.Stopped? && !m.renaming && !choosingStart(m) && !(m.place != 0 && !m.directions && m.fromEvent > 0 && !m.searching && m.trip.guidance.Stopped?) && !m.directions && m.place != 0
-  requires res == Stepped((m.(question := Question.NoQuestion, review := kit__review_dismiss(m.review), explaining := false, notice := unnamed(m.notice))).(place := 0, details := cleared(m.details), trip := app__maps__navigation_forgetRoute(m.trip), sheet := (if m.searching then Sheet.Half else Sheet.Peek), review := voided(m.review), copyNotice := CopyNotice.Uncopied, copying := false, startPlace := 0, origins := cleared(m.origins), originsFound := 0), [])
+  requires res == Stepped((m.(question := Question.NoQuestion, review := kit__review_dismiss(m.review), explaining := false, notice := unnamed(m.notice))).(place := 0, restricted := false, details := cleared(m.details), trip := app__maps__navigation_forgetRoute(m.trip), sheet := (if m.searching then Sheet.Half else Sheet.Peek), review := voided(m.review), copyNotice := CopyNotice.Uncopied, copying := false, startPlace := 0, origins := cleared(m.origins), originsFound := 0), [])
   ensures alwaysTheSheetFitsTheMode(res.state)
   ensures alwaysDirectionsAreForThePlace(res.state)
   ensures alwaysARouteBelongsToThePlace(res.state)
@@ -2181,7 +2181,7 @@ lemma GoBackB5C0(m: Maps, res: Stepped)
 lemma GoBackB5C1(m: Maps, res: Stepped)
   requires inv(m) && canGoBack(m)
   requires m.trip.guidance.Stopped? && !m.renaming && !choosingStart(m) && !(m.place != 0 && !m.directions && m.fromEvent > 0 && !m.searching && m.trip.guidance.Stopped?) && !m.directions && m.place != 0
-  requires res == Stepped((m.(question := Question.NoQuestion, review := kit__review_dismiss(m.review), explaining := false, notice := unnamed(m.notice))).(place := 0, details := cleared(m.details), trip := app__maps__navigation_forgetRoute(m.trip), sheet := (if m.searching then Sheet.Half else Sheet.Peek), review := voided(m.review), copyNotice := CopyNotice.Uncopied, copying := false, startPlace := 0, origins := cleared(m.origins), originsFound := 0), [])
+  requires res == Stepped((m.(question := Question.NoQuestion, review := kit__review_dismiss(m.review), explaining := false, notice := unnamed(m.notice))).(place := 0, restricted := false, details := cleared(m.details), trip := app__maps__navigation_forgetRoute(m.trip), sheet := (if m.searching then Sheet.Half else Sheet.Peek), review := voided(m.review), copyNotice := CopyNotice.Uncopied, copying := false, startPlace := 0, origins := cleared(m.origins), originsFound := 0), [])
   ensures alwaysTheTripKeepsItsRules(res.state)
   ensures alwaysTheConnectionKeepsItsRules(res.state)
   ensures stepAnotherPlaceForgetsTheOldRoute(m, "goBack", res.state)
@@ -2213,7 +2213,7 @@ lemma GoBackB5C1(m: Maps, res: Stepped)
 lemma GoBackB5C2(m: Maps, res: Stepped)
   requires inv(m) && canGoBack(m)
   requires m.trip.guidance.Stopped? && !m.renaming && !choosingStart(m) && !(m.place != 0 && !m.directions && m.fromEvent > 0 && !m.searching && m.trip.guidance.Stopped?) && !m.directions && m.place != 0
-  requires res == Stepped((m.(question := Question.NoQuestion, review := kit__review_dismiss(m.review), explaining := false, notice := unnamed(m.notice))).(place := 0, details := cleared(m.details), trip := app__maps__navigation_forgetRoute(m.trip), sheet := (if m.searching then Sheet.Half else Sheet.Peek), review := voided(m.review), copyNotice := CopyNotice.Uncopied, copying := false, startPlace := 0, origins := cleared(m.origins), originsFound := 0), [])
+  requires res == Stepped((m.(question := Question.NoQuestion, review := kit__review_dismiss(m.review), explaining := false, notice := unnamed(m.notice))).(place := 0, restricted := false, details := cleared(m.details), trip := app__maps__navigation_forgetRoute(m.trip), sheet := (if m.searching then Sheet.Half else Sheet.Peek), review := voided(m.review), copyNotice := CopyNotice.Uncopied, copying := false, startPlace := 0, origins := cleared(m.origins), originsFound := 0), [])
   ensures stepArrivalAwayIsToldOnce(m, "goBack", res.state, res.out)
   ensures stepScreenOffOnlyForThisJourney(m, res.state, res.out)
   ensures stepEndKeepsTheRoute(m, "goBack", res.state)
@@ -2458,7 +2458,7 @@ lemma goBack_ensures(m: Maps)
       GoBackB2C2(m, res);
     }
     else if m.place != 0 && !m.directions && m.fromEvent > 0 && !m.searching && m.trip.guidance.Stopped? {
-      assert res == Stepped((m.(question := Question.NoQuestion, review := kit__review_dismiss(m.review), explaining := false, notice := unnamed(m.notice))).(place := 0, details := cleared(m.details), trip := app__maps__navigation_forgetRoute(m.trip), sheet := Sheet.Peek, review := voided(m.review), copyNotice := CopyNotice.Uncopied, copying := false, fromEvent := 0, startPlace := 0, origins := cleared(m.origins), originsFound := 0), [OpenEvent(m.fromEvent)]);
+      assert res == Stepped((m.(question := Question.NoQuestion, review := kit__review_dismiss(m.review), explaining := false, notice := unnamed(m.notice))).(place := 0, restricted := false, details := cleared(m.details), trip := app__maps__navigation_forgetRoute(m.trip), sheet := Sheet.Peek, review := voided(m.review), copyNotice := CopyNotice.Uncopied, copying := false, fromEvent := 0, startPlace := 0, origins := cleared(m.origins), originsFound := 0), [OpenEvent(m.fromEvent)]);
       GoBackB3C0(m, res);
       GoBackB3C1(m, res);
       GoBackB3C2(m, res);
@@ -2470,7 +2470,7 @@ lemma goBack_ensures(m: Maps)
       GoBackB4C2(m, res);
     }
     else if m.place != 0 {
-      assert res == Stepped((m.(question := Question.NoQuestion, review := kit__review_dismiss(m.review), explaining := false, notice := unnamed(m.notice))).(place := 0, details := cleared(m.details), trip := app__maps__navigation_forgetRoute(m.trip), sheet := (if m.searching then Sheet.Half else Sheet.Peek), review := voided(m.review), copyNotice := CopyNotice.Uncopied, copying := false, startPlace := 0, origins := cleared(m.origins), originsFound := 0), []);
+      assert res == Stepped((m.(question := Question.NoQuestion, review := kit__review_dismiss(m.review), explaining := false, notice := unnamed(m.notice))).(place := 0, restricted := false, details := cleared(m.details), trip := app__maps__navigation_forgetRoute(m.trip), sheet := (if m.searching then Sheet.Half else Sheet.Peek), review := voided(m.review), copyNotice := CopyNotice.Uncopied, copying := false, startPlace := 0, origins := cleared(m.origins), originsFound := 0), []);
       GoBackB5C0(m, res);
       GoBackB5C1(m, res);
       GoBackB5C2(m, res);

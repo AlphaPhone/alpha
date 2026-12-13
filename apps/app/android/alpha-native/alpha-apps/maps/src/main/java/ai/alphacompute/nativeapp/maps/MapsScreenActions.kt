@@ -78,6 +78,19 @@ class MapsScreenFrame internal constructor(
     internal val visit: MapsVisits.Visit?,
 )
 
+// spec/app/maps/index.md, "Saved places open from the map or the search"
+internal fun MapsUiState.offersSavedPlace(shown: MapsUiState, entry: SavedPlaceEntry): Boolean =
+    !isNavigating && activeSheet == shown.activeSheet && (activeSheet == MapsSheet.NONE || activeSheet == MapsSheet.SAVED_PLACES) &&
+        savedPlaces === shown.savedPlaces && savedPlaces.any { it === entry }
+
+// spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card"
+internal class MapsNameEdit(private val visit: MapsVisits.Visit, val place: MapPlace, private val saved: SavedPlaceEntry?) {
+    val initialName = saved?.name ?: place.name
+
+    fun matches(current: MapsVisits.Visit, state: MapsUiState): Boolean =
+        visit === current && state.mayName(place) && state.savedEntry(place) == saved
+}
+
 internal class MapsScreenFrames {
     private var current: MapsScreenFrame? = null
 
@@ -87,8 +100,9 @@ internal class MapsScreenFrames {
         search: DrawnSearchPill<MapsUiState>?,
         targets: Map<MapsPlacement.Target, Any>,
         visit: MapsVisits.Visit? = null,
+        editor: MapsNameEdit? = null,
     ): MapsScreenFrame? {
-        current = if (state == null || style == null) null else {
+        current = if (state == null || style == null || editor != null) null else {
             current?.takeIf {
                 it.visit === visit && it.state === state && it.style == style && it.search === search && it.targets == targets
             } ?: MapsScreenFrame(state, style, search, targets, visit)

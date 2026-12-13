@@ -12,17 +12,20 @@ enum class SavedPlaceSlot(val label: String) {
     FAVORITE("Favorite"),
 }
 
+// spec/app/maps/places.md, "A saved place keeps its name, its coordinates and the provider's identity of it, and nothing else"
 data class SavedPlaceEntry(
     val id: String,
     val name: String,
-    val address: String,
-    val category: String,
     val slot: SavedPlaceSlot,
     val point: GeoPoint,
     val providerId: String = "",
     val providerPlaceId: String = "",
     val updatedEpochMs: Long = 0L,
-)
+) {
+    // spec/app/maps/places.md, "A saved provider place is used only with the open-data provider that served it"
+    internal val unverifiedReference = providerId.trim().equals("eliza-cloud", ignoreCase = true)
+    internal val canDrawMarker = !unverifiedReference && !providerId.isGoogleProvider() && point.valid()
+}
 
 object MapsDbSchema {
     const val DB_NAME = "alpha_maps.db"
@@ -116,8 +119,6 @@ class SqliteSavedPlacesPersistence(
             arrayOf(
                 MapsDbSchema.COL_ID,
                 MapsDbSchema.COL_NAME,
-                MapsDbSchema.COL_ADDRESS,
-                MapsDbSchema.COL_CATEGORY,
                 MapsDbSchema.COL_SLOT,
                 MapsDbSchema.COL_LATITUDE,
                 MapsDbSchema.COL_LONGITUDE,
@@ -135,16 +136,14 @@ class SqliteSavedPlacesPersistence(
                 out += SavedPlaceEntry(
                     id = cursor.getString(0),
                     name = cursor.getString(1),
-                    address = cursor.getString(2),
-                    category = cursor.getString(3),
-                    slot = MapsDbSchema.parseSlot(cursor.getString(4)),
+                    slot = MapsDbSchema.parseSlot(cursor.getString(2)),
                     point = GeoPoint(
-                        latitude = cursor.getDouble(5),
-                        longitude = cursor.getDouble(6),
+                        latitude = cursor.getDouble(3),
+                        longitude = cursor.getDouble(4),
                     ),
-                    providerId = cursor.getString(7),
-                    providerPlaceId = cursor.getString(8),
-                    updatedEpochMs = cursor.getLong(9),
+                    providerId = cursor.getString(5),
+                    providerPlaceId = cursor.getString(6),
+                    updatedEpochMs = cursor.getLong(7),
                 )
             }
         }
@@ -164,8 +163,8 @@ class SqliteSavedPlacesPersistence(
             val values = ContentValues().apply {
                 put(MapsDbSchema.COL_ID, place.id)
                 put(MapsDbSchema.COL_NAME, place.name)
-                put(MapsDbSchema.COL_ADDRESS, place.address)
-                put(MapsDbSchema.COL_CATEGORY, place.category)
+                put(MapsDbSchema.COL_ADDRESS, "")
+                put(MapsDbSchema.COL_CATEGORY, "")
                 put(MapsDbSchema.COL_SLOT, place.slot.name)
                 put(MapsDbSchema.COL_LATITUDE, place.point.latitude)
                 put(MapsDbSchema.COL_LONGITUDE, place.point.longitude)
@@ -173,12 +172,12 @@ class SqliteSavedPlacesPersistence(
                 put(MapsDbSchema.COL_PROVIDER_PLACE_ID, place.providerPlaceId)
                 put(MapsDbSchema.COL_UPDATED_MS, place.updatedEpochMs)
             }
-            db.insertWithOnConflict(
+            check(db.insertWithOnConflict(
                 MapsDbSchema.TABLE_SAVED_PLACES,
                 null,
                 values,
                 SQLiteDatabase.CONFLICT_REPLACE,
-            )
+            ) != -1L)
         }
     }
 

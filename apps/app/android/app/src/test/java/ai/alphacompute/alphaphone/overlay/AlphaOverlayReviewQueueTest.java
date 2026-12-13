@@ -134,6 +134,77 @@ public final class AlphaOverlayReviewQueueTest {
         }
     }
 
+    // spec/app/assistant/cards.md, "A pending phone-step review card stays anchored to the turn that offered it"
+    // spec/app/assistant/chats.md, "The conversation keeps its newest message in view until the owner scrolls up from it"
+    @Test public void emailAfterAHostChangeKeepsItsReplyAndDoesNotPullTheReaderToALaterTurn() throws Exception {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var host = activity.get();
+            var overlay = mountedSheetOverlay(host);
+            setField(overlay, "activeWindowType", android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY);
+            AlphaOverlayChatClient client = getField(overlay, "chatClient");
+            var coordinator = new AlphaHeadlessReviewCoordinator(true, null, null, null);
+            client.setReviewCoordinatorForTest(coordinator);
+            var main = shadowOf(Looper.getMainLooper());
+            try {
+                client.activateConversation(chat("one", "room"), 5);
+                overlay.beginAssistantTurnForTest();
+                var offered = client.conversationReviews(() -> true);
+                var reply = new AlphaOverlayChatClient.StreamedReply("Draft an email");
+                client.consumeEventObject(new JSONObject().put("type", "delta").put("text", "Draft ready"), reply, null, false);
+                main.idle();
+                overlay.onAccessibilityDisconnected();
+                main.idle();
+                reopenSheetOverlay(overlay, host);
+                assertNull(getField(overlay, "activeAssistantBubble"));
+                var values = new JSONObject().put("mode", "local-compose").put("targetId", "inbox")
+                    .put("emailDraft", new JSONObject().put("requestMessageId", "mail").put("subject", "Lunch"));
+                var action = new JSONObject().put("action", "INBOX_COMPOSE_EMAIL").put("data", new JSONObject().put("values", values));
+                client.consumeEventObject(new JSONObject().put("type", "done").put("actionResults", new JSONArray().put(action)),
+                    reply, null, false);
+                overlay.onAssistantDone(reply.words.toString(), false);
+                main.idle();
+                ViewGroup rows = getField(overlay, "messagesList");
+                View anchor = rows.getChildAt(rows.getChildCount() - 1);
+                assertNotNull(findTextView(anchor, "Draft ready"));
+                overlay.beginAssistantTurnForTest();
+                overlay.onAssistantDone("Later reply", false);
+                main.idle();
+                View later = rows.getChildAt(rows.getChildCount() - 1);
+                assertNotNull(findTextView(later, "Later reply"));
+
+                View transcript = getField(overlay, "messagesScroll");
+                int size = Math.round(320 * host.getResources().getDisplayMetrics().density);
+                anchor.setMinimumHeight(size * 2);
+                later.setMinimumHeight(size * 2);
+                Runnable layout = () -> {
+                    rows.forceLayout();
+                    transcript.forceLayout();
+                    int exact = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY);
+                    transcript.measure(exact, exact);
+                    transcript.layout(0, 0, size, size);
+                };
+                layout.run();
+                assertTrue(transcript.getScrollY() > size);
+                int reading = size / 2;
+                transcript.scrollTo(0, reading);
+                assertTrue(coordinator.presentEmailDraft(reply.pendingEmailDraft, offered));
+                main.idle();
+                layout.run();
+                View card = getField(overlay, "screenReviewRow");
+                assertNotNull(card);
+                assertEquals(rows.indexOfChild(anchor) + 1, rows.indexOfChild(card));
+                assertTrue(rows.indexOfChild(card) < rows.indexOfChild(later));
+                assertEquals(reading, transcript.getScrollY());
+                assertTrue(findTextView(card, "Cancel").performClick());
+                assertFalse(coordinator.presentEmailDraft(reply.pendingEmailDraft, offered));
+                main.idle();
+                assertNull(getField(overlay, "screenReviewRow"));
+            } finally {
+                client.close();
+            }
+        }
+    }
+
     @Test public void contactLookupCannotCarryAnEmailAcrossAReturnToTheSameChatOrResidentChange() {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
             var overlay = mountedSheetOverlay(activity.get());
@@ -548,7 +619,8 @@ public final class AlphaOverlayReviewQueueTest {
                 )));
 
             List<CompletableFuture<AlphaHeadlessDeviceActionClient.ExecutionOutcome>> batchOne =
-                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview);
+                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview,
+                    AlphaHeadlessDeviceActionClientTest.calendarTurn(client, rpc, serverProposals.get()));
             shadowOf(Looper.getMainLooper()).idle();
 
             assertEquals(3, batchOne.size());
@@ -597,7 +669,8 @@ public final class AlphaOverlayReviewQueueTest {
                 browserChoices::add
             );
             List<CompletableFuture<AlphaHeadlessDeviceActionClient.ExecutionOutcome>> repollSameSession =
-                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview);
+                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview,
+                    AlphaHeadlessDeviceActionClientTest.calendarTurn(client, rpc, serverProposals.get()));
             shadowOf(Looper.getMainLooper()).idle();
 
             assertTrue(repollSameSession.isEmpty());
@@ -623,7 +696,8 @@ public final class AlphaOverlayReviewQueueTest {
                 freshBrowserAfterReopen::add
             );
             List<CompletableFuture<AlphaHeadlessDeviceActionClient.ExecutionOutcome>> resurfacedPoll =
-                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview);
+                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview,
+                    AlphaHeadlessDeviceActionClientTest.calendarTurn(client, rpc, serverProposals.get()));
             shadowOf(Looper.getMainLooper()).idle();
 
             assertEquals(1, resurfacedPoll.size());
@@ -646,7 +720,8 @@ public final class AlphaOverlayReviewQueueTest {
                     new JSONObject().put("type", "calendar_read_day").put("date", "2026-12-09").put("days", 1)
                 )));
             List<CompletableFuture<AlphaHeadlessDeviceActionClient.ExecutionOutcome>> freshDevicePoll =
-                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview);
+                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview,
+                    AlphaHeadlessDeviceActionClientTest.calendarTurn(client, rpc, serverProposals.get()));
             shadowOf(Looper.getMainLooper()).idle();
 
             assertEquals(1, freshDevicePoll.size());

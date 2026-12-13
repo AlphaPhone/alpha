@@ -236,3 +236,12 @@ export function conversations(cases: readonly QaCase[], chosen: ReadonlySet<stri
   const followed = new Set(cases.filter((one) => wanted.has(one.id) && one.after !== undefined).map((one) => one.after));
   return cases.filter((one) => wanted.has(one.id) && !followed.has(one.id)).map(path);
 }
+
+/** A skipped device prompt cannot require its setup turns. Keep it as a skipped root so its dependants also stay skipped. */
+export function deviceConversations(cases: readonly QaCase[], chosen: ReadonlySet<string>): QaCase[][] {
+  return conversations(cases.map((one) => {
+    if (one.device.skip === undefined || one.after === undefined) return one;
+    const { after: _after, ...skipped } = one;
+    return skipped;
+  }), chosen);
+}

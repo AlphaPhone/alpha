@@ -22,14 +22,15 @@ import { badgeOnly, holding, needsSettings } from "../../gen/app__maps__connecti
 import { offers } from "../../gen/app__maps__navigation.ts";
 import type { Travel } from "../../gen/app__maps__navigation.ts";
 import { allows } from "../../gen/kit__permission.ts";
-import { hasRoom, servedHere } from "../../gen/app__maps__places.ts";
+import { hasRoom } from "../../gen/app__maps__places.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { Atlas, type AtlasStore, type Coverage, type Seen, type Spot, type Way } from "./atlas.vibe";
 import { degreesOf, normalizeLng, openingOf, pointIn } from "./geometry.ts";
+import { placeNumber } from "./handoff.ts";
 import googleMaps from "./google-maps-attribution.svg";
 import { liftOver } from "./lift.ts";
-import { coverageOf, settled, tile, tileAhead } from "./maps.vibe";
+import { coverageOf, savedChoice, settled, tile, tileAhead } from "./maps.vibe";
 
 const ways: ReadonlyArray<{ travel: Travel; label: string; icon: LucideIcon }> = [
   { travel: "Drive", label: "Drive", icon: Car }, { travel: "Transit", label: "Transit", icon: Bus }, { travel: "Walk", label: "Walk", icon: Footprints }, { travel: "Bicycle", label: "Bike", icon: Bike },
@@ -207,7 +208,7 @@ function cameraOf(state: State, seen: Seen, store: AtlasStore, following: boolea
 
 type Screen = ReturnType<typeof useScreen>;
 /** A saved place with what the atlas knows of it. */
-interface Kept { place: number; name: string; spot: Spot }
+interface Kept { place: number; name: string; spot: Spot; pick: ReturnType<typeof savedChoice> }
 
 /** Sends `event` when the screen takes it. */
 const offer = (screen: Screen, event: Parameters<Screen["send"]>[0]) => (screen.can(event) ? () => void screen.send(event) : undefined);
@@ -282,7 +283,7 @@ function Floating({ at, className, style, children }: { at: number; className: s
 function savedPlaces(state: State, store: AtlasStore) {
   const saved: Kept[] = state.saved.flatMap((entry) => {
     const found = store.spot(entry.place);
-    return found === undefined ? [] : [{ ...entry, spot: found }];
+    return found === undefined ? [] : [{ ...entry, spot: found, pick: savedChoice(state, store, entry.place, found) }];
   });
   return { saved, kept: saved.find((entry) => entry.place === state.place) };
 }
@@ -475,7 +476,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
       data-alpha-thin-describe={directionsOnScreen ? "" : undefined} data-alpha-maps-place-visit={directionsOnScreen ? placeVisit : undefined} className="relative isolate flex flex-1 flex-col overflow-clip">
       {googleMapMissing ? (
         <div role="status" className="absolute inset-0 grid place-items-center bg-background p-6 text-center text-sm text-muted-foreground">
-          Map unavailable
+          The Google map is missing.
         </div>
       ) : (
         <>
@@ -541,14 +542,14 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
           {showSaved && (
             <nav data-screen-withheld="" aria-label="Saved places" className="pointer-events-auto flex min-w-0 flex-1 touch-pan-x gap-2 overflow-x-auto pb-2.5 [scrollbar-width:none]">
               {saved.map((entry) => (
-                <MapsChip key={entry.place} label={shown(entry.name)} icon={<MapPin />} disabled={!can({ type: "pickSaved", place: entry.place })} onClick={offer(screen, { type: "pickSaved", place: entry.place })} />
+                <MapsChip key={entry.place} label={shown(entry.name)} icon={<MapPin />} disabled={!can(entry.pick)} onClick={offer(screen, entry.pick)} />
               ))}
             </nav>
           )}
         </div>
       )}
 
-      {now === "Directions" && spot !== undefined && <DirectionsCard key={`${state.link.account}:${state.place}:${state.startPlace}`} screen={screen} state={state} seen={seen} store={store} spot={spot} kept={kept} saved={saved} coverage={coverage} back={back} locate={myLocation} onScreen={settledDirections} backVisit={backToPlace} />}
+      {now === "Directions" && spot !== undefined && <DirectionsCard key={`${state.link.account}:${state.place}:${state.startPlace}`} screen={screen} state={state} seen={seen} store={store} spot={spot} kept={kept} saved={saved} back={back} locate={myLocation} onScreen={settledDirections} backVisit={backToPlace} />}
       {now === "Navigating" && spot !== undefined && (
         <>
           <GuidanceHeader state={state} seen={seen} spot={spot} kept={kept} way={way} />
@@ -790,7 +791,7 @@ function SearchSheet({ screen, state, seen, store, saved, height, onRecent }: { 
         )}
         {state.query === "" && saved.map((entry) => (
           <MapsPlaceRow key={entry.place} data-screen-withheld="" aria-label={entry.name} name={shown(entry.name)} icon={<MapPin />}
-            disabled={!can({ type: "pickSaved", place: entry.place })} onClick={() => void send({ type: "pickSaved", place: entry.place })} />
+            disabled={!can(entry.pick)} onClick={() => void send(entry.pick)} />
         ))}
         {seen.results.slice(0, state.results).map((place) => {
           const found = store.spot(place);
@@ -841,6 +842,7 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLa
   const applied = draft.name.trim() || (kept === undefined ? titleOf(spot, kept, state) : saveName);
   const apply = kept === undefined ? { type: "namePin", name: applied } as const : { type: "namePlace", name: applied } as const;
   const subtitle = subtitleOf(spot, kept !== undefined);
+  const number = placeNumber(spot.phone);
   const editingName = state.renaming && can(apply);
   const sharingPlace = sharing === state.place && shareTo.length > 0;
   const placeLayer = returnLayer === undefined || sharingPlace || (state.renaming && !editingName) ? undefined
@@ -880,8 +882,8 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLa
         <div data-screen-withheld="" className="mt-5 flex items-center gap-2.5 text-sm text-muted-foreground"><MapPin aria-hidden className="size-4.5 shrink-0" />{spot.address ?? "Selected location"}</div>
         {spot.phone !== undefined && (
           <div className="mt-1 flex min-h-12 items-center gap-2.5 text-sm text-muted-foreground">
-            <Phone aria-hidden className="size-4.5 shrink-0" /><span data-screen-withheld="" className="min-w-0 flex-1 text-foreground">{spot.phone}</span>
-            {can({ type: "handOn", kind: "Call" }) && <button type="button" aria-label={`Call ${spot.phone}`} data-screen-withheld="" className={cn(focusRing, "min-h-12 rounded-md px-3 font-semibold text-primary")} onClick={() => void send({ type: "handOn", kind: "Call" })}>Call</button>}
+            <Phone aria-hidden className="size-4.5 shrink-0" /><span data-screen-withheld="" className="min-w-0 flex-1 wrap-anywhere text-foreground">{spot.phone}</span>
+            {number !== undefined && can({ type: "handOn", kind: "Call" }) && <button type="button" aria-label={number.mainOnly ? `Call main number ${number.digits}` : `Call ${spot.phone}`} data-screen-withheld="" className={cn(focusRing, "min-h-12 rounded-md px-3 font-semibold text-primary")} onClick={() => void send({ type: "handOn", kind: "Call" })}>{number.mainOnly ? "Call main number" : "Call"}</button>}
             {can({ type: "handOn", kind: "CopyNumber" }) && <button type="button" aria-label="Copy phone number" data-consequence="outward" className={cn(focusRing, "min-h-12 rounded-md px-3 font-semibold text-primary")} onClick={() => void send({ type: "handOn", kind: "CopyNumber" })}>Copy</button>}
           </div>
         )}
@@ -905,12 +907,11 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLa
 }
 
 /** The card over the top of the map in directions: where from, where to, and how to travel. */
-function DirectionsCard({ screen, state, seen, store, spot, kept, saved, coverage, back, locate, onScreen, backVisit }: { screen: Screen; state: State; seen: Seen; store: AtlasStore; spot: Spot; kept: Kept | undefined; saved: Kept[]; coverage: Coverage | undefined; back: (() => void) | undefined; locate: (() => void) | undefined; onScreen: boolean; backVisit: string | undefined }) {
+function DirectionsCard({ screen, state, seen, store, spot, kept, saved, back, locate, onScreen, backVisit }: { screen: Screen; state: State; seen: Seen; store: AtlasStore; spot: Spot; kept: Kept | undefined; saved: Kept[]; back: (() => void) | undefined; locate: (() => void) | undefined; onScreen: boolean; backVisit: string | undefined }) {
   const [draft, setDraft] = useState({ text: "", revision: 0 });
   const { text: start, revision } = draft;
   const setStart = (text: string) => setDraft((previous) => ({ text, revision: previous.revision + 1 }));
   const { can, send } = screen;
-  const serving = coverage?.available ? coverage.providerId : "";
   const startAt = pointIn(start);
   const canSearchOrigin = can({ type: "findOrigin", query: "start" });
   const canPlanCoords = can({ type: "planFrom", origin: "Coordinates", lat: 0, lng: 0 });
@@ -925,7 +926,7 @@ function DirectionsCard({ screen, state, seen, store, spot, kept, saved, coverag
     const found = store.spot(place);
     return found === undefined || place === state.place ? [] : [{ place, name: found.name, spot: found }];
   }) : [];
-  const allowedSaved = saved.filter((entry) => servedHere(entry.spot.providerId, serving, state.link.google));
+  const allowedSaved = saved.filter((entry) => !entry.pick.restricted);
   const typed = start.trim().toLowerCase();
   const options = (typed === "" && starts.length === 0 ? [] : [...starts, ...allowedSaved.filter((entry) => entry.place !== state.place && !starts.some((found) => found.place === entry.place) && entry.name.toLowerCase().includes(typed))])
     .filter((entry) => entry.place !== state.startPlace);
@@ -1089,7 +1090,7 @@ function DirectionsSheet({ screen, state, store, way, alternatives, height, onSc
             {alternatives.map((option, index) => {
               const on = index === state.chosen;
               const label = index === 0 ? "Recommended" : `Alternative ${index}`;
-              const choice = { type: "chooseRoute", index, turns: Math.max(1, option.turns.length) } as const;
+              const choice = { type: "chooseRoute", index, turns: option.turns.length } as const;
               const offered = !on && can(choice);
               const thinChoice = offered ? thin : undefined;
               const routeKey = `${state.trip.route}:${option.seconds}:${option.meters}:${option.turns[0]?.instruction ?? ""}:${option.line.length}`;

@@ -63,6 +63,139 @@ class CalendarLogicTest {
         assertTrue(store.uiState.value.events.isEmpty())
     }
 
+    private fun standup(id: String = "1", date: LocalDate = fixedToday): CalendarEvent {
+        val start = date.atTime(9, 0).toInstant(ZoneOffset.UTC).toEpochMilli()
+        return CalendarEvent(
+            id = id, eventId = id, calendarId = "1", calendarName = "Personal", source = CalendarSource.DEVICE,
+            title = "Standup", location = "Owner's office", description = "Private details",
+            startEpochMs = start, endEpochMs = start + 1_800_000L,
+        )
+    }
+
+    private suspend fun requestEdit(
+        store: CalendarStore,
+        change: JSONObject = JSONObject().put("time", "10:00"),
+        asked: JSONObject = JSONObject().put("title", "ＳＴＡＮＤＵＰ"),
+        confirm: suspend (CalendarDraft) -> Boolean = { true },
+        current: () -> Boolean = { true },
+    ): JSONObject? {
+        val replies = mutableListOf<Triple<Boolean, String?, String?>>()
+        val operation = JSONObject().put("type", "calendar_edit_local").put("event", asked).put("change", change)
+        val request = VerifiedAgentOpen(
+            "alpha://calendar/edit", "edit", 1, "nonce", operation.toString(),
+            AgentOpenReplySink { _, ok, result, error -> replies += Triple(ok, result, error) },
+        )
+        val handled = CalendarAgentOpenHandler.apply(store, request, utc, confirmDraft = confirm, isCurrent = current)
+        val (ok, json, error) = replies.single()
+        assertEquals(handled, ok)
+        assertEquals(ok, error == null)
+        assertEquals(ok, json != null)
+        return json?.let { JSONObject(it) }
+    }
+
+    // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
+    @Test
+    fun calendarEditMatchesFreshRowsAndAcknowledgesTheUnsavedDisplayedDraftOnly() = runTest {
+        val event = standup(date = fixedToday.plusDays(1))
+        val rows = mutableListOf(standup("2").copy(title = "Standup notes"))
+        val provider = FakeCalendarSystemProvider(events = rows)
+        val store = CalendarStore(provider, zoneProvider = { utc }, todayProvider = { fixedToday })
+        store.refreshLocalCalendar()
+        rows += event
+        val change = JSONObject().put("time", "23:50").put("date", "2026-12-17").put("durationMinutes", 20)
+            .put("location", "").put("description", "Owner only").put("title", "Review")
+        var displayed: CalendarDraft? = null
+        val receipt = requireNotNull(requestEdit(store, change, confirm = { displayed = it; true }))
+        val draft = requireNotNull(store.uiState.value.draft)
+        assertTrue(displayed === draft)
+        assertEquals(event, draft.editingEvent)
+        assertEquals("Review", draft.title)
+        assertEquals("", draft.location)
+        assertEquals("Owner only", draft.description)
+        assertEquals("opened", receipt.getString("status"))
+        assertEquals("2026-12-09T09:00:00.000Z", receipt.getJSONArray("events").getJSONObject(0).getString("start"))
+        assertEquals("2026-12-17T23:50:00.000Z", receipt.getJSONObject("shown").getString("start"))
+        assertEquals("2026-12-18T00:10:00.000Z", receipt.getJSONObject("shown").getString("end"))
+        assertFalse(receipt.toString().contains("Owner"))
+        assertEquals("draft-open", requestEdit(store)?.getString("status"))
+        assertTrue(store.uiState.value.draft === draft)
+        assertTrue(store.closeDraft(draft.visit))
+        assertEquals("opened", requestEdit(store)?.getString("status"))
+        val moved = requireNotNull(store.uiState.value.draft)
+        assertEquals(event.description, moved.description)
+        assertEquals(event.location, moved.location)
+        assertEquals(10, moved.endHour)
+        assertEquals(30, moved.endMinute)
+        assertTrue(store.closeDraft(moved.visit))
+        assertEquals(event, rows.last())
+        assertEquals(2, rows.size)
+        assertEquals(50L, provider.nextId)
+        assertTrue(provider.deletedIds.isEmpty())
+    }
+
+    @Test
+    fun calendarEditCountsReadOnlyMatchesIncludingOtherSourcesAndNeverFallsBackToDeviceOnFailure() = runTest {
+        val rows = mutableListOf(standup())
+        var snapshot = CalendarRemoteSnapshot(
+            agentConnected = true,
+            events = (2..7).map { standup(it.toString()).copy(source = CalendarSource.AGENT, editable = false) },
+        )
+        val client = object : CalendarRemoteSyncClient by NoOpCalendarRemoteSyncClient {
+            override suspend fun fetchRemoteSnapshot(windowStartMs: Long, windowEndMs: Long, zone: ZoneId) = snapshot
+        }
+        val store = CalendarStore(FakeCalendarSystemProvider(events = rows), client,
+            zoneProvider = { utc }, todayProvider = { fixedToday })
+        val several = requireNotNull(requestEdit(store))
+        assertEquals("several", several.getString("status"))
+        assertEquals(5, several.getJSONArray("events").length())
+        assertFalse(several.has("shown"))
+        snapshot = CalendarRemoteSnapshot(agentConnected = true, incomplete = true)
+        assertNull(requestEdit(store))
+        snapshot = CalendarRemoteSnapshot(agentConnected = true, sourcesChecked = false)
+        assertNull(requestEdit(store))
+        snapshot = CalendarRemoteSnapshot(agentConnected = true)
+        assertEquals("no-match", requestEdit(store, asked = JSONObject().put("time", "12:00"))?.getString("status"))
+        for (readOnly in listOf(standup().copy(repeating = true), standup().copy(isAllDay = true), standup().copy(editable = false))) {
+            rows[0] = readOnly
+            assertEquals("read-only", requestEdit(store)?.getString("status"))
+        }
+        assertNull(store.uiState.value.draft)
+        val denied = CalendarStore(FakeCalendarSystemProvider(CalendarPermissionsSnapshot()),
+            zoneProvider = { utc }, todayProvider = { fixedToday })
+        assertEquals("permission-required", requestEdit(denied)?.getString("status"))
+    }
+
+    @Test
+    fun calendarEditRefusesLateReadOwnerLossAndUnconfirmedOrManuallyChangedDrafts() = runTest {
+        val deferred = CompletableDeferred<CalendarRemoteSnapshot>()
+        val client = object : CalendarRemoteSyncClient by NoOpCalendarRemoteSyncClient {
+            override suspend fun fetchRemoteSnapshot(windowStartMs: Long, windowEndMs: Long, zone: ZoneId) = deferred.await()
+        }
+        val rows = mutableListOf(standup())
+        val store = CalendarStore(FakeCalendarSystemProvider(events = rows), client,
+            zoneProvider = { utc }, todayProvider = { fixedToday })
+        val delayed = async(start = CoroutineStart.UNDISPATCHED) { requestEdit(store) }
+        store.setRemoteClient(NoOpCalendarRemoteSyncClient)
+        deferred.complete(CalendarRemoteSnapshot(agentConnected = true))
+        assertNull(delayed.await())
+        assertNull(store.uiState.value.draft)
+        assertNull(requestEdit(store, confirm = { false }))
+        assertNull(store.uiState.value.draft)
+        var current = true
+        assertNull(requestEdit(store, confirm = { current = false; true }, current = { current }))
+        assertNull(store.uiState.value.draft)
+        assertNull(requestEdit(store, confirm = {
+            store.updateDraftField(it.visit, CalendarDraftField.TITLE, "Owner edit")
+        }))
+        assertEquals("Owner edit", store.uiState.value.draft?.title)
+        store.setRemoteClient(client)
+        assertNull(store.uiState.value.draft)
+        assertEquals("opened", requestEdit(store)?.getString("status"))
+        store.setRemoteClient(NoOpCalendarRemoteSyncClient)
+        assertNull(store.uiState.value.draft)
+        assertEquals(listOf(standup()), rows)
+    }
+
     private class FakeCalendarSystemProvider(
         private val perms: CalendarPermissionsSnapshot = CalendarPermissionsSnapshot(true, true),
         private val calendars: MutableList<CalendarAccount> = mutableListOf(

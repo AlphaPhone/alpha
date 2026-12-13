@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.phone
 
+import ai.alphacompute.ipc.AlphaDialHandoff
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
@@ -7,7 +8,6 @@ import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.CallAgentInsight
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
-import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineDispatcher
@@ -52,10 +52,8 @@ internal val keypadRows = listOf(
 )
 
 // spec/app/phone/index.md, "The keypad holds at most forty dial characters, and is blank exactly when it holds none"
-private const val MAX_DIAL_DIGITS = 40
 private const val INVALID_DIAL_NUMBER = "Couldn’t open this number. Check it and try again."
-private fun Char.isDialCharacter() = this in '0'..'9' || this in "+*#"
-internal val String.hasRoomForDialDigit: Boolean get() = length < MAX_DIAL_DIGITS
+internal val String.hasRoomForDialDigit: Boolean get() = length < AlphaDialHandoff.MAX_DIGITS
 
 enum class PhoneDataSource {
     SYSTEM_PROVIDER,
@@ -226,41 +224,10 @@ internal fun PhoneUiState.expandedRecentContact(target: RecentContactTarget): Co
 }
 
 object PhoneDialUriParser {
-    fun decodePercentEscapes(raw: String): String {
-        if (!raw.contains('%')) return raw
-        val out = ByteArrayOutputStream(raw.length)
-        var i = 0
-        while (i < raw.length) {
-            val ch = raw[i]
-            if (ch == '%' && i + 2 < raw.length) {
-                val hi = raw[i + 1].digitToIntOrNull(16)
-                val lo = raw[i + 2].digitToIntOrNull(16)
-                if (hi != null && lo != null) {
-                    out.write((hi shl 4) or lo)
-                    i += 3
-                    continue
-                }
-            }
-            out.write(ch.toString().toByteArray(Charsets.UTF_8))
-            i += 1
-        }
-        return out.toString(Charsets.UTF_8.name())
-    }
-
     fun parseDialableNumber(raw: String): String {
         val trimmed = raw.trim()
-        val withoutScheme = if (trimmed.startsWith("tel:", ignoreCase = true)) {
-            trimmed.substring(4)
-        } else {
-            trimmed
-        }
-        val withoutParams = withoutScheme.substringBefore(';').substringBefore('?')
-        return dialText(decodePercentEscapes(withoutParams))
-    }
-
-    internal fun dialText(decoded: String): String {
-        val number = decoded.filterNot { it.isWhitespace() || it in "().-–‑" }
-        return number.takeIf { it.length in 1..MAX_DIAL_DIGITS && it.all(Char::isDialCharacter) }.orEmpty()
+        val part = if (trimmed.startsWith("tel:", ignoreCase = true)) trimmed.substring(4) else trimmed
+        return AlphaDialHandoff.fromEncodedPart(part)
     }
 
     fun extractDialableFromIntent(
@@ -276,7 +243,7 @@ object PhoneDialUriParser {
         if (isDial && cleanScheme.isNotEmpty() && cleanScheme != "tel") return ""
         val raw = rawSchemeSpecificPart?.trim().orEmpty()
         if (raw.isEmpty()) return ""
-        return parseDialableNumber(raw)
+        return AlphaDialHandoff.fromEncodedPart(raw)
     }
 }
 
@@ -335,8 +302,8 @@ object T9DialMatcher {
     }
 
     fun formatDialNumber(raw: String): String {
-        if (raw.any { it == '*' || it == '#' || it == '+' }) return raw
-        val digits = digitsOnly(raw)
+        val digits = AlphaDialHandoff.dialText(raw)
+        if (digits.isEmpty() || digits.any { it !in '0'..'9' }) return raw
         return when {
             digits.length <= 3 -> digits
             digits.length <= 6 -> "(${digits.substring(0, 3)}) ${digits.substring(3)}"
@@ -627,7 +594,7 @@ class PhoneStore(
     )
 
     fun appendDialChar(ch: String) {
-        if (ch.singleOrNull()?.isDialCharacter() != true) return
+        if (ch.length != 1 || !AlphaDialHandoff.isDialCharacter(ch[0])) return
         _uiState.update { state ->
             if (state.dialInput.hasRoomForDialDigit) state.editDial(state.dialInput + ch) else state
         }
@@ -658,7 +625,7 @@ class PhoneStore(
     }
 
     internal fun openAgentKeypad(numbers: List<String>, allowBlank: Boolean): Boolean {
-        val number = numbers.map(PhoneDialUriParser::dialText).distinct().singleOrNull().orEmpty()
+        val number = numbers.map(AlphaDialHandoff::dialText).distinct().singleOrNull().orEmpty()
         return showDialInput(number, allowBlank && numbers.isEmpty())
     }
 
@@ -885,7 +852,12 @@ class PhoneStore(
     fun startCall(phoneNumber: String, displayName: String? = null) {
         val trimmed = phoneNumber.trim()
         if (trimmed.isEmpty() || TelecomCallBridge.liveCall.value != null) return
-        val accepted = systemProvider.placeSystemCall(trimmed) == CallPlaceOutcome.TELECOM_PLACED
+        val destination = AlphaDialHandoff.dialText(trimmed)
+        if (destination.isEmpty()) {
+            _uiState.update { it.copy(phoneStatusMessage = INVALID_DIAL_NUMBER) }
+            return
+        }
+        val accepted = systemProvider.placeSystemCall(destination) == CallPlaceOutcome.TELECOM_PLACED
         _uiState.update { state ->
             state.copy(
                 phoneStatusMessage = when {
@@ -1297,7 +1269,7 @@ object PhoneAgentOpenHandler {
         if (numbers.isNotEmpty() || firstLower == "dial" || tab == PhoneTab.KEYPAD) {
             val query = verified.uri.substringAfter('?', "").substringBefore('#')
             val pathLimit = if (firstLower == "dial") 2 else 1
-            val unambiguous = '#' !in verified.uri && target.pathSegments.size <= pathLimit &&
+            val unambiguous = '#' !in verified.uri && '+' !in query && target.pathSegments.size <= pathLimit &&
                 query.split('&').count { it.isNotEmpty() } == target.queryParams.size
             val accepted = store.openAgentKeypad(
                 if (unambiguous) numbers else emptyList(),

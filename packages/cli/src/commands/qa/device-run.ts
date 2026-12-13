@@ -194,7 +194,7 @@ function observedOf(qa: QaCase, seen: { readonly state: PageState; readonly turn
   const shown = state.turn?.replies ?? [];
   const applied = (turn?.operations ?? []).filter((operation) => operation.settled && /Applied/.test(operation.phase));
   const { detail } = startOf(qa.startView);
-  const unset = [...(qa.fixture === "" ? [] : [`fixture: ${qa.fixture}`]), ...(detail === "" || qa.device.open !== undefined ? [] : [`startView: ${detail}`]), ...Object.keys(qa.setup).map((key) => `setup.${key}`)];
+  const unset = [...(qa.fixture === "" || /^none$/iu.test(qa.fixture.trim()) ? [] : [`fixture: ${qa.fixture}`]), ...(detail === "" || qa.device.open !== undefined ? [] : [`startView: ${detail}`]), ...Object.keys(qa.setup).map((key) => `setup.${key}`)];
   return {
     views: viewsOf(state),
     operations: [...new Set([...proposedTypes(turn), ...(turn?.operations ?? []).map((operation) => operation.type)])],

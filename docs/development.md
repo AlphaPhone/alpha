@@ -191,6 +191,9 @@ The matrix is `packages/cli/src/commands/qa/matrix/*.json`, one file per area. A
 the view it starts on, the case it follows (`after`) and what must hold: views, operations, actions,
 the card, the reply and the state. Use `qa run` for a simulated phone. Each conversation starts
 with fresh fixtures. Some cases require a live provider and are skipped locally.
+In `qa coverage`, a passing case with unmet setup remains open until the
+fixture is verified. A whole line requires judged passes for every case in
+the same environment.
 
 `qa device` can change real data, including in prerequisite turns. Choose a dedicated test phone
 and test accounts. Check the selected cases and their prerequisites before running them. The runner
