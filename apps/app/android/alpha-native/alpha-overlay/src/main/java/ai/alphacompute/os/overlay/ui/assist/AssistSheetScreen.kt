@@ -1,5 +1,6 @@
 package ai.alphacompute.os.overlay.ui.assist
 
+import ai.alphacompute.nativeapp.common.ui.rememberComposerInput
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
@@ -1961,6 +1962,7 @@ private fun OgComposerRow(
     onOpenAttach: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val input = rememberComposerInput(value, onValueChange)
     val tokens = LocalAlphaOverlayDockTokens.current
     val canSend = (value.isNotBlank() || hasAttachments) && !isSending
 
@@ -2009,8 +2011,8 @@ private fun OgComposerRow(
                     )
                 }
                 BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
+                    value = input.value,
+                    onValueChange = input.change,
                     maxLines = 4,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = tokens.ink),
                     cursorBrush = SolidColor(tokens.accent),

@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ui.rememberComposerInput
 import ai.alphacompute.ipc.HostedInference
 import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
@@ -1449,6 +1450,7 @@ internal fun AssistantBottomComposer(
     onStopSending: () -> Unit,
     onStartVoice: () -> Unit,
 ) {
+    val input = rememberComposerInput(value, onValueChange)
     Surface(
         shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1498,8 +1500,8 @@ internal fun AssistantBottomComposer(
                     )
                 }
                 BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
+                    value = input.value,
+                    onValueChange = input.change,
                     decorationBox = { field -> AssistantFieldTarget(field) },
                     maxLines = 4,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(

@@ -280,50 +280,53 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                     }
                 }
 
+                fun currentEditor() = session === owner && store.currentEditor(uiState)
+
                 AssistantScreen(
                     uiState = uiState,
                     connectionState = connectionState,
                     inferenceProvider = key(owner) { owner?.inferenceProvider?.collectAsState()?.value },
                     navigation = navigation,
-                    onSelectThread = store::selectThread,
-                    onPage = ::readNoticeEdge,
-                    onNewThread = store::startNewThread,
-                    onComposerChange = store::updateComposer,
-                    onSendPrompt = { submitActivePrompt() },
-                    onStopSending = { stopActiveSend() },
-                    onOpenVoice = { handleVoiceMicTap() },
-                    onCloseVoice = store::closeVoiceSheet,
-                    onToggleVoiceMicMuted = store::toggleVoiceMicMuted,
-                    onToggleSpeakerMuted = store::toggleSpeakerMuted,
+                    onSelectThread = { if (currentEditor()) store.selectThread(it) },
+                    onPage = { if (currentEditor()) readNoticeEdge(it) },
+                    onNewThread = { if (currentEditor()) store.startNewThread() },
+                    onComposerChange = { if (currentEditor()) store.updateComposer(it) },
+                    onSendPrompt = { if (currentEditor()) submitActivePrompt() },
+                    onStopSending = { if (currentEditor()) stopActiveSend() },
+                    onOpenVoice = { if (currentEditor()) handleVoiceMicTap() },
+                    onCloseVoice = { id, state -> currentEditor() && store.closeVoiceSheet(id, state) },
+                    onToggleVoiceMicMuted = { if (currentEditor()) store.toggleVoiceMicMuted() },
+                    onToggleSpeakerMuted = { if (currentEditor()) store.toggleSpeakerMuted() },
                     onVoiceTranscriptChange = { visit, text -> store.updateVoiceTranscript(visit, text) },
                     onSubmitVoiceTranscript = { visit, text ->
                         submitActiveVoiceTranscript(visit, text)
                     },
-                    onAttachSheetOpenChange = store::setAttachSheetOpen,
-                    onPickPhotoLibrary = { launchPhotoLibraryPicker() },
-                    onTakePhoto = { launchCameraCapture() },
-                    onPickFiles = { launchFilesPicker() },
-                    onCaptureScreenshot = { captureCurrentScreenshot() },
-                    onDismissAttachmentNotice = store::clearAttachmentNotice,
-                    onToggleTurnSelection = store::toggleTurnSelection,
-                    onClearTurnSelection = store::clearTurnSelection,
-                    onReplyToTurn = store::startReplyToTurn,
-                    onClearReplyQuote = store::clearReplyQuote,
-                    onEditTurn = store::startEditingTurn,
-                    onCancelEditing = store::cancelEditing,
-                    onForkFromTurn = { turnId -> store.forkConversationFromTurn(turnId) },
-                    onToggleReadAloud = store::toggleReadAloud,
+                    onAttachSheetOpenChange = { if (currentEditor()) store.setAttachSheetOpen(it) },
+                    onPickPhotoLibrary = { if (currentEditor()) launchPhotoLibraryPicker() },
+                    onTakePhoto = { if (currentEditor()) launchCameraCapture() },
+                    onPickFiles = { if (currentEditor()) launchFilesPicker() },
+                    onCaptureScreenshot = { if (currentEditor()) captureCurrentScreenshot() },
+                    onDismissAttachmentNotice = { if (currentEditor()) store.clearAttachmentNotice() },
+                    onToggleTurnSelection = { if (currentEditor()) store.toggleTurnSelection(it) },
+                    onClearTurnSelection = { if (currentEditor()) store.clearTurnSelection() },
+                    onReplyToTurn = { if (currentEditor()) store.startReplyToTurn(it) },
+                    onClearReplyQuote = { if (currentEditor()) store.clearReplyQuote() },
+                    onEditTurn = { if (currentEditor()) store.startEditingTurn(it) },
+                    onCancelEditing = { if (currentEditor()) store.cancelEditing() },
+                    onForkFromTurn = { if (currentEditor()) store.forkConversationFromTurn(it) },
+                    onToggleReadAloud = { if (currentEditor()) store.toggleReadAloud(it) },
                     onSelectChoice = { value ->
-                        submitActivePrompt(explicitPrompt = value, fromVoice = false)
+                        if (currentEditor()) submitActivePrompt(explicitPrompt = value, fromVoice = false)
                     },
-                    onRuntimeSheetOpenChange = { open ->
+                    onRuntimeSheetOpenChange = change@{ open ->
+                        if (!currentEditor()) return@change
                         store.setRuntimeSheetOpen(open)
                         if (open) {
                             lifecycleScope.launch { transport.refreshRuntimeStatus() }
                         }
                     },
-                    onRemoveScreenshot = store::removeScreenshot,
-                    onRetryLastPrompt = { retryActivePrompt() },
+                    onRemoveScreenshot = { if (currentEditor()) store.removeScreenshot(it) },
+                    onRetryLastPrompt = { if (currentEditor()) retryActivePrompt() },
                 )
             }
         }
@@ -351,6 +354,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             database?.let { SqliteAssistantPersistence(it) } ?: InMemoryAssistantPersistence(),
             next,
             keepDraft = firstConnection,
+            visible = screenVisit.token != null && AlphaCrossAppIntents.isUnlocked(this),
         )
         if (!picker.ownerChanged(next)) camera.finish(false)
         takeAgentOpen()
@@ -384,6 +388,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private fun leaveScreen() {
+        store.retireWaitingDraft()
         opening?.cancel()
         window.decorView.keepScreenOn = false
         navigation.retire()

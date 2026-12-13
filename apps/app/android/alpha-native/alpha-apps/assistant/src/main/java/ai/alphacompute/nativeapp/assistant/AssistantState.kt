@@ -98,6 +98,8 @@ data class AssistantUiState(
     val retryablePrompt: String? = null,
     val retryableAttachments: List<AssistantScreenshotAttachment> = emptyList(),
     val noticePage: AssistantNoticePage? = null,
+    internal val editorVisit: Long = 0,
+    internal val recoveredBlank: Boolean = false,
 ) {
     internal fun canOpenNotice(id: String): Boolean = readingAloudTurnId == null &&
         (canStartEmptyThread || (activeThread?.conversationId == id && copy(composerText = "").canStartEmptyThread))
@@ -111,7 +113,7 @@ data class AssistantUiState(
 
     val conversationRoute: ConversationRoute
         get() {
-            val thread = activeThread ?: return ConversationRoute.Latest
+            val thread = activeThread ?: return if (recoveredBlank) ConversationRoute.New() else ConversationRoute.Latest
             val id = thread.conversationId ?: return ConversationRoute.New()
             return ConversationRoute.Existing(id)
         }
@@ -305,7 +307,18 @@ class AssistantStore(
     private val _uiState: MutableStateFlow<AssistantUiState>
     val uiState: StateFlow<AssistantUiState>
 
+    // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
+    private class DisconnectDraft(
+        val owner: String,
+        val visit: String,
+        val localId: String,
+        val conversation: String?,
+        val text: String,
+    )
+
     private var activeSession = transport.ownerSession.value
+    private var connectedBefore = activeSession != null
+    private var waitingDraft: DisconnectDraft? = null
     private var nextAttachmentRead = 0L
     private var epochClock = System.currentTimeMillis() / 1_000L
     private var voiceAutoSubmitCallback: ((Long, String) -> Unit)? = null
@@ -340,30 +353,68 @@ class AssistantStore(
     internal fun currentScreenState(): AssistantUiState? =
         uiState.value.takeIf { activeSession === transport.ownerSession.value }
 
+    internal fun currentEditor(shown: AssistantUiState): Boolean {
+        val current = currentScreenState() ?: return false
+        return current.editorVisit == shown.editorVisit && current.activeThreadId == shown.activeThreadId
+    }
+
+    internal fun retireWaitingDraft() {
+        waitingDraft = null
+    }
+
+    private fun plainDraft(previous: AssistantUiState): DisconnectDraft? {
+        val bound = activeSession ?: return null
+        val visit = bound.assistantDraftVisit ?: return null
+        if (previous.composerText.isBlank() || !previous.copy(composerText = "").canStartEmptyThread) return null
+        return DisconnectDraft(
+            bound.ownerScope, visit, previous.activeThreadId, previous.activeThread?.conversationId, previous.composerText,
+        )
+    }
+
     internal fun replaceOwner(
         next: AssistantPersistence,
         session: ResidentSession? = transport.ownerSession.value,
         keepDraft: Boolean = false,
+        visible: Boolean = true,
     ) {
+        val previous = _uiState.value
+        val reconnect = if (activeSession != null) plainDraft(previous) else waitingDraft?.takeIf { previous.canStartEmptyThread }
+        waitingDraft = reconnect?.takeIf { visible && session == null }
+        val initial = keepDraft && !connectedBefore
+        if (session != null) connectedBefore = true
         activeSession = session
         activeSend = null
-        val previous = _uiState.value
         handedOffReply = null
         voiceAutoSubmitCallback = null
         _uiState.value = AssistantUiState(
+            editorVisit = previous.editorVisit + 1,
             voiceVisit = previous.voiceVisit + 1,
-            composerText = if (keepDraft) previous.composerText else "",
-            attachedScreenshots = if (keepDraft) previous.attachedScreenshots else emptyList(),
-            attachmentRead = if (keepDraft) previous.attachmentRead else null,
+            composerText = if (initial) previous.composerText else "",
+            attachedScreenshots = if (initial) previous.attachedScreenshots else emptyList(),
+            attachmentRead = if (initial) previous.attachmentRead else null,
         )
         voiceBridge.endCapture()
         stopSpeech()
         persistence = next
         val loaded = next.loadThreads()
-        _uiState.update { it.copy(threads = loaded, activeThreadId = selectedThreadId(loaded)) }
+        val selected = selectedThreadId(loaded)
+        val restored = reconnect?.takeIf {
+            visible && session != null && session === transport.ownerSession.value &&
+                session.ownerScope == it.owner && session.assistantDraftVisit == it.visit &&
+                selected == it.localId && loaded.firstOrNull { thread -> thread.id == selected }?.conversationId == it.conversation
+        }
+        _uiState.update {
+            it.copy(
+                threads = loaded,
+                activeThreadId = selected,
+                recoveredBlank = restored != null && loaded.isEmpty(),
+                composerText = restored?.text ?: it.composerText,
+            )
+        }
     }
 
     fun updateComposer(text: String) {
+        retireWaitingDraft()
         _uiState.update { it.copy(composerText = text, selectedTurnId = null) }
     }
 

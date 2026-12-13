@@ -2,6 +2,7 @@ package ai.alphacompute.os.overlay
 
 import android.content.Intent
 import android.os.RemoteException
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import ai.alphacompute.notifications.NotificationPrivacyFilter
@@ -703,6 +704,94 @@ class OverlayStateTest {
         assertEquals(retained, visit.submit(retired) { true })
         val ordinary = visit.edit(base, "Summarize this attachment")
         assertEquals(OwnerComposerVisit.Submission.Send, visit.submit(ordinary) { error("Ordinary sends use the existing path") })
+    }
+
+    // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
+    private fun draftSession(scope: String = "a", visit: String? = "b", epoch: Int = 1) =
+        requireNotNull(ResidentSession.read(JSONObject().put("state", "running").put("epoch", epoch)
+            .put("ownerScope", scope.repeat(64)).put("assistantDraftVisit", visit?.repeat(64)).toString()))
+
+    @Test
+    fun rebindRecoversOnlyTypedTextWithoutRestoringFillAuthority() {
+        val visit = OwnerComposerVisit()
+        val empty = AssistSheetState()
+        val first = draftSession()
+        val command = "Fill Message Alpha with private words  "
+        val edited = visit.edit(visit.edit(empty, "F", first, "room"), command, first, "room")
+        visit.disconnect(edited, idle = true)
+        val restored = visit.reconnect(empty, draftSession(epoch = 2), "room")
+        assertEquals(empty.copy(composerText = command), restored)
+        assertEquals(OwnerComposerVisit.Submission.KeepDraft(restored), visit.submit(restored) { true })
+        visit.disconnect(restored, idle = true)
+        assertEquals(restored, visit.reconnect(empty, draftSession(epoch = 3), "room"))
+    }
+
+    @Test
+    fun aDepartureOrAnyUnverifiedEditRetiresTheWaitingText() {
+        val visit = OwnerComposerVisit()
+        val empty = AssistSheetState()
+        val first = draftSession()
+        val next = draftSession(epoch = 2)
+        fun disconnect() = visit.disconnect(visit.edit(empty, "private", first, "room"), idle = true)
+        disconnect()
+        visit.leaveForeground(connected = false)
+        assertEquals(empty, visit.reconnect(empty, next, "room"))
+        disconnect()
+        val unverified = visit.edit(empty, "unknown")
+        assertEquals(empty, visit.reconnect(unverified, next, "room"))
+        disconnect()
+        val erased = visit.edit(visit.edit(empty, "other"), "")
+        assertEquals(empty, visit.reconnect(erased, next, "room"))
+        disconnect()
+        val locked = visit.edit(empty, "offline")
+        visit.leaveForeground(connected = false)
+        assertEquals(empty, visit.reconnect(locked, next, "room"))
+    }
+
+    @Test
+    fun mismatchRetiresDraftEvenIfTheOriginalOwnerAndChatReturn() {
+        val empty = AssistSheetState()
+        val first = draftSession()
+        for ((session, room) in listOf(
+            draftSession(scope = "c") to "room", draftSession(visit = "d") to "room",
+            draftSession(visit = null) to "room", draftSession() to null, draftSession() to "Room",
+        )) {
+            val visit = OwnerComposerVisit()
+            visit.disconnect(visit.edit(empty, "private", first, "room"), idle = true)
+            assertEquals(empty, visit.reconnect(empty, session, room))
+            assertEquals(empty, visit.reconnect(empty, first, "room"))
+        }
+    }
+
+    @Test
+    fun rebindNeverAdoptsAnUnverifiedOrBusyEditor() {
+        val empty = AssistSheetState()
+        val session = draftSession()
+        val visit = OwnerComposerVisit()
+        fun refused(state: AssistSheetState, idle: Boolean = true) {
+            visit.disconnect(state, idle)
+            assertEquals(empty, visit.reconnect(empty, session, "room"))
+        }
+        fun edit() = visit.edit(empty, "private", session, "room")
+        assertEquals(empty, visit.reconnect(visit.edit(empty, "unknown"), session, "room"))
+        refused(visit.edit(empty, "unbound", session, null))
+        refused(visit.edit(empty, "unsigned", draftSession(visit = null), "room"))
+        refused(visit.edit(empty.copy(composerText = "shared"), "shared edit", session, "room"))
+        refused(edit(), idle = false)
+        refused(edit().copy(isSending = true))
+        refused(visit.edit(edit(), "", session, "room"))
+        refused(edit().copy(turns = listOf(AssistTurn(1, "sent", emptyList(), "", isPending = true))))
+        refused(edit().copy(replyQuoteText = "quoted"))
+        refused(edit().copy(editingTurnId = 1))
+        refused(edit().copy(sharedAttachments = listOf("content://private")))
+        refused(edit().copy(isVoiceListening = true))
+        refused(edit().copy(composerText = "replaced"))
+        val sent = edit()
+        visit.discardDraft()
+        refused(sent)
+        visit.disconnect(edit(), idle = true)
+        val incoming = empty.copy(composerText = "incoming")
+        assertEquals(incoming, visit.reconnect(incoming, session, "room"))
     }
 
     @Test
