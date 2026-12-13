@@ -1993,8 +1993,10 @@ agent did not offer is never sent, and an empty selection sends nothing.
 On an updated phone, Phone use offers to restore controls only when Core
 can verify an existing registration lacks one the phone and agent support.
 Only the signed owner can confirm, during the same unlocked visit, for
-new private chat and voice requests to create Notes folders or adjust
-appearance, text size and volume. The review lists only missing groups.
+new private chat and voice requests to create folders, filter, move or
+restore notes, or adjust appearance, text size and volume. The review
+lists only missing groups the current phone session can use. Restoring
+a permission does not replace an active session or cancel another read.
 Core alone checks the registration, consumes the review once within a
 minute and verifies the result by reading it back. A changed registration,
 busy phone or expired visit requires a fresh review. No request is replayed.

@@ -167,7 +167,7 @@ internal fun PhoneControlDialog(review: PhoneControlReview, epoch: Long, current
         title = { Text("Restore phone controls?") },
         text = {
             val additions = buildList {
-                if (expected.notes) add("create folders in Notes")
+                if (expected.notes) add("create folders and filter, move or restore notes")
                 if (expected.system) add("adjust appearance, text size and volume")
             }
             Text("Let Alpha " + additions.joinToString(" and ") + " when you ask in a private chat or by voice. Your approval settings stay the same.")

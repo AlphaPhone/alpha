@@ -114,7 +114,7 @@ public final class AlphaControlUpgrade {
                 AlphaIpcContract.CONTROL_UPGRADE_ROUTE.equals(path) ? CallerKind.NATIVE : CallerKind.RENDERER,
                 verb, path, body, headers);
             var review = new AlphaControlUpgrade(rpc, slot -> AlphaMediaEnrollmentPlugin.existingKeyForSlot(context, slot),
-                client::supportedControlAdditions, SystemClock::elapsedRealtime, visit, owner);
+                names -> client.reviewableControlAdditions(owner.epoch(), names), SystemClock::elapsedRealtime, visit, owner);
             Bundle result = new Bundle();
             if (read) {
                 Ticket ticket = review.prepare(binder);
@@ -124,9 +124,7 @@ public final class AlphaControlUpgrade {
                 result.putBoolean("notes", ticket.notes());
                 result.putBoolean("system", ticket.system());
             } else {
-                String enrollment = review.confirm(binder, args.getString("token"));
-                if (enrollment == null) return null;
-                client.controlsVerified(owner.epoch(), enrollment);
+                if (review.confirm(binder, args.getString("token")) == null) return null;
                 result.putBoolean(AlphaIpcContract.PREF_RESULT_OK, true);
             }
             return result;

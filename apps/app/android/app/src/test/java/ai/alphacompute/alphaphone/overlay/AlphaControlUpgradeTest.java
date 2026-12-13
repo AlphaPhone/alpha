@@ -36,6 +36,7 @@ public final class AlphaControlUpgradeTest implements AlphaControlUpgrade.Visit 
     private boolean skipReadback;
     private boolean loseResponse;
     private boolean busy;
+    private AlphaHeadlessDeviceActionClient client;
     private boolean installed = true;
     private boolean supported = true;
     private int claims;
@@ -112,11 +113,52 @@ public final class AlphaControlUpgradeTest implements AlphaControlUpgrade.Visit 
             @Override public boolean supportsSystemControls() { return supported; }
             @Override public boolean openComposeDraft(String phone, String name, String body) { throw new AssertionError(); }
         };
-        var client = new AlphaHeadlessDeviceActionClient(slot -> { throw new AssertionError(); }, ignored -> null, actions, null);
+        client = new AlphaHeadlessDeviceActionClient(slot -> key, ignored -> null, actions, null);
         return new AlphaControlUpgrade(this::request, slot -> {
             assertEquals(slotForDevice("agent"), slot);
             return key;
-        }, client::supportedControlAdditions, () -> now, this, new Session(epoch, "owner"));
+        }, names -> client.reviewableControlAdditions(epoch, names), () -> now, this, new Session(epoch, "owner"));
+    }
+
+    @Test public void reviewingAnExistingPhonePreservesTheEnrollmentUsedByOtherReads() throws Exception {
+        var review = flow(7);
+        var active = client.ensureEnrolled((method, path, body, headers) -> {
+            if (ROUTE_CONTEXT.equals(path)) {
+                try { return response(context()); } catch (Exception e) { throw new AssertionError(e); }
+            }
+            return request(method, path, body, headers);
+        }, 7L);
+        assertNotNull(active);
+        assertTrue(active.capabilities().containsAll(List.of(NOTES, SYSTEM)));
+        var ticket = review.prepare(binder);
+        assertNotNull(ticket);
+        assertTrue(ticket.notes() && ticket.system());
+        assertEquals(ENROLLMENT, review.confirm(binder, ticket.token()));
+        var after = client.ensureEnrolled((method, path, body, headers) -> {
+            throw new AssertionError("The same enrollment must not be replaced.");
+        }, 7L);
+        assertSame(active, after);
+        assertEquals(List.of(CAP_CALENDAR_DRAFT_V1, NOTES, SYSTEM), held);
+    }
+
+    @Test public void aNewlyInstalledAppWaitsUntilThePhoneNegotiatesSupport() throws Exception {
+        installed = false;
+        var review = flow(7);
+        var active = client.ensureEnrolled((method, path, body, headers) -> {
+            if (ROUTE_CONTEXT.equals(path)) {
+                try { return response(context()); } catch (Exception e) { throw new AssertionError(e); }
+            }
+            return request(method, path, body, headers);
+        }, 7L);
+        assertNotNull(active);
+        assertFalse(active.capabilities().contains(NOTES));
+        installed = true;
+        var ticket = review.prepare(binder);
+        assertNotNull(ticket);
+        assertFalse(ticket.notes());
+        assertTrue(ticket.system());
+        assertEquals(ENROLLMENT, review.confirm(binder, ticket.token()));
+        assertFalse(held.contains(NOTES));
     }
 
     @Test public void genericBridgesKeepOrdinaryContextButNeverThePrivateSelectorOrWrite() throws Exception {

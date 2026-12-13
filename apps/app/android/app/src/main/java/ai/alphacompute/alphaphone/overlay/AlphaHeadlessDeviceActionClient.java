@@ -1420,11 +1420,11 @@ public final class AlphaHeadlessDeviceActionClient {
         return List.copyOf(supported);
     }
 
-    void controlsVerified(long epoch, String enrollmentId) {
-        synchronized (enrollmentLock) {
-            if (cachedEnrollment != null && cachedEnrollment.servingEpoch() == epoch
-                && enrollmentId.equals(cachedEnrollment.enrollmentId())) cachedEnrollment = null;
-        }
+    List<String> reviewableControlAdditions(long epoch, Set<String> offered) {
+        var local = supportedControlAdditions(offered);
+        var enrolled = cachedEnrollment;
+        if (enrolled == null || enrolled.servingEpoch() != epoch) return local;
+        return local.stream().filter(enrolled.capabilities()::contains).toList();
     }
 
     /** Returns enrolled {@code x-eliza-device-*} headers for a live Headless Core turn, or an empty map if unavailable. */
