@@ -1554,6 +1554,30 @@ class OverlayStateTest {
         assertFalse(stoppedHud.canStop)
     }
 
+    // spec/app/assistant/chats.md, "The conversation showing, and the one a fork came from, are remembered through a restart and read again"
+    @Test
+    fun editingFirstTurnKeepsFreshDestinationAndOriginalAcrossFailureAndReopen() {
+        val backing = InMemoryOverlayStore()
+        val store = OverlayReceiptStore(backing)
+        val turns = listOf(AssistTurn(1, "Question", emptyList(), "Answer"))
+        val original = OverlayReceiptStore.SavedConversation("original", turns)
+        store.saveTurns(turns, "fork", original)
+        val editing = AssistSheetReducer.startEditingTurn(AssistSheetState(turns = turns), 1)
+        val pending = AssistSheetReducer.beginSubmission(editing, "Private replacement")
+            as AssistSheetReducer.Submission.Broker
+        val fresh = OverlayReceiptStore.SavedConversation(null, emptyList(), original)
+        store.saveFresh(pending.state.turns, original)
+        assertEquals(fresh, OverlayReceiptStore(backing).loadConversation())
+        val failed = AssistSheetReducer.failSubmission(pending.state, pending.turnId, "Delivery unknown", canRetry = false)
+        store.saveTurns(failed.turns)
+        assertEquals(fresh, OverlayReceiptStore(backing).loadConversation())
+        assertFalse(requireNotNull(backing.getString(OverlayReceiptStore.KEY_RECENT_TURNS_JSON)).contains("Private replacement"))
+        store.saveTurns(original.turns, original.id)
+        assertEquals(original, OverlayReceiptStore(backing).loadConversation())
+        store.clear()
+        assertNull(OverlayReceiptStore(backing).loadConversation())
+    }
+
     @Test
     fun receiptStore_persistsAndHydratesRecentToolReceiptsWithAntiSlopSanitization() {
         val backing = InMemoryOverlayStore()
@@ -2045,6 +2069,37 @@ class OverlayStateTest {
         assertNotNull(bounded)
         assertEquals(AlphaOverlayBrokerProtocol.MAX_DIGEST_ENTRIES, bounded!!.size)
         assertEquals("n-1", bounded.first().id)
+    }
+
+    // spec/app/voice/index.md, "The floating pill respects the sheet's draft and the active reading"
+    @Test
+    fun unclaimedSheetVoiceCanOnlyAppendToTheUnchangedEditorOnce() {
+        val owner = draftSession()
+        val original = AssistSheetState(composerText = "unfinished", replyQuoteText = "private")
+        fun pending() = SheetVoiceFallback(owner, "chat", "partial").also { it.editor = original }
+        val fallback = pending()
+        val text = requireNotNull(fallback.take(original, owner, "chat", true, "final"))
+        assertEquals(OwnerComposerVisit.Submission.KeepDraft(original.copy(composerText = "unfinished final")),
+            OwnerComposerVisit().submitVoice(original, text) { false })
+        assertNull(fallback.take(original, owner, "chat", true, "late"))
+        assertEquals("partial", pending().take(original, owner, "chat", true, null))
+        assertNull(pending().take(original.copy(composerText = "new"), owner, "chat", true, "old"))
+        assertNull(pending().take(original.copy(), owner, "chat", true, "old"))
+        assertNull(pending().take(original.copy(sharedAttachments = listOf("file")), owner, "chat", true, "old"))
+        assertNull(pending().take(original, draftSession(), "chat", true, "old"))
+        assertNull(pending().take(original, owner, "other", true, "old"))
+        assertNull(pending().take(original, owner, "chat", false, "old"))
+    }
+
+    // spec/app/voice/index.md, "On-device Talk audio stays in the current owner's native capture and resident recognizer"
+    @Test
+    fun resumeRequiresTheSamePausedOwnerAndLiveVoiceAccess() {
+        val owner = draftSession()
+        val paused = AssistSheetState(voicePhase = OverlayVoiceUiPhase.PAUSED)
+        assertTrue(AlphaAssistSheetActivity.canResumeVoice(paused, owner, owner, true))
+        assertFalse(AlphaAssistSheetActivity.canResumeVoice(paused, owner, draftSession(), true))
+        assertFalse(AlphaAssistSheetActivity.canResumeVoice(paused, owner, owner, false))
+        assertFalse(AlphaAssistSheetActivity.canResumeVoice(AssistSheetState(), owner, owner, true))
     }
 
     @Test

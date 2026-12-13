@@ -1333,6 +1333,8 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["photos-tools", "Photos tools"],
     ["photos-videos", "Videos"],
     ["photos-viewer", "Photo viewer"],
+    ["photos-video-viewer", "Video viewer"],
+    ["photos-video-info", "Video info"],
   ])],
   ["reminders", new Map([
     ["reminders-edit-editor", "Edit reminder"],

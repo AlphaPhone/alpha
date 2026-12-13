@@ -14,6 +14,8 @@ import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import android.provider.MediaStore
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.scale
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -307,7 +309,7 @@ object DocumentPdfExporter {
     }
 
     private fun estimateCropForBitmap(bitmap: Bitmap): NormalizedCropRect {
-        val scaled = Bitmap.createScaledBitmap(bitmap, ANALYSIS_GRID, ANALYSIS_GRID, true)
+        val scaled = bitmap.scale(ANALYSIS_GRID, ANALYSIS_GRID)
         return try {
             val pixels = IntArray(ANALYSIS_GRID * ANALYSIS_GRID)
             scaled.getPixels(pixels, 0, ANALYSIS_GRID, 0, 0, ANALYSIS_GRID, ANALYSIS_GRID)
@@ -328,7 +330,7 @@ object DocumentPdfExporter {
 
     private fun applyDocumentFilter(source: Bitmap, filter: DocumentFilterMode): Bitmap {
         if (filter == DocumentFilterMode.ORIGINAL) return source
-        val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+        val out = createBitmap(source.width, source.height)
         val canvas = Canvas(out)
         val matrix = when (filter) {
             DocumentFilterMode.ENHANCED -> ColorMatrix(

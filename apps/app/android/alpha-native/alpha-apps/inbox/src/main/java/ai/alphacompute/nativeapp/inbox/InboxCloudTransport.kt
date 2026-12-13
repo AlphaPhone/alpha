@@ -208,7 +208,7 @@ sealed interface CloudCallResult<out T> {
     data class Ok<T>(val value: T) : CloudCallResult<T>
     data object ReauthRequired : CloudCallResult<Nothing>
     data class Offline(val reason: String) : CloudCallResult<Nothing>
-    data class Failed(val reason: String) : CloudCallResult<Nothing>
+    data class Failed(val reason: String, val unconfirmed: Boolean = false) : CloudCallResult<Nothing>
 }
 
 class InboxCloudClient(
@@ -444,7 +444,8 @@ class InboxCloudClient(
             return CloudCallResult.Failed("Review changed before dispatch")
         }
         if (prepared.state == "succeeded") return CloudCallResult.Ok(true)
-        if (prepared.state != "prepared") return CloudCallResult.Failed("Operation ${prepared.state}")
+        if (prepared.state == "rejected") return CloudCallResult.Failed("Operation rejected")
+        if (prepared.state != "prepared") return CloudCallResult.Failed("Operation unconfirmed", unconfirmed = true)
 
         val dispResp = probe.cloudRequest(
             CloudRequestFrame(
@@ -460,15 +461,17 @@ class InboxCloudClient(
                     expectedHistoryId = expectedHistoryId,
                 ),
             ),
-        ) ?: return CloudCallResult.Offline("Offline during dispatch")
+        ) ?: return CloudCallResult.Failed("Offline during dispatch", unconfirmed = true)
         dispResp.labelFailure()?.let { return it }
-        if (!dispResp.isSuccess) return CloudCallResult.Failed("Dispatch failed (${dispResp.status})")
+        if (!dispResp.isSuccess) return CloudCallResult.Failed("Dispatch failed (${dispResp.status})", unconfirmed = true)
         val ended = InboxJsonCodec.parseOperationReceipt(dispResp.bodyJson)
-        return if (ended?.state == "succeeded" && ended.requestId == requestId &&
-            ended.kind == prepared.kind && ended.reviewDigest == prepared.reviewDigest) {
-            CloudCallResult.Ok(true)
-        } else {
-            CloudCallResult.Failed("Operation ${ended?.state ?: "unconfirmed"}")
+        if (ended == null || ended.requestId != requestId || ended.kind != kind || ended.reviewDigest != prepared.reviewDigest) {
+            return CloudCallResult.Failed("Invalid dispatch receipt", unconfirmed = true)
+        }
+        return when (ended.state) {
+            "succeeded" -> CloudCallResult.Ok(true)
+            "rejected" -> CloudCallResult.Failed("Operation rejected")
+            else -> CloudCallResult.Failed("Operation unconfirmed", unconfirmed = true)
         }
     }
 

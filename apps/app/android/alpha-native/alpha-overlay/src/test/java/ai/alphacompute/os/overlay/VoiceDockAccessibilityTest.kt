@@ -1,13 +1,25 @@
 package ai.alphacompute.os.overlay
 
+import ai.alphacompute.os.overlay.model.AssistSheetState
 import ai.alphacompute.os.overlay.model.OverlayVoiceUiPhase
+import ai.alphacompute.os.overlay.ui.assist.AssistSheetInlineSearchBar
+import ai.alphacompute.os.overlay.ui.assist.AssistSheetScreen
+import ai.alphacompute.os.overlay.ui.assist.AttachMediaOverlaySheet
 import ai.alphacompute.os.overlay.ui.assist.OgVoiceDockRow
+import android.os.Looper
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MonotonicFrameClock
+import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -15,20 +27,213 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h640dp-mdpi")
 class VoiceDockAccessibilityTest {
     private fun SemanticsNode.walk(): List<SemanticsNode> = listOf(this) + children.flatMap { it.walk() }
     private fun SemanticsNode.label() = config.getOrNull(SemanticsProperties.ContentDescription)?.singleOrNull()
+
+    // spec/app/assistant/dock.md, "The composer sits on the bottom of the canvas frame, which ends at the keyboard while it covers the composer, and is never lifted again"
+    @Test
+    fun inlineSearchKeepsItsNameAfterTypingAndGivesEachMatchControlRoom() {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val screen = ComposeView(controller.get())
+            controller.get().setContentView(screen)
+            screen.setContent {
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                    AssistSheetInlineSearchBar("", 0, 0, {}, {}, {}, {})
+                    AssistSheetInlineSearchBar("Orchid", 2, 1, {}, {}, {}, {})
+                }
+            }
+            for (width in listOf(320, 280)) {
+                screen.measure(
+                    View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(180, View.MeasureSpec.EXACTLY),
+                )
+                screen.layout(0, 0, width, 180)
+                val nodes = (screen.getChildAt(0) as ViewRootForTest).semanticsOwner.rootSemanticsNode.walk()
+                val labels = listOf("Search messages", "Previous match", "Next match", "Close search")
+                val editors = nodes.filter { it.label() == "Search messages" }
+                assertEquals(2, editors.size)
+                editors.forEach { assertTrue(it.config.getOrNull(SemanticsActions.SetText) != null) }
+                val bounds = labels.flatMap { name -> nodes.filter { it.label() == name }.map { it.touchBoundsInRoot } }
+                assertEquals(8, bounds.size)
+                bounds.forEachIndexed { i, box ->
+                    assertTrue("$width ${labels[i / 2]} $box", box.width >= 48 && box.height >= 48)
+                    assertTrue(bounds.take(i).none { it.overlaps(box) })
+                }
+                val count = nodes.single { it.config.getOrNull(SemanticsProperties.LiveRegion) == LiveRegionMode.Polite }
+                assertEquals("2 of 2", count.config[SemanticsProperties.Text].single().text)
+            }
+        }
+    }
+
+    // spec/app/assistant/dock.md, "The composer sits on the bottom of the canvas frame, which ends at the keyboard while it covers the composer, and is never lifted again"
+    @Test
+    @Config(qualifiers = "w640dp-h320dp-land-mdpi")
+    fun landscapeAttachmentMenuScrollsToSearchWithoutEnablingPrivateScreenshots() {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val screen = ComposeView(controller.get())
+            controller.get().setContentView(screen)
+            val actions = mutableListOf<String>()
+            screen.setContent {
+                AttachMediaOverlaySheet(
+                    canCaptureScreenshot = false,
+                    screenshotDisabledReason = "Private screen",
+                    onDismiss = { actions.add("dismiss") },
+                    onPhotoLibrary = { actions.add("photos") },
+                    onTakePhoto = { actions.add("camera") },
+                    onFiles = { actions.add("files") },
+                    onCaptureScreenshot = { actions.add("screenshot") },
+                    onSearchChat = { actions.add("search") },
+                )
+            }
+            screen.measure(
+                View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+            )
+            screen.layout(0, 0, 640, 320)
+            val root = screen.getChildAt(0) as ViewRootForTest
+            fun button(label: String) = root.semanticsOwner.rootSemanticsNode.walk().single {
+                it.config.getOrNull(SemanticsProperties.Role) == Role.Button &&
+                    it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == label
+            }
+            assertTrue(button("Camera").boundsInRoot.height >= 48f)
+            assertTrue(button("Screenshot").config.contains(SemanticsProperties.Disabled))
+            val scroll = root.semanticsOwner.unmergedRootSemanticsNode.walk().single {
+                it.config.contains(SemanticsProperties.VerticalScrollAxisRange)
+            }
+            val range = scroll.config[SemanticsProperties.VerticalScrollAxisRange]
+            val distance = range.maxValue()
+            assertTrue(distance > 0f)
+            val clock = object : MonotonicFrameClock {
+                var frame = 0L
+                override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
+                    check(++frame <= 180) { "Scroll did not settle" }
+                    return onFrame(frame * 16_666_667L)
+                }
+            }
+            val scrollBy = scroll.config[SemanticsActions.ScrollByOffset]
+            runBlocking(clock) { scrollBy(Offset(0f, distance)) }
+            Snapshot.sendApplyNotifications()
+            root.measureAndLayoutForTest()
+            assertEquals(distance, range.value(), 0f)
+            assertTrue(actions.isEmpty())
+            val search = button("Search chat")
+            assertTrue(search.boundsInRoot.height >= 48f && search.boundsInRoot.bottom <= scroll.boundsInRoot.bottom)
+            assertTrue(button("Files").boundsInRoot.bottom <= search.boundsInRoot.top)
+            assertTrue(button("Screenshot").config.contains(SemanticsProperties.Disabled))
+            assertTrue(search.config[SemanticsActions.OnClick].action!!.invoke())
+            assertEquals(listOf("search"), actions)
+        }
+    }
+
+    // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
+    @Test
+    @Config(qualifiers = "w640dp-h320dp-land-mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun reconnectKeepsTheLandscapeEditorReachableWithLargeText() {
+        for (scale in listOf(1.5f, 2f)) checkLandscapeEditor(scale)
+    }
+
+    private fun checkLandscapeEditor(scale: Float) {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val frames = BroadcastFrameClock()
+            val context = Dispatchers.Main.immediate + frames
+            val recomposer = Recomposer(context)
+            val screen = ComposeView(controller.get())
+            screen.setParentCompositionContext(recomposer)
+            controller.get().setContentView(screen)
+            val actions = mutableListOf<String>()
+            screen.setContent {
+                CompositionLocalProvider(LocalDensity provides Density(1f, scale)) {
+                    AssistSheetScreen(
+                        state = AssistSheetState(composerText = "Draft"),
+                        onComposerChanged = {},
+                        onSubmitPrompt = { actions.add("send") },
+                        onToggleVoice = { actions.add("voice") },
+                        onDismiss = { actions.add("dismiss") },
+                        onReconnect = { actions.add("reconnect") },
+                    )
+                }
+            }
+            val runner = CoroutineScope(context).launch { recomposer.runRecomposeAndApplyChanges() }
+            try {
+                screen.measure(
+                    View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                )
+                screen.layout(0, 0, 640, 320)
+                val root = screen.getChildAt(0) as ViewRootForTest
+                val main = shadowOf(Looper.getMainLooper())
+                repeat(40) { index ->
+                    Snapshot.sendApplyNotifications()
+                    main.idle()
+                    frames.sendFrame((index + 1) * 16_666_667L)
+                    main.idle()
+                    root.measureAndLayoutForTest()
+                }
+                val nodes = root.semanticsOwner.rootSemanticsNode.walk()
+                val retry = nodes.single { it.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text == "Reconnect" }
+                val editor = nodes.single { it.label() == "Message Alpha" }
+                assertEquals(Role.Button, retry.config[SemanticsProperties.Role])
+                val controls = listOf("Attach media", "Send", "Expand chat", "Minimize chat").map { name ->
+                    nodes.single { it.label() == name }
+                }
+                val boxes = (controls + retry + editor).map { it.touchBoundsInRoot }
+                boxes.forEachIndexed { index, box ->
+                    val message = "font=$scale target=$index box=$box all=$boxes"
+                    assertTrue(message, box.width >= 48 && box.height >= 48)
+                    assertTrue(message, box.left >= 0 && box.right <= 640 && box.top >= 0 && box.bottom <= 320)
+                    assertTrue(message, boxes.take(index).none { it.overlaps(box) })
+                }
+                assertTrue(retry.touchBoundsInRoot.bottom <= editor.boundsInRoot.top)
+                assertTrue(editor.config.contains(SemanticsActions.SetText))
+                editor.assertTextFits("Draft", scale)
+                root.semanticsOwner.unmergedRootSemanticsNode.walk().single {
+                    it.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text == "Reconnect"
+                }.assertTextFits("Reconnect", scale)
+                assertTrue(retry.config[SemanticsActions.OnClick].action!!.invoke())
+                assertEquals(listOf("reconnect"), actions)
+            } finally {
+                screen.disposeComposition()
+                recomposer.cancel()
+                runner.cancel()
+            }
+        }
+    }
+
+    private fun SemanticsNode.assertTextFits(text: String, scale: Float) {
+        val results = mutableListOf<TextLayoutResult>()
+        assertTrue(config[SemanticsActions.GetTextLayoutResult].action!!.invoke(results))
+        val layout = results.single()
+        val box = boundsInRoot
+        val message = "font=$scale text=$text box=$box layout=${layout.size}"
+        assertEquals(scale, layout.layoutInput.density.fontScale, 0f)
+        assertEquals(text, layout.layoutInput.text.text)
+        assertEquals(1, layout.lineCount)
+        assertTrue(message, !layout.didOverflowHeight && !layout.isLineEllipsized(0))
+        assertTrue(message, box.width >= layout.size.width && box.height >= layout.size.height)
+        assertTrue(message, layout.getLineLeft(0) >= 0f && layout.getLineRight(0) <= box.width)
+        assertTrue(message, layout.getLineTop(0) >= 0f && layout.getLineBottom(0) <= box.height)
+    }
 
     @Test
     fun compactDockSeparatesControlsAndOnlyOffersInterruptionWhileSpeaking() {

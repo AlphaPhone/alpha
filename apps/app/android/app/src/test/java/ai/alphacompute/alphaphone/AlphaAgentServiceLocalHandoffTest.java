@@ -53,6 +53,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
@@ -1302,6 +1303,25 @@ public final class AlphaAgentServiceLocalHandoffTest {
             ReflectionHelpers.ClassParameter.from(long.class, TimeUnit.MILLISECONDS.toNanos(uptimeMs)));
     }
 
+    private static HealthPolicy.Answered localHealth(String ready, String epoch) {
+        String reply = "{\"ready\":" + ready + ",\"runtime\":\"ok\",\"agentState\":\"running\",\"epoch\":" + epoch + "}";
+        return new HealthPolicy.Answered(200, AlphaLocalAgentRunner.healthBody(reply.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+    @Test
+    public void onlyTheTypedLocalHealthReplyForThisLaunchCanConfirmReadiness() {
+        long epoch = 4_294_967_297L;
+        String current = Long.toString(epoch);
+        assertEquals(HealthPolicy.Probe.OK, HealthPolicy.classify(localHealth("true", "7"), 7L));
+        assertEquals(HealthPolicy.Probe.OK, HealthPolicy.classify(localHealth("true", current), epoch));
+        assertEquals(HealthPolicy.Probe.DEAD, HealthPolicy.classify(localHealth("true", current), epoch + 1L));
+        assertEquals(HealthPolicy.Probe.DEAD, HealthPolicy.classify(localHealth("false", current), epoch));
+        assertEquals(HealthPolicy.Probe.DEAD, HealthPolicy.classify(localHealth("\"true\"", current), epoch));
+        assertEquals(HealthPolicy.Probe.DEAD, HealthPolicy.classify(localHealth("true", "\"" + current + "\""), epoch));
+        assertEquals(HealthPolicy.Probe.DEAD, HealthPolicy.classify(localHealth("true", current + ".5"), epoch));
+    }
+
     @Test
     public void onlyStableHealthRestoresTheRetryBudgetAndThreeBusyProbesRetireTheChannel() throws Exception {
         var runner = AlphaLocalAgentRunner.shared(app);
@@ -1316,10 +1336,12 @@ public final class AlphaAgentServiceLocalHandoffTest {
             ReflectionHelpers.ClassParameter.from(String.class, "local"));
         assertTrue(ready);
         try {
-            var ok = new HealthPolicy.Answered(200, new HealthPolicy.HealthBody(true, "ok", "running", epoch));
+            var ok = localHealth("true", Long.toString(epoch));
             var busy = new HealthPolicy.Unanswered(true, true);
             ReflectionHelpers.setField(runner, "restartAttempt", 4);
             observe(runner, epoch, ok, 1_000L);
+            assertEquals(4, (int) ReflectionHelpers.getField(runner, "restartAttempt"));
+            observe(runner, epoch, localHealth("true", epoch + ".5"), HealthPolicy.STABLE_RUN_MS);
             assertEquals(4, (int) ReflectionHelpers.getField(runner, "restartAttempt"));
             observe(runner, epoch, ok, HealthPolicy.STABLE_RUN_MS);
             assertEquals(0, (int) ReflectionHelpers.getField(runner, "restartAttempt"));

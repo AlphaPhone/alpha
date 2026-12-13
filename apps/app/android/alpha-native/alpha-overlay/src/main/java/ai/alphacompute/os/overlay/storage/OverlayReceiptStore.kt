@@ -7,6 +7,7 @@ import ai.alphacompute.os.overlay.model.AntiSlopPolicy
 import ai.alphacompute.os.overlay.model.AssistToolReceipt
 import ai.alphacompute.os.overlay.model.AssistTurn
 import ai.alphacompute.os.overlay.model.ControlLadderTier
+import androidx.core.content.edit
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -24,11 +25,11 @@ class SharedPreferencesOverlayStore(
     override fun getString(key: String): String? = preferences.getString(key, null)
 
     override fun putString(key: String, value: String) {
-        preferences.edit().putString(key, value).apply()
+        preferences.edit { this.putString(key, value) }
     }
 
     override fun remove(key: String) {
-        preferences.edit().remove(key).apply()
+        preferences.edit { this.remove(key) }
     }
 }
 
@@ -80,7 +81,15 @@ class OverlayReceiptStore(
     fun loadTurns(): List<AssistTurn>? = loadConversation()?.turns
 
     fun saveTurns(turns: List<AssistTurn>, conversationId: String? = null, original: SavedConversation? = null) {
-        val snapshot = encodeConversation(turns, conversationId) ?: return
+        save(encodeConversation(turns, conversationId) ?: return, original)
+    }
+
+    // spec/app/assistant/chats.md, "The conversation showing, and the one a fork came from, are remembered through a restart and read again"
+    internal fun saveFresh(turns: List<AssistTurn>, original: SavedConversation?) {
+        save(encodeConversation(turns, null) ?: JSONObject().put("turns", JSONArray()), original)
+    }
+
+    private fun save(snapshot: JSONObject, original: SavedConversation?) {
         if (original != null) snapshot.put("original", encodeConversation(original.turns, original.id))
         backing.putString(KEY_RECENT_TURNS_JSON, snapshot.toString())
     }

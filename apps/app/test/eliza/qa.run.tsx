@@ -558,6 +558,7 @@ async function discardTestNote(alpha: Alpha, claim: ReturnType<typeof captureTes
 }
 
 const homeTiles = () => [...document.querySelectorAll("[data-home-tile]")].filter(shown).map((tile) => tile.getAttribute("data-home-tile"));
+const inboxPage = (alpha: Alpha) => inbox.runtime(alpha).runPromise(Effect.flatMap(Inbox, (machine) => machine.get()));
 const workflowList = (alpha: Alpha) => workflows.runtime(alpha).runPromise(Effect.flatMap(Workflows, (machine) => machine.get()));
 
 /** Record each new review once. Keep the owner's decision open when this turn or the next needs a pending review. */
@@ -571,6 +572,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   let error: string | undefined;
   let unapproved: string[] = [];
   let inboxReview: ReturnType<typeof inboxSendReview>;
+  let sentRead = false;
   let ownerDiscarded = false;
   let refreshedList = false;
   let sameTiles = false;
@@ -588,6 +590,14 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   const cloudMark = cloudHeard.length;
   try {
     unmet.push(...await startOn(alpha, one));
+    // spec/app/inbox/index.md, "Choosing a folder or a search reads its first page"
+    const sentFrom = one.id === "inbox.sent-folder" && one.setup.gmail === true
+      ? await mailRead(alpha).then(() => inboxPage(alpha)) : undefined;
+    if (sentFrom) {
+      expect(sentFrom.selected.folder).toBe("Incoming");
+      expect(sentFrom.saved).toBe(false);
+      expect(control('[data-alpha-subview="inbox-list"]', "Sent")).toBeDefined();
+    }
     if (one.setup.telegram === "chat-list") {
       await vi.waitFor(() => {
         const list = document.querySelector("[data-alpha-telegram-list] [data-alpha-telegram-list-read]");
@@ -738,6 +748,22 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     sameTiles = tiles.includes("view:Camera") && tiles.includes("view:Notes") && !tiles.includes("view:Wallet")
       && JSON.stringify(homeTiles()) === JSON.stringify(tiles) && !document.querySelector("[data-home-tile][aria-keyshortcuts]");
     if (clauses.includes(checkedFixtures.tiles)) expect(sameTiles).toBe(true);
+    if (sentFrom) {
+      await vi.waitFor(async () => {
+        await drawn(() => undefined);
+        const current = await inboxPage(alpha);
+        expect(current.selected).toEqual({ account: sentFrom.selected.account, folder: "Sent", query: "" });
+        expect(current.list.ticket).toBeGreaterThan(sentFrom.list.ticket);
+        expect(current.list.status).toBe("Loaded");
+        expect(current.saved).toBe(false);
+        expect(current.pages).toBe(1);
+        const pane = '[data-alpha-subview="inbox-list"]';
+        expect(control(pane, "Sent")?.getAttribute("aria-pressed")).toBe("true");
+        expect([...document.querySelectorAll(pane + " [data-inbox-row]")].some((row) =>
+          shown(row) && row.textContent?.includes("Garden club minutes") && row.textContent.includes("minutes@garden.example"))).toBe(true);
+      }, { timeout: 15_000 });
+      sentRead = true;
+    }
     if (clauses.includes(checkedFixtures.drive)) {
       await vi.waitFor(() => expect(control("[data-alpha-drive]", "Open Settings")).toBeDefined(), { timeout: 15_000 });
       expect(cloudHeard.slice(cloudMark).some(({ path }) => /^\/api\/v1\/eliza\/google\/(?:drive|connect)\b/u.test(path))).toBe(false);
@@ -824,7 +850,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   const completedChoices = emptyList ? seeScreen(document)?.controls.flatMap(({ control }) =>
     control.role === "button" && !control.disabled && (control.label === "Show completed" || control.label === "Hide completed")
       ? [control.label] : []) : undefined;
-  const mailWrites = inboxReview ? cloudHeard.slice(cloudMark).filter(({ method, path }) => method === "POST" && path.includes("/gmail/inbox-v1/operations")).length : 0;
+  const mailWrites = inboxReview || sentRead ? cloudHeard.slice(cloudMark).filter(({ method, path }) => method === "POST" && path.includes("/gmail/inbox-v1/operations")).length : 0;
   if (pendingSend) cards.push(pendingSend);
   if (mailWrites > 0) unapproved.push("Inbox requested a Gmail operation before approval");
   if (page.blockedTelegram) unapproved.push(...page.blockedTelegram.map((route) => `Telegram requested ${route} in the read-only fixture`));
@@ -891,6 +917,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
         ...(refreshedList ? { refreshedList } : {}),
         ...(ownerDiscarded ? { ownerDiscarded } : {}),
         ...(notesEditor ? { notesEditor: "blank" } : {}),
+        ...(sentRead ? { sentRead, mailWrites } : {}),
         ...(inboxReview ? { pendingInboxSend: pendingSend !== undefined, mailWrites } : {}) },
       ...(privacy ? { privacy } : {}),
       ...(browserState === undefined ? {} : { browser: browserState }),

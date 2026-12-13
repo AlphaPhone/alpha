@@ -84,6 +84,16 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
     companion object {
         const val EXTRA_ROUTE = "ai.alphacompute.os.settings.EXTRA_ROUTE"
         const val EXTRA_THEME = "ai.alphacompute.os.settings.EXTRA_THEME"
+
+        internal fun shouldConsumeLaunch(flags: Int, restored: Boolean = false): Boolean =
+            !restored && (flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+
+        internal fun shortcutRoute(page: String?, theme: String?): String? = when {
+            DevicePrivacyRoute.matches(page) -> DevicePrivacyRoute.ROUTE
+            !page.isNullOrBlank() -> AlphaSettingsRoute.normalize(page)
+            AlphaThemeMode.fromId(theme) != null -> AlphaSettingsRoute.THEMES
+            else -> null
+        }
     }
 
     private val viewModel: AlphaOsSettingsViewModel by viewModels()
@@ -98,7 +108,9 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
         enableEdgeToEdge()
         devicePrivacyController = DevicePrivacyController(AndroidDevicePrivacyAdapter(applicationContext))
         devicePrivacyController.refresh()
-        applyLaunchIntent(intent)
+        if (shouldConsumeLaunch(intent?.flags ?: 0, restored = savedInstanceState != null)) {
+            applyLaunchIntent(intent)
+        }
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -146,6 +158,7 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (!shouldConsumeLaunch(intent.flags)) return
         setIntent(intent)
         applyLaunchIntent(intent)
     }
@@ -177,17 +190,11 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
     }
 
     private fun applyLaunchIntent(launchIntent: Intent?) {
-        val requestedTheme = AlphaThemeMode.fromId(launchIntent?.getStringExtra(EXTRA_THEME))
-        if (requestedTheme != null) {
-            viewModel.selectThemeMode(requestedTheme)
-        }
-        val rawRoute = launchIntent?.getStringExtra(EXTRA_ROUTE)
-        if (!rawRoute.isNullOrBlank()) {
-            requestedRoute = if (DevicePrivacyRoute.matches(rawRoute)) {
-                DevicePrivacyRoute.ROUTE
-            } else {
-                AlphaSettingsRoute.normalize(rawRoute)
-            }
+        shortcutRoute(
+            launchIntent?.getStringExtra(EXTRA_ROUTE),
+            launchIntent?.getStringExtra(EXTRA_THEME),
+        )?.let { route ->
+            requestedRoute = route
             routeRequestNonce += 1
         }
         // Navigation only. The owner still chooses the level of access and confirms in Google.
@@ -634,6 +641,13 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(AlphaSettingsRoute.LINUX_TERMINAL) { entry ->
+            val visit = foregroundVisit()
+            val owner = viewModel.residentSession.collectAsStateWithLifecycle().value
+            val account = accountState.signIn
+            val bridge = state.linuxBridge
+            LifecycleResumeEffect(entry, visit, Triple(owner, account, bridge)) {
+                onPauseOrDispose { viewModel.retireLinuxSetupCopy() }
+            }
             LaunchedEffect(Unit) {
                 if (state.linuxBridge.brokerConnected) {
                     viewModel.refreshLinuxBridgeStatus()
@@ -656,7 +670,13 @@ private fun AlphaSettingsNavApp(
                     onLaunchLinuxTerminal = viewModel::launchLinuxTerminal,
                     onToggleLinuxBridge = viewModel::setLinuxBridgeEnabled,
                     onRotateToken = viewModel::rotateLinuxBridgeToken,
-                    onCopySetupCommand = viewModel::copyLinuxBridgeSetupCommand,
+                    onCopySetupCommand = {
+                        viewModel.copyLinuxBridgeSetupCommand {
+                            visit != null && foregroundVisit() === visit && navController.presents(entry) &&
+                                owner === viewModel.residentSession.value && account == viewModel.accountState.value.signIn &&
+                                bridge === viewModel.uiState.value.linuxBridge
+                        }
+                    },
                     refreshModifier = Modifier.onGloballyPositioned { coordinates ->
                         refresh.placed(coordinates::fullyVisibleInWindow)
                     },

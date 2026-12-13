@@ -946,19 +946,21 @@ public final class AlphaLocalAgentRunner {
     }
     AgentSocketClient.Result result = answer.get();
     if (result == null) return new HealthPolicy.Unanswered(alive.getAsBoolean(), connected.get());
-    HealthPolicy.HealthBody body;
+    return new HealthPolicy.Answered(result.status(), healthBody(result.body()));
+  }
+
+  static HealthPolicy.HealthBody healthBody(byte[] bytes) {
     try {
-      JSONObject health = new JSONObject(new String(result.body(), StandardCharsets.UTF_8));
-      body = new HealthPolicy.HealthBody(
-        health.optBoolean("ready"),
-        health.optString("runtime", null),
-        health.optString("agentState", null),
-        health.optLong("epoch", -1L)
-      );
+      JSONObject health = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
+      Object epoch = health.opt("epoch");
+      if (!(health.opt("ready") instanceof Boolean ready)
+          || !(health.opt("runtime") instanceof String runtime)
+          || !(health.opt("agentState") instanceof String state)
+          || !(epoch instanceof Integer || epoch instanceof Long)) return null;
+      return new HealthPolicy.HealthBody(ready, runtime, state, ((Number) epoch).longValue());
     } catch (JSONException malformed) {
-      body = null;
+      return null;
     }
-    return new HealthPolicy.Answered(result.status(), body);
   }
 
   private long versionCode() throws PackageManager.NameNotFoundException {
