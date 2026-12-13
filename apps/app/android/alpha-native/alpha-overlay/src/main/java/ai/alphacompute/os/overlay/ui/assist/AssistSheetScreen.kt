@@ -2,6 +2,7 @@ package ai.alphacompute.os.overlay.ui.assist
 
 import ai.alphacompute.nativeapp.common.ui.ComposerInput
 import ai.alphacompute.nativeapp.common.ui.ownerTextField
+import ai.alphacompute.nativeapp.common.ui.ExpandedComposerMinHeight
 import ai.alphacompute.nativeapp.common.ui.rememberComposerInput
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
@@ -240,7 +241,7 @@ fun AssistSheetScreen(
         var dismissed by remember { mutableStateOf(false) }
         val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val currentHeightDp = sheetHeightAnim.value
-        val compact = currentHeightDp < 240f
+        val compact = currentHeightDp.dp < ExpandedComposerMinHeight
         val connectNotice = if (!state.brokerConnected && state.turns.isEmpty() && !showVoiceInterim) {
             "Open Alpha Phone to connect."
         } else null
@@ -626,6 +627,7 @@ fun AssistSheetScreen(
                         } else {
                             OgComposerRow(
                                 input = input,
+                                compact = compact,
                                 hasAttachments = state.attachedScreenshots.isNotEmpty(),
                                 canAttachMore = state.canAttachMore,
                                 isSending = state.isSending,
@@ -1994,6 +1996,7 @@ internal fun OgVoiceDockRow(
 @Composable
 private fun OgComposerRow(
     input: ComposerInput,
+    compact: Boolean,
     hasAttachments: Boolean,
     canAttachMore: Boolean,
     isSending: Boolean,
@@ -2054,7 +2057,8 @@ private fun OgComposerRow(
                 BasicTextField(
                     value = input.value,
                     onValueChange = input.change,
-                    maxLines = 4,
+                    singleLine = compact,
+                    maxLines = if (compact) 1 else 4,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = tokens.ink),
                     cursorBrush = SolidColor(tokens.accent),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
