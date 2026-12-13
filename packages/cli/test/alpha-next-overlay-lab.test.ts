@@ -1186,7 +1186,6 @@ test('live replies settle only on repeated idle answers and keep private drafts 
     ["New alarm", "Cancel", "Weekdays", "Every day"].map((name) => liveNode(name)).join("")
     + ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
       .map((day) => choice("Repeat on " + day, days.includes(day))).join(""));
-  const monday = liveStep("clock-weekday", 2);
   const timer = (time: string, draft = "") => liveUi("ai.alphacompute.native.clock",
     ["New timer", "Back to timers", "Start timer", ...time.split(":")].map((text) => liveNode(text)).join("")
     + ["Hours", "Minutes", "Seconds"].map((unit) => liveNode("Increase " + unit) + liveNode("Decrease " + unit)).join("")
@@ -1197,6 +1196,7 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(increment.after(timer("00:00:06"))).toBe(false);
   expect(increment.after(timer("00:06:00", "Existing label"))).toBe(false);
   expect(liveStep("clock-timer", 4).after(timer("00:05:00"))).toBe(true);
+  const monday = liveStep("clock-weekday", 2);
   expect(monday.after(repeat(["Monday"]))).toBe(true);
   expect(monday.after(repeat(["Monday", "Tuesday"]))).toBe(false);
   expect(liveUi("ai.alphacompute.native.clock", liveNode("", 'content-desc="Repeat on Monday" selected="false" enabled="true"'))
@@ -1353,6 +1353,15 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(reading.observe(whole, idleSheet)).toBeDefined();
   const answer = (suffix: string) => liveAnswer(liveNode(step.prompt) + liveNode("Add city is open in Clock. " + suffix));
   const exact = answer("Field “Search cities”.");
+  const reopened = (bottom: number, later = "") => liveUi(core,
+    liveNode("Ask Alpha messages", "", "ScrollView").replace("[2,4][12,16]", "[22,419][518,841]")
+    + liveNode("Done.").replace("[2,4][12,16]", `[64,${bottom - 28}][485,${bottom}]`) + later
+    + liveNode("Add attachment").replace("[2,4][12,16]", "[30,663][85,718]")
+    + liveField("Message Alpha", "Press Email Work").replace("[2,4][12,16]", "[85,668][444,712]"));
+  const previous = liveStep("contacts-types", 2).reply;
+  expect(reopened(802).showsReplyEnd(previous)).toBe(false);
+  expect(reopened(639).showsReplyEnd(previous)).toBe(true);
+  expect(reopened(639, liveNode("Stopped.")).showsReplyEnd(previous)).toBe(false);
   for (const dump of ["mode=SHEET turnInFlight=true", "mode=SHEET", "mode=SHEET turnInFlight=unknown", "mode=PILL turnInFlight=false"]) {
     expect(clockReply.observe(exact, idleSheet)).toBeUndefined();
     expect(clockReply.observe(exact, overlayState(dump))).toBeUndefined();

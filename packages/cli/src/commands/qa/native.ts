@@ -949,11 +949,22 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
   if (fields.some(({ attrs }) => attrs.includes('password="true"'))) throw new Error("A private field is visible.");
   if (pkg === ALPHA_PACKAGE && (fields.length > 1 || (fields.length === 1 && !field))) return undefined;
   const controls = nodes.filter((node) => !fields.includes(node));
-  const labels = controls.flatMap(({ label, description, attrs }) => {
-    if (pkg === ALPHA_PACKAGE) return attrs.includes(`resource-id="${ALPHA_PACKAGE}:id/alpha_overlay_inference_notice"`) ? [] : [label];
+  const captions = controls.filter(({ attrs }) => pkg !== ALPHA_PACKAGE || !attrs.includes(`resource-id="${ALPHA_PACKAGE}:id/alpha_overlay_inference_notice"`));
+  const labels = captions.flatMap(({ label, description }) => {
+    if (pkg === ALPHA_PACKAGE) return [label];
     return description && description !== label ? [label, description] : [label];
   }).filter(Boolean);
   const has = (label: string) => labels.includes(label);
+  const showsReplyEnd = (expected: RegExp) => {
+    const start = captions.findLastIndex((node) => node.label === "Ask Alpha messages");
+    const end = captions.findLastIndex((node) => node.label === "Add attachment");
+    const viewport = captions[start];
+    const footer = captions[end];
+    if (!viewport || !footer || !field || start >= end) return false;
+    const last = captions.slice(start + 1, end).findLast((node) => node.label !== "");
+    return !!last && expected.test(last.label) && last.bottom > viewport.top
+      && last.bottom <= Math.min(viewport.bottom, footer.top, field.top);
+  };
   const selected = (description: string) => {
     const matches = controls.filter((node) => node.description === description);
     const target = matches[0];
@@ -1027,7 +1038,7 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
   const rowHeight = Math.max(0, ...folderRows.map((row) => row.height));
   const visibleFolders = folderRows.filter((row) => row.clear && row.height === rowHeight).map((row) => row.position);
   const overlapsFolder = folderRows.some((row) => row.behindBar);
-  return { visibleFolders, overlapsFolder, aboveDock, contactViewport, labels, has, selected, disabled, buttonEnabled, deviceAlerts, dialReadout, exposes, button, field, fields, review, dates,
+  return { visibleFolders, overlapsFolder, aboveDock, contactViewport, labels, has, showsReplyEnd, selected, disabled, buttonEnabled, deviceAlerts, dialReadout, exposes, button, field, fields, review, dates,
     selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
 }
 
@@ -1235,6 +1246,7 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
   const keyboardFrame = async () => visibleKeyboardFrame(await adb.shell("dumpsys window displays"));
   const gestures = async () => (await adb.shell("cmd overlay lookup --user current android android:integer/config_navBarInteractionMode")).trim() === "2";
   let before = initial;
+  let previousReply: RegExp | undefined;
   const typingScreenshots: string[] = [];
   for (const [index, instruction] of steps.entries()) {
     if (!await gestures()) return fail("Select gesture navigation on the disposable emulator before recording the live journey.");
@@ -1277,11 +1289,12 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     const visibleSend = async (ui: LiveWindow | undefined) => {
       const send = ui?.button("Send");
       const keyboard = await keyboardFrame();
-      return ui?.field && send && keyboard && Math.max(ui.field.bottom, send.bottom) <= keyboard[1]
+      return ui?.field && send && keyboard && (!previousReply || ui.showsReplyEnd(previousReply))
+        && Math.max(ui.field.bottom, send.bottom) <= keyboard[1]
         && await gestures() && await inFront(adb, app) ? send : undefined;
     };
     let send = await visibleSend(draft);
-    if (!send) return fail("The focused draft and Send must be above a visible keyboard with gesture navigation.");
+    if (!send) return fail("Keep the previous reply above the composer and the focused draft and Send above a visible keyboard with gesture navigation.");
     if ((privateDraft || step.review) && [open, draft].some((ui) => step.shownPrompt
       ? ui?.has(step.shownPrompt) : ui?.labels.some((text) => step.reply.test(text)))) {
       return fail("The previous chat already shows a draft receipt.");
@@ -1320,6 +1333,7 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
       return fail("Could not verify the standalone Assistant is clear of the floating bar and sheet.");
     }
     before = step.after;
+    previousReply = step.reply;
   }
   return { ...pass(criterion + ". Every turn showed the draft and Send above the keyboard with gesture navigation enabled.", typingScreenshots[0]),
     ...(typingScreenshots.length ? { typingScreenshots } : {}) };

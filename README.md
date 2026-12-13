@@ -417,7 +417,8 @@ first typed prompt as `<journey>-typing.png` and later prompts with their
 turn number in the report directory. Capture stops before a private draft
 or a review. The driver checks gesture navigation and verifies the focused
 draft and Send are above the visible Android keyboard before and after
-each capture. The editor must focus and the keyboard
+each capture. When the sheet reopens for the next turn, the end of the
+previous reply must still be readable above the composer. The editor must focus and the keyboard
 must open before the first keystroke, without a second tap. The driver leaves navigation and
 keyboard preferences untouched.
 
