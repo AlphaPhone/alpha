@@ -65,6 +65,19 @@ public final class AlphaHeadlessDeviceActionClientTest {
         final Set<String> installedApps = new LinkedHashSet<>(List.of("messages", "phone", "contacts", "calendar", "browser"));
         boolean viewOpen = true;
         boolean telephonyReads = true;
+        boolean display;
+        boolean partial;
+
+        @Override public boolean supportsSystemControls() { return display; }
+
+        @Override public AlphaHeadlessDeviceActionClient.SystemTextSizeResult applySystemTextSize(
+            AlphaHeadlessDeviceActionClient.SystemTextSizeOperation op, long epoch, java.util.function.BooleanSupplier current
+        ) {
+            if (!current.getAsBoolean()) return AlphaHeadlessDeviceActionClient.SystemTextSizeResult.unavailable();
+            events.add("size:" + epoch);
+            if (partial) throw new AlphaDisplayRequest.Unconfirmed();
+            return new AlphaHeadlessDeviceActionClient.SystemTextSizeResult(true, 115);
+        }
         boolean contactWrites = true;
         boolean calendarReads = true;
         ai.alphacompute.alphaphone.AlphaAgentService.Session calendarSession;
@@ -463,6 +476,182 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertFalse(registered.contains("phone.call.v1"));
         assertFalse(registered.contains("sms.send.v1"));
         assertFalse(registered.contains("camera.capture-photo.v1"));
+    }
+
+    @Test public void displaySizeUsesTheFiveAlphaStepsAndRejectsAmbiguousForms() throws Exception {
+        var larger = new AlphaHeadlessDeviceActionClient.SystemTextSizeOperation("larger", null);
+        var smaller = new AlphaHeadlessDeviceActionClient.SystemTextSizeOperation("smaller", null);
+        int[] sizes = {75, 100, 115, 130, 150};
+        for (int i = 0; i < sizes.length; i++) {
+            assertEquals(sizes[Math.min(4, i + 1)], AlphaHeadlessDeviceActionClient.nextTextSize(sizes[i], larger));
+            assertEquals(sizes[Math.max(0, i - 1)], AlphaHeadlessDeviceActionClient.nextTextSize(sizes[i], smaller));
+        }
+        assertEquals(0, AlphaHeadlessDeviceActionClient.nextTextSize(85, larger));
+        for (int[] pair : new int[][] {{50, 75}, {88, 100}, {114, 115}, {140, 130}, {141, 150}, {200, 150}}) {
+            assertEquals(pair[1], AlphaHeadlessDeviceActionClient.nextTextSize(100,
+                new AlphaHeadlessDeviceActionClient.SystemTextSizeOperation(null, pair[0])));
+        }
+        assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(new JSONObject()
+            .put("type", "system_text_size").put("change", "larger").put("percent", 100)));
+        assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(new JSONObject()
+            .put("type", "system_text_size").put("percent", 105.5)));
+    }
+
+    @Test public void displaySizeCannotReportAnUnconfirmedWriteOrApplyAfterRevocation() {
+        var larger = new AlphaHeadlessDeviceActionClient.SystemTextSizeOperation("larger", null);
+        var value = new java.util.concurrent.atomic.AtomicInteger(100);
+        var active = new AtomicBoolean(true);
+        var result = AlphaHeadlessDeviceActionClient.applyTextSize(larger, active::get, value::get,
+            next -> { value.set(next); return true; });
+        assertTrue(result.ok());
+        assertEquals(115, result.percent());
+        assertFalse(AlphaHeadlessDeviceActionClient.applyTextSize(larger, active::get, () -> {
+            active.set(false);
+            return 115;
+        }, next -> { throw new AssertionError("Revoked turn wrote a preference"); }).ok());
+        for (boolean stored : List.of(true, false)) {
+            org.junit.Assert.assertThrows(AlphaDisplayRequest.Unconfirmed.class, () ->
+                AlphaHeadlessDeviceActionClient.applyTextSize(larger, () -> true, value::get, next -> stored));
+        }
+        assertEquals(150, AlphaHeadlessDeviceActionClient.applyTextSize(larger, () -> true,
+            () -> 150, next -> { throw new AssertionError("No write at bound"); }).percent());
+    }
+
+    @Test public void negotiatedDisplayProposalRequiresItsOwnerAndReportsOnlyVerifiedApplication() throws Exception {
+        for (boolean partial : List.of(false, true)) {
+            var exec = new FakeDeviceActionExecutor();
+            var client = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, query -> null, exec, testExecutor);
+            String capability = "system.controls.v1";
+            assertTrue(client.computeNegotiatedCapabilities(Set.of(capability)).isEmpty());
+            exec.display = true;
+            exec.installedApps.clear();
+            assertTrue(client.computeNegotiatedCapabilities(Set.of("files.browser.v1")).isEmpty());
+            assertEquals(List.of(capability), client.computeNegotiatedCapabilities(Set.of(capability)));
+            var calls = new ArrayList<RecordedRpc>();
+            var pending = proposalJson("prop-display", TEST_DIGEST, TEST_ENROLLMENT_ID, "pending",
+                "2026-12-09T19:00:00Z", new JSONObject().put("type", "system_text_size").put("change", "larger"));
+            var rpc = approveRpcWithCaps(calls, pending, new String[] {capability});
+            var decision = new AtomicReference<Consumer<Boolean>>();
+            exec.partial = partial;
+            var deferred = client.pollAndReviewPendingProposals(rpc, 5L, (title, detail, approve, cancel, choose) -> {
+                assertTrue(title.contains("Alpha text"));
+                decision.set(choose);
+            });
+            assertTrue(exec.events.isEmpty());
+            assertNotNull(decision.get());
+            decision.get().accept(true);
+            assertEquals(partial ? AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNKNOWN :
+                AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED, deferred.get(0).get(5, TimeUnit.SECONDS));
+            assertEquals(List.of("size:5"), exec.events);
+            JSONObject receipt = lastReceipt(calls);
+            assertEquals(partial ? "unknown" : "applied", receipt.getString("outcome"));
+            if (partial) assertFalse(receipt.has("result"));
+            else assertEquals(115, receipt.getJSONObject("result").getInt("percent"));
+        }
+    }
+
+    @Test public void legacyEightyFiveTextSizeRecoversOnExplicitAllowlistedPercentWhileRejectingRelativeSteps() {
+        var larger = new AlphaHeadlessDeviceActionClient.SystemTextSizeOperation("larger", null);
+        var smaller = new AlphaHeadlessDeviceActionClient.SystemTextSizeOperation("smaller", null);
+        assertEquals(0, AlphaHeadlessDeviceActionClient.nextTextSize(0, larger));
+        assertEquals(0, AlphaHeadlessDeviceActionClient.nextTextSize(0, smaller));
+        assertEquals(0, AlphaHeadlessDeviceActionClient.nextTextSize(85, larger));
+        assertEquals(0, AlphaHeadlessDeviceActionClient.nextTextSize(85, smaller));
+        assertEquals(0, AlphaHeadlessDeviceActionClient.nextTextSize(0,
+            new AlphaHeadlessDeviceActionClient.SystemTextSizeOperation(null, 88)));
+        for (int allowed : new int[] {75, 100, 115, 130, 150}) {
+            assertEquals(0, AlphaHeadlessDeviceActionClient.nextTextSize(0,
+                new AlphaHeadlessDeviceActionClient.SystemTextSizeOperation(null, allowed)));
+            assertEquals(allowed, AlphaHeadlessDeviceActionClient.nextTextSize(85,
+                new AlphaHeadlessDeviceActionClient.SystemTextSizeOperation(null, allowed)));
+        }
+
+        assertFalse(AlphaHeadlessDeviceActionClient.applyTextSize(
+            new AlphaHeadlessDeviceActionClient.SystemTextSizeOperation(null, 100),
+            () -> true, () -> 0, next -> { throw new AssertionError("Unreadable scale was overwritten"); }).ok());
+        var stored = new java.util.concurrent.atomic.AtomicInteger(85);
+        var recovered = AlphaHeadlessDeviceActionClient.applyTextSize(
+            new AlphaHeadlessDeviceActionClient.SystemTextSizeOperation(null, 100),
+            () -> true,
+            stored::get,
+            next -> {
+                stored.set(next);
+                return true;
+            }
+        );
+        assertTrue(recovered.ok());
+        assertEquals(100, recovered.percent());
+
+        var stuck = new java.util.concurrent.atomic.AtomicInteger(85);
+        org.junit.Assert.assertThrows(AlphaDisplayRequest.Unconfirmed.class, () ->
+            AlphaHeadlessDeviceActionClient.applyTextSize(
+                new AlphaHeadlessDeviceActionClient.SystemTextSizeOperation(null, 100),
+                () -> true,
+                stuck::get,
+                next -> true
+            ));
+    }
+
+    @Test public void directDisplayExecutionBlocksApproveAndClaimWhenStaleOrAskFirstChangesBeforeDecision() throws Exception {
+        for (String scenario : List.of("expired", "askFirstEnabled", "left", "live")) {
+            var exec = new FakeDeviceActionExecutor();
+            exec.display = true;
+            var askFirst = new AtomicBoolean(false);
+            var queued = new ArrayList<Runnable>();
+            var deferredExecutor = new java.util.concurrent.AbstractExecutorService() {
+                @Override public void shutdown() {}
+                @Override public List<Runnable> shutdownNow() { return List.of(); }
+                @Override public boolean isShutdown() { return false; }
+                @Override public boolean isTerminated() { return false; }
+                @Override public boolean awaitTermination(long timeout, TimeUnit unit) { return true; }
+                @Override public void execute(Runnable command) { queued.add(command); }
+            };
+            var client = new AlphaHeadlessDeviceActionClient(
+                slot -> TEST_KEY,
+                query -> null,
+                exec,
+                deferredExecutor,
+                askFirst::get
+            );
+            var calls = new ArrayList<RecordedRpc>();
+            var pending = proposalJson(
+                "prop-direct-display-" + scenario,
+                TEST_DIGEST,
+                TEST_ENROLLMENT_ID,
+                "pending",
+                "2026-12-09T19:00:00Z",
+                new JSONObject().put("type", "system_text_size").put("percent", 115)
+            );
+            pending.getJSONObject("payload").put("requestMessageId", "display-message");
+            var reply = new AlphaFilesReply("display-message", Map.of(pending.getString("id"), AlphaFilesReply.Authority.DIRECT));
+            var visible = new AtomicBoolean(true);
+            var turn = new AlphaHeadlessDeviceActionClient.FilesTurn(reply, AlphaFilesReply.Mode.TYPED,
+                visible::get, () -> true, null, ignored -> {});
+            var rpc = approveRpcWithCaps(calls, pending, new String[] {"system.controls.v1"});
+            var deferred = client.pollAndReviewPendingProposals(rpc, 5L, (id, kind, title, detail, approve, cancel, choose) -> {
+                throw new AssertionError("Direct execution should not prompt reviewer");
+            }, turn);
+            assertEquals(1, queued.size());
+            if ("expired".equals(scenario)) {
+                exec.fixedNow = Instant.parse("2026-12-09T19:00:01Z");
+            } else if ("askFirstEnabled".equals(scenario)) {
+                askFirst.set(true);
+            } else if ("left".equals(scenario)) {
+                visible.set(false);
+            }
+            queued.remove(0).run();
+            var outcome = deferred.get(0).get(5, TimeUnit.SECONDS);
+            if ("live".equals(scenario)) {
+                assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED, outcome);
+                assertEquals(List.of("size:5"), exec.events);
+                assertEquals("applied", lastReceipt(calls).getString("outcome"));
+            } else {
+                assertEquals(scenario, AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNREVIEWED, outcome);
+                assertTrue(scenario, exec.events.isEmpty());
+                assertFalse(scenario, calls.stream().anyMatch(call -> call.path().endsWith("/decision")));
+                assertFalse(scenario, calls.stream().anyMatch(call -> call.path().endsWith("/claim")));
+            }
+        }
     }
 
     @Test public void computeNegotiatedCapabilitiesGatesByInstalledSignedApps() {

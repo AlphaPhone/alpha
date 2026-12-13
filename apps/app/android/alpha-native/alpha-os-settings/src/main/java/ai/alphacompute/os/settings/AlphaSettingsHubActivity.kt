@@ -134,25 +134,30 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
                 onDispose {}
             }
 
-            AlphaNativeTheme(
-                themeMode = state.themes.activeThemeMode,
-                systemDarkTheme = systemDark,
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides ai.alphacompute.nativeapp.common.theme.rememberAlphaTextDensity(),
+                ai.alphacompute.nativeapp.common.theme.LocalAlphaTextScaleApplied provides true,
             ) {
-                AlphaSettingsNavApp(
-                    viewModel = viewModel,
-                    devicePrivacyController = devicePrivacyController,
-                    foregroundVisit = { foregroundVisitToken },
-                    requestedRoute = requestedRoute,
-                    routeRequestNonce = routeRequestNonce,
-                    driveFocusRequest = driveFocusRequest,
-                    onDriveFocusHandled = { if (driveFocusRequest == it) driveFocusRequest = null },
-                    routeFrames = routeFrames,
-                    onRouteRendered = ::routeRendered,
-                    onRouteChanged = {
-                        routeFrames.changed()
-                        screenRendered(null)
-                    },
-                )
+                AlphaNativeTheme(
+                    themeMode = state.themes.activeThemeMode,
+                    systemDarkTheme = systemDark,
+                ) {
+                    AlphaSettingsNavApp(
+                        viewModel = viewModel,
+                        devicePrivacyController = devicePrivacyController,
+                        foregroundVisit = { foregroundVisitToken },
+                        requestedRoute = requestedRoute,
+                        routeRequestNonce = routeRequestNonce,
+                        driveFocusRequest = driveFocusRequest,
+                        onDriveFocusHandled = { if (driveFocusRequest == it) driveFocusRequest = null },
+                        routeFrames = routeFrames,
+                        onRouteRendered = ::routeRendered,
+                        onRouteChanged = {
+                            routeFrames.changed()
+                            screenRendered(null)
+                        },
+                    )
+                }
             }
         }
     }

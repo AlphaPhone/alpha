@@ -1,5 +1,11 @@
 package ai.alphacompute.os.settings
 
+import ai.alphacompute.ipc.AlphaIpcContract
+import ai.alphacompute.ipc.IAlphaAppearanceClaim
+import ai.alphacompute.nativeipc.AlphaThemeOverlayController
+import ai.alphacompute.nativeipc.applyReviewedAppearance
+import ai.alphacompute.nativeipc.canApplyReviewedAppearance
+import android.os.Binder
 import ai.alphacompute.nativeapp.common.ipc.NotificationDigestPolicy
 import ai.alphacompute.nativeipc.AndroidSettingsPreferenceStore
 import ai.alphacompute.nativeipc.NotificationPolicyEngine
@@ -17,7 +23,7 @@ import android.os.UserManager
 import androidx.core.net.toUri
 
 /**
- * Read-only ContentProvider exposing the active [AlphaThemeMode] and shared overlay
+ * Read-only queries expose the active [AlphaThemeMode] and shared overlay
  * preferences (such as `see_screen_enabled`) directly from `alpha_os_settings_prefs`
  * so standalone native Alpha APKs and Core overlay services stay synchronized with
  * Alpha OS Settings without duplicating preference storage.
@@ -26,6 +32,7 @@ class AlphaThemeProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+        if (method == AlphaIpcContract.APPEARANCE_APPLY) return applyReviewedTheme(arg, extras)
         if (method != NotificationDigestPolicy.METHOD || arg != null) return null
         val ctx = context ?: return null
         val reader = settingsReader(ctx) ?: return null
@@ -37,6 +44,34 @@ class AlphaThemeProvider : ContentProvider() {
             Bundle().apply {
                 putBooleanArray(NotificationDigestPolicy.ALLOWED, decision.allowed)
                 putBoolean(NotificationDigestPolicy.SMART_BUNDLES, decision.smartBundles)
+            }
+        }.getOrNull()
+    }
+
+    @Synchronized
+    private fun applyReviewedTheme(arg: String?, extras: Bundle?): Bundle? {
+        val ctx = context ?: return null
+        val reader = settingsReader(ctx) ?: return null
+        val mode = requestedMode(reader, arg) ?: return null
+        val packages = ctx.packageManager.getPackagesForUid(Binder.getCallingUid()) ?: return null
+        if (packages.singleOrNull() != AlphaIpcContract.CORE_PACKAGE || extras?.size() != 1) return null
+        return runCatching {
+            val claim = IAlphaAppearanceClaim.Stub.asInterface(extras.getBinder(AlphaIpcContract.APPEARANCE_CLAIM))
+                ?: return null
+            val identity = Binder.clearCallingIdentity()
+            try {
+                val prefs = AndroidSettingsPreferenceStore(ctx)
+                val controller = AlphaThemeOverlayController.createAndroid(ctx, prefs)
+                val observed = applyReviewedThemeMode(
+                    mode = mode,
+                    controller = controller,
+                    prefs = prefs,
+                    isInteractiveAndUnlocked = { AlphaIpcContract.isInteractiveAndUnlocked(ctx) },
+                    claim = { claim.claim(arg) },
+                ) ?: return null
+                Bundle().apply { putString(AlphaIpcContract.APPEARANCE_CONFIRMED, observed.id) }
+            } finally {
+                Binder.restoreCallingIdentity(identity)
             }
         }.getOrNull()
     }
@@ -98,6 +133,31 @@ class AlphaThemeProvider : ContentProvider() {
     }
 
     companion object {
+        internal fun requestedMode(reader: SettingsProviderReader, value: String?): AlphaThemeMode? {
+            if (reader != SettingsProviderReader.CORE) return null
+            return when (value) {
+                "light" -> AlphaThemeMode.CrispLight
+                "dark" -> AlphaThemeMode.InkDark
+                "system" -> AlphaThemeMode.MaterialYou
+                else -> null
+            }
+        }
+
+        internal fun applyReviewedThemeMode(
+            mode: AlphaThemeMode,
+            controller: AlphaThemeOverlayController,
+            prefs: SettingsPreferenceStore,
+            isInteractiveAndUnlocked: () -> Boolean,
+            claim: () -> Boolean,
+        ): AlphaThemeMode? {
+            if (!isInteractiveAndUnlocked()) return null
+            if (!controller.canApplyReviewedAppearance(mode)) return null
+            if (!claim() || !isInteractiveAndUnlocked()) return null
+            if (!controller.applyReviewedAppearance(mode)) return null
+            val observed = resolvePersistedThemeMode(prefs)
+            return observed.takeIf { it == mode }
+        }
+
         const val PATH_CURRENT: String = "current"
         const val CURRENT_URI_STRING: String =
             "content://${AlphaThemeContract.AUTHORITY}/$PATH_CURRENT"

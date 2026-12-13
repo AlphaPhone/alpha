@@ -29,7 +29,7 @@ import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.media.AudioManager;
 import android.net.Uri;
-import androidx.appcompat.app.AppCompatDelegate;
+import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import android.provider.CallLog;
 import android.provider.CalendarContract;
 import android.provider.ContactsContract;
@@ -131,7 +131,7 @@ public final class AlphaHeadlessDeviceActionClient {
     private static final long CAMERA_CAPTURE_TIMEOUT_MS = 15_000L;
     private static final long ACTION_RECEIPT_TIMEOUT_MS = 5_000L;
     private static final String SYSTEM_PREFS_NAME = "alpha_device_system_controls";
-    private static final int[] TEXT_SIZE_STEPS = {85, 100, 115, 130};
+    private static final int[] TEXT_SIZE_STEPS = {75, 100, 115, 130, 150};
     private static final long DAY_MS = 86_400_000L;
     private static final int MAX_TRACKED_PROPOSALS = 128;
     private static final int MAX_CALL_ROWS = 20;
@@ -988,11 +988,11 @@ public final class AlphaHeadlessDeviceActionClient {
             return SystemVolumeResult.unavailable(op.stream());
         }
 
-        default SystemAppearanceResult applySystemAppearance(SystemAppearanceOperation op) {
+        default SystemAppearanceResult applySystemAppearance(SystemAppearanceOperation op, long epoch, BooleanSupplier current) {
             return SystemAppearanceResult.unavailable();
         }
 
-        default SystemTextSizeResult applySystemTextSize(SystemTextSizeOperation op) {
+        default SystemTextSizeResult applySystemTextSize(SystemTextSizeOperation op, long epoch, BooleanSupplier current) {
             return SystemTextSizeResult.unavailable();
         }
 
@@ -1665,6 +1665,7 @@ public final class AlphaHeadlessDeviceActionClient {
             boolean exactEnvelope = "device_action".equals(payload.opt("action")) && Integer.valueOf(1).equals(payload.opt("version"))
                 && id.equals(entry.opt("id")) && enrollmentId.equals(payload.opt("enrollmentId")) && !payload.has("workflow");
             if ((isFilesOperation(op) || calendarReadCapability(op) != null) && (!exactEnvelope || (payload.has("requestMessageId") && request.isBlank()))) continue;
+            if (!exactEnvelope && (op instanceof SystemAppearanceOperation || op instanceof SystemTextSizeOperation)) request = "";
             if (op instanceof CalendarCreateLocalOperation && (!exactEnvelope || !plainCalendarDraft(operation))) request = "";
             if ((op instanceof BrowserNavigateOperation || op instanceof BrowserSearchOperation)
                 && (!exactEnvelope || !plainBrowserOpen(operation))) request = "";
@@ -2045,7 +2046,7 @@ public final class AlphaHeadlessDeviceActionClient {
             if (p < 50 || p > 200) return null;
             percent = p;
         }
-        if (change == null && percent == null) return null;
+        if ((change == null) == (percent == null) || (percent != null && !(operation.opt("percent") instanceof Integer))) return null;
         return new SystemTextSizeOperation(change, percent);
     }
 
@@ -2308,6 +2309,27 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
+    private static boolean displayCurrent(EnrollmentState state, PendingDeviceProposal proposal, FilesTurn turn, Instant now) {
+        try {
+            return state.servingEpoch() > 0 && state.capabilities().contains(CAP_SYSTEM_CONTROLS_V1)
+                && state.enrollmentId() != null && !state.enrollmentId().isBlank()
+                && state.enrollmentId().equals(proposal.enrollmentId())
+                && (proposal.installationId().isBlank() || state.agentId().equals(proposal.installationId()))
+                && Instant.parse(proposal.expiresAt()).isAfter(now)
+                && (turn == null || turn.current().getAsBoolean());
+        } catch (RuntimeException stale) {
+            return false;
+        }
+    }
+
+    /** Display requests carry the owner's message independently of the negotiated Files mode. */
+    private static boolean directlyRequestedDisplay(EnrollmentState state, PendingDeviceProposal proposal, FilesTurn turn) {
+        if (turn == null || !state.agentId().equals(proposal.installationId())) return false;
+        var reply = turn.reply();
+        return !reply.messageId().isBlank() && reply.messageId().equals(proposal.requestMessageId())
+            && reply.actions().size() == 1 && reply.actions().get(proposal.id()) == AlphaFilesReply.Authority.DIRECT;
+    }
+
     static boolean canExecuteDirectlyWithoutReview(PendingDeviceProposal proposal) {
         if (proposal == null || proposal.workflow() || proposal.operation() == null) {
             return false;
@@ -2353,15 +2375,18 @@ public final class AlphaHeadlessDeviceActionClient {
         DeviceOperation op = proposal.operation();
         boolean files = isFilesOperation(op);
         boolean calendarRead = calendarReadCapability(op) != null;
-        BooleanSupplier live = () -> calendarRead ? visibleCalendarRead(proposal, state, turn)
-            : op instanceof CalendarEditLocalOperation
-            ? currentCalendarRead(proposal, state, turn)
-            : !files || (turn != null && turn.admits(proposal, state, actionExecutor.now()));
+        boolean display = op instanceof SystemTextSizeOperation || op instanceof SystemAppearanceOperation;
+        BooleanSupplier live;
+        if (display) live = () -> displayCurrent(state, proposal, turn, actionExecutor.now());
+        else if (calendarRead) live = () -> visibleCalendarRead(proposal, state, turn);
+        else if (op instanceof CalendarEditLocalOperation) live = () -> currentCalendarRead(proposal, state, turn);
+        else live = () -> !files || (turn != null && turn.admits(proposal, state, actionExecutor.now()));
         if (!live.getAsBoolean()) return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
         boolean askFirst = askFirstSupplier == null || askFirstSupplier.getAsBoolean();
         boolean directOpen = !askFirst && admitsDirectOpen(proposal, state, turn);
         boolean direct = directOpen ||
-            (!askFirst && canExecuteDirectlyWithoutReview(proposal) && (!files || turn.requestedDirectly(proposal)));
+            (!askFirst && canExecuteDirectlyWithoutReview(proposal) && (!files || turn.requestedDirectly(proposal))
+                && (!display || directlyRequestedDisplay(state, proposal, turn)));
         if (files && !direct && turn.mode() == AlphaFilesReply.Mode.SPOKEN) {
             return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
         }
@@ -2397,7 +2422,7 @@ public final class AlphaHeadlessDeviceActionClient {
                     }
                     try {
                         executor.execute(() -> settled.complete(live.getAsBoolean()
-                            ? settleOwnerDecision(rpc, state, proposal, null, false, null, null)
+                            ? settleOwnerDecision(rpc, state, proposal, null, false, null, null, live)
                             : ExecutionOutcome.UNREVIEWED));
                     } catch (RejectedExecutionException closed) {
                         settled.complete(ExecutionOutcome.ABORTED);
@@ -2418,13 +2443,15 @@ public final class AlphaHeadlessDeviceActionClient {
         };
         ResolvedContact preResolved = preResolveForReview(op);
         if (direct) {
+            BooleanSupplier directLive = () -> live.getAsBoolean()
+                && askFirstSupplier != null && !askFirstSupplier.getAsBoolean();
             FilesTurn source = directOpen && op instanceof CalendarEditLocalOperation
                 ? new FilesTurn(turn.reply(), turn.mode(), () -> admitsDirectOpen(proposal, state, turn),
                     turn.directSource(), null, turn.dismiss(), turn.calendarDraftAllowed(), turn.calendarRequest())
                 : directOpen ? turn : null;
             try {
                 executor.execute(() -> {
-                    ExecutionOutcome outcome = settleOwnerDecision(rpc, state, proposal, preResolved, true, fileAction, source);
+                    ExecutionOutcome outcome = settleOwnerDecision(rpc, state, proposal, preResolved, true, fileAction, source, directLive);
                     settled.complete(outcome);
                 });
             } catch (RejectedExecutionException closed) {
@@ -2451,7 +2478,7 @@ public final class AlphaHeadlessDeviceActionClient {
                     executor.execute(() -> {
                         ExecutionOutcome outcome = live.getAsBoolean()
                             ? settleOwnerDecision(rpc, state, proposal, preResolved, approved, fileAction,
-                                calendarRead || proposal.calendarOrigin() != null ? turn : null)
+                                calendarRead || proposal.calendarOrigin() != null ? turn : null, live)
                             : ExecutionOutcome.UNREVIEWED;
                         if (outcome == ExecutionOutcome.UNREVIEWED) handledProposalIds.remove(proposal.id());
                         settled.complete(outcome);
@@ -2689,7 +2716,7 @@ public final class AlphaHeadlessDeviceActionClient {
         }
         if (op instanceof SystemTextSizeOperation size) {
             String target = size.percent() != null ? (size.percent() + "%") : size.change();
-            return new ReviewPrompt("Change text size?", "Adjust text size (" + target + ").", "Apply", "Cancel");
+            return new ReviewPrompt("Change Alpha text size?", "Adjust text in Alpha apps (" + target + ").", "Apply", "Cancel");
         }
         if (op instanceof ScreenPressOperation press) {
             return new ReviewPrompt(
@@ -2727,10 +2754,12 @@ public final class AlphaHeadlessDeviceActionClient {
         ResolvedContact preResolved,
         boolean approved,
         FilesAction files,
-        FilesTurn originatingTurn
+        FilesTurn originatingTurn,
+        BooleanSupplier current
     ) {
         try {
             if ((approved && files != null && !files.current())
+                || (current != null && !current.getAsBoolean())
                 || !currentProposalTurn(rpc, proposal, state, originatingTurn)) {
                 handledProposalIds.remove(proposal.id());
                 return ExecutionOutcome.UNREVIEWED;
@@ -2751,7 +2780,8 @@ public final class AlphaHeadlessDeviceActionClient {
             if (attemptId == null || attemptId.isEmpty()) {
                 return ExecutionOutcome.ABORTED;
             }
-            if (!currentProposalTurn(rpc, proposal, state, originatingTurn)) {
+            if ((current != null && !current.getAsBoolean())
+                || !currentProposalTurn(rpc, proposal, state, originatingTurn)) {
                 postNotDispatchedReceipt(rpc, state, proposal.id(), proposal.digest(), attemptId);
                 return ExecutionOutcome.UNAVAILABLE;
             }
@@ -2770,7 +2800,13 @@ public final class AlphaHeadlessDeviceActionClient {
                 return executeCalendarEditLocal(rpc, state, proposal, attemptId, edit, destination);
             }
             if (calendarRead) return executeCalendarRead(rpc, state, proposal, attemptId, originatingTurn);
-            return executeApprovedOperation(rpc, state, proposal, attemptId, preResolved);
+            try {
+                return executeApprovedOperation(rpc, state, proposal, attemptId, preResolved, current);
+            } catch (AlphaDisplayRequest.Unconfirmed uncertain) {
+                postReceiptBody(rpc, state, proposal.id(), proposal.digest(), attemptId,
+                    new JSONObject().put("outcome", "unknown").put("operationId", proposal.id()));
+                return ExecutionOutcome.UNKNOWN;
+            }
         } catch (Exception failed) {
             warnQuietly("Settling client-device proposal failed: " + failed.getMessage());
             return ExecutionOutcome.ABORTED;
@@ -2782,7 +2818,8 @@ public final class AlphaHeadlessDeviceActionClient {
         EnrollmentState state,
         PendingDeviceProposal proposal,
         String attemptId,
-        ResolvedContact preResolved
+        ResolvedContact preResolved,
+        BooleanSupplier current
     ) throws Exception {
         DeviceOperation op = proposal.operation();
         String id = proposal.id();
@@ -2974,7 +3011,7 @@ public final class AlphaHeadlessDeviceActionClient {
             return ExecutionOutcome.APPLIED;
         }
         if (op instanceof SystemAppearanceOperation app) {
-            SystemAppearanceResult res = actionExecutor.applySystemAppearance(app);
+            SystemAppearanceResult res = actionExecutor.applySystemAppearance(app, state.servingEpoch(), current);
             if (res == null || !res.ok()) {
                 postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
                 return ExecutionOutcome.UNAVAILABLE;
@@ -2984,7 +3021,7 @@ public final class AlphaHeadlessDeviceActionClient {
             return ExecutionOutcome.APPLIED;
         }
         if (op instanceof SystemTextSizeOperation size) {
-            SystemTextSizeResult res = actionExecutor.applySystemTextSize(size);
+            SystemTextSizeResult res = actionExecutor.applySystemTextSize(size, state.servingEpoch(), current);
             if (res == null || !res.ok()) {
                 postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
                 return ExecutionOutcome.UNAVAILABLE;
@@ -4475,12 +4512,12 @@ public final class AlphaHeadlessDeviceActionClient {
                 return applyAndroidSystemVolume(appContext, op);
             }
 
-            @Override public SystemAppearanceResult applySystemAppearance(SystemAppearanceOperation op) {
-                return applyAndroidSystemAppearance(appContext, op);
+            @Override public SystemAppearanceResult applySystemAppearance(SystemAppearanceOperation op, long epoch, BooleanSupplier current) {
+                return AlphaDisplayRequest.appearance(appContext, op.theme(), epoch, current);
             }
 
-            @Override public SystemTextSizeResult applySystemTextSize(SystemTextSizeOperation op) {
-                return applyAndroidSystemTextSize(appContext, op);
+            @Override public SystemTextSizeResult applySystemTextSize(SystemTextSizeOperation op, long epoch, BooleanSupplier current) {
+                return applyAndroidSystemTextSize(appContext, op, epoch, current);
             }
 
             @Override public ScreenControlOutcome pressScreenControl(String label) {
@@ -4670,57 +4707,51 @@ public final class AlphaHeadlessDeviceActionClient {
         return new SystemVolumeResult(true, op.stream(), pct, muted);
     }
 
-    static SystemAppearanceResult applyAndroidSystemAppearance(Context appContext, SystemAppearanceOperation op) {
-        if (appContext == null || op == null) return SystemAppearanceResult.unavailable();
-        int nightMode = switch (op.theme()) {
-            case "light" -> AppCompatDelegate.MODE_NIGHT_NO;
-            case "dark" -> AppCompatDelegate.MODE_NIGHT_YES;
-            default -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM;
-        };
-        appContext.getSharedPreferences(SYSTEM_PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString("appearance_theme", op.theme())
-            .apply();
-        try {
-            AppCompatDelegate.setDefaultNightMode(nightMode);
-        } catch (RuntimeException ignored) {
+    // spec/app/settings/preferences.md, "Text is 75, 100, 115, 130 or 150 percent, applied by the phone, one change or read at a time"
+    static int nextTextSize(int current, SystemTextSizeOperation op) {
+        if (op == null || (op.percent() == null) == (op.change() == null)) return 0;
+        if (op.percent() != null) {
+            if (op.percent() < 50 || op.percent() > 200) return 0;
+            if (!AlphaDisplayRequest.supportedSize(current)) {
+                return current == 85 && AlphaDisplayRequest.supportedSize(op.percent()) ? op.percent() : 0;
+            }
+            int nearest = TEXT_SIZE_STEPS[0];
+            for (int candidate : TEXT_SIZE_STEPS) {
+                if (Math.abs(op.percent() - candidate) < Math.abs(op.percent() - nearest)) nearest = candidate;
+            }
+            return nearest;
         }
-        return new SystemAppearanceResult(true, op.theme());
+        if (!AlphaDisplayRequest.supportedSize(current)) return 0;
+        if ("larger".equals(op.change())) {
+            for (int size : TEXT_SIZE_STEPS) if (size > current) return size;
+        } else if ("smaller".equals(op.change())) {
+            for (int i = TEXT_SIZE_STEPS.length - 1; i >= 0; i--) if (TEXT_SIZE_STEPS[i] < current) return TEXT_SIZE_STEPS[i];
+        } else return 0;
+        return current;
     }
 
-    static SystemTextSizeResult applyAndroidSystemTextSize(Context appContext, SystemTextSizeOperation op) {
-        if (appContext == null || op == null) return SystemTextSizeResult.unavailable();
-        SharedPreferences prefs = appContext.getSharedPreferences(SYSTEM_PREFS_NAME, Context.MODE_PRIVATE);
-        int current = prefs.getInt("text_size_percent", 100);
-        int wanted = current;
-        if (op.percent() != null) {
-            int nearest = TEXT_SIZE_STEPS[0];
-            int bestDiff = Math.abs(op.percent() - nearest);
-            for (int step : TEXT_SIZE_STEPS) {
-                int diff = Math.abs(op.percent() - step);
-                if (diff < bestDiff) {
-                    bestDiff = diff;
-                    nearest = step;
-                }
-            }
-            wanted = nearest;
-        } else if ("larger".equals(op.change())) {
-            for (int step : TEXT_SIZE_STEPS) {
-                if (step > current) {
-                    wanted = step;
-                    break;
-                }
-            }
-        } else if ("smaller".equals(op.change())) {
-            for (int i = TEXT_SIZE_STEPS.length - 1; i >= 0; i--) {
-                if (TEXT_SIZE_STEPS[i] < current) {
-                    wanted = TEXT_SIZE_STEPS[i];
-                    break;
-                }
-            }
+    static synchronized SystemTextSizeResult applyAndroidSystemTextSize(
+        Context context, SystemTextSizeOperation op, long epoch, BooleanSupplier current
+    ) {
+        return applyTextSize(op, AlphaDisplayRequest.owner(context, epoch, current),
+            () -> AlphaDisplayRequest.storedTextSize(context),
+            percent -> AlphaPreferencesProvider.writeForCore(context, AlphaIpcContract.KEY_TEXT_SCALE, Integer.toString(percent)));
+    }
+
+    static SystemTextSizeResult applyTextSize(SystemTextSizeOperation op, BooleanSupplier authorized,
+            java.util.function.IntSupplier read, java.util.function.IntPredicate write) {
+        if (!authorized.getAsBoolean()) return SystemTextSizeResult.unavailable();
+        int before = read.getAsInt();
+        int wanted = nextTextSize(before, op);
+        if (wanted == 0 || !authorized.getAsBoolean()) return SystemTextSizeResult.unavailable();
+        try {
+            if (wanted != before && !write.test(wanted)) throw new AlphaDisplayRequest.Unconfirmed();
+            int observed = read.getAsInt();
+            if (observed != wanted || !authorized.getAsBoolean()) throw new AlphaDisplayRequest.Unconfirmed();
+            return new SystemTextSizeResult(true, observed);
+        } catch (RuntimeException failure) {
+            throw new AlphaDisplayRequest.Unconfirmed();
         }
-        prefs.edit().putInt("text_size_percent", wanted).apply();
-        return new SystemTextSizeResult(true, wanted);
     }
 
     private static boolean isSignedAlphaAppInstalled(Context appContext, String appKey) {

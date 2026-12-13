@@ -258,4 +258,183 @@ class AlphaThemeProviderTest {
         assertEquals(listOf(AlphaThemeMode.TokyoNight, AlphaThemeMode.MaterialYou), notified)
         assertEquals(AlphaThemeMode.MaterialYou, AlphaThemeSync.readActiveThemeMode(reader))
     }
+
+    @Test
+    fun reviewedAppearanceRefusesPreClaimWithoutMutationWhenSystemCannotConfirm() {
+        val prefs = InMemorySettingsPreferenceStore()
+        val notified = mutableListOf<AlphaThemeMode>()
+        val activeOverlays = mutableSetOf<String>()
+        var supported = false
+        var unreadable = false
+        var applySucceeds = true
+        var claimCalls = 0
+
+        val backend = object : AlphaThemeOverlayController.OverlayBackend {
+            override fun isSupported(): Boolean = supported
+            override fun isOverlayEnabled(overlayPackage: String): Boolean? =
+                if (unreadable) null else overlayPackage in activeOverlays
+            override fun setEnabledExclusiveInCategory(overlayPackage: String): Boolean {
+                if (!applySucceeds) return false
+                val targetSuffix = overlayPackage.substringAfterLast('.')
+                activeOverlays.removeAll { it.endsWith(".$targetSuffix") }
+                activeOverlays.add(overlayPackage)
+                return true
+            }
+        }
+        val controller = AlphaThemeOverlayController(
+            backend = backend,
+            prefs = prefs,
+            phase1Bridge = null,
+            onThemeChanged = { mode -> notified.add(mode) },
+        )
+
+        assertNull(
+            AlphaThemeProvider.applyReviewedThemeMode(
+                mode = AlphaThemeMode.CrispLight,
+                controller = controller,
+                prefs = prefs,
+                isInteractiveAndUnlocked = { true },
+                claim = { claimCalls += 1; true },
+            ),
+        )
+        assertNull(
+            AlphaThemeProvider.applyReviewedThemeMode(
+                mode = AlphaThemeMode.InkDark,
+                controller = controller,
+                prefs = prefs,
+                isInteractiveAndUnlocked = { true },
+                claim = { claimCalls += 1; true },
+            ),
+        )
+        assertEquals(0, claimCalls)
+        assertEquals(AlphaThemeMode.MaterialYou, AlphaThemeProvider.resolvePersistedThemeMode(prefs))
+        assertTrue(notified.isEmpty())
+
+        prefs.putString(SettingsPreferenceStore.KEY_THEME_MODE, AlphaThemeMode.InkDark.id)
+        assertEquals(
+            AlphaThemeMode.MaterialYou,
+            AlphaThemeProvider.applyReviewedThemeMode(
+                mode = AlphaThemeMode.MaterialYou,
+                controller = controller,
+                prefs = prefs,
+                isInteractiveAndUnlocked = { true },
+                claim = { claimCalls += 1; true },
+            ),
+        )
+        assertEquals(1, claimCalls)
+        assertEquals(AlphaThemeMode.MaterialYou, AlphaThemeProvider.resolvePersistedThemeMode(prefs))
+        assertEquals(listOf(AlphaThemeMode.MaterialYou), notified)
+
+        supported = true
+        assertEquals(
+            AlphaThemeMode.InkDark,
+            AlphaThemeProvider.applyReviewedThemeMode(
+                mode = AlphaThemeMode.InkDark,
+                controller = controller,
+                prefs = prefs,
+                isInteractiveAndUnlocked = { true },
+                claim = { claimCalls += 1; true },
+            ),
+        )
+        assertEquals(2, claimCalls)
+        assertEquals(4, activeOverlays.size)
+        assertEquals(AlphaThemeMode.InkDark, AlphaThemeProvider.resolvePersistedThemeMode(prefs))
+
+        assertNull(
+            AlphaThemeProvider.applyReviewedThemeMode(
+                mode = AlphaThemeMode.MaterialYou,
+                controller = controller,
+                prefs = prefs,
+                isInteractiveAndUnlocked = { true },
+                claim = { claimCalls += 1; true },
+            ),
+        )
+        assertEquals(2, claimCalls)
+        assertEquals(AlphaThemeMode.InkDark, AlphaThemeProvider.resolvePersistedThemeMode(prefs))
+        assertEquals(listOf(AlphaThemeMode.MaterialYou, AlphaThemeMode.InkDark), notified)
+
+        unreadable = true
+        assertNull(
+            AlphaThemeProvider.applyReviewedThemeMode(
+                mode = AlphaThemeMode.CrispLight,
+                controller = controller,
+                prefs = prefs,
+                isInteractiveAndUnlocked = { true },
+                claim = { claimCalls += 1; true },
+            ),
+        )
+        assertEquals(2, claimCalls)
+        assertEquals(AlphaThemeMode.InkDark, AlphaThemeProvider.resolvePersistedThemeMode(prefs))
+        unreadable = false
+
+        assertNull(
+            AlphaThemeProvider.applyReviewedThemeMode(
+                mode = AlphaThemeMode.CrispLight,
+                controller = controller,
+                prefs = prefs,
+                isInteractiveAndUnlocked = { false },
+                claim = { claimCalls += 1; true },
+            ),
+        )
+        assertEquals(2, claimCalls)
+
+        var unlocked = true
+        assertNull(
+            AlphaThemeProvider.applyReviewedThemeMode(
+                mode = AlphaThemeMode.CrispLight,
+                controller = controller,
+                prefs = prefs,
+                isInteractiveAndUnlocked = { unlocked },
+                claim = {
+                    claimCalls += 1
+                    unlocked = false
+                    true
+                },
+            ),
+        )
+        assertEquals(3, claimCalls)
+        assertEquals(AlphaThemeMode.InkDark, AlphaThemeProvider.resolvePersistedThemeMode(prefs))
+        assertEquals(listOf(AlphaThemeMode.MaterialYou, AlphaThemeMode.InkDark), notified)
+
+        applySucceeds = false
+        assertNull(
+            AlphaThemeProvider.applyReviewedThemeMode(
+                mode = AlphaThemeMode.CrispLight,
+                controller = controller,
+                prefs = prefs,
+                isInteractiveAndUnlocked = { true },
+                claim = { claimCalls += 1; true },
+            ),
+        )
+        assertEquals(4, claimCalls)
+        assertEquals(AlphaThemeMode.InkDark, AlphaThemeProvider.resolvePersistedThemeMode(prefs))
+        applySucceeds = true
+
+        assertEquals(
+            AlphaThemeMode.CrispLight,
+            AlphaThemeProvider.applyReviewedThemeMode(
+                mode = AlphaThemeMode.CrispLight,
+                controller = controller,
+                prefs = prefs,
+                isInteractiveAndUnlocked = { true },
+                claim = { claimCalls += 1; true },
+            ),
+        )
+        assertEquals(5, claimCalls)
+        assertEquals(AlphaThemeMode.CrispLight, AlphaThemeProvider.resolvePersistedThemeMode(prefs))
+
+        activeOverlays.clear()
+        assertEquals(
+            AlphaThemeMode.MaterialYou,
+            AlphaThemeProvider.applyReviewedThemeMode(
+                mode = AlphaThemeMode.MaterialYou,
+                controller = controller,
+                prefs = prefs,
+                isInteractiveAndUnlocked = { true },
+                claim = { claimCalls += 1; true },
+            ),
+        )
+        assertEquals(6, claimCalls)
+        assertEquals(AlphaThemeMode.MaterialYou, AlphaThemeProvider.resolvePersistedThemeMode(prefs))
+    }
 }

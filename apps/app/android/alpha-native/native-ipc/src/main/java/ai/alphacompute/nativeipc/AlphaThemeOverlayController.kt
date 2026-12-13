@@ -106,6 +106,22 @@ class AlphaThemeOverlayController(
         )
     }
 
+    internal fun canConfirmReviewedAppearance(mode: AlphaThemeMode): Boolean {
+        val supported = runCatching { backend.isSupported() }.getOrDefault(false)
+        if (mode.isCuratedPack) {
+            if (!supported) return false
+            val targetPackages = AlphaThemeCatalog.findPack(mode.id)?.allOverlayPackages().orEmpty()
+            return targetPackages.isNotEmpty() && targetPackages.all { pkg ->
+                runCatching { backend.isOverlayEnabled(pkg) }.getOrNull() != null
+            }
+        }
+        if (!supported) return true
+        val curatedPackages = AlphaThemeCatalog.packs().flatMap { it.allOverlayPackages() }
+        return curatedPackages.isNotEmpty() && curatedPackages.all { pkg ->
+            runCatching { backend.isOverlayEnabled(pkg) }.getOrNull() == false
+        }
+    }
+
     /**
      * Switch the active theme mode immediately and persist durably.
      *
