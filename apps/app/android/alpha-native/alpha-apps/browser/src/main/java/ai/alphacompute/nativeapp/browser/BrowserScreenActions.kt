@@ -46,6 +46,12 @@ internal data class RetainedPage(val view: Any, val navigation: Long)
 
 internal fun openTabLabel(position: Int) = "Open tab in position $position"
 
+internal fun closeTabLabel(position: Int, title: String, current: Boolean, privateTab: Boolean) = when {
+    current -> "Close current tab"
+    privateTab -> "Close private tab $position"
+    else -> "Close tab $position, $title"
+}
+
 internal data class TabCard(val position: Int, val tab: BrowserTab, val page: RetainedPage)
 
 class BrowserScreenFrame internal constructor(
@@ -293,14 +299,14 @@ internal fun BrowserStore.browserScreenSurface(
             val section = frame.state.librarySection
             val layer = if (section == BrowserSheet.HISTORY) BrowserScreenLayer.HISTORY else BrowserScreenLayer.BOOKMARKS
             add(sheetButton(BROWSER_LIBRARY, layer, section))
-            if (frame.state.tabs.size < MAX_BROWSER_TABS) add(newTabButton())
+            add(newTabButton())
             if (frame.visit.committed != null) {
                 add(layerButton(BROWSER_FIND, BrowserScreenLayer.FIND) { openFindInPage() })
             }
         }
         BrowserScreenLayer.TABS -> buildList {
             add(sheetButton(BROWSER_BACK_TO_PAGE, uncovered, BrowserSheet.NONE))
-            if (frame.state.tabs.size < MAX_BROWSER_TABS) add(newTabButton())
+            add(newTabButton())
             for (card in frame.cards) {
                 add(ScreenControl.Button(openTabLabel(card.position)) {
                     if (!current()) return@Button false
