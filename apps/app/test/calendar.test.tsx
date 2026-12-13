@@ -23,11 +23,13 @@ import { calendarCapabilities } from "../src/calendar/device-actions.vibe";
 import calendar from "../src/calendar/index.tsx";
 import { relistRequests } from "../src/calendar/agent.vibe";
 import { mapsHandoffKey } from "../src/calendar/calendar.vibe";
-import { agentFields } from "../src/calendar/editor.vibe";
+import { agentFields, blank, checkSlot, fromNote, keepShownDraft, readKept } from "../src/calendar/editor.vibe";
+import { LinkCache, setUp, writableDestination } from "../src/calendar/link.vibe";
+import { Agent, Cloud } from "../src/platform/index.vibe";
 import { complete, createRequestsStore, decodeRequest } from "../src/calendar/requests.ts";
 import { subjectNow } from "../src/calendar/selection.ts";
 import { createShownStore, shown } from "../src/calendar/shown.ts";
-import { Requests } from "../src/calendar/stores.vibe";
+import { Requests, isolatedOwner } from "../src/calendar/stores.vibe";
 import { civilDay, dateOf, dayStart, localWallTime, shiftDays, utcDate, wallDateTime } from "../src/calendar/time.ts";
 import { createReminderItem } from "../src/reminders/reminders.vibe";
 import { RemindersShelf } from "../src/reminders/shelf.vibe";
@@ -1377,6 +1379,110 @@ describe("on a phone", () => {
     expect(world.calendar.phoneEvents.filter((event) => event.title === "Piano").map((event) => event.begin)).toEqual([world.at(-7, 16), world.at(7, 16)]);
   });
 
+  // spec/app/calendar/link.md, "Each control review is checked against the revision this setup wrote, and its destination against the owner's writable calendars"
+  it("requires the matching writable grant and an unambiguous account for a legacy calendar", () => {
+    const email = "owner@alpha.test";
+    const active = { grantId: "active", email, read: true, write: true };
+    const retired = { ...active, grantId: "retired", write: false };
+    const legacy = { connectorAccountId: "resident", providerCalendarId: "primary", accountEmail: " OWNER@alpha.test ", primary: true };
+    expect(writableDestination(legacy, [active])).toBe(true);
+    expect(writableDestination(legacy, [retired, active])).toBe(false);
+    expect(writableDestination({ ...legacy, grantId: "retired" }, [retired, active])).toBe(false);
+    const chosen = { ...legacy, grantId: "active", side: "owner", accessRole: "writer" };
+    expect(writableDestination(chosen, [retired, active])).toBe(true);
+    expect(writableDestination({ ...chosen, accountEmail: "other@alpha.test" }, [active])).toBe(false);
+    expect(writableDestination({ ...chosen, accessRole: "reader" }, [active])).toBe(false);
+    expect(writableDestination({ ...chosen, side: "agent" }, [active])).toBe(false);
+  });
+
+  // spec/app/calendar/link.md, "A result shows only for the owner it ran for; another owner signing in ends setup and refuses its late answers"
+  it("ignores an old list and refuses to resume a revoked grant under a replacement with the same email", async () => {
+    const world = morning(true);
+    world.calendar.granted = true;
+    world.inbox.google = { email: "owner@alpha.test", connection: "active", capabilities: ["google.basic_identity", "google.calendar.read", "google.calendar.write"] };
+    const old = { connectorAccountId: "resident", providerCalendarId: "primary", grantId: "retired" };
+    world.calendar.control.destination = old;
+    world.calendar.control.candidates = [{ ...old, primary: true, accountEmail: "owner@alpha.test" }];
+    const { alpha, runtime } = await onCalendar(world, (state) => state.google.status === "Loaded");
+    await until(alpha, runtime, Link, (state) => state.account === "Writable" && state.checked === "CheckedOk");
+    const cache = runtime.runSync(LinkCache);
+    const owner = (await runtime.runPromise(Link.use((m) => m.get()))).owner;
+    const stale = cache.snapshot();
+    cache.invalidate();
+    const shown = cache.snapshot();
+    await runtime.runPromise(setUp(owner, stale));
+    expect(cache.snapshot()).toBe(shown);
+    await runtime.runPromise(setUp(owner, shown));
+    await until(alpha, runtime, Link, (state) => state.phase === "Done");
+    expect((await runtime.runPromise(Link.use((m) => m.get()))).said).toBe("DestinationUnapproved");
+    expect(world.calendar.writes).toEqual([]);
+    expect(world.calendar.control.paused).toBe(true);
+  });
+
+  // spec/app/calendar/link.md, "Each control review is checked against the revision this setup wrote, and its destination against the owner's writable calendars"
+  it.each(["saved calendar changes", "selection is invalidated"])("never substitutes another primary after the owner picks a calendar when the %s", async (change) => {
+    const world = morning(true);
+    world.calendar.granted = true;
+    world.inbox.googleAccounts = [
+      { email: "personal@alpha.test", connection: "personal", capabilities: ["google.basic_identity", "google.calendar.read", "google.calendar.write"] },
+      { email: "work@alpha.test", connection: "work", capabilities: ["google.basic_identity", "google.calendar.read", "google.calendar.write"] },
+    ];
+    const personal = { connectorAccountId: "resident", providerCalendarId: "primary", grantId: "personal" };
+    const work = { ...personal, grantId: "work" };
+    world.calendar.control.candidates = [
+      { ...personal, primary: true, accountEmail: "personal@alpha.test" },
+      { ...work, primary: true, accountEmail: "work@alpha.test" },
+    ];
+    const { alpha, runtime } = await onCalendar(world, (state) => state.google.status === "Loaded" && state.phone.status === "Loaded");
+    await until(alpha, runtime, Link, (state) => state.account === "Writable" && state.checked === "CheckedOk" && !state.busy);
+    const cache = runtime.runSync(LinkCache);
+    const owner = (await runtime.runPromise(Link.use((m) => m.get()))).owner;
+    await runtime.runPromise(setUp(owner, cache.snapshot()));
+    await until(alpha, runtime, Link, (state) => state.said === "ChoosePrimary");
+    const shown = cache.snapshot();
+    const picked = shown.candidates.find((item) => item.grantId === "work");
+    if (!picked) throw new Error("missing work calendar");
+    if (change === "saved calendar changes") {
+      world.calendar.control.destination = personal;
+      world.calendar.control.revision++;
+      await runtime.runPromise(setUp(owner, shown, picked));
+    } else {
+      await runtime.runPromise(Link.use((m) => m.send({ type: "calendarChanged", ready: true, busy: true })));
+      await runtime.runPromise(setUp(owner, shown, picked));
+      await until(alpha, runtime, Link, (state) => state.phase === "WaitReview");
+      cache.invalidate();
+      world.calendar.control.candidates = [{ ...personal, primary: true, accountEmail: "personal@alpha.test" }];
+      await runtime.runPromise(Link.use((m) => m.send({ type: "calendarChanged", ready: true, busy: false })));
+    }
+    await until(alpha, runtime, Link, (state) => state.phase === "Done");
+    const finished = await runtime.runPromise(Link.use((m) => m.get()));
+    expect(finished.said).toBe(change === "saved calendar changes" ? "DestinationUnapproved" : "UnsentReview");
+    expect(world.calendar.writes).toEqual([]);
+    expect(world.calendar.control.paused).toBe(true);
+  });
+
+  // spec/app/calendar/link.md, "Synced needs a clean read back of the linked events; held or many conflicts are named"
+  it("refuses to report synced when the linked calendar changes during readback", async () => {
+    const world = morning(true);
+    world.calendar.granted = true;
+    world.inbox.google = { email: "owner@alpha.test", connection: "google-owner", capabilities: ["google.basic_identity", "google.calendar.read", "google.calendar.write"] };
+    const control = world.calendar.control;
+    control.destination = { connectorAccountId: "google-owner", providerCalendarId: "primary" };
+    control.paused = false;
+    Object.defineProperty(control, "links", { get() {
+      control.revision++;
+      control.destination = null;
+      return [];
+    } });
+    const { alpha, runtime } = await onCalendar(world, (state) => state.google.status === "Loaded");
+    await until(alpha, runtime, Link, (state) => state.account === "Writable" && state.checked === "CheckedOk");
+    const owner = (await runtime.runPromise(Link.use((m) => m.get()))).owner;
+    await runtime.runPromise(setUp(owner, runtime.runSync(LinkCache).snapshot()));
+    await until(alpha, runtime, Link, (state) => state.phase === "Done");
+    expect((await runtime.runPromise(Link.use((m) => m.get()))).said).toBe("UnconfirmedLinks");
+    expect(world.calendar.writes).toEqual([]);
+  });
+
   it("Link a Google calendar I can write to, and be told it is synced only when it is (spec/app/calendar/link.md, \"Story: Link a Google calendar I can write to, and be told it is synced only when it is\"; spec/app/calendar/link.md, \"Story: Disconnect Google from Calendar without leaving sync running\")", async () => {
     const world = morning(true);
     world.calendar.granted = true;
@@ -1790,6 +1896,147 @@ describe("on a phone", () => {
     await until(alpha, agent, View, (s) => s.front && s.owner === 0);
   }
 
+  // spec/app/calendar/editor.md, "Another owner signing in closes the editor; the old owner's slot keeps its edits"
+  it("keeps an orphaned first slot private when the owner index is missing on a cold start", async () => {
+    const world = morning(false);
+    const draft = JSON.stringify({ ...blank(world.today, world.now), title: "Previous owner" });
+    localStorage.setItem("alpha.calendar.form.1", draft);
+    const { alpha, runtime } = await onCalendar(world, (state) => isolatedOwner(state.owner));
+    await until(alpha, runtime, Editor, (state) => isolatedOwner(state.owner) && state.unreadable);
+    expect(localStorage.getItem("alpha.calendar.owners")).toBeNull();
+    expect(localStorage.getItem("alpha.calendar.form.1")).toBe(draft);
+    expect(document.body.textContent).not.toContain("Previous owner");
+  });
+
+  // spec/app/calendar/link.md, "A result shows only for the owner it ran for; another owner signing in ends setup and refuses its late answers"
+  it("offers no pause or setup and leaves the selection untouched for an isolated calendar owner", async () => {
+    const world = morning(true);
+    world.calendar.granted = true;
+    localStorage.setItem("alpha.calendar.owners", "{unreadable");
+    const { alpha, runtime } = await onCalendar(world, (state) => isolatedOwner(state.owner));
+    const owner = (await runtime.runPromise(Link.use((m) => m.get()))).owner;
+    expect(isolatedOwner(owner)).toBe(true);
+    const cache = runtime.runSync(LinkCache);
+    const shown = cache.snapshot();
+    await runtime.runPromise(setUp(owner, shown));
+    expect(cache.snapshot()).toBe(shown);
+    await fromMonth("Calendars");
+    await until(alpha, runtime, View, (state) => state.overlay === "CalendarsSheet");
+    expect(Boolean(button("Pause sync"))).toBe(false);
+    expect(Boolean(button("Link Google Calendar"))).toBe(false);
+    expect(world.calendar.writes).toEqual([]);
+  });
+
+  // spec/app/calendar/editor.md, "Another owner signing in closes the editor; the old owner's slot keeps its edits"
+  it("isolates the next signed-in calendar when its owner index is unreadable without adopting a prior draft", async () => {
+    const { alpha, world, runtime } = await onBrowserCalendar();
+    await hardware("home");
+    const original = account.id;
+    onTestFinished(() => void Object.assign(account, { id: original }));
+    const store = runtime.runSync(KeyValueStore.KeyValueStore);
+    const draft = JSON.stringify({ ...blank(world.today, world.now), title: "Private appointment" });
+    await runtime.runPromise(store.set("alpha.calendar.form.1", draft));
+    await runtime.runPromise(store.set("alpha.calendar.hidden.1", "[73]"));
+    await runtime.runPromise(store.set("alpha.calendar.owners", "{unreadable"));
+    Object.assign(account, { id: "another-owner" });
+    await openCalendar(alpha);
+    await until(alpha, runtime, View, (state) => state.front && isolatedOwner(state.owner));
+    const view = await runtime.runPromise(View.use((m) => m.get()));
+    expect(view.connected).toBe(false);
+    expect(view.googleRows).toBe(0);
+    expect(view.hidden).toEqual([]);
+    await until(alpha, runtime, Editor, (state) => state.owner === view.owner && state.unreadable);
+    await runtime.runPromise(store.set("alpha.calendar.form." + view.owner, draft));
+    expect((await runtime.runPromise(readKept(view.owner)))._tag).toBe("None");
+    expect(await runtime.runPromise(store.get("alpha.calendar.owners"))).toBe("{unreadable");
+    expect(await runtime.runPromise(store.get("alpha.calendar.form.1"))).toBe(draft);
+    expect(await runtime.runPromise(store.get("alpha.calendar.hidden.1"))).toBe("[73]");
+    expect(await runtime.runPromise(store.get("alpha.calendar.hidden." + view.owner))).toBeUndefined();
+  });
+
+  // spec/app/calendar/link.md, "A result shows only for the owner it ran for; another owner signing in ends setup and refuses its late answers"
+  it("does not restore accounts or destinations after a late reply to an invalidated link read", async () => {
+    const { runtime } = await onBrowserCalendar();
+    const cache = runtime.runSync(LinkCache);
+    const reading = Promise.withResolvers<void>();
+    const listing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const email = "retired@alpha.test";
+    cache.invalidate();
+    const google = runtime.runPromise(Effect.exit(Effect.provideService(cache.google(), Cloud, {
+      ...runtime.runSync(Cloud),
+      call: () => Effect.promise(async () => {
+        reading.resolve();
+        await release.promise;
+        return [{ connected: true, connectionId: "old", identity: { email }, grantedCapabilities: ["google.calendar.write"] }];
+      }),
+    })));
+    const destinations = runtime.runPromise(Effect.exit(Effect.provideService(cache.destinations(), Agent, {
+      ...runtime.runSync(Agent),
+      call: () => Effect.promise(async () => {
+        listing.resolve();
+        await release.promise;
+        return { candidates: [{ connectorAccountId: "old", providerCalendarId: "primary", primary: true, accountEmail: email }] };
+      }),
+    })));
+    await Promise.all([reading.promise, listing.promise]);
+    cache.invalidate();
+    release.resolve();
+    expect((await google)._tag).toBe("Failure");
+    expect((await destinations)._tag).toBe("Failure");
+    expect(cache.snapshot().accounts.some((item) => item.email === email)).toBe(false);
+    expect(cache.snapshot().candidates.some((item) => item.accountEmail === email)).toBe(false);
+  });
+
+  // spec/app/calendar/index.md, "A changed owner clears the agent's rows, closes the open event and the Calendars sheet, and takes that owner's hidden calendars"
+  it("checks the account on a same-screen return before refreshing Google once", async () => {
+    const { alpha, runtime, world } = await onBrowserCalendar();
+    const before = await runtime.runPromise(View.use((view) => view.get()));
+    await seen(false);
+    await until(alpha, runtime, View, (s) => !s.front);
+    const reads = world.calendar.feedReads ?? 0;
+    await seen(true);
+    await until(alpha, runtime, View, (s) => s.front && s.google.ticket !== before.google.ticket && s.google.status === "Loaded");
+    expect(world.calendar.feedReads).toBe(reads + 1);
+    await seen(false);
+    await until(alpha, runtime, View, (s) => !s.front);
+    world.signedIn = false;
+    await seen(true);
+    await until(alpha, runtime, View, (s) => s.front && s.owner === 0 && s.googleRows === 0 && !s.connected);
+    expect(world.calendar.feedReads).toBe(reads + 1);
+    expect(shown.listedCalendars()).toHaveLength(0);
+  });
+
+  // spec/app/calendar/index.md, "A changed owner clears the agent's rows, closes the open event and the Calendars sheet, and takes that owner's hidden calendars"
+  it("retires a visible owner's calendar on an account switch without leaving Calendar", async () => {
+    const world = morning(true);
+    const { alpha, runtime } = await mountCalendar(world, only("view:Calendar", "settings/account"), (s) => s.googleRows === 2);
+    const previous = (await runtime.runPromise(View.use((view) => view.get()))).owner;
+    const original = account.id;
+    onTestFinished(() => void Object.assign(account, { id: original }));
+    await tap("Standup");
+    await until(alpha, runtime, View, (s) => s.open !== 0);
+    const shelf = accountRuntime(alpha);
+    const change = (userId: string) => shelf.runPromise(Effect.flatMap(AccountShelf, (stored) => stored.update((current) => ({
+      ...current,
+      identity: { id: 2, userId, credentialId: "new-credential", organizationId: account.organization_id,
+        email: "new@alpha.test", phone: "", name: "New owner", endsAt: world.now + hour },
+    }))));
+    world.calendar.holdCalendars = true;
+    Object.assign(account, { id: "new-owner" });
+    await drawn(() => change(account.id));
+    await until(alpha, runtime, View, (s) => s.front && s.owner !== previous && s.owner > 0 && s.open === 0 && s.googleRows === 0 && !s.connected);
+    expect(shown.listedCalendars()).toHaveLength(0);
+    await vi.waitFor(() => expect(world.calendar.heldCalendars).toHaveLength(1));
+    await drawn(() => change(account.id));
+    world.calendar.holdCalendars = false;
+    await drawn(() => world.calendar.heldCalendars.splice(0).forEach((release) => release()));
+    await until(alpha, runtime, View, (s) => s.front && s.owner !== previous && s.connected && s.google.status === "Loaded");
+    world.signedIn = false;
+    await drawn(() => shelf.runPromise(Effect.flatMap(AccountShelf, (stored) => stored.update((current) => ({ ...current, identity: undefined })))));
+    await until(alpha, runtime, View, (s) => s.front && s.owner === 0 && !s.connected && s.googleRows === 0);
+  });
+
   it(`Signing out while the agent is listing calendars never publishes the previous owner's calendar names (spec/app/calendar/index.md, "Google's rows are only ever an owner's who is signed in and connected")`, async () => {
     const world = morning(true);
     world.calendar.summary = "Previous owner's private calendar";
@@ -2155,6 +2402,71 @@ describe("on a phone", () => {
 });
 
 describe("in a browser", () => {
+  // spec/app/calendar/editor.md, "When the phone cannot keep the draft, a banner says so and Retry keeps it again"
+  it("retries the current Calendar fields after a failed write and resumes them after restart", async () => {
+    const { alpha, runtime, close, world } = await onBrowserCalendar();
+    await press("New event");
+    await until(alpha, runtime, Editor, (s) => s.shown && s.form === "NewEvent" && s.receipts.status === "Loaded");
+    await fill("Title", "Earlier");
+    await until(alpha, runtime, Editor, (s) => s.kept && s.titled);
+    const editor = runtime.runSync(Editor);
+    const { owner } = await runtime.runPromise(editor.get());
+    const key = `alpha.calendar.form.${owner}`;
+    const write = localStorage.setItem.bind(localStorage);
+    let rejected = 0;
+    const full = vi.spyOn(localStorage, "setItem").mockImplementation((name, value) => {
+      if (name === key) {
+        rejected += 1;
+        throw new DOMException("full", "QuotaExceededError");
+      }
+      write(name, value);
+    });
+    try {
+      await fill("Title", "Latest");
+      await until(alpha, runtime, Editor, (s) => s.banner === "Failed" && !s.kept);
+      await press("Retry");
+      await vi.waitFor(() => expect(rejected).toBe(2));
+      expect((await runtime.runPromise(editor.get())).kept).toBe(false);
+      expect(localStorage.getItem(key)).toContain("Earlier");
+    } finally {
+      full.mockRestore();
+    }
+    const failed = await runtime.runPromise(editor.get());
+    const stale = { ...blank(world.today, world.now), title: "Detached form" };
+    expect(await runtime.runPromise(keepShownDraft("retryKeeping", stale, failed, () => false))).toBe(false);
+    expect(await runtime.runPromise(keepShownDraft("retryKeeping", stale, { ...failed, owner: owner + 1 }, () => true))).toBe(false);
+    const earlier = { ...failed, draft: { ...failed.draft, edits: failed.draft.edits - 1 } };
+    expect(await runtime.runPromise(keepShownDraft("retryKeeping", stale, earlier, () => true))).toBe(false);
+    expect(localStorage.getItem(key)).toContain("Earlier");
+    await press("Retry");
+    await until(alpha, runtime, Editor, (s) => s.kept && s.banner === "NoBanner");
+    expect(localStorage.getItem(key)).toContain("Latest");
+    await close();
+    const { alpha: reopened } = await open(world, only("view:Calendar"));
+    const next = calendar.runtime(reopened);
+    await until(reopened, next, View, (s) => s.front && s.owner === owner);
+    await until(reopened, next, Editor, (s) => s.owner === owner && s.banner === "Available");
+    await press("Resume event draft");
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Title"]')?.value).toBe("Latest");
+  });
+
+  // spec/app/calendar/editor.md, "When another copy replaced the kept draft, the owner keeps theirs or takes the other"
+  it("Keep mine replaces the competing Calendar draft with the open form", async () => {
+    const { alpha, runtime, world } = await onBrowserCalendar();
+    await press("New event");
+    await until(alpha, runtime, Editor, (s) => s.shown && s.form === "NewEvent" && s.receipts.status === "Loaded");
+    await fill("Title", "Mine");
+    await until(alpha, runtime, Editor, (s) => s.kept && s.titled);
+    const editor = runtime.runSync(Editor);
+    const { owner } = await runtime.runPromise(editor.get());
+    const key = `alpha.calendar.form.${owner}`;
+    localStorage.setItem(key, JSON.stringify({ ...blank(world.today, world.now), title: "Other copy" }));
+    await drawn(() => runtime.runPromise(editor.send({ type: "replacedElsewhere" })));
+    await press("Keep mine");
+    await until(alpha, runtime, Editor, (s) => s.kept && s.banner === "NoBanner");
+    expect(localStorage.getItem(key)).toContain("Mine");
+  });
+
   it("Search my events and choose which calendars I see (spec/app/calendar/index.md, \"Story: Search my events and choose which calendars I see\")", async () => {
     const { alpha, runtime, world } = await onBrowserCalendar();
     await widen(alpha, runtime);
@@ -2529,6 +2841,31 @@ describe("the agent on a phone", () => {
     return mountCalendar(world, only("view:Calendar"), (s) => s.front && s.googleRows === 2 && s.phoneRows === 1);
   }
 
+  // spec/app/calendar/editor.md, "A slot the phone cannot read is kept and explained; only a development build resets it, and only as it was when the owner confirmed"
+  it("refuses to replace an uninspected draft and keeps the active form through a later slot check", async () => {
+    const { world, runtime } = await onBrowserCalendar();
+    const editor = runtime.runSync(Editor);
+    const { owner } = await runtime.runPromise(editor.get());
+    const store = runtime.runSync(KeyValueStore.KeyValueStore);
+    const key = `alpha.calendar.form.${owner}`;
+    const fields = { ...blank(world.today, world.now), title: "Working draft" };
+    const previous = JSON.stringify({ ...fields, title: "Untouched" });
+    await runtime.runPromise(store.set(key, previous));
+    const unavailable = new KeyValueStore.KeyValueStoreError({ method: "get", key, message: "Temporarily unavailable" });
+    const refused = await runtime.runPromise(Effect.provideService(fromNote(fields, world.today), KeyValueStore.KeyValueStore, {
+      ...store, get: () => Effect.fail(unavailable),
+    }));
+    expect(refused).toBe(false);
+    expect(await runtime.runPromise(store.get(key))).toBe(previous);
+    expect(await runtime.runPromise(fromNote(fields, world.today))).toBe(true);
+    const active = await runtime.runPromise(editor.get());
+    expect(active).toMatchObject({ form: "NewEvent", shown: true, kept: true });
+    await runtime.runPromise(store.set(key, "{"));
+    await runtime.runPromise(checkSlot());
+    expect(await runtime.runPromise(editor.get())).toMatchObject({ form: "NewEvent", shown: true, draft: active.draft, owner });
+    expect(await runtime.runPromise(store.get(key))).toBe("{");
+  });
+
   it("Let the assistant act only on what I have open (spec/app/calendar/index.md, \"Story: Let the assistant act only on what I have open\")", async () => {
     const { world, alpha, runtime } = await onGrantedPhone();
 
@@ -2543,7 +2880,7 @@ describe("the agent on a phone", () => {
   });
 
   it("Let the agent change my phone's calendar only through my reviews (spec/app/calendar/actions.md, \"Story: Let the agent change my phone's calendar only through my reviews\"; spec/app/calendar/sharing.md, \"Story: Let a reviewed step read my phone's calendars for the range I approved\"; spec/app/calendar/sharing.md, \"Story: Be told plainly what the agent was shown of an event I named\")", async () => {
-    const { world, alpha, runtime } = await onGrantedPhone();
+    const { world, alpha, runtime, close } = await onGrantedPhone();
     const call = (id: string) => ({ proposalId: id, operationId: id, attemptId: 1 });
     const approved = { current: () => Promise.resolve(true) };
     const fields = { title: "Haircut", start: new Date(world.at(1, 9)).toISOString(), end: new Date(world.at(1, 10)).toISOString(), timeZone: "UTC" };
@@ -2585,11 +2922,13 @@ describe("the agent on a phone", () => {
 
     // spec/app/calendar/editor.md, "A note or a scan opens a new event already filled in, as edits to review, only when no other draft is kept": an unreadable slot cannot open a form and is not an event the owner can save or discard.
     const { owner } = await runtime.runPromise(Effect.flatMap(Editor, (editor) => editor.get()));
-    await closeAll();
+    await close();
     const slot = `alpha.calendar.form.${owner}`;
     const unreadable = "{";
     localStorage.setItem(slot, unreadable);
-    const { alpha: restarted, runtime: after } = await onCalendar(world);
+    const { alpha: restarted } = await open(world, only("view:Calendar"));
+    const after = calendar.runtime(restarted);
+    await until(restarted, after, View, (state) => state.front && state.owner === owner);
     await until(restarted, after, Editor, (state) => state.owner === owner && state.unreadable && state.form === "NoForm");
     expect(await executeMedia(restarted, { type: "calendar_create_local", fields }, call("create-unavailable"), approved)).toEqual({
       kind: "refused", code: NOT_DISPATCHED, result: { kind: "calendar-draft", status: "unavailable" },
