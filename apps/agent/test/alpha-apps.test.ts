@@ -2653,10 +2653,19 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             { role: "button", label: "Calendar" }, { role: "button", label: "Clock" }],
           hostScreen: 'view: home\n- button "Phone, 4 waiting" (disabled)\n- button "Calendar"\n- button "Clock"',
         } as const;
-        const available = await ask("Name the current view and list two things I can interact with here.", homeWithSheet);
+        const availableQuestion = "Name the current view and list two things I can interact with here.";
+        const available = await ask(availableQuestion, homeWithSheet);
         expect(available).toMatchObject({ toolChoice: "none", tools: [] });
         expect(JSON.stringify(available)).toMatch(/Home.*Calendar.*Clock/u);
         expect(JSON.stringify(available)).not.toContain("4 waiting");
+        const driveHome = await ask(availableQuestion, {
+          hosted: true, renderer: true, view: "drive", reading: { layer: "Drive", tab: "Home", text: "Home" },
+          displayed: [{ role: "button", label: "Search in Drive", disabled: true }, { role: "button", label: "Starred" }, { role: "button", label: "Shared" }],
+          hostScreen: 'view: drive\n- button "Search in Drive" (disabled)\n- button "Starred"\n- button "Shared"',
+        });
+        expect(driveHome).toMatchObject({ toolChoice: "none", tools: [] });
+        expect(JSON.stringify(driveHome)).toMatch(/current view is Drive.*section is Home.*Starred.*Shared/u);
+        expect(JSON.stringify(driveHome)).not.toContain("Search in Drive");
         expect(JSON.stringify(await ask("What controls are visible?", homeWithSheet))).toMatch(/Phone, 4 waiting.*disabled/u);
         const retry = await ask(cityQuestion, { ...picker, retryCue: "Note from the agent host, not the person: try again" });
         expect(JSON.stringify(retry)).toEqual(JSON.stringify(readOnly));

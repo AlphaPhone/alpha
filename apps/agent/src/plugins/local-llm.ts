@@ -1487,7 +1487,9 @@ function screenFacts(screen: ScreenDescription, read: NonNullable<ReturnType<typ
     return listed.includes(state === undefined || (role === "tab" && screen.tab === label) ? line : `${line} (value "${state}"`);
   });
   const selected = controls.find(({ role, label, state }) => role === "tab" && state === "selected" && screen.tab === label);
-  const title = panel === undefined || panel === view ? `The current view is ${view}` : `${panel} is open in ${view}`;
+  const title = panel === undefined || panel === view ? `The current view is ${view}`
+    : typeof read === "object" && read.enabledOnly ? `The current view is ${view}. The open section is ${panel}`
+    : `${panel} is open in ${view}`;
   const facts = read === "selection" ? [] : [selected ? `${title} with the “${selected.label}” tab selected.` : title + "."];
   const total = facts.length + requested.length;
   let size = JSON.stringify(facts).length;
