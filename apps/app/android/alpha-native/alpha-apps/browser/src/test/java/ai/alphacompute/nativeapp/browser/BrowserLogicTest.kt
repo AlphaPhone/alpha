@@ -67,6 +67,134 @@ class BrowserLogicTest {
         )
     }
 
+    // spec/app/browser/index.md, "Story: Open, pick and close tabs"
+    @Test
+    fun recreationSelectsTheSameNormalPageWithoutRepeatingTheLaunchOrApprovingTheReload() {
+        val db = InMemoryBrowserPersistence()
+        var launches = 0
+        val first = createStore(db)
+        val url = "https://example.org/docs"
+        first.enter(false, null) {
+            launches++
+            assertNotNull(first.openUrlInNewTab(url))
+        }
+        val id = first.uiState.value.activeTabId
+        first.onWebPageFinished(id, url, "Docs", true, false)
+        first.onWebPageTextExtracted(id, url, "Text from the previous visit")
+        first.setEditingOmnibox(true)
+        for (address in listOf("unfinished address", "")) {
+            first.editAddress(id, address)
+            val pending = requireNotNull(first.forRecreation())
+            val next = createStore(db)
+            next.enter(true, pending) { launches++ }
+            val state = next.uiState.value
+            assertEquals(id, state.activeTabId)
+            assertEquals(2, state.tabs.size)
+            assertTrue(state.isEditingOmnibox)
+            assertEquals(address, state.omniboxText)
+            val page = requireNotNull(state.activeTab)
+            assertEquals(url, page.url)
+            assertFalse(page.committed)
+            assertFalse(page.canAskAlpha)
+            assertEquals("", page.pageText)
+            assertTrue(page.isLoading)
+        }
+        val cold = createStore(db)
+        cold.enter(true, null) { launches++ }
+        assertEquals(1, launches)
+        assertFalse(cold.uiState.value.isEditingOmnibox)
+        assertEquals(1, db.loadHistory().size)
+    }
+
+    // spec/app/browser/index.md, "Story: Open, pick and close tabs"
+    @Test
+    fun aLocalBlankDraftSurvivesTheFirstHandshakeButNeverMovesToAnotherSessionOrSavedTab() {
+        val db = InMemoryBrowserPersistence()
+        val sessions = MutableStateFlow<ResidentSession?>(null)
+        val first = createStore(db, sessions = sessions)
+        val id = first.uiState.value.activeTabId
+        first.updateHomeQuery(id, "local words")
+        first.setEditingOmnibox(true)
+        first.editAddress(id, "new address")
+        assertTrue(db.loadTabs().isEmpty())
+        val local = requireNotNull(first.forRecreation())
+        fun restored(pending: BrowserRecreation): BrowserUiState {
+            val next = createStore(db, sessions = sessions)
+            next.enter(true, pending) { error("Replayed the launch") }
+            return next.uiState.value
+        }
+        assertEquals("local words", restored(local).activeTab?.homeQuery)
+        sessions.value = session()
+        first.ownerChanged()
+        val bound = requireNotNull(first.forRecreation())
+        assertEquals("new address", restored(bound).omniboxText)
+        assertFalse(restored(local).isEditingOmnibox)
+        assertTrue(db.loadTabs().isEmpty())
+        for (replacement in listOf(session(owner = "b"), null, session())) {
+            sessions.value = replacement
+            first.ownerChanged()
+            assertNull(first.forRecreation())
+            assertFalse(restored(bound).isEditingOmnibox)
+            assertEquals("", restored(bound).activeTab?.homeQuery)
+        }
+        first.setEditingOmnibox(false)
+        first.updateHomeQuery(id, "")
+        first.setEditingOmnibox(true)
+        first.editAddress(id, "new owner's draft")
+        assertEquals("new owner's draft", requireNotNull(first.forRecreation()).address)
+        sessions.value = null
+        assertNotNull(createStore(db).openNewTab())
+        assertFalse(restored(local).isEditingOmnibox)
+    }
+
+    // spec/app/browser/index.md, "Story: Open, pick and close tabs"
+    @Test
+    fun aReplacementRowUnreadSessionPrivateTabOrUnconfirmedAgentSearchCannotSupplyAnEditor() {
+        val db = InMemoryBrowserPersistence()
+        val owner = session()
+        val sessions = MutableStateFlow<ResidentSession?>(owner)
+        val first = createStore(db, sessions = sessions)
+        val id = requireNotNull(first.openNewTab(editAddress = true))
+        first.editAddress(id, "verification code: 123456")
+        assertNull(requireNotNull(first.forRecreation()).address)
+        first.editAddress(id, "local")
+        val pending = requireNotNull(first.forRecreation())
+        db.replaceTabs(db.loadTabs().map { if (it.id == id) it.copy(updatedEpochMs = it.updatedEpochMs + 1) else it })
+        val unread = object : BrowserPersistence by db {
+            override fun loadTabs(): List<PersistedTabEntry> = error("Unread")
+        }
+        for (source in listOf(db, unread)) {
+            val next = createStore(source, sessions = sessions)
+            next.enter(true, pending) { error("Replayed the launch") }
+            assertFalse(next.uiState.value.isEditingOmnibox)
+            assertFalse(next.uiState.value.activeTabId == id)
+        }
+        assertNotNull(first.openNewTab(isPrivate = true, editAddress = true))
+        assertNull(first.forRecreation())
+        assertTrue(first.searchFromAgent("private request", null, owner))
+        assertNull(first.forRecreation())
+    }
+
+    // spec/app/browser/index.md, "Story: Open, pick and close tabs"
+    @Test
+    fun delayedPrivateInputCannotEditOrSubmitOnTheNewNormalTab() {
+        val store = createStore()
+        val hidden = requireNotNull(store.openNewTab(isPrivate = true))
+        store.updateHomeQuery(hidden, "private search")
+        val normal = requireNotNull(store.openNewTab(editAddress = true))
+        store.editAddress(normal, "unfinished")
+        val shown = store.uiState.value
+        store.editAddress(hidden, "private address")
+        assertFalse(store.submitAddress(hidden, null))
+        assertFalse(store.submitAddress(hidden, "private search"))
+        assertEquals(shown, store.uiState.value)
+        store.setEditingOmnibox(false)
+        store.updateHomeQuery(normal, "current")
+        assertFalse(store.submitAddress(normal, "outdated"))
+        assertTrue(store.submitAddress(normal, "current"))
+        assertEquals(BrowserSearchEngine.GOOGLE.buildSearchUrl("current"), store.uiState.value.activeTab?.url)
+    }
+
     @Test
     fun newTabsAndApprovedRequestsPreserveEarlierTabsBeyondTheOriginalEight() {
         val db = InMemoryBrowserPersistence()

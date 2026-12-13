@@ -374,6 +374,38 @@ class AssistantOgParityTest {
         assertEquals(AssistantVoiceHandoff("", false), store.handOffVoice {})
     }
 
+    // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aTypedVoicePromptSendsOnceWithoutStartingTalkOrHoldingTheDisplay() = runTest {
+        val reply = CompletableDeferred<AssistantAgentReply>()
+        val transport = RecordingTransport { _, _ -> reply.await() }
+        val voice = LevelFakeVoiceBridge(VoiceCaptureMode.MANUAL_INPUT_ONLY)
+        val speech = FakeSpeechOutput()
+        val store = AssistantStore(transport, voiceBridge = voice, speechOutput = speech)
+        store.updateComposer("Other draft")
+        store.openVoiceSheet { _, _ -> error("A typed prompt cannot auto-submit") }
+        val manual = store.uiState.value
+        assertTrue(manual.canFillVoicePrompt)
+        assertTrue(store.updateVoiceTranscript(manual.voiceVisit, "Typed question", manual))
+        assertTrue(transport.sentPrompts.isEmpty())
+        val send = launch { store.submitPrompt(store.uiState.value.voiceTranscript, fromVoice = true) }
+        advanceUntilIdle()
+        assertTrue(store.uiState.value.isSending)
+        assertFalse(store.uiState.value.voiceHoldsScreen)
+        assertNull(store.handOffVoice { error("Manual input handed off Talk") })
+        reply.complete(AssistantAgentReply("Private answer"))
+        send.join()
+        assertEquals(listOf("Typed question"), transport.sentPrompts)
+        assertEquals("Other draft", store.uiState.value.composerText)
+        assertEquals("Private answer", store.uiState.value.activeThread!!.turns.last().text)
+        assertFalse(store.uiState.value.voiceHoldsScreen)
+        assertFalse(store.uiState.value.isVoiceSheetOpen)
+        assertFalse(store.uiState.value.isVoiceMicMuted)
+        assertTrue(speech.spoken.isEmpty())
+        assertEquals(1, voice.beginCalls)
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun aNonDuplexMicWaitsForTheActualReplyEndAndResumesOnlyOnce() = runTest {
@@ -546,10 +578,11 @@ class AssistantOgParityTest {
     @Test
     fun aFailedVoiceTurnRemainsMutedUntilTheOwnerResumes() = runTest {
         val voice = LevelFakeVoiceBridge()
-        val store = AssistantStore(RecordingTransport { _, _ -> error("offline") }, voiceBridge = voice)
+        val store = AssistantStore(RecordingTransport { _, _ -> error("private provider diagnostics") }, voiceBridge = voice)
         store.openVoiceSheet()
         store.submitPrompt("Test", fromVoice = true)
-        assertEquals("offline", store.uiState.value.lastError)
+        assertEquals("Alpha couldn’t confirm the outcome. Check this chat before trying again.", store.uiState.value.lastError)
+        assertNull(store.uiState.value.retryablePrompt)
         assertEquals(VoiceUiPhase.MUTED, store.uiState.value.voicePhase)
         assertTrue(store.uiState.value.isVoiceMicMuted)
         assertNull(store.handOffVoice {})

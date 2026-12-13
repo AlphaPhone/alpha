@@ -22,8 +22,13 @@ refuses a save of a version that is no longer the newest.
 > the agent offers, each later step working on what an earlier one gave,
 > choosing notes and calendars from what my phone holds.
 
-In the launcher, once the owner has loaded calendars on a phone that
-supports dates relative to a run, Ask Alpha can fill **Date range** with
+In a blank launcher step, Ask Alpha can fill **Step** with **Calendar**
+when the phone offers it. Ask Alpha cannot switch into or out of Calendar
+while sources load or a prior run-day selection or day count remains.
+Switching steps cannot discard existing input, request calendar access
+or start loading calendars. Once the owner has
+loaded calendars on a phone that supports dates relative to a run,
+Ask Alpha can fill **Date range** with
 **Fixed dates** or **From the run day**. The same editor shows **From**
 and **Until** or **Days**. Choosing a range mode reads no events and
 neither adds the step nor saves or runs the workflow.

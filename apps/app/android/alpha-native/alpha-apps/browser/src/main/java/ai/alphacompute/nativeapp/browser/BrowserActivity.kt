@@ -5,7 +5,6 @@ import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.ipc.IAlphaBrowserPageReply
 import ai.alphacompute.ipc.IAlphaBrowserPageSource
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
-import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
@@ -19,6 +18,7 @@ import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
 import android.app.AlertDialog
+import android.app.Application
 import android.app.DownloadManager
 import android.content.Intent
 import android.database.ContentObserver
@@ -33,10 +33,12 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.CancellationException
@@ -47,8 +49,18 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal class BrowserTask(application: Application) : AndroidViewModel(application) {
+    val transport = AlphaAgentTransportFactory.create(application)
+    var pending: BrowserRecreation? = null
+
+    override fun onCleared() {
+        transport.disconnect()
+    }
+}
+
 class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
-    private lateinit var transport: AlphaAgentTransport
+    private val task by viewModels<BrowserTask>()
+    private val transport get() = task.transport
     private lateinit var overlayBridge: AndroidBrowserOverlayBridge
     private var contextPublisher: AlphaContextPublisher? = null
     private var pageSource: PageSource? = null
@@ -82,7 +94,6 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         enableAlphaEdgeToEdge()
         lifecycleScope.launch(Dispatchers.IO) { LegacyBrowserIcons.clear(applicationContext.cacheDir) }
 
-        transport = AlphaAgentTransportFactory.create(applicationContext)
         overlayBridge = AndroidBrowserOverlayBridge(applicationContext)
         database = AlphaBrowserDatabase(applicationContext)
         store = BrowserStore(
@@ -135,10 +146,12 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         )
 
         lifecycleScope.launch {
-            transport.ownerSession.collect { store.revokeStaleSearches() }
+            transport.ownerSession.collect { store.ownerChanged() }
         }
         excerptReview = BrowserExcerptReview(webViewPool::readForReview)
-        handleIncomingIntent(intent)
+        val pending = task.pending
+        task.pending = null
+        store.enter(savedInstanceState != null || lastNonConfigurationInstance != null, pending) { handleIncomingIntent(intent) }
 
         setContent {
             val themeMode = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
@@ -164,6 +177,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                     }
                 }
 
+                val tabId = uiState.activeTabId
                 BrowserScreen(
                     uiState = uiState,
                     webViewPool = webViewPool,
@@ -174,9 +188,9 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                         screenFrames.homePlaced(tab, pill, visible)
                         currentScreen()
                     },
-                    onOmniboxChange = store::updateOmniboxText,
-                    onOmniboxFocusChange = store::setEditingOmnibox,
-                    onSubmitOmnibox = { store.submitOmnibox() },
+                    onOmniboxChange = { if (isActivityResumed) store.editAddress(tabId, it) },
+                    onOmniboxFocusChange = { if (store.uiState.value.activeTabId == tabId) store.setEditingOmnibox(it) },
+                    onSubmitOmnibox = { if (isActivityResumed) store.submitAddress(tabId, it) },
                     onBack = store::goBack,
                     onForward = store::goForward,
                     onReloadOrStop = store::reloadOrStop,
@@ -192,7 +206,9 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                     onNewTab = { store.openNewTab(it) },
                     onCloseAllPrivate = store::closeAllPrivateTabs,
                     onTabSwitcherFilterChange = store::setTabSwitcherPrivateFilter,
-                    onOpenUrl = { url -> store.navigateActiveTab(url) },
+                    onOpenUrl = { url ->
+                        if (isActivityResumed && store.uiState.value.activeTabId == tabId) store.navigateActiveTab(url)
+                    },
                     onRetryLibrary = { state ->
                         if (topVisit.active) lifecycleScope.launch { store.retryLibrary(state) }
                     },
@@ -334,7 +350,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
 
     override fun onStop() {
         overlayBridge.disconnect()
-        transport.disconnect()
+        if (!isChangingConfigurations) transport.disconnect()
         super.onStop()
     }
 
@@ -347,6 +363,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
 
     override fun onDestroy() {
         topVisit.pause()
+        if (isChangingConfigurations) task.pending = store.forRecreation()
         webViewPool.destroyAll()
         database.close()
         super.onDestroy()

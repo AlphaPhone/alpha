@@ -35,6 +35,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -44,6 +45,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
@@ -57,13 +59,18 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 
+internal class FilesTask : ViewModel() {
+    var place: FilesUiState? = null
+}
+
 class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var transport: AlphaAgentTransport
     private val actions = FilesActionSource(this)
     private var requestedAction: Job? = null
     private lateinit var thumbnailLoader: FilesThumbnailLoader
-    private val store = FilesStore { previewBitmap = null }
+    private val task by viewModels<FilesTask>()
+    private lateinit var store: FilesStore
 
     private val visit = MutableStateFlow<FilesVisit?>(null)
     private var displayedState: FilesUiState? = null
@@ -176,11 +183,12 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
             "files", AndroidBinderContextRegistryChannel(applicationContext), clientTokenProvider = { actions },
         )
         thumbnailLoader = FilesThumbnailLoader(applicationContext)
-        store.setRootPath(AndroidFilesRepository.externalRootPath())
+        val root = FilesOrganizer.normalizePath(AndroidFilesRepository.externalRootPath())
+        val place = task.place?.takeIf { it.rootPath == root && AlphaCrossAppIntents.isUnlocked(this) }
+        task.place = null
+        store = FilesStore(place ?: FilesUiState(rootPath = root, currentDirectoryPath = root)) { previewBitmap = null }
         syncPermissions()
-        handleIncomingIntent(intent)
-        refreshHomeOverview()
-        refreshActiveListing()
+        if (place == null) handleIncomingIntent(intent)
 
         setContent {
             val themeMode = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
@@ -314,6 +322,11 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     override fun onDestroy() {
         requestedAction?.cancel()
         actions.retire()
+        if (isChangingConfigurations && !isFinishing && intent.action != Intent.ACTION_VIEW &&
+            AlphaCrossAppIntents.isUnlocked(this)
+        ) {
+            task.place = store.uiState.value.browsingPlace()
+        }
         store.closePreview()
         thumbnailLoader.clear()
         contextPublisher.close()

@@ -67,7 +67,7 @@ describe('Signal (spec/app/signal/index.md, "Story: Link and use my Signal accou
       rows: [{ title: "Sam", detail: "Ping" }],
       current: true,
     });
-    const told = others(fromAreas.snapshot(), false, bridge.snapshot().cards.Telegram, bridge.snapshot().cards.Slack, bridge.snapshot().cards.Signal);
+    const told = others(fromAreas.snapshot(), false, 0, bridge.snapshot().cards.Telegram, bridge.snapshot().cards.Slack, bridge.snapshot().cards.Signal);
     expect(Cards.row(Cards.initial, 0, told)).toEqual(["SignalCard"]);
     expect(Cards.opens("SignalCard")).toBe("Signal");
 

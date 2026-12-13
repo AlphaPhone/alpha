@@ -434,7 +434,9 @@ pure def clearCompleted(s: Reminders): Moved =
 ### A dated reminder with no time comes due at nine in the morning of its date
 
 Its alert, when it has one, rings then, and its alert lead time counts back
-from then.
+from then. Without a time, the reminder stays on the Home agenda as an
+all-day item through its local date. It becomes overdue when the next
+local day begins, or when a later snooze ends.
 
 ```quint
 pure val morningMinute = 540
@@ -509,6 +511,12 @@ pure def adoptReopened(s: Reminders, itemId: int, dueDay: int, dueMinute: int): 
 ```
 
 ### Deleting a reminder hides it immediately and holds it for five seconds before committing the deletion
+
+When the hold ends, the launcher sends the delete attempt's key in the
+`idempotencyKey` query parameter. The phone accepts a bodyless delete
+with that query. Clear Completed gives each item its own key. Deleting
+a list carries the list's key alongside the chosen `mode`. Undo during
+the hold sends no delete.
 
 ```quint
 pure def canDeleteItem(s: Reminders, itemId: int): bool =
