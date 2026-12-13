@@ -1563,6 +1563,7 @@ class AssistantStateTest {
                     session: ResidentSession?, prompt: String, threadId: String?,
                     images: List<ai.alphacompute.nativeapp.common.ipc.ChatImageAttachment>,
                     attachments: List<String>, route: ConversationRoute,
+                    calendarRequest: (String) -> ai.alphacompute.nativeapp.common.ipc.CalendarSubmission?,
                     admitDestination: (String?) -> Boolean,
                 ): AssistantAgentReply {
                     val chat = "550e8400-e29b-41d4-a716-446655440000"
