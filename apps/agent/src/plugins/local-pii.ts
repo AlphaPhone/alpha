@@ -170,19 +170,27 @@ export class AlphaLocalPiiController {
         return disabled;
       }
       if (!isRecognizer(service)) return this.unavailable();
-      const sameService = () => current() && runtime.getService?.(key) === service;
+      const registered = () => this.runtime === runtime && runtime.getService?.(key) === service;
+      const sameService = () => current() && registered();
       if (!sameService()) return this.unavailable();
       const model = enabled ? localDetector(runtime) : undefined;
-      if (enabled && !model) return this.unavailable();
-      if (!startup || enabled || service.isEnabled() !== false) await service.setEnabled(enabled);
-      if (!sameService() || service.isEnabled() !== enabled) return this.unavailable();
-      if (model) {
-        if (!await verifyDetector(runtime, model) || !sameService() || service.isEnabled() !== true
-          || localDetector(runtime) !== model) return this.unavailable();
-        this.ready = { service, model };
+      if (enabled && !model) {
+        if (service.isEnabled()) await service.setEnabled(false);
+        return this.unavailable();
       }
-      runtime.setSetting?.(LOCAL_PII_ENABLED_SETTING, enabled ? "true" : "false");
-      return { enabled, loaded: enabled, available: true };
+      let confirmed = false;
+      try {
+        if (!startup || enabled || service.isEnabled() !== false) await service.setEnabled(enabled);
+        if (!sameService() || service.isEnabled() !== enabled) return this.unavailable();
+        if (model && (!await verifyDetector(runtime, model) || !sameService() || !service.isEnabled()
+          || localDetector(runtime) !== model)) return this.unavailable();
+        runtime.setSetting?.(LOCAL_PII_ENABLED_SETTING, enabled ? "true" : "false");
+        if (model) this.ready = { service, model };
+        confirmed = true;
+        return { enabled, loaded: enabled, available: true };
+      } finally {
+        if (enabled && !confirmed && this.enabled && registered()) await service.setEnabled(false);
+      }
     };
     const task = (this.pending.get(runtime) ?? Promise.resolve()).then(apply).catch(() => this.unavailable());
     this.pending.set(runtime, task);

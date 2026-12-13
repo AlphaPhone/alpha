@@ -558,6 +558,69 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertFalse(env.containsKey(AlphaLocalPiiChoice.STARTUP));
     }
 
+    // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+    @Test
+    public void signInStartingWhileOpeningPrivacyStorageCannotPersistARejectedChoice() {
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        try {
+            signIn(store, "alice", "first");
+            AlphaAgentService.stopForOwner(app);
+            var scope = AlphaAgentCredentials.owner(app).scope();
+            var prefs = app.getSharedPreferences("alpha-local-pii", Context.MODE_PRIVATE);
+            var before = AlphaLocalPiiChoice.Choice.read(prefs, scope);
+            var reviewed = AlphaLocalPiiChoice.offline(app, false, null);
+            var request = new android.os.Bundle();
+            request.putString("token", reviewed.getString("token"));
+            request.putBoolean("enabled", !before.enabled());
+            var changed = new AtomicBoolean();
+            var switching = new ContextWrapper(app) {
+                @Override public SharedPreferences getSharedPreferences(String name, int mode) {
+                    if ("alpha-local-pii".equals(name) && changed.compareAndSet(false, true)) store.beginSignIn();
+                    return super.getSharedPreferences(name, mode);
+                }
+            };
+            assertNull(AlphaLocalPiiChoice.offline(switching, true, request));
+            assertTrue(changed.get());
+            assertEquals(before, AlphaLocalPiiChoice.Choice.read(prefs, scope));
+        } finally {
+            store.signOut();
+        }
+    }
+
+    // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+    @Test
+    public void supersededPrivacyWriteCannotDispatchBehindItsReplacementAndMatchingReadsCanBothConfirm() throws Exception {
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        try {
+            signIn(store, "alice", "first");
+            var credentials = new AlphaAgentCredentials(app);
+            var channel = AgentService.channel();
+            long epoch = channel.policy().firstOpenable(1L);
+            try (var seal = credentials.storageKey(credentials.current().account(), epoch)) {
+                assertTrue(channel.open(epoch, ai.eliza.os.agent.LaunchFrame.newToken(), app.getCacheDir().toPath().resolve("fake.sock")));
+                try {
+                    var session = AlphaAgentService.servingSession(app);
+                    var on = AlphaLocalPiiChoice.begin(app, session, "POST", "{\"enabled\":true}".getBytes());
+                    var off = AlphaLocalPiiChoice.begin(app, session, "POST", "{\"enabled\":false}".getBytes());
+                    var check = AlphaLocalPiiChoice.begin(app, session, "GET", null);
+                    synchronized (channel.policy()) {
+                        assertTrue(on.superseded());
+                        assertFalse(off.superseded());
+                    }
+                    byte[] disabled = "{\"enabled\":false,\"loaded\":false,\"available\":true}".getBytes();
+                    assertNull(on.reconcile(200, disabled));
+                    org.junit.Assert.assertArrayEquals(disabled, check.reconcile(200, disabled));
+                    assertFalse(off.superseded());
+                    org.junit.Assert.assertArrayEquals(disabled, off.reconcile(200, disabled));
+                } finally {
+                    channel.retire(epoch);
+                }
+            }
+        } finally {
+            store.signOut();
+        }
+    }
+
     @Test
     public void typedDriveConsentRejectsStaleCredentialsMalformedChoicesAndOtherAndroidUsers() throws Exception {
         var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
