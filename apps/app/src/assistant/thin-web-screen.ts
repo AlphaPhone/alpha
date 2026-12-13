@@ -25,7 +25,7 @@ type DestinationReadback = () => ((anchor: Element) => boolean) | undefined;
 type Destination = {
   readonly capture: DestinationReadback;
   readonly source?: string | object;
-  readonly settlement?: "local-draft" | "read";
+  readonly settlement?: "local-draft" | "read" | "layout";
   readonly alternateLayer?: string;
 };
 type Press = { readonly kind: "navigation"; readonly layer: string; readonly witness: string | null; readonly destination: Destination | undefined }

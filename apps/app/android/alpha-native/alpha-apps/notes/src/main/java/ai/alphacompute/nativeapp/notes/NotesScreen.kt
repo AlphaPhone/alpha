@@ -306,8 +306,7 @@ internal fun NotesScreen(
     onUndoDelete: () -> Unit = {},
     onDismissUndoDelete: () -> Unit = {},
     onRestoreTrashedNote: (String, String) -> Unit = { _, _ -> },
-    onEraseTrashedNote: (String, String) -> Unit = { _, _ -> },
-    onEmptyTrash: () -> Unit = {},
+    onConfirmErase: (NotesTrashReview) -> Unit = {},
     onAskAlpha: (NotesEditorVisit) -> Unit,
     onDismissAlphaAnalysis: (NotesAnalysis.Ready) -> Unit,
     onAppendAlphaAnalysis: (NotesAnalysis.Ready) -> Unit,
@@ -350,8 +349,7 @@ internal fun NotesScreen(
             onUndoDelete = onUndoDelete,
             onDismissUndoDelete = onDismissUndoDelete,
             onRestoreTrashedNote = onRestoreTrashedNote,
-            onEraseTrashedNote = onEraseTrashedNote,
-            onEmptyTrash = onEmptyTrash,
+            onConfirmErase = onConfirmErase,
             onSelectFolder = onSelectFolder,
             onCreateFolder = onCreateFolder,
             onRenameFolder = onRenameFolder,
@@ -482,8 +480,7 @@ private fun NotesHomeScreen(
     onUndoDelete: () -> Unit,
     onDismissUndoDelete: () -> Unit,
     onRestoreTrashedNote: (String, String) -> Unit,
-    onEraseTrashedNote: (String, String) -> Unit,
-    onEmptyTrash: () -> Unit,
+    onConfirmErase: (NotesTrashReview) -> Unit,
     onSelectFolder: (String?) -> Unit,
     onCreateFolder: (String) -> NoteFolder?,
     onRenameFolder: (String, String) -> NoteFolder?,
@@ -1347,11 +1344,39 @@ private fun NotesHomeScreen(
     }
 
     if (uiState.listMode == NotesListMode.TRASH) {
+        var question by remember(uiState.trashedNotes, uiState.displayedRevision) { mutableStateOf<NotesTrashReview?>(null) }
+        fun ask(target: TrashedNoteEntry?) {
+            question = NotesTrashReview(uiState.trashedNotes, uiState.displayedRevision, target)
+        }
         ModalBottomSheet(
             onDismissRequest = { onListModeChange(NotesListMode.LIST) },
             containerColor = palette.elevated,
         ) {
             NotesListCoverEffect(NotesListMode.TRASH, onListCoverChanged)
+            question?.let { review ->
+                NotesListCoverEffect(NotesListCover.BLOCKED, onListCoverChanged)
+                AlertDialog(
+                    onDismissRequest = { question = null },
+                    containerColor = palette.elevated,
+                    titleContentColor = palette.foreground,
+                    textContentColor = palette.muted,
+                    title = { Text(if (review.target == null) "Delete all?" else "Delete forever?") },
+                    text = {
+                        val name = review.target?.note?.title?.ifBlank { "Untitled" }
+                        Text(if (name == null) "Permanently delete all ${review.entries.size} notes and their recordings? This cannot be undone."
+                        else "Permanently delete “$name” and its recordings? This cannot be undone.")
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            if (question === review) {
+                                question = null
+                                onConfirmErase(review)
+                            }
+                        }) { Text("Delete forever", color = palette.danger) }
+                    },
+                    dismissButton = { TextButton(onClick = { question = null }) { Text("Cancel", color = palette.muted) } },
+                )
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1372,14 +1397,9 @@ private fun NotesHomeScreen(
                         fontWeight = FontWeight.SemiBold,
                         color = palette.foreground,
                     )
-                    if (uiState.trashedNotes.isNotEmpty()) {
-                        TextButton(
-                            onClick = {
-                                onEmptyTrash()
-                                onListModeChange(NotesListMode.LIST)
-                            },
-                        ) {
-                            Text("Empty", color = palette.danger, fontWeight = FontWeight.Medium)
+                    if (uiState.trashedNotes.isNotEmpty() && !uiState.trashUnavailable) {
+                        TextButton(onClick = { ask(null) }) {
+                            Text("Delete all", color = palette.danger, fontWeight = FontWeight.Medium)
                         }
                     }
                     NotesSheetClose(
@@ -1389,9 +1409,10 @@ private fun NotesHomeScreen(
                         onDismiss = { onListModeChange(NotesListMode.LIST) },
                     )
                 }
-                if (uiState.trashedNotes.isEmpty()) {
+                Text("Notes are kept here for 3 days.", fontSize = 14.sp, color = palette.muted)
+                if (uiState.trashedNotes.isEmpty() || uiState.trashUnavailable) {
                     Text(
-                        text = "No recently deleted notes.",
+                        text = if (uiState.trashUnavailable) "Recently deleted is unavailable." else "No recently deleted notes.",
                         fontSize = 14.5.sp,
                         color = palette.muted,
                         modifier = Modifier.padding(vertical = 12.dp),
@@ -1441,7 +1462,7 @@ private fun NotesHomeScreen(
                                             Text("Restore", color = palette.foreground)
                                         }
                                         TextButton(
-                                            onClick = { onEraseTrashedNote(entry.note.id, entry.deletedAtIso) },
+                                            onClick = { ask(entry) },
                                         ) {
                                             Text("Erase", color = palette.danger)
                                         }

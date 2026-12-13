@@ -1601,6 +1601,20 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return -1;
     }
 
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    public int clearResidentCalendarWindow(String underlyingPackage) {
+        if (Looper.myLooper() == Looper.getMainLooper() || LIVE.get() != this || !interactiveOwner(this)
+            || !AlphaControlPolicy.isValidPackageName(underlyingPackage) || !underlyingPackage.equals(activePackage)) return -1;
+        var windows = getWindows();
+        var primary = findPrimaryAppWindow(windows);
+        if (primary == null || primary.getId() <= 0
+            || Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && primary.getDisplayId() != Display.DEFAULT_DISPLAY) return -1;
+        var root = primary.getRoot();
+        if (root == null || root.getWindowId() != primary.getId() || !root.isVisibleToUser()
+            || !underlyingPackage.equals(nodeText(root.getPackageName())) || isProtectedOrBlocked(windows, primary, root)) return -1;
+        return LIVE.get() == this && underlyingPackage.equals(activePackage) ? primary.getId() : -1;
+    }
+
     boolean isForegroundProtectedOrBlockedForCapture() {
         List<AccessibilityWindowInfo> windows = getWindows();
         AccessibilityWindowInfo primary = findPrimaryAppWindow(windows);

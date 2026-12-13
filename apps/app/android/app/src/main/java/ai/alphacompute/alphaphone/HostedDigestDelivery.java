@@ -2,10 +2,8 @@
 package ai.alphacompute.alphaphone;
 
 import ai.eliza.plugins.signin.CredentialPolicy.Account;
-import ai.eliza.plugins.signin.CredentialPolicy.Custody;
 import ai.eliza.plugins.signin.CredentialPolicy.Notice;
 import ai.eliza.plugins.signin.CredentialReader;
-import ai.eliza.plugins.signin.DeviceCredentialStore;
 import android.content.Context;
 import android.content.Intent;
 import android.util.Log;
@@ -17,6 +15,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import org.json.JSONObject;
@@ -41,7 +40,7 @@ final class HostedDigestDelivery {
  }
 
  private final Context context;
- private final CredentialReader credentials;
+ private final AtomicInteger pendingChanges = new AtomicInteger();
  private final AtomicLong ownerGeneration = new AtomicLong();
  private final ResidentDigestChannel channel;
  private final HostedDigestStore store;
@@ -54,10 +53,11 @@ final class HostedDigestDelivery {
 
  private View verified;
  private Account observedAccount;
+ private volatile boolean retirementPending;
+ private boolean readyAfterChange;
 
  private HostedDigestDelivery(Context context, CredentialReader credentials) {
   this.context = context.getApplicationContext();
-  this.credentials = credentials;
   channel = new ResidentDigestChannel(credentials, ownerGeneration::get);
   store = HostedDigestStore.of(this.context);
   notices = new HostedDigestNotices(this.context, store);
@@ -79,38 +79,51 @@ final class HostedDigestDelivery {
  /** Called under credential custody callbacks. Retire admissions before enqueuing I/O. */
  void custodyChanged(Notice notice) {
   if (!(notice instanceof Notice.Announce || notice instanceof Notice.SignedOutNotice || notice instanceof Notice.ExpiredNotice)) return;
+  Account next = notice instanceof Notice.Announce announcement ? announcement.account() : null;
+  pendingChanges.incrementAndGet();
   ownerGeneration.incrementAndGet();
   reads.execute(this::publishChange);
   io.execute(() -> {
-   Account next = activeAccount();
-   if (next == null || observedAccount != null && !observedAccount.equals(next)) {
-    try {
-     store.setActivation(null);
-     notices.authorise(null);
-     HostedDigestWorker.cancel(context);
-    } catch (Exception unavailable) {
-     Log.w(TAG, "Digest retirement needs reconciliation");
+   try {
+    if (retirementPending || next == null || observedAccount != null && !observedAccount.equals(next)) retire();
+    observedAccount = next;
+   } finally {
+    if (pendingChanges.decrementAndGet() == 0) {
+     boolean resume = readyAfterChange;
+     readyAfterChange = false;
+     if (next != null) {
+      if (resume) onReady();
+      else reads.execute(this::publishChange);
+     }
     }
    }
-   observedAccount = next;
   });
  }
 
- private Account activeAccount() {
-  if (!(credentials instanceof DeviceCredentialStore reader)) return null;
-  var state = reader.state();
-  return state.custody() instanceof Custody.Active active && active.keyExpiresAt() > state.now() ? active.account() : null;
+ private void retire() {
+  retirementPending = true;
+  boolean cleared = true;
+  try { store.setActivation(null); }
+  catch (Exception unavailable) { cleared = false; }
+  try { notices.authorise(null); }
+  catch (Exception unavailable) { cleared = false; }
+  try { HostedDigestWorker.cancel(context); }
+  catch (RuntimeException unavailable) { Log.w(TAG, "Digest work cancellation unavailable"); }
+  retirementPending = !cleared;
+  if (!cleared) Log.w(TAG, "Digest retirement needs reconciliation");
  }
 
  private void onReady() {
   io.execute(() -> {
    try {
+    if (retirementPending) retire();
     var session = view().session();
-    observedAccount = activeAccount();
+    observedAccount = session.account();
     notices.authorise(session.scope());
     activate(session, store.enabled(session.scope()));
    } catch (Exception unavailable) {
-    Log.w(TAG, "Digest delivery is waiting for a verified resident");
+    if (pendingChanges.get() != 0) readyAfterChange = true;
+    else Log.w(TAG, "Digest delivery is waiting for a verified resident");
    }
    publishChange();
   });
@@ -125,6 +138,8 @@ final class HostedDigestDelivery {
  void refreshNotices() { reads.execute(this::publishChange); }
 
  private synchronized View view() throws Exception {
+  long generation = ownerGeneration.get();
+  if (pendingChanges.get() != 0 || retirementPending) throw new IOException("Digest owner changing");
   if (verified != null) {
    try {
     verified.session().check();
@@ -133,7 +148,9 @@ final class HostedDigestDelivery {
     verified = null;
    }
   }
-  verified = new View(channel.open(), UUID.randomUUID().toString());
+  var opened = channel.open();
+  if (generation != ownerGeneration.get()) throw new IOException("Digest owner changed");
+  verified = new View(opened, UUID.randomUUID().toString());
   return verified;
  }
 

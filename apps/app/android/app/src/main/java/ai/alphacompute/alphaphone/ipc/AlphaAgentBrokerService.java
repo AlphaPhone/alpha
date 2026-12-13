@@ -1042,7 +1042,7 @@ public final class AlphaAgentBrokerService extends Service {
                             }
                             if (rejectUnconfirmedWipe(cb, id, outcome.status(), signalWipe)) return;
                             if (outcome.status() >= 200 && outcome.status() < 300) {
-                                if (refreshClock) AlphaHeadlessWidgetSync.onTimerChange();
+                                if (refreshClock) AlphaHeadlessWidgetSync.onTimerChange(handle.session.epoch());
                                 if (comms != null) AlphaHeadlessWidgetSync.onCommsChange(comms, handle.session.epoch());
                                 if (recordRooms && turnBridge != null) {
                                     turnBridge.recordConversationRooms(handle.turnScope(), replyBody);

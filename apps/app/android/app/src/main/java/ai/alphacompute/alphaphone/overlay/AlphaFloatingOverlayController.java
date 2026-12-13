@@ -675,6 +675,7 @@ public final class AlphaFloatingOverlayController implements
         String progressCue = "";
         boolean hasReplyText;
         boolean isErrorNotice;
+        boolean calendarAnswered;
         LinearLayout cardsContainer;
         LinearLayout actionsBar;
         TextView readAloudAction;
@@ -1593,7 +1594,15 @@ public final class AlphaFloatingOverlayController implements
         if (presentation == null || mode != Mode.SHEET) return null;
         var service = AlphaAccessibilityService.live();
         String underlay = service == null ? null : service.currentForegroundPackage();
-        return calendarReadVisit(() -> visibleCalendarSheet(presentation), service, underlay);
+        var visit = calendarReadVisit(() -> visibleCalendarSheet(presentation), service, underlay);
+        if (visit == null || service == null) return visit;
+        var window = sameCalendarWindow(() -> service.clearResidentCalendarWindow(underlay));
+        BooleanSupplier available = () -> visit.availability().getAsBoolean() && window.getAsBoolean();
+        try {
+            if (available.getAsBoolean()) return new AlphaHeadlessDeviceActionClient.CalendarReadSource(visit.current(), available);
+        } catch (RuntimeException unavailable) {
+        }
+        return new AlphaHeadlessDeviceActionClient.CalendarReadSource(visit.current(), () -> false);
     }
 
     private boolean visibleCalendarSheet(Object presentation) {
@@ -1641,13 +1650,15 @@ public final class AlphaFloatingOverlayController implements
         BooleanSupplier current = () -> brokerForegroundVisit.get() == visit && foregroundConfirmed &&
             !isDeviceLocked() && !keyguardHidden && !isSensitiveHidden() && !protectedForeground && mode != Mode.SHEET;
         if (!current.getAsBoolean()) return () -> false;
+        var same = sameCalendarWindow(window);
+        return () -> current.getAsBoolean() && same.getAsBoolean() && current.getAsBoolean();
+    }
+
+    static BooleanSupplier sameCalendarWindow(IntSupplier window) {
         var selected = new AtomicInteger(-1);
         return () -> {
-            if (!current.getAsBoolean()) return false;
             int id = window.getAsInt();
-            if (id <= 0) return false;
-            selected.compareAndSet(-1, id);
-            return selected.get() == id && current.getAsBoolean();
+            return selected.updateAndGet(old -> id > 0 && (old == -1 || old == id) ? id : 0) > 0;
         };
     }
 
@@ -3299,6 +3310,40 @@ public final class AlphaFloatingOverlayController implements
         String safeApprove = approveLabel == null || approveLabel.isBlank() ? "Approve" : approveLabel.trim();
         String safeCancel = cancelLabel == null || cancelLabel.isBlank() ? "Cancel" : cancelLabel.trim();
         showReviewCard(null, title, detail, safeApprove, safeCancel, false, choose);
+    }
+
+    // spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit"
+    @Override public Consumer<String> captureCalendarAnswer(AlphaAgentService.Session owner, String conversation, String prompt) {
+        long offer = uiTurnEpoch.get();
+        long generation = interactionGeneration.get();
+        if (offer == 0 || owner == null || conversation.isBlank() || prompt.isBlank()) return null;
+        return text -> mainHandler.post(() -> {
+            if (generation != interactionGeneration.get() || messagesList == null || keyguardHidden || isDeviceLocked()
+                || isSensitiveHidden() || protectedForeground || text == null || text.isBlank()) return;
+            var binding = currentDraftBinding();
+            if (binding == null || !owner.equals(binding.owner()) || binding.route().epoch() != owner.epoch()
+                || !conversation.equals(binding.route().conversation())) return;
+            MessageEntry question = null;
+            MessageEntry anchor = null;
+            for (var entry : messageEntries) {
+                if (entry.turn != offer) continue;
+                if (entry.user) {
+                    if (question != null || entry.calendarAnswered || !prompt.equals(entry.text)) return;
+                    question = entry;
+                }
+                if (entry.isErrorNotice || entry.container.getParent() != messagesList) return;
+                anchor = entry;
+            }
+            if (question == null || anchor == null) return;
+            var answer = new TextView(messagesList.getContext());
+            answer.setText(text);
+            answer.setTextColor(activePalette.ink());
+            answer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+            answer.setPaddingRelative(dp(30), dp(6), dp(24), 0);
+            anchor.container.addView(answer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            question.calendarAnswered = true;
+        });
     }
 
     @Override public long reviewOfferTurn() {

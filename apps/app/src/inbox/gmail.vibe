@@ -650,15 +650,18 @@ export effect function operate(id: number, account: number, proposal: Proposal, 
   const prepared = effect {
     return { operation: try asked((signal) => client.gmailPrepare({ grantId, requestId, proposal }, { signal })) }
   } catch (failed) => ({ expired: expiredBy(failed) })
+  const current = () => ledger.generation(account) === generation && ledger.grant(account) === grantId
+  if (!current()) return refusedBefore
   if ("expired" in prepared) return { ...refusedBefore, expired: prepared.expired }
   const receipt = prepared.operation.receipt
-  if (ledger.generation(account) !== generation || !ledger.canOperate(account, proposal.kind) || receipt.requestId !== requestId || receipt.kind !== proposal.kind) return refusedBefore
+  if (!ledger.canOperate(account, proposal.kind) || receipt.requestId !== requestId || receipt.kind !== proposal.kind) return refusedBefore
   if (receipt.state !== "prepared") return endedAs(prepared.operation)
   if (options?.matches !== undefined && !options.matches(prepared.operation.review)) return refusedBefore
   const reviewDigest = receipt.reviewDigest
   const dispatched = effect {
     return { operation: try asked((signal) => client.gmailDispatch({ grantId, requestId, reviewDigest, proposal }, { signal })) }
   } catch (failed) => ({ expired: expiredBy(failed) })
+  if (!current()) return { done: false, known: false, expired: false }
   if ("expired" in dispatched) return { done: false, known: false, expired: dispatched.expired }
   const ended = dispatched.operation.receipt
   return ended.requestId === requestId && ended.kind === proposal.kind && ended.reviewDigest === reviewDigest
@@ -669,11 +672,14 @@ export effect function operate(id: number, account: number, proposal: Proposal, 
 /** What Gmail recorded of the request `requestId` of `account`, of kind `kind`: read only, never prepared or dispatched again. An answer for another request or kind is unknown. */
 export effect function recorded(account: number, requestId: string, kind: Proposal["kind"]): Changed!!(Cloud | Mail) {
   const { client } = try Cloud
-  const grantId = (try Mail).grant(account)
+  const ledger = try Mail
+  const grantId = ledger.grant(account)
   if (grantId === undefined) return { done: false, known: false, expired: false }
+  const generation = ledger.generation(account)
   const read = effect {
     return { operation: try asked((signal) => client.gmailReceipt({ grantId, requestId }, { signal })) }
   } catch (failed) => ({ expired: expiredBy(failed) })
+  if (ledger.generation(account) !== generation || ledger.grant(account) !== grantId) return { done: false, known: false, expired: false }
   if ("expired" in read) return { done: false, known: false, expired: read.expired }
   const receipt = read.operation.receipt
   return receipt.requestId === requestId && receipt.kind === kind ? endedAs(read.operation) : { done: false, known: false, expired: false }
