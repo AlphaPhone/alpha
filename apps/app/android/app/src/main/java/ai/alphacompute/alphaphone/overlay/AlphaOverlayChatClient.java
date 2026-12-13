@@ -274,6 +274,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         ) {
             choose.accept(null);
         }
+        default long reviewOfferTurn() { return 0L; }
         default void onTrackedProposalReview(
             String reviewId,
             String kind,
@@ -492,6 +493,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private volatile String conversationId = "";
     private volatile String conversationRoom = "";
     private volatile long conversationEpoch = 0L;
+    private volatile Object reviewVisit = new Object();
     private volatile String handedConversation = "";
     private volatile boolean freshConversation;
     private volatile VoiceCapture voiceCapture;
@@ -597,6 +599,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     AlphaHeadlessReviewCoordinator reviewCoordinator() {
         return reviewCoordinator;
+    }
+
+    // spec/app/assistant/cards.md, "A pending phone-step review card stays anchored to the turn that offered it"
+    AlphaHeadlessReviewCoordinator.ReviewPresenter conversationReviews(BooleanSupplier residentCurrent) {
+        Object visit = reviewVisit;
+        return AlphaBrokerTurnBridge.scopedReviewPresenter(reviewPresenter(),
+            () -> !closed.get() && visit == reviewVisit && residentCurrent.getAsBoolean(), listener.reviewOfferTurn());
     }
 
     private AlphaHeadlessReviewCoordinator.ReviewPresenter reviewPresenter() {
@@ -1414,6 +1423,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     private void clearCachedConversation() {
+        reviewVisit = new Object();
         conversationId = "";
         conversationRoom = "";
         conversationEpoch = 0L;
@@ -1652,9 +1662,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         pendingForkContext.set("");
         handedConversation = wanted;
         freshConversation = false;
-        conversationId = "";
-        conversationRoom = "";
-        conversationEpoch = 0L;
+        clearCachedConversation();
     }
 
     /** Pauses active voice capture while keeping the dock in the OG voice-paused state. */
@@ -1906,6 +1914,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     void invalidateResident() {
+        reviewVisit = new Object();
         voiceOwner = new Object();
         spokenTurn.set(0L);
         stopSpeakingOnly();
@@ -3277,6 +3286,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         long epoch = origin.epoch();
         BooleanSupplier current = () -> origin.current() && (turnGen < 0 || isTurnCurrent(turnGen));
         reply.speechCurrent = current;
+        var presenter = conversationReviews(origin::current);
         ByteArrayOutputStream sseRemainder = new ByteArrayOutputStream();
         ByteArrayOutputStream errorChunkBody = new ByteArrayOutputStream();
         AtomicBoolean terminalReported = new AtomicBoolean(false);
@@ -3442,7 +3452,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                             AlphaHeadlessReviewCoordinator coordinator = reviewCoordinator;
                             if (coordinator != null) {
                                 extractUnaryReviewResultsIfMissing(replyBody, reply);
-                                AlphaHeadlessReviewCoordinator.ReviewPresenter presenter = reviewPresenter();
                                 Set<String> decidedIds = coordinator.applyDecisions(
                                     reply.preTurnReviews,
                                     reply.pendingReviewDecisions,
