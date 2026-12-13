@@ -811,10 +811,17 @@ public final class AlphaBrokerTurnBridgeTest {
                     return false;
                 }
 
-                @Override public boolean openCalendarCreateDraft(AlphaHeadlessDeviceActionClient.CalendarCreateLocalOperation op) {
+                @Override public AlphaHeadlessViewOpenHandler.ActionOpenReceipt openCalendarCreateDraft(
+                    AlphaHeadlessDeviceActionClient.CalendarCreateLocalOperation op,
+                    long servingEpoch
+                ) {
                     calendarDraftsLaunched.incrementAndGet();
                     directLaunchLatch.countDown();
-                    return true;
+                    return new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(
+                        true,
+                        "{\"view\":\"calendar\",\"route\":\"" + AlphaHeadlessDeviceActionClient.calendarDraftUri(op) + "\"}",
+                        null
+                    );
                 }
             },
             exec,
@@ -1032,9 +1039,16 @@ public final class AlphaBrokerTurnBridgeTest {
                     return false;
                 }
 
-                @Override public boolean openCalendarCreateDraft(AlphaHeadlessDeviceActionClient.CalendarCreateLocalOperation op) {
+                @Override public AlphaHeadlessViewOpenHandler.ActionOpenReceipt openCalendarCreateDraft(
+                    AlphaHeadlessDeviceActionClient.CalendarCreateLocalOperation op,
+                    long servingEpoch
+                ) {
                     calendarDraftsLaunched.incrementAndGet();
-                    return true;
+                    return new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(
+                        true,
+                        "{\"view\":\"calendar\",\"route\":\"" + AlphaHeadlessDeviceActionClient.calendarDraftUri(op) + "\"}",
+                        null
+                    );
                 }
             },
             exec,
