@@ -34,6 +34,9 @@ public final class AlphaIpcContract {
     public static final String ACTION_PLATFORM_BROKER = "ai.alphacompute.ipc.ACTION_PLATFORM_BROKER";
     public static final String ACTION_CONTEXT_REGISTRY = "ai.alphacompute.ipc.ACTION_CONTEXT_REGISTRY";
 
+    public static final String CREDENTIAL_RETIRED = "alpha-credential-retired";
+    public static final String CREDENTIAL_RETIRED_SCRIPT = "window.dispatchEvent(new Event('" + CREDENTIAL_RETIRED + "'))";
+
     public static final String ACTION_AGENT_OPEN = "ai.alphacompute.action.AGENT_OPEN";
     public static final String ACTION_STAGE_ATTACHMENT = "ai.alphacompute.action.STAGE_ATTACHMENT";
     public static final String ACTION_SETTINGS = "ai.alphacompute.action.SETTINGS";
@@ -125,11 +128,22 @@ public final class AlphaIpcContract {
     public static final String SECURE_DENIED = "denied";
     public static final String SECURE_UNAVAILABLE = "unavailable";
 
+    private static final Pattern CONVERSATION_ID = Pattern.compile("[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,255}");
+
+    public static boolean isConversationId(String id) {
+        return id != null && CONVERSATION_ID.matcher(id).matches();
+    }
+
     private static final Pattern EXPLICIT_SCREEN_READ = Pattern.compile(
         "(?i)(?:(?:Please |Can you )?Describe (?:(?:the current|the|this|my) )?screen"
             + "|(?:What controls (?:are (?:(?:visible|available) )?on|can you see on)|What (?:is|(?:do|can) you see) on|What['’]s on)"
             + " (?:(?:the current|the|this|my) )?screen|Look at my screen|What (?:do|can) you see"
             + "|What controls are (?:visible|available))(?: right now)?[?.!]?"
+    );
+
+    private static final Pattern SCREEN_FOLLOW_UP = Pattern.compile(
+        "(?i)(?:please )?(scroll (?:down|up)(?: *[-–—,.] *| (?:and|then) ))?"
+            + "what else (?:is (?:visible )?on|can you see on) (?:(?:this|the|my) )?screen\\??"
     );
 
     private AlphaIpcContract() {}
@@ -149,8 +163,40 @@ public final class AlphaIpcContract {
         }
     }
 
+    /** A local fill's exact literal, empty for a missing or invalid separator, null for a different request. */
+    public static String localDraft(String request, String field) {
+        String command = request.stripLeading();
+        String polite = "Please ";
+        int start = command.regionMatches(true, 0, polite, 0, polite.length()) ? polite.length() : 0;
+        String prefix = "Fill " + field + " with";
+        if (!command.regionMatches(true, start, prefix, 0, prefix.length())) return null;
+        int end = start + prefix.length();
+        if (end == command.length()) return "";
+        int separator = command.codePointAt(end);
+        if (separator == ' ') return command.substring(end + 1);
+        return Character.isLetter(separator) ? null : "";
+    }
+
+    public enum ScreenRead {
+        NONE, CURRENT, WITH_SCROLL_REQUEST;
+
+        public String reply(String outcome) {
+            return this == WITH_SCROLL_REQUEST ? "I haven’t scrolled. " + outcome : outcome;
+        }
+    }
+
+    public static ScreenRead screenRead(String request) {
+        if (request == null) return ScreenRead.NONE;
+        String command = request.trim();
+        if (EXPLICIT_SCREEN_READ.matcher(command).matches()) return ScreenRead.CURRENT;
+        if (command.length() > 160) return ScreenRead.NONE;
+        var followUp = SCREEN_FOLLOW_UP.matcher(command);
+        if (!followUp.matches()) return ScreenRead.NONE;
+        return followUp.group(1) == null ? ScreenRead.CURRENT : ScreenRead.WITH_SCROLL_REQUEST;
+    }
+
     public static boolean isExplicitScreenRead(String request) {
-        return request != null && EXPLICIT_SCREEN_READ.matcher(request.trim()).matches();
+        return screenRead(request) != ScreenRead.NONE;
     }
 
     /** Whether {@code key} is one of the writable shared cross-app preference keys. */

@@ -220,12 +220,18 @@ pure def lawANativeSuiteHeadlessCoreHandsDialerAndSmsToNativeApps(access: Access
 
 ### A fresh native installation sets up the keyboard and protects private notifications
 
-Before the owner sets up the phone, Android can choose HeliBoard as the
-initial keyboard only for the primary user with both the selected keyboard
-and enabled list empty. The service must be the enabled, non-auxiliary
-system keyboard from the pinned HeliBoard package. Android retains its
-normal fallback when that service is unavailable. LatinIME remains installed.
+Pixel 10a images use Alpha's compact dark LatinIME. Suite staging for this
+target leaves HeliBoard out of the defaults and refuses an explicit request
+to include it. On a Cuttlefish image with HeliBoard, Android can choose it
+before setup only for the primary user with both the selected keyboard and
+enabled list empty. The service must be the enabled, non-auxiliary system
+keyboard from the pinned HeliBoard package. Android retains its normal
+fallback when that service is unavailable. LatinIME remains installed.
 An update, a second user or a keyboard switch must preserve existing choices.
+
+Fresh installations default to gesture navigation. The native Cuttlefish
+first-boot check requires Android to report gesture navigation for the
+active user. An unreadable mode or button navigation fails that check.
 
 On a fresh secure lock screen the phone can show that a notification arrived
 while keeping its private text hidden. Android listener approval alone gives

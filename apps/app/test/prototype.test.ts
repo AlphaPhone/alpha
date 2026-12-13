@@ -20,7 +20,16 @@ async function preview(file: string) {
   const phone = page.getByRole("main");
   const action = (name: string) => phone.locator(`[data-story][data-quint="${name}"]`);
   const scenario = (name: string) => page.getByRole("combobox", { name: "State scenario" }).selectOption(name);
-  return { action, phone, page, scenario };
+  const ask = async (text: string) => {
+    await page.locator('[data-proto-id="proto-ask-alpha"]').click();
+    const prompt = phone.getByRole("textbox", { name: "Ask Alpha" });
+    await prompt.fill(text);
+    await prompt.press("Enter");
+    const answer = await phone.locator("[data-screen-reply]").last().innerText();
+    await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
+    return answer;
+  };
+  return { action, ask, phone, page, scenario };
 }
 
 const accountBuilds = ["launcher", "native"] as const;
@@ -132,6 +141,36 @@ it.each(accountBuilds)('Keeps one %s subscription reserved until Cloud confirms 
   expect(await action("reviewPlan").count()).toBe(0);
 });
 
+it('Separates reported device settings from unconfirmed choices (spec/app/settings/preferences.md, "Story: Check which device settings took effect")', async () => {
+  const { phone, page, scenario } = await preview("index");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Settings");
+  await phone.locator('[data-page="DevicePrivacy"]').click();
+  const smooth = phone.getByRole("switch", { name: "Smooth display" });
+  const hours = phone.locator('[data-act="os-reboot"][data-hours="18"]');
+  expect(await smooth.getAttribute("aria-checked")).toBe("false");
+  await smooth.click();
+  await phone.getByText("Peak refresh rate set to 90 Hz").waitFor();
+  expect(await smooth.getAttribute("aria-checked")).toBe("true");
+  await smooth.click();
+  await phone.getByText("Peak refresh rate set to 60 Hz").waitFor();
+  await hours.click();
+  expect(await hours.getAttribute("aria-pressed")).toBe("true");
+  await phone.getByText("Preference only. This build does not restart your phone after inactivity.").waitFor();
+  await phone.locator('[data-act="os-reboot"][data-hours="0"]').click();
+  await scenario("display-60");
+  expect(await smooth.isDisabled()).toBe(true);
+  await scenario("display-access");
+  await smooth.click();
+  expect(await smooth.getAttribute("aria-checked")).toBe("false");
+  await scenario("device-unconfirmed");
+  await smooth.click();
+  await phone.getByText("Peak setting unavailable. This display supports up to 90 Hz.").waitFor();
+  expect(await smooth.getAttribute("aria-checked")).toBe("false");
+  await hours.click();
+  expect(await hours.getAttribute("aria-pressed")).toBe("false");
+});
+
 it('Keeps offline native redaction choices with their owner (spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model")', async () => {
   const { phone, page, scenario, action } = await preview("index");
   await page.locator('[data-proto-id="proto-build"]').click();
@@ -176,20 +215,11 @@ it('Offers retry without claiming protection after a failed load (spec/app/setti
 });
 
 it('Keeps See screen with the owner and withholds native Ask Alpha reads and presses while off (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease")', async () => {
-  const { phone, page, scenario } = await preview("index");
+  const { ask, phone, page, scenario } = await preview("index");
   await page.locator('[data-proto-id="proto-build"]').click();
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Settings");
   await phone.locator('[data-page="PhoneUse"]').click();
   const sharing = phone.getByRole("switch", { name: "See screen" });
-  const ask = async (text: string) => {
-    await page.locator('[data-proto-id="proto-ask-alpha"]').click();
-    const prompt = phone.getByRole("textbox", { name: "Ask Alpha" });
-    await prompt.fill(text);
-    await prompt.press("Enter");
-    const answer = await phone.locator("[data-screen-reply]").last().innerText();
-    await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
-    return answer;
-  };
   expect(await ask("Press See screen")).toContain("couldn’t find");
   expect(await sharing.getAttribute("aria-checked")).toBe("true");
   await sharing.click();
@@ -593,26 +623,17 @@ it('Keeps the session when signing out is cancelled (spec/app/account/session.md
 });
 
 it('Withholds the native signed-out Inbox during Search and keeps the query across Account (spec/app/inbox/index.md, "Story: See my mail"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
-  const { action, phone, scenario, page } = await preview("inbox");
+  const { action, ask, phone, scenario, page } = await preview("inbox");
   await page.locator('[data-proto-id="proto-build"]').click();
   await scenario("signed-out");
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Inbox");
-  const describe = async () => {
-    await page.locator('[data-proto-id="proto-ask-alpha"]').click();
-    const prompt = phone.getByRole("textbox", { name: "Ask Alpha" });
-    await prompt.fill("Describe this screen");
-    await prompt.press("Enter");
-    const answer = await phone.locator("[data-screen-reply]").last().innerText();
-    await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
-    return answer;
-  };
   expect(await action("compose").count()).toBe(0);
   expect(await phone.getByRole("button", { name: "Mail options" }).count()).toBe(0);
-  expect(await describe()).toMatch(/Sign in to Alpha\s+No controls are available/);
+  expect(await ask("Describe this screen")).toMatch(/Sign in to Alpha\s+No controls are available/);
   await action("openSearch").click();
   const query = phone.getByRole("searchbox", { name: "Search mail" });
   await query.fill("private subject");
-  expect((await describe()).trim()).toBe("I can’t use this screen.");
+  expect((await ask("Describe this screen")).trim()).toBe("I can’t use this screen.");
   await query.press("Enter");
   const account = phone.getByRole("dialog", { name: "Account", exact: true });
   await account.getByRole("button", { name: "Sign in", exact: true }).waitFor();

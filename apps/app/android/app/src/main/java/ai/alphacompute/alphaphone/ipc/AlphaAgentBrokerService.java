@@ -300,7 +300,7 @@ public final class AlphaAgentBrokerService extends Service {
         @Override public String getStatusJson() {
             String callingPkg = requireAuthorizedPackage();
             Log.i(TAG, "getStatusJson caller=" + callingPkg);
-            return statusAndEnsureStarted();
+            return statusAndEnsureStarted(callingPkg);
         }
 
         @Override public String lifecycleCommand(String command) {
@@ -460,7 +460,7 @@ public final class AlphaAgentBrokerService extends Service {
             }
             String owner = ownerKey(callingPkg, Binder.getCallingPid());
             if ("status".equals(topic)) {
-                subscribeStatus(owner, subId, cb);
+                subscribeStatus(owner, subId, cb, callingPkg);
                 return;
             }
             Topic channelTopic = switch (topic) {
@@ -618,12 +618,16 @@ public final class AlphaAgentBrokerService extends Service {
     }
 
     String statusAndEnsureStarted() {
+        return statusAndEnsureStarted(null);
+    }
+
+    private String statusAndEnsureStarted(String verifiedPackage) {
         triggerAgentStartAsyncIfStopped();
-        return AlphaAgentService.suiteStatus(AlphaAgentBrokerService.this).toString();
+        return AlphaAgentService.suiteStatus(this, verifiedPackage).toString();
     }
 
     void subscribeStatusForTest(String owner, String subId, IAlphaEventCallback cb) {
-        subscribeStatus(owner, subId, cb);
+        subscribeStatus(owner, subId, cb, null);
     }
 
     private AlphaMapsNavigationRelay.Session openMapsNavigationRelay(
@@ -975,7 +979,7 @@ public final class AlphaAgentBrokerService extends Service {
         };
     }
 
-    private void subscribeStatus(String owner, String subId, IAlphaEventCallback cb) {
+    private void subscribeStatus(String owner, String subId, IAlphaEventCallback cb, String verifiedPackage) {
         var handle = new ActiveHandle(owner, subId, Kind.STATUS, cb.asBinder(), null,
             () -> notifyEventEnd(cb, subId, "aborted", ""));
         FailCode refused = handle.register();
@@ -988,7 +992,7 @@ public final class AlphaAgentBrokerService extends Service {
         Runnable push = () -> {
             if (destroyed || handle.ended) return;
             try {
-                cb.onEvent(subId, seq.incrementAndGet(), AlphaAgentService.suiteStatus(this).toString());
+                cb.onEvent(subId, seq.incrementAndGet(), AlphaAgentService.suiteStatus(this, verifiedPackage).toString());
             } catch (RemoteException dead) {
                 handle.finish(false);
             }

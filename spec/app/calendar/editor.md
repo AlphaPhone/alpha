@@ -97,12 +97,20 @@ type Banner = NoBanner | Available | Conflict | Failed
 type Write = Create | CreateReminder | Update | UpdateReminder | RescheduleReminder | Remove | Reply
 type Confirm = NoConfirm | ConfirmDiscard | ConfirmReplace | ConfirmReschedule
 
+type CreationOrigin = NoCreationForm | CreationForm({ owner: int, draftId: int, edits: int })
+
+type ParkedDraft = {
+  owner: int, draftId: int, form: Form, target: int, titled: bool, allDay: bool,
+  repeats: bool, scope: Scope, extras: bool, draft: D::Draft,
+}
+
 type Editor = {
+  issuedDraft: int, draftId: int, parked: List[ParkedDraft],
   owner: int, form: Form, shown: bool, target: int, day: int, revision: int, titled: bool,
   allDay: bool, start: int, end: int, repeats: bool, scope: Scope, extras: bool,
   draft: D::Draft, kept: bool, banner: Banner, confirming: Confirm,
   write: A::Attempt, kind: Write, writing: int, filed: bool,
-  unknownCreate: bool, separate: bool, receipts: R::Read, latched: Set[int], unreadable: bool,
+  unknownCreate: bool, creationOrigin: CreationOrigin, separate: bool, receipts: R::Read, latched: Set[int], unreadable: bool,
 }
 
 type Effect =
@@ -117,11 +125,12 @@ type Effect =
 type Composed = { state: Editor, out: List[Effect] }
 
 pure val initial: Editor = {
+  issuedDraft: 0, draftId: 0, parked: List(),
   owner: 0, form: NoForm, shown: false, target: 0, day: 0, revision: 0, titled: false,
   allDay: false, start: 0, end: 1, repeats: false, scope: Unchosen, extras: false,
   draft: D::blank, kept: false, banner: NoBanner, confirming: NoConfirm,
   write: A::plan(0), kind: Create, writing: 0, filed: false,
-  unknownCreate: false, separate: false, receipts: R::unread, latched: Set(), unreadable: false,
+  unknownCreate: false, creationOrigin: NoCreationForm, separate: false, receipts: R::unread, latched: Set(), unreadable: false,
 }
 
 pure val idValues = Set(1, 2)
@@ -136,7 +145,7 @@ pure val ownerValues = Set(0, 1, 2)
 pure def inFlight(s: Editor): bool = A::canConclude(s.write, s.write.id)
 
 pure def withoutForm(write: A::Attempt, s: Editor): Editor =
-  { ...s, write: write, form: NoForm, shown: false, target: 0, revision: 0, titled: false, draft: D::blank, kept: false, banner: NoBanner,
+  { ...s, write: write, draftId: 0, form: NoForm, shown: false, target: 0, revision: 0, titled: false, draft: D::blank, kept: false, banner: NoBanner,
     confirming: NoConfirm, separate: false }
 ```
 
@@ -151,7 +160,7 @@ Calendar just read, with the change as its first edit
 
 ```quint
 pure def opened(day: int, s: Editor): Editor =
-  { ...s, form: NewEvent, shown: true, target: 0, day: day, revision: 0, titled: false, allDay: false, start: 0, end: 1,
+  { ...s, issuedDraft: s.issuedDraft + 1, draftId: s.issuedDraft + 1, form: NewEvent, shown: true, target: 0, day: day, revision: 0, titled: false, allDay: false, start: 0, end: 1,
     repeats: false, scope: Unchosen, extras: false, draft: D::blank, kept: false, banner: NoBanner, separate: false }
 
 pure def readingReceipts(receipts: R::Read, s: Editor): Composed =
@@ -159,14 +168,16 @@ pure def readingReceipts(receipts: R::Read, s: Editor): Composed =
   if (receipts.status == R::Loading) { state: s, out: List() }
   else { state: { ...s, receipts: asked }, out: List(CheckReceipts({ ticket: asked.ticket })) }
 
-pure def canNewEvent(s: Editor): bool = s.form == NoForm
+pure def awaitsDraft(s: Editor): bool = s.parked.some(recorded => recorded.owner == s.owner)
+
+pure def canNewEvent(s: Editor): bool = s.form == NoForm and not(awaitsDraft(s))
 
 pure def newEvent(s: Editor, day: int): Composed = readingReceipts(s.receipts, opened(day, s))
 
-pure def canEditEvent(s: Editor, id: int, revision: int): bool = s.form == NoForm and id > 0 and revision >= 0
+pure def canEditEvent(s: Editor, id: int, revision: int): bool = canNewEvent(s) and id > 0 and revision >= 0
 
 pure def editEvent(s: Editor, id: int, revision: int, day: int, repeats: bool): Editor =
-  { ...s, form: EditEvent, shown: true, target: id, day: day, revision: revision, titled: true, allDay: false, start: 0, end: 1,
+  { ...s, issuedDraft: s.issuedDraft + 1, draftId: s.issuedDraft + 1, form: EditEvent, shown: true, target: id, day: day, revision: revision, titled: true, allDay: false, start: 0, end: 1,
     repeats: repeats, scope: Unchosen, extras: false, draft: { ...D::blank, base: revision }, kept: false,
     banner: NoBanner, separate: false }
 ```
@@ -205,7 +216,7 @@ while Talk keeps listening, and that answer is spoken and shown although
 Calendar, not the screen the turn was asked from, is now in front.
 
 ```quint
-pure def canFromNote(s: Editor): bool = s.form == NoForm and not(s.unreadable)
+pure def canFromNote(s: Editor): bool = canNewEvent(s) and not(s.unreadable)
 
 pure def fromNote(s: Editor, day: int): Composed = readingReceipts(s.receipts, { ...opened(day, s), titled: true, draft: D::edit(D::blank), kept: true })
 
@@ -363,6 +374,8 @@ nothing is held in doubt, and Calendar says the change waits for approval.
 ```quint
 pure def canWritten(s: Editor, attempt: int, filed: bool): bool = A::canConclude(s.write, attempt)
 
+pure def sentForm(s: Editor): CreationOrigin = CreationForm({ owner: s.owner, draftId: s.draftId, edits: s.draft.carried })
+
 pure def written(s: Editor, attempt: int, confirmed: bool, known: bool, filed: bool): Editor =
   val w = A::conclude(s.write, confirmed, known)
   val told = { ...s, write: w, filed: filed and w.outcome == A::Confirmed }
@@ -376,7 +389,7 @@ pure def written(s: Editor, attempt: int, confirmed: bool, known: bool, filed: b
     (if (s.kind == Create) { ...told, draft: D::keepMine(s.draft) }
      else if (s.kind == Update) { ...told, revision: s.revision + 1, draft: D::collide(s.draft, s.revision + 1) }
      else told)
-  else if (s.kind == Create) { ...told, unknownCreate: true, separate: false }
+  else if (s.kind == Create) { ...told, unknownCreate: true, creationOrigin: sentForm(s), separate: false }
   else { ...told, latched: s.latched.union(Set(s.writing)) }
 ```
 
@@ -457,14 +470,24 @@ pure def canReceiptsChecked(s: Editor, ticket: int): bool = R::canAnswer(s.recei
 pure def waitingForCreation(s: Editor): bool =
   s.form == NewEvent and s.draft.sync == D::Saving and not(inFlight(s))
 
+pure def creationOrigin(s: Editor): CreationOrigin =
+  if (s.creationOrigin == NoCreationForm and s.unknownCreate and s.form == NewEvent and s.kind == Create
+    and s.write.outcome == A::Unknown and s.draft.carried > 0) sentForm(s) else s.creationOrigin
+
 pure def receiptClosesForm(s: Editor): bool =
-  waitingForCreation(s) or (s.form == NewEvent and s.kind == Create and s.write.outcome == A::Unknown
-    and s.draft.carried > 0 and s.draft.edits == s.draft.carried)
+  s.unknownCreate and not(inFlight(s)) and s.form == NewEvent and (waitingForCreation(s) or
+    creationOrigin(s) == CreationForm({ owner: s.owner, draftId: s.draftId, edits: s.draft.edits }))
+
+pure def settledCreation(saved: bool, s: Editor): Editor =
+  val origin = creationOrigin(s)
+  val parked = if (saved) s.parked.select(d => d.form != NewEvent or
+    origin != CreationForm({ owner: d.owner, draftId: d.draftId, edits: d.draft.edits })) else s.parked
+  { ...s, parked: parked, creationOrigin: NoCreationForm, unknownCreate: false, separate: false }
 
 pure def receiptsChecked(s: Editor, ticket: int, found: bool): Editor =
   val told = { ...s, receipts: R::answer(s.receipts, true) }
   if (not(s.unknownCreate)) told
-  else if (found) (if (receiptClosesForm(s)) withoutForm(s.write, { ...told, unknownCreate: false }) else { ...told, unknownCreate: false, separate: false })
+  else if (found) (if (receiptClosesForm(s)) withoutForm(s.write, settledCreation(true, told)) else settledCreation(true, told))
   else if (waitingForCreation(s)) { ...told, draft: D::keepMine(s.draft) }
   else told
 
@@ -484,7 +507,12 @@ receipt read failed, as a failed check does: the owner checks again or lets
 the doubt go again. A new event's form still waiting on its own save, sent
 or in doubt, keeps the doubt it waits on. Where the phone retires the receipt
 of an event it saved after all, the event was found: a form unchanged since
-its save closes as saved, as when a check finds it.
+its save closes as saved, as when a check finds it. If the phone retires
+the receipt without saving the event, the edits remain available when
+the owner signs back in, even if the owner made no further changes. A
+retirement that finishes after an account switch settles the original
+form by its owner, form number and sent edits. A saved receipt leaves
+later edits and the new owner's forms available.
 
 ```quint
 pure def waitsOnACreate(s: Editor): bool = s.form == NewEvent and s.draft.sync == D::Saving
@@ -499,8 +527,8 @@ pure def canReceiptRetired(s: Editor, ticket: int, ok: bool, saved: bool): bool 
 
 pure def receiptRetired(s: Editor, ticket: int, ok: bool, saved: bool): Editor =
   val told = { ...s, receipts: R::answer(s.receipts, ok) }
-  if (ok and saved and receiptClosesForm(s)) withoutForm(s.write, { ...told, unknownCreate: false })
-  else if (ok and not(waitsOnACreate(s))) { ...told, unknownCreate: false, separate: false } else told
+  if (ok and saved and receiptClosesForm(s)) withoutForm(s.write, settledCreation(true, told))
+  else if (ok and not(waitsOnACreate(s))) settledCreation(saved, told) else told
 ```
 
 ### "Create a separate event" is offered only beside a create in doubt
@@ -691,6 +719,7 @@ pure def restart(s: Editor): Editor =
     ...s, write: w, separate: false, confirming: NoConfirm,
     receipts: if (s.receipts.status == R::Loading) R::answer(s.receipts, false) else s.receipts,
     unknownCreate: s.unknownCreate or (flying and s.kind == Create),
+    creationOrigin: if (flying and s.kind == Create) sentForm(s) else creationOrigin(s),
     latched: if (flying and s.kind != Create and s.kind != CreateReminder and s.kind != UpdateReminder and s.kind != RescheduleReminder) s.latched.union(Set(s.writing)) else s.latched,
   }
   val draft = if (s.draft.sync == D::Saving) D::keepMine(s.draft) else s.draft
@@ -730,9 +759,11 @@ pure def discard(s: Editor): Editor = withoutForm(s.write, s)
 
 ### When the phone cannot keep the draft, a banner says so and Retry keeps it again
 
-A draft too large for the phone's store is one it cannot keep; a kept
-draft the phone can no longer read opens as a blank form, never as a
-crash.
+The phone can refuse a draft too large for its store. When a new form
+can open over an unreadable slot it starts blank. An offered draft whose
+fields cannot be read stays closed. Retry and Keep mine write the fields still shown on this owner's
+form. Until the phone keeps those fields the form stays open with a
+failure banner. A changed form or account cannot accept a late success.
 
 ```quint
 pure def canKeepFailed(s: Editor): bool = s.shown and s.banner == NoBanner and s.draft.sync != D::Saving
@@ -750,6 +781,12 @@ pure def draftKept(s: Editor): Editor = { ...s, banner: NoBanner, kept: true }
 
 ### When another copy replaced the kept draft, the owner keeps theirs or takes the other
 
+A change to another owner's slot never interrupts this form. If the
+owner confirms a replacement from an earlier build or another form,
+Calendar keeps the chosen fields under this form's number before it
+closes the question. If the replacement cannot be kept, the choice stays
+open.
+
 ```quint
 pure def canReplacedElsewhere(s: Editor): bool = s.shown and s.kept and s.banner == NoBanner and s.draft.sync != D::Saving
 
@@ -757,7 +794,7 @@ pure def replacedElsewhere(s: Editor): Editor = { ...s, banner: Conflict, confir
 
 pure def canKeepMyDraft(s: Editor): bool = s.banner == Conflict
 
-pure def keepMyDraft(s: Editor): Composed = { state: { ...s, banner: NoBanner, confirming: NoConfirm }, out: List(KeepDraft) }
+pure def keepMyDraft(s: Editor): Composed = { state: keepFailed(s), out: List(KeepDraft) }
 
 pure def canTakeOtherDraft(s: Editor): bool = s.banner == Conflict and s.confirming == ConfirmReplace
 
@@ -827,7 +864,8 @@ pure def stepKeptEditsAreLostOnlyByChoice(before: Editor, via: str, after: Edito
     implies (via == "discard" or via == "handOff" or via == "written" or via == "receiptsChecked"
       or (via == "receiptRetired" and receiptClosesForm(before) and after.receipts.status == R::Loaded and not(after.unknownCreate)) or via == "eventMissing" or via == "ownerChanged")
 pure def lawRetiringAnUnsavedReceiptKeepsTheForm(s: Editor, ticket: int, ok: bool, saved: bool): bool =
-  (not(ok) or not(saved)) implies receiptRetired(s, ticket, ok, saved).form == s.form
+  (not(ok) or not(saved)) implies (receiptRetired(s, ticket, ok, saved).form == s.form
+    and receiptRetired(s, ticket, ok, saved).parked == s.parked)
 ```
 
 ### Cancel, Back, a hidden page, a locked screen or leaving Calendar closes the form and its confirmations; the slot keeps the edits
@@ -905,7 +943,8 @@ pure def resetSlot(s: Editor, development: bool): Composed = { state: s, out: Li
 
 pure def canSlotReset(s: Editor, ok: bool): bool = s.unreadable
 
-pure def slotReset(s: Editor, ok: bool): Editor = { ...s, unreadable: not(ok) }
+pure def slotReset(s: Editor, ok: bool): Editor =
+  if (ok) { ...s, unreadable: false, parked: s.parked.select(recorded => recorded.owner != s.owner) } else s
 
 pure def alwaysAnUnreadableSlotIsNeverWritten(s: Editor): bool = s.unreadable implies not(s.kept)
 
@@ -923,6 +962,12 @@ The shell keeps each owner's draft in that owner's own slot, so the edits
 are offered back when that owner signs in again. A write in flight ends
 first.
 
+At startup the view has no confirmed owner. Its initial value cannot sign
+out a returning owner. Until the account is known, Calendar neither offers
+nor replaces the stored draft. A timeout leaves its restore record intact
+for the next account check. A confirmed sign-out selects the signed-out
+slot.
+
 The phone verifies the owner index before using a slot. A missing index
 does not make an existing draft or hidden calendar list available for
 reassignment. When the index is unreadable or the phone cannot confirm a
@@ -932,7 +977,63 @@ replace or reset a saved draft during that visit.
 ```quint
 pure def canOwnerChanged(s: Editor, owner: int): bool = owner != s.owner and owner >= 0 and not(inFlight(s))
 
-pure def ownerChanged(s: Editor, owner: int): Editor = { ...withoutForm(s.write, s), owner: owner, unreadable: false }
+pure def draftRecord(s: Editor): ParkedDraft = {
+  owner: s.owner, draftId: s.draftId, form: s.form, target: s.target, titled: s.titled, allDay: s.allDay,
+  repeats: s.repeats, scope: s.scope, extras: s.extras, draft: s.draft,
+}
+
+pure def parksDraft(s: Editor): bool =
+  s.form != NoForm and s.kept and D::unsaved(s.draft) and (s.draft.sync != D::Saving or receiptClosesForm(s))
+
+pure def ownerChanged(s: Editor, owner: int): Editor =
+  val record = draftRecord(s)
+  val parked = if (parksDraft(s)) s.parked.select(recorded => recorded.owner != s.owner).append({ ...record, draft: D::interrupt(s.draft) }) else s.parked
+  { ...withoutForm(s.write, s), creationOrigin: creationOrigin(s), parked: parked, owner: owner, unreadable: false }
+
+pure def lawOwnerSwitchKeepsTheDraftRecord(s: Editor, owner: int): bool =
+  val after = ownerChanged(s, owner)
+  val held = after.parked.nthOr(after.parked.length() - 1, draftRecord(initial))
+  parksDraft(s) implies (held.owner == s.owner and held.draftId == s.draftId and held.form == s.form and held.draft == D::interrupt(s.draft))
+```
+
+### The returning owner's kept form is offered once, only over the fields it belongs to
+
+Each new form gets a number kept with its fields. Earlier builds used
+no number, read as zero. The editor keeps only the form number, target,
+flags and edit counters for each inactive owner. Names, dates, times,
+addresses and notes stay in that owner's slot. A pending save keeps its
+normal receipt and read-back rules. Changing accounts never replays it.
+
+A returning owner can open no new form over a waiting draft. Calendar
+offers the matching draft from its own slot and consumes the waiting
+record. A save, discard or handoff then leaves no older offer to revive.
+A missing, unreadable or replaced slot is protected from overwrites.
+
+```quint
+pure def returningDraft(s: Editor): ParkedDraft =
+  s.parked.select(recorded => recorded.owner == s.owner).nthOr(0, draftRecord(initial))
+
+pure def canOfferDraft(s: Editor, owner: int, day: int, start: int, end: int): bool =
+  val recorded = returningDraft(s)
+  owner == s.owner and s.form == NoForm and not(inFlight(s)) and not(s.unreadable)
+    and s.parked.select(d => d.owner == owner).length() == 1 and recorded.owner == owner
+    and recorded.draftId >= 0 and recorded.draftId <= s.issuedDraft and recorded.form != NoForm and end > start
+    and (if (recorded.form == NewEvent) recorded.target == 0 else recorded.target > 0)
+    and recorded.draft.base >= 0 and D::unsaved(recorded.draft) and recorded.draft.sync != D::Saving
+    and (D::canChoose(recorded.draft) implies recorded.form == EditEvent)
+
+pure def offerDraft(s: Editor, owner: int, day: int, start: int, end: int): Editor =
+  val recorded = returningDraft(s)
+  { ...s, parked: s.parked.select(d => d.owner != owner), draftId: recorded.draftId,
+    form: recorded.form, shown: false, target: recorded.target, day: day, revision: recorded.draft.base,
+    titled: recorded.titled, allDay: recorded.allDay, start: start, end: end, repeats: recorded.repeats,
+    scope: recorded.scope, extras: recorded.extras, draft: recorded.draft, kept: true, banner: Available,
+    confirming: NoConfirm, separate: false }
+
+pure def lawOfferingADraftKeepsWriteHistory(s: Editor, owner: int, day: int, start: int, end: int): bool =
+  val offered = offerDraft(s, owner, day, start, end)
+  offered.write == s.write and offered.receipts == s.receipts and offered.unknownCreate == s.unknownCreate
+    and offered.latched.subseteq(s.latched) and s.latched.subseteq(offered.latched)
 ```
 
 ### A draft can be set aside when another owner signs in

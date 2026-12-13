@@ -342,10 +342,53 @@ owner comes back. While no owner is verified, new text can wait in this
 editor until it closes. It is never admitted to a signed-in draft. Older
 slots whose authority was not recorded stay sealed.
 
+When the phone turns, the separate Assistant can keep plain unsent
+text in the same unlocked task. The replacement editor takes the text
+once, only for the exact live session and the same local and resident
+conversation. It starts a new editor visit. An unverified draft may
+return only to that task's unverified editor. Signing in discards it.
+No draft text goes into Android's saved activity state. A send in
+progress, attachment, quote, edit or microphone session cannot move
+with the draft.
+
+If Core restarts while the separate Assistant is visible and unlocked,
+plain unsent text can wait in memory outside the editor. The signed
+broker must confirm the same owner, account visit and resident agent.
+The same local thread and resident conversation must still be selected.
+A blank new chat matches only a blank new chat. Sending its restored
+text starts a fresh conversation, even if another app has since posted
+a message. The cursor returns at the end of the restored text. Editor
+callbacks from the previous visit no longer apply. A changed epoch retires
+the previous session even when the text can be restored. Leaving the
+screen, editing while disconnected or losing the visit discards the
+waiting text. Recovery never starts a send, reopens a pending edit or
+restores a quote, attachment or microphone session.
+
 ```quint
 pure def canSwitchOwner(c: Composer, owner: int): bool = owner != c.binding.owner
 
 pure def switchOwner(c: Composer, owner: int): Composer = rest({ owner: owner, conversation: 0 }, c)
+
+pure def plainEditor(c: Composer): bool =
+  c.away == Free and not(c.unsettled) and c.editor == { ...blankMessage, text: true }
+
+pure def rotatePlainText(c: Composer, target: Binding, sameSession: bool, unlocked: bool, empty: bool): bool =
+  c.binding == target and sameSession and unlocked and empty and plainEditor(c)
+
+pure def lawRotationNeverPromotesAScratchDraft(c: Composer, owner: int, conversation: int, sameSession: bool, unlocked: bool, empty: bool): bool =
+  rotatePlainText(c, { owner: owner, conversation: conversation }, sameSession, unlocked, empty) implies (
+    sameSession and unlocked and empty and c.binding.owner == owner and c.binding.conversation == conversation
+      and (c.binding.owner == 0 implies owner == 0) and c.away == Free and c.editor.text
+      and attachments(c.editor) == 0 and c.editor.editing == 0 and c.editor.quote == 0)
+
+pure def recoverPlainText(c: Composer, target: Binding, sameVisit: bool, visible: bool, untouched: bool): bool =
+  c.binding.owner > 0 and c.binding == target and sameVisit and visible and untouched and plainEditor(c)
+
+pure def lawRecoveryCannotCrossVisitsOrMoveAttachments(c: Composer, owner: int, conversation: int, sameVisit: bool, visible: bool, untouched: bool): bool =
+  recoverPlainText(c, { owner: owner, conversation: conversation }, sameVisit, visible, untouched) implies (
+    c.binding.owner == owner and owner > 0 and sameVisit and visible and untouched
+      and conversation == c.binding.conversation and c.away == Free
+      and attachments(c.editor) == 0 and c.editor.quote == 0 and c.editor.editing == 0)
 ```
 
 ### A send in hand never outlives the slot it was held in
@@ -820,8 +863,27 @@ pure def unquote(c: Composer): Composer = { ...c, editor: { ...c.editor, quote: 
 Nothing handed over is sent by the area that handed it, and it never
 replaces what the owner already typed.
 
+An explicit Android share that starts Assistant may wait unopened for
+the first verified session. It expires after three seconds. While the
+same unlocked screen is in front, a verified empty conversation editor
+can take it once. Editing and clearing the field, changing the account
+or conversation, or leaving the screen cancels the handover. An image
+read checks the visit again before attaching. If the connection takes
+too long, Assistant asks the owner to reconnect and share again. An
+unverified open editor cannot pass its contents along with a share.
+
 ```quint
 pure def canHandOver(c: Composer): bool = c.slot == Open and c.away == Free and not(c.editor.text)
+
+pure def androidShareReady(c: Composer, ageMs: int, sameVisit: bool, untouched: bool, unlocked: bool): bool =
+  canHandOver(c) and c.binding.owner > 0 and sameVisit and untouched and unlocked
+    and ageMs >= 0 and ageMs < 3000 and c.editor == blankMessage
+
+pure def lawAndroidShareRequiresTheOriginalEmptyEditor(c: Composer, ageMs: int, sameVisit: bool, untouched: bool, unlocked: bool): bool =
+  androidShareReady(c, ageMs, sameVisit, untouched, unlocked) implies (
+    c.binding.owner > 0 and c.away == Free and not(c.editor.text) and attachments(c.editor) == 0
+      and c.editor.quote == 0 and c.editor.editing == 0 and sameVisit and untouched and unlocked
+      and ageMs >= 0 and ageMs < 3000)
 
 pure def handOver(c: Composer): Composer = { ...c, draft: D::edit(c.draft), editor: { ...c.editor, text: true }, long: false }
 

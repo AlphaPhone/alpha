@@ -78,6 +78,7 @@ function createSettingsState() {
       appearance: "light", // system | light | dark
       brightness: 74,
       legibleText: false,
+      peakHz: 60,
       notice: null,
     },
     notifications: {
@@ -132,6 +133,7 @@ function createSettingsState() {
       notes: "Improves on-device Gemma 4 startup, Wallet NFC tap reliability, and offline calendar sync.",
     },
     privacy: {
+      rebootHours: 0,
       permissions: [
         { id: "camera", label: "Camera", status: "Allowed" },
         { id: "mic", label: "Microphone", status: "Allowed" },
@@ -1411,6 +1413,9 @@ const NATIVE_PAGES = {
   Top: "Alpha OS", LocalAI: "Local AI", Summaries: "Notifications", Play: "Sandboxed Play", Linux: "Linux Terminal",
 };
 
+const devicePreferenceStory = 'spec/app/settings/preferences.md, "Story: Check which device settings took effect"';
+const rebootChoices = [0, 12, 18, 24, 72];
+
 const localPiiStory = 'spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"';
 
 function localPiiState(S) {
@@ -1498,7 +1503,38 @@ function renderNativeSettings(S, ctx) {
   } else if (page === "Account" || page === "Passwords") {
     body = renderSettingsSubPage(S, ctx);
   } else if (page === "DevicePrivacy") {
+    const limit = S.scenario === "display-60" ? 60 : 90;
+    const peak = S.scenario === "device-unconfirmed" ? null : Math.min(sys.display.peakHz, limit);
+    const hours = sys.privacy.rebootHours;
+    const displayRows = [ui.listRow({
+      title: "Smooth display", id: "os-peak",
+      detail: limit < 90 ? `This display reports up to ${limit} Hz.`
+        : peak === null ? `Peak setting unavailable. This display supports up to ${limit} Hz.`
+        : `Peak refresh rate set to ${peak} Hz`,
+      trailing: ui.switchEl({
+        checked: peak !== null && peak >= 90, disabled: limit < 90, ariaLabel: "Smooth display",
+        id: "os-smooth", act: "os-smooth",
+        attrs: { "data-story": devicePreferenceStory, "data-quint": "requestedPeak" },
+      }),
+    })];
+    if (S.scenario === "display-access") displayRows.unshift(ui.listRow({
+      title: "Modify system settings", id: "os-display-access", act: "os-smooth", trailing: ui.icon("external"),
+      attrs: { "data-story": devicePreferenceStory, "data-quint": "requestedPeak" },
+    }));
     body = ui.listGroup({ id: "os-local-pii", heading: "Privacy", rows: localPiiRows(S) })
+      + ui.listGroup({ id: "os-display", heading: "Display", rows: displayRows })
+      + ui.listGroup({ id: "os-reboot", heading: "Auto-reboot", rows: [
+        ui.listRow({
+          title: "Inactivity reboot timer", id: "os-reboot-status", trailing: hours ? "Saved" : "Off",
+          detail: "Preference only. This build does not restart your phone after inactivity.",
+        }),
+        ...rebootChoices.map(value => ui.listRow({
+          title: value ? `${value} hours` : "Off", selected: value === hours,
+          id: `os-reboot-${value}`, act: "os-reboot", trailing: value === hours ? ui.icon("check") : "",
+          attrs: { "aria-pressed": String(value === hours), "data-hours": value,
+            "data-story": devicePreferenceStory, "data-quint": "rebootPreferenceSaved" },
+        })),
+      ] })
       + renderSettingsSubPage({ ...S, sys: { ...sys, page: "Privacy" } }, ctx);
   } else {
     body = ui.banner({ text: page === "ProviderKeys" ? "Manage provider access on your phone. This prototype collects no keys."
@@ -1596,6 +1632,9 @@ P.registerDomain("settings-account", {
       Object.assign(S.account.billing, { plan: null, creditsUsd: "0.00", invoices: [] });
       ctx.navTo("Settings", { settingsPage: "Account", accountTab: "billing" });
     },
+    "display-60": (_S, ctx) => ctx.navTo("Settings", { settingsPage: "DevicePrivacy" }),
+    "display-access": (_S, ctx) => ctx.navTo("Settings", { settingsPage: "DevicePrivacy" }),
+    "device-unconfirmed": (_S, ctx) => ctx.navTo("Settings", { settingsPage: "DevicePrivacy" }),
     "pii-retry": (S, ctx) => {
       if (!P.nativeSuite) return;
       S.account.records.agentState = "Ready";
@@ -1802,6 +1841,20 @@ P.registerDomain("settings-account", {
     "acct-sheet-open": (S) => { S.account.sheetOpen = true; },
     "acct-sheet-close": (S) => { closeBillingReview(S.account.billing); S.account.sheetOpen = false; },
 
+    "os-smooth": (S, _el, ctx) => {
+      if (S.scenario === "display-60") return;
+      if (S.scenario === "display-access") return ctx.showToast("Allow Modify system settings to adjust display refresh rate.");
+      if (S.scenario === "device-unconfirmed") return ctx.showToast("Could not confirm the display refresh rate.");
+      S.sys.display.peakHz = S.sys.display.peakHz >= 90 ? 60 : 90;
+    },
+    "os-reboot": (S, el, ctx) => {
+      const hours = Number(el.dataset.hours);
+      if (!rebootChoices.includes(hours)) return;
+      if (S.scenario === "device-unconfirmed" && S.sys.privacy.rebootHours !== hours) {
+        return ctx.showToast("Could not confirm the saved reboot preference.");
+      }
+      S.sys.privacy.rebootHours = hours;
+    },
     "os-pii": (S, el) => {
       const { owner, offline, saved } = localPiiState(S);
       if (owner && (offline || !saved?.pending)) {

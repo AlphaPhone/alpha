@@ -4,7 +4,7 @@
 import { expect, test, vi } from "vitest";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "../src/commands/pixel-native-suite.ts";
 import { isSerial } from "../src/commands/qa/device-adb.ts";
-import { hostResult, initialBlocker, liveJourneys, liveWindow, lockedOverlayResult, nativeHostAtRest, NATIVE_CRITERIA, NATIVE_DOCK_HOSTS, overlayState, parseLiveWindow, replyAfterPrompt, stableReply, transcriptFrame, voiceControl } from "../src/commands/qa/native.ts";
+import { hostResult, initialBlocker, liveDraft, liveJourneys, liveWindow, lockedOverlayResult, nativeHostAtRest, NATIVE_CRITERIA, NATIVE_DOCK_HOSTS, overlayState, parseLiveWindow, replyAfterPrompt, stableReply, transcriptFrame, voiceControl } from "../src/commands/qa/native.ts";
 import { runOverlayLab } from "../src/commands/alpha-next-overlay-lab.ts";
 
 const flags = { serial: "emulator-5630", avd: "alpha_disposable_36", dryRun: false };
@@ -751,6 +751,57 @@ async function nativeRun(id: string, answer: (command: string) => string) {
   }
 }
 
+// spec/app/assistant/dock.md, "Story: Keep the app's screen while Ask Alpha rests"
+test("cold launch failures keep their cause separate from the keyboard verdict", async () => {
+  const prefix = "ai.alphacompute.native.";
+  const checks: string[] = [];
+  const starts: string[] = [];
+  let app = "";
+  const result = await nativeRun("keyboard-closed-on-launch", command => {
+    if (command.startsWith("pm list packages ")) return "package:" + command.split(" ").at(-1);
+    if (command.startsWith("am force-stop ")) { app = command.split(" ").at(-1) ?? ""; return ""; }
+    if (command.startsWith("am start -W ")) {
+      starts.push(app);
+      if (app === prefix + "camera") return "Status: timeout\nWaitTime: 10010\nComplete";
+      if (app === prefix + "reminders") return "Error: private details";
+      if (app === prefix + "messages") throw new Error("private shell output");
+      return "Status: ok";
+    }
+    if (command.includes("mCurrentFocus")) return "mCurrentFocus=Window{aa u0 " +
+      (app === prefix + "files" ? "private.other" : app) + "/.Activity}";
+    if (command.includes("mInputShown")) {
+      checks.push(app);
+      return "mInputShown=" + String(app === prefix + "calendar");
+    }
+    if (command === "input tap 40 4" || command === "input keyevent KEYCODE_HOME" || command === "dumpsys window windows") return "";
+    throw new Error("Unexpected command " + command);
+  });
+  expect(result.verdict).toBe("fail");
+  expect(result.evidence).toContain("camera launch timed out in Android after 10010 ms");
+  expect(result.evidence).toContain("reminders launch rejected by Android");
+  expect(result.evidence).toContain("messages launch command failed");
+  expect(result.evidence).toContain("files did not gain focus");
+  expect(result.evidence).toContain("keyboard opened with " + prefix + "calendar");
+  expect(result.evidence).not.toContain("private");
+  expect(starts).toEqual(PIXEL_NATIVE_SUITE_ENTRIES.filter(entry => entry.launcherActivity).map(entry => entry.applicationId));
+  const failed = ["camera", "reminders", "messages", "files"].map(name => prefix + name);
+  expect(checks).toEqual(starts.filter(pkg => !failed.includes(pkg)));
+});
+
+test("a failed Calendar launch is a setup issue only when the package is absent", async () => {
+  const calendar = "ai.alphacompute.native.calendar";
+  for (const present of [true, false]) {
+    const result = await nativeRun("calendar-dock-and-back", command => {
+      if (command === "input tap 40 4") return "";
+      if (command.startsWith("am start -W ")) return present ? "Status: timeout" : "Error: missing package";
+      if (command === "pm list packages " + calendar) return present ? "package:" + calendar : "";
+      throw new Error("Unexpected command " + command);
+    });
+    expect(result.verdict).toBe(present ? "fail" : "needs-setup");
+    expect(result.evidence).toContain(present ? "launch timed out" : "not installed");
+  }
+});
+
 test("a Files provider without a launcher opens its own picker and a wrong foreground still fails", async () => {
   const google = "com.google.android.documentsui";
   for (const replacement of [false, true]) {
@@ -1017,6 +1068,21 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
     + liveField(firstLabel, number) + liveField("Recipient", recipient) + liveField("Message (optional)"));
   const before = liveStep("messages-draft", 0);
   expect(before.after(compact("", ""))).toBe(true);
+  const child = (name: string) => `<node class="android.view.View" bounds="[2,4][12,16]" text="" content-desc="${name}" enabled="true" clickable="false"/>`;
+  const editor = (content: string, value = "") => liveField("", value).replace("/>", ">" + content + "</node>");
+  const newConversation = (recipient: string) => liveUi("ai.alphacompute.native.messages",
+    liveNode("New conversation") + liveNode("Cancel") + compose + editor(child("Phone number"))
+      + recipient + editor(child("Message (optional)")));
+  const name = child("Recipient");
+  expect(before.after(newConversation(editor(name)))).toBe(true);
+  expect(messages.after(newConversation(liveField("Recipient", "Alex")))).toBe(true);
+  expect(messages.after(newConversation(editor(name, "Alex")))).toBe(false);
+  for (const unrelated of [
+    editor("") + name, editor(container(false, name)), editor(name + name), editor(name + child("Phone number")),
+    editor(name.replace("[2,4][12,16]", "[3,4][11,16]")), editor(name.replace('clickable="false"', 'clickable="true"')),
+    editor(name.replace('enabled="true"', 'enabled="false"')), editor(name.replace('enabled="true"', 'enabled="true" password="true"')),
+    editor(liveNode("Recipient")), editor(liveNode("", 'content-desc="Recipient" clickable="false"')),
+  ]) expect(before.after(newConversation(unrelated))).toBe(false);
   expect(() => before.after(compact("", "Saved"))).toThrow(/already contains text/);
   expect(messages.after(compact("", "Alex"))).toBe(true);
   expect(messages.after(compact("Alex", ""))).toBe(false);
@@ -1073,11 +1139,51 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   expect(draftDate.after(timeline("Wednesday, December 2, 2026"))).toBe(false);
   expect(draftDate.after(liveUi(calendar, emptyDraft + selected("Wednesday, December 2, 2026")))).toBe(true);
   expect(draftDate.after(liveUi(calendar, emptyDraft + selected("Thursday, December 3, 2026")))).toBe(false);
-  const photoScene = (timer: string) => liveUi("ai.alphacompute.native.camera", liveNode("Take photo") + liveNode("Switch camera")
-    + liveNode("Video") + liveNode("", 'content-desc="Timer: ' + timer + '"'));
+  const cameraButton = (label: string, enabled = true) => liveNode("",
+    'content-desc="' + label + '" enabled="' + String(enabled) + '" clickable="true"', "Button");
+  const shutter = cameraButton("Take photo");
+  const video = '<node class="android.view.View" content-desc="Video" clickable="true" enabled="true" bounds="[4,4][64,42]">'
+    + liveNode("Video", 'enabled="true" clickable="false"') + "</node>";
+  const cameraView = (controls: string) => liveUi("ai.alphacompute.native.camera", controls);
+  const photoScene = (setting: string, dual = true) => cameraView(shutter + video + (dual ? cameraButton("Switch camera") : "")
+    + (setting === "Off" ? cameraButton("Timer: Off")
+      : '<node class="android.widget.Button" content-desc="Timer: ' + setting + '" enabled="true" clickable="true" bounds="[1,2][80,34]">'
+        + liveNode(setting, 'enabled="true" clickable="false"') + "</node>"));
+  const timerCaption = (value: string) => '<node class="android.view.View" enabled="true" clickable="true" bounds="[1,2][80,34]">'
+    + '<node class="android.view.View" content-desc="Timer: 3s" enabled="true" clickable="false" bounds="[2,4][78,32]"/>'
+    + liveNode(value, 'enabled="true" clickable="false"') + liveNode("", 'enabled="true" clickable="false"', "Button") + "</node>";
+  const status = liveNode("Timer: 3s", 'enabled="true" clickable="false"');
+  const afterPress = (controls: string) => liveStep("camera-timer", 1).after(cameraView(shutter + video + controls));
+  expect(afterPress(timerCaption("3s") + status)).toBe(true);
+  expect(afterPress(timerCaption("3s"))).toBe(true);
+  expect(afterPress(timerCaption("10s") + status)).toBe(false);
+  expect(afterPress(status)).toBe(false);
+  expect(afterPress(timerCaption("3s") + cameraButton("Timer: 3s"))).toBe(false);
   expect(liveStep("camera-timer", 1).after(photoScene("3s"))).toBe(true);
   expect(liveStep("camera-timer", 1).after(photoScene("Off"))).toBe(false);
   expect(liveStep("camera-timer", 3).after(photoScene("Off"))).toBe(true);
+  const preview = liveJourneys.find((entry) => entry.id === "live-camera-preview");
+  const timer = liveJourneys.find((entry) => entry.id === "live-camera-timer");
+  expect(preview?.initial(photoScene("Off"))).toBe(true);
+  expect(preview?.initial(photoScene("Off", false))).toBe(false);
+  expect(liveStep("camera-preview").reply.test("Camera photo mode\nVisible controls include Video, Timer: Off.")).toBe(false);
+  expect(liveStep("camera-preview").after(photoScene("Off", false))).toBe(false);
+  expect(timer?.initial(photoScene("Off", false))).toBe(true);
+  expect(timer?.initial(photoScene("3s", false))).toBe(false);
+  for (const [step, setting] of ["Off", "3s", "10s", "Off"].entries()) {
+    expect(liveStep("camera-timer", step).after(photoScene(setting, false))).toBe(true);
+  }
+  const off = cameraButton("Timer: Off");
+  for (const controls of [
+    video + off, shutter + off, shutter + video, cameraButton("Take photo", false) + video + off,
+    shutter + video + cameraButton("Timer: Off", false), shutter + video + liveNode("Timer: Off"),
+    shutter + video + off + liveNode("No camera hardware detected on this device"),
+    ...["Cancel timer", "Cancel capture", "Start recording", "Stop recording", "Dismiss detected code"].map((label) =>
+      shutter + video + off + cameraButton(label)),
+  ]) {
+    expect(timer?.initial(cameraView(controls))).toBe(false);
+    expect(liveStep("camera-timer", 3).after(cameraView(controls))).toBe(false);
+  }
   const closeTrash = liveStep("notes-trash", 2);
   const trashSheet = (top: number) => {
     const content = liveNode("Close recently deleted") + liveNode("No recently deleted notes.").replace("[2,4][12,16]", "[20,55][175,78]");
@@ -1143,11 +1249,42 @@ test('live journeys distinguish missing Files access and the opposite map style 
   expect(initialBlocker("Files", files(access))).toBeUndefined();
   expect(initialBlocker("Files", files(access + liveNode("Allow all files access")))).toContain("access screen");
   expect(initialBlocker("Files", files(liveNode("Files tools") + liveNode("Internal storage")))).toBeUndefined();
-  const map = (next: string, search = "") => liveUi("ai.alphacompute.native.maps",
-    liveField("Search", search) + liveNode("Zoom in") + liveNode("Zoom out") + liveNode(next));
+  const filled = liveStep("files-tools", -3);
+  const clear = liveNode("Clear filter") + liveNode("Close filter");
+  expect(filled.after(files(liveNode("Orchid") + clear))).toBe(false);
+  expect(filled.after(files(liveField("", "Orchid") + clear))).toBe(false);
+  expect(filled.after(files(liveField("Search files", "Orchid") + clear))).toBe(true);
+  const cleared = liveStep("files-tools", -2);
+  expect(cleared.after(files(liveNode("Search files") + liveField("") + liveNode("Close filter")))).toBe(false);
+  expect(cleared.after(files(liveField("Search files") + liveNode("Close filter")))).toBe(true);
+  const map = (next: string, search = "", { focused = false, named = true, clearable = false } = {}) =>
+    liveUi("ai.alphacompute.native.maps", liveNode(search, `content-desc="${named ? "Search" : ""}" enabled="true" focused="${focused}"`, "EditText")
+      + liveNode("Search") + liveNode("Zoom in") + liveNode("Zoom out") + liveNode(next) + (clearable ? liveNode("Clear search") : ""));
   expect(initialBlocker("Maps", map("Dark map"))).toContain("light style");
   expect(initialBlocker("Maps", map("Dark map", "Paris"))).toBeUndefined();
   expect(initialBlocker("Maps", map("Light map"))).toBeUndefined();
+  const readMap = liveStep("maps-style", 0);
+  expect(readMap.after(map("Light map"))).toBe(true);
+  expect(readMap.after(map("Light map", "", { focused: true }))).toBe(false);
+  expect(readMap.after(map("Light map", "", { named: false }))).toBe(false);
+  const query = liveStep("maps-style", -2);
+  expect(query.after(map("Light map", "Orchid"))).toBe(false);
+  expect(query.after(map("Light map", "Orchid", { clearable: true }))).toBe(true);
+
+  const hud = (pane: "phone" | "digest" | "collapsed", extra = "") => liveUi("ai.alphacompute.os.overlay",
+    liveNode("Phone Use - Idle") + liveNode("No active Phone Use lease") + liveNode("Close HUD")
+      + liveNode("", `content-desc="${pane === "collapsed" ? "Expand" : "Collapse"} HUD sheet" enabled="true" clickable="true"`, "Button")
+      + (pane === "collapsed" ? "" : liveNode("Phone Use", `enabled="true" clickable="${pane === "digest"}"`, "Button")
+        + liveNode("Digest", `enabled="true" clickable="${pane === "phone"}"`, "Button")
+        + (pane === "phone" ? liveNode("No active Phone Use session") : liveNode("Notification digest") + liveNode("Local filtering")))
+      + extra);
+  const digest = liveStep("hud-navigation", 2);
+  expect(digest.after(hud("digest", liveNode("Private note")))).toBe(true);
+  expect(digest.after(hud("digest", liveNode("Loading notifications")))).toBe(false);
+  expect(digest.after(hud("digest", liveNode("Stop")))).toBe(false);
+  expect(digest.after(hud("phone"))).toBe(false);
+  expect(digest.reply.test("Digest\n\nVisible controls include Phone Use, Collapse HUD sheet.\nPrivate note")).toBe(false);
+  expect(liveStep("hud-navigation", 3).after(hud("collapsed", liveNode("Digest")))).toBe(false);
 
   const searchReminders = liveJourneys.find((entry) => entry.id === "live-reminders-search");
   const overview = (source: string) => liveUi("ai.alphacompute.native.reminders", liveField("Search reminders") + source
@@ -1158,6 +1295,17 @@ test('live journeys distinguish missing Files access and the opposite map style 
   expect(searchReminders?.initial(overview(sourceButton("This device") + sourceButton("Alpha")))).toBe(false);
   expect(searchReminders?.initial(overview(liveNode("Alert source, This device")))).toBe(false);
 
+  const resting = (focused: boolean, enabled: boolean) => liveUi("ai.alphacompute.native.reminders",
+    liveNode("", `content-desc="Search reminders" enabled="true" focused="${focused}"`, "EditText")
+      + ["New reminder", "New list", "Today", "Scheduled", "0", "0", "0", "0", "0"].map((label) => liveNode(label)).join("")
+      + `<node bounds="[22,737][518,829]" enabled="${enabled}" clickable="true">`
+      + '<node class="android.widget.TextView" bounds="[110,767][482,799]" text="Reminders" clickable="false"/>'
+      + '<node class="android.widget.TextView" bounds="[482,772][493,795]" text="0" clickable="false"/></node>',
+    undefined, { window: { top: 1050, bottom: 1140, left: 0, right: 540 }, density: 1.375 });
+  const beforePress = liveStep("reminders-list", 0);
+  expect(beforePress.after(resting(false, true))).toBe(true);
+  expect(beforePress.after(resting(true, true))).toBe(false);
+  expect(beforePress.after(resting(false, false))).toBe(false);
   const list = liveStep("reminders-list", 2);
   const reminders = (text: string, extra = "") => liveUi("ai.alphacompute.native.reminders",
     liveNode("Reminders") + liveNode("Back") + liveNode("Sort and filter") + liveNode("All clear") + liveField("New reminder...", text) + extra);
@@ -1184,8 +1332,20 @@ test('live journeys distinguish missing Files access and the opposite map style 
   const aboveKeyboard = "Search reminders\n\nVisible controls include Search reminders, Open reminder in position 13, Open reminder in position 14, Open reminder in position 15.";
   expect(scrolled.reply.test(aboveKeyboard)).toBe(true);
   for (const hidden of [1, 12, 16, 17]) expect(scrolled.reply.test(aboveKeyboard + " Open reminder in position " + hidden)).toBe(false);
-  const saved = (notes: string) => liveUi("ai.alphacompute.native.reminders", liveNode("Edit reminder") + liveNode("Back")
-    + liveNode("Save") + liveField("Title", "Orchid bench 02") + liveField("Notes", notes));
+  const saved = (notes: string, rows = "", top = 804) => liveUi("ai.alphacompute.native.reminders", liveNode("Edit reminder") + liveNode("Back")
+    + liveNode("Save") + liveField("Title", "Orchid bench 02") + liveField("Notes", notes) + rows, undefined,
+    { window: { top, bottom: top + 100, left: 0, right: 540 }, density: 1.375 });
+  const priorityRow = '<node bounds="[22,735][518,815]" enabled="true" clickable="true">'
+    + '<node bounds="[22,735][518,815]" clickable="false" content-desc="Priority"/>'
+    + '<node bounds="[47,759][418,791]" clickable="false" text="Priority"/>'
+    + '<node bounds="[418,759][466,791]" clickable="false" text="None"/></node>';
+  const entered = liveStep("reminders-search", 2);
+  expect(entered.after(saved("Scratch note 02", priorityRow))).toBe(true);
+  expect(entered.after(saved("Scratch note 02", priorityRow, 803))).toBe(false);
+  expect(entered.after(saved("Scratch note 02", priorityRow + priorityRow))).toBe(false);
+  expect(entered.after(saved("Scratch note 02", priorityRow.replace('enabled="true"', 'enabled="false"')))).toBe(false);
+  expect(liveStep("reminders-search").after(saved("Scratch note 02", priorityRow.replace("None", "High") + liveNode("None")))).toBe(false);
+  expect(entered.after(saved("Scratch note 01", priorityRow))).toBe(false);
   expect(liveStep("reminders-search", 2).after(saved("Scratch note 01"))).toBe(false);
   const edit = liveStep("reminders-search", 3);
   const partial = "Edit reminder\n\nVisible controls include Date, Time, Title, Notes, Back, List";
@@ -1240,6 +1400,24 @@ test('live drafts wait for the owner and the exact new receipt (spec/app/assista
     expect(answer.observe(receipt, idleSheet)).toMatchObject({ description: "Minimize chat" });
     expect(() => answer.observe(review, active)).toThrow("Unexpected review");
   }
+});
+
+test('the Assistant journey types Runtime consistently and still requires an exact focused draft (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+  const close = liveStep("assistant-draft", 2);
+  const draft = (text: string, focused = true) => liveUi(core, liveNode("Ask Alpha sheet")
+    + liveNode(text, 'content-desc="Message Alpha" enabled="true" focused="' + focused + '"', "EditText")
+    + liveNode("", 'content-desc="Send" enabled="true" clickable="true" resource-id="' + core + ':id/alpha_overlay_send"', "ImageButton"));
+  expect(close.prompt).toBe("Press Close Runtime status");
+  const typed = draft(close.prompt);
+  expect(liveDraft(typed, close.prompt, close.prompt)).toBe(typed);
+  expect(liveDraft(draft("Press Close runtime status"), close.prompt, close.prompt)).toBeUndefined();
+  expect(liveDraft(draft(close.prompt, false), close.prompt, close.prompt)).toBeUndefined();
+  const fill = liveStep("assistant-draft", 3);
+  expect(liveDraft(draft(fill.prompt.replace("Morning", "morning")), fill.prompt, fill.prompt)).toBeUndefined();
+  const reply = stableReply(close);
+  const done = liveAnswer(liveNode(close.prompt) + liveNode("Done."));
+  expect(reply.observe(done, idleSheet)).toBeUndefined();
+  expect(reply.observe(done, idleSheet)).toBeDefined();
 });
 
 test('live replies settle only on repeated idle answers and keep private drafts withheld (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
@@ -1447,7 +1625,8 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(privateReply.observe(receipt, idleSheet)).toBeUndefined();
   expect(privateReply.observe(receipt, idleSheet)).toBeDefined();
   const address = liveStep("browser-address", 2);
-  const filled = stableReply(address);
+  const privateValues = new Set<string>();
+  const filled = stableReply(address, privateValues);
   const done = (prompt: string) => liveAnswer(liveNode(prompt) + liveNode("Done."));
   expect(() => filled.observe(done(address.prompt), idleSheet)).toThrow("echoed");
   expect(filled.observe(done("Press Edit address"), idleSheet)).toBeUndefined();
@@ -1458,8 +1637,30 @@ test('live replies settle only on repeated idle answers and keep private drafts 
     + liveField("", value) + liveNode("Cancel editing") + liveNode("Clear address"));
   expect(address.after(browser("orchid.invalid"))).toBe(true);
   expect(address.after(browser("other.invalid"))).toBe(false);
-  const readAddress = liveStep("browser-address", 3).reply;
+  const followUp = liveStep("browser-address", 3);
+  const readAddress = followUp.reply;
+  const readingAgain = stableReply(followUp, privateValues);
+  const summary = liveNode(followUp.prompt) + liveNode("Edit address&#10;Visible controls include Clear address, Cancel editing, Address.");
+  const leaked = liveAnswer(liveNode("Prior reply", 'content-desc="Found orchid.invalid"') + summary);
+  expect(() => readingAgain.checked(leaked)).toThrow("echoed");
+  expect(() => readingAgain.observe(leaked, idleSheet)).toThrow("echoed");
+  expect(readingAgain.observe(liveAnswer(summary), idleSheet)).toBeUndefined();
+  expect(readingAgain.observe(liveAnswer(summary), idleSheet)).toBeDefined();
   expect(readAddress.test("Edit address\nVisible controls include Clear address, Cancel editing, Address.")).toBe(true);
   expect(readAddress.test("Edit address\nVisible controls include Clear address, Cancel editing.")).toBe(false);
   expect(readAddress.test("Edit address\nVisible controls include Address, Clear address, Cancel editing. orchid.invalid")).toBe(false);
+  const library = (...visible: string[]) => liveUi("ai.alphacompute.native.browser",
+    ["Back to page", "Bookmarks", "History", "Downloads", ...visible].map((text) => liveNode(text)).join(""));
+  const bookmarks = liveStep("browser-library", 2);
+  const history = liveStep("browser-library", 4);
+  expect(bookmarks.after(library("No bookmarks"))).toBe(true);
+  expect(history.after(library("No bookmarks"))).toBe(false);
+  expect(history.after(library("No history", "Clear history"))).toBe(true);
+  for (const other of ["No bookmarks", "Retry", "Reset browser data", "Remove from history", "Remove bookmark"]) {
+    const covered = library("No history", "Clear history", other);
+    expect(bookmarks.after(covered)).toBe(false);
+    expect(history.after(covered)).toBe(false);
+  }
+  expect(history.reply.test("History\nVisible controls include Back to page, Bookmarks, History, Clear history.")).toBe(false);
+  expect(history.reply.test("Bookmarks\nVisible controls include Back to page, Bookmarks, History.")).toBe(false);
 });
