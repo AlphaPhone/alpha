@@ -489,7 +489,29 @@ chooses it where it names no message; the agent's list is read first when
 it has not named that conversation yet, so a conversation a scheduled
 prompt just wrote in can open.
 
+The separate Assistant reads the signed-in owner's list and the requested
+page without sending a message. The conversation must occur once in the
+list. If the notice names a message, it must occur once in the page. An
+account change, a newer request, leaving the screen or a changed composer
+retires the read. A draft may stay on the same chat. Opening a different
+chat waits for the owner to clear the composer.
+
+The page may differ from the history kept on the phone. Editing and
+resending from that page starts a separate conversation using only earlier
+turns from the displayed history. It leaves the original history intact.
+Removing the edit mark keeps the text, as in the
+[composer](./composer.md).
+
 ```quint
+pure def noticePageReady(sameVisit: bool, ready: bool, choices: int, named: bool, matches: int): bool =
+  sameVisit and ready and choices == 1 and (not(named) or matches == 1)
+
+pure def lawAStaleNoticeReadNeverTakesOver(ready: bool, choices: int, named: bool, matches: int): bool =
+  not(noticePageReady(false, ready, choices, named, matches))
+
+pure def lawANamedMessageMustBeUnambiguous(sameVisit: bool, ready: bool, choices: int, matches: int): bool =
+  noticePageReady(sameVisit, ready, choices, true, matches) implies (choices == 1 and matches == 1)
+
 pure def canOpenHit(c: Chats, conversation: int, message: int, replying: bool, holding: bool): bool =
   not(making(c)) and listedHas(conversation, c) and message >= 1
     and (conversation == c.chosen or (not(replying) and not(holding)))

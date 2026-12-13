@@ -630,9 +630,10 @@ class AssistantOgParityTest {
 
         store.cancelEditing()
         assertNull(store.uiState.value.editingTurn)
-        assertEquals("", store.uiState.value.composerText)
+        assertEquals("Tell me more", store.uiState.value.composerText)
         assertTrue(store.uiState.value.attachedScreenshots.isEmpty())
 
+        store.updateComposer("")
         store.startEditingTurn(turnToEdit.id)
         store.updateComposer("Edited follow-up question")
         store.submitPrompt()
