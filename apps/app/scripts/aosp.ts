@@ -15,7 +15,7 @@ import {
   prepareProductContribution, readNativeLibraries, renderOverlay, requireClockProduct, signRelease, signReleaseRequest, stageLauncher, stageListener, validateDescriptor, verifyDeviceSource, verifyImage, verifySecureCameraSource,
   verifySource, writeImageCapability, writeImageProvisioningOverlay, writeLauncherAccess, writeReleaseRecord, writeSecureCameraOverlay,
 } from "@elizaos/os";
-import { NATIVE_CAMERA_PACKAGE, checkPlatformModule, renderNativeSecureCameraOverlay, type CheckedPlatformModule } from "@repo/cli";
+import { NATIVE_CAMERA_PACKAGE, checkPlatformModule, renderNativeSecureCameraOverlay, resolveAapt2Path, type CheckedPlatformModule } from "@repo/cli";
 import { Data, Effect, Schema } from "effect";
 import headlessRuntime from "../aosp/headless-runtime.json" with { type: "json" };
 import keyManifest from "../aosp/signing/alpha-key-manifest.json" with { type: "json" };
@@ -916,6 +916,7 @@ async function verifyPixelSigningUpdater(archive: string) {
 
 const signInputCheck = (argv: readonly string[]) => Effect.gen(function* () {
   const [archive = ""] = yield* attempt(() => required(flags(argv, { valued: ["target-files"] }), "target-files"));
+  yield* verifyArchiveInputDefaults(archive, resolveAapt2Path() ?? "aapt2");
   return yield* Effect.tryPromise({ try: () => verifyPixelSigningUpdater(archive), catch: cause => new InputUnreadable({ message: String(cause) }) });
 });
 
@@ -3094,32 +3095,36 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
   }
 });
 
-const pilotInputCheck = (argv: readonly string[]) => Effect.gen(function* () {
-  const found = yield* attempt(() => flags(argv, { valued: ["target-files", "aapt2"] }));
-  const archive = found.values["target-files"];
-  if (!archive) return yield* new UsageError({ message: "pilot-input-check needs --target-files FILE" });
-  const work = yield* attempt(() => mkdtempSync(join(tmpdir(), "alpha-pilot-input-")));
-  return yield* Effect.ensuring(Effect.gen(function* () {
+const verifyArchiveInputDefaults = (archive: string, aapt2: string) => Effect.gen(function* () {
+  const work = yield* attempt(() => mkdtempSync(join(tmpdir(), "alpha-pixel-input-")));
+  yield* Effect.ensuring(Effect.gen(function* () {
     yield* attempt(() => {
       const entries = execFileSync("unzip", ["-Z1", archive], { encoding: "utf8", maxBuffer: 32 << 20 }).trimEnd().split("\n");
-      if (entries.some(name => /\/(?:AlphaHeliBoardImeOverlay|HeliBoard)\.apk$/.test(name))) throw new Error("Pilot image contains a competing keyboard");
+      if (entries.some(name => /\/(?:AlphaHeliBoardImeOverlay|HeliBoard)\.apk$/.test(name))) throw new Error("Pixel image contains a competing keyboard");
       for (const name of entries) {
-        const member = /^(SYSTEM|VENDOR|ODM|OEM|PRODUCT|SYSTEM_EXT)\/(overlay\/(?:[\w.+-]+\/)*[\w.+-]+\.(?:apk|xml)|app\/LatinIME\/LatinIME\.apk|(?:etc\/)?build\.prop)$/.exec(name);
+        const member = /^(SYSTEM|VENDOR|ODM|OEM|PRODUCT|SYSTEM_EXT)\/(overlay\/.*\.(?:apk|xml)|app\/LatinIME\/LatinIME\.apk|(?:etc\/)?build\.prop)$/.exec(name);
         if (!member) continue;
-        if (name === "PRODUCT/overlay/partition_order.xml" || name.endsWith("/overlay/config/config.xml")) throw new Error("Pilot overlay activation order cannot be verified");
+        if (name === "PRODUCT/overlay/partition_order.xml" || name.endsWith("/overlay/config/config.xml")) throw new Error("Pixel overlay activation order cannot be verified");
         const [, partition = "", relative = ""] = member;
-        if (relative.split("/").some(part => part === "." || part === "..")) throw new Error("Invalid pilot archive path");
+        if (relative.split("/").some(part => !/^[\w.+-]+$/.test(part) || part === "." || part === "..")) throw new Error("Invalid Pixel archive path");
         const dest = join(work, partition.toLowerCase(), relative);
         mkdirSync(dirname(dest), { recursive: true });
         writeFileSync(dest, execFileSync("unzip", ["-p", archive, name], { maxBuffer: 256 << 20 }), { flag: "wx" });
       }
-      if (LATIN_IME_APKS.filter(file => existsSync(join(work, file))).length !== 1) throw new Error("Pilot image must have exactly one LatinIME");
+      if (LATIN_IME_APKS.filter(file => existsSync(join(work, file))).length !== 1) throw new Error("Pixel image must have exactly one LatinIME");
     });
-    yield* Effect.tryPromise({ try: () => checkPilotUpdater(archive, found.values.aapt2), catch: cause => new InputUnreadable({ message: cause instanceof Error ? cause.message : String(cause) }) });
-    const problems = yield* builtKeyboardAndNavigationProblems(work, found.values.aapt2 ?? "aapt2", true);
+    const problems = yield* builtKeyboardAndNavigationProblems(work, aapt2, true);
     if (problems.length) return yield* new StageRefused({ problems, message: problems.join("; ") });
-    return { verified: true };
   }), Effect.sync(() => rmSync(work, { recursive: true, force: true })));
+});
+
+const pilotInputCheck = (argv: readonly string[]) => Effect.gen(function* () {
+  const found = yield* attempt(() => flags(argv, { valued: ["target-files", "aapt2"] }));
+  const archive = found.values["target-files"];
+  if (!archive) return yield* new UsageError({ message: "pilot-input-check needs --target-files FILE" });
+  yield* verifyArchiveInputDefaults(archive, found.values.aapt2 ?? "aapt2");
+  yield* Effect.tryPromise({ try: () => checkPilotUpdater(archive, found.values.aapt2), catch: cause => new InputUnreadable({ message: cause instanceof Error ? cause.message : String(cause) }) });
+  return { verified: true };
 });
 
 const publicationCheck = (argv: readonly string[]) => Effect.gen(function* () {
