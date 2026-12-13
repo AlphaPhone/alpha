@@ -386,6 +386,48 @@ describe("Ask Alpha inline email draft card", () => {
     }, { timeout: 10_000 });
   });
 
+  // spec/app/assistant/cards.md, "A pending phone-step review card stays anchored to the turn that offered it"
+  it("keeps each declined email draft under its own reply after a third turn and a reload", async () => {
+    const world = scene();
+    const { alpha, chat, close } = await askForEmailDraft(
+      world, true, "Draft an email to Lena", "Here is the email to Lena.",
+      { to: ["lena@ruiz.example"], subject: "Friday", body: "Meet at noon." }, holdADraftOpen,
+    );
+    const decline = async (turn: number) => {
+      await until(alpha, chat, Conversation, (s) => s.turn.send.id === turn && s.turn.reply === "Complete");
+      await drawn(() => vi.waitFor(() => expect(document.querySelector("[data-alpha-email-review='pending']")).not.toBeNull()));
+      await press("Decline email draft");
+      await drawn(() => vi.waitFor(() => expect(document.querySelectorAll("[data-alpha-email-review='dismissed']")).toHaveLength(turn)));
+    };
+    const ask = async (prompt: string, reply: string) => {
+      world.ask.nextReplyChunks = [reply];
+      await until(alpha, chat, Composer, (s) => s.slot === "Open" && s.away === "Free");
+      await fill("Message Alpha", prompt);
+      await until(alpha, chat, Composer, (s) => s.draft.sync === "Kept" && s.editor.text && !s.long);
+      await press("Send");
+    };
+    await decline(1);
+    world.ask.nextActions = () => [composeActionResult("m2u", { to: ["maya@lumen.example"], subject: "Saturday", body: "Meet at five." })];
+    await ask("Draft an email to Maya", "Here is the email to Maya.");
+    await decline(2);
+    await ask("What time is it?", "It is noon.");
+    await until(alpha, chat, Conversation, (s) => s.turn.send.id === 3 && s.turn.reply === "Complete");
+    const check = () => drawn(() => vi.waitFor(() => {
+      const rows = [...document.querySelectorAll("[role=log] [data-alpha-message-id]")];
+      const order = rows.map((row) => row.getAttribute("data-alpha-message-id"));
+      expect(order.filter((id) => id?.startsWith("email draft ") || /^m[123][ua]$/.test(id ?? ""))).toEqual([
+        "m1u", "m1a", "email draft m1u", "m2u", "m2a", "email draft m2u", "m3u", "m3a",
+      ]);
+      const bodies = [...document.querySelectorAll("[role=log] [data-alpha-email-review='dismissed'] [data-alpha-email-review-body]")];
+      expect(bodies.map((node) => node.textContent)).toEqual(["Meet at noon.", "Meet at five."]);
+    }, { timeout: 10_000 }));
+    await check();
+    await close();
+    await reopenSheet(world);
+    await check();
+    expect(world.inbox.changes).toEqual([]);
+  });
+
   it("keeps a draft whose reply drew no words with the request that asked for it, above the owner's later messages (spec/app/assistant/cards.md, \"A pending phone-step review card stays anchored to the turn that offered it\")", async () => {
     const world = scene();
     await askForEmailDraft(
