@@ -1871,7 +1871,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     boolean group = "group".equalsIgnoreCase(kind) || "GroupV2".equalsIgnoreCase(kind);
                     if (group != "group".equals(stored.type())) continue;
                     String aci = normalizeBareAci(optNullableString(row, "aci"));
-                    if (aci != null && !aci.equalsIgnoreCase(stored.aci())) continue;
+                    if (aci != null && !aci.equalsIgnoreCase(normalizeBareAci(stored.aci()))) continue;
                     row.put("nativeContactThumbnail", picture.encoded);
                     budget -= picture.encoded.length();
                     changed = true;

@@ -22,7 +22,6 @@ import ai.alphacompute.nativeapp.common.ui.AlphaEntryHeader
 import ai.alphacompute.nativeapp.common.ui.AlphaEntrySheet
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
-import ai.alphacompute.nativeapp.common.ui.ContactPhotoAvatar
 import ai.alphacompute.nativeapp.common.ui.ContactPhotoQuery
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import android.graphics.BitmapFactory
@@ -1386,18 +1385,16 @@ private fun SignalChatsListScreen(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
                 }
-                items(uiState.searchResults, key = { "hit-${it.chatId}-${it.messageId}" }) { hit ->
-                    val matchedChat = chatsById[hit.chatId]
-                    val lookupNumber = if (matchedChat?.isGroup == true) null else matchedChat?.number
-                    val avatarBitmap = rememberSignalThumbnail(matchedChat?.thumbnail)
-                        ?: rememberSignalContactPhoto(lookupNumber, contactPhotoLoader)
+                itemsIndexed(uiState.searchResults, key = { _, hit -> "hit-${hit.chatId}-${hit.messageId}" }) { index, hit ->
+                    val person = chatsById[hit.chatId]?.let { rememberSignalDisplay(it, status?.aci, contactPhotoLoader) }
+                    val title = person?.title ?: signalPersonLabel(hit.chatTitle)
                     ChatListRow(
-                        title = if (matchedChat != null) rememberSignalName(matchedChat, contactPhotoLoader)
-                            else signalPersonLabel(hit.chatTitle),
+                        title = title,
+                        avatarName = person?.pattern?.let { "$it, result ${index + 1} of ${uiState.searchResults.size}" } ?: title,
                         preview = "${signalPersonLabel(hit.senderName)}: ${hit.text}",
                         timeLabel = ChatTimeFormatter.formatListTimestamp(hit.timestamp),
                         unreadCount = 0,
-                        avatarBitmap = avatarBitmap,
+                        avatarBitmap = person?.avatar,
                         isEncrypted = false,
                         onClick = { onOpenChat(hit.chatId, hit.chatTitle) },
                     )
@@ -1463,18 +1460,15 @@ private fun SignalChatsListScreen(
                 }
             }
 
-            items(visible, key = { it.id }) { chat ->
-                val avatarBitmap = rememberSignalThumbnail(chat.thumbnail)
-                    ?: rememberSignalContactPhoto(
-                        phoneNumber = if (chat.isGroup) null else chat.number,
-                        photoLoader = contactPhotoLoader,
-                    )
+            itemsIndexed(visible, key = { _, chat -> chat.id }) { index, chat ->
+                val person = rememberSignalDisplay(chat, status?.aci, contactPhotoLoader)
                 ChatListRow(
-                    title = rememberSignalName(chat, contactPhotoLoader),
+                    title = person.title,
+                    avatarName = person.pattern?.let { "$it, chat ${index + 1} of ${visible.size}" } ?: person.title,
                     preview = chat.lastMessage.orEmpty(),
                     timeLabel = ChatTimeFormatter.formatListTimestamp(chat.lastMessageAt),
                     unreadCount = chat.unreadCount,
-                    avatarBitmap = avatarBitmap,
+                    avatarBitmap = person.avatar,
                     isPinned = chat.pinned,
                     isMuted = chat.muted,
                     isEncrypted = false,
@@ -1584,14 +1578,37 @@ private fun rememberSignalThumbnail(photo: SignalThumbnail?): ImageBitmap? {
     }
 }
 
+private data class SignalDisplay(val title: String, val avatar: ImageBitmap?, val pattern: String? = null)
+
+@Composable
+private fun rememberSignalDisplay(chat: SignalChat, owner: String?, loader: AlphaContactPhotoLoader?): SignalDisplay {
+    val contact = rememberSignalContact(chat, loader)
+    val title = contact?.name?.takeIf { chat.nameLookupNumber() != null } ?: chat.safeLabel()
+    val photo = rememberSignalThumbnail(chat.thumbnail) ?: rememberSignalContactPhoto(contact?.contactId, loader)
+    if (photo != null) return SignalDisplay(title, photo)
+    val pattern = remember(owner, chat.id, chat.aci, chat.number, chat.type, chat.title) {
+        chat.signalPattern(owner)
+    } ?: return SignalDisplay(title, null)
+    val icon = remember(pattern) {
+        val bitmap = android.graphics.Bitmap.createBitmap(96, 96, android.graphics.Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(pattern.color)
+        val canvas = android.graphics.Canvas(bitmap)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE }
+        for (y in 0..4) for (x in 0..4) {
+            val bit = y * 3 + minOf(x, 4 - x)
+            if (pattern.cells and (1 shl bit) != 0) canvas.drawCircle(24f + 12f * x, 24f + 12f * y, 5f, paint)
+        }
+        bitmap.asImageBitmap()
+    }
+    return SignalDisplay(title, icon, pattern.description)
+}
+
 @Composable
 private fun rememberSignalContactPhoto(
-    phoneNumber: String?,
+    contactId: Long?,
     photoLoader: AlphaContactPhotoLoader?,
 ): ImageBitmap? {
-    val query = remember(phoneNumber) {
-        phoneNumber?.trim()?.takeIf { it.isNotEmpty() }?.let { ContactPhotoQuery(phoneNumber = it) }
-    }
+    val query = remember(contactId) { contactId?.let { ContactPhotoQuery(contactId = it) } }
     val epoch = if (photoLoader != null) {
         photoLoader.cacheEpoch.collectAsState().value
     } else {
@@ -1670,7 +1687,8 @@ private fun SignalConversationScreen(
         onRunInChatSearch(edit)
     }
 
-    val displayTitle = rememberSignalName(chat, contactPhotoLoader)
+    val person = rememberSignalDisplay(chat, uiState.status?.aci, contactPhotoLoader)
+    val displayTitle = person.title
     val headerSubtitle = when {
         chat.typing -> "Typing…"
         chat.isGroup -> if (chat.memberCount > 0) "${chat.memberCount} members" else "Group"
@@ -1706,16 +1724,10 @@ private fun SignalConversationScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            val synced = rememberSignalThumbnail(chat.thumbnail)
-                            if (synced != null) {
-                                Image(synced, contentDescription = null, modifier = Modifier.size(34.dp).clip(CircleShape))
+                            if (person.avatar != null) {
+                                Image(person.avatar, contentDescription = person.pattern, modifier = Modifier.size(34.dp).clip(CircleShape))
                             } else {
-                                ContactPhotoAvatar(
-                                    name = displayTitle,
-                                    phoneNumber = if (chat.isGroup) null else chat.number,
-                                    size = 34.dp,
-                                    photoLoader = contactPhotoLoader,
-                                )
+                                ContactMonogramAvatar(name = displayTitle, size = 34.dp)
                             }
                             Column {
                                 Row(

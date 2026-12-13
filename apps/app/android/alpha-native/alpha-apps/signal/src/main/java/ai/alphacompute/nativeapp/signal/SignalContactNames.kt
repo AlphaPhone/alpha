@@ -28,7 +28,7 @@ internal fun signalPersonLabel(text: String, fallback: String = "Signal contact"
 internal fun SignalChat.contactNumber(): String? {
     if (isGroup || isNoteToSelf) return null
     val value = number?.trim()?.takeIf { it.isNotEmpty() } ?: id
-    return value.takeIf { e164.matches(it) }
+    return value.takeIf { e164.matches(it) && (!e164.matches(id) || it == id) }
 }
 
 internal fun SignalChat.safeLabel(): String {
@@ -44,9 +44,14 @@ internal fun SignalChat.nameLookupNumber(): String? {
 
 internal data class SignalNameCandidate(val contactId: Long, val number: String?, val name: String?)
 
-internal fun exactSignalName(number: String, rows: List<SignalNameCandidate>): String? {
+internal fun exactSignalContactId(number: String, rows: List<SignalNameCandidate>): Long? {
     if (!e164.matches(number) || rows.isEmpty() || rows.any { it.contactId <= 0 || it.number != number }) return null
     if (rows.any { it.contactId != rows.first().contactId }) return null
+    return rows.first().contactId
+}
+
+internal fun exactSignalName(number: String, rows: List<SignalNameCandidate>): String? {
+    if (exactSignalContactId(number, rows) == null) return null
     val name = rows.map { it.name?.trim() }.distinct().singleOrNull() ?: return null
     return name.takeUnless { it.isBlank() || it.length > 128 || it.any(Char::isISOControl) ||
         serviceId.matches(it) || e164.matches(it) }
@@ -55,7 +60,7 @@ internal fun exactSignalName(number: String, rows: List<SignalNameCandidate>): S
 private fun Context.canReadSignalNames() =
     checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
 
-private fun readSignalName(context: Context, number: String): String? {
+private fun readSignalContact(context: Context, number: String): SignalNameCandidate? {
     if (!context.canReadSignalNames()) return null
     val projection = arrayOf(Phone.CONTACT_ID, Phone.NORMALIZED_NUMBER, Phone.DISPLAY_NAME_PRIMARY)
     return try {
@@ -64,7 +69,8 @@ private fun readSignalName(context: Context, number: String): String? {
                 if (cursor.count !in 1..32) return@use null
                 val rows = mutableListOf<SignalNameCandidate>()
                 while (cursor.moveToNext()) rows.add(SignalNameCandidate(cursor.getLong(0), cursor.getString(1), cursor.getString(2)))
-                exactSignalName(number, rows)
+                val id = exactSignalContactId(number, rows) ?: return@use null
+                SignalNameCandidate(id, number, exactSignalName(number, rows))
             }
     } catch (_: RuntimeException) {
         null
@@ -73,19 +79,37 @@ private fun readSignalName(context: Context, number: String): String? {
 
 private val nameReads = Dispatchers.IO.limitedParallelism(2)
 
-// Address-book names remain in this composition. A new owner or a resume invalidates the loader epoch.
 @Composable
-internal fun rememberSignalName(chat: SignalChat, loader: AlphaContactPhotoLoader?): String {
-    val fallback = chat.safeLabel()
-    val number = chat.nameLookupNumber() ?: return fallback
-    if (loader == null) return fallback
+internal fun rememberSignalContact(chat: SignalChat, loader: AlphaContactPhotoLoader?): SignalNameCandidate? {
+    val number = chat.contactNumber() ?: return null
+    if (loader == null) return null
     val context = LocalContext.current.applicationContext
-    if (!context.canReadSignalNames()) return fallback
+    if (!context.canReadSignalNames()) return null
     val epoch = loader.cacheEpoch.collectAsState().value
-    var name by remember(loader, epoch, chat.id, number) { mutableStateOf<String?>(null) }
+    var contact by remember(loader, epoch, chat.id, number) { mutableStateOf<SignalNameCandidate?>(null) }
     LaunchedEffect(loader, epoch, chat.id, number) {
-        val found = withContext(nameReads) { readSignalName(context, number) }
-        if (loader.cacheEpoch.value == epoch && context.canReadSignalNames()) name = found
+        val found = withContext(nameReads) { readSignalContact(context, number) }
+        if (loader.cacheEpoch.value == epoch && context.canReadSignalNames()) contact = found
     }
-    return name ?: fallback
+    return contact
+}
+
+internal data class SignalPattern(val color: Int, val cells: Int, val description: String)
+
+internal fun SignalChat.signalPattern(owner: String?): SignalPattern? {
+    if (owner.isNullOrBlank() || isGroup || isNoteToSelf || contactNumber() != null) return null
+    if (title.isNotBlank() && !serviceId.matches(title.trim())) return null
+    val peer = (aci ?: id).takeIf { serviceId.matches(it) } ?: return null
+    val key = owner.lowercase().removePrefix("aci:") + "/" + peer.lowercase().removePrefix("aci:")
+    val bytes = java.security.MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
+    val tone = when ((bytes[0].toInt() and 255) % 6) {
+        0 -> 0xff4462a3 to "Blue"
+        1 -> 0xff347876 to "Teal"
+        2 -> 0xff7864a7 to "Purple"
+        3 -> 0xff99526e to "Rose"
+        4 -> 0xff8e623a to "Amber"
+        else -> 0xff4b7351 to "Green"
+    }
+    val cells = ((bytes[1].toInt() and 127) shl 8) or (bytes[2].toInt() and 255) or 128
+    return SignalPattern(tone.first.toInt(), cells, tone.second + " patterned placeholder")
 }

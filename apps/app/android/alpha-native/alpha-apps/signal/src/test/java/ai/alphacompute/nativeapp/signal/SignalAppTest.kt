@@ -70,6 +70,33 @@ class SignalAppTest {
     }
 
     @Test
+    fun anonymousPatternsAreLocalStableAndNeverReplaceAnActualNameOrNumber() {
+        val owner = "bbbbbbbb-2222-4333-8444-cccccccccccc"
+        val first = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb"
+        val second = "dddddddd-1111-4222-8333-eeeeeeeeeeee"
+        val chat = SignalChat("aci:$first", "direct", first, aci = first)
+        val marker = requireNotNull(chat.signalPattern(owner))
+        assertEquals(marker, chat.copy(aci = "aci:$first", pinned = true).signalPattern("aci:$owner"))
+        assertFalse(marker == chat.copy(id = "aci:$second", title = second, aci = second).signalPattern(owner))
+        assertFalse(marker == chat.signalPattern(second))
+        assertFalse(marker.description.contains(first))
+        assertEquals("Signal contact", chat.safeLabel())
+        assertNull(chat.signalPattern(null))
+        assertNull(chat.copy(title = "River").signalPattern(owner))
+        assertNull(chat.copy(type = "group").signalPattern(owner))
+        assertNull(chat.copy(type = "note-to-self").signalPattern(owner))
+        val phone = "+14155550101"
+        val numbered = SignalChat(phone, "direct", phone)
+        assertEquals(phone, numbered.contactNumber())
+        assertNull(numbered.signalPattern(owner))
+        assertNull(numbered.copy(number = "+14155550102").contactNumber())
+        val unique = SignalNameCandidate(42, phone, null)
+        assertEquals(42L, exactSignalContactId(phone, listOf(unique)))
+        assertNull(exactSignalContactId(phone, listOf(unique, unique.copy(contactId = 43))))
+        assertNull(exactSignalContactId(phone, listOf(unique.copy(number = "5550101"))))
+    }
+
+    @Test
     fun chatImagesStayOutOfDiagnosticsAndUnnamedGroupsKeepTheirInternalRoute() = runTest {
         val image = "/9j/AAAA"
         val fake = FakeSignalProbe()

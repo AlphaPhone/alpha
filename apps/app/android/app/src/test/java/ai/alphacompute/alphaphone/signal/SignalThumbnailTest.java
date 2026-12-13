@@ -104,6 +104,13 @@ public class SignalThumbnailTest {
         assertFalse(shown.getJSONObject(2).has("nativeContactThumbnail"));
         assertFalse(new String(reply, StandardCharsets.UTF_8).contains("Thumbnail"));
         assertNull(store.findChat(id).lastMessage());
+        store.recordMessage(id, "direct", id, null, "aci:" + id, "incoming", id, id,
+            "inbound", "Hello", 2000L, false);
+        var preserved = new JSONObject(new String(store.nativeChatList(account, reply), StandardCharsets.UTF_8));
+        assertTrue(preserved.getJSONArray("chats").getJSONObject(0).has("nativeContactThumbnail"));
+        contact.put("aci", "aci:" + UUID.randomUUID());
+        var conflict = new JSONObject().put("chats", new JSONArray().put(contact)).toString().getBytes(StandardCharsets.UTF_8);
+        assertArrayEquals(conflict, store.nativeChatList(account, conflict));
         var next = new SignalEncryptedStore.AccountState(
             UUID.randomUUID().toString(), null, null, 3, "Fixture", "other", null, 234, 234, "YWJj", null, 1L);
         store.saveAccount(next);
