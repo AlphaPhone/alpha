@@ -5,7 +5,6 @@ import ai.alphacompute.nativeapp.common.screen.showsItem
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.graphics.Bitmap
 import android.media.MediaPlayer
-import android.net.Uri
 import android.widget.VideoView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -71,7 +70,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -124,6 +122,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -1608,7 +1607,7 @@ private fun NativeVideoPlayer(
                         positionMs = durationMs
                     }
                     videoViewRef = this
-                    setVideoURI(Uri.parse(uriString))
+                    setVideoURI(uriString.toUri())
                 }
             },
             modifier = Modifier

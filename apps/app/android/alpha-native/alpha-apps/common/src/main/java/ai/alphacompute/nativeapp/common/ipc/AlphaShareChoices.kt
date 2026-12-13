@@ -4,8 +4,8 @@ import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.os.settings.bridge.SettingsJson
 import ai.alphacompute.os.settings.bridge.SettingsJsonValue
 import android.content.Context
-import android.net.Uri
 import android.os.Bundle
+import androidx.core.net.toUri
 
 /** The owner's saved sharing choices, read from AlphaCore's signature-protected preferences provider. */
 object AlphaShareChoices {
@@ -55,7 +55,7 @@ object AlphaShareChoices {
 
     private fun readSnapshot(context: Context): Bundle? = runCatching {
         val reply = context.contentResolver.call(
-            Uri.parse(AlphaIpcContract.PREFERENCES_URI_STRING),
+            AlphaIpcContract.PREFERENCES_URI_STRING.toUri(),
             AlphaIpcContract.PREF_METHOD_SNAPSHOT,
             null,
             null,

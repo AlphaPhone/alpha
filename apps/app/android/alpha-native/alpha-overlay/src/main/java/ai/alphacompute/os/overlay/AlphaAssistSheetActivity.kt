@@ -37,6 +37,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
@@ -50,7 +51,6 @@ import ai.alphacompute.os.overlay.model.AssistSheetReducer.SubmissionOrigin
 import ai.alphacompute.os.overlay.model.AssistSheetState
 import ai.alphacompute.os.overlay.model.AssistTurn
 import ai.alphacompute.os.overlay.model.OverlayRichTextParser
-import ai.alphacompute.os.overlay.model.OverlayVoiceUiPhase
 import ai.alphacompute.os.overlay.model.OwnerComposerVisit
 import ai.alphacompute.os.overlay.model.ScreenshotAttachmentCodec
 import ai.alphacompute.os.overlay.model.SeeScreenPreferenceSync
@@ -692,7 +692,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             type = "image/*"
             putExtra(
                 DocumentsContract.EXTRA_INITIAL_URI,
-                Uri.parse("content://com.android.externalstorage.documents/document/primary%3APictures%2FScreenshots"),
+                "content://com.android.externalstorage.documents/document/primary%3APictures%2FScreenshots".toUri(),
             )
         }
         val launched = runCatching {
@@ -1240,7 +1240,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         if (remainingSlots <= 0) return
         val parsedUris = rawUris
             .take(remainingSlots)
-            .mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
+            .mapNotNull { runCatching { it.toUri() }.getOrNull() }
         if (parsedUris.isEmpty()) return
         val startIndex = sheetState.attachedScreenshots.size + 1
         trackDecodeJob {

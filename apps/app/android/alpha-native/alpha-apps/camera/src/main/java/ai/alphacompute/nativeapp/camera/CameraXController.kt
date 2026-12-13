@@ -40,6 +40,7 @@ import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.concurrent.futures.await
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
@@ -719,13 +720,13 @@ object LatestMediaLoader {
         )
         val winner = listOfNotNull(latestImage, latestVideo).maxWithOrNull(LastCapturedMedia.newest)
             ?: return@withContext null
-        val bitmap = loadThumbnailBitmap(context, Uri.parse(winner.uriString))
+        val bitmap = loadThumbnailBitmap(context, winner.uriString.toUri())
         LoadedLatestThumbnail(media = winner, bitmap = bitmap)
     }
 
     suspend fun loadThumbnailForUri(context: Context, uriString: String): Bitmap? =
         withContext(Dispatchers.IO) {
-            loadThumbnailBitmap(context, Uri.parse(uriString))
+            loadThumbnailBitmap(context, uriString.toUri())
         }
 
     private fun loadThumbnailBitmap(context: Context, uri: Uri): Bitmap? = runCatching {
