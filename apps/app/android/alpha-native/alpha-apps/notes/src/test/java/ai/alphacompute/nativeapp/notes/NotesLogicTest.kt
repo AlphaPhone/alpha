@@ -96,10 +96,12 @@ class NotesLogicTest {
             override fun unbind() = Unit
         },
         initialSeedNotes: List<NoteEntry> = emptyList(),
+        trashClock: () -> Long = System::currentTimeMillis,
+        eraseClip: (String) -> Boolean = { false },
     ): NotesStore {
         val transport = ResilientAlphaAgentTransport(probe = probe)
         transport.connect()
-        return NotesStore(transport, persistence, initialSeedNotes = initialSeedNotes)
+        return NotesStore(transport, persistence, initialSeedNotes = initialSeedNotes, trashClock = trashClock, eraseDeviceClip = eraseClip)
     }
 
     @Test
@@ -1106,14 +1108,109 @@ class NotesLogicTest {
     }
 
     @Test
-    fun databaseSchemaV3DefinesFoldersTableAndFolderIdMigration() {
-        assertEquals(3, NotesDbSchema.DB_VERSION)
+    fun databaseSchemaV4AddsTrashAndKeepsFolderMigration() {
+        assertEquals(4, NotesDbSchema.DB_VERSION)
+        assertTrue(NotesDbSchema.CREATE_TRASH_TABLE_SQL.contains("CREATE TABLE IF NOT EXISTS trash"))
+        assertTrue(NotesDbSchema.CREATE_TRASH_TABLE_SQL.contains("deleted_at TEXT NOT NULL"))
         assertTrue(NotesDbSchema.CREATE_NOTES_TABLE_SQL.contains("folder_id TEXT DEFAULT NULL"))
         assertTrue(NotesDbSchema.ALTER_ADD_FOLDER_ID_SQL.contains("ALTER TABLE notes ADD COLUMN folder_id"))
         assertTrue(NotesDbSchema.CREATE_FOLDERS_TABLE_SQL.contains("CREATE TABLE IF NOT EXISTS folders"))
         assertEquals("f-trips", NotesDbSchema.normalizeStoredFolderId("  f-trips  "))
         assertNull(NotesDbSchema.normalizeStoredFolderId("   "))
         assertNull(NotesDbSchema.normalizeStoredFolderId("bad\u0000id"))
+    }
+
+    // spec/app/notes/trash.md, "Only the owner recovers a note, only before its three days are up, and only while storage works"
+    @Test
+    fun deviceTrashSurvivesRestartAndRefusesExpiredOrCollidingRestores() = runTest {
+        val db = InMemoryNotesPersistence()
+        var time = 1000L
+        fun open() = createStore(db, trashClock = { time })
+        val first = open()
+        val folder = requireNotNull(first.createFolder("Later"))
+        val id = first.createNote(initialTitle = "Original", folderId = folder.id, openInEditor = false)
+        first.deleteNote(id)
+        val entry = first.uiState.value.trashedNotes.single()
+        first.dismissUndoDelete()
+        first.deleteFolder(folder.id)
+        val second = open()
+        assertEquals(entry, second.uiState.value.trashedNotes.single())
+        assertNull(second.uiState.value.recentlyDeletedNote)
+        assertTrue(createStore().uiState.value.trashedNotes.isEmpty())
+        val collision = entry.note.copy(title = "Newer")
+        db.upsert(collision)
+        assertFalse(second.restoreTrashedNote(id, entry.deletedAtIso))
+        assertEquals(collision, db.loadAll().single())
+        assertEquals(entry, db.loadTrash().single())
+        db.delete(id)
+        time += 3L * 86_400_000 - 1
+        assertTrue(second.restoreTrashedNote(id, entry.deletedAtIso))
+        assertEquals(entry.note.copy(folderId = null), open().uiState.value.notes.single())
+        second.deleteNote(id)
+        assertFalse(second.restoreTrashedNote(id, entry.deletedAtIso))
+        time += 3L * 86_400_000
+        second.undoDelete()
+        assertTrue(db.loadAll().isEmpty())
+        second.maintainDeviceTrash()
+        assertTrue(second.uiState.value.trashedNotes.isEmpty())
+        assertNull(second.uiState.value.recentlyDeletedNote)
+        time = 1000L
+        assertTrue(open().uiState.value.trashedNotes.isEmpty())
+    }
+
+    // spec/app/notes/trash.md, "Only the owner confirms, only what was shown, and only while storage works"
+    @Test
+    fun deviceTrashReviewBindsEveryDeletionAndRetiresUndo() = runTest {
+        val db = InMemoryNotesPersistence()
+        val store = createStore(db, trashClock = { 1000L })
+        val one = store.createNote(initialTitle = "One", openInEditor = false)
+        val two = store.createNote(initialTitle = "Two", openInEditor = false)
+        store.deleteNote(one)
+        val old = store.uiState.value.trashedNotes
+        val single = NotesTrashReview(old, null, old.single())
+        val all = single.copy(target = null)
+        store.deleteNote(two)
+        assertFalse(store.eraseReviewed(single))
+        assertFalse(store.eraseReviewed(all))
+        assertEquals(2, db.loadTrash().size)
+        val current = all.copy(entries = store.uiState.value.trashedNotes)
+        assertFalse(store.eraseReviewed(current) { false })
+        assertTrue(store.eraseReviewed(current.copy(target = current.entries.first())))
+        store.undoDelete()
+        assertTrue(db.loadAll().isEmpty())
+        assertEquals(old, db.loadTrash())
+        assertFalse(store.eraseReviewed(current))
+        assertTrue(store.emptyTrash())
+        assertTrue(createStore(db).uiState.value.trashedNotes.isEmpty())
+    }
+
+    // spec/app/notes/trash.md, "A recording is erased only after its note was, and only as the action wrote it down"
+    @Test
+    fun failedMoveRollsBackAndOnlyCommittedErasuresQueueClipCleanupAfterRestart() = runTest {
+        val db = InMemoryNotesPersistence()
+        val clip = VoiceNoteClip("take", "/device/voice_take.m4a", 900L, 100L)
+        val note = fixtureNotes().first().copy(voiceClips = listOf(clip))
+        db.upsert(note)
+        val broken = object : NotesPersistence by db {
+            override fun delete(noteId: String) {
+                db.delete(noteId)
+                error("Interrupted")
+            }
+        }
+        val failed = createStore(broken)
+        failed.deleteNote(note.id)
+        assertEquals(note, db.loadAll().single())
+        assertTrue(db.loadTrash().isEmpty())
+        val cleaned = mutableListOf<String>()
+        val store = createStore(db, eraseClip = { cleaned.add(it); false })
+        store.deleteNote(note.id)
+        assertTrue(cleaned.isEmpty())
+        assertTrue(store.emptyTrash())
+        assertTrue(db.loadTrash().isEmpty())
+        assertEquals(listOf(clip.filePath), cleaned)
+        val resumed = createStore(db, eraseClip = { cleaned.add(it) })
+        resumed.maintainDeviceTrash()
+        assertEquals(listOf(clip.filePath, clip.filePath), cleaned)
     }
 
     @Test

@@ -1062,7 +1062,7 @@ function bindSheetResize(button: HTMLButtonElement | null, frame: SheetResizeFra
       return latest === anchor && pane.contains(button) && after !== undefined && visitOf(after) === expected
         && pane.getAttribute("data-alpha-thin-ready") === target && pane.style.minHeight !== "" && pane.style.minHeight !== minHeight && laidOut();
     };
-  }, visit);
+  }, visit, "layout");
 }
 
 /** The directions sheet: the route's time and length, the routes to choose from, Start and its steps. */

@@ -2405,7 +2405,8 @@ public final class AlphaHeadlessDeviceActionClient {
         "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
     );
 
-    record CalendarDestination(AlphaAgentService.Session session, String caller, boolean directAllowed) {}
+    record CalendarDestination(AlphaAgentService.Session session, String caller, boolean directAllowed,
+        String questionDigest, Consumer<String> resident) {}
 
     @FunctionalInterface
     interface CalendarDelivery {
@@ -2429,12 +2430,21 @@ public final class AlphaHeadlessDeviceActionClient {
             return this;
         }
 
+        CalendarRequest forResident(AlphaAgentService.Session session, String question, Consumer<String> receive) {
+            if (session == null || session.epoch() != epoch || session.ownerScope() == null || session.ownerScope().isBlank()
+                || !CALENDAR_REQUEST_KEY.matcher(requestId).matches()
+                || question == null || question.isBlank() || receive == null || destination != null) return null;
+            return new CalendarRequest(requestId, conversationId, epoch, agent, owner, enrollment,
+                new CalendarDestination(session, null, false, AlphaCalendarCompletionMailbox.questionDigest(question), receive),
+                null, capabilities);
+        }
+
         CalendarRequest addressedTo(AlphaAgentService.Session session, String caller, boolean directAllowed,
             BooleanSupplier sheetSource) {
             if (session == null || session.epoch() != epoch || session.ownerScope() == null || session.ownerScope().isBlank()
                 || !CALENDAR_REQUEST_KEY.matcher(requestId).matches() || !AlphaCalendarCompletionMailbox.allowed(caller)) return this;
             return new CalendarRequest(requestId, conversationId, epoch, agent, owner, enrollment,
-                new CalendarDestination(session, caller, directAllowed), sheetSource, capabilities);
+                new CalendarDestination(session, caller, directAllowed, null, null), sheetSource, capabilities);
         }
     }
 
@@ -3765,8 +3775,9 @@ public final class AlphaHeadlessDeviceActionClient {
     private void requestCalendarReply(Rpc rpc, EnrollmentState state, PendingDeviceProposal proposal, String attemptId,
         CalendarDestination destination, JSONObject execution, BooleanSupplier current) {
         CalendarOrigin origin = proposal.calendarOrigin();
-        if (calendarDelivery == null || cachedEnrollment != state || origin == null
-            || destination.session().epoch() != state.servingEpoch()) return;
+        boolean resident = destination.resident() != null;
+        if (cachedEnrollment != state || origin == null || destination.session().epoch() != state.servingEpoch()
+            || (resident ? !actionExecutor.currentCalendarSession(destination.session()) : calendarDelivery == null)) return;
         try {
             byte[] body = new JSONObject().put("version", 1).put("proposalId", proposal.id()).put("digest", proposal.digest())
                 .put("attemptId", attemptId).put("requestId", origin.requestId()).put("conversationId", origin.conversationId())
@@ -3774,7 +3785,8 @@ public final class AlphaHeadlessDeviceActionClient {
             String path = ROUTE_PROPOSALS + "/" + proposal.id() + "/read-completion";
             Consumer<AgentChannel.Response> accept = reply -> {
                 if (reply != null && reply.status() == 200 && currentCalendarSettlement(rpc, state)) {
-                    calendarDelivery.deliver(destination, origin, reply);
+                    if (resident) deliverResidentCalendarReply(rpc, state, destination, origin, reply);
+                    else calendarDelivery.deliver(destination, origin, reply);
                 }
             };
             rpc.request("POST", path, body, state.headers()).whenCompleteAsync((reply, failure) -> {
@@ -3787,6 +3799,23 @@ public final class AlphaHeadlessDeviceActionClient {
             }, executor);
         } catch (JSONException | RuntimeException unavailable) {
             warnQuietly("Calendar reply was unavailable");
+        }
+    }
+
+    private void deliverResidentCalendarReply(Rpc rpc, EnrollmentState state, CalendarDestination destination,
+        CalendarOrigin origin, AgentChannel.Response reply) {
+        BooleanSupplier live = () -> cachedEnrollment == state && actionExecutor.currentCalendarSession(destination.session());
+        try {
+            String text = AlphaCalendarCompletionMailbox.residentAnswer(origin.requestId(), origin.conversationId(),
+                origin.inReplyTo(), destination.questionDigest(), reply, path -> live.getAsBoolean()
+                    ? rpc.request("GET", path, null, Map.of()).get(5, TimeUnit.SECONDS) : null);
+            if (text != null && live.getAsBoolean() && currentCalendarSettlement(rpc, state) && live.getAsBoolean()) {
+                destination.resident().accept(text);
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (Exception unavailable) {
+            warnQuietly("Calendar history was unavailable");
         }
     }
 

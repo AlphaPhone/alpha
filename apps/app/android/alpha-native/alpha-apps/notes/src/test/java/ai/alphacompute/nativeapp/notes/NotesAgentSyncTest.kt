@@ -321,6 +321,24 @@ class NotesAgentSyncTest {
         assertEquals("saved-1", store.uiState.value.notes.single().id)
     }
 
+    // spec/app/notes/trash.md, "Only the owner confirms, only what was shown, and only while storage works"
+    @Test
+    fun eraseNeverSubstitutesANewerRevisionForTheOwnersReview() = runTest {
+        val row = noteRow("saved-1", "Old", "Body")
+        var revision = 3
+        val probe = FakeNotesBrokerProbe { frame ->
+            val state = stateOf(revision, "", row)
+            BrokerResponseFrame(frame.callId, 200, """{"success":true,"data":$state}""")
+        }
+        val store = buildStore(probe)
+        assertTrue(store.syncWithAgent())
+        val old = store.uiState.value.trashedNotes.single()
+        revision++
+        assertFalse(store.eraseTrashedNote(old.note.id, old.deletedAtIso))
+        assertFalse(store.emptyTrash())
+        assertEquals(0, probe.requests.count { it.method == "POST" })
+    }
+
     @Test
     fun staleTrashReviewNeverRestoresOrErasesAReplacementEntry() = runTest {
         val row = noteRow("saved-1", "Old", "Body")

@@ -14,9 +14,11 @@ import androidx.core.database.sqlite.transaction
  */
 object NotesDbSchema {
     const val DB_NAME = "alpha_notes.db"
-    const val DB_VERSION = 3
+    const val DB_VERSION = 4
 
     const val TABLE_NOTES = "notes"
+    const val TABLE_TRASH = "trash"
+    const val COL_DELETED_AT = "deleted_at"
     const val TABLE_META = "meta"
     const val TABLE_FOLDERS = "folders"
 
@@ -39,8 +41,7 @@ object NotesDbSchema {
     const val COL_FOLDER_NAME = "name"
     const val COL_FOLDER_CREATED_EPOCH_SEC = "created_epoch_sec"
 
-    val CREATE_NOTES_TABLE_SQL = """
-        CREATE TABLE IF NOT EXISTS $TABLE_NOTES (
+    private val noteColumns = """
             $COL_ID TEXT PRIMARY KEY NOT NULL,
             $COL_TITLE TEXT NOT NULL,
             $COL_BODY TEXT NOT NULL,
@@ -51,8 +52,9 @@ object NotesDbSchema {
             $COL_EDITED_LABEL TEXT NOT NULL,
             $COL_VOICE_CLIPS_JSON TEXT NOT NULL DEFAULT '[]',
             $COL_FOLDER_ID TEXT DEFAULT NULL
-        )
     """.trimIndent()
+    val CREATE_NOTES_TABLE_SQL = "CREATE TABLE IF NOT EXISTS $TABLE_NOTES ($noteColumns)"
+    val CREATE_TRASH_TABLE_SQL = "CREATE TABLE IF NOT EXISTS $TABLE_TRASH ($noteColumns, $COL_DELETED_AT TEXT NOT NULL)"
 
     val ALTER_ADD_VOICE_CLIPS_SQL =
         "ALTER TABLE $TABLE_NOTES ADD COLUMN $COL_VOICE_CLIPS_JSON TEXT NOT NULL DEFAULT '[]'"
@@ -234,6 +236,11 @@ object NotesDbSchema {
  */
 interface NotesPersistence {
     fun loadAll(): List<NoteEntry>
+    fun findNote(id: String): NoteEntry? = loadAll().singleOrNull { it.id == id }
+    fun loadTrash(): List<TrashedNoteEntry>
+    fun putTrash(entry: TrashedNoteEntry)
+    fun dropTrash(entry: TrashedNoteEntry)
+    fun <T> atomic(operation: () -> T): T
     fun upsert(note: NoteEntry)
     fun upsertAll(notes: List<NoteEntry>)
     fun delete(noteId: String)
@@ -253,6 +260,33 @@ interface NotesPersistence {
 class InMemoryNotesPersistence : NotesPersistence {
     private val map = LinkedHashMap<String, NoteEntry>()
     private val meta = LinkedHashMap<String, String>()
+    private val trash = LinkedHashMap<String, TrashedNoteEntry>()
+
+    override fun loadTrash() = trash.values.sortedByDescending { it.deletedAtIso }
+    override fun putTrash(entry: TrashedNoteEntry) {
+        check(entry.note.id !in trash)
+        trash[entry.note.id] = entry
+    }
+    override fun dropTrash(entry: TrashedNoteEntry) {
+        check(trash.remove(entry.note.id, entry))
+    }
+    override fun <T> atomic(operation: () -> T): T {
+        val notes = map.toMap()
+        val deleted = trash.toMap()
+        val metadata = meta.toMap()
+        return try {
+            operation()
+        } catch (failure: Throwable) {
+            map.clear()
+            map.putAll(notes)
+            trash.clear()
+            trash.putAll(deleted)
+            meta.clear()
+            meta.putAll(metadata)
+            throw failure
+        }
+    }
+
     private val folders = LinkedHashMap<String, NoteFolder>()
 
     override fun loadAll(): List<NoteEntry> = map.values.sortedByDescending { it.updatedEpochSec }
@@ -283,6 +317,7 @@ class AlphaNotesDatabase(context: Context, session: ResidentSession?) : SQLiteOp
 ) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(NotesDbSchema.CREATE_NOTES_TABLE_SQL)
+        db.execSQL(NotesDbSchema.CREATE_TRASH_TABLE_SQL)
         db.execSQL(NotesDbSchema.CREATE_META_TABLE_SQL)
         db.execSQL(NotesDbSchema.CREATE_FOLDERS_TABLE_SQL)
     }
@@ -302,32 +337,55 @@ class SqliteNotesPersistence(
     private val dbHelper: AlphaNotesDatabase,
 ) : NotesPersistence {
 
-    override fun loadAll(): List<NoteEntry> {
+    override fun <T> atomic(operation: () -> T): T = dbHelper.writableDatabase.transaction { operation() }
+
+    override fun putTrash(entry: TrashedNoteEntry) {
+        val values = toContentValues(entry.note).apply { put(NotesDbSchema.COL_DELETED_AT, entry.deletedAtIso) }
+        dbHelper.writableDatabase.insertOrThrow(NotesDbSchema.TABLE_TRASH, null, values)
+    }
+
+    override fun dropTrash(entry: TrashedNoteEntry) {
+        check(dbHelper.writableDatabase.delete(
+            NotesDbSchema.TABLE_TRASH,
+            "${NotesDbSchema.COL_ID} = ? AND ${NotesDbSchema.COL_DELETED_AT} = ?",
+            arrayOf(entry.note.id, entry.deletedAtIso),
+        ) == 1)
+    }
+
+    override fun loadAll(): List<NoteEntry> = readRows(false) { note, _ -> note }
+
+    override fun findNote(id: String): NoteEntry? = readRows(false, id) { note, _ -> note }.singleOrNull()
+
+    override fun loadTrash(): List<TrashedNoteEntry> =
+        readRows(true) { note, deletedAt -> TrashedNoteEntry(note, requireNotNull(deletedAt)) }
+
+    private fun <T> readRows(trash: Boolean, id: String? = null, convert: (NoteEntry, String?) -> T): List<T> {
         val db = dbHelper.readableDatabase
-        val results = mutableListOf<NoteEntry>()
+        val results = mutableListOf<T>()
+        val columns = arrayOf(
+            NotesDbSchema.COL_ID,
+            NotesDbSchema.COL_TITLE,
+            NotesDbSchema.COL_BODY,
+            NotesDbSchema.COL_CHECKLIST_JSON,
+            NotesDbSchema.COL_IS_PINNED,
+            NotesDbSchema.COL_TINT,
+            NotesDbSchema.COL_UPDATED_EPOCH_SEC,
+            NotesDbSchema.COL_EDITED_LABEL,
+            NotesDbSchema.COL_VOICE_CLIPS_JSON,
+            NotesDbSchema.COL_FOLDER_ID,
+        )
         db.query(
-            NotesDbSchema.TABLE_NOTES,
-            arrayOf(
-                NotesDbSchema.COL_ID,
-                NotesDbSchema.COL_TITLE,
-                NotesDbSchema.COL_BODY,
-                NotesDbSchema.COL_CHECKLIST_JSON,
-                NotesDbSchema.COL_IS_PINNED,
-                NotesDbSchema.COL_TINT,
-                NotesDbSchema.COL_UPDATED_EPOCH_SEC,
-                NotesDbSchema.COL_EDITED_LABEL,
-                NotesDbSchema.COL_VOICE_CLIPS_JSON,
-                NotesDbSchema.COL_FOLDER_ID,
-            ),
+            if (trash) NotesDbSchema.TABLE_TRASH else NotesDbSchema.TABLE_NOTES,
+            if (trash) columns + NotesDbSchema.COL_DELETED_AT else columns,
+            if (id == null) null else "id = ?",
+            id?.let { arrayOf(it) },
             null,
             null,
-            null,
-            null,
-            "${NotesDbSchema.COL_UPDATED_EPOCH_SEC} DESC",
+            if (trash) "${NotesDbSchema.COL_DELETED_AT} DESC" else "${NotesDbSchema.COL_UPDATED_EPOCH_SEC} DESC",
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 val rawFolderId = if (cursor.isNull(9)) null else cursor.getString(9)
-                results += NoteEntry(
+                val note = NoteEntry(
                     id = cursor.getString(0),
                     title = cursor.getString(1),
                     body = cursor.getString(2),
@@ -339,6 +397,7 @@ class SqliteNotesPersistence(
                     voiceClips = NotesDbSchema.deserializeVoiceClips(cursor.getString(8)),
                     folderId = NotesDbSchema.normalizeStoredFolderId(rawFolderId),
                 )
+                results += convert(note, if (trash) cursor.getString(10) else null)
             }
         }
         return results
@@ -398,12 +457,8 @@ class SqliteNotesPersistence(
             put(NotesDbSchema.COL_META_KEY, key)
             put(NotesDbSchema.COL_META_VALUE, value)
         }
-        db.insertWithOnConflict(
-            NotesDbSchema.TABLE_META,
-            null,
-            values,
-            SQLiteDatabase.CONFLICT_REPLACE,
-        )
+        val row = db.insertWithOnConflict(NotesDbSchema.TABLE_META, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        if (db.inTransaction()) check(row != -1L)
     }
 
     override fun loadFolders(): List<NoteFolder> {

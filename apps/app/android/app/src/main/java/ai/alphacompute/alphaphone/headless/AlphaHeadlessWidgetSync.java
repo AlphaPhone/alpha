@@ -111,6 +111,9 @@ public final class AlphaHeadlessWidgetSync {
     private final AtomicBoolean started = new AtomicBoolean(false);
     private static final SyncReport NO_UPDATES = new SyncReport(false, false, false, false, false);
     private final AtomicBoolean clockQueued = new AtomicBoolean(false);
+    private final AtomicBoolean dayQueued = new AtomicBoolean(false);
+    private volatile long clockRevision;
+    private volatile long dayRevision;
     private final AtomicBoolean commsQueued = new AtomicBoolean(false);
     private final EnumSet<Source> displayedSources = EnumSet.noneOf(Source.class);
     private volatile long commsRevision;
@@ -266,9 +269,43 @@ public final class AlphaHeadlessWidgetSync {
         if (BuildConfig.ALPHA_CORE_HEADLESS) shared(context).triggerSyncAsync();
     }
 
-    public static void onTimerChange() {
+    // spec/app/home/cards.md, "Story: See my running timer first"
+    public static void onTimerChange(long epoch) {
         var sync = instance;
-        if (sync != null) sync.queueSync(AlphaClockWidgetProvider.class, sync.clockQueued);
+        if (sync != null && sync.started.get()) sync.timerChanged(epoch);
+    }
+
+    void timerChanged(long epoch) {
+        synchronized (publication) {
+            if (epoch != AgentService.channel().policy().servingEpoch()) return;
+            retireClock();
+        }
+        queueSync(AlphaClockWidgetProvider.class, clockQueued);
+    }
+
+    private void retireClock() {
+        clockRevision++;
+        clearTimerDeadline();
+        try {
+            AlphaClockWidgetProvider.updateSummary(appContext, null, null);
+        } catch (RuntimeException unavailable) {
+            Log.w(TAG, "Widget host unavailable while retiring Clock");
+        }
+    }
+
+    // spec/app/home/cards.md, "Story: Open my day from a card"
+    public void localTimeChanged() {
+        synchronized (publication) {
+            retireClock();
+            dayRevision++;
+            try {
+                AlphaDayWidgetProvider.updateSummary(appContext, null, null);
+            } catch (RuntimeException unavailable) {
+                Log.w(TAG, "Widget host unavailable while retiring Day");
+            }
+        }
+        queueSync(AlphaClockWidgetProvider.class, clockQueued);
+        queueSync(AlphaDayWidgetProvider.class, dayQueued);
     }
 
     // spec/app/home/cards.md, "Story: Open my day from a card"
@@ -334,11 +371,13 @@ public final class AlphaHeadlessWidgetSync {
         long requested = revision;
         long epoch = AgentService.channel().policy().servingEpoch();
         if (!isServing.getAsBoolean()) return NO_UPDATES;
+        long requestedDay = dayRevision;
         ZoneId zone = ZoneId.systemDefault();
         LocalDate today = Instant.ofEpochMilli(clockMs.getAsLong()).atZone(zone).toLocalDate();
         JSONObject calendarJson = day ? getJson(calendarFeed(today, zone)) : null;
         JSONObject remindersJson = day || brief ? getJson("/api/alpha/reminders") : null;
         JSONObject notesJson = brief ? getJson("/api/notes/state") : null;
+        long requestedClock = clockRevision;
         JSONObject clockJson = clock ? getJson("/api/alpha/clock") : null;
         long requestedComms = commsRevision;
         ChannelSummary slackSummary = comms ? fetchSlackSummary(getJson("/api/slack/accounts")) : null;
@@ -360,11 +399,11 @@ public final class AlphaHeadlessWidgetSync {
         synchronized (publication) {
             if (revision != requested || AgentService.channel().policy().servingEpoch() != epoch) return NO_UPDATES;
             return new SyncReport(
-                day && updateDayWidget(calendarJson, reminders),
+                day && requestedDay == dayRevision && updateDayWidget(calendarJson, reminders),
                 brief && updateBriefWidget(notesJson, reminders),
                 comms && requestedComms == commsRevision && updateCommsWidget(slackSummary, telegramJson, signalJson, smsUnread),
                 mail && requestedMail == mailRevision && updateMailWidget(cloudMail),
-                clock && updateClockWidget(clockJson)
+                clock && requestedClock == clockRevision && updateClockWidget(clockJson)
             );
         }
     }
@@ -523,7 +562,8 @@ public final class AlphaHeadlessWidgetSync {
                 return true;
             }
         }
-        AlphaClockWidgetProvider.updateSummary(appContext, elapsed == null ? null : "Time's up", elapsed);
+        String summary = timers == null ? "Timers unavailable" : elapsed == null ? null : "Time's up";
+        AlphaClockWidgetProvider.updateSummary(appContext, summary, elapsed);
         return true;
     }
 
