@@ -1974,6 +1974,17 @@ public final class AlphaAgentServiceLocalHandoffTest {
 
     @Test
     @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void aPreferenceChangeCannotStartTheRunnerWhenAnUpdateIntervenes() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        var admitted = new AtomicBoolean(true);
+        RuntimeUpdatePause.configureStartAdmission(() -> admitted.getAndSet(false));
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
+        assertThrows(IllegalStateException.class, RuntimeUpdatePause::beforeStart);
+        assertStoppedAfterLaunches(runner);
+    }
+
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void deferredUpdateReleasesPauseAndRestartsZeroCloudLocalAgent() throws Exception {
         assertDeferredUpdateResumesOnlyWithoutOwnerHold(false);
     }
@@ -1994,6 +2005,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
             installed.signingInfo = new SigningInfo();
             Shadows.shadowOf(installed.signingInfo).setSignatures(new Signature[] {new Signature(new byte[] {0x12, 0x34})});
             Shadows.shadowOf(app.getPackageManager()).installPackage(installed);
+            assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_AI_MODE, "local"));
             assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
             LauncherUpdateCoordinator coordinator = LauncherUpdateCoordinator.get(app);
             AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
@@ -2015,6 +2027,12 @@ public final class AlphaAgentServiceLocalHandoffTest {
             assertFalse("The update pause drains the local agent before commit", runner.isActive());
 
             if (ownerStop) AlphaAgentService.stopForOwner(app);
+            assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud"));
+            assertTrue(AlphaPreferencesProvider.removeForCore(app, AlphaIpcContract.KEY_LLM_MODE));
+            assertEquals("local", AlphaAgentService.resolvedLlmMode(app));
+            assertFalse("Saving preferences must not restart the paused agent", runner.isActive());
+            assertEquals(preparation.id, LauncherUpdateCoordinator.UpdatePause.store().read().id);
+            assertThrows(IllegalStateException.class, RuntimeUpdatePause::beforeStart);
             installer.abandonSession(sessionId);
             ReflectionHelpers.callInstanceMethod(coordinator, "finishPreparation",
                 ReflectionHelpers.ClassParameter.from(LauncherUpdatePolicy.UpdateBarrier.Preparation.class, preparation),
