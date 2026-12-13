@@ -253,7 +253,13 @@ pnpm cli ota device [--serial SERIAL]    # whether a connected phone can take wh
 pnpm cli ota emulator-e2e --avd NAME --v1-apk OLD --v2-apk NEW [--mode silent|background|prompt|negative]
 ```
 
-Android accepts a launcher update signed by the key that signed the installed Alpha.
+`ota device` reads the installed APK manifest to distinguish Launcher from Headless Core.
+The two can share an application ID and signing certificate. The command requires
+a release for the installed variant and reports `unknown-variant` or
+`no-compatible-variant` when it cannot identify one. A Core offer covers Core
+alone. Verify each companion app separately. If Android has not granted Core
+self-update permission, the report warns that silent installation is unverified.
+
 `ota device` reports `other-signer` when the keys differ. Current launchers also show
 the mismatch in Alpha Settings → General. Check how Android classifies `ai.alphacompute.alphaphone` before replacing it.
 Set `ANDROID_SERIAL` to the connected Pixel's serial from `adb devices -l`. These commands
@@ -295,7 +301,8 @@ newer release to test unattended installation. A Pixel already on production v11
 can take its first ordinary update directly from Alpha Settings.
 
 On older Alpha images with `os_update_enabled = false`, the system updater
-reads no OS channel and `ota device` reports `updater-disabled`. See the
+reads no OS channel. The device check fails with `updater-disabled` or, if
+the package is absent, `no-updater`. See the
 [OS enrollment procedure](#os-updater-enrollment-on-gcp).
 
 To verify an unattended launcher update on a physical Pixel, use the workstation
