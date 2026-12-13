@@ -38,6 +38,77 @@ class InboxLogicTest {
         }
     }
 
+    private fun readWithLabelRefusal(
+        refusal: CloudResponseFrame,
+        onDispatch: Boolean = false,
+    ): FakeCloudProbe = FakeCloudProbe { frame ->
+        val card = """{"id":"m1","threadId":"t1","subject":"google_reauth_required",
+            "labels":["INBOX","UNREAD"],"metadata":{"historyId":"123"}}"""
+        val body = when {
+            frame.path == AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS ->
+                """[{"connected":true,"connectionId":"fixture","grantedCapabilities":["google.gmail.manage"]}]"""
+            frame.path == AlphaCloudBrokerContract.PATH_GMAIL_SEARCH -> """{"messages":[$card]}"""
+            frame.path == AlphaCloudBrokerContract.PATH_GMAIL_THREAD ->
+                """{"messages":[{"message":$card,"bodyText":"A sample with google_reauth_required"}]}"""
+            onDispatch && frame.path == AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS -> {
+                val parsed = MailJsonParser.parse(frame.bodyJson) as MailJson.Obj
+                val id = (parsed.map.getValue("requestId") as MailJson.Str).value
+                """{"receipt":{"requestId":"$id","kind":"mark-read","state":"prepared","reviewDigest":"fixture"}}"""
+            }
+            else -> return@FakeCloudProbe refusal.copy(callId = frame.callId)
+        }
+        CloudResponseFrame(frame.callId, 200, body)
+    }
+
+    @Test
+    fun readingDoesNotDependOnALabelWriteSessionAndMailCannotImpersonateAnAuthError() = runTest {
+        for (refusal in listOf(
+            CloudResponseFrame("fixture", 0, "", "reauth-required"),
+            CloudResponseFrame("fixture", 403, """{"error":"access_denied","reason":"capability_missing"}"""),
+        )) for (dispatch in listOf(false, true)) {
+            val probe = readWithLabelRefusal(refusal, dispatch)
+            val store = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence())
+            assertTrue(store.refreshAll())
+            assertTrue(store.openMessage("m1"))
+            val shown = store.uiState.value
+            assertEquals("fixture", shown.activeAccountId)
+            assertEquals("m1", shown.selectedMessageId)
+            assertEquals("A sample with google_reauth_required", shown.threadMessages.single().bodyText)
+            assertTrue(shown.messages.single().isUnread)
+            assertEquals(InboxConnectionStatus.CONNECTED, shown.connectionStatus)
+            val writes = probe.requests.filter { it.method == "POST" }
+            assertEquals(if (dispatch) 2 else 1, writes.size)
+            assertEquals(AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS, writes.first().path)
+            assertEquals(dispatch, writes.last().path.endsWith("/dispatch"))
+        }
+    }
+
+    @Test
+    fun actualRevocationOrChangedOwnerStillRetiresTheReadWithoutRetryOrCacheFallback() = runTest {
+        for (refusal in listOf(
+            CloudResponseFrame("fixture", 409, """{"error":"google_reauth_required"}"""),
+            CloudResponseFrame("fixture", 403, """{"error":"access_denied","reason":"google_account_changed"}"""),
+            CloudResponseFrame("fixture", 403, "{}"),
+            CloudResponseFrame("fixture", 401, "{}"),
+            CloudResponseFrame("fixture", 0, "", "sign-in-required"),
+            CloudResponseFrame("fixture", 0, "", "mail-lease-upgrade-required"),
+        )) {
+            val cache = InMemoryInboxCachePersistence()
+            val probe = readWithLabelRefusal(refusal)
+            val store = InboxStore(InboxCloudClient(probe), cache)
+            assertTrue(store.refreshAll())
+            assertFalse(store.openMessage("m1"))
+            assertEquals(InboxConnectionStatus.REAUTH_REQUIRED, store.uiState.value.connectionStatus)
+            assertTrue(store.uiState.value.threadMessages.isEmpty())
+            assertTrue(cache.loadAccounts().isEmpty())
+            assertNull(cache.loadMessageBody("fixture", "m1"))
+            assertEquals(1, probe.requests.count { it.method == "POST" })
+            val get = FakeCloudProbe { refusal.copy(callId = it.callId) }
+            assertEquals(CloudCallResult.ReauthRequired, InboxCloudClient(get).readThreadOrMessage("fixture", "m1", "t1"))
+            assertEquals(listOf(AlphaCloudBrokerContract.PATH_GMAIL_THREAD), get.requests.map { it.path })
+        }
+    }
+
     @Test
     fun mailtoIntentParserDecodesRecipientsSubjectCcAndBody() {
         val draft = MailtoIntentParser.parse(

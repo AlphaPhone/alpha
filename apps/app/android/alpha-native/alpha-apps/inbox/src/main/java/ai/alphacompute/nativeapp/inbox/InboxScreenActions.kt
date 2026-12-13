@@ -37,6 +37,7 @@ internal val InboxUiState.unreadAction get() = if (unreadOnly) "Show all mail" e
 internal fun InboxStore.inboxScreenSurface(
     frame: InboxScreenFrame,
     scope: CoroutineScope,
+    refreshPhotos: () -> Unit = {},
     confirm: suspend (InboxUiState, (InboxScreenFrame) -> Boolean) -> Boolean?,
 ): ScreenSurface? {
     val state = frame.state
@@ -138,7 +139,10 @@ internal fun InboxStore.inboxScreenSurface(
             if (!state.isLoadingList) {
                 button("Refresh mail") {
                     setMenuOpen(false)
-                    load { refreshAll() }
+                    load {
+                        refreshPhotos()
+                        refreshAll()
+                    }
                 }
                 button(state.unreadAction) {
                     setMenuOpen(false)

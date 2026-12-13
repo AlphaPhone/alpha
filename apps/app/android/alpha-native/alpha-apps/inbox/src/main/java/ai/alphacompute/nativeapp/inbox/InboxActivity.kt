@@ -213,7 +213,10 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                             session === agentTransport.ownerSession.value && uiState === store.uiState.value
                         ) store.showImages(id)
                     },
-                    onRefresh = { sessionScope.launch { store.refreshAll() } },
+                    onRefresh = {
+                        avatarLoader.refreshContacts()
+                        sessionScope.launch { store.refreshAll() }
+                    },
                     onLoadMore = { sessionScope.launch { store.refreshFolderList(loadMore = true) } },
                     onOpenMessage = { id -> sessionScope.launch { store.openMessage(id) } },
                     onCloseMessage = store::closeMessage,
@@ -329,6 +332,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
 
     override fun onResume() {
         super.onResume()
+        avatarLoader.refreshContacts()
         isActivityResumed = true
         refreshSession()
     }
@@ -452,7 +456,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     override fun describeScreen(state: InboxScreenFrame): ai.alphacompute.nativeapp.common.screen.ScreenSurface? {
         if (!state.visit.active || visit.value !== state.visit || activeSession !== agentTransport.ownerSession.value) return null
         val mailbox = store
-        return mailbox.inboxScreenSurface(state, sessionScope) { expected, matches ->
+        return mailbox.inboxScreenSurface(state, sessionScope, avatarLoader::refreshContacts) { expected, matches ->
             fun confirmed(frame: InboxScreenFrame?) =
                 frame != null && frame.visit === state.visit && frame.state === expected && matches(frame)
             val result = combine(visit, mailbox.uiState, mounted) { active, live, rendered ->

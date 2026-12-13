@@ -62,10 +62,30 @@ data class CloudResponseFrame(
     val isSuccess: Boolean
         get() = errorCode == null && status in 200..299
 
+    private fun refusal(field: String): String? {
+        if (status !in 400..599) return null
+        val envelope = MailJsonParser.parse(bodyJson) as? MailJson.Obj ?: return null
+        return (envelope.map[field] as? MailJson.Str)?.value
+    }
+
     val isReauthError: Boolean
-        get() = status == 401 || status == 403 ||
-            bodyJson.contains("google_reauth_required", ignoreCase = true) ||
-            errorCode?.contains("reauth", ignoreCase = true) == true
+        get() {
+            if (isSuccess) return false
+            return status == 401 || status == 403 ||
+                errorCode in setOf("sign-in-required", "mail-lease-upgrade-required", "reauth-required",
+                    "google_reauth_required", "reauth_required") || refusal("error") == "google_reauth_required"
+        }
+
+    internal fun labelFailure(): CloudCallResult<Nothing>? = when {
+        isSuccess -> null
+        status == 0 && errorCode == "reauth-required" && bodyJson.isBlank() ->
+            CloudCallResult.Failed("Sign in to Alpha to change mail.")
+        status == 403 && errorCode == null && refusal("error") == "access_denied" &&
+            refusal("reason") == "capability_missing" ->
+            CloudCallResult.Failed("This account cannot change mail.")
+        isReauthError -> CloudCallResult.ReauthRequired
+        else -> null
+    }
 }
 
 interface InboxCloudProbe {
@@ -413,7 +433,7 @@ class InboxCloudClient(
                 bodyJson = InboxJsonCodec.encodeRelabelPrepareBody(grantId, requestId, kind, messageId, expectedHistoryId),
             ),
         ) ?: return CloudCallResult.Offline("Offline")
-        if (prepResp.isReauthError) return CloudCallResult.ReauthRequired
+        prepResp.labelFailure()?.let { return it }
         if (!prepResp.isSuccess) return CloudCallResult.Failed("Prepare failed (${prepResp.status})")
         val prepared = InboxJsonCodec.parseOperationReceipt(prepResp.bodyJson)
             ?: return CloudCallResult.Failed("Invalid prepare receipt")
@@ -441,7 +461,7 @@ class InboxCloudClient(
                 ),
             ),
         ) ?: return CloudCallResult.Offline("Offline during dispatch")
-        if (dispResp.isReauthError) return CloudCallResult.ReauthRequired
+        dispResp.labelFailure()?.let { return it }
         if (!dispResp.isSuccess) return CloudCallResult.Failed("Dispatch failed (${dispResp.status})")
         val ended = InboxJsonCodec.parseOperationReceipt(dispResp.bodyJson)
         return if (ended?.state == "succeeded" && ended.requestId == requestId &&

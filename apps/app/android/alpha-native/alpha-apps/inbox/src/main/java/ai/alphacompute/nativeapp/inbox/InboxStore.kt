@@ -406,7 +406,9 @@ class InboxStore(
                 if (summary.isUnread && account.canModify) {
                     markReadState(messageId, unread = false, silent = true)
                 }
-                return true
+                val after = _uiState.value
+                return request == threadRead && after.activeAccountId == account.connectionId &&
+                    after.selectedMessageId == messageId && after.threadMessages.any { it.summary.id == messageId }
             }
             is CloudCallResult.ReauthRequired -> return revokeAccess()
             is CloudCallResult.Offline -> {
