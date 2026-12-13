@@ -119,11 +119,16 @@ sealed interface ConversationRoute {
     data class Existing(val id: String) : ConversationRoute
 }
 
+// spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit"
+data class CalendarSubmission(val clientMessageId: String, val ownerInput: Boolean)
+
 data class AssistantAgentReply(
     val text: String,
     val receipts: List<ToolCallReceipt> = emptyList(),
     val modelLabel: String = AlphaBinderContract.DEFAULT_LOCAL_MODEL,
     val conversationId: String? = null,
+    val calendarOrigin: CalendarOrigin? = null,
+    val messageId: String? = null,
     val reviewedRead: CompletableDeferred<String?>? = null,
 )
 
@@ -310,6 +315,7 @@ object BinderJsonCodec {
         attachments: List<String> = emptyList(),
         images: List<ChatImageAttachment> = emptyList(),
         askBeforeActing: Boolean = false,
+        clientMessageId: String? = null,
     ): String {
         val safeRefs = attachments
             .map { it.trim() }
@@ -349,6 +355,7 @@ object BinderJsonCodec {
             append("""{"text":"""")
             append(escape(prompt))
             append('"')
+            if (clientMessageId != null) append(""","clientMessageId":"""").append(escape(clientMessageId)).append('"')
             if (images.isNotEmpty()) {
                 append(""","images":[""")
                 images.forEachIndexed { index, img ->
@@ -656,6 +663,7 @@ interface AlphaAgentTransport {
         images: List<ChatImageAttachment>,
         attachments: List<String> = emptyList(),
         route: ConversationRoute = ConversationRoute.Latest,
+        calendarRequest: (String) -> CalendarSubmission? = { null },
         admitDestination: (String?) -> Boolean = { true },
     ): AssistantAgentReply {
         check(ownerSession.value === session)
@@ -857,6 +865,7 @@ class ResilientAlphaAgentTransport(
         images: List<ChatImageAttachment>,
         attachments: List<String>,
         route: ConversationRoute,
+        calendarRequest: (String) -> CalendarSubmission?,
         admitDestination: (String?) -> Boolean,
     ): AssistantAgentReply {
         if (_connectionState.value.mode != TransportMode.BINDER_LIVE) throw AssistantSendFailure(AssistantSendProblem.OFFLINE)
@@ -877,23 +886,37 @@ class ResilientAlphaAgentTransport(
         val history = (route as? ConversationRoute.New)?.earlierTurns.orEmpty()
         val wirePrompt = if (history.isBlank()) prompt else "Earlier in this chat:\n$history\n\n$prompt"
         val encodedId = java.net.URLEncoder.encode(convId, "UTF-8").replace("+", "%20")
+        val calendar = if (session != null && session === ownerSession.value) calendarRequest(convId) else null
+        val clientMessageId = calendar?.clientMessageId
         val frame = BrokerRequestFrame(
             callId = call(),
             method = "POST",
             path = "${AlphaBinderContract.PATH_CONVERSATIONS}/$encodedId/messages",
-            headersJson = AssistantReplyEnvelope.headers,
-            bodyJson = BinderJsonCodec.buildConversationMessageBody(wirePrompt, threadId, attachments, images, askBeforeActing),
+            headersJson = if (calendar == null) AssistantReplyEnvelope.headers else {
+                JSONObject(AssistantReplyEnvelope.headers).apply {
+                    put("X-Alpha-Calendar-Completion", "1")
+                    if (calendar.ownerInput && !askBeforeActing && history.isBlank() && attachments.isEmpty() && images.isEmpty()) {
+                        put("X-Alpha-Calendar-Owner", "1")
+                    }
+                }.toString()
+            },
+            bodyJson = BinderJsonCodec.buildConversationMessageBody(
+                wirePrompt, threadId, attachments, images, askBeforeActing, clientMessageId,
+            ),
         )
         val response = sender.request(frame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
         if (response == null) throw AssistantSendFailure(AssistantSendProblem.UNKNOWN)
-        return requireLiveConversationReply(frame.callId, response).copy(conversationId = convId)
+        return requireLiveConversationReply(frame.callId, response, session, convId, clientMessageId)
     }
 
     private fun requireLiveConversationReply(
         callId: String,
         response: BrokerResponseFrame,
+        session: ResidentSession?,
+        conversationId: String,
+        clientMessageId: String?,
     ): AssistantAgentReply = try {
-        validatedConversationReply(callId, response)
+        validatedConversationReply(callId, response, session, conversationId, clientMessageId)
     } catch (failure: Exception) {
         response.reviewedRead?.complete(null)
         throw failure
@@ -902,9 +925,13 @@ class ResilientAlphaAgentTransport(
     private fun validatedConversationReply(
         callId: String,
         response: BrokerResponseFrame,
+        session: ResidentSession?,
+        conversationId: String,
+        clientMessageId: String?,
     ): AssistantAgentReply {
-        if (response.errorCode != null) throw AssistantSendFailure(AssistantSendProblem.UNKNOWN)
-        val envelope = AssistantReplyEnvelope(response.bodyJson, response.status)
+        if (response.errorCode != null || response.callId != callId) throw AssistantSendFailure(AssistantSendProblem.UNKNOWN)
+        val terminal = runCatching { JSONObject(response.bodyJson) }.getOrElse { JSONObject() }
+        val envelope = AssistantReplyEnvelope(terminal, response.status)
         val problem = envelope.problem
         val receipts = envelope.receipts(onlyVerified = problem != null, trustLegacyFlag = problem == null).mapIndexedNotNull { index, item ->
             if (item.title.isEmpty() || item.summary.isEmpty()) return@mapIndexedNotNull null
@@ -923,8 +950,12 @@ class ResilientAlphaAgentTransport(
         }
         val text = envelope.text
         if (text.isNullOrBlank() || AntiSlopGuard.containsCannedAck(text)) throw AssistantSendFailure(AssistantSendProblem.UNKNOWN)
+        val origin = if (response.status == 200 && session != null && session === ownerSession.value && clientMessageId != null) {
+            CalendarOrigin.confirmed(session, conversationId, clientMessageId, terminal)
+        } else null
         return AssistantAgentReply(
-            text = text, receipts = receipts, modelLabel = _connectionState.value.modelLabel,
+            text = text, receipts = receipts, modelLabel = _connectionState.value.modelLabel, conversationId = conversationId,
+            calendarOrigin = origin, messageId = origin?.let { terminal.getString("messageId") },
             reviewedRead = response.reviewedRead,
         )
     }
@@ -1272,6 +1303,20 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
 
     override fun retireChatTurn(callId: String, leavePage: Boolean) =
         ChatTurnTickets.retire(remoteBinder, callId, leavePage)
+
+    suspend fun collectCalendarCompletion(
+        session: ResidentSession,
+        origin: CalendarOrigin,
+        current: () -> Boolean,
+        persist: suspend (CalendarCompletion) -> Boolean,
+    ): Boolean {
+        if (!origin.matches(session)) return false
+        val binder = remoteBinder ?: return false
+        val broker = IAlphaAgentBroker.Stub.asInterface(binder) ?: return false
+        return pullCalendarCompletion(broker, origin, {
+            remoteBinder === binder && ownerSession.value === session && current() && AlphaCrossAppIntents.isUnlocked(context)
+        }, persist)
+    }
 
     internal suspend fun requestInSession(
         session: ResidentSession,
