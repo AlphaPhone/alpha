@@ -3053,7 +3053,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const updatePage = { view: "settings", renderer: true, tools: linked.tools, reading: { text: "Settings" },
           rendererMetadata: { voiceUi: renderer } } as const;
         for (const [request, view] of [["Check for updates", "settings"], ["Check if there's an update for Alpha", "home"],
-          ["Please check for Alpha updates.", "home"]] as const) {
+          ["Please check for Alpha updates.", "home"], ["Install the update", "home"], ["Install the update now", "home"],
+          ["Please install the Alpha update.", "settings"], ["Update Alpha", "home"]] as const) {
           expect(await ask(request, { ...updatePage, view, hosted: true })).toMatchObject({
             toolChoice: "required", tools: [{ name: "VIEWS", parameters: { properties: { view: { enum: ["updates"] } } } }],
           });
@@ -3065,7 +3066,9 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           ...updatePage, hosted: true, displayed: [{ role: "button", label: "Check for updates" }],
         })).toMatchObject({ toolChoice: "required", tools: [{ name: "VIEWS", parameters: { properties: { view: { enum: ["updates"] } } } }] });
         for (const question of ["Can Alpha update itself automatically?", "How do I check for updates?", "Check for system updates",
-          "Check for updates and install it", "Install the update", "What version of Alpha am I on?"]) {
+          "Check for updates and install it", "How do I install the update?", "Install the Android update",
+          "Install the update and restart", "Does this install the update?", "Did Alpha update itself last night?",
+          "What version of Alpha am I on?"]) {
           expect(await ask(question, { ...updatePage, hosted: true })).toMatchObject({ toolChoice: "auto" });
         }
         for (const invalid of [{ signed: false }, { otherRoom: true }, { expired: true }, { asReply: true }, { attached: true },
@@ -3073,6 +3076,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           { rendererMetadata: { voiceUi: renderer, quote: "Earlier" } },
           { rendererMetadata: { voiceUi: { ...renderer, uiViews: ["settings"] } } }] as const) {
           expect(await ask("Check for updates", { ...updatePage, hosted: true, ...invalid })).toMatchObject({ toolChoice: "auto" });
+          expect(await ask("Install the update", { ...updatePage, hosted: true, ...invalid })).toMatchObject({ toolChoice: "auto" });
         }
         // spec/app/update/index.md, "Story: Allow automatic updates"
         const permission = "Can Alpha update itself automatically?";

@@ -267,7 +267,11 @@ itself from its own update channel, never through an app store, and that
 showing the Alpha updates view checks that channel at once and installs
 nothing. On Home or in Settings, a standalone request to check for Alpha
 updates selects only the offered updates view on the current owner's
-launcher. The last finding never answers a request to check again. A
+launcher. A standalone request to install the Alpha update opens that
+same view for the owner to decide. It cannot accept an offer, approve
+automatic updates or restart the phone. A previous check cannot establish
+when an update was installed. The last finding never answers a request
+to check again. A
 question about eligibility, installation instructions or an Android system
 update does not request that check. The prompt also grounds Alpha in its actual on-screen setup paths
 and capability boundaries: exact labels for connecting Gmail (`Inbox >

@@ -880,10 +880,12 @@ async function screenTarget(
   runtime: IAgentRuntime, request: string, tools: readonly unknown[], provider: "local" | "hosted", signal?: AbortSignal, roomId?: string,
 ): Promise<ScreenTarget | UnavailableControl | { readonly type: "home-edit"; readonly instructions: string } | undefined> {
   const blankNote = /^open (notes) and (?:press|tap|click) (?:the )?new note(?: button)?[.!]?$/iu.exec(request)?.[1];
-  const checkUpdates = /^(?:please )?check (?:for (?:alpha )?updates?|(?:if|whether) (?:there(?: is|['’]s) an update|an update is available))(?: for alpha)?[.!?]?$/iu.test(request);
+  // The updates view checks for an offer. Only the owner can accept an installation.
+  const openUpdates = /^(?:please )?check (?:for (?:alpha )?updates?|(?:if|whether) (?:there(?: is|['’]s) an update|an update is available))(?: for alpha)?[.!?]?$/iu.test(request)
+    || /^(?:please )?(?:install (?:the )?(?:alpha )?update|update alpha)(?: now)?[.!]?$/iu.test(request);
   const filesDestination = /^(?:open|show(?: me)?) (?:my |the )?(downloads|all files|documents|trash)[.!]?$/iu.exec(request)?.[1]?.toLowerCase();
   const filesView = filesDestination === "trash" ? "files-trash" : filesDestination === "all files" ? "all-files" : filesDestination;
-  const opening = checkUpdates ? "updates" : filesView ?? blankNote ?? /^(?:open|show) (?:my )?([\p{L}\p{N} ]{1,80})[.!]?$/iu.exec(request)?.[1]
+  const opening = openUpdates ? "updates" : filesView ?? blankNote ?? /^(?:open|show) (?:my )?([\p{L}\p{N} ]{1,80})[.!]?$/iu.exec(request)?.[1]
     ?? /^go (home)[.!]?$/iu.exec(request)?.[1];
   const recipient = /^(?:create|start|compose) (?:a )?new email to (__ELIZA_CONTACT_\S+__|[a-z\d_+.-]{1,64}@[a-z\d.-]{1,190}\.[a-z]{2,63})$/iu.exec(request)?.[1];
   const sms = /^send ([\p{L}][\p{L}'’-]*(?: [\p{L}][\p{L}'’-]*){0,3}) a text "([^"\r\n]{1,1600})"$/iu.exec(request);
@@ -921,11 +923,11 @@ async function screenTarget(
       || !schema.required.includes("view") || schema.required.some((key) => key !== "cue" && key !== "view")) return undefined;
     const view = opening.toLowerCase();
     const metadata = asRecord(turn.message.content.metadata);
-    const explicitDestination = checkUpdates || filesView !== undefined;
+    const explicitDestination = openUpdates || filesView !== undefined;
     if ((blankNote || explicitDestination) && (!screen || screen.truncated || browserPage || reviewedEmail || useSelectedVoiceNoteTranscript)) return undefined;
     if (explicitDestination) {
       const stored = readTurnContext(message).screen;
-      if (!screen || screen.layer !== undefined || (screen.view !== "home" && screen.view !== (checkUpdates ? "settings" : "files"))
+      if (!screen || screen.layer !== undefined || (screen.view !== "home" && screen.view !== (openUpdates ? "settings" : "files"))
         || stored?.view !== screen.view || stored.revision !== screen.revision) return undefined;
     }
     if (!screen || blankNote || explicitDestination) {
