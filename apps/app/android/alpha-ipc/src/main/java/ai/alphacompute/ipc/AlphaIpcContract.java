@@ -172,12 +172,18 @@ public final class AlphaIpcContract {
         if (!command.regionMatches(true, start, prefix, 0, prefix.length())) return null;
         int end = start + prefix.length();
         if (end == command.length()) return "";
-        char separator = command.charAt(end);
+        int separator = command.codePointAt(end);
         if (separator == ' ') return command.substring(end + 1);
-        return Character.isWhitespace(separator) || Character.isSpaceChar(separator) ? "" : null;
+        return Character.isLetter(separator) ? null : "";
     }
 
-    public enum ScreenRead { NONE, CURRENT, WITH_SCROLL_REQUEST }
+    public enum ScreenRead {
+        NONE, CURRENT, WITH_SCROLL_REQUEST;
+
+        public String reply(String outcome) {
+            return this == WITH_SCROLL_REQUEST ? "I haven’t scrolled. " + outcome : outcome;
+        }
+    }
 
     public static ScreenRead screenRead(String request) {
         if (request == null) return ScreenRead.NONE;

@@ -707,8 +707,8 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertScreenReadReply("What controls are on this screen?", visible, false,
             "Turn on See screen to describe the active app screen.");
         String followUp = "Scroll down — what else is on this screen?";
-        assertScreenReadReply(followUp, visible, false, "Turn on See screen to describe the active app screen.");
-        assertScreenReadReply(followUp, hidden, true, "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
+        assertScreenReadReply(followUp, visible, false, "I haven’t scrolled. Turn on See screen to describe the active app screen.");
+        assertScreenReadReply(followUp, hidden, true, "I haven’t scrolled. I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
 
         assertScreenReadReply("Describe the screen", visible, true,
             "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
@@ -725,9 +725,9 @@ public final class AlphaOverlayChatClientVoiceTest {
                             "Find in page is open in Browser.", () -> current.getAsBoolean() && currentOffer)),
                         screenAccess, () -> false, null);
                     assertTrue(listener.assistantSettled.await(5, TimeUnit.SECONDS));
-                    String visibleReply = (question.equals(followUp) ? "I haven’t scrolled. " : "") + "Find in page is open in Browser.";
-                    assertEquals(List.of(currentOffer ? visibleReply
-                        : "I couldn’t see the active app screen. Reopen Ask Alpha and try again."), listener.assistantReplies);
+                    String reply = currentOffer ? "Find in page is open in Browser."
+                        : "I couldn’t see the active app screen. Reopen Ask Alpha and try again.";
+                    assertEquals(List.of(question.equals(followUp) ? "I haven’t scrolled. " + reply : reply), listener.assistantReplies);
                     assertTrue(listener.assistantErrors.isEmpty());
                 }
             }

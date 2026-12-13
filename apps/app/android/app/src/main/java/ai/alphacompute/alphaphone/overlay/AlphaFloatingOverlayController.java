@@ -8446,18 +8446,19 @@ public final class AlphaFloatingOverlayController implements
             source != null && source.browserPage != null && source.canShare());
         boolean allowed = local && alone && (read || command != null);
         if (!allowed && !fill && !AlphaNativeScreen.BrowserCommand.targetsDraft(text)) return false;
+        var screenRead = AlphaIpcContract.screenRead(text);
         var visit = new ComposerVisit(sheetPresentation, assist, sheetCard, inputField);
         if (!currentComposer(visit, speakReply)) return true;
         if (!allowed || !quotedMessageText.isEmpty()
             || !editingMessageId.isEmpty() || controlActive || protectedForeground) {
-            showLocalAssistantReply("Ask for the Browser control on its own from an available page.", speakReply);
+            showLocalAssistantReply(screenRead.reply("Ask for the Browser control on its own from an available page."), speakReply);
             return true;
         }
         visit.field().setText("");
         appendMessageBubble(true, read ? text.trim() : command.summary());
         ChatOrigin origin = chatOrigin();
         if (!seeScreenEnabled || origin.binding() == null) {
-            showLocalAssistantReply("Check See screen and the active account before using Browser controls.", speakReply);
+            showLocalAssistantReply(screenRead.reply("Check See screen and the active account before using Browser controls."), speakReply);
             return true;
         }
         long revision = composerRevision;
@@ -8470,8 +8471,8 @@ public final class AlphaFloatingOverlayController implements
                 var observation = shown == null ? null : shown.metadata().optJSONObject("observation");
                 boolean available = observation != null && "browser".equals(observation.optString("view"))
                     && shown.current().getAsBoolean() && !shown.summary().isBlank();
-                showLocalAssistantReply(available ? AlphaNativeScreen.screenReadReply(text, shown.summary())
-                    : "Browser controls aren’t available on this screen.", speakReply);
+                showLocalAssistantReply(screenRead.reply(available ? shown.summary()
+                    : "Browser controls aren’t available on this screen."), speakReply);
             });
         } else {
             assist.browserControl(command, live, reply -> showLocalAssistantReply(reply, speakReply));
@@ -8489,8 +8490,9 @@ public final class AlphaFloatingOverlayController implements
         var visit = new ComposerVisit(sheetPresentation, assist, sheetCard, inputField);
         if (!clearSheetCommand(visit, request)) return true;
         if (!fill) appendMessageBubble(true, request.trim());
+        var screenRead = AlphaIpcContract.screenRead(request);
         if (!seeScreenEnabled) {
-            showLocalAssistantReply("Turn on See screen to use the app’s controls.", speakReply);
+            showLocalAssistantReply(screenRead.reply("Turn on See screen to use the app’s controls."), speakReply);
         } else if (!localAssistant) {
             showLocalAssistantReply("Open the Assistant app and ask from there to fill its draft.", speakReply);
         } else if (command instanceof AlphaNativeScreen.AssistantFill draft && !draft.valid()) {
@@ -8499,7 +8501,7 @@ public final class AlphaFloatingOverlayController implements
             long revision = composerRevision;
             assist.localAssistantControl(command,
                 () -> currentComposer(visit) && seeScreenEnabled && revision == composerRevision,
-                text -> showLocalAssistantReply(AlphaNativeScreen.screenReadReply(request, text), speakReply));
+                text -> showLocalAssistantReply(screenRead.reply(text), speakReply));
         }
         return true;
     }

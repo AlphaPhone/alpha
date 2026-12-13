@@ -2532,6 +2532,8 @@ public final class AlphaFloatingOverlayControllerTest {
         assertFalse(((AlphaNativeScreen.AssistantFill) AlphaNativeScreen.AssistantCommand.parse(
             "Please fill Message Alpha in the Assistant app with\tprivate")).valid());
         assertFalse(((AlphaNativeScreen.AssistantFill) AlphaNativeScreen.AssistantCommand.parse(
+            "Please fill Voice prompt in the Assistant app with: private")).valid());
+        assertFalse(((AlphaNativeScreen.AssistantFill) AlphaNativeScreen.AssistantCommand.parse(
             "Fill Voice prompt in the Assistant app with")).valid());
         assertEquals("assistant-chat", AlphaNativeScreen.AssistantCommand.parse("Fill Message Alpha in the Assistant app with draft").layer());
         assertNull(AlphaNativeScreen.AssistantCommand.parse("Fill Voice prompt with draft"));
@@ -2568,7 +2570,7 @@ public final class AlphaFloatingOverlayControllerTest {
         assertEquals("Visible controls include Close threads, New.", offer.summary());
         assertEquals("The Assistant app is showing Threads. Visible controls include Close threads, New.", offer.localAssistantSummary());
         assertEquals("I haven’t scrolled. " + offer.localAssistantSummary(),
-            AlphaNativeScreen.screenReadReply("Scroll down — what else is on this screen?", offer.localAssistantSummary()));
+            AlphaIpcContract.screenRead("Scroll down — what else is on this screen?").reply(offer.localAssistantSummary()));
         assertFalse(AlphaNativeScreen.Offer.parse(assistant, List.of(close), 1).actions().containsKey(command.control()));
         assertNull(AlphaNativeScreen.Offer.parse(wrong, List.of(close, create), 1));
         assertNull(AlphaNativeScreen.Offer.parse(assistant, List.of(nativeAction("assistant", "assistant-chat", "button", "New")), 1));
@@ -3059,7 +3061,7 @@ public final class AlphaFloatingOverlayControllerTest {
             overlay.setCapturedScreenForTest(new AlphaOverlayChatClient.ScreenSnapshot(
                 AlphaIpcContract.NATIVE_BROWSER_PACKAGE, "Browser", null, false, false, "", 1));
             for (String command : List.of("Fill Address with  orchid.invalid", "Please fill Find in page with key\nwords",
-                    "Fill Search Google or type a URL with\tprivate")) {
+                    "Fill Search Google or type a URL with\tprivate", "Please fill Address with: private draft")) {
                 int before = messages.getChildCount();
                 composer.setText(command);
                 assertTrue(send.performClick());
@@ -3110,6 +3112,13 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(literal.length(), composer.getSelectionStart());
             assertEquals(1, messages.getChildCount());
             assertEquals("Filled Message Alpha.", messageText(messages.getChildAt(0)));
+            assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+
+            String malformed = "Please fill Message Alpha with: private draft";
+            composer.setText(malformed);
+            assertTrue(send.performClick());
+            assertEquals(malformed, composer.getText().toString());
+            assertEquals(1, messages.getChildCount());
             assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
 
             overlay.setSeeScreenEnabledForTest(false);
