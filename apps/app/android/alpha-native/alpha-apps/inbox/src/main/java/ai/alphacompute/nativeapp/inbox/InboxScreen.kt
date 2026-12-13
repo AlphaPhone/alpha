@@ -176,7 +176,7 @@ internal fun InboxScreen(
     onOpenReply: (MailSummary, Boolean) -> Unit,
     onOpenForward: (MailSummary) -> Unit,
     onUpdateDraft: ((ComposeDraft) -> ComposeDraft) -> Unit,
-    onSendDraft: () -> Unit,
+    onSendDraft: (String?) -> Unit,
     onCloseCompose: () -> Unit,
     onConfirmReplaceDraft: () -> Unit = {},
     onDismissPendingDraft: () -> Unit = {},
@@ -215,6 +215,7 @@ internal fun InboxScreen(
             InboxComposeView(
                 draft = uiState.composeDraft,
                 pendingReplacement = uiState.pendingComposeDraft,
+                unconfirmedSend = uiState.unconfirmedSend,
                 canReplace = uiState.composeSender == null || uiState.composeAccount != null,
                 fromEmail = uiState.composeAccount?.email,
                 senderChoices = uiState.senderChoices,
@@ -1967,6 +1968,7 @@ private fun RemoteMessageImageItem(
 private fun InboxComposeView(
     draft: ComposeDraft,
     pendingReplacement: ComposeDraft?,
+    unconfirmedSend: String?,
     canReplace: Boolean,
     fromEmail: String?,
     senderChoices: List<GoogleMailAccount>,
@@ -1975,11 +1977,39 @@ private fun InboxComposeView(
     snackbarHostState: SnackbarHostState,
     onSelectSender: (String) -> Unit,
     onUpdateDraft: ((ComposeDraft) -> ComposeDraft) -> Unit,
-    onSend: () -> Unit,
+    onSend: (String?) -> Unit,
     onClose: () -> Unit,
     onConfirmReplaceDraft: () -> Unit,
     onDismissPendingDraft: () -> Unit,
 ) {
+    val savedInGmail = draft.draftId != null || draft.expectedDigest != null
+    val ready = canSend && !isSending && !savedInGmail && !fromEmail.isNullOrBlank() && draft.toText.isNotBlank()
+    var reviewAgain by remember(unconfirmedSend, draft, fromEmail, pendingReplacement, ready) { mutableStateOf(false) }
+    if (reviewAgain && unconfirmedSend != null && ready && pendingReplacement == null) {
+        AlertDialog(
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+            onDismissRequest = { reviewAgain = false },
+            title = { Text("Send this email again?") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("The previous email may already have arrived. Sending again could deliver a duplicate.")
+                    Text("From $fromEmail")
+                    Text("To ${draft.toText}")
+                    if (draft.ccText.isNotBlank()) Text("Cc ${draft.ccText}")
+                    if (draft.bccText.isNotBlank()) Text("Bcc ${draft.bccText}")
+                    Text(draft.subject)
+                    draft.forwardAttachments?.attachments?.forEach { Text(it.name) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    reviewAgain = false
+                    onSend(unconfirmedSend)
+                }) { Text("Send again") }
+            },
+            dismissButton = { TextButton(onClick = { reviewAgain = false }) { Text("Cancel") } },
+        )
+    }
     if (pendingReplacement != null) {
         AlertDialog(
             properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
@@ -2031,8 +2061,8 @@ private fun InboxComposeView(
                     },
                     actions = {
                         FilledIconButton(
-                            onClick = onSend,
-                            enabled = canSend && !isSending && !fromEmail.isNullOrBlank() && draft.toText.isNotBlank(),
+                            onClick = { if (unconfirmedSend == null) onSend(null) else reviewAgain = true },
+                            enabled = ready && pendingReplacement == null,
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = AlphaBrandBlue,
                                 contentColor = Color.White,
@@ -2052,7 +2082,7 @@ private fun InboxComposeView(
                             } else {
                                 Icon(
                                     Icons.AutoMirrored.Rounded.Send,
-                                    contentDescription = "Send",
+                                    contentDescription = if (unconfirmedSend == null) "Send" else "Review sending again",
                                     modifier = Modifier.size(19.dp),
                                 )
                             }
@@ -2071,6 +2101,13 @@ private fun InboxComposeView(
                 .imePadding()
                 .padding(bottom = if (imeVisible) 16.dp else INBOX_DOCK_CLEARANCE),
         ) {
+            if (unconfirmedSend != null || savedInGmail) {
+                Text(
+                    text = if (unconfirmedSend != null) UNCONFIRMED_SEND_NOTICE else SAVED_DRAFT_NOTICE,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
             if (fromEmail.isNullOrBlank()) {
                 if (senderChoices.isNotEmpty()) {
                     Column(
