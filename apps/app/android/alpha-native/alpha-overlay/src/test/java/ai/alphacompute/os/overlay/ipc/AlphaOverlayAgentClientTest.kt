@@ -12,6 +12,7 @@ import android.os.Parcel
 import java.io.ByteArrayInputStream
 import java.io.FileDescriptor
 import java.nio.charset.StandardCharsets
+import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -27,6 +28,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -532,6 +534,8 @@ class AlphaOverlayAgentClientTest {
             assertEquals(lookup + listOf(target, target), frames.map { it.path })
             val (first, retry) = frames.takeLast(2)
             assertEquals(first.bodyUtf8, retry.bodyUtf8)
+            assertEquals(4, UUID.fromString(JSONObject(first.bodyUtf8).getString("clientMessageId")).version())
+            assertFalse(JSONObject(first.headersJson).has("X-Alpha-Calendar-Completion"))
             assertTrue(first.callId != retry.callId)
             if (refusedAgain) {
                 val failed = outcome as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed

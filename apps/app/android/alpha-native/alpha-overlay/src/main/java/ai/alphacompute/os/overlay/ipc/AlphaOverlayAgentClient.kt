@@ -3,7 +3,11 @@ package ai.alphacompute.os.overlay.ipc
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
+import ai.alphacompute.ipc.IAlphaAgentBroker
+import ai.alphacompute.nativeapp.common.ipc.CalendarCompletion
+import ai.alphacompute.nativeapp.common.ipc.CalendarOrigin
 import ai.alphacompute.nativeapp.common.ipc.ChatTurnTickets
+import ai.alphacompute.nativeapp.common.ipc.pullCalendarCompletion
 import ai.alphacompute.nativeapp.common.ipc.NotificationDigestPolicy
 import ai.alphacompute.nativeapp.common.ipc.ReviewedEmailTurn
 import ai.alphacompute.os.overlay.model.ActiveAppContext
@@ -511,6 +515,8 @@ class AlphaOverlayAgentClient internal constructor(
         images: List<AlphaOverlayBrokerProtocol.OverlayImageAttachment>,
         nextSnapId: Int,
         timeoutMs: Long = AlphaOverlayBrokerProtocol.CHAT_TIMEOUT_MS,
+        calendarDelivery: Boolean = false,
+        calendarOwner: Boolean = false,
         contextCurrent: () -> Boolean = { appContext == null },
     ): AlphaOverlayBrokerProtocol.BrokerChatOutcome {
         val call = chatTurns.start()
@@ -531,9 +537,11 @@ class AlphaOverlayAgentClient internal constructor(
             current() && (activeContext == null || !activeContext.isSensitive &&
                 (appContext == null || SeeScreenPreferenceSync.readSeeScreenEnabled(appContext)) && contextCurrent())
         }
+        val sent = AlphaOverlayBrokerProtocol.ChatPost(session.takeIf { calendarDelivery }, id, UUID.randomUUID().toString())
         suspend fun post(): BinderHttpResponse? {
             val frame = AlphaOverlayBrokerProtocol.buildConversationMessageRequest(
                 call(), id, prompt, activeContext, images, sharedAttachments, askBeforeActing,
+                clientMessageId = sent.requestId, calendarDelivery = sent.session != null, calendarOwner = calendarOwner,
             )
             return executeRequest(frame, timeoutMs, allowDeadRebindRetry = false, session = session, canDispatch = canDispatch)
         }
@@ -545,7 +553,22 @@ class AlphaOverlayAgentClient internal constructor(
             if (!current()) return unconfirmed()
             response = post() ?: return unconfirmed()
         }
-        return if (current()) toBrokerChatOutcome(response, nextSnapId) else unconfirmed()
+        return if (current()) toBrokerChatOutcome(response, nextSnapId, sent) else unconfirmed()
+    }
+
+    internal suspend fun pullCalendar(
+        origin: CalendarOrigin,
+        current: () -> Boolean,
+        persist: suspend (CalendarCompletion) -> Boolean,
+    ): Boolean {
+        val target = destination.get()
+        val session = target.session ?: return false
+        val service = remoteBroker ?: return false
+        if (!origin.matches(session) || origin.conversationId != target.id) return false
+        val broker = IAlphaAgentBroker.Stub.asInterface(service) ?: return false
+        return pullCalendarCompletion(broker, origin, {
+            remoteBroker === service && destination.get() === target && ownerSession.value === session && current()
+        }, persist)
     }
 
     private fun BinderHttpResponse.refusedBeforeDispatch(): Boolean =
@@ -593,6 +616,7 @@ class AlphaOverlayAgentClient internal constructor(
     private fun toBrokerChatOutcome(
         response: BinderHttpResponse,
         nextSnapId: Int,
+        sent: AlphaOverlayBrokerProtocol.ChatPost? = null,
     ): AlphaOverlayBrokerProtocol.BrokerChatOutcome {
         if (response.errorCode != null) {
             val refused = response.refusedBeforeDispatch()
@@ -602,7 +626,7 @@ class AlphaOverlayAgentClient internal constructor(
             )
             return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed(response.status, detail, canRetry = refused)
         }
-        return AlphaOverlayBrokerProtocol.decodeChatOutcome(response.bodyUtf8, response.status, nextSnapId)
+        return AlphaOverlayBrokerProtocol.decodeChatOutcome(response.bodyUtf8, response.status, nextSnapId, sent)
             ?: unconfirmed(response.status)
     }
 

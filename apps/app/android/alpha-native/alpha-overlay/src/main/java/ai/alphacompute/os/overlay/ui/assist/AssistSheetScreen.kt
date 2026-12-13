@@ -1345,6 +1345,15 @@ private fun AssistTurnSection(
                 }
             }
         }
+
+        turn.calendar?.result?.let { result ->
+            Text(
+                text = result.text,
+                style = MaterialTheme.typography.bodyLarge,
+                color = tokens.ink,
+                modifier = Modifier.padding(start = 30.dp),
+            )
+        }
     }
 }
 
