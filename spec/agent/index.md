@@ -141,6 +141,12 @@ request to create a contact with only a phone number once met an unnecessary
 request for a name, so the prompt directs the model to open the new-contact
 form with the number alone, for the person to review and save.
 
+To list notes or read one back, the agent checks the current store with
+`NOTES_LIST` or `NOTES_GET`, even if the last turn just wrote a note.
+The person may have edited or removed it in Notes since that turn.
+A request for a new reminder without a title opens the empty form with
+`VIEWS` and leaves the title and time to the person.
+
 An explicit owner question about the current screen uses the turn's
 validated screen description. The agent reports the description as
 unavailable when this turn carries none. A question solely about visible
