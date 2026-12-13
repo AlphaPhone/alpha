@@ -5,10 +5,13 @@ import android.annotation.SuppressLint
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Process
 import android.provider.MediaStore
 import android.util.Size
 import androidx.camera.core.Camera
@@ -44,7 +47,11 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 data class PhotoCaptureOutcome(
@@ -52,8 +59,111 @@ data class PhotoCaptureOutcome(
     val thumbnail: Bitmap?,
 )
 
+// spec/app/camera/recording.md, "A recording and its limits"
+internal const val VIDEO_SECONDS = 300L
+internal const val VIDEO_BYTES = 104_857_600L
+private const val STOP_GRACE_MS = 10_000L
+
+// spec/app/camera/recording.md, "Story: Record a video"
+internal class CameraRecording(
+    private val scope: CoroutineScope,
+    private val onStage: (RecordingStage) -> Unit,
+    private val stopRecorder: () -> Unit,
+    private val release: (Boolean) -> Unit,
+    private val onError: (String, Boolean) -> Unit,
+) {
+    private var stage = RecordingStage.OPENING
+    private var deadline: Job? = null
+    private var checking: Job? = null
+
+    init {
+        onStage(stage)
+    }
+
+    private fun enter(next: RecordingStage, delayMs: Long, expired: () -> Unit) {
+        deadline?.cancel()
+        stage = next
+        deadline = scope.launch {
+            delay(delayMs)
+            expired()
+        }
+        onStage(stage)
+    }
+
+    fun started() {
+        when (stage) {
+            RecordingStage.OPENING -> enter(RecordingStage.RUNNING, VIDEO_SECONDS * 1_000, ::stop)
+            RecordingStage.STOP_WHEN_OPENED -> stopOpened()
+            else -> Unit
+        }
+    }
+
+    fun stop() {
+        when (stage) {
+            RecordingStage.OPENING -> enter(RecordingStage.STOP_WHEN_OPENED, STOP_GRACE_MS, ::timeout)
+            RecordingStage.RUNNING -> stopOpened()
+            else -> Unit
+        }
+    }
+
+    fun status(tenths: Long, bytes: Long, onProgress: (Long, Long) -> Unit) {
+        if (stage != RecordingStage.RUNNING) return
+        onProgress(tenths, bytes)
+        if (tenths >= VIDEO_SECONDS * 10 || bytes >= VIDEO_BYTES) stop()
+    }
+
+    private fun stopOpened() {
+        enter(RecordingStage.STOPPING, STOP_GRACE_MS, ::timeout)
+        if (runCatching(stopRecorder).isFailure) timeout()
+    }
+
+    private fun timeout() = fail("Video could not be confirmed in time.", rebind = true)
+
+    fun finish(
+        error: Int,
+        bytes: Long,
+        hasOutput: Boolean,
+        verify: suspend () -> Boolean,
+        saved: () -> Unit,
+    ) {
+        if (stage == RecordingStage.IDLE || stage == RecordingStage.CHECKING) return
+        if (bytes == 0L || error == VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA) return fail("Nothing recorded.")
+        if (stage == RecordingStage.OPENING || stage == RecordingStage.STOP_WHEN_OPENED ||
+            !hasOutput || bytes !in 1L..VIDEO_BYTES
+        ) return fail("Could not confirm the recorded video.")
+        when (error) {
+            VideoRecordEvent.Finalize.ERROR_NONE -> if (retire()) saved()
+            VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED,
+            VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED,
+            VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE -> {
+                enter(RecordingStage.CHECKING, STOP_GRACE_MS) { fail("Could not verify the recorded video.") }
+                checking = scope.launch {
+                    if (verify()) {
+                        if (retire()) saved()
+                    } else fail("Could not verify the recorded video.")
+                }
+            }
+            else -> fail("Unable to save the recording.")
+        }
+    }
+
+    fun fail(message: String, rebind: Boolean = false) {
+        if (retire(rebind)) onError(message, rebind)
+    }
+
+    fun retire(rebind: Boolean = false): Boolean {
+        if (stage == RecordingStage.IDLE) return false
+        stage = RecordingStage.IDLE
+        deadline?.cancel()
+        checking?.cancel()
+        release(rebind)
+        return true
+    }
+}
+
 class CameraXController(
     private val context: Context,
+    private val scope: CoroutineScope,
 ) {
     private val mainExecutor: Executor = ContextCompat.getMainExecutor(context)
     private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
@@ -65,7 +175,7 @@ class CameraXController(
     private var imageCapture: ImageCapture? = null
     private var imageAnalysis: ImageAnalysis? = null
     private var videoCapture: VideoCapture<Recorder>? = null
-    private var activeRecording: Recording? = null
+    private var activeRecording: CameraRecording? = null
     private var activePreviewView: PreviewView? = null
     private var observedZoomState: LiveData<ZoomState>? = null
     private var zoomObserver: Observer<ZoomState>? = null
@@ -395,14 +505,14 @@ class CameraXController(
     @SuppressLint("MissingPermission")
     fun startVideoRecording(
         externalOutputUri: Uri?,
-        onStarted: () -> Unit,
-        onElapsedSec: (Long) -> Unit,
-        onFinished: (Uri?) -> Unit,
-        onError: (String) -> Unit,
+        onStage: (RecordingStage) -> Unit,
+        onProgress: (Long, Long) -> Unit,
+        onFinished: (Uri) -> Unit,
+        onError: (String, Boolean) -> Unit,
     ) {
         val capture = videoCapture
         if (capture == null) {
-            onError("Camera is not ready for video recording")
+            onError("Camera is not ready for video recording", false)
             return
         }
         if (activeRecording != null) return
@@ -417,12 +527,38 @@ class CameraXController(
         }
 
         if (externalOutputUri != null && externalPfd == null) {
-            onError("Unable to open destination output URI")
+            onError("Unable to open destination output URI", false)
             return
         }
+        fun closeOutput(): Boolean {
+            val open = externalPfd ?: return true
+            externalPfd = null
+            return runCatching { open.close() }.isSuccess
+        }
+
+        var recorder: Recording? = null
+        val attempt = CameraRecording(
+            scope, onStage, stopRecorder = { recorder?.stop() },
+            release = { rebind ->
+                activeRecording = null
+                runCatching { recorder?.close() }
+                recorder = null
+                closeOutput()
+                if (rebind) {
+                    clearZoomObserver()
+                    runCatching { unbindOwnedUseCases() }
+                }
+            },
+            onError = onError,
+        )
+        activeRecording = attempt
         try {
-            val pending = if (externalPfd != null) {
-                val fdOptions = FileDescriptorOutputOptions.Builder(externalPfd).build()
+            val destination = externalPfd
+            val pending = if (destination != null) {
+                val fdOptions = FileDescriptorOutputOptions.Builder(destination).apply {
+                    setDurationLimitMillis(VIDEO_SECONDS * 1_000)
+                    setFileSizeLimit(VIDEO_BYTES)
+                }.build()
                 capture.output.prepareRecording(context, fdOptions)
             } else {
                 val displayName = CameraFormatters.createMediaDisplayName(isVideo = true)
@@ -434,41 +570,57 @@ class CameraXController(
                 val mediaOptions = MediaStoreOutputOptions.Builder(
                     context.contentResolver,
                     MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                ).setContentValues(values).build()
+                ).apply {
+                    setContentValues(values)
+                    setDurationLimitMillis(VIDEO_SECONDS * 1_000)
+                    setFileSizeLimit(VIDEO_BYTES)
+                }.build()
                 capture.output.prepareRecording(context, mediaOptions)
             }
 
             val configured = if (hasAudio) pending.withAudioEnabled() else pending
-            activeRecording = configured.start(mainExecutor) { event ->
+            recorder = configured.start(mainExecutor) { event ->
+                if (activeRecording !== attempt) return@start
                 when (event) {
-                    is VideoRecordEvent.Start -> onStarted()
+                    is VideoRecordEvent.Start -> attempt.started()
                     is VideoRecordEvent.Status -> {
-                        val elapsedSec = TimeUnit.NANOSECONDS.toSeconds(event.recordingStats.recordedDurationNanos)
-                        onElapsedSec(elapsedSec)
+                        val stats = event.recordingStats
+                        val tenths = TimeUnit.NANOSECONDS.toMillis(stats.recordedDurationNanos) / 100
+                        attempt.status(tenths, stats.numBytesRecorded, onProgress)
                     }
                     is VideoRecordEvent.Finalize -> {
-                        activeRecording = null
-                        runCatching { externalPfd?.close() }
-                        externalPfd = null
-                        if (event.hasError()) {
-                            onError(event.cause?.message ?: "Video recording failed (${event.error})")
-                        } else {
-                            val savedUri = externalOutputUri ?: event.outputResults.outputUri
-                            if (savedUri == Uri.EMPTY) {
-                                onError("Video saved without a usable media reference")
-                            } else {
-                                onFinished(savedUri)
-                            }
-                        }
+                        val uri = externalOutputUri ?: event.outputResults.outputUri
+                        attempt.finish(
+                            event.error, event.recordingStats.numBytesRecorded, closeOutput() && uri != Uri.EMPTY,
+                            verify = { verifyVideo(uri, externalOutputUri != null) }, saved = { onFinished(uri) },
+                        )
                     }
                 }
             }
-        } catch (t: Throwable) {
-            activeRecording = null
-            runCatching { externalPfd?.close() }
-            externalPfd = null
-            onError(t.message ?: "Unable to start video recording")
+        } catch (_: Exception) {
+            attempt.fail("Unable to start video recording")
         }
+    }
+
+    // spec/app/camera/recording.md, "A recording the limit cut is saved only once the phone confirmed what it kept"
+    private suspend fun verifyVideo(uri: Uri, external: Boolean): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            if (external && context.checkUriPermission(
+                    uri, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                ) != PackageManager.PERMISSION_GRANTED
+            ) return@runCatching false
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { file ->
+                if (file.statSize !in 1L..VIDEO_BYTES) return@use false
+                val media = MediaMetadataRetriever()
+                try {
+                    media.setDataSource(file.fileDescriptor)
+                    media.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes" &&
+                        (media.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) > 0L
+                } finally {
+                    media.release()
+                }
+            } == true
+        }.getOrDefault(false)
     }
 
     fun stopVideoRecording() {
@@ -477,8 +629,7 @@ class CameraXController(
 
     fun release() {
         clearZoomObserver()
-        runCatching { activeRecording?.stop() }
-        activeRecording = null
+        activeRecording?.retire()
         runCatching { unbindOwnedUseCases() }
         activePreviewView = null
         runCatching { analysisExecutor.shutdown() }

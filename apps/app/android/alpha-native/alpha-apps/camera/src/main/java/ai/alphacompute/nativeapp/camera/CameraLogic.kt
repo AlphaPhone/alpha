@@ -15,6 +15,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
+// spec/app/camera/recording.md, "Story: Record a video"
+enum class RecordingStage { IDLE, OPENING, STOP_WHEN_OPENED, RUNNING, STOPPING, CHECKING }
+
 enum class CameraMode(val label: String, val wireId: String) {
     PHOTO("Photo", "photo"),
     VIDEO("Video", "video"),
@@ -142,12 +145,13 @@ data class CameraUiState(
     val hasFlashUnit: Boolean = true,
     val isCameraReady: Boolean = false,
     val isCapturingPhoto: Boolean = false,
-    val isRecordingVideo: Boolean = false,
-    val recordingElapsedSec: Long = 0L,
+    val recordingStage: RecordingStage = RecordingStage.IDLE,
+    val recordingTenths: Long = 0L,
+    val recordingBytes: Long = 0L,
     val countdownRemainingSec: Int? = null,
     val shutterFlashTick: Long = 0L,
     internal val previewRevision: Long = 0L,
-    internal val photoBinding: Long = 0L,
+    internal val captureBinding: Long = 0L,
     val focusIndicator: FocusIndicator? = null,
     val lastCapturedMedia: LastCapturedMedia? = null,
     val secureSessionMediaUris: List<String> = emptyList(),
@@ -170,6 +174,30 @@ data class CameraUiState(
             mode != CameraMode.VIDEO || hasAudioPermission -> null
             askedMicrophone -> CameraAccess.MICROPHONE_SETTINGS
             else -> CameraAccess.ASK_MICROPHONE
+        }
+
+    val isRecordingVideo get() = recordingStage != RecordingStage.IDLE
+    val canStopVideo get() = recordingStage == RecordingStage.OPENING || recordingStage == RecordingStage.RUNNING
+
+    val recordingLabel: String
+        get() = when (recordingStage) {
+            RecordingStage.OPENING -> "Starting…"
+            RecordingStage.STOP_WHEN_OPENED, RecordingStage.STOPPING -> "Stopping…"
+            RecordingStage.CHECKING -> "Checking…"
+            else -> CameraFormatters.formatRecordingDuration(recordingTenths / 10) + "." + recordingTenths % 10
+        }
+
+    // spec/app/camera/recording.md, "Within a minute of a limit, the timer also shows the time left"
+    val recordingTimeLeft: String?
+        get() {
+            if (recordingStage != RecordingStage.RUNNING) return null
+            val seconds = recordingTenths / 10
+            val byTime = VIDEO_SECONDS - seconds
+            val bySize = if (seconds >= 2 && recordingBytes > 0) {
+                ((VIDEO_BYTES - recordingBytes) * seconds + recordingBytes - 1) / recordingBytes
+            } else byTime
+            val left = minOf(byTime, bySize)
+            return if (left in 1L..60L) CameraFormatters.formatRecordingDuration(left) + " left" else null
         }
 
     val canExportPdf: Boolean
@@ -649,7 +677,7 @@ class CameraStore(
 
     internal fun retirePhotoCapture(rebind: Boolean = false) {
         _uiState.update {
-            if (rebind) it.copy(isCapturingPhoto = false, isCameraReady = false, photoBinding = it.photoBinding + 1)
+            if (rebind) it.copy(isCapturingPhoto = false, isCameraReady = false, captureBinding = it.captureBinding + 1)
             else it.copy(isCapturingPhoto = false)
         }
     }
@@ -664,11 +692,12 @@ class CameraStore(
         }
     }
 
-    fun markVideoRecordingStarted() {
+    fun setRecordingStage(stage: RecordingStage) {
         _uiState.update {
             it.copy(
-                isRecordingVideo = true,
-                recordingElapsedSec = 0L,
+                recordingStage = stage,
+                recordingTenths = if (stage == RecordingStage.OPENING) 0L else it.recordingTenths,
+                recordingBytes = if (stage == RecordingStage.OPENING) 0L else it.recordingBytes,
                 countdownRemainingSec = null,
                 statusMessage = null,
                 errorMessage = null,
@@ -676,9 +705,13 @@ class CameraStore(
         }
     }
 
-    fun updateRecordingElapsed(elapsedSec: Long) {
+    fun updateRecordingProgress(tenths: Long, bytes: Long) {
         _uiState.update { state ->
-            if (!state.isRecordingVideo) state else state.copy(recordingElapsedSec = elapsedSec.coerceAtLeast(0L))
+            if (state.recordingStage != RecordingStage.RUNNING) state
+            else state.copy(
+                recordingTenths = tenths.coerceIn(state.recordingTenths, VIDEO_SECONDS * 10),
+                recordingBytes = bytes.coerceIn(state.recordingBytes, VIDEO_BYTES),
+            )
         }
     }
 
@@ -693,8 +726,9 @@ class CameraStore(
                 state.secureSessionMediaUris
             }
             state.copy(
-                isRecordingVideo = false,
-                recordingElapsedSec = 0L,
+                recordingStage = RecordingStage.IDLE,
+                recordingTenths = 0L,
+                recordingBytes = 0L,
                 lastCapturedMedia = media,
                 secureSessionMediaUris = updatedSecure,
                 statusMessage = if (!uriString.isNullOrBlank()) "Video saved" else state.statusMessage,
@@ -703,12 +737,16 @@ class CameraStore(
         }
     }
 
-    fun markVideoRecordingFailed(message: String) {
+    fun markVideoRecordingFailed(message: String, rebind: Boolean) {
         _uiState.update {
             it.copy(
-                isRecordingVideo = false,
-                recordingElapsedSec = 0L,
-                errorMessage = message.ifBlank { "Unable to record video" },
+                recordingStage = RecordingStage.IDLE,
+                recordingTenths = 0L,
+                recordingBytes = 0L,
+                isCameraReady = it.isCameraReady && !rebind,
+                captureBinding = if (rebind) it.captureBinding + 1 else it.captureBinding,
+                statusMessage = if (rebind) message else null,
+                errorMessage = if (rebind) null else message.ifBlank { "Unable to record video" },
             )
         }
     }
@@ -742,7 +780,7 @@ object CameraContextBuilder {
         }
         val summary = when {
             !state.hasCameraPermission -> "Camera permission required"
-            state.isRecordingVideo -> "Recording video ${CameraFormatters.formatRecordingDuration(state.recordingElapsedSec)}"
+            state.isRecordingVideo -> "Recording video ${state.recordingLabel}"
             state.mode == CameraMode.SCAN -> "Document scan (${state.scannedPages.size} pages, ${state.documentFilter.label})"
             state.countdownRemainingSec != null -> "Timer countdown ${state.countdownRemainingSec}s"
             else -> "${state.mode.label} mode (${state.lens.label} lens, ${CameraFormatters.formatZoomLabel(state.zoomRatio)})"
@@ -793,7 +831,7 @@ internal class AgentPhotoRequest(val verified: VerifiedAgentOpen, private val le
     fun canConfirm(state: CameraUiState, liveLens: CameraLens?, shown: CameraUiState): Boolean =
         awaitingImage && refusal(state) == null && state.isCameraReady && liveLens == state.lens &&
             (lens == null || state.lens == lens) && state.lens == shown.lens &&
-            state.previewRevision == shown.previewRevision && state.photoBinding == shown.photoBinding
+            state.previewRevision == shown.previewRevision && state.captureBinding == shown.captureBinding
 }
 
 internal object CameraAgentOpenHandler {

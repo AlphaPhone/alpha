@@ -539,7 +539,7 @@ private fun CameraTopChromeBar(
                             .background(CameraRecordShutter),
                     )
                     Text(
-                        text = CameraFormatters.formatRecordingDuration(uiState.recordingElapsedSec),
+                        text = uiState.recordingTimeLeft?.let { "${uiState.recordingLabel}\n$it" } ?: uiState.recordingLabel,
                         color = CameraForeground,
                         style = TextStyle(
                             fontSize = 14.sp,
@@ -784,7 +784,8 @@ private fun CameraOgControlDeck(
             ShutterButton(
                 mode = uiState.mode,
                 isRecording = uiState.isRecordingVideo,
-                isCapturing = uiState.isCapturingPhoto || uiState.isSavingPdf,
+                isCapturing = uiState.isCapturingPhoto || uiState.isSavingPdf ||
+                    (uiState.isRecordingVideo && !uiState.canStopVideo),
                 countdownActive = uiState.countdownRemainingSec != null,
                 onClick = onTriggerShutter,
             )

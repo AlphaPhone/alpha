@@ -28,6 +28,7 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.view.KeyEvent
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
@@ -171,7 +172,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         enableAlphaEdgeToEdge()
 
         contextPublisher = AlphaContextPublisher.create(applicationContext, "camera")
-        cameraController = CameraXController(applicationContext)
+        cameraController = CameraXController(applicationContext, lifecycleScope)
         val restored = scans.take()
         store = restored ?: CameraStore()
         syncPermissions()
@@ -182,6 +183,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
             AlphaAppTheme(themeMode = AlphaThemeMode.InkDark) {
                 val uiState by store.uiState.collectAsState()
                 val contextSnapshot = remember(uiState) { CameraContextBuilder.fromState(uiState) }
+                BackHandler(enabled = uiState.isRecordingVideo) { cameraController.stopVideoRecording() }
 
                 LaunchedEffect(isActivityResumed, uiState.lastSavedPdfUri) {
                     val saved = uiState.lastSavedPdfUri ?: return@LaunchedEffect
@@ -205,13 +207,13 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
                 LaunchedEffect(
                     previewViewRef,
                     uiState.hasCameraPermission,
-                    uiState.photoBinding,
+                    uiState.captureBinding,
                 ) {
                     val view = previewViewRef ?: return@LaunchedEffect
                     if (!uiState.hasCameraPermission) return@LaunchedEffect
                     val restoreZoom = uiState.zoomRatio.takeIf {
-                        uiState.photoBinding > 0L && !uiState.isCameraReady && boundPreview === view &&
-                            boundLens == uiState.lens && boundMode == CameraMode.PHOTO
+                        uiState.captureBinding > 0L && !uiState.isCameraReady && boundPreview === view &&
+                            boundLens == uiState.lens && boundMode == uiState.mode
                     }
                     boundPreview = null
                     boundMode = null
@@ -389,9 +391,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         }
         publishPreview()
         cancelCountdown()
-        if (store.uiState.value.isRecordingVideo) {
-            cameraController.stopVideoRecording()
-        }
+        cameraController.stopVideoRecording()
         contextPublisher.clear()
         super.onPause()
     }
@@ -529,6 +529,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
             this,
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
+        if (!hasCamera || (!hasAudio && store.uiState.value.hasAudioPermission)) cameraController.stopVideoRecording()
         store.updatePermissions(
             hasCamera = hasCamera,
             hasAudio = hasAudio,
@@ -560,6 +561,10 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
 
     private fun triggerShutterAction(): Boolean {
         val state = store.uiState.value
+        if (state.isRecordingVideo) {
+            cameraController.stopVideoRecording()
+            return true
+        }
         if (!state.hasCameraPermission || state.isCapturingPhoto || state.isSavingPdf) return false
         if (state.mode == CameraMode.PHOTO && !state.isCameraReady) return false
         if (pendingAgentCapture != null) failPendingAgentCapture("Declined")
@@ -575,10 +580,6 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         }
 
         if (state.mode == CameraMode.VIDEO) {
-            if (state.isRecordingVideo) {
-                cameraController.stopVideoRecording()
-                return true
-            }
             if (state.timerOption.seconds > 0) {
                 startCountdown(state.timerOption.seconds) { beginVideoRecording() }
             } else {
@@ -861,15 +862,18 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
 
     private fun beginVideoRecording() {
         val state = store.uiState.value
+        if (!isActivityResumed || state.mode != CameraMode.VIDEO || state.isRecordingVideo ||
+            !state.hasCameraPermission || livePreview(state) == null
+        ) return
         val outputUri = state.externalOutputUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
         cameraController.startVideoRecording(
             externalOutputUri = outputUri,
-            onStarted = { store.markVideoRecordingStarted() },
-            onElapsedSec = { sec -> store.updateRecordingElapsed(sec) },
+            onStage = store::setRecordingStage,
+            onProgress = store::updateRecordingProgress,
             onFinished = { savedUri ->
                 latestMediaJob?.cancel()
-                store.markVideoRecordingStopped(savedUri?.toString())
-                if (savedUri != null && !state.launchMode.isSecure && !state.launchMode.isExternalCapture) {
+                store.markVideoRecordingStopped(savedUri.toString())
+                if (isActivityResumed && !state.launchMode.isSecure && !state.launchMode.isExternalCapture) {
                     lifecycleScope.launch {
                         val thumbnail = LatestMediaLoader.loadThumbnailForUri(applicationContext, savedUri.toString())
                         if (isActivityResumed && store.uiState.value.lastCapturedMedia?.uriString == savedUri.toString()) {
@@ -877,15 +881,13 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
                         }
                     }
                 }
-                if (state.launchMode == CameraLaunchMode.VIDEO_CAPTURE && savedUri != null) {
+                if (state.launchMode == CameraLaunchMode.VIDEO_CAPTURE && !isFinishing) {
                     val resultIntent = captureResult(savedUri, outputUri)
                     setResult(Activity.RESULT_OK, resultIntent)
                     finish()
                 }
             },
-            onError = { message ->
-                store.markVideoRecordingFailed(message)
-            },
+            onError = store::markVideoRecordingFailed,
         )
     }
 
