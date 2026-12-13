@@ -808,8 +808,16 @@ reports its fixed heading and offers **Cancel** while both are fully visible.
 Pressing Cancel dismisses only that opening and confirms after the same
 Local AI page has removed the confirmation. The model details and
 **Use cellular** stay with the owner. Terminal launch, bridge
-settings and setup credentials stay with the owner. A Phone Use profile
-preview replaces the parent offer. Settings
+settings and setup credentials stay with the owner. **Copy setup** puts
+the Debian command on the sensitive clipboard only while the same owner,
+unlocked page and bridge session remain current. Leaving the page,
+stopping the bridge or rotating its token retires an outstanding copy.
+Settings checks the new clip's unique label before reporting success.
+Starting, stopping or rotating the bridge takes priority over a pending
+status read. Settings discards replies after disconnection and retires
+the credential when the local bridge address or port changes. The
+address and port must agree before the owner can copy a command.
+A Phone Use profile preview replaces the parent offer. Settings
 authorization stays at the owner surface. In Themes & navigation, Ask
 Alpha describes the fully visible choice labels and their drawn selection.
 Scrolling out of those labels or a selection change retires the earlier
