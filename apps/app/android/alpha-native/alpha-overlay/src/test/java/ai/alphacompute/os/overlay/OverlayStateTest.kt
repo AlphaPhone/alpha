@@ -708,6 +708,8 @@ class OverlayStateTest {
         val spoken = AssistSheetReducer.executeChatTurn(restarted, liveTransport, "What do you see?")
         assertEquals(listOf("Please describe the screen!", "What do you see?"), spoken.turns.filter { it.isLocal }.map { it.userPrompt })
         assertTrue(spoken.turns.filter { it.isLocal }.all { !it.isPending && it.receipts.isEmpty() && it.answer.contains("couldn’t see") })
+        val followUp = AssistSheetReducer.executeChatTurn(spoken, liveTransport, "Scroll down — what else is on this screen?")
+        assertTrue(followUp.turns.last().let { it.isLocal && !it.isPending && it.receipts.isEmpty() && it.answer.contains("couldn’t see") })
         assertEquals(1, sentPrompts.size)
 
         val stagedRead = AssistSheetReducer.beginSubmission(prepared, "Look at my screen", AssistSheetReducer.SubmissionOrigin.Launch)

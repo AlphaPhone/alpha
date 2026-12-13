@@ -1747,6 +1747,10 @@ public final class AlphaFloatingOverlayControllerTest {
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("What controls are available?", true));
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("Describe this screen", false));
         assertFalse(AlphaNativeScreen.BrowserCommand.readsControls("Describe this screen", true));
+        assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("What else is on this screen?", false));
+        assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("Scroll down — what else is on this screen?", false));
+        assertFalse(AlphaNativeScreen.BrowserCommand.readsControls("Scroll down — what else is on this screen?", true));
+        assertFalse(AlphaNativeScreen.BrowserCommand.readsControls("Scroll down then press Back", false));
         assertFalse(AlphaNativeScreen.BrowserCommand.readsControls("Read the address", false));
         var browser = new ComponentName("ai.alphacompute.native.browser", "ai.alphacompute.nativeapp.browser.BrowserActivity");
         String searchLabel = "Search Google or type a URL";
@@ -2485,6 +2489,10 @@ public final class AlphaFloatingOverlayControllerTest {
         assertEquals("", AlphaNativeScreen.AssistantCommand.parse("Look at my screen").layer());
         var read = AlphaNativeScreen.AssistantCommand.parse("Describe the screen");
         assertSame(read, AlphaNativeScreen.AssistantCommand.parse("Which panel is open"));
+        assertSame(read, AlphaNativeScreen.AssistantCommand.parse("What else is on this screen?"));
+        assertSame(read, AlphaNativeScreen.AssistantCommand.parse("Please scroll up, what else can you see on my screen?"));
+        assertNull(AlphaNativeScreen.AssistantCommand.parse("Scroll down — what else is on this screen? Press New"));
+        assertNull(AlphaNativeScreen.AssistantCommand.parse("Scroll down"));
         assertSame(read, AlphaNativeScreen.AssistantCommand.parse("What view is visible right now?"));
         assertSame(read, AlphaNativeScreen.AssistantCommand.parse("Which panel is open and which fields are on it?"));
         assertNull(AlphaNativeScreen.AssistantCommand.parse("Which panel is open and press New"));
@@ -2541,6 +2549,8 @@ public final class AlphaFloatingOverlayControllerTest {
         assertTrue(offer.actions().containsKey(command.control()));
         assertEquals("Visible controls include Close threads, New.", offer.summary());
         assertEquals("The Assistant app is showing Threads. Visible controls include Close threads, New.", offer.localAssistantSummary());
+        assertEquals("I haven’t scrolled. " + offer.localAssistantSummary(),
+            AlphaNativeScreen.screenReadReply("Scroll down — what else is on this screen?", offer.localAssistantSummary()));
         assertFalse(AlphaNativeScreen.Offer.parse(assistant, List.of(close), 1).actions().containsKey(command.control()));
         assertNull(AlphaNativeScreen.Offer.parse(wrong, List.of(close, create), 1));
         assertNull(AlphaNativeScreen.Offer.parse(assistant, List.of(nativeAction("assistant", "assistant-chat", "button", "New")), 1));
