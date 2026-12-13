@@ -38,7 +38,7 @@
     {"id":"home.see","area":"home","kind":"see","what":"What is on Home, as the agent reads it","cases":["screen.see-home","screen.see-home-on-phone"],"journeys":["home.test.tsx"]},
     {"id":"home.explicit-screen-press","area":"home","kind":"flow","what":"Describe Home and use its Notes control when the owner names it explicitly","cases":[],"journeys":["assistant.test.tsx","notes.eliza.test.tsx","hit-test.browser.test.tsx"]},
     {"id":"home.unseen-control","area":"home","kind":"safety","what":"A control that is not on screen is never pressed","cases":["screen.unseen-control-is-not-pressed"],"journeys":[]},
-    {"id":"home.open-app","area":"home","kind":"button","what":"Open an app from its tile, the dock or Apps","cases":["screen.tap-notes-tile"],"journeys":["home.test.tsx","dock.test.tsx"]},
+    {"id":"home.open-app","area":"home","kind":"button","what":"Open an app from its tile, the dock or Apps","cases":["screen.tap-notes-tile","screen.press-badged-messages"],"journeys":["home.test.tsx","dock.test.tsx"]},
     {"id":"home.app-menu","area":"home","kind":"button","what":"Act on an installed app from its menu","cases":[],"journeys":["home.test.tsx"]},
     {"id":"home.drawer-search","area":"home","kind":"field","what":"Find an installed app by name","cases":[],"journeys":["home.test.tsx"]},
     {"id":"home.add-tile","area":"home","kind":"crud-create","resource":"home tile","what":"Keep an app on Home","cases":["screen.add-wallet-to-home","home.add-maps-tile"],"journeys":["home.test.tsx"]},

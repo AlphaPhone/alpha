@@ -1187,6 +1187,14 @@ test('live journeys distinguish missing Files access and the opposite map style 
   const saved = (notes: string) => liveUi("ai.alphacompute.native.reminders", liveNode("Edit reminder") + liveNode("Back")
     + liveNode("Save") + liveField("Title", "Orchid bench 02") + liveField("Notes", notes));
   expect(liveStep("reminders-search", 2).after(saved("Scratch note 01"))).toBe(false);
+  const edit = liveStep("reminders-search", 3);
+  const partial = "Edit reminder\n\nVisible controls include Date, Time, Title, Notes, Back, List";
+  expect(edit.reply.test(partial + ".")).toBe(false);
+  expect(edit.reply.test(partial + ", Priority.")).toBe(true);
+  const choices = liveStep("reminders-search", 5);
+  const priority = "Priority\n\nVisible controls include Back, None, Low, Medium, High.";
+  expect(choices.reply.test(priority)).toBe(true);
+  expect(choices.reply.test(priority + " Orchid bench 02")).toBe(false);
   expect(liveStep("reminders-return").after(saved("Scratch note 02"))).toBe(true);
   const refresh = liveStep("workflows-filters");
   const filters = (enabled: boolean, query = "") => liveUi("ai.alphacompute.native.workflows",

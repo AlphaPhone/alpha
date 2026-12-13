@@ -103,6 +103,7 @@ const SCENARIOS = [
   ["signed-out", "Signed Out"],
   ["no-plan", "Account / No plan"],
   ["model-memory", "Local AI / Insufficient memory"],
+  ["pii-retry", "Privacy / Model did not load"],
   ["photos-ask", "Photos / Before the first request"],
   ["photos-error", "Photos / Read failed"],
   ["photos-denied", "Photos / Access denied"],
@@ -749,7 +750,7 @@ function bootPrototype(config = {}) {
 
   const signedViews = new Set(["Calendar", "Clock", "Contacts", "Reminders", "Wallet", "Browser", "Camera", "Photos", "Files", "Notes", "Maps", "Workflows", "Signal", "Phone", "Messages", "Slack", "Telegram", "Inbox", "Home", "Settings"]);
   function screenControls() {
-    if (S.view === "Drive") return;
+    if (S.view === "Drive" || (P.nativeSuite && !S.sys.privacy.seeScreen)) return;
     const native = P.nativeSuite && signedViews.has(S.view);
     const phone = root.querySelector(".phone-main");
     if (!phone || S.shadeOpen || S.sharePanel || S.confirmDialog || S.assistant.composerMode === "sensitive" ||
@@ -819,6 +820,9 @@ function bootPrototype(config = {}) {
     const fill = /^fill (.+?) with ([\s\S]+)$/i.exec(text);
     if (!read && !press && !fill) return;
     const seen = screenControls();
+    if (!seen && P.nativeSuite && !S.sys.privacy.seeScreen) {
+      return read ? "Turn on See screen to describe the active app screen." : "Turn on See screen to use the app’s controls.";
+    }
     if (!seen) return "I can’t use this screen.";
     if (read) {
       const labels = seen.controls.map(({ label, field, disabled, detail }) =>

@@ -65,7 +65,9 @@ export function createAlphaAppsPlugin(options: {
     launchBackend: options.launchBackend,
     environment: options.environment,
   });
+  const pendingPii = options.environment?.ALPHA_PENDING_LOCAL_PII;
   const localPii = options.localPii ?? new AlphaLocalPiiController({
+    pendingChoice: pendingPii === "true" ? true : pendingPii === "false" ? false : undefined,
     stateDirectory: options.stateDirectory,
     runtime: options.runtime,
   });

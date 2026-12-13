@@ -614,6 +614,14 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     const filter = one.id === "screen.press-refresh-workflows" ? await workflowList(alpha) : undefined;
     const tiles = one.startView === "Home" ? homeTiles() : [];
     const clauses = clausesOf(one.fixture);
+    const badgedMessages = clauses.includes(checkedFixtures.badgedMessages) ? await vi.waitFor(() => {
+      const tile = document.querySelector('[data-home-tile="view:Messages"]:not([aria-keyshortcuts])');
+      const target = seeScreen(document)?.controls.find(({ element }) => element === tile)?.control;
+      const value = target?.value;
+      expect(value).toMatch(/^[1-9]\d* unread$/u);
+      expect(target).toEqual({ role: "button", label: "Messages", value });
+      return target;
+    }, { timeout: 15_000 }) : undefined;
     if (clauses.includes(checkedFixtures.tiles)) {
       const shell = await alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
       expect(tiles).toEqual(defaultOrder.filter((view) => available(shell, view)).map((view) => `view:${view}`));
@@ -699,6 +707,11 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
       }, { timeout: plan.timeoutMs, interval: 250 });
       const posted = stream();
       if (posted !== undefined) turn = turnOf(posted);
+      if (badgedMessages) {
+        const received = posted && postedScreen(posted);
+        expect(received?.view).toBe("home");
+        expect(received?.controls.filter((item) => item.label === "Messages")).toEqual([badgedMessages]);
+      }
       if (one.setup.telegram === "chat-list") {
         if (!posted || !turn) throw new Error("Telegram did not reach the agent");
         const received = postedScreen(posted);
