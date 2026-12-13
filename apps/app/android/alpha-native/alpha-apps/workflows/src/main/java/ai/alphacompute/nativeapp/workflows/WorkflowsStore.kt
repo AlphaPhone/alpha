@@ -282,7 +282,7 @@ class WorkflowsStore(
             if (draft != null || routine(target.id) !== target) return false
             if (action == RoutineAction.DELETE && target.kind != AutomationKind.TRIGGER) return false
             if (target.kind == AutomationKind.SCHEDULED_TASK &&
-                (action != RoutineAction.RUN || target.status != "scheduled")
+                (action != RoutineAction.RUN || !target.canRunNow)
             ) return false
             target
         }
@@ -307,12 +307,25 @@ class WorkflowsStore(
 
     suspend fun changeTask(shown: WorkflowsUiState): Boolean {
         val task = shown.selectedRoutine ?: return false
-        if (uiState.value !== shown || task.kind != AutomationKind.SCHEDULED_TASK || routine(task.id) !== task ||
+        val change = task.taskState?.change ?: return false
+        if (uiState.value !== shown || shown.panel != WorkflowsPanel.ROUTINE_MENU || routine(task.id) !== task ||
+            !agentClient.isLive || shown.isLoadingDetail || shown.busyItemIds.isNotEmpty() ||
             shown.editorDraft != null || shown.routineReview != null || shown.review != null
         ) return false
-        val skip = task.status == "scheduled"
-        val ok = runWhileBusy(task.id) { agentClient.applyScheduledTaskVerb(task.id, if (skip) "skip" else "reopen") }
-        if (ok) refreshAll() else _uiState.update { it.copy(statusNotice = "Task update unconfirmed") }
+        if (!_uiState.compareAndSet(shown, shown.atList())) return false
+        var result = TaskChangeResult.UNCONFIRMED
+        val ok = runWhileBusy(task.id) {
+            result = agentClient.applyScheduledTaskVerb(task.id, change)
+            result == TaskChangeResult.APPLIED
+        }
+        if (ok) refreshAll() else {
+            val notice = when {
+                result != TaskChangeResult.NOT_APPLICABLE -> "Task update unconfirmed"
+                change == TaskChange.REOPEN -> "This task can no longer be reopened."
+                else -> "This task can no longer be skipped."
+            }
+            _uiState.update { it.copy(statusNotice = notice) }
+        }
         return ok
     }
 
