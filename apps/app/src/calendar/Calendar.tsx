@@ -682,6 +682,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
           ) : null}
           {!month && s.wide && (searching || view.can({ type: "openSearch" })) ? (
             <CalendarHeaderAction aria-label={searching ? "Reset event search" : "Search events"} data-alpha-thin-control="calendar-search"
+              data-consequence={searching ? "none" : undefined}
               ref={searching ? bindSearchReset : undefined} onClick={() => { setSearchRound(searchRound + 1); if (!searching) void view.send({ type: "openSearch" }); }}>
               <Search aria-hidden />
             </CalendarHeaderAction>
@@ -1561,19 +1562,27 @@ function FormPeopleCard({ people, picking, canEdit, typedEmail, addable, thin, s
   );
 }
 
-/** The days the form offers to start on, today and three weeks around the event's own day, each with the start and end the event would move to there. */
-function dayChips(begin: number, end: number, wholeDays: boolean, today: number) {
+/** Preserve whole calendar days for all-day events and elapsed time for timed events. */
+function moveToDay(begin: number, end: number, wholeDays: boolean) {
   const startDay = civilDay(begin);
-  const inclusiveEndDay = Math.max(startDay, civilDay(Math.max(begin, end - 1)));
+  const spanDays = wholeDays ? Math.max(0, civilDay(Math.max(begin, end - 1)) - startDay) + 1 : 0;
+  return (target: number) => {
+    const moved = wholeDays ? undefined : shiftDays(begin, target - startDay);
+    const nextBegin = moved?.ms ?? dayStart(target);
+    const nextEnd = wholeDays ? dayStart(target + spanDays) : nextBegin + (end - begin);
+    const error = moved === undefined ? "" : civilDay(moved.ms) !== target ? wallMessage("WallMissing") : wallMessage(moved.kind);
+    return { nextBegin, nextEnd, error, valid: moved !== undefined && wallTimeSavable(moved.kind) && error === "" };
+  };
+}
+
+/** The days the form offers to start on, today and three weeks around the event's own day, each with the start and end the event would move to there. */
+function dayChips(startDay: number, move: ReturnType<typeof moveToDay>, today: number) {
   const off = startDay - today;
   const firstChip = off === 0 ? 1 : off > 0 ? Math.max(1, off - 3) : off - 3;
   return [0, ...Array.from({ length: 21 }, (_, at) => firstChip + at).filter((at) => at !== 0)].map((at) => {
     const target = today + at;
     const date = dateOf(target);
-    const moved = wholeDays ? undefined : shiftDays(begin, target - startDay);
-    const nextBegin = moved?.ms ?? dayStart(target);
-    const valid = moved !== undefined && wallTimeSavable(moved.kind) && civilDay(moved.ms) === target;
-    const nextEnd = wholeDays ? dayStart(target + Math.max(0, inclusiveEndDay - startDay) + 1) : nextBegin + end - begin;
+    const { nextBegin, nextEnd, valid } = move(target);
     return { key: target, top: at === 0 ? "Today" : shortDay.format(date), date: date.getDate(), label: dayName(target, today), chosen: target === startDay, nextBegin, nextEnd, valid };
   });
 }
@@ -1822,7 +1831,8 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const [wallError, setWallError] = useState("");
   const saveButtonRef = useRef<HTMLElement | null>(null);
   const reminder = fields.calendar === "Reminders";
-  const chipDays = useMemo(() => dayChips(fields.begin, fields.end, fields.allDay && !reminder, today), [fields.begin, fields.end, fields.allDay, reminder, today]);
+  const move = useMemo(() => moveToDay(fields.begin, fields.end, fields.allDay && !reminder), [fields.begin, fields.end, fields.allDay, reminder]);
+  const chipDays = useMemo(() => dayChips(civilDay(fields.begin), move, today), [fields.begin, move, today]);
   const people = useMemo(() => fields.people.split(",").map((one) => one.trim()).filter((one) => one !== ""), [fields.people]);
   const e = editor.state;
   if (!e) return null;
@@ -1867,14 +1877,9 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const inclusiveEndDay = Math.max(startDay, civilDay(Math.max(fields.begin, fields.end - 1)));
   const moveStartTo = (targetDay: number) => {
     if (locked || !canEdit || !Number.isFinite(targetDay)) return;
-    if (fields.allDay && !reminder) {
-      const spanDays = Math.max(0, inclusiveEndDay - startDay);
-      retime(dayStart(targetDay), dayStart(targetDay + spanDays + 1));
-      return;
-    }
-    const moved = shiftDays(fields.begin, targetDay - startDay);
-    if (!wallTimeSavable(moved.kind)) { setWallError(wallMessage(moved.kind)); return; }
-    retime(moved.ms, moved.ms + length);
+    const { nextBegin, nextEnd, error } = move(targetDay);
+    if (error) { setWallError(error); return; }
+    retime(nextBegin, nextEnd);
   };
   const setWall = (base: number, value: string, apply: (ms: number) => void) => {
     if (locked || !canEdit) return;

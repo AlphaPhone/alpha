@@ -57,6 +57,7 @@ import ai.alphacompute.os.overlay.model.OverlayVoiceUiPhase
 import ai.alphacompute.os.overlay.model.OwnerComposerVisit
 import ai.alphacompute.os.overlay.model.ScreenshotAttachmentCodec
 import ai.alphacompute.os.overlay.model.SeeScreenPreferenceSync
+import ai.alphacompute.os.overlay.model.pullVisibleCalendar
 import ai.alphacompute.os.overlay.storage.OverlayReceiptStore
 import ai.alphacompute.os.overlay.ui.assist.AssistSheetScreen
 import ai.alphacompute.os.overlay.ui.theme.AlphaOverlayTheme
@@ -119,6 +120,8 @@ internal class SheetVoiceVisit(
 // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
 internal enum class SheetVoiceExit { HANDOFF, KEEP, STOP, RELEASE }
 
+private val sheetQuestions = SheetQuestions()
+
 internal class ReadAloudPlayback {
     data class Request(val turn: Int, val text: String, val id: String)
 
@@ -160,6 +163,7 @@ internal class ReadAloudPlayback {
  */
 class AlphaAssistSheetActivity : ComponentActivity() {
 
+    private var choiceForeground by mutableStateOf<Any?>(null)
     private var sheetState by mutableStateOf(AssistSheetState.defaultState())
     private val ownerComposer = OwnerComposerVisit()
     private var topResumed = false
@@ -174,6 +178,8 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     private var seeScreenObserver: ContentObserver? = null
     private val promptEntry = AlphaCrossAppIntents.VoiceEntry()
     private var activeChatJob: Job? = null
+    private var calendarEvents: Job? = null
+    private var calendarPull: Job? = null
     private val attachmentDecodeJobs = mutableSetOf<Job>()
     private var historyForFreshConversation: List<AssistTurn>? = null
     private var originalChat: OverlayReceiptStore.SavedConversation? = null
@@ -286,7 +292,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             onFinalTranscript = { words ->
                 if (voiceAccess.allowed() && voiceController.hasRecordAudioPermission()) {
                     when (val submission = ownerComposer.submitVoice(sheetState, words, ::isLocalComposerForeground)) {
-                        OwnerComposerVisit.Submission.Send -> submitAndPersist(words)
+                        OwnerComposerVisit.Submission.Send -> submitAndPersist(words, ownerInput = true)
                         is OwnerComposerVisit.Submission.KeepDraft -> sheetState = submission.state
                     }
                 }
@@ -306,6 +312,8 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             stopReadAloud()
         }
         screenOff = AlphaCrossAppIntents.onScreenOff(this) {
+            choiceForeground = null
+            calendarPull?.cancel()
             sheetState = AssistSheetReducer.leaveForeground(sheetState)
             retireEmail()
             keepLaunchDraft()
@@ -326,6 +334,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 fun currentVoice() = resumed && topResumed && !isFinishing && !isDestroyed &&
                     owner === agentClient.ownerSession.value &&
                     voiceVisit.current(owner, sheetState, voiceController.captureVisit ?: playback.current)
+                val questions = sheetQuestions.offer(editorOwner, agentClient.conversationId, choiceWindow(), sheetState)
                 val lastTurn = sheetState.turns.lastOrNull()
                 val pendingTurn = lastTurn?.takeIf { it.isPending }
                 AssistSheetScreen(
@@ -442,10 +451,14 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                             finish()
                         }
                     },
-                    onSelectChoice = { value ->
-                        if (value.isNotBlank() && !sheetState.isSending) {
-                            submitAndPersist(value, SubmissionOrigin.Owner)
-                        }
+                    questionAvailable = { name -> questions?.available(name) == true },
+                    onSelectChoice = select@{ turn, name, option ->
+                        if (!isLocalComposerForeground()) return@select
+                        val answer = questions?.take(
+                            owner, agentClient.conversationId, choiceWindow(), sheetState, turn, name, option,
+                        ) ?: return@select
+                        renewChoiceWindow()
+                        submitAndPersist(answer.value, choice = answer)
                     },
                     onRetryTurn = { turnId ->
                         if (owner === editorOwner && isCurrentOwner() && lastTurn === sheetState.turns.lastOrNull()) {
@@ -476,6 +489,8 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
     private fun switchOwner(next: ResidentSession?) {
         if (owner === next) return
+        calendarEvents?.cancel()
+        calendarPull?.cancel()
         if (owner != null) {
             ownerComposer.disconnect(
                 sheetState,
@@ -508,12 +523,51 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         if (next != null) {
             val id = saved?.id?.takeIf { isCurrentOwner() && isLocalComposerForeground() && it == agentClient.conversationId }
             sheetState = ownerComposer.reconnect(sheetState, next, id)
+            calendarEvents = lifecycleScope.launch {
+                next.calendarCompletionRevision.collect { refreshCalendar() }
+            }
         }
         sheetState = AssistSheetReducer.setBrokerConnected(sheetState, next != null)
         if (!picker.ownerChanged(next)) camera.finish(false)
         takeReviewedEmail()
         takeLaunchPrompt()
         takeVoiceEntry()
+    }
+
+    private fun refreshCalendar() {
+        calendarPull?.cancel()
+        val session = owner ?: return
+        val conversation = agentClient.conversationId ?: return
+        val store = receiptStore ?: return
+        fun current() = session === owner && isCurrentOwner() && conversation == agentClient.conversationId &&
+            historyForFreshConversation == null && resumed && topResumed && hasWindowFocus() &&
+            !isFinishing && !isDestroyed && AlphaCrossAppIntents.isUnlocked(this)
+        if (!current()) return
+        calendarPull = lifecycleScope.launch {
+            pullVisibleCalendar(
+                session, conversation, store, current = { isActive && current() },
+                state = { sheetState }, publish = { sheetState = it }, pull = agentClient::pullCalendar,
+            )
+        }
+    }
+
+    private fun choiceWindow(): Any? = choiceForeground?.takeIf {
+        isCurrentOwner() && !requestingMic && !playback.latched && playback.current == null &&
+            voiceController.captureVisit == null && !voiceController.hasHandoff && pendingEmail == null &&
+            pendingInitialPrompt == null && !picker.pending && attachmentDecodeJobs.none { it.isActive } &&
+            historyForFreshConversation == null
+    }
+
+    private fun renewChoiceWindow(focused: Boolean = hasWindowFocus()) {
+        choiceForeground = if (focused && resumed && topResumed && !isFinishing && !isDestroyed &&
+            AlphaCrossAppIntents.isUnlocked(this)
+        ) Any() else null
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        renewChoiceWindow(hasFocus)
+        if (hasFocus) refreshCalendar() else calendarPull?.cancel()
     }
 
     private fun keepLaunchDraft() {
@@ -540,6 +594,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        renewChoiceWindow()
         ownerComposer.retire()
         sheetState = AssistSheetReducer.leaveForeground(sheetState)
         retireEmail()
@@ -555,10 +610,13 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        calendarPull?.cancel()
+        agentClient.retireChatTurn()
         ownerComposer.leaveForeground(isCurrentOwner())
         sheetState = AssistSheetReducer.leaveForeground(sheetState)
         retireEmail()
         resumed = false
+        renewChoiceWindow()
         syncVoiceScreen()
         super.onPause()
     }
@@ -566,6 +624,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        renewChoiceWindow()
         syncVoiceScreen()
         sheetState = AssistSheetReducer.setSeeScreenEnabled(
             sheetState,
@@ -574,6 +633,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         takeReviewedEmail()
         takeLaunchPrompt()
         takeVoiceEntry()
+        refreshCalendar()
     }
 
     override fun onStop() {
@@ -605,6 +665,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     private fun cancelInFlightTurn(pendingTurn: AssistTurn?) {
         val stopped = AssistSheetReducer.stopSubmission(sheetState, pendingTurn)
         if (stopped === sheetState) return
+        agentClient.retireChatTurn()
         activeChatJob?.cancel()
         activeChatJob = null
         sheetState = stopped
@@ -613,9 +674,16 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
         super.onTopResumedActivityChanged(isTopResumedActivity)
         topResumed = isTopResumedActivity
+        renewChoiceWindow()
         syncVoiceScreen()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) window.setHideOverlayWindows(isTopResumedActivity)
-        if (!topResumed) ownerComposer.leaveForeground(isCurrentOwner())
+        if (topResumed) {
+            refreshCalendar()
+        } else {
+            calendarPull?.cancel()
+            agentClient.retireChatTurn()
+            ownerComposer.leaveForeground(isCurrentOwner())
+        }
     }
 
     private fun handoffVoiceToPersistentOverlay(source: String, heard: String): Boolean {
@@ -687,6 +755,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        renewChoiceWindow()
         if (!shouldConsumeLaunch(intent.flags)) return
         retireEmail()
         voiceEntry.retire()
@@ -706,8 +775,8 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
     private fun launchPhotoLibraryPicker() {
         if (!requireOwner()) return
-        picker.begin(owner)
         if (!sheetState.canAttachMore) return
+        picker.begin(owner)
         val launched = runCatching {
             photoLibraryLauncher.launch(
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
@@ -715,16 +784,16 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             true
         }.getOrDefault(false)
         if (!launched) {
-            runCatching { openFilesLauncher.launch(arrayOf("image/*")) }
+            runCatching { openFilesLauncher.launch(arrayOf("image/*")) }.onFailure { picker.begin(null) }
         }
     }
 
     private fun launchTakePhotoPicker() {
         if (!requireOwner()) return
-        picker.begin(owner)
         if (!sheetState.canAttachMore) return
+        picker.begin(owner)
         if (!camera.launch { takeFullPhotoLauncher.launch(it) }) {
-            runCatching { takePhotoPreviewLauncher.launch(null) }
+            runCatching { takePhotoPreviewLauncher.launch(null) }.onFailure { picker.begin(null) }
         }
     }
 
@@ -751,8 +820,8 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
     private fun launchFilesPicker() {
         if (!requireOwner()) return
-        picker.begin(owner)
         if (!sheetState.canAttachMore) return
+        picker.begin(owner)
         runCatching {
             openFilesLauncher.launch(
                 arrayOf(
@@ -764,14 +833,14 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                     "image/*",
                 ),
             )
-        }
+        }.onFailure { picker.begin(null) }
     }
 
     private fun launchScreenshotPicker() {
         if (!requireOwner()) return
-        picker.begin(owner)
         if (!sheetState.canAttachMore) return
         if (!sheetState.seeScreenEnabled || sheetState.activeContext?.isSensitive == true) return
+        picker.begin(owner)
         val pickerIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "image/*"
@@ -835,6 +904,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             original.turns,
         )
         receiptStore?.saveTurns(original.turns, original.id)
+        refreshCalendar()
     }
 
     private fun handleForkConversation(turnId: Int, includeAssistantReply: Boolean) {
@@ -843,6 +913,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         if (previous.none { it.id == turnId }) return
         stopReadAloud()
         ownerComposer.retire()
+        calendarPull?.cancel()
         originalChat = OverlayReceiptStore.SavedConversation(agentClient.conversationId, previous)
         agentClient.resetConversation()
         val forked = AssistSheetReducer.forkConversationFromTurn(
@@ -865,7 +936,8 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             !voiceAccess.allowed()
         ) return
         val turn = sheetState.turns.firstOrNull { it.id == turnId } ?: return
-        val answer = OverlayRichTextParser.toSpokenText(turn.answer).ifBlank { turn.answer.trim() }
+        val parsed = OverlayRichTextParser.parse(turn.answer, streaming = false)
+        val answer = parsed.spokenText
         if (answer.isEmpty()) {
             sheetState = AssistSheetReducer.dismissMessageActions(sheetState)
             return
@@ -1033,8 +1105,9 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     }
 
     private fun submitOwnerComposer() {
+        val typed = ownerComposer.ownsPlainInput(sheetState)
         when (val submission = ownerComposer.submit(sheetState, ::isLocalComposerForeground)) {
-            OwnerComposerVisit.Submission.Send -> submitAndPersist(sheetState.composerText)
+            OwnerComposerVisit.Submission.Send -> submitAndPersist(sheetState.composerText, ownerInput = typed)
             is OwnerComposerVisit.Submission.KeepDraft -> sheetState = submission.state
         }
     }
@@ -1058,7 +1131,12 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         prompt: String,
         origin: SubmissionOrigin = SubmissionOrigin.Owner,
         reviewed: ReviewedEmailTurn? = null,
+        ownerInput: Boolean = false,
+        choice: SheetQuestions.Answer? = null,
     ) {
+        val calendarOwner = ownerInput && origin == SubmissionOrigin.Owner && sheetState.plainDraft &&
+            sheetState.activeContext?.isSensitive != true && historyForFreshConversation.isNullOrEmpty() &&
+            isCurrentOwner() && isLocalComposerForeground()
         hideSoftKeyboard()
         ownerComposer.retire()
         stopReadAloud()
@@ -1084,6 +1162,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         val basePrompt = pendingTurn?.userPrompt ?: prompt.trim()
         val quotedPrompt = AssistSheetReducer.formatPromptWithQuote(basePrompt, pendingTurn?.quotedText ?: pendingQuote)
         if (wasEditing) {
+            calendarPull?.cancel()
             agentClient.resetConversation()
             val rewoundPersistable = pendingState.turns.filter { !it.isPending && !it.isError && !it.isLocal }
             historyForFreshConversation = rewoundPersistable
@@ -1106,6 +1185,8 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 session = session,
                 prompt = resolvedPrompt,
                 activeContext = activeContext,
+                calendarDelivery = receiptStore != null,
+                calendarOwner = calendarOwner,
                 contextCurrent = { sheetState.effectiveActiveContext === activeContext },
                 sharedAttachments = attachments,
                 images = images,
@@ -1114,6 +1195,17 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             if (!isActive || session !== owner || !isCurrentOwner()) return@launch
             if (outcome is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success && historyForFreshConversation === seededHistory) {
                 historyForFreshConversation = null
+            }
+            if (choice != null && pendingTurn != null && sheetState.turns.lastOrNull() === pendingTurn &&
+                choice.returnIfUnsent(outcome)
+            ) {
+                sheetState = sheetState.copy(
+                    turns = sheetState.turns.dropLast(1),
+                    isSending = false,
+                    voicePhase = OverlayVoiceUiPhase.IDLE,
+                    statusMessage = "Answer not sent. You can choose again.",
+                )
+                return@launch
             }
             val settled = when (outcome) {
                 is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success ->
@@ -1131,6 +1223,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                     agentClient.conversationId.takeIf { historyForFreshConversation == null },
                     originalChat,
                 )
+                if (outcome is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success) refreshCalendar()
             }
         }
     }

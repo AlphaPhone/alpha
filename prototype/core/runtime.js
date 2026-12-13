@@ -760,7 +760,7 @@ function bootPrototype(config = {}) {
     const phone = root.querySelector(".phone-main");
     if (!phone || S.shadeOpen || S.sharePanel || S.confirmDialog || S.assistant.composerMode === "sensitive" ||
         (S.view === "Signal" && !native) || !askAlphaDrawn(S)) return;
-    const front = [...phone.querySelectorAll('[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]')]
+    const front = [...phone.querySelectorAll('[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]:not([data-choice-options])')]
       .filter(el => !el.closest('.asst-sheet-scrim,.asst-typing-scrim,[data-proto-id="screen-review"],[hidden],[inert],[aria-hidden="true"]') && el.getClientRects().length).at(-1);
     const page = front || phone.querySelector(native ? ".view-layer, .full-overlay-pane[data-native-title]" : ".view-layer");
     if (!page || page.closest('[data-proto-id^="asst-"],[data-proto-id^="pw-"],[data-proto-id^="approval"]') ||
@@ -775,7 +775,8 @@ function bootPrototype(config = {}) {
     const limit = { Notes: 60, Photos: 16, Messages: 16, Phone: fixedTitle === "Keypad" ? 18 : 17, Contacts: 16, Maps: 16, Files: 16 }[S.view];
     const rowLimit = { Contacts: 11, Maps: 12 }[S.view] ?? limit;
     for (const el of candidates) {
-      const field = el.matches("input,textarea,select");
+      const chooser = !native && el.matches('button[role="combobox"][data-screen-choice][data-change][aria-expanded="false"]');
+      const field = chooser || el.matches("input,textarea,select");
       const action = el.dataset.act || el.dataset.input || el.dataset.change || "";
       if (!action || action === "noop" || /^(?:asst|voice|dictation|pw|startup|approval|proto|signal-alpha)-/.test(action)) continue;
       if (native && !el.dataset.nativeControl) continue;
@@ -794,10 +795,11 @@ function bootPrototype(config = {}) {
       const disabled = el.matches(':disabled,[readonly],[aria-disabled="true"]');
       if (native && controls.length >= limit) break;
       const choice = native && !field && (S.view === "Settings" || S.view === "Workflows" || action === "phone-filter" ||
-        action === "clk-ed-day" || action === "clk-ed-vibrate" || action === "clk-ed-snooze-pick");
-      const detail = choice ? el.getAttribute("aria-checked") === "true" ? "on" : el.getAttribute("aria-checked") === "false" ? "off"
-        : el.getAttribute("aria-pressed") === "true" ? "selected" : "" : "";
-      controls.push({ el, name, field, disabled, detail });
+        action === "clk-ed-day" || action === "clk-ed-vibrate" || action === "clk-ed-choice-pick");
+      const checked = choice && el.getAttribute("aria-checked");
+      const selected = choice && el.getAttribute("aria-pressed") === "true" || el.dataset.choiceReturn && el.getAttribute("aria-selected") === "true";
+      const detail = chooser ? el.value : checked === "true" ? "on" : checked === "false" ? "off" : selected ? "selected" : "";
+      controls.push({ el, name, field, chooser, disabled, detail });
     }
     const names = new Set(controls.map(control => control.name.toLowerCase()));
     const assigned = new Set();
@@ -835,8 +837,9 @@ function bootPrototype(config = {}) {
       return seen.title + (labels.length ? "\n\n" + labels.join(", ") : "\n\nNo controls are available.");
     }
     const requested = (press || fill)[1].trim().toLowerCase();
-    const find = view => view?.controls.find(c => !c.disabled && c.field === Boolean(fill) && c.label.toLowerCase() === requested &&
-      !(c.detail === "selected" && c.el.dataset.act === "clk-ed-snooze-pick"));
+    const find = view => view?.controls.find(c => !c.disabled && c.label.toLowerCase() === requested &&
+      (c.field === Boolean(fill) || (c.chooser && view.controls.filter(other => other.name.toLowerCase() === requested).length === 1)) &&
+      !(view.native && c.detail === "selected" && c.el.dataset.act === "clk-ed-choice-pick"));
     const target = find(seen);
     if (!target) return "I couldn’t find that available control on this screen.";
     const videoPosition = seen.native && S.view === "Photos" && seen.title === "Video viewer" &&
@@ -852,13 +855,20 @@ function bootPrototype(config = {}) {
     if (seen.native && S.view === "Workflows" && fill && !P.acceptWorkflowFill?.(target.label, value)) {
       return "That value isn’t available for this workflow field.";
     }
-    const apply = ({ el, label, field }) => {
+    if (seen.native && S.view === "Files" && fill && ["Name", "Folder name"].includes(target.label) &&
+        (value.length > 255 || ["", ".", ".."].includes(value.trim()) || /[\\/\p{Cc}]/u.test(value))) {
+      return "That value doesn’t fit this field.";
+    }
+    const apply = ({ el, label, chooser }) => {
       S.assistantDetent = "Bar";
-      if (!field) {
+      if (press) {
         const before = seen.page.innerHTML;
         const view = S.view;
         el.click();
         const after = screenControls();
+        if (chooser && (after?.page.dataset.protoId !== el.dataset.screenChoice || after?.title !== label)) return "I couldn’t confirm that action.";
+        if (el.dataset.choiceReturn && !after?.controls.some(c => c.chooser && c.el.dataset.protoId === el.dataset.choiceReturn &&
+          c.el.dataset.screenChoice === seen.page.dataset.protoId && c.detail === el.value)) return "I couldn’t confirm that action.";
         const handoff = seen.native && view === "Files" && S.view === view && !after &&
           P.confirmFilesHandoff?.(label, root.querySelector(".phone-main"));
         if (view === S.view && !handoff && (!after || before === after.page.innerHTML)) return "I couldn’t confirm that action.";
@@ -871,7 +881,7 @@ function bootPrototype(config = {}) {
       check.value = next;
       if (check.value !== next || !check.validity.valid) return "That value doesn’t fit this field.";
       el.value = next;
-      el.dispatchEvent(new Event(select ? "change" : "input", { bubbles: true }));
+      el.dispatchEvent(new Event(select || chooser ? "change" : "input", { bubbles: true }));
       render();
       const after = screenControls();
       const id = el.dataset.protoId;
@@ -883,13 +893,15 @@ function bootPrototype(config = {}) {
         && after?.title === "Search reminders";
       const mapSearch = seen.native && S.view === "Maps" && label === "Search" && after?.title === "Maps";
       const sameLayer = currentPage && currentPage.dataset.protoId === pageId && (!after || after.title === seen.title || reminderSearch || mapSearch);
-      return sameLayer && fieldNow?.value === next ? "Filled “" + label + "”." : "I couldn’t confirm that edit.";
+      const matches = chooser ? fieldNow?.dataset.screenChoice === el.dataset.screenChoice && fieldNow.value.toLowerCase() === next.trim().toLowerCase()
+        : fieldNow?.value === next;
+      return sameLayer && matches ? "Filled “" + label + "”." : "I couldn’t confirm that edit.";
     };
     const { el, label } = target;
     const unreviewedField = videoPosition || (S.view === "Notes" && seen.title === "Note editor") ||
       ["Phone", "Messages", "Telegram", "Slack"].includes(S.view);
     const review = seen.native ? el.dataset.nativeReview === "true" || (fill && !unreviewedField && !/^(search|filter)\b/i.test(label))
-      : fill ? el.value !== "" && !/search|filter/i.test(label) :
+      : fill ? !target.chooser && el.value !== "" && !/search|filter/i.test(label) :
       /\b(?:delete|remove|save|send|share|post|publish|call|pay|buy|transfer|schedule|sign out|discard|record|capture|start recording|take photo|run now|stop run|unsubscribe|block|archive)\b/i.test(label + " " + el.dataset.act);
     if (!review) return apply(target);
     const identity = (view, control) => JSON.stringify([S.view, S.scenario, view.page.dataset.protoId,
@@ -897,6 +909,7 @@ function bootPrototype(config = {}) {
       S.view === "Messages" ? [S.comms.smsOpenThreadId, S.comms.smsDrafts?.[S.comms.smsOpenThreadId], S.comms.smsNewQuery,
         S.comms.smsNewNumber, S.comms.smsNewBody, S.comms.smsAttachments, S.comms.smsVisit] : null,
       S.view === "Reminders" ? [S.rem.editor, S.rem.lists.map(list => list.id)] : null,
+      S.view === "Files" ? [S.files.location, S.files.renameDialog, S.files.newFolderDialog] : null,
       S.view === "Inbox" ? [S.inbox.selectedAccount, S.inbox.openId, S.inbox.folder, S.inbox.composeOpen && S.inbox.draft] : null,
       view.title, control.label, control.el.dataset, control.el.value, view.controls.map(c => c.label)]);
     const original = identity(seen, target);
@@ -944,8 +957,8 @@ function bootPrototype(config = {}) {
     findReply,
   };
 
-  const scrollSelector = ".screen-scroll, .assistant-transcript, .home-cards-row, [data-keep-scroll]" +
-    (P.nativeSuite ? ", .modal-sheet, .dialog-box, .chip-row, .tab-list" : "");
+  const scrollSelector = ".screen-scroll, .assistant-transcript, .home-cards-row, [data-keep-scroll], .modal-sheet" +
+    (P.nativeSuite ? ", .dialog-box, .chip-row, .tab-list" : "");
 
   function captureFocusAndScroll() {
     const snap = { focus: null, scrolls: [] };

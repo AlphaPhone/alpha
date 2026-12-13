@@ -32,6 +32,179 @@ class CalendarLogicTest {
     private val utc: ZoneId = ZoneOffset.UTC
     private val fixedToday: LocalDate = LocalDate.of(2026, 12, 8)
 
+    // spec/app/calendar/index.md, "Story: See reminders among my events"
+    // spec/app/calendar/presentation.md, "Schedule shows upcoming events and reminders through the end of next month"
+    @Test fun scheduleIncludesTheNamedLastDayButNoDayOfTheFollowingMonth() {
+        for ((start, last) in listOf(
+            LocalDate.of(2027, 1, 31) to LocalDate.of(2027, 2, 28),
+            LocalDate.of(2028, 1, 1) to LocalDate.of(2028, 2, 29),
+            LocalDate.of(2028, 12, 1) to LocalDate.of(2029, 1, 31),
+            LocalDate.of(9999, 12, 1) to LocalDate.of(9999, 12, 31),
+        )) {
+            assertEquals(last, CalendarDateMath.scheduleLast(start))
+            val row = CalendarReminder("one", "Call", last, 1439, revision = 1)
+            val later = row.copy(id = "other", dueDate = last.plusDays(1))
+            val groups = CalendarDateMath.schedule(emptyList(), listOf(later, row), start, utc)
+            assertEquals(listOf(last to listOf(row)), groups)
+        }
+    }
+
+    @Test
+    fun aDatedReminderSharesTheTimelineButNeverAnEventOrStorageIdentity() = runTest {
+        val due = CalendarReminder("same", "Private call", fixedToday, 575, revision = 4)
+        val morning = due.copy(id = "untimed", dueMinute = null)
+        val future = due.copy(id = "tomorrow", dueDate = fixedToday.plusDays(1))
+        val after = due.copy(id = "after", dueDate = CalendarDateMath.scheduleLast(fixedToday))
+        val start = fixedToday.atTime(9, 30).toInstant(ZoneOffset.UTC).toEpochMilli()
+        val meeting = CalendarEvent(
+            "same", "provider", "1", "Home", CalendarSource.DEVICE, "Private meeting",
+            startEpochMs = start, endEpochMs = start + 3_600_000L,
+        )
+        val source = object : CalendarRemoteSyncClient by NoOpCalendarRemoteSyncClient {
+            override suspend fun fetchRemoteSnapshot(windowStartMs: Long, windowEndMs: Long, zone: ZoneId) =
+                CalendarRemoteSnapshot(reminders = listOf(future, due, morning, after), sourcesChecked = false, incomplete = true)
+        }
+        val store = CalendarStore(FakeCalendarSystemProvider(events = mutableListOf(meeting)), source,
+            zoneProvider = { utc }, todayProvider = { fixedToday })
+        store.refreshLocalCalendar()
+        val state = requireNotNull(store.syncRemoteSources())
+        val timeline = CalendarTimelineLayout.assignLanes(state.events, fixedToday, utc, state.reminders)
+        assertEquals(listOf(morning, meeting, due), timeline.map { it.event })
+        assertEquals(9f, timeline.first().startHours, 0f)
+        assertEquals(3, timeline.map { it.lane }.distinct().size)
+        assertTrue(due.coversHour(fixedToday, 9))
+        assertTrue(due.coversHour(fixedToday, 10))
+        assertFalse(due.coversHour(fixedToday.plusDays(1), 9))
+        val schedule = CalendarDateMath.schedule(state.events, state.reminders, fixedToday, utc)
+        assertEquals(listOf(fixedToday, future.dueDate, after.dueDate), schedule.map { it.first })
+        assertEquals(listOf(morning, meeting, due), schedule.first().second)
+        assertEquals(listOf(future), schedule[1].second)
+        assertEquals(listOf(after), schedule.last().second)
+        assertEquals(listOf(morning, meeting, due, future, after), state.searchEntries("private", utc))
+        assertFalse(store.openReminder(state, future))
+        assertFalse(store.openReminder(state, due.copy()))
+        assertTrue(store.openReminder(state, due))
+        val detail = store.uiState.value
+        assertNull(detail.selectedEvent)
+        assertFalse(detail.canOpenVisibleEventRows())
+        assertFalse(store.openEvent(meeting.id))
+        assertFalse(store.stillOnPage(state))
+        val context = CalendarContextBuilder.fromState(detail)
+        assertTrue(context.metadata.isEmpty())
+        assertNull(context.focusedEntityId)
+        assertFalse(context.toString().contains("Private"))
+        assertFalse(context.toString().contains(fixedToday.toString()))
+        val caller = Any()
+        fun frame(vararg labels: String) = CalendarScreenFrame(store.uiState.value, fixedToday, emptySet(), labels.toSet())
+        val actions = ScreenActions<Any, CalendarScreenFrame> { rendered ->
+            store.calendarScreenSurface(rendered) { matches ->
+                true.takeIf { matches(frame(fixedToday.toString())) }
+            }
+        }
+        assertNull(actions.offer(caller, frame()))
+        val mounted = frame(CLOSE_REMINDER_LABEL, "Edit event", "Delete", "Dismiss")
+        val action = requireNotNull(actions.offer(caller, mounted)).targets.single()
+        assertEquals(CLOSE_REMINDER_LABEL, action.label)
+        assertEquals(true, actions.perform(caller, mounted, action.id, ScreenInput.Press))
+        assertEquals(fixedToday, store.uiState.value.selectedDate)
+        assertNull(store.uiState.value.selectedReminder)
+        assertFalse(store.openReminder(state, due))
+        store.selectViewMode(CalendarViewMode.AGENDA)
+        assertTrue(store.openReminder(store.uiState.value, after))
+        assertTrue(store.closeReminder(store.uiState.value))
+        assertTrue(store.openReminder(store.uiState.value, future))
+        assertFalse(store.closeReminder(detail))
+        assertTrue(store.closeReminder(store.uiState.value))
+        store.openCalendarSearch()
+        store.updateCalendarSearch("meeting")
+        assertFalse(store.openReminder(store.uiState.value, due))
+        store.updateCalendarSearch("Call")
+        assertTrue(store.openReminder(store.uiState.value, due))
+        assertEquals(CalendarPanel.Closed, store.uiState.value.panel)
+        store.leaveCalendar()
+        assertNull(store.uiState.value.selectedReminder)
+        assertTrue(store.uiState.value.reminders.isEmpty())
+    }
+
+    @Test
+    fun aPartialReminderSourceOrChangedSessionNeverLeavesDetailsOrAnEmptyDay() = runTest {
+        val due = CalendarReminder("same", "First owner", fixedToday, 480, revision = 1)
+        var snapshot = CalendarRemoteSnapshot(agentConnected = true, reminders = listOf(due))
+        var delayed: CompletableDeferred<CalendarRemoteSnapshot>? = null
+        val client = object : CalendarRemoteSyncClient by NoOpCalendarRemoteSyncClient {
+            override suspend fun fetchRemoteSnapshot(windowStartMs: Long, windowEndMs: Long, zone: ZoneId) =
+                delayed?.await() ?: snapshot
+        }
+        val store = CalendarStore(remoteSyncClient = client, zoneProvider = { utc }, todayProvider = { fixedToday })
+        val state = requireNotNull(store.syncRemoteSources())
+        assertFalse(CalendarContextBuilder.fromState(state).summary.contains("No events"))
+        assertTrue(store.openReminder(state, due))
+        for (bad in listOf(
+            snapshot.copy(remindersIncomplete = true),
+            snapshot.copy(reminders = listOf(due, due)),
+            snapshot.copy(reminders = listOf(due.copy(revision = 0L))),
+            snapshot.copy(reminders = listOf(due.copy(dueMinute = 1440))),
+            snapshot.copy(reminders = listOf(due.copy(dueDate = fixedToday.minusMonths(2)))),
+        )) {
+            snapshot = bad
+            val next = requireNotNull(store.syncRemoteSources())
+            assertNull(next.selectedReminder)
+            assertTrue(next.reminders.isEmpty())
+            assertNotNull(next.emptyNotice)
+            assertFalse(CalendarContextBuilder.fromState(next).summary.contains("No events"))
+        }
+        snapshot = CalendarRemoteSnapshot(agentConnected = true, reminders = listOf(due))
+        assertTrue(store.openReminder(requireNotNull(store.syncRemoteSources()), due))
+        val old = CompletableDeferred<CalendarRemoteSnapshot>()
+        delayed = old
+        val reading = async(start = CoroutineStart.UNDISPATCHED) { store.syncRemoteSources() }
+        assertNull(store.uiState.value.selectedReminder)
+        assertNotNull(store.uiState.value.emptyNotice)
+        store.setRemoteClient(NoOpCalendarRemoteSyncClient)
+        assertNotNull(store.uiState.value.emptyNotice)
+        val replacement = due.copy(title = "Second owner")
+        store.setRemoteClient(object : CalendarRemoteSyncClient by NoOpCalendarRemoteSyncClient {
+            override suspend fun fetchRemoteSnapshot(windowStartMs: Long, windowEndMs: Long, zone: ZoneId) =
+                CalendarRemoteSnapshot(reminders = listOf(replacement))
+        })
+        val fresh = requireNotNull(store.syncRemoteSources())
+        old.complete(snapshot)
+        assertNull(reading.await())
+        assertFalse(store.openReminder(fresh, due))
+        assertTrue(store.openReminder(fresh, replacement))
+        store.selectDate(fixedToday.plusMonths(1))
+        assertNull(store.uiState.value.selectedReminder)
+        assertTrue(store.uiState.value.reminders.isEmpty())
+        assertNotNull(store.uiState.value.emptyNotice)
+    }
+
+    @Test
+    fun completionHistoryKeepsOriginalTimesAndAvoidsRepeatingTheLatestCompletion() {
+        val day = LocalDate.of(2026, 3, 8)
+        val zone = ZoneId.of("America/New_York")
+        val row = CalendarReminder("1", "Private", day, null, revision = 4)
+        val due = day.atTime(9, 0).atZone(zone).toInstant().toEpochMilli()
+        assertEquals(due, row.dueAt(zone))
+        assertEquals("Scheduled", row.status(day, 720, zone))
+        assertEquals("Overdue", row.status(day.plusDays(1), 0, zone))
+        val timed = row.copy(dueMinute = 540)
+        assertEquals("Overdue", timed.status(day, 600, zone))
+        assertEquals("Snoozed", timed.copy(snoozedUntilMs = due + 7_200_000).status(day, 600, zone))
+        assertEquals("Completed", timed.copy(completedAtMs = due).status(day, 600, zone))
+        val previous = CalendarReminderCompletion(due - 86_400_000, due - 60_000, skippedDates = 2)
+        val latest = CalendarReminderCompletion(due, due + 180_000)
+        val completed = row.copy(completedAtMs = latest.completedAtMs, history = listOf(previous))
+        assertEquals(listOf(previous, latest), completed.completions(zone))
+        val saved = completed.copy(history = listOf(previous, latest))
+        assertEquals(saved.history, saved.completions(zone))
+        assertEquals(saved.history, saved.completions(ZoneId.of("Asia/Kathmandu")))
+        val full = (32L downTo 1L).map { prior ->
+            CalendarReminderCompletion(due - prior * 86_400_000L, due - prior * 86_400_000L + 1_000L)
+        }
+        assertEquals(full.drop(1) + latest, completed.copy(history = full).completions(zone))
+        assertEquals(listOf(previous), completed.copy(completedAtMs = null).completions(zone))
+    }
+
     // spec/app/calendar/editor.md, "A note or a scan opens a new event already filled in, as edits to review, only when no other draft is kept"
     @Test
     fun calendarDraftReplyMatchesTheOpenedRouteAndRefusesToReplaceIt() = runTest {
@@ -61,6 +234,139 @@ class CalendarLogicTest {
         assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, replies.last().third)
         assertEquals(draft, store.uiState.value.draft)
         assertTrue(store.uiState.value.events.isEmpty())
+    }
+
+    private fun standup(id: String = "1", date: LocalDate = fixedToday): CalendarEvent {
+        val start = date.atTime(9, 0).toInstant(ZoneOffset.UTC).toEpochMilli()
+        return CalendarEvent(
+            id = id, eventId = id, calendarId = "1", calendarName = "Personal", source = CalendarSource.DEVICE,
+            title = "Standup", location = "Owner's office", description = "Private details",
+            startEpochMs = start, endEpochMs = start + 1_800_000L,
+        )
+    }
+
+    private suspend fun requestEdit(
+        store: CalendarStore,
+        change: JSONObject = JSONObject().put("time", "10:00"),
+        asked: JSONObject = JSONObject().put("title", "ＳＴＡＮＤＵＰ"),
+        confirm: suspend (CalendarDraft) -> Boolean = { true },
+        current: () -> Boolean = { true },
+    ): JSONObject? {
+        val replies = mutableListOf<Triple<Boolean, String?, String?>>()
+        val operation = JSONObject().put("type", "calendar_edit_local").put("event", asked).put("change", change)
+        val request = VerifiedAgentOpen(
+            "alpha://calendar/edit", "edit", 1, "nonce", operation.toString(),
+            AgentOpenReplySink { _, ok, result, error -> replies += Triple(ok, result, error) },
+        )
+        val handled = CalendarAgentOpenHandler.apply(store, request, utc, confirmDraft = confirm, isCurrent = current)
+        val (ok, json, error) = replies.single()
+        assertEquals(handled, ok)
+        assertEquals(ok, error == null)
+        assertEquals(ok, json != null)
+        return json?.let { JSONObject(it) }
+    }
+
+    // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
+    @Test
+    fun calendarEditMatchesFreshRowsAndAcknowledgesTheUnsavedDisplayedDraftOnly() = runTest {
+        val event = standup(date = fixedToday.plusDays(1))
+        val rows = mutableListOf(standup("2").copy(title = "Standup notes"))
+        val provider = FakeCalendarSystemProvider(events = rows)
+        val store = CalendarStore(provider, zoneProvider = { utc }, todayProvider = { fixedToday })
+        store.refreshLocalCalendar()
+        rows += event
+        val change = JSONObject().put("time", "23:50").put("date", "2026-12-17").put("durationMinutes", 20)
+            .put("location", "").put("description", "Owner only").put("title", "Review")
+        var displayed: CalendarDraft? = null
+        val receipt = requireNotNull(requestEdit(store, change, confirm = { displayed = it; true }))
+        val draft = requireNotNull(store.uiState.value.draft)
+        assertTrue(displayed === draft)
+        assertEquals(event, draft.editingEvent)
+        assertEquals("Review", draft.title)
+        assertEquals("", draft.location)
+        assertEquals("Owner only", draft.description)
+        assertEquals("opened", receipt.getString("status"))
+        assertEquals("2026-12-09T09:00:00.000Z", receipt.getJSONArray("events").getJSONObject(0).getString("start"))
+        assertEquals("2026-12-17T23:50:00.000Z", receipt.getJSONObject("shown").getString("start"))
+        assertEquals("2026-12-18T00:10:00.000Z", receipt.getJSONObject("shown").getString("end"))
+        assertFalse(receipt.toString().contains("Owner"))
+        assertEquals("draft-open", requestEdit(store)?.getString("status"))
+        assertTrue(store.uiState.value.draft === draft)
+        assertTrue(store.closeDraft(draft.visit))
+        assertEquals("opened", requestEdit(store)?.getString("status"))
+        val moved = requireNotNull(store.uiState.value.draft)
+        assertEquals(event.description, moved.description)
+        assertEquals(event.location, moved.location)
+        assertEquals(10, moved.endHour)
+        assertEquals(30, moved.endMinute)
+        assertTrue(store.closeDraft(moved.visit))
+        assertEquals(event, rows.last())
+        assertEquals(2, rows.size)
+        assertEquals(50L, provider.nextId)
+        assertTrue(provider.deletedIds.isEmpty())
+    }
+
+    @Test
+    fun calendarEditCountsReadOnlyMatchesIncludingOtherSourcesAndNeverFallsBackToDeviceOnFailure() = runTest {
+        val rows = mutableListOf(standup())
+        var snapshot = CalendarRemoteSnapshot(
+            agentConnected = true,
+            events = (2..7).map { standup(it.toString()).copy(source = CalendarSource.AGENT, editable = false) },
+        )
+        val client = object : CalendarRemoteSyncClient by NoOpCalendarRemoteSyncClient {
+            override suspend fun fetchRemoteSnapshot(windowStartMs: Long, windowEndMs: Long, zone: ZoneId) = snapshot
+        }
+        val store = CalendarStore(FakeCalendarSystemProvider(events = rows), client,
+            zoneProvider = { utc }, todayProvider = { fixedToday })
+        val several = requireNotNull(requestEdit(store))
+        assertEquals("several", several.getString("status"))
+        assertEquals(5, several.getJSONArray("events").length())
+        assertFalse(several.has("shown"))
+        snapshot = CalendarRemoteSnapshot(agentConnected = true, incomplete = true)
+        assertNull(requestEdit(store))
+        snapshot = CalendarRemoteSnapshot(agentConnected = true, sourcesChecked = false)
+        assertNull(requestEdit(store))
+        snapshot = CalendarRemoteSnapshot(agentConnected = true)
+        assertEquals("no-match", requestEdit(store, asked = JSONObject().put("time", "12:00"))?.getString("status"))
+        for (readOnly in listOf(standup().copy(repeating = true), standup().copy(isAllDay = true), standup().copy(editable = false))) {
+            rows[0] = readOnly
+            assertEquals("read-only", requestEdit(store)?.getString("status"))
+        }
+        assertNull(store.uiState.value.draft)
+        val denied = CalendarStore(FakeCalendarSystemProvider(CalendarPermissionsSnapshot()),
+            zoneProvider = { utc }, todayProvider = { fixedToday })
+        assertEquals("permission-required", requestEdit(denied)?.getString("status"))
+    }
+
+    @Test
+    fun calendarEditRefusesLateReadOwnerLossAndUnconfirmedOrManuallyChangedDrafts() = runTest {
+        val deferred = CompletableDeferred<CalendarRemoteSnapshot>()
+        val client = object : CalendarRemoteSyncClient by NoOpCalendarRemoteSyncClient {
+            override suspend fun fetchRemoteSnapshot(windowStartMs: Long, windowEndMs: Long, zone: ZoneId) = deferred.await()
+        }
+        val rows = mutableListOf(standup())
+        val store = CalendarStore(FakeCalendarSystemProvider(events = rows), client,
+            zoneProvider = { utc }, todayProvider = { fixedToday })
+        val delayed = async(start = CoroutineStart.UNDISPATCHED) { requestEdit(store) }
+        store.setRemoteClient(NoOpCalendarRemoteSyncClient)
+        deferred.complete(CalendarRemoteSnapshot(agentConnected = true))
+        assertNull(delayed.await())
+        assertNull(store.uiState.value.draft)
+        assertNull(requestEdit(store, confirm = { false }))
+        assertNull(store.uiState.value.draft)
+        var current = true
+        assertNull(requestEdit(store, confirm = { current = false; true }, current = { current }))
+        assertNull(store.uiState.value.draft)
+        assertNull(requestEdit(store, confirm = {
+            store.updateDraftField(it.visit, CalendarDraftField.TITLE, "Owner edit")
+        }))
+        assertEquals("Owner edit", store.uiState.value.draft?.title)
+        store.setRemoteClient(client)
+        assertNull(store.uiState.value.draft)
+        assertEquals("opened", requestEdit(store)?.getString("status"))
+        store.setRemoteClient(NoOpCalendarRemoteSyncClient)
+        assertNull(store.uiState.value.draft)
+        assertEquals(listOf(standup()), rows)
     }
 
     private class FakeCalendarSystemProvider(
@@ -743,8 +1049,13 @@ class CalendarLogicTest {
         assertEquals(true, press(CalendarViewMode.AGENDA.label))
         assertEquals(CalendarViewMode.AGENDA, store.uiState.value.viewMode)
 
+        assertEquals(fixedToday, store.uiState.value.selectedDate)
+        days = setOf(fixedToday.plusDays(1))
+        assertEquals(true, press(OPEN_MONTH_PICKER_LABEL))
+        assertEquals(true, press("Choose day 9"))
         days = setOf(LocalDate.of(2027, 1, 8))
         assertEquals(true, press(OPEN_MONTH_PICKER_LABEL))
+        assertEquals(true, press(NEXT_PERIOD_LABEL))
         assertEquals(true, press("Choose day 8"))
         assertEquals(fixedToday.plusMonths(1), store.uiState.value.selectedDate)
         assertEquals(CalendarPanel.Closed, store.uiState.value.panel)

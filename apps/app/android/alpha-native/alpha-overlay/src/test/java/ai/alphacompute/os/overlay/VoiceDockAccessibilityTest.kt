@@ -1,6 +1,7 @@
 package ai.alphacompute.os.overlay
 
 import ai.alphacompute.os.overlay.model.AssistSheetState
+import ai.alphacompute.os.overlay.model.AssistTurn
 import ai.alphacompute.os.overlay.model.OverlayVoiceUiPhase
 import ai.alphacompute.os.overlay.ui.assist.AssistSheetInlineSearchBar
 import ai.alphacompute.os.overlay.ui.assist.AssistSheetScreen
@@ -17,6 +18,7 @@ import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -191,10 +193,11 @@ class VoiceDockAccessibilityTest {
             screen.setParentCompositionContext(recomposer)
             controller.get().setContentView(screen)
             val actions = mutableListOf<String>()
+            val state = mutableStateOf(AssistSheetState(composerText = "Draft"))
             screen.setContent {
                 CompositionLocalProvider(LocalDensity provides Density(1f, scale)) {
                     AssistSheetScreen(
-                        state = AssistSheetState(composerText = "Draft"),
+                        state = state.value,
                         onComposerChanged = {},
                         onSubmitPrompt = { actions.add("send") },
                         onToggleVoice = { actions.add("voice") },
@@ -205,20 +208,25 @@ class VoiceDockAccessibilityTest {
             }
             val runner = CoroutineScope(context).launch { recomposer.runRecomposeAndApplyChanges() }
             try {
-                screen.measure(
-                    View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
-                )
-                screen.layout(0, 0, 640, 320)
-                val root = screen.getChildAt(0) as ViewRootForTest
                 val main = shadowOf(Looper.getMainLooper())
-                repeat(40) { index ->
-                    Snapshot.sendApplyNotifications()
-                    main.idle()
-                    frames.sendFrame((index + 1) * 16_666_667L)
-                    main.idle()
-                    root.measureAndLayoutForTest()
+                var frame = 0L
+                fun resize(height: Int): ViewRootForTest {
+                    screen.measure(
+                        View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+                    )
+                    screen.layout(0, 0, 640, height)
+                    val root = screen.getChildAt(0) as ViewRootForTest
+                    repeat(40) {
+                        Snapshot.sendApplyNotifications()
+                        main.idle()
+                        frames.sendFrame(++frame * 16_666_667L)
+                        main.idle()
+                        root.measureAndLayoutForTest()
+                    }
+                    return root
                 }
+                val root = resize(320)
                 val nodes = root.semanticsOwner.rootSemanticsNode.walk()
                 val retry = nodes.single { it.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text == "Reconnect" }
                 val editor = nodes.single { it.label() == "Message Alpha" }
@@ -241,6 +249,21 @@ class VoiceDockAccessibilityTest {
                 }.assertTextFits("Reconnect", scale)
                 assertTrue(retry.config[SemanticsActions.OnClick].action!!.invoke())
                 assertEquals(listOf("reconnect"), actions)
+
+                val draft = "Can you look through this draft? ".repeat(12)
+                state.value = AssistSheetState(brokerConnected = true, composerText = draft)
+                val short = resize(170).semanticsOwner.rootSemanticsNode.walk()
+                val field = short.single { it.label() == "Message Alpha" }
+                assertEquals(draft, field.config[SemanticsProperties.EditableText].text)
+                val layout = mutableListOf<TextLayoutResult>()
+                assertTrue(field.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layout))
+                assertEquals(1, layout.single().lineCount)
+                val send = short.single { it.label() == "Send" }
+                val bounds = send.touchBoundsInRoot
+                assertTrue("$bounds", bounds.height >= 48 && bounds.top >= 0 && bounds.bottom <= 170)
+                assertFalse(bounds.overlaps(field.touchBoundsInRoot))
+                assertTrue(send.config[SemanticsActions.OnClick].action!!.invoke())
+                assertEquals(listOf("reconnect", "send"), actions)
             } finally {
                 screen.disposeComposition()
                 recomposer.cancel()
@@ -262,6 +285,56 @@ class VoiceDockAccessibilityTest {
         assertTrue(message, box.width >= layout.size.width && box.height >= layout.size.height)
         assertTrue(message, layout.getLineLeft(0) >= 0f && layout.getLineRight(0) <= box.width)
         assertTrue(message, layout.getLineTop(0) >= 0f && layout.getLineBottom(0) <= box.height)
+    }
+
+    // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+    @Test
+    fun onlyTheCurrentIdleReplyOffersLabeledChoiceButtonsWithoutTheWireValues() {
+        val turn = AssistTurn(7, "Ask", emptyList(), "Pick one\n[CHOICE id=question]\nprivate-one=One\nprivate-two=Two\n[/CHOICE]")
+        val idle = AssistSheetState(turns = listOf(turn), brokerConnected = true)
+        val older = idle.copy(turns = listOf(turn, turn.copy(id = 8, answer = "Done")))
+        for (state in listOf(idle, idle.copy(composerText = "Draft"), older, idle.copy(sharedAttachments = listOf("file")))) {
+            Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+                val screen = ComposeView(controller.get())
+                controller.get().setContentView(screen)
+                val picked = mutableListOf<Int>()
+                screen.setContent {
+                    AssistSheetScreen(
+                        state = state,
+                        onComposerChanged = {},
+                        onSubmitPrompt = { error("Choice used the draft") },
+                        onToggleVoice = {},
+                        onDismiss = {},
+                        questionAvailable = { it == "question" },
+                        onSelectChoice = { shown, name, index ->
+                            assertTrue(shown === turn)
+                            assertEquals("question", name)
+                            picked += index
+                        },
+                    )
+                }
+                screen.measure(
+                    View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(880, View.MeasureSpec.EXACTLY),
+                )
+                screen.layout(0, 0, 320, 880)
+                val nodes = (screen.getChildAt(0) as ViewRootForTest).semanticsOwner.rootSemanticsNode.walk()
+                fun SemanticsNode.words() = config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+                assertTrue(nodes.none { n -> n.words().any { "private-" in it } || "private-" in n.label().orEmpty() })
+                val choices = nodes.filter { "One" in it.words() || "Two" in it.words() }
+                assertTrue(picked.isEmpty())
+                if (state === idle) {
+                    assertEquals(2, choices.size)
+                    val two = choices.single { "Two" in it.words() }
+                    assertEquals(Role.Button, two.config[SemanticsProperties.Role])
+                    assertTrue(two.boundsInRoot.height >= 48f)
+                    assertTrue(two.config[SemanticsActions.OnClick].action!!.invoke())
+                    assertEquals(listOf(1), picked)
+                } else {
+                    assertTrue(choices.isEmpty())
+                }
+            }
+        }
     }
 
     // spec/app/voice/index.md, "The floating pill respects the sheet's draft and the active reading"

@@ -485,7 +485,7 @@ pure def lawFundingIsNeverOnASettledReply(planned: PlanAction): bool = planned =
 
 The shell reads the reply a line at a time and knows whether it is inside
 a fence of three or more backticks or tildes. A recognized block is Maps
-markup, a map choice, a workflow block, a Calendar approval of exactly its
+markup, a named choice, a workflow block, a Calendar approval of exactly its
 approve and reject lines, or a calendar or email result. Any other bracket
 tag is never a card: outside a fence it reads as text. A form block, a
 broken workflow block and a tool call the model wrote out as text in prose
@@ -493,6 +493,12 @@ broken workflow block and a tool call the model wrote out as text in prose
 code) are hidden, never shown,
 copied or spoken raw. A call still open is held back while the reply
 streams, like any unclosed block, and a finished reply keeps it as text.
+A named choice has its own opening and closing lines. A complete question
+can offer several options, including the three actions on an Inbox thread.
+Only a settled reply can offer buttons. Each answer goes through the
+ordinary chat review rules. A choice never stands in for a confirmation
+that needs the owner to review a new action.
+
 Nothing else is dropped, so the prose after a card is kept, and a reply
 left with nothing to show leaves no bubble.
 

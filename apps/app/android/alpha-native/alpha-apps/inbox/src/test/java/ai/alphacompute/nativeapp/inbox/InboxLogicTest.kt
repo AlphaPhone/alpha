@@ -22,6 +22,25 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+internal val mailReviewDigest = "a".repeat(64)
+
+internal fun mailReceipt(id: String, kind: String, state: String, digest: String = mailReviewDigest, review: String = ""): String {
+    val provider = if (state == "succeeded") "{}" else "null"
+    return """{"version":1,"providerExactlyOnce":false,"receipt":{"requestId":"$id","kind":"$kind",
+        "reviewDigest":"$digest","state":"$state","providerResult":$provider,"rejectionCode":null}$review}"""
+}
+
+internal fun CloudRequestFrame.mailOperationId(): String {
+    val json = org.json.JSONObject(requireNotNull(bodyJson))
+    val preparing = path == AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS
+    val keys = setOf("grantId", "proposal", if (preparing) "requestId" else "reviewDigest")
+    assertEquals(keys, json.keys().asSequence().toSet())
+    val id = if (preparing) json.getString("requestId") else path.removeSuffix("/dispatch").substringAfterLast('/')
+    assertEquals(java.util.UUID.fromString(id).toString(), id)
+    if (!preparing) assertEquals(AlphaCloudBrokerContract.dispatchOperationPath(id), path)
+    return id
+}
+
 class InboxLogicTest {
 
     private class FakeCloudProbe(
@@ -395,21 +414,21 @@ class InboxLogicTest {
                     """.trimIndent(),
                 )
                 frame.method == "POST" && frame.path == AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS -> {
-                    val reqId = Regex(""""requestId":"([^"]+)"""").find(frame.bodyJson.orEmpty())!!.groupValues[1]
+                    val reqId = frame.mailOperationId()
                     val kind = Regex(""""kind":"([^"]+)"""").find(frame.bodyJson.orEmpty())!!.groupValues[1]
                     CloudResponseFrame(
                         frame.callId,
                         200,
-                        """{"version":1,"receipt":{"requestId":"$reqId","kind":"$kind","reviewDigest":"abc123","state":"prepared"}}""",
+                        mailReceipt(reqId, kind, "prepared"),
                     )
                 }
                 frame.method == "POST" && frame.path.startsWith(AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS) && frame.path.endsWith("/dispatch") -> {
-                    val reqId = Regex(""""requestId":"([^"]+)"""").find(frame.bodyJson.orEmpty())!!.groupValues[1]
+                    val reqId = frame.mailOperationId()
                     val kind = Regex(""""kind":"([^"]+)"""").find(frame.bodyJson.orEmpty())!!.groupValues[1]
                     CloudResponseFrame(
                         frame.callId,
                         200,
-                        """{"version":1,"receipt":{"requestId":"$reqId","kind":"$kind","reviewDigest":"abc123","state":"succeeded"}}""",
+                        mailReceipt(reqId, kind, "succeeded"),
                     )
                 }
                 else -> CloudResponseFrame(frame.callId, 404, "{}")
@@ -432,7 +451,7 @@ class InboxLogicTest {
         assertTrue(store.toggleStar("g1"))
         assertTrue(store.uiState.value.messages.single().isStarred)
 
-        store.openReply(store.uiState.value.messages.single(), replyAll = true)
+        store.openReply(requireNotNull(store.uiState.value.activeSummary), replyAll = true)
         assertEquals(ComposeMode.REPLY_ALL, store.uiState.value.composeDraft?.mode)
         assertEquals("Re: Revised term sheet", store.uiState.value.composeDraft?.subject)
         assertEquals("counsel@northpoint.example", store.uiState.value.composeDraft?.ccText)
@@ -454,7 +473,7 @@ class InboxLogicTest {
         val prepared = mutableListOf<String>()
         val dispatched = mutableListOf<String>()
         var outcome: String? = "succeeded"
-        var digest = "review"
+        var digest = mailReviewDigest
         var unread = true
         var listedUnread = true
         var prepare: suspend () -> Unit = {}
@@ -474,7 +493,7 @@ class InboxLogicTest {
                     """{"messages":[{"message":{"id":"same","threadId":"t","isUnread":$unread},"bodyText":"Mail"}]}"""
                 frame.method == "POST" -> {
                     val payload = org.json.JSONObject(requireNotNull(frame.bodyJson))
-                    val id = payload.getString("requestId")
+                    val id = frame.mailOperationId()
                     val proposal = payload.getJSONObject("proposal")
                     val kind = proposal.getString("kind")
                     val operation = "${payload.getString("grantId")}/$kind"
@@ -490,8 +509,8 @@ class InboxLogicTest {
                         if (outcome == null) return@FakeCloudProbe null
                     }
                     val state = if (preparing) "prepared" else outcome
-                    val review = if (preparing) "review" else digest
-                    """{"receipt":{"requestId":"$id","kind":"$kind","reviewDigest":"$review","state":"$state"}}"""
+                    val review = if (preparing) mailReviewDigest else digest
+                    mailReceipt(id, kind, requireNotNull(state), review)
                 }
                 else -> error("Unexpected request ${frame.path}")
             }
@@ -679,7 +698,7 @@ class InboxLogicTest {
         assertTrue(store.refreshAll())
         mail.outcome = "rejected"
         assertFalse(store.markReadState("same", unread = false))
-        mail.digest = "another-review"
+        mail.digest = "b".repeat(64)
         val dispatch = CompletableDeferred<Unit>()
         mail.dispatch = { dispatch.await() }
         val marking = async(start = CoroutineStart.UNDISPATCHED) { store.markReadState("same", unread = false) }
@@ -695,7 +714,7 @@ class InboxLogicTest {
         assertTrue(store.openMessage("same"))
         assertEquals(2, mail.prepared.size)
         assertTrue(store.refreshFolderList())
-        mail.digest = "review"
+        mail.digest = mailReviewDigest
         mail.outcome = "succeeded"
         assertTrue(store.markReadState("same", unread = false))
         assertEquals(3, mail.dispatched.size)
@@ -754,8 +773,8 @@ class InboxLogicTest {
                 }
                 AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS -> {
                     prepare.await()
-                    val id = Regex(""""requestId":"([^"]+)"""").find(frame.bodyJson.orEmpty())!!.groupValues[1]
-                    """{"receipt":{"requestId":"$id","kind":"send","reviewDigest":"digest","state":"prepared"}}"""
+                    val id = frame.mailOperationId()
+                    mailReceipt(id, "send", "prepared")
                 }
                 else -> error("Unexpected dispatch: ${frame.path}")
             }
@@ -824,8 +843,8 @@ class InboxLogicTest {
                 }
                 AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS -> {
                     wait.await()
-                    val id = Regex(""""requestId":"([^"]+)"""").find(frame.bodyJson.orEmpty())!!.groupValues[1]
-                    """{"receipt":{"requestId":"$id","kind":"archive","reviewDigest":"digest","state":"prepared"}}"""
+                    val id = frame.mailOperationId()
+                    mailReceipt(id, "archive", "prepared")
                 }
                 else -> error("Unexpected dispatch: ${frame.path}")
             }
@@ -1259,6 +1278,132 @@ class InboxLogicTest {
         assertTrue(probe.requests.isEmpty())
     }
 
+    // spec/app/inbox/drafts.md, "Story: Write a message"
+    @Test
+    fun replyUsesTheDisplayedThreadAndRetiredMessageActionsCannotCrossMailboxes() = runTest {
+        val cache = InMemoryInboxCachePersistence()
+        cache.saveAccounts(listOf("a", "b").map { GoogleMailAccount(it, "$it@example.test", true, listOf("google.gmail.triage")) })
+        val probe = FakeCloudProbe { frame ->
+            val data = when (frame.path) {
+                AlphaCloudBrokerContract.PATH_GMAIL_SEARCH -> """{"messages":[{"id":"m","threadId":"t","subject":"Listed"}]}"""
+                AlphaCloudBrokerContract.PATH_GMAIL_THREAD -> """{"messages":[{"message":{"id":"m","threadId":"t","subject":"Read",
+                    "from":"author@example.test","replyTo":"reply@example.test"},"bodyText":"Private text"},
+                    {"message":{"id":"later","threadId":"t","from":"later@example.test"},"bodyText":"Later text"}]}"""
+                else -> error("Unexpected request")
+            }
+            CloudResponseFrame(frame.callId, 200, data)
+        }
+        val store = InboxStore(InboxCloudClient(probe), cache)
+        assertTrue(store.refreshFolderList())
+        assertTrue(store.openMessage("m"))
+        val previous = requireNotNull(store.uiState.value.activeSummary)
+        store.openReply(previous)
+        assertEquals("m", store.uiState.value.composeDraft?.replyMessageId)
+        assertEquals("reply@example.test", store.uiState.value.composeDraft?.toText)
+        assertEquals("Re: Read", store.uiState.value.composeDraft?.subject)
+        store.closeCompose()
+        store.selectAccount("b")
+        assertTrue(store.openMessage("m"))
+        val now = requireNotNull(store.uiState.value.activeSummary)
+        assertEquals(previous, now)
+        store.openForward(previous)
+        store.openReply(previous)
+        assertNull(store.uiState.value.composeDraft)
+        store.openForward(now)
+        assertEquals("b", store.uiState.value.composeAccountId)
+        assertEquals(ComposeMode.FORWARD, store.uiState.value.composeDraft?.mode)
+        val body = requireNotNull(store.uiState.value.composeDraft).bodyText
+        assertTrue(body.contains("Private text"))
+        assertFalse(body.contains("Later text"))
+    }
+
+    // spec/app/inbox/notices.md, "Story: Open my message from a notice"
+    @Test
+    fun foreignThreadRowsAndMisdirectedFallbackReadsCannotOpenTheMessage() = runTest {
+        val valid = """{"message":{"id":"m","threadId":"t"},"bodyText":"A"}"""
+        val foreign = """{"message":{"id":"other","threadId":"other"},"bodyText":"B"}"""
+        var thread = """{"messages":[$valid,$foreign]}"""
+        val probe = FakeCloudProbe { frame ->
+            val result = when (frame.path) {
+                AlphaCloudBrokerContract.PATH_GMAIL_THREAD -> thread
+                AlphaCloudBrokerContract.PATH_GMAIL_READ -> foreign
+                else -> error("Unexpected request")
+            }
+            CloudResponseFrame(frame.callId, 200, result)
+        }
+        val client = InboxCloudClient(probe)
+        assertTrue(client.readThreadOrMessage("a", "m", "t") is CloudCallResult.Failed)
+        thread = """{"messages":[$valid,$valid]}"""
+        assertTrue(client.readThreadOrMessage("a", "m", "t") is CloudCallResult.Failed)
+        thread = """{"messages":[]}"""
+        assertTrue(client.readThreadOrMessage("a", "m", "t") is CloudCallResult.Failed)
+        assertEquals(1, probe.requests.count { it.path == AlphaCloudBrokerContract.PATH_GMAIL_READ })
+    }
+
+    // spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
+    @Test
+    fun sendConfirmationRequiresTheOperationVersionDigestAndProviderResult() {
+        val success = mailReceipt("receipt", "send", "succeeded")
+        assertNotNull(InboxJsonCodec.parseOperationReceipt(success))
+        assertNull(InboxJsonCodec.parseOperationReceipt(success.replace("\"version\":1", "\"version\":2")))
+        assertNull(InboxJsonCodec.parseOperationReceipt(success.replace(mailReviewDigest, "bad")))
+        assertNull(InboxJsonCodec.parseOperationReceipt(success.replace("\"providerResult\":{}", "\"providerResult\":null")))
+    }
+
+    // spec/app/inbox/drafts.md, "Story: Find out whether a send went"
+    @Test
+    fun unknownSendChecksItsOwnReceiptOnceAndRequiresAnExplicitNewReview() = runTest {
+        val cache = InMemoryInboxCachePersistence()
+        cache.saveAccounts(listOf(GoogleMailAccount("a", "a@example.test", true, listOf("google.gmail.triage", "google.gmail.send"))))
+        val attempts = mutableListOf<String>()
+        val reads = mutableListOf<String>()
+        val held = CompletableDeferred<Unit>()
+        val probe = FakeCloudProbe { frame ->
+            if (frame.path == AlphaCloudBrokerContract.PATH_GMAIL_SEARCH) return@FakeCloudProbe CloudResponseFrame(frame.callId, 200, """{"messages":[]}""")
+            val preparing = frame.path == AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS
+            val reading = frame.method == "GET"
+            val id = if (reading) {
+                assertEquals(mapOf("grantId" to "a"), frame.queryParams)
+                assertEquals(AlphaCloudBrokerContract.operationPath(attempts.last()), frame.path)
+                attempts.last().also { reads.add(it) }
+            } else frame.mailOperationId()
+            if (preparing) attempts.add(id) else assertEquals(attempts.last(), id)
+            if (!preparing && !reading) {
+                if (attempts.size == 2) held.await()
+                if (attempts.size == 3) return@FakeCloudProbe null
+            }
+            val state = if (preparing) "prepared" else "succeeded"
+            val digest = if (preparing || attempts.size == 3) mailReviewDigest else "b".repeat(64)
+            CloudResponseFrame(frame.callId, 200, mailReceipt(id, "send", state, digest))
+        }
+        val store = InboxStore(InboxCloudClient(probe), cache)
+        assertTrue(store.refreshFolderList())
+        val draft = ComposeDraft(toText = "recipient@example.test", bodyText = "Keep this text")
+        assertTrue(store.openCompose(draft))
+        assertFalse(store.sendCurrentDraft())
+        val first = store.uiState.value
+        assertEquals(UNCONFIRMED_SEND_NOTICE, first.statusNotice)
+        assertEquals(attempts.single(), first.unconfirmedSend)
+        assertEquals(attempts, reads)
+        store.clearStatusNotice()
+        assertFalse(store.sendCurrentDraft())
+        assertFalse(store.sendCurrentDraft(first, first.unconfirmedSend))
+        assertEquals(1, attempts.size)
+        val second = async(start = CoroutineStart.UNDISPATCHED) { store.sendCurrentDraft(againAfter = first.unconfirmedSend) }
+        assertTrue(store.uiState.value.isSending)
+        second.cancelAndJoin()
+        held.complete(Unit)
+        assertEquals(draft, store.uiState.value.composeDraft)
+        assertFalse(store.uiState.value.isSending)
+        assertEquals(attempts[1], store.uiState.value.unconfirmedSend)
+        assertFalse(store.sendCurrentDraft(againAfter = first.unconfirmedSend))
+        assertTrue(store.sendCurrentDraft(againAfter = attempts[1]))
+        assertEquals(3, attempts.distinct().size)
+        assertEquals(listOf(attempts[0], attempts[2]), reads)
+        assertNull(store.uiState.value.composeDraft)
+        assertNull(store.uiState.value.unconfirmedSend)
+    }
+
     @Test
     fun inFlightEmailCannotBeSentTwiceOrReplacedByASecondHandoff() = runTest {
         val cache = InMemoryInboxCachePersistence()
@@ -1384,13 +1529,13 @@ class InboxLogicTest {
                 frame.path == AlphaCloudBrokerContract.PATH_GMAIL_DRAFTS ->
                     """{"drafts":[{"draftId":"same","messageId":"one","subject":"Separate draft"}]}"""
                 frame.path == AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS || frame.path.endsWith("/dispatch") -> {
-                    val requestId = Regex(""""requestId":"([^"]+)"""").find(frame.bodyJson.orEmpty())!!.groupValues[1]
+                    val requestId = frame.mailOperationId()
                     val status = if (frame.path.endsWith("/dispatch")) {
                         started.complete(Unit)
                         release.await()
                         "succeeded"
                     } else "prepared"
-                    """{"receipt":{"requestId":"$requestId","kind":"send","reviewDigest":"digest","state":"$status"}}"""
+                    mailReceipt(requestId, "send", status)
                 }
                 else -> error("Unexpected operation")
             }
@@ -1398,18 +1543,20 @@ class InboxLogicTest {
         }
         val store = InboxStore(InboxCloudClient(probe), cache)
         assertTrue(store.selectFolder(MailFolder.DRAFTS))
-        assertTrue(store.openCompose(ComposeDraft(toText = "recipient@example.test", draftId = "same", expectedDigest = "v1")))
+        assertTrue(store.openCompose(ComposeDraft(toText = "recipient@example.test", bodyText = "From A")))
+        val other = ComposeDraft(toText = "recipient@example.test", draftId = "same", expectedDigest = "v1")
         val attempt = async(start = CoroutineStart.UNDISPATCHED) { store.sendCurrentDraft() }
         try {
             assertTrue(started.isCompleted)
             store.selectAccount("b")
             assertEquals("b", store.uiState.value.activeAccountId)
+            assertTrue(store.openCompose(other))
         } finally {
             release.complete(Unit)
         }
         assertTrue(attempt.await())
         assertFalse(store.uiState.value.isSending)
-        assertNull(store.uiState.value.composeDraft)
+        assertEquals(other, store.uiState.value.composeDraft)
         assertEquals("same", store.uiState.value.messages.single().draftId)
         assertEquals("same", cache.loadFolderMessages("b", MailFolder.DRAFTS).single().draftId)
     }

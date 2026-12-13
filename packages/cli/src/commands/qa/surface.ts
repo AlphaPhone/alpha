@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { CommandResult } from "../../runner.ts";
 import { list, record, text, texts } from "./device-data.ts";
-import { conversations, loadMatrix } from "./matrix.ts";
+import { conversations, deviceConversations, loadMatrix } from "./matrix.ts";
 import { type SpecStoryCoverage, specStoryCoverageLines, summarizeSpecStories } from "./stories.ts";
 
 /** The accounting `qa surface` reads, and where the areas and journeys it names are. */
@@ -64,6 +64,8 @@ export interface SurfaceCoverage {
   readonly crudGaps: readonly { readonly resource: string; readonly uncased: readonly CrudOp[] }[];
   /** Cases that create a resource that offers delete, in a conversation where no case of that resource's delete comes after them. */
   readonly uncleaned: readonly { readonly resource: string; readonly case: string }[];
+  /** Every local branch has a delete prompt, but a device branch lacks one. This describes planned prompts, not successful writes. */
+  readonly localCleanupOnly: readonly { readonly resource: string; readonly case: string }[];
   /** Cases that create a resource that offers no delete, so a walk cannot take back what they made. */
   readonly uncleanable: readonly { readonly resource: string; readonly case: string }[];
   /** Mounted areas the accounting has no capability for. */
@@ -143,11 +145,16 @@ export function surface(rootDir: string, matrixDir: string): SurfaceCoverage {
   const crud = capabilities.filter(isCrud);
   const casesOf = (resource: string, op: CrudOp) => new Set(crud.filter((one) => one.resource === resource && crudOps[one.kind] === op).flatMap((one) => one.cases));
   const creates = [...resources.keys()].flatMap((resource) => [...casesOf(resource, "create")].map((id) => ({ resource, case: id })));
-  const paths = conversations(cases, caseIds).map((path) => path.map((one) => one.id));
-  const cleaned = ({ resource, case: id }: { readonly resource: string; readonly case: string }) => {
-    const deletes = casesOf(resource, "delete");
-    return paths.filter((path) => path.includes(id)).every((path) => path.slice(path.indexOf(id) + 1).some((later) => deletes.has(later)));
-  };
+  const paths = conversations(cases, caseIds);
+  const devicePaths = deviceConversations(cases, caseIds).filter((path) => path[0]?.device.skip === undefined);
+  const cleanup = creates.filter(({ resource }) => resources.get(resource)?.has("delete")).map((made) => {
+    const deletes = casesOf(made.resource, "delete");
+    const planned = (talks: typeof paths) => talks.every((talk) => {
+      const at = talk.findIndex((one) => one.id === made.case);
+      return at < 0 || talk.slice(at + 1).some((later) => deletes.has(later.id));
+    });
+    return { made, local: planned(paths), device: planned(devicePaths) };
+  });
   return {
     totals: tally(capabilities),
     cases: cases.length,
@@ -155,7 +162,8 @@ export function surface(rootDir: string, matrixDir: string): SurfaceCoverage {
     byArea: Object.fromEntries(Object.entries(groupBy(capabilities, (one) => one.area)).map(([area, claimed]) => [area, tally(claimed)])),
     uncased: Object.fromEntries(Object.entries(groupBy(capabilities.filter((one) => one.cases.length === 0), (one) => one.area)).map(([area, gaps]) => [area, gaps.map((one) => one.id)])),
     crudGaps: [...resources].map(([resource, offered]) => ({ resource, uncased: [...offered].filter((op) => casesOf(resource, op).size === 0) })).filter((gap) => gap.uncased.length > 0),
-    uncleaned: creates.filter((made) => resources.get(made.resource)?.has("delete") === true && !cleaned(made)),
+    uncleaned: cleanup.filter((one) => !one.local).map((one) => one.made),
+    localCleanupOnly: cleanup.filter((one) => one.local && !one.device).map((one) => one.made),
     uncleanable: creates.filter((made) => resources.get(made.resource)?.has("delete") !== true),
     unaccountedAreas: [...areas].filter((area) => !capabilities.some((one) => one.area === area)),
     unclaimed: cases.map((one) => one.id).filter((id) => !capabilities.some((one) => one.cases.includes(id))),
@@ -188,6 +196,7 @@ export function qaSurface(rootDir: string, matrixDir: string): CommandResult<Sur
     ...section("no case", totals.capabilities - totals.cased, Object.entries(found.uncased).map(([area, ids]) => `  ${area}: ${ids.join(", ")}`)),
     ...section("CRUD operations no case covers", found.crudGaps.length, found.crudGaps.map((gap) => `  ${gap.resource}: ${gap.uncased.join(", ")}`)),
     ...section("creates no delete follows", found.uncleaned.length, cases(found.uncleaned)),
+    ...section("delete planned on every local branch but missing on device", found.localCleanupOnly.length, cases(found.localCleanupOnly)),
     ...section("creates of a resource with no delete", found.uncleanable.length, cases(found.uncleanable)),
     ...section("mounted areas with no capability", found.unaccountedAreas.length, found.unaccountedAreas.map((area) => `  ${area}`)),
     ...section(`matrix cases no capability claims: add each to the cases of a capability in ${SOURCES.surface}`, found.unclaimed.length, found.unclaimed.map((id) => `  ${id}`)),

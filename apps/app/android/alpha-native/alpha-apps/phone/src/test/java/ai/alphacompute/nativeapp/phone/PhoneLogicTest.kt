@@ -1057,6 +1057,24 @@ class PhoneLogicTest {
         assertEquals("Dr. Priya Nair", byDigits.single().name)
     }
 
+    // spec/app/phone/index.md, "A number handed to Phone opens the keypad with it filled in, and never dials"
+    @Test
+    fun neitherFormattingNorCallPlacementCanTurnAnUnsupportedAddressIntoADifferentNumber() {
+        val provider = FakePhoneSystemProvider(placeOutcome = CallPlaceOutcome.TELECOM_PLACED)
+        val store = createStore(provider)
+        store.prefillDialFromIntent("5550101")
+        for (raw in listOf("41555501 ext. 23", "555;123", "555/123", "555+123", "1".repeat(41))) {
+            val shown = T9DialMatcher.formatDialNumber(raw)
+            assertEquals(raw, shown)
+            store.startCall(shown, "Ada")
+            assertEquals("5550101", store.uiState.value.dialInput)
+            assertNotNull(store.uiState.value.phoneStatusMessage)
+        }
+        assertTrue(provider.placedNumbers.isEmpty())
+        store.startCall("(415) 555-0123", "Ada")
+        assertEquals(listOf("4155550123"), provider.placedNumbers)
+    }
+
     @Test
     fun phoneNumberFormattingHandlesStandardLengths() {
         assertEquals("415", T9DialMatcher.formatDialNumber("415"))
@@ -1498,6 +1516,7 @@ class PhoneLogicTest {
             replySink = AgentOpenReplySink { _, switched, _, error -> replies.add(switched to error) },
         )
         fun deliver(route: String, payload: String? = null) {
+            val prior = replies.size
             assertTrue(store.prefillDialFromIntent("5550101"))
             val before = store.uiState.value
             assertTrue(pending.waitForRead { handoff(route, payload) })
@@ -1507,6 +1526,7 @@ class PhoneLogicTest {
             store.refreshFromSystemProviders(ticket)
             pending.finish(ticket)
             pending.finish(ticket)
+            assertEquals(prior + 1, replies.size)
             assertFalse(store.uiState.value.checkingDialTarget)
             assertFalse(store.canCallFromScreen(before, "5550101", null))
         }
@@ -1516,6 +1536,7 @@ class PhoneLogicTest {
         for (route in listOf(
             "dial", "dial?number=", "dial?number=12%2523", "keypad?number=" + "4".repeat(41),
             "dial/123/456", "dial?number=123&number=456", "dial?number=123#456",
+            "dial?number=+123", "dial?number=123%2B456",
         )) {
             deliver(route)
             assertEquals(false to AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, replies.last())
@@ -1527,7 +1548,7 @@ class PhoneLogicTest {
         deliver("keypad")
         assertEquals(true to null, replies.last())
         assertEquals("", store.uiState.value.dialInput)
-        assertEquals(10, replies.size)
+        val delivered = replies.size
         for (duringClaim in listOf(false, true)) {
             assertTrue(store.prefillDialFromIntent("5550101"))
             fun edit() {
@@ -1546,7 +1567,7 @@ class PhoneLogicTest {
             assertEquals("5550101", store.uiState.value.dialInput)
             assertFalse(store.uiState.value.checkingDialTarget)
         }
-        assertEquals(12, replies.size)
+        assertEquals(delivered + 2, replies.size)
         assertTrue(pending.waitForRead { null })
         pending.finish(store.beginProviderRead())
         assertFalse(store.uiState.value.checkingDialTarget)
@@ -1612,6 +1633,30 @@ class PhoneLogicTest {
         assertFalse(store.uiState.value.canUseSystemBlocking)
         store.refreshFromSystemProviders()
         assertTrue(store.uiState.value.blockedNumbers.isEmpty())
+    }
+
+    // spec/app/phone/index.md, "A number handed to Phone opens the keypad with it filled in, and never dials"
+    @Test
+    fun aTelExtensionOrOtherDestinationCannotReplaceTheReviewedNumberWithAPrefix() {
+        val provider = FakePhoneSystemProvider()
+        val store = createStore(provider)
+        for (action in listOf("android.intent.action.DIAL", "android.intent.action.VIEW")) {
+            for (suffix in listOf(
+                ";ext=123", ";123", ";postd=123", ";isub=9;ext=123", ";isub=9;isub=8",
+                "%3Bext%3D123", "?ext=123", "?EXT=abc", "?foo=bar&number=456", "?number=%2B456", ",456",
+            )) {
+                store.openDialIntent(action, "tel", "+555%23;ISUB=9?foo=bar")
+                val shown = store.uiState.value
+                assertEquals("+555#", shown.dialInput)
+                store.openDialIntent(action, "tel", "5550100$suffix")
+                val refused = store.uiState.value
+                assertEquals(suffix, "", refused.dialInput)
+                assertNotNull(refused.phoneStatusMessage)
+                assertFalse(store.canCallFromScreen(shown, "+555#", null))
+                assertFalse(store.canCallFromScreen(refused, "5550100", null))
+            }
+        }
+        assertTrue(provider.placedNumbers.isEmpty())
     }
 
     @Test

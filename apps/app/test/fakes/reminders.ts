@@ -103,11 +103,12 @@ function completedByAgent(item: ReminderItemRecord, ts: number): ReminderItemRec
   const common = { ...item, ...landed, snoozedUntilMs: null, revision: item.revision + 1, updatedAtMs: ts };
   return next === null
     ? { ...common, completed: true, completedAtMs: ts }
-    : { ...common, dueDate: next, subtasks: item.subtasks.map((row) => ({ ...row, done: false })), completed: false, completedAtMs: null, notifiedAtMs: null, agentTaskId: null };
+    : { ...common, dueDate: next, subtasks: item.subtasks.map((row) => ({ ...row, done: false })), completed: false, completedAtMs: null, notifiedAtMs: null };
 }
 
 /** Fake agent routes serving `/api/alpha/reminders/*` and `/api/notifications*` over `scene`; Workflows serves `/api/scheduled-tasks`. */
 export function remindersRoutes(scene: RemindersScene, now: () => number): Route[] {
+  let completion: { before: ReminderItemRecord; after: ReminderItemRecord; version: number } | undefined;
   const errOf = () =>
     scene.failStatus === undefined ? undefined : Response.json({ error: "reminders_unavailable" }, { status: scene.failStatus });
   const commitItem = (index: number, updated: ReminderItemRecord, ts: number) => {
@@ -235,14 +236,26 @@ export function remindersRoutes(scene: RemindersScene, now: () => number): Route
       const sub = hit[2];
       if (request.method === "POST" && sub === "restore") {
         return readJsonBody(request).then((body) => {
-          const prior = scene.deleted.get(id) ?? (typeof body.item === "object" && body.item !== null ? (body.item as ReminderItemRecord) : undefined);
+          const ts = now();
+          const supplied = typeof body.item === "object" && body.item !== null ? (body.item as ReminderItemRecord) : undefined;
+          const index = scene.items.findIndex((entry) => entry.id === id);
+          const current = scene.items[index];
+          if (current !== undefined) {
+            const held = completion;
+            if (held === undefined || held.after !== current || scene.version !== held.version || supplied?.id !== id
+              || supplied.revision !== held.before.revision || ts < current.updatedAtMs || ts - current.updatedAtMs >= 5000) {
+              return Response.json({ error: "reminder_completion_changed" }, { status: 409 });
+            }
+            completion = undefined;
+            return commitItem(index, { ...held.before, revision: current.revision + 1, agentTaskId: current.agentTaskId, updatedAtMs: ts }, ts);
+          }
+          const deleted = scene.deleted.get(id);
+          if (body.completionOnly !== undefined) return Response.json({ error: "reminder_completion_changed" }, { status: 409 });
+          const prior = deleted !== undefined && supplied !== undefined && supplied.revision !== deleted.revision ? undefined : deleted ?? supplied;
           if (prior === undefined) return Response.json({ error: "reminder_not_found" }, { status: 404 });
           scene.deleted.delete(id);
-          const ts = now();
-          const restored: ReminderItemRecord = { ...prior, revision: prior.revision + 1, updatedAtMs: ts };
-          scene.items = scene.items.some((e) => e.id === id)
-            ? scene.items.map((e) => (e.id === id ? restored : e))
-            : [...scene.items, restored];
+          const restored: ReminderItemRecord = { ...prior, id, revision: prior.revision + 1, updatedAtMs: ts };
+          scene.items = [...scene.items, restored];
           scene.version += 1;
           scene.updatedAtMs = ts;
           return Response.json({ item: restored, snapshot: snapshotOf(scene) });
@@ -275,11 +288,11 @@ export function remindersRoutes(scene: RemindersScene, now: () => number): Route
         const ts = now();
         if (existing.completed) return Response.json({ item: existing, nextItem: null, snapshot: snapshotOf(scene) });
         const updated = completedByAgent(existing, ts);
-        scene.deleted.set(id, existing);
         const saved: ReminderItemRecord = { ...updated, subtasks: [...updated.subtasks] };
         scene.items[index] = saved;
         scene.version += 1;
         scene.updatedAtMs = ts;
+        completion = { before: existing, after: saved, version: scene.version };
         return Response.json({ item: saved, nextItem: saved.completed ? null : saved, snapshot: snapshotOf(scene) });
       }
       if (request.method === "POST" && sub === "reopen") {

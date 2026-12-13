@@ -80,6 +80,78 @@ function hiddenOwnApps(S) {
     .filter(Boolean);
 }
 
+// spec/app/home/cards.md, "Story: See my running timer first"
+function clockWidget(S) {
+  const clock = S.clk;
+  const timer = S.account?.signedIn && clock?.timers.find(t => t.status === "Running" || t.status === "Ringing");
+  const alarm = S.account?.signedIn && clock?.alarms.find(a => a.enabled);
+  const pad = value => String(value).padStart(2, "0");
+  let title = alarm ? `Next alarm ${alarm.hour}:${pad(alarm.minute)} ${alarm.ampm}` : S.account?.signedIn ? "No alarms" : "Open Clock";
+  if (timer) {
+    const seconds = timer.remainSec;
+    title = timer.status === "Ringing" ? "Time's up"
+      : seconds >= 3600 ? `${Math.floor(seconds / 3600)}h ${pad(Math.floor(seconds / 60) % 60)}m left`
+      : seconds >= 60 ? `${Math.floor(seconds / 60)}m ${pad(seconds % 60)}s left` : `${seconds}s left`;
+  }
+  return ui.homeCard({
+    id: "home-widget-clock", iconLabel: "Clock", iconHtml: ui.icon("clock", "home-card-ico"),
+    act: "nav", attrs: { "data-view": "Clock", "data-state": timer ? timer.status : alarm ? "Alarm" : "Idle" },
+    body: ui.homeCardLines({ lines: [{ title, detail: timer ? timer.label || "Timer" : "" }] }),
+  });
+}
+
+// spec/app/home/cards.md, "Story: Open my day from a card"
+function commsWidget(S) {
+  const ready = S.account?.signedIn && !["empty", "loading", "offline", "signed-out"].includes(S.scenario);
+  const { tg, sl } = S.messaging;
+  const sources = ready ? [
+    ["Telegram", tg.phase === "Ready" && tg.chats.filter(c => c.kind !== "saved")],
+    ["Signal", S.signal?.stage === "authenticated" && S.signal.chats.filter(c => c.requestState === "accepted")],
+    ["Slack", sl.phase === "Ready" && sl.workspaces.flatMap(w => w.channels)],
+  ] : [];
+  const sms = ready ? S.comms.smsThreads.filter(t => t.unread).length : 0;
+  let count = sms;
+  let headline = "";
+  let named = "";
+  let namedCount = 0;
+  for (const [app, rows] of sources) {
+    if (!rows) continue;
+    const unread = rows.filter(r => r.unread > 0 && !r.muted && !r.archived);
+    const total = unread.reduce((n, r) => n + r.unread, 0);
+    count += total;
+    const row = unread.find(r => r.title || r.name);
+    if (row && !headline) {
+      headline = `${app}: ${row.title || (row.kind === "channel" ? "#" : "") + row.name}`;
+      named = app;
+      namedCount = total;
+    }
+  }
+  const view = named && namedCount === count ? named : "Messages";
+  const complete = ready && sources.every(([, rows]) => rows);
+  const title = headline || (count ? `${count} unread` : complete ? "All caught up" : "Open messages");
+  return ui.homeCard({
+    id: "home-widget-comms", iconLabel: `Open ${view}, ${count} unread`, count,
+    act: "nav", attrs: { "data-view": view }, iconHtml: ui.icon("messages", "home-card-ico"),
+    body: ui.homeCardLines({ lines: [{ title, detail: ready ? complete ? "Live" : "Partial" : "Unavailable" }] }),
+  });
+}
+
+function nativeTileReply(S, text) {
+  if (!P.nativeSuite || S.view !== "Home" || S.home.editing || S.shadeOpen || S.home.drawerMenuId || S.home.drawerAppInfoId) return;
+  const match = /^(put|add|move|remove) (?:my |the )?([\p{L}\p{N} ]{1,80}?)(?: tile)?(?: to (?:the )?(first|last) (?:spot|place|position))? (?:on|to|from) (?:my |the )?home(?: screen)?[.!]?$/iu.exec(text);
+  if (!match || /\b(and|then|instead|unless|without)\b/iu.test(match[2])) return;
+  const app = P.VIEW_ORDER.find(id => P.VIEWS[id].label.toLowerCase() === match[2].toLowerCase());
+  if (!app && !/\b(tile|home screen)\b/iu.test(text)) return;
+  const name = app ? P.VIEWS[app].label : "the app icon";
+  const verb = match[1].toLowerCase();
+  const canSee = S.sys?.privacy?.seeScreen;
+  const open = canSee && S.drawerOpen ? "" : canSee && S.home.options ? "Tap Apps list. " : "Swipe up from Home for the Apps list. ";
+  const answer = verb === "move" ? `On Home, long press ${name} and drag it to the ${match[3] || "desired"} spot.`
+    : verb === "remove" ? `On Home, long press ${name} and drag it to Remove. The app stays installed.`
+    : `${open}Long press ${name} and drag it to an empty spot on Home.`;
+  return { text: answer, screen: true };
+}
+
 function renderHomeCards(S, ctx) {
   if (S.scenario === "loading") {
     return `<section class="home-cards-row" aria-label="Your day" data-proto-id="home-cards-row-loading">
@@ -140,7 +212,10 @@ function renderHomeTile(S, tileId) {
     ? `data-view="${esc(meta.viewId)}"`
     : `data-app-id="${esc(meta.appId)}"`;
 
-  const buttonAttrs = editing
+  const selected = P.nativeSuite && editing && S.home.selectedTile;
+  const buttonAttrs = selected && selected !== tileId
+    ? `data-act="home-tile-move" data-id="${esc(selected)}" data-onto="${esc(tileId)}" aria-label="Place ${esc(tileMeta(selected).label)} at ${esc(meta.label)}"`
+    : editing
     ? `data-home-editing-tile="${esc(tileId)}" aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Delete"`
     : `data-act="${openAct}" ${openAttrs} data-hold-act="home-edit-start" data-home-tile="${esc(tileId)}"`;
 
@@ -154,7 +229,7 @@ function renderHomeTile(S, tileId) {
         <span class="home-tile-label">${esc(meta.label)}</span>
         ${badgeText ? `<span class="sr-only">${esc(badgeText)}</span>` : ""}
       </button>
-      ${editing ? `<button type="button" class="home-tile-remove-btn" data-act="home-tile-remove" data-tile="${esc(tileId)}" aria-label="Remove ${esc(meta.label)}" data-proto-id="home-tile-remove-${esc(slug)}">
+      ${editing && !P.nativeSuite ? `<button type="button" class="home-tile-remove-btn" data-act="home-tile-remove" data-tile="${esc(tileId)}" aria-label="Remove ${esc(meta.label)}" data-proto-id="home-tile-remove-${esc(slug)}">
         <span class="home-tile-remove-circle" aria-hidden="true">${ui.icon("minus", "home-tile-remove-ico")}</span>
       </button>` : ""}
     </div>
@@ -201,10 +276,16 @@ function renderHomeView(S, ctx) {
   const showPlan = !P.nativeSuite && notice && S.account.billing?.dismissed !== notice && S.view === "Home"
     && !S.home.editing && !S.drawerOpen && !S.home.addSheetOpen && S.assistantDetent === "Bar"
     && !S.confirmDialog && !S.shadeOpen && !S.sharePanel && !S.account.sheetOpen;
-  const cardsHtml = P.nativeSuite ? "" : renderHomeCards(S, ctx);
+  const cardsHtml = P.nativeSuite
+    ? S.home.editing ? "" : `<section class="home-native-widgets" aria-label="Widgets" data-proto-id="home-native-widgets">
+        ${clockWidget(S)}${commsWidget(S)}
+      </section>`
+    : renderHomeCards(S, ctx);
   const tiles = S.home.tiles || [];
   const editing = Boolean(S.home.editing);
   const canAdd = hiddenOwnApps(S).length > 0 && !S.home.addSheetOpen;
+  const selected = P.nativeSuite && editing && S.home.selectedTile && tileMeta(S.home.selectedTile);
+  const removing = selected && tiles.includes(selected.tileId);
 
   return `<div class="view-layer home-view" data-proto-id="view-home">
     <div class="screen-scroll home-scroll" data-proto-id="home-scroll">
@@ -215,7 +296,13 @@ function renderHomeView(S, ctx) {
           ${ui.button({ label: "Apps list", act: "home-drawer-open", attrs: { ...ui.native("Apps list"), role: "menuitem" }, id: "home-apps-list" })}
         </div>` : ""}
       </div>
-      ${editing ? `<div class="home-edit-bar" role="toolbar" aria-label="Edit Home" data-proto-id="home-edit-bar">
+      ${selected ? `<div class="home-edit-bar" role="toolbar" aria-label="Place ${esc(selected.label)}" data-proto-id="home-placement-bar">
+        <div class="home-edit-bar-row">
+          ${ui.button({ label: "Cancel", variant: "ghost", act: "home-edit-done", id: "home-placement-cancel" })}
+          ${ui.button({ label: `${removing ? "Remove" : "Place"} ${selected.label}`, variant: "secondary",
+            act: removing ? "home-tile-remove" : "home-tile-add", attrs: { "data-tile": selected.tileId }, id: "home-placement" })}
+        </div>
+      </div>` : editing ? `<div class="home-edit-bar" role="toolbar" aria-label="Edit Home" data-proto-id="home-edit-bar">
         <div class="home-edit-bar-row">
           <button type="button" class="icon-btn secondary home-edit-add" data-act="home-add-open" aria-label="Add to Home" aria-haspopup="dialog"${canAdd ? "" : " disabled"} data-proto-id="home-edit-add-btn">
             ${ui.icon("plus")}
@@ -249,13 +336,14 @@ function renderAppsDrawer(S) {
   const status = S.home.drawerStatus || "ready";
 
   // spec/app/home/index.md: Apps lists Alpha's own apps that are not on Home (drawerViews) + installed Android apps
-  const ownApps = hiddenOwnApps(S).map((m) => ({
+  const own = P.nativeSuite ? P.VIEW_ORDER.map(id => tileMeta(`view:${id}`)) : hiddenOwnApps(S);
+  const ownApps = own.map((m) => ({
     id: m.tileId,
     kind: "view",
     viewId: m.viewId,
     label: m.label,
     icon: m.icon,
-    onHome: false,
+    onHome: pinned.has(m.tileId),
     profile: null,
     locked: false,
     packageName: "",
@@ -294,7 +382,9 @@ function renderAppsDrawer(S) {
       ? `data-view="${esc(entry.viewId)}"`
       : `data-app-id="${esc(entry.appId)}"`;
     const menuOpen = S.home.drawerMenuId === entry.id;
-    const holdAttrs = entry.kind === "app"
+    const holdAttrs = P.nativeSuite && !entry.locked
+      ? `data-hold-act="home-edit-start" data-home-tile="${esc(entry.id)}"`
+      : entry.kind === "app" && !P.nativeSuite
       ? `data-hold-act="home-drawer-menu" data-entry-id="${esc(entry.id)}" aria-haspopup="menu" aria-expanded="${menuOpen}"`
       : "";
 
@@ -476,7 +566,15 @@ P.registerDomain("home", {
       S.drawerOpen = false;
       ctx.showToast(`Opened ${app.label}`);
     },
-    "home-edit-start": (S) => {
+    "home-edit-start": (S, el) => {
+      if (P.nativeSuite) {
+        const tile = el.dataset.homeTile;
+        const target = tile && tileMeta(tile);
+        if (!target || target.locked) return;
+        S.home.selectedTile = tile;
+        S.home.options = false;
+        S.home.drawerQuery = "";
+      }
       S.home.editing = true;
       S.home.addSheetOpen = false;
       S.drawerOpen = false;
@@ -495,7 +593,10 @@ P.registerDomain("home", {
     "home-tile-add": (S, el) => {
       const tile = el.dataset.tile;
       if (!tile || S.home.tiles.includes(tile)) return;
-      if (tile.startsWith("view:") && !P.HOME_ORDER.includes(tile.slice(5))) return;
+      if (P.nativeSuite) {
+        if (!S.home.editing || tile !== S.home.selectedTile) return;
+        S.home.editing = false;
+      } else if (tile.startsWith("view:") && !P.HOME_ORDER.includes(tile.slice(5))) return;
       S.home.tiles = [...S.home.tiles, tile];
       // spec/app/home/index.md lawAddToHomeClosesWhenNothingIsLeft
       if (hiddenOwnApps(S).length === 0) {
@@ -505,10 +606,19 @@ P.registerDomain("home", {
     "home-tile-remove": (S, el) => {
       const tile = el.dataset.tile;
       if (!tile) return;
+      if (P.nativeSuite) {
+        if (!S.home.editing || tile !== S.home.selectedTile) return;
+        S.home.editing = false;
+      }
       S.home.tiles = S.home.tiles.filter((t) => t !== tile);
     },
     "home-tile-move": (S, el) => {
       const { id, onto } = el.dataset || {};
+      if (P.nativeSuite) {
+        if (!S.home.editing || id !== S.home.selectedTile || !S.home.tiles.includes(onto)) return;
+        if (!S.home.tiles.includes(id)) S.home.tiles = [...S.home.tiles, id];
+        S.home.editing = false;
+      }
       S.home.tiles = moveTile(S.home.tiles, id, onto);
     },
     "home-tile-step": (S, el) => {
@@ -521,6 +631,8 @@ P.registerDomain("home", {
       }
     },
   },
+
+  reply: nativeTileReply,
 
   inputs: {
     "home-drawer-search": (S, el) => {
@@ -535,7 +647,8 @@ P.registerDomain("home", {
       S.trail = [];
       S.dockPill = false;
       S.drawerOpen = false;
-      S.home.editing = true;
+      S.home.selectedTile = P.nativeSuite ? S.home.tiles[0] : null;
+      S.home.editing = !P.nativeSuite || Boolean(S.home.selectedTile);
       S.home.addSheetOpen = false;
       S.home.drawerStatus = "ready";
       S.badges = defaultBadges();

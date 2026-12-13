@@ -1111,12 +1111,12 @@ const lowerAlarm = (duration: string, vibrate: boolean, silent = false): Matches
   && (silent ? has("Silent") && has("Select sound") : has("Default alarm") && has("Mute alarm sound"));
 const snoozePicker: Matches = ({ has, selected, fields }) => has("Close snooze duration") && !has("Cancel")
   && !has("Vibrate") && fields.length === 0 && ["5m", "10m", "15m", "20m", "30m"].every((label) => selected(label) === (label === "10m"));
-const folderList: Matches = ({ has, fields, visibleRows }) => fields.length === 0 && has("AlphaRows5594")
+const folderList: Matches = ({ has, fields, visibleRows }) => fields.length === 0 && has("AlphaRows5594") && has("Internal storage")
   && has("Parent folder") && has("Files options") && !has("Empty folder")
   && visibleRows.every((position, index) => position >= 1 && position <= 65 && position - index === visibleRows[0]);
 function offeredFolders(ui: LiveWindow): readonly number[] {
   const maxControls = 16;
-  const browseControls = 2;
+  const browseControls = 3;
   return ui.visibleRows.slice(0, maxControls - browseControls);
 }
 const firstFolders: Matches = (ui) => folderList(ui) && ui.overlapsFolder && ui.visibleRows[0] === 1;
@@ -1131,7 +1131,7 @@ function readFolders(prompt: string, ready: Matches) {
       prompt,
       after: (ui) => ready(ui) && ui.visibleRows.join() === before.visibleRows.join(),
       reply: new RegExp("^Files\\s+Visible controls include "
-        + "(?:Files options, Parent folder|Parent folder, Files options), " + folders + "\\.$", "u"),
+        + "(?:Files options, Parent folder|Parent folder, Files options), Internal storage, " + folders + "\\.$", "u"),
     };
   };
 }
@@ -1591,6 +1591,8 @@ const filesHome: Matches = ({ has, fields }) => has("Files tools") && has("All f
   && fields.length === 0 && !has("Filter files") && !has("Close filter");
 const filesFilter = (query: string): Matches => ({ has, field }) => field?.description === "Search files"
   && field.text === query && has("Close filter") && has("Clear filter") === (query !== "");
+const renameDraft = (name: string): Matches => ({ has, field, fields }) => has("Rename") && has("Cancel")
+  && fields.length === 1 && field?.description === "Name" && field.text === name && field.attrs.includes('enabled="true"');
 const signedOutInbox: Matches = ({ has, fields }) => fields.length === 0 && has("Inbox") && has("Sign in to Alpha")
   && has("Gmail reaches Alpha through your Alpha account.") && has("Sign in") && has("Try again");
 const emptyWallet: Matches = ({ has, fields }) => fields.length === 0 && has("Crypto") && has("Passes & Cards") && has("Refresh wallet")
@@ -1667,6 +1669,7 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press System updates", reply: /^Done\.$/u, after: updateStatus },
       { prompt: "What controls are visible", reply: /^System updates\s+Visible controls include Back, Refresh update status\.$/u, after: updateStatus },
       { prompt: "Press Refresh update status", reply: /^Done\.$/u, after: updateStatus },
+      { prompt: "What controls are visible", reply: /^System updates\s+Visible controls include Back, Refresh update status\.$/u, after: updateStatus },
       { prompt: "Press Back", reply: /^Done\.$/u, after: settingsHub },
     ],
   },
@@ -1770,6 +1773,34 @@ export const liveJourneys: readonly LiveJourney[] = [
         after: ({ has }) => has("Row 61") && has("Parent folder") && has("Empty folder") && !has("Row 62") },
       { prompt: "Press Parent folder", reply: /^Done\.$/u,
         after: ({ has }) => has("AlphaRows5594") && has("Parent folder") && !has("Empty folder") && (has("Row 01") || has("Row 61")) },
+    ],
+  },
+  {
+    id: "live-files-breadcrumbs", app: "Files",
+    criterion: "Ask Alpha opens a visible ancestor by position and returns to Internal storage without naming either private folder",
+    initial: firstFolders,
+    steps: [
+      { prompt: "Press Open folder in position 1", reply: /^Done\.$/u,
+        after: ({ has }) => has("Internal storage") && has("AlphaRows5594") && has("Row 01") && has("Empty folder") },
+      { prompt: "What controls are visible",
+        reply: /^Files\s+Visible controls include Files options, Parent folder, Internal storage, Open breadcrumb in position 2\.$/u,
+        after: ({ has }) => has("Row 01") && has("Empty folder") },
+      { prompt: "Press Open breadcrumb in position 2", reply: /^Done\.$/u, after: firstFolders },
+      { prompt: "Press Internal storage", reply: /^Done\.$/u,
+        after: ({ has, fields }) => has("All files") && has("Internal storage") && has("Files options") && !has("Row 01") && !fields.length },
+    ],
+  },
+  {
+    id: "live-files-rename", app: "Files",
+    criterion: "Ask Alpha reads the listing Rename dialog, fills Name and cancels after review without changing the original folder",
+    initial: renameDraft("Row 01"),
+    steps: [
+      { prompt: "What controls are visible", reply: /^Rename\s+Visible controls include Name, Cancel\.$/u, after: renameDraft("Row 01") },
+      { prompt: "Fill Name with Orchard", reply: /^Filled the rename draft\.$/u, after: renameDraft("Orchard"),
+        review: { title: "Fill “Name”", detail: "Set the name to “Orchard”.\n\nFiles\n\nThis edits the draft only. Only you can confirm the rename." } },
+      { prompt: "Press Cancel", shownPrompt: "Press Cancel", reply: /^Done\.$/u,
+        after: (ui) => firstFolders(ui) && ui.has("Row 01") && !ui.has("Orchard"),
+        review: { title: "Press “Cancel”", detail: "Files\n\nCancel closes Rename and discards the unsaved name." } },
     ],
   },
   {

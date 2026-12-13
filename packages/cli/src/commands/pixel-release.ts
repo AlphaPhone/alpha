@@ -543,15 +543,33 @@ export async function verifyPixelInputPackages(archive: string, out: string) {
   }
   const keyboard = entries.filter(name => /^(?:SYSTEM|SYSTEM_EXT|PRODUCT)\/app\/LatinIME\/LatinIME\.apk$/.test(name));
   if (keyboard.length !== 1) throw new Error("The Pixel target files require one packaged LatinIME");
-  const gesture = "PRODUCT/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk";
-  const props = entries.includes("PRODUCT/etc/build.prop") ? "PRODUCT/etc/build.prop" : "PRODUCT/build.prop";
-  for (const member of [...keyboard, gesture, props]) {
-    if (!entries.includes(member)) throw new Error(`Missing compiled input default ${member}`);
-    const slash = member.indexOf("/");
-    const installed = path.join(out, member.slice(0, slash).toLowerCase(), member.slice(slash + 1));
-    const archived = capture("bash", ["-e", "-o", "pipefail", "-c", 'unzip -p "$1" "$2" | sha256sum', "input-defaults", archive, member], out).split(/\s+/)[0];
-    if (archived !== await digest(installed)) throw new Error(`Packaged input default differs from the inspected product: ${member}`);
+  const partitions = ["SYSTEM", "SYSTEM_EXT", "PRODUCT", "VENDOR", "ODM", "OEM"];
+  const installed = new Map<string, string>();
+  for (const partition of partitions) {
+    const root = path.join(out, partition.toLowerCase());
+    const overlays = path.join(root, "overlay");
+    const ime = path.join(root, "app/LatinIME/LatinIME.apk");
+    if (existsSync(ime)) installed.set(`${partition}/app/LatinIME/LatinIME.apk`, ime);
+    if (existsSync(overlays)) {
+      for (const name of await readdir(overlays, { recursive: true })) {
+        if (/\.(apk|xml)$/.test(name)) installed.set(`${partition}/overlay/${name}`, path.join(overlays, name));
+      }
+    }
   }
+  const prop = existsSync(path.join(out, "product/etc/build.prop")) ? "etc/build.prop" : "build.prop";
+  installed.set(`PRODUCT/${prop}`, path.join(out, "product", prop));
+  const inputs = entries.filter(name => name === "PRODUCT/etc/build.prop" || name === "PRODUCT/build.prop" ||
+    (partitions.includes(name.split("/", 1)[0] ?? "") && /^[A-Z_]+\/(overlay\/.*\.(apk|xml)|app\/LatinIME\/LatinIME\.apk)$/.test(name)));
+  const gesture = "PRODUCT/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk";
+  if (!inputs.includes(gesture)) throw new Error(`Missing compiled input default ${gesture}`);
+  for (const member of inputs) {
+    const file = installed.get(member);
+    if (!file || !/^[\w.+/-]+$/.test(member)) throw new Error(`Unexpected or duplicate input default ${member}`);
+    installed.delete(member);
+    const archived = capture("bash", ["-e", "-o", "pipefail", "-c", 'unzip -p "$1" "$2" | sha256sum', "input-defaults", archive, member], out).split(/\s+/)[0];
+    if (archived !== await digest(file)) throw new Error(`Packaged input default differs from the inspected product: ${member}`);
+  }
+  if (installed.size) throw new Error(`Missing compiled input defaults: ${[...installed.keys()].join(", ")}`);
 }
 
 /** Reads the compiled updater resources in the exact target-files archive. */
@@ -1135,6 +1153,7 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
     "--scratch", "/dev/shm", ...(signer ? ["--signal-ready"] : [])], guest.app, 0);
 
   const signedFiles = path.join(output, "signed-target_files.zip");
+  runPixelArchiveTool(process.execPath, [path.join(guest.app, "scripts/aosp.ts"), "sign-input-check", "--target-files", signedFiles], guest.app);
   const { launcherSha256 } = built;
   if (built.suiteChecksums) verifyPixelNativeApks(guest.root, signedFiles, built.suiteChecksums, launcherSha256, environment());
   else verifyPixelLauncher(signedFiles, launcherSha256, work);

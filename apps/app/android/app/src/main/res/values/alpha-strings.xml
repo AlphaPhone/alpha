@@ -8,6 +8,10 @@
     <string name="alpha_channel_group_mail_briefs">Mail and briefs</string>
     <string name="alpha_channel_group_workflows">Workflows</string>
     <string name="alpha_channel_group_ongoing">Ongoing activity</string>
+    <string name="alpha_channel_alerts">Important alerts</string>
+    <string name="alpha_channel_notifications">Notifications</string>
+    <string name="alpha_channel_updates">Updates</string>
+    <string name="alpha_channel_quiet">Background updates</string>
     <string name="alpha_gmail_channel_name">New Gmail messages</string>
     <string name="alpha_gmail_channel_description">Tells you when new unread mail arrives. Never shows the sender or subject. Android may delay checks.</string>
     <string name="alpha_gmail_title">New mail in Gmail</string>

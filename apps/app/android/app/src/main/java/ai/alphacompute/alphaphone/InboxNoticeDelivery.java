@@ -64,6 +64,7 @@ public final class InboxNoticeDelivery {
    R.drawable.notification_icon, context.getString(R.string.alpha_gmail_title), context.getString(R.string.alpha_gmail_text),
    context.getString(R.string.alpha_gmail_public_title), context.getString(R.string.alpha_gmail_public_text),
    context.getString(R.string.alpha_gmail_ask), tapActivityClass()));
+  AlphaNotificationChannels.groupExisting(context, CHANNEL);
   delivery = MailBackgroundDelivery.withLease(new MailBackgroundDelivery.LocalState() {
    public Object lock() { return custody.mailCommitLock(); }
    public String readState() throws Exception { return slots.read(SLOT); }

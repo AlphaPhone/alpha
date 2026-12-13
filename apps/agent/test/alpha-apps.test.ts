@@ -68,8 +68,17 @@ function makeFakeRuntime(initialTasks: readonly {
   const tasks = initialTasks.map((task) => ({ ...task, nextAt: task.nextAt === undefined ? task.trigger.atIso ?? null : task.nextAt }));
   const notifications: unknown[] = [];
   const refusing = new Set<string>();
+  const keys = new Map<string, string>();
+  const replies: {
+    beforeAnswer?: () => void;
+    beforeRefusal?: () => void;
+    beforeCreateAnswer?: () => Promise<void>;
+    beforeListAnswer?: () => void;
+  } = {};
   const open = (status: string) => status === "Scheduled" || status === "Fired" || status === "Acknowledged";
-  const answers: Record<string, (task: (typeof tasks)[number], request: { kind: string; verb?: { tag: string }; edit?: { trigger?: { kind: string; atIso?: string } } }) => (typeof tasks)[number] | undefined> = {
+  const answers: Record<string, (task: (typeof tasks)[number], request: { kind: string; verb?: { tag: string; until?: number }; edit?: { trigger?: { kind: string; atIso?: string } } }) => (typeof tasks)[number] | undefined> = {
+    SnoozeUntil: (task, request) => open(task.status) && request.verb?.until !== undefined
+      ? { ...task, status: "Scheduled", nextAt: new Date(request.verb.until).toISOString() } : undefined,
     Dismiss: (task) => task.status === "Dismissed" ? undefined : { ...task, status: "Dismissed" },
     Complete: (task) => open(task.status) ? { ...task, status: "Completed", nextAt: null } : undefined,
     Reopen: (task) => task.status === "Completed" ? { ...task, status: "Scheduled" } : undefined,
@@ -79,21 +88,35 @@ function makeFakeRuntime(initialTasks: readonly {
     getService: (name: string) => {
       if (name === "scheduled-tasks") {
         return {
-          list: () => Promise.resolve([...tasks]),
+          list: () => {
+            const rows = [...tasks];
+            replies.beforeListAnswer?.();
+            return Promise.resolve(rows);
+          },
           get: (taskId: string) => Promise.resolve(tasks.find((task) => task.taskId === taskId)),
-          applyVerb: (taskId: string, request: { kind: string; verb?: { tag: string }; edit?: { trigger?: { kind: string; atIso?: string } } }) => {
+          applyVerb: (taskId: string, request: { kind: string; verb?: { tag: string; until?: number }; edit?: { trigger?: { kind: string; atIso?: string } } }) => {
             const at = tasks.findIndex((task) => task.taskId === taskId);
             if (at < 0) return Promise.resolve({ kind: "notFound" });
             const verb = request.kind === "edit" ? "edit" : request.verb?.tag ?? "";
             const next = refusing.has(verb) ? undefined : answers[verb]?.(tasks[at], request);
-            if (next === undefined) return Promise.resolve({ kind: "refused", reason: { tag: "NotApplicable" } });
+            if (next === undefined) {
+              replies.beforeRefusal?.();
+              return Promise.resolve({ kind: "refused", reason: { tag: "NotApplicable" } });
+            }
             tasks[at] = next;
+            replies.beforeAnswer?.();
             return Promise.resolve({ kind: "applied", task: next });
           },
-          create: (task: { kind: string; ownerVisible: boolean; promptInstructions: string; trigger: { kind: string; atIso?: string }; metadata: Record<string, unknown> }) => {
+          create: async (task: { kind: string; ownerVisible: boolean; promptInstructions: string; trigger: { kind: string; atIso?: string }; metadata: Record<string, unknown>; idempotencyKey?: string }) => {
+            if (refusing.has("create")) throw new Error("Task refused");
+            const id = task.idempotencyKey && keys.get(task.idempotencyKey);
+            const prior = tasks.find((existing) => existing.taskId === id);
+            if (prior !== undefined) return { kind: "existing", task: prior };
             const created = { taskId: `task-${tasks.length + 1}`, ...task, status: "Scheduled", nextAt: task.trigger.atIso ?? null };
             tasks.push(created);
-            return Promise.resolve({ kind: "created", task: created });
+            if (task.idempotencyKey) keys.set(task.idempotencyKey, created.taskId);
+            await replies.beforeCreateAnswer?.();
+            return { kind: "created", task: created };
           },
         };
       }
@@ -108,7 +131,7 @@ function makeFakeRuntime(initialTasks: readonly {
       return null;
     },
   } as unknown as AgentRuntimeLike;
-  return { runtime, tasks, notifications, refusing };
+  return { runtime, tasks, notifications, refusing, replies };
 }
 
 async function callRoute(
@@ -802,6 +825,7 @@ describe("Alpha product plugin: Reminders actions, provider, recurrence, and rou
   });
 
   // spec/agent/index.md, "The page reaches exactly the routes its platform services call, and nothing else"
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
   it("runs REMINDERS_MANAGE, reconciles OWNER_REMINDERS tasks, injects ALPHA_REMINDERS_SUMMARY, and persists routes", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-apps-rem-"));
     try {
@@ -852,13 +876,17 @@ describe("Alpha product plugin: Reminders actions, provider, recurrence, and rou
       const nextItem = (completed?.data as { nextItem: ReminderItemRecord | null }).nextItem;
       expect(nextItem?.dueDate).toBe("2026-12-01");
       expect(nextItem?.subtasks.every((s) => !s.done)).toBe(true);
-      expect(nextItem?.agentTaskId).not.toBe(item.agentTaskId);
-      expect(tasks.some((task) => task.trigger.atIso?.startsWith("2026-12-01"))).toBe(true);
+      expect(nextItem?.agentTaskId).toBe(item.agentTaskId);
+      const scheduled = () => tasks.filter((task) => task.metadata["alphaReminderId"] === item.id && task.status === "Scheduled");
+      expect(scheduled()).toEqual([expect.objectContaining({ taskId: item.agentTaskId, nextAt: "2026-12-01T16:00:00.000Z" })]);
 
       const deleted = await callRoute(routes, "DELETE", "/api/alpha/reminders/items/{id}", { params: { id: nextItem!.id } });
       expect(deleted.status).toBe(200);
       const restored = await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params: { id: nextItem!.id } });
       expect(restored.status).toBe(200);
+      const replacement = restored.body.item as ReminderItemRecord;
+      expect(replacement.agentTaskId).not.toBe(item.agentTaskId);
+      expect(scheduled()).toEqual([expect.objectContaining({ taskId: replacement.agentTaskId, nextAt: "2026-12-01T16:00:00.000Z" })]);
 
       const badRestore = await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params: { id: "missing-id" }, body: { item: {} } });
       expect(badRestore.status).toBe(404);
@@ -944,12 +972,168 @@ describe("Alpha product plugin: Reminders actions, provider, recurrence, and rou
     }
   });
 
-function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<typeof makeFakeRuntime>[0]) {
-  const store = new AlphaAppsStore({ now: () => nowMs });
+function createRemindersTestHarness(nowMs: number | (() => number), initialTasks?: Parameters<typeof makeFakeRuntime>[0]) {
+  const store = new AlphaAppsStore({ now: typeof nowMs === "number" ? () => nowMs : nowMs });
   const fake = makeFakeRuntime(initialTasks);
   const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime: fake.runtime });
   return { store, plugin, ...fake, action: plugin.actions!.find((a) => a.name === "REMINDERS_MANAGE")!, routes: plugin.routes! };
 }
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("does not confirm a refused creation or a failed replacement in chat or on the phone", async () => {
+    const { runtime, store, tasks, refusing, action, routes } = createRemindersTestHarness(Date.UTC(2026, 10, 24, 15), []);
+    const due = { title: "Call", dueDate: "2026-11-24", dueMinute: 960 };
+    const create = () => callRoute(routes, "POST", "/api/alpha/reminders/items", { body: { ...due, id: "call", createOnly: true } });
+    refusing.add("create");
+    const chat = await action.handler(runtime, emptyMessage("Remind me to call"), emptyState, { parameters: { op: "create", ...due } });
+    expect(chat?.success).toBe(false);
+    expect(chat?.effectReceipts).toBeUndefined();
+    expect((await create()).status).toBe(409);
+    expect((await create()).status).toBe(409);
+    expect(tasks).toHaveLength(0);
+    expect(store.getReminders().items.find((item) => item.id === "call")).toMatchObject({ ...due, agentTaskId: null, revision: 1 });
+    refusing.clear();
+    expect((await create()).status).toBe(200);
+    refusing.add("edit");
+    refusing.add("create");
+    const moved = await callRoute(routes, "PATCH", "/api/alpha/reminders/items/{id}", { params: { id: "call" }, body: { dueMinute: 1020 } });
+    expect(moved.status).toBe(409);
+    expect(tasks.map((task) => task.status)).toEqual(["Dismissed"]);
+    expect(store.getReminders().items.find((item) => item.id === "call")).toMatchObject({ dueMinute: 1020, agentTaskId: null });
+  });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("recovers a lost creation reply once without importing the unclaimed task as a second reminder", async () => {
+    const { routes, replies, store, tasks } = createRemindersTestHarness(Date.UTC(2026, 10, 24, 15), []);
+    const body = { id: "call", createOnly: true, title: "Call", dueDate: "2026-11-24", dueMinute: 960 };
+    const create = () => callRoute(routes, "POST", "/api/alpha/reminders/items", { body });
+    replies.beforeCreateAnswer = () => Promise.reject(new Error("Reply lost after scheduling"));
+    expect((await create()).status).toBe(409);
+    await callRoute(routes, "GET", "/api/alpha/reminders");
+    expect(store.getReminders().items).toMatchObject([{ id: "call", agentTaskId: null }]);
+    delete replies.beforeCreateAnswer;
+    expect((await create()).status).toBe(200);
+    expect((await callRoute(routes, "POST", "/api/alpha/reminders/items", { body: { ...body, createOnly: false } })).status).toBe(409);
+    expect((await callRoute(routes, "POST", "/api/alpha/reminders/items", { body: { ...body, id: "other", agentTaskId: "task-1" } })).status).toBe(400);
+    expect(tasks).toHaveLength(1);
+    expect(store.getReminders().items).toMatchObject([{ id: "call", agentTaskId: "task-1" }]);
+  });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("a different edit after a lost reply cannot create a second live task", async () => {
+    const { routes, replies, store, tasks } = createRemindersTestHarness(Date.UTC(2026, 10, 24, 15), []);
+    const body = { id: "call", title: "Call", dueDate: "2026-11-24", dueMinute: 960 };
+    replies.beforeCreateAnswer = () => Promise.reject(new Error("Reply lost after scheduling"));
+    expect((await callRoute(routes, "POST", "/api/alpha/reminders/items", { body })).status).toBe(409);
+    delete replies.beforeCreateAnswer;
+    const edit = await callRoute(routes, "PATCH", "/api/alpha/reminders/items/{id}", { params: { id: body.id }, body: { dueMinute: 1020 } });
+    expect(edit.status).toBe(409);
+    expect(store.getReminders().items).toMatchObject([{ id: "call", dueMinute: 1020, agentTaskId: null }]);
+    expect(tasks).toHaveLength(1);
+  });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("retires a late creation without attaching to a replacement or bringing back a deletion", async () => {
+    for (const replace of [false, true]) {
+      const { routes, replies, store, tasks } = createRemindersTestHarness(Date.UTC(2026, 10, 24, 15), []);
+      const body = { id: "call", title: "Call", dueDate: "2026-11-24", dueMinute: 960 };
+      let pendingRows = 0;
+      let replacement: ReminderItemRecord | undefined;
+      replies.beforeCreateAnswer = async () => {
+        await callRoute(routes, "GET", "/api/alpha/reminders");
+        pendingRows = store.getReminders().items.length;
+        if (replace) replacement = store.createItem({ id: "call", title: "Later" });
+        else store.deleteItem("call");
+      };
+      expect((await callRoute(routes, "POST", "/api/alpha/reminders/items", { body })).status).toBe(409);
+      expect(pendingRows).toBe(1);
+      await callRoute(routes, "GET", "/api/alpha/reminders");
+      expect(store.getReminders().items).toEqual(replace ? [replacement] : []);
+      expect(tasks.map((task) => task.status)).toEqual(["Dismissed"]);
+    }
+  });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("never detaches or replaces a newer task after an old edit refusal, or deletes a changed reminder", async () => {
+    const { routes, replies, refusing, store, tasks } = createRemindersTestHarness(Date.UTC(2026, 10, 24, 15), []);
+    const params = { id: "call" };
+    const body = { ...params, title: "Call", dueDate: "2026-11-24", dueMinute: 960 };
+    await callRoute(routes, "POST", "/api/alpha/reminders/items", { body });
+    refusing.add("edit");
+    replies.beforeRefusal = () => { store.updateItem("call", { title: "New call", dueMinute: 960 }); };
+    expect((await callRoute(routes, "PATCH", "/api/alpha/reminders/items/{id}", { params, body: { dueMinute: 1020 } })).status).toBe(409);
+    expect(tasks.map((task) => task.status)).toEqual(["Scheduled"]);
+    expect(store.getReminders().items).toMatchObject([{ title: "New call", agentTaskId: "task-1", dueMinute: 960 }]);
+    replies.beforeAnswer = () => { store.updateItem("call", { notes: "Keep this" }); };
+    expect((await callRoute(routes, "DELETE", "/api/alpha/reminders/items/{id}", { params })).status).toBe(409);
+    await callRoute(routes, "GET", "/api/alpha/reminders");
+    expect(store.getReminders().items).toMatchObject([{ title: "New call", notes: "Keep this", agentTaskId: null }]);
+  });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("stops a late reopen before moving the task and ignores a list read overtaken by an owner edit", async () => {
+    const { routes, replies, store, tasks } = createRemindersTestHarness(Date.UTC(2026, 10, 24, 15), []);
+    const params = { id: "call" };
+    const body = { ...params, title: "Call", dueDate: "2026-11-24", dueMinute: 960 };
+    await callRoute(routes, "POST", "/api/alpha/reminders/items", { body });
+    await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/complete", { params });
+    let answered = 0;
+    replies.beforeAnswer = () => {
+      answered += 1;
+      store.updateItem("call", { title: "Renamed" });
+    };
+    expect((await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/reopen", { params })).status).toBe(409);
+    expect(answered).toBe(1);
+    tasks[0] = { ...tasks[0], status: "Dismissed" };
+    replies.beforeListAnswer = () => { store.updateItem("call", { title: "Keep" }); };
+    await callRoute(routes, "GET", "/api/alpha/reminders");
+    expect(store.getReminders().items).toMatchObject([{ title: "Keep" }]);
+  });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("confirms a snooze only after its linked task accepts that time for the current reminder", async () => {
+    const now = Date.UTC(2026, 10, 24, 15);
+    const { runtime, tasks, store, refusing, notifications, action, routes } = createRemindersTestHarness(now, []);
+    const due = { title: "Weekly check", dueDate: "2026-11-24", dueMinute: 960, alertMinutes: 0 };
+    const created = await callRoute(routes, "POST", "/api/alpha/reminders/items", { body: due });
+    const { id, revision } = created.body.item as ReminderItemRecord;
+    const before = store.getReminders();
+    const untilMs = now + 30 * 60_000;
+    const snooze = (until: number | null) => callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/snooze", {
+      params: { id }, body: { untilMs: until, expectedRevision: revision },
+    });
+    expect((await snooze(null)).status).toBe(409);
+    expect((await snooze(Date.UTC(10000, 0))).status).toBe(409);
+    expect((await snooze(now)).status).toBe(409);
+    refusing.add("SnoozeUntil");
+    expect((await snooze(untilMs)).status).toBe(409);
+    const chat = await action.handler(runtime, emptyMessage("snooze"), emptyState, { parameters: { op: "snooze", id, minutes: 30 } });
+    expect(chat?.success).toBe(false);
+    expect(notifications).toHaveLength(0);
+    expect(store.getReminders()).toBe(before);
+    refusing.clear();
+    expect((await snooze(untilMs)).status).toBe(200);
+    expect(tasks[0]?.nextAt).toBe(new Date(untilMs).toISOString());
+    expect(store.getReminders().items[0]?.snoozedUntilMs).toBe(untilMs);
+    expect(notifications).toHaveLength(1);
+    expect((await snooze(untilMs)).status).toBe(409);
+  });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("a delayed snooze cannot update a replacement or announce that it succeeded", async () => {
+    const now = Date.UTC(2026, 10, 24, 15);
+    const { store, replies, notifications, routes } = createRemindersTestHarness(now, []);
+    const body = { title: "Call", dueDate: "2026-11-24", dueMinute: 960, alertMinutes: 0 };
+    const created = await callRoute(routes, "POST", "/api/alpha/reminders/items", { body });
+    const { id, revision } = created.body.item as ReminderItemRecord;
+    replies.beforeAnswer = () => { store.updateItem(id, { title: "Moved call" }); };
+    const pending = callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/snooze", {
+      params: { id }, body: { minutes: 15, expectedRevision: revision },
+    });
+    expect((await pending).status).toBe(409);
+    expect(store.getReminders().items[0]).toMatchObject({ title: "Moved call", snoozedUntilMs: null });
+    expect(notifications).toHaveLength(0);
+  });
 
   // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"; spec/agent/index.md, "Asking what reminders are due today reads only reminders dated today"; spec/agent/index.md, "The page names the query values each gated route can receive"
   it("keeps each reminder's scheduled task following it, so a delete, completion or new time made in the app or in chat holds, and says so only when it does", async () => {
@@ -1086,6 +1270,134 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     expect(store.getReminders().items.find((item) => item.id === other.id)).toEqual(other);
   });
 
+  async function dailyReminder(now: () => number, dueMinute: number) {
+    const harness = createRemindersTestHarness(now);
+    const creation = await callRoute(harness.routes, "POST", "/api/alpha/reminders/items", {
+      body: { title: "Stretch", dueDate: "2026-11-24", dueMinute, alertMinutes: 0, recurrence: "daily" },
+    });
+    const item = creation.body.item as ReminderItemRecord;
+    return { ...harness, item, params: { id: item.id } };
+  }
+
+  // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
+  it("binds a single Undo to the confirmed recurring reminder and restores its task and prior history", async () => {
+    let now = Date.UTC(2026, 10, 24, 15);
+    const { store, tasks, routes, item: before, params } = await dailyReminder(() => now, 14 * 60);
+    const complete = (body: unknown) => callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/complete", { params, body });
+    expect((await complete({ offerUndo: true })).status).toBe(400);
+    const result = await complete({ offerUndo: true, expectedRevision: before.revision });
+    const after = result.body.item as ReminderItemRecord;
+    expect(after.dueDate).toBe("2026-11-25");
+    expect(after.agentTaskId).toBe(before.agentTaskId);
+    expect(after.history).toHaveLength(1);
+    const undoCompletion = result.body.undoCompletion;
+    expect(undoCompletion).toEqual(expect.any(String));
+    const request = { undoCompletion, expectedRevision: after.revision };
+    const undo = (body: unknown) => callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params, body });
+    expect((await undo({ expectedRevision: after.revision })).status).toBe(400);
+    expect((await undo({ undoCompletion })).status).toBe(400);
+    expect((await undo({ ...request, item: before })).status).toBe(400);
+    expect((await undo({ item: before })).status).toBe(409);
+    expect((await undo({})).status).toBe(409);
+    expect((await undo({ ...request, expectedRevision: before.revision })).status).toBe(409);
+    expect((await undo({ ...request, undoCompletion: "0".repeat(36) })).status).toBe(409);
+    expect(store.getReminders().items).toEqual([after]);
+    now += 4999;
+    const restored = await undo(request);
+    expect(restored.status).toBe(200);
+    expect(restored.body.item).toMatchObject({ id: before.id, dueDate: before.dueDate, revision: after.revision + 1 });
+    expect((restored.body.item as ReminderItemRecord).history).toBeUndefined();
+    expect(tasks).toHaveLength(1);
+    expect(tasks.find((task) => task.taskId === before.agentTaskId)?.trigger.atIso).toBe("2026-11-24T14:00:00.000Z");
+    expect((await undo(request)).status).toBe(409);
+  });
+
+  // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
+  it("refuses stale, expired or foreign completion handles without reviving from a stash", async () => {
+    for (const change of ["edit", "expired", "rollback", "foreign"]) {
+      let now = Date.UTC(2026, 10, 24, 15);
+      const store = new AlphaAppsStore({ now: () => now });
+      const routes = createAlphaAppsPlugin({ store, timeZone: "UTC" }).plugin.routes!;
+      const item = store.createItem({ id: "sample", title: "Stretch" });
+      const params = { id: item.id };
+      const result = await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/complete", {
+        params, body: { expectedRevision: item.revision, offerUndo: true },
+      });
+      const body = { expectedRevision: (result.body.item as ReminderItemRecord).revision, undoCompletion: result.body.undoCompletion };
+      if (change === "edit") store.updateItem(item.id, { title: "New title" });
+      if (change === "expired") now += 5000;
+      if (change === "rollback") now -= 1;
+      const owner = change === "foreign" ? new AlphaAppsStore({ now: () => now }) : store;
+      if (owner !== store) owner.completeItem(owner.createItem({ id: item.id, title: "Other" }).id);
+      const latest = owner.getReminders();
+      const target = createAlphaAppsPlugin({ store: owner, timeZone: "UTC" }).plugin.routes!;
+      expect((await callRoute(target, "POST", "/api/alpha/reminders/items/{id}/restore", { params, body })).status).toBe(409);
+      expect(owner.getReminders()).toBe(latest);
+    }
+  });
+
+  // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
+  it("accepts the classic prior row once, retaining the real snooze, history and task across repeat Undo", async () => {
+    let now = Date.UTC(2026, 10, 24, 8);
+    const { store, tasks, routes, params } = await dailyReminder(() => now, 570);
+    const until = now + 2 * 60 * 60_000;
+    const before = store.updateItem(params.id, { snoozedUntilMs: until })!;
+    const complete = (prior: ReminderItemRecord) => callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/complete", {
+      params, body: { item: { ...prior, revision: prior.revision + 1, dueDate: "2026-11-25", snoozedUntilMs: null } },
+    });
+    const undo = (body: unknown) => callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params, body });
+    expect((await undo({ item: before })).status).toBe(409);
+    const result = await complete(before);
+    expect(result.status).toBe(200);
+    expect(result.body.undoCompletion).toBeUndefined();
+    expect((await undo({})).status).toBe(409);
+    expect((await undo({ item: { ...before, title: "Changed" } })).status).toBe(409);
+    expect(tasks[0]?.nextAt).toBe("2026-11-25T09:30:00.000Z");
+    now += 4999;
+    const first = await undo({ item: { ...before, agentTaskId: "untrusted", snoozedUntilMs: null } });
+    expect(first.status).toBe(200);
+    const restored = first.body.item as ReminderItemRecord;
+    expect(restored).toEqual({ ...before, updatedAtMs: now, revision: before.revision + 2 });
+    expect(tasks).toEqual([expect.objectContaining({ taskId: before.agentTaskId, nextAt: new Date(until).toISOString() })]);
+    expect((await undo({ item: before })).status).toBe(409);
+    expect((await complete(restored)).status).toBe(200);
+    const advanced = store.getReminders();
+    expect((await undo({ item: before })).status).toBe(409);
+    expect(store.getReminders()).toBe(advanced);
+    expect((await undo({ item: restored, completionOnly: true })).status).toBe(200);
+    expect(tasks).toHaveLength(1);
+  });
+
+  // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
+  it("never replaces a live reminder from a stale classic completion or deletion stash", async () => {
+    for (const change of ["edited", "during scheduling", "recreated", "expired", "rollback"]) {
+      let now = Date.UTC(2026, 10, 24, 8);
+      const { store, tasks, replies, routes, item, params } = await dailyReminder(() => now, 570);
+      if (change === "during scheduling") replies.beforeAnswer = () => { store.createItem({ title: "Other" }); };
+      expect((await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/complete", { params })).status).toBe(200);
+      if (change === "edited") store.updateItem(item.id, { notes: "Keep this" });
+      if (change === "expired") now += 5000;
+      if (change === "rollback") now -= 1;
+      if (change === "recreated") {
+        await callRoute(routes, "DELETE", "/api/alpha/reminders/items/{id}", { params });
+        const deleted = store.getReminders();
+        const restore = (body: unknown) => callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params, body });
+        expect((await restore({ item })).status).toBe(404);
+        expect((await restore({ item, completionOnly: true })).status).toBe(409);
+        expect(store.getReminders()).toBe(deleted);
+        const fresh = store.createItem({ id: item.id, title: "Replacement" });
+        expect(fresh.revision).toBeGreaterThan(item.revision);
+      }
+      const latest = store.getReminders();
+      const links = [...tasks];
+      for (const body of [{}, { item }]) {
+        expect((await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params, body })).status).toBe(409);
+        expect(store.getReminders()).toBe(latest);
+        expect(tasks).toEqual(links);
+      }
+    }
+  });
+
   it("retains the real previous occurrence when a daily reminder advances", async () => {
     const now = Date.UTC(2026, 10, 24, 8);
     const store = new AlphaAppsStore({ now: () => now });
@@ -1099,7 +1411,7 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     expect(completed.body.item).toMatchObject({ id: selected.id, completed: false, dueDate: "2026-11-25", history: expected });
     const readback = await callRoute(routes, "GET", "/api/alpha/reminders");
     expect(readback.body.items).toEqual([expect.objectContaining({ id: selected.id, history: expected })]);
-    const undo = await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params });
+    const undo = await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params, body: { item: selected } });
     expect(undo.body.item).toMatchObject({ id: selected.id, dueDate: input.dueDate });
     expect((undo.body.item as ReminderItemRecord).history).toBeUndefined();
   });
@@ -1115,6 +1427,194 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     expect(completed.body.item).toMatchObject({ id: selected.id, completed: false, dueDate: "2027-03-16", history: [
       { revision: selected.revision, dueAtMs: Date.UTC(2027, 2, 13, 9, 30), completedAtMs: now, skippedDates: 2 },
     ] });
+  });
+
+  const reopenPath = "/api/alpha/calendar/reopen-reminder";
+
+  // spec/agent/index.md, "Calendar reopens only the reviewed one-time reminder without an alert"
+  it("reopens the same completed Calendar revision at the owner's 09:00 once and returns only the receipt", async () => {
+    const now = Date.UTC(2028, 1, 29, 13);
+    const store = new AlphaAppsStore({ now: () => now });
+    const timeZone = "America/New_York";
+    const { runtime, tasks } = makeFakeRuntime();
+    const routes = createAlphaAppsPlugin({ store, timeZone, runtime }).plugin.routes!;
+    const id = "task:local_1";
+    const dueDate = "2028-02-29";
+    store.createItem({ id, title: "Keys", dueDate, notes: "Private" });
+    const completed = store.completeItem(id, timeZone)!.item;
+    const body = { id, expectedRevision: completed.revision, dueDate, dueMinute: 540, dueAtMs: Date.UTC(2028, 1, 29, 14) };
+    const post = () => callRoute(routes, "POST", reopenPath, { body });
+    const other = createAlphaAppsPlugin({ store: new AlphaAppsStore({ now: () => now }), timeZone }).plugin.routes!;
+    expect((await callRoute(other, "POST", reopenPath, { body })).status).toBe(404);
+    expect((await callRoute(routes, "POST", reopenPath, { body: { ...body, dueAtMs: Date.UTC(2028, 1, 29, 9) } })).status).toBe(400);
+    expect((await callRoute(routes, "POST", reopenPath, { body: { ...body, dueMinute: 541, dueAtMs: body.dueAtMs + 60_000 } })).status).toBe(409);
+    const results = await Promise.all([post(), post()]);
+    expect(results.map(({ status }) => status).sort()).toEqual([200, 409]);
+    expect(results.find(({ status }) => status === 200)?.body).toEqual({
+      id, revision: completed.revision + 1, dueDate, dueMinute: 540, completed: false, alertMinutes: null,
+    });
+    expect((await post()).status).toBe(409);
+    expect(store.getReminders().items).toMatchObject([{
+      id, completed: false, completedAtMs: null, history: completed.history, notes: "Private", agentTaskId: null,
+    }]);
+    expect(tasks).toEqual([]);
+  });
+
+  // spec/agent/index.md, "Calendar reopens only the reviewed one-time reminder without an alert"
+  it("refuses extra fields, invalid or stale Calendar selections and times that cannot round trip", async () => {
+    const { store, routes } = createRemindersTestHarness(Date.UTC(2028, 1, 29, 12), []);
+    const dueDate = "2028-02-29";
+    const { id } = store.createItem({ title: "Keys", dueDate, dueMinute: 730 });
+    const expectedRevision = store.completeItem(id, "UTC")!.item.revision;
+    const body = { id, expectedRevision, dueDate, dueMinute: 730, dueAtMs: Date.UTC(2028, 1, 29, 12, 10) };
+    const post = (patch: Record<string, unknown>) => callRoute(routes, "POST", reopenPath, { body: { ...body, ...patch } });
+    const saved = store.getReminders();
+    for (const patch of [
+      { id: " bad" }, { id: "x".repeat(129) }, { expectedRevision: 0 }, { expectedRevision: "2" }, { expectedRevision: 1.5 },
+      { dueDate: "2028-02-30" }, { dueMinute: 1440 }, { dueAtMs: undefined }, { dueAtMs: body.dueAtMs + 1 },
+      { dueAtMs: body.dueAtMs + 60_000 }, { alertMinutes: 0 }, { owner: "other" },
+    ]) expect((await post(patch)).status).toBe(400);
+    expect((await callRoute(routes, "POST", reopenPath, { query: { owner: "other" }, body })).status).toBe(400);
+    expect((await post({ expectedRevision: expectedRevision - 1 })).status).toBe(409);
+    expect(store.getReminders()).toBe(saved);
+    const recurring = store.updateItem(id, { recurrence: "daily" })!;
+    expect((await post({ expectedRevision: recurring.revision })).status).toBe(409);
+    const zone = createAlphaAppsPlugin({ store, timeZone: "America/New_York" }).plugin.routes!;
+    const gap = { ...body, dueDate: "2028-03-12", dueMinute: 150, dueAtMs: Date.UTC(2028, 2, 12, 7, 30) };
+    expect((await callRoute(zone, "POST", reopenPath, { body: gap })).status).toBe(400);
+    expect(store.getReminders().items).toEqual([recurring]);
+  });
+
+  // spec/agent/index.md, "Calendar reopens only the reviewed one-time reminder without an alert"
+  it("holds the reviewed minute while dismissing the completed task and refuses stale or expired confirmations", async () => {
+    for (const outcome of ["saved", "refused", "edited", "expired", "aborted"]) {
+      let now = Date.UTC(2028, 1, 29, 12, 0, 30);
+      const store = new AlphaAppsStore({ now: () => now });
+      const { runtime, tasks, replies, refusing } = makeFakeRuntime();
+      const routes = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime }).plugin.routes!;
+      const dueDate = "2028-02-29";
+      const made = await callRoute(routes, "POST", "/api/alpha/reminders/items", { body: { title: "Keys", dueDate, dueMinute: 721, alertMinutes: 0 } });
+      const { id } = made.body.item as ReminderItemRecord;
+      const done = await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/complete", { params: { id } });
+      const completed = done.body.item as ReminderItemRecord;
+      now = Date.UTC(2028, 1, 29, 12, 1, 10);
+      const body = { id, expectedRevision: completed.revision, dueDate, dueMinute: 723, dueAtMs: Date.UTC(2028, 1, 29, 12, 3) };
+      const later = { ...body, dueMinute: 724, dueAtMs: body.dueAtMs + 60_000 };
+      expect((await callRoute(routes, "POST", reopenPath, { body: later })).status).toBe(409);
+      expect(tasks.map((task) => task.status)).toEqual(["Completed"]);
+      now = body.dueAtMs - 20_000;
+      const controller = new AbortController();
+      if (outcome === "refused") refusing.add("Dismiss");
+      replies.beforeAnswer = () => {
+        if (outcome === "edited") store.updateItem(id, { title: "Moved" });
+        if (outcome === "expired") now = body.dueAtMs;
+        if (outcome === "aborted") controller.abort();
+      };
+      const route = routes.find((entry) => entry.method === "POST" && entry.path === reopenPath)!;
+      const result = await route.handler({ body, parameters: new Map(), query: new Map(), headers: new Map(), signal: controller.signal });
+      if (outcome === "saved") {
+        expect(result).toEqual({ status: 200, body: { id, revision: completed.revision + 2, dueDate, dueMinute: 723, completed: false, alertMinutes: null } });
+        expect(store.getReminders().items).toMatchObject([{ id, completed: false, agentTaskId: null, snoozedUntilMs: null, notifiedAtMs: null, alertMinutes: null }]);
+        expect((await callRoute(routes, "POST", reopenPath, { body })).status).toBe(409);
+      } else {
+        expect(result.status).toBe(409);
+        expect(store.getReminders().items).toMatchObject([{ id, title: outcome === "edited" ? "Moved" : "Keys", completed: true, dueMinute: 721 }]);
+      }
+      expect(tasks.map((task) => task.status)).toEqual([outcome === "refused" ? "Completed" : "Dismissed"]);
+    }
+  });
+
+  const calendarPath = "/api/alpha/calendar/reminder-days";
+
+  // spec/agent/index.md, "Calendar reads only this owner's reminders dated inside its window"
+  it("projects only current due dates for this Calendar owner without consulting or changing the scheduler", async () => {
+    const now = Date.UTC(2028, 1, 28, 12);
+    const { store, routes, replies } = createRemindersTestHarness(now, [{
+      taskId: "outside", kind: "personal-assistant.reminder", ownerVisible: true, promptInstructions: "Not imported",
+      status: "Scheduled", trigger: { kind: "once", atIso: "2028-02-29T16:00:00.000Z" }, metadata: {},
+    }]);
+    let lists = 0;
+    replies.beforeListAnswer = () => { lists += 1; };
+    const query = { from: "2028-02-29", until: "2028-03-02" };
+    const repeating = store.createItem({
+      id: "rem_first", title: "Stretch", dueDate: "2028-02-28", dueMinute: 660, alertMinutes: 0, recurrence: "daily",
+      notes: "Private", agentTaskId: "secret", flagged: true, subtasks: [{ id: "sub", title: "Private step", done: false }],
+    });
+    store.completeItem(repeating.id, "UTC");
+    const later = now + 86_400_000;
+    store.updateItem(repeating.id, { snoozedUntilMs: later });
+    const done = store.createItem({ id: "rem-task-2", title: "Read", dueDate: "2028-03-01" });
+    store.completeItem(done.id, "UTC");
+    store.createItem({ title: "Earlier", dueDate: "2028-02-28", recurrence: "daily" });
+    store.createItem({ title: "Undated" });
+    const outside = store.createItem({ title: "Later", dueDate: query.until });
+    store.updateItem(outside.id, { history: [{ dueAtMs: later, completedAtMs: later, revision: 1 }] });
+    const before = store.getReminders();
+    const answer = await callRoute(routes, "GET", calendarPath, { query });
+    expect(answer).toEqual({ status: 200, body: { version: 1, ...query, items: [
+      { id: repeating.id, title: "Stretch", dueDate: query.from, dueMinute: 660, alertMinutes: 0, recurrence: "daily",
+        revision: 3, completedAtMs: null, snoozedUntilMs: later,
+        history: [{ dueAtMs: Date.UTC(2028, 1, 28, 11), completedAtMs: now, skippedDates: 0 }] },
+      { id: done.id, title: "Read", dueDate: "2028-03-01", dueMinute: null, alertMinutes: null, recurrence: "none",
+        revision: 2, completedAtMs: now, snoozedUntilMs: null,
+        history: [{ dueAtMs: Date.UTC(2028, 2, 1, 9), completedAtMs: now, skippedDates: 0 }] },
+    ] } });
+    expect(lists).toBe(0);
+    expect(store.getReminders()).toBe(before);
+    const other = createRemindersTestHarness(now, []);
+    expect(await callRoute(other.routes, "GET", calendarPath, { query })).toEqual({ status: 200, body: { version: 1, ...query, items: [] } });
+  });
+
+  // spec/agent/index.md, "Calendar reads only this owner's reminders dated inside its window"
+  it("admits only a whole one to 92 day Calendar reminder window without caller-selected owners", async () => {
+    const { routes } = createRemindersTestHarness(Date.UTC(2028, 2, 1), []);
+    const query = { from: "2028-03-01", until: "2028-06-01" };
+    const read = (values: Record<string, string>) => callRoute(routes, "GET", calendarPath, { query: values });
+    expect((await read(query)).status).toBe(200);
+    expect((await read({ ...query, until: "2028-03-02" })).status).toBe(200);
+    const invalidWindows: Record<string, string>[] = [
+      { from: query.from }, { until: query.until }, { ...query, until: query.from }, { ...query, until: "2028-02-29" },
+      { ...query, until: "2028-06-02" }, { ...query, from: "2028-03-00" }, { ...query, from: "2028-04-31" },
+      { ...query, from: "2028-3-01" }, { ...query, from: " 2028-03-01" }, { ...query, owner: "other" },
+    ];
+    for (const invalid of invalidWindows) expect((await read(invalid)).status).toBe(400);
+    expect((await callRoute(routes, "GET", calendarPath, { query, body: {} })).status).toBe(400);
+    const gate = defineRoutes(routes.map(({ method, path, query }) => query === undefined ? { method, path } : { method, path, query }));
+    const target = `${calendarPath}?from=2028-03-01&until=2028-06-01`;
+    const admit = (target: string, method = "GET") => gate.admit({ method, target, streamed: false, body: undefined }).tag;
+    expect(admit(target)).toBe("Admitted");
+    expect(admit(target, "POST")).toBe("RouteRefused");
+    expect(admit(`${target}&from=2028-02-01`)).toBe("RouteRefused");
+    expect(admit(`${target}&owner=other`)).toBe("RouteRefused");
+    expect(admit(target.replace("03-01", "3-01"))).toBe("RouteRefused");
+  });
+
+  // spec/agent/index.md, "Calendar reads only this owner's reminders dated inside its window"
+  it("fails the whole Calendar read for malformed persisted data, duplicate ids or an oversized response", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-calendar-reminders-"));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const store = new AlphaAppsStore({ stateDirectory: dir });
+    const query = { from: "2028-02-29", until: "2028-03-01" };
+    const first = store.createItem({ id: "r1", title: "Read", dueDate: query.from });
+    const read = (items: readonly unknown[]) => {
+      const file = path.join(dir, "alpha-apps", "reminders.json");
+      fs.writeFileSync(file, JSON.stringify({ ...store.getReminders(), items }));
+      const { plugin } = createAlphaAppsPlugin({ stateDirectory: dir, timeZone: "UTC" });
+      return callRoute(plugin.routes!, "GET", calendarPath, { query });
+    };
+    const completion = { dueAtMs: 1000, completedAtMs: 2000, revision: 1 };
+    for (const malformed of [
+      { id: first.id }, { revision: 0 }, { title: " " }, { dueMinute: 1440 }, { alertMinutes: -1 }, { recurrence: "never" },
+      { completed: true }, { snoozedUntilMs: 253402300800000 }, { history: [{ ...completion, skippedDates: -1 }] },
+      { history: Array.from({ length: 33 }, () => completion) },
+    ]) {
+      expect(await read([first, { ...first, id: "r2", ...malformed }])).toEqual({ status: 500, body: { error: "invalid_calendar_reminders" } });
+    }
+    const full = Array.from({ length: 256 }, (_, i) => ({ ...first, id: `r-${i}` }));
+    expect((await read(full)).status).toBe(200);
+    const overflow = { status: 413, body: { error: "calendar_reminders_too_large" } };
+    expect(await read([...full, first])).toEqual(overflow);
+    expect(await read(full.map((row) => ({ ...row, title: "松".repeat(240) })))).toEqual(overflow);
   });
 
   // spec/agent/index.md, "The page reaches exactly the routes its platform services call, and nothing else"
@@ -1135,6 +1635,7 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     });
     const gate = defineRoutes(routes);
     const required = [
+      { method: "GET" as const, target: "/api/alpha/calendar/reminder-days?from=2028-02-29&until=2028-03-01" },
       { method: "DELETE" as const, target: "/api/alpha/reminders/items/rem-1" },
       { method: "DELETE" as const, target: "/api/alpha/reminders/lists/list-1?mode=cascade" },
       { method: "DELETE" as const, target: `/api/alpha/reminders/items/rem-1?idempotencyKey=${reminderAttempt}` },
@@ -1172,6 +1673,8 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     expect(gate.admit({ method: "GET", target: "/api/telegram/account/profile?chat=chat%3A20&offset=0&limit=0", streamed: false, body: undefined }).tag).not.toBe("Admitted");
     const bodyOfSize = (bytes: number) => new TextEncoder().encode(JSON.stringify({ padding: "x".repeat(bytes - JSON.stringify({ padding: "" }).length) }));
     expect([8192, 8193].map((bytes) => gate.admit({ method: "POST", target: "/api/client-devices/maps-navigation", streamed: false, body: bodyOfSize(bytes) }).tag)).toEqual(["Admitted", "TooLarge"]);
+    expect([1024, 1025].map((bytes) => gate.admit({ method: "POST", target: reopenPath, streamed: false, body: bodyOfSize(bytes) }).tag)).toEqual(["Admitted", "TooLarge"]);
+    expect(gate.admit({ method: "POST", target: `${reopenPath}?owner=other`, streamed: false, body: undefined }).tag).toBe("RouteRefused");
   });
 
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
@@ -2726,6 +3229,29 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(guidance).toMatchObject({ toolCalls: [] });
           expect(await ask(words, { ...home, hosted: true })).toMatchObject({ tools: [], toolChoice: "none" });
         }
+        // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+        const drawer = { view: "launcher", displayed: [{ role: "field", label: "Search apps" }],
+          reading: { layer: "launcher-apps", text: "Apps list" } } as const;
+        for (const [words, surface, step] of [
+          ["Put Wallet on my Home screen", homeMenu, "Tap Apps list. Long press Wallet and drag it to an empty spot on Home"],
+          ["Move the Camera tile to the first spot on my Home screen", drawer, "long press Camera and drag it to the first spot"],
+          ["Remove the Clock tile from Home", homeMenu, "long press Clock and drag it to Remove"],
+        ] as const) {
+          const guidance = await ask(words, surface);
+          expect(guidance).toHaveProperty("text", expect.stringContaining(step));
+          expect(guidance).toMatchObject({ toolCalls: [] });
+          const hosted = await ask(words, { ...surface, hosted: true });
+          expect(hosted).toMatchObject({ tools: [], toolChoice: "none", messages: [{}] });
+          expect(hosted).toHaveProperty("messages.0.content", expect.stringContaining(step));
+          expect(JSON.stringify([guidance, hosted])).not.toMatch(/Add to Home|Tap Done/u);
+        }
+        for (const mismatch of [
+          { sensitive: true }, { signed: false }, { asReply: true }, { attached: true },
+          { reading: { ...drawer.reading, text: "Home menu" } }, { reading: { ...drawer.reading, truncated: true } },
+        ]) {
+          expect(await ask("Remove the Clock tile from Home", { ...drawer, ...mismatch })).toMatchObject(inference);
+        }
+        expect(await ask("Move the meeting location to my home", homeMenu)).toMatchObject(inference);
         expect(await ask("Put Wallet on my Home screen", maps)).toMatchObject(inference);
         const meeting = "Move the meeting location to my home";
         expect(await ask(meeting, home)).toMatchObject(inference);
@@ -2802,9 +3328,10 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           hosted: true, history, view: "reminders", displayed: [{ role: "button", label: "Sort and filter" }],
         } as const;
         const sort = await ask("Press Sort and filter", sortingTurn);
+        expect(sort).toHaveProperty("messages.0.content", expect.stringMatching(/^Press Sort and filter\n/u));
         expect(sort).toMatchObject({
           toolChoice: "required",
-          messages: [{ role: "user", content: expect.stringMatching(/^Press Sort and filter\n/u) }],
+          messages: [{ role: "user" }],
           tools: [{ name: proposalTool.name, parameters: { properties: {
             operation: { anyOf: [{ properties: { type: { enum: ["screen_press"] }, label: { enum: ["Sort and filter"] } } }] },
           } } }],
@@ -2816,14 +3343,16 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(JSON.stringify(masked)).not.toMatch(/Quick add reminder|Unlisted/u);
         const finish = { operation: { type: "screen_press", label: "Sort and filter" }, result: pending };
         const pendingPress = await ask("Press Sort and filter", { ...sortingTurn, continuation: finish });
-        expect(pendingPress).toMatchObject({ toolChoice: "none", tools: [], messages: [{ content: expect.stringContaining("I’ve prepared that action.") }] });
+        expect(pendingPress).toMatchObject({ toolChoice: "none", tools: [], messages: [{}] });
+        expect(pendingPress).toHaveProperty("messages.0.content", expect.stringContaining("I’ve prepared that action."));
         expect(JSON.stringify(pendingPress)).not.toMatch(/Quick add reminder|Sort and filter|Unlisted|pending-screen-proposal/);
         const reviewFill = await ask(ownerCommand, { ...phoneDraft, hosted: true, history, continuation: {
           operation: phoneFill, hostCue: cueWithContactKinds(phoneReference), result: {
             ...fillPending, data: { proposalId: "review-fill", state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true },
           },
         } });
-        expect(reviewFill).toMatchObject({ toolChoice: "none", tools: [], messages: [{ content: expect.stringContaining("Review this action on your phone.") }] });
+        expect(reviewFill).toMatchObject({ toolChoice: "none", tools: [], messages: [{}] });
+        expect(reviewFill).toHaveProperty("messages.0.content", expect.stringContaining("Review this action on your phone."));
         expect(JSON.stringify(reviewFill)).not.toContain(phone);
         expect(JSON.stringify(reviewFill)).not.toContain(phoneReference);
         for (const continuation of [
@@ -3143,7 +3672,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(await ask("Which panel is open?", { ...current, reading: { layer, text } }))
             .toMatchObject({ text: "[answer] " + expected, toolCalls: [] });
           const extra = await ask("Which panel is open?", { ...current, reading: { layer, text: text + "\nPrivate detail" } });
-          expect(extra).toMatchObject({ text: expect.stringContaining("The current view is "), toolCalls: [] });
+          expect(extra).toHaveProperty("text", expect.stringContaining("The current view is "));
+          expect(extra).toMatchObject({ toolCalls: [] });
           expect(JSON.stringify(selections.at(-1)?.messages)).not.toContain("Private detail");
         }
         const settings = { view: "settings", displayed: [{ role: "button", label: "Back" }] } as const;
