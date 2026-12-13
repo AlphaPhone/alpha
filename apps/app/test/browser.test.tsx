@@ -38,6 +38,7 @@ import { publish } from "./fakes/platform.ts";
 import { scene } from "./fakes/scene.ts";
 import { alsoPending, askedPage, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
+import { bindDirect, deviceReceipts } from "./review-support.tsx";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 
 underAct();
@@ -858,9 +859,18 @@ describe("The Browser on a phone", () => {
   });
 
   it("Let my agent read the page I have open in Browser (spec/app/assistant/context.md, \"Story: Let my agent read the page I have open in Browser\")", async () => {
-    const running = await askingOnBrowser();
-    const { alpha, runtime, world } = running;
+    const world = { ...scene(), phone: true, image: true };
+    const edit = textReview(world.notes.owner, "edit-blank-address", { type: "screen_press", label: "Edit address" });
+    world.telephony.textReview = edit;
+    const running = await askingOnBrowser(world);
+    const { alpha, runtime } = running;
     layOutNativePage(new DOMRect(0, 64, 412, 700));
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    world.ask.nextReplyChunks = ["Opening the address editor."];
+    world.ask.nextActions = () => bindDirect(world, edit);
+    await ask(running, "Press Edit address");
+    await deviceReceipts(alpha, edit).toContainEqual(expect.objectContaining({ operationId: edit.proposal.id, outcome: "applied" }));
+    await until(alpha, runtime, Tabs, (s) => s.layer === "Address");
     await go("news.example/on-device-agents");
     const tab = selectedTab(runtime);
     await until(alpha, selectedPage(runtime, tab), Page, (p) => p.phase === "Shown");
