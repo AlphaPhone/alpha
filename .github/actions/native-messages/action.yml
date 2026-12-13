@@ -1,5 +1,5 @@
 name: Pinned Eliza Android sources
-description: Prepare the Java calendar guard, MMS codec and SMS journal for a standalone Android suite build
+description: Prepare the pinned Java sources for Calendar, Files and Messages
 runs:
   using: composite
   steps:
@@ -20,6 +20,7 @@ runs:
           /packages/os/android/calendar/src/main/java/ai/eliza/plugins/calendar/CalendarEventGuard.java
           /packages/os/android/calendar/src/main/java/ai/eliza/plugins/calendar/read/CalendarSourceIdentity.java
           /packages/os/android/calendar/src/main/java/ai/eliza/plugins/calendar/read/SelectedCalendarReader.java
+          /packages/os/android/filesystem/src/main/java/ai/eliza/plugins/filesystem/browser/StorageBrowser.java
           /packages/os/android/messages/src/main/java/ai/eliza/plugins/messages/MmsPdu.java
           /packages/os/android/messages/src/main/java/ai/eliza/plugins/messages/ReviewedSmsSendCore.java
           /packages/os/android/messages/src/main/java/ai/eliza/plugins/messages/SmsSendJournal.java
