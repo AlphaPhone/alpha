@@ -263,6 +263,11 @@ pure def lawAFailedReadIsNeverNotConnected(calendarRead: bool, calendarWrite: bo
 
 ### A result shows only for the owner it ran for; another owner signing in ends setup and refuses its late answers
 
+Changing owners also clears cached Google accounts and sync destinations.
+A reply from the previous visit cannot refill either list, even after a
+return to the same account. The phone rechecks the current request before
+it sends a setup change or a pause.
+
 ```quint
 pure def rowOf(s: Link): GoogleRow =
   if (s.checked == CheckFailed) RowCouldNotCheck
