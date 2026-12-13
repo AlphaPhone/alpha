@@ -1763,6 +1763,7 @@ describe("on a phone", () => {
       const composer = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
       if (composer?.hidden) await press("Type");
       await fill("Message Alpha", text);
+      await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
       await press("Send");
       await until(alpha, ask, Conversation, (c) => c.turn.reply === "Complete" && c.turn.send.id === turn);
     };
@@ -2515,8 +2516,10 @@ describe("on a phone", () => {
     await send("Put camera setup on my calendar tomorrow.");
     await vi.waitFor(() => expect(askedCard()).toContain("camera setup"));
     world.calendar.syncedEvents = [...world.calendar.events];
+    await vi.waitFor(() => expect(button("Approve")?.disabled).toBe(false));
     await press("Approve");
     await until(alpha, agent, Changes, (a) => a.result === "NotFound");
+    expect(world.calendar.writes).toEqual(["approve approval-blank", "create ev-camera-setup"]);
     await waitForApprovalOutcomeRows((rows) => {
       expect(rows.at(-1)).toContain("Sent, not yet visible");
     });
