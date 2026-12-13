@@ -13,7 +13,9 @@ import { Device, native, registered } from "../platform/index.vibe"
 import { ask } from "../platform/index.vibe"
 import { civilDay, dayStart, localDate } from "../calendar/time.ts"
 import { type Job, answer, contained, due, filledStore, following, hearing, reacting, receipted, run, started, untimed, together, withFields } from "../runtime/index.vibe"
-import { createShelf } from "../runtime/index.vibe"
+import { isOverdue, type ItemEntry } from "../../gen/app__reminders.effect.vibe"
+import { clockAt } from "../reminders/store.ts"
+import { createShelf, shelfChanges } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { homeInput } from "./home.vibe"
 
@@ -46,8 +48,7 @@ function phoneCalendar() {
   return native() && registered("ElizaCalendar") ? client() : undefined
 }
 
-/** A reminder saved on the phone, as the area that keeps it tells the agenda: when it is due, whether it is overdue or done, and its title. */
-export interface ToldReminder { readonly due: number; readonly overdue: boolean; readonly done: boolean; readonly title: string }
+export interface ToldReminder { readonly due: number; readonly entry: ItemEntry; readonly title: string }
 
 /** The brief the digests area kept for Home: what it says and when it ran, or that its run failed and when. */
 export type ToldBrief = { readonly outcome: "Finished"; readonly summary: string; readonly at: number } | { readonly outcome: "RunFailed"; readonly summary?: string; readonly at: number }
@@ -75,7 +76,7 @@ export type MailStatus =
  * the shell's.
  */
 export interface Told {
-  readonly reminders: ReadonlyArray<Item>
+  readonly reminders: ReadonlyArray<ToldReminder>
   readonly hidden: ReadonlyArray<number>
   readonly mail: Mail
   readonly mailMore: boolean
@@ -131,12 +132,18 @@ function tell(next: Partial<Told>): void {
 export function others(
   given: Told,
   image: boolean,
+  now: number,
   telegram: Cards.Messaging = Cards.quietMessaging,
   slack: Cards.Messaging = Cards.quietMessaging,
   signal: Cards.Messaging = Cards.quietMessaging,
 ): Cards.Others {
+  const clock = clockAt(now)
+  const reminders = given.reminders.map(({ due, entry }): Item => ({
+    id: entry.id, origin: "Reminder", calendar: 0, begin: due, end: entry.hasDueTime ? due : dayStart(entry.dueDay + 1),
+    allDay: !entry.hasDueTime, overdue: isOverdue(entry, clock), done: entry.completed,
+  }))
   return {
-    image, reminders: [...given.reminders], hidden: [...given.hidden], mail: given.mail,
+    image, reminders, hidden: [...given.hidden], mail: given.mail,
     telegram, slack, signal,
     messages: [...given.messages], phone: [...given.phone], flows: given.flows, brief: given.brief?.outcome ?? "NoBrief",
     clock: given.clock,
@@ -151,7 +158,7 @@ export const fromAreas = {
   /** The reminders saved on the phone now, every one of them. */
   reminders(rows: ReadonlyArray<ToldReminder>): void {
     titled("Reminder", rows)
-    tell({ reminders: rows.map((row, at) => ({ id: at + 1, origin: "Reminder", calendar: 0, begin: row.due, end: row.due, allDay: false, overdue: row.overdue, done: row.done })) })
+    tell({ reminders: rows })
   },
   /** The phone's calendars Calendar hides now, by their numbers. */
   hidden(calendars: ReadonlyArray<number>): void { tell({ hidden: [...calendars] }) },
@@ -314,12 +321,18 @@ const advancing = started(Effect.scoped(effect {
     try time.now()
     bump()
   })
-  try Stream.runDrain(Stream.switchMap(cards.changes, (state) => Stream.fromEffect(effect {
+  const reminders = Stream.changes(Stream.map(shelfChanges(toldShelf), (given) => given.reminders))
+  try Stream.runDrain(Stream.switchMap(Stream.zipLatest(cards.changes, reminders), ([state, rows]) => Stream.fromEffect(effect {
+    const midnight = dayStart(state.today + 1)
+    const deadlines = rows.filter(({ entry }) => !entry.completed)
+      .map(({ due, entry }) => Math.max(due, entry.snoozedUntil))
+      .filter((at) => at < midnight)
     for (;;) {
       const now = try time.now()
       const ends = [...state.calendar.items, ...state.agent.items]
         .filter((item) => !item.overdue)
         .map((item) => (item.allDay ? item.end : item.end + 1))
+        .concat(deadlines)
         .filter((at) => at > now)
       if (ends.length === 0) return
       try time.until(Math.min(...ends))
