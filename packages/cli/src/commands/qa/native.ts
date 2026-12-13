@@ -1587,7 +1587,7 @@ const notesOptions: LiveStep = {
 const emptyTrash: Matches = ({ aboveDock, has }) =>
   aboveDock("Close recently deleted") && aboveDock("No recently deleted notes.") && !has("Empty");
 const fileTools: Matches = ({ has }) => has("Filter files") && has("New folder") && has("Open a file") && has("Scan document");
-const filesHome: Matches = ({ has, fields }) => has("Files tools") && has("All files") && has("Internal storage")
+const filesHome: Matches = ({ has, fields }) => has("Files tools") && has("All files") && has("Downloads")
   && fields.length === 0 && !has("Filter files") && !has("Close filter");
 const filesFilter = (query: string): Matches => ({ has, field }) => field?.description === "Search files"
   && field.text === query && has("Close filter") && has("Clear filter") === (query !== "");

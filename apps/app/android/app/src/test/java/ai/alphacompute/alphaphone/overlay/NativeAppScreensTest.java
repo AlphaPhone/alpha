@@ -90,6 +90,8 @@ public final class NativeAppScreensTest {
         if ("wallet-sections".equals(layer)) {
             if ("Receive".equals(control.label())) actions.add(action(view, layer, button("Passes & Cards")));
             if ("Add pass".equals(control.label())) actions.add(action(view, layer, button("Crypto")));
+        } else if ("files-selection".equals(layer) && "Select all".equals(control.label())) {
+            actions.add(action(view, layer, button("Cancel selection")));
         } else if ("telegram".equals(view) && "Clear search".equals(control.label())) {
             assertNull(AlphaNativeScreen.Offer.parse(component(view), actions, 1));
             String fieldName = "telegram-conversation".equals(layer) ? "Search messages in chat" : "Search Telegram";
@@ -110,6 +112,24 @@ public final class NativeAppScreensTest {
             for (String label : List.of("Bookmarks", "History", "Back to page")) actions.add(action(view, layer, button(label)));
         }
         return actions;
+    }
+
+    @Test public void fileSelectionOffersOnlyItsOwnNavigationAndNeverRevealsRows() {
+        assertNotNull(parse("files", "files-home", button("All files")));
+        assertNull(parse("files", "files-home", button("Internal storage")));
+        assertNotNull(parse("files", "files-tools", button("Select")));
+        assertNull(parse("files", "files-home", button("Select")));
+        assertNull(parse("files", "files-library", button("Select")));
+        assertNull(parse("files", "files-tools", button("Select all")));
+        assertNull(parse("files", "files-selection", button("Select all")));
+        var cancel = button("Cancel selection");
+        assertNotNull(parse("files", "files-selection", cancel));
+        var choosing = parse("files", "files-selection", cancel, button("Select all"));
+        assertNotNull(choosing);
+        assertTrue(choosing.summary().contains("File selection"));
+        for (String action : List.of("Share", "Delete", "Rename", "Open folder in position 1", "Select report.pdf")) {
+            assertNull(parse("files", "files-selection", cancel, button(action)));
+        }
     }
 
     @Test public void exactOwnersActivityNamesAndControlRolesAreRequired() {
