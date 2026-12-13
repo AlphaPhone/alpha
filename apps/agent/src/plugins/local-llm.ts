@@ -1301,6 +1301,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ])],
   ["files", new Map([
     ["files-folder-draft", "New folder"],
+    ["files-rename-draft", "Rename"],
     ["files-home", "Files"],
     ["files-info", "File details"],
     ["files-library", "Files"],

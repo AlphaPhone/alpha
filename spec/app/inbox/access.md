@@ -10,6 +10,11 @@ which of those consents each of its deeds needs. The
 [marking](./marking.md) all ask this before they act, each for the
 account it acts on, which the event names apart from the grant.
 
+The Android Inbox and Home widget ignore a link that explicitly names a
+different provider or account side, or reports Google as unconfigured.
+Older responses may omit these fields. Reading mail still requires the
+owner's connected account and a Gmail read grant.
+
 ## Story: Do only what the grant allows
 
 > As the owner, I want Alpha to do with my mail only what I gave Google's

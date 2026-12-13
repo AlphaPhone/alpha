@@ -156,7 +156,7 @@ public final class AlphaNoteRecordingService extends Service {
    NotificationChannel channel=new NotificationChannel(CHANNEL,context.getString(R.string.note_recording_channel),NotificationManager.IMPORTANCE_LOW);
    channel.setDescription(context.getString(R.string.note_recording_channel_description));
    channel.setShowBadge(false);
-   manager.createNotificationChannel(channel);
+   AlphaNotificationChannels.create(context,manager,channel);
   }
   String recording=status.optString("recordingId","");boolean paused="paused".equals(status.optString("state"));
   Intent open=new Intent(context,MainActivity.class).setAction(ACTION_SHOW_NOTES).setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP);

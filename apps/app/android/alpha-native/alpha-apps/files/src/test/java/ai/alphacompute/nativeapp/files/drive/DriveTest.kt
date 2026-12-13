@@ -205,7 +205,26 @@ class DriveTest {
         cloud.roster = JSONArray().put(gmail).put(grant(other))
         assertEquals(DriveInventory(listOf(other), emptyList()), cloud.api.accounts())
         cloud.roster = JSONArray().put(gmail)
-        assertEquals(DriveInventory(emptyList(), emptyList()), cloud.api.accounts())
+        assertEquals(DriveInventory(emptyList(), listOf(null)), cloud.api.accounts())
+        val store = connect(cloud)
+        assertEquals(DriveAccessPrompt("Google account connected.", false, "Allow Drive access"),
+            driveAccessPrompt(store.state.value, false))
+        assertNull(store.state.value.account)
+        assertTrue(store.state.value.accounts.isEmpty() && store.state.value.items.isEmpty())
+        val second = grant(other).put("grantedCapabilities", JSONArray().put("google.gmail.triage"))
+        cloud.roster.put(second)
+        for ((firstEmail, secondEmail) in listOf("" to other.email, "" to "", other.email to other.email)) {
+            gmail.getJSONObject("identity").put("email", firstEmail)
+            second.getJSONObject("identity").put("email", secondEmail)
+            advanceTimeBy(30_001)
+            runCurrent()
+            assertEquals(DriveAccessPrompt("Choose a linked Google account in Settings.", false, "Allow Drive access"),
+                driveAccessPrompt(store.state.value, false))
+            assertNull(store.state.value.account)
+        }
+        store.close()
+        gmail.getJSONObject("identity").remove("email")
+        cloud.roster = JSONArray().put(gmail)
         gmail.put("grantedCapabilities", JSONArray().put("google.drive.read"))
         assertTrue(runCatching { cloud.api.accounts() }.isFailure)
         assertTrue(cloud.sent.all { it.path == "$google/accounts" })

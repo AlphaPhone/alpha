@@ -33,7 +33,7 @@ internal data class DriveAccount(
 )
 
 // A linked Google identity may have Gmail access only. It is never a Drive request target.
-internal data class DriveInventory(val readable: List<DriveAccount>, val linkedEmails: List<String>)
+internal data class DriveInventory(val readable: List<DriveAccount>, val linkedEmails: List<String?>)
 
 internal enum class DriveSection(val title: String) {
     HOME("Home"), STARRED("Starred"), SHARED("Shared"), FILES("My Drive"), DRIVES("Shared drives"),
@@ -226,7 +226,7 @@ internal class DriveApi(private val transport: DriveTransport) {
         val links = (0 until rows.length()).mapNotNull { rows.getJSONObject(it).googleLink() }
         val accounts = links.mapNotNull { it.driveAccount() }
         require(accounts.distinctBy { it.grant }.size == accounts.size)
-        return DriveInventory(accounts, if (accounts.isEmpty()) links.map { it.email }.distinct() else emptyList())
+        return DriveInventory(accounts, if (accounts.isEmpty()) links.map { it.email } else emptyList())
     }
 
     suspend fun verify(account: DriveAccount) {
@@ -340,11 +340,13 @@ private fun DriveAccount.scope() = mapOf("side" to "owner", "grantId" to grant, 
 private data class GoogleLink(
     val grant: String,
     val subject: String,
-    val email: String,
+    val email: String?,
     val capabilities: List<String>,
     val linkedAt: Instant?,
 ) {
-    fun driveAccount() = if (READ in capabilities) DriveAccount(grant, subject, email, WRITE in capabilities, linkedAt) else null
+    fun driveAccount() = if (READ in capabilities && email != null) {
+        DriveAccount(grant, subject, email, WRITE in capabilities, linkedAt)
+    } else null
 }
 
 private fun JSONObject.googleLink(): GoogleLink? {
@@ -358,11 +360,8 @@ private fun JSONObject.googleLink(): GoogleLink? {
     val grant = value(opt("connectionId"))
     val subject = value(identity?.opt("id"))
     val email = value(identity?.opt("email"))
-    if (grant == null || subject == null || email == null) {
-        // A Gmail-only grant may omit its verified email. Never use it as a Drive identity.
-        require(READ !in caps)
-        return null
-    }
+    if (READ in caps) require(grant != null && subject != null && email != null)
+    if (grant == null || subject == null) return null
     val linkedAt = if (READ !in caps) null else stringOrNull("linkedAt")?.let {
         require(it.length <= 64)
         Instant.parse(it)

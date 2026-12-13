@@ -77,6 +77,42 @@ class InboxLogicTest {
         CloudResponseFrame(frame.callId, 200, body)
     }
 
+    // spec/app/inbox/access.md, "Story: Do only what the grant allows"
+    @Test
+    fun onlyAnOwnerGoogleLinkCanReachMailEvenWithAReadCapability() = runTest {
+        val legacy = """{"connected":true,"connectionId":"mail","grantedCapabilities":["google.gmail.triage"]}"""
+        val owner = org.json.JSONObject(legacy).put("configured", true).put("side", "owner").put("provider", "google")
+        var roster = "[$legacy]"
+        val search = mutableListOf<String?>()
+        val probe = FakeCloudProbe { frame ->
+            val body = when (frame.path) {
+                AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS -> roster
+                AlphaCloudBrokerContract.PATH_GMAIL_SEARCH -> {
+                    search += frame.queryParams["grantId"]
+                    """{"messages":[{"id":"m1","subject":"Fixture"}]}"""
+                }
+                else -> error("Unexpected request")
+            }
+            CloudResponseFrame(frame.callId, 200, body)
+        }
+        val store = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence())
+        assertTrue(store.refreshAll())
+        assertEquals(listOf("mail"), search)
+        for ((field, value) in listOf("configured" to false, "provider" to "other", "side" to "agent")) {
+            val refused = org.json.JSONObject(owner.toString()).put(field, value)
+            roster = "[$refused]"
+            search.clear()
+            assertTrue(store.refreshAll())
+            assertTrue(search.isEmpty())
+            assertNull(store.uiState.value.activeAccount)
+            assertTrue(store.uiState.value.messages.isEmpty())
+            assertTrue(InboxJsonCodec.parseAccounts("[$refused,$legacy]").isEmpty())
+            roster = """[${refused.put("connectionId", "other")},$owner]"""
+            assertTrue(store.refreshAll())
+            assertEquals(listOf("mail"), search)
+        }
+    }
+
     @Test
     fun readingDoesNotDependOnALabelWriteSessionAndMailCannotImpersonateAnAuthError() = runTest {
         for (refusal in listOf(

@@ -4745,6 +4745,50 @@ public final class AlphaSuitePolicyTest {
         assertTrue(policy.isAgentUnaryRequestAllowed(AlphaIpcContract.CORE_PACKAGE, "POST", lease, grant, false));
     }
 
+    // spec/app/calendar/index.md, "Calendar shows the reminders it is told of for the day it shows, among that day's events"
+    @Test public void datedReminderRowsAreForOneCalendarReadOnly() {
+        var policy = AlphaSuitePolicy.defaults();
+        String app = "ai.alphacompute.native.calendar";
+        String base = "/api/alpha/calendar/reminder-days";
+        String days = base + "?from=2026-06-01&until=2026-09-01";
+        assertTrue(policy.isAgentUnaryRequestAllowed(app, "GET", days, null, false));
+        assertFalse(policy.isAgentRouteAllowed(app, days));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "POST", days, null, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "GET", days, new byte[1], false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "GET", days, null, true));
+        for (String other : java.util.List.of("ai.alphacompute.native.reminders", "ai.alphacompute.os.overlay",
+            "ai.alphacompute.calendar", "other.app")) {
+            assertFalse(policy.isAgentUnaryRequestAllowed(other, "GET", days, null, false));
+        }
+        for (String target : java.util.List.of(base, base + "/extra", days + "&owner=another", days + "&from=2026-06-01",
+            days.replace("09-01", "09-02"), days.replace("06-01", "06-31"), days.replace("09-01", "06-01"),
+            days.replace("09-01", "05-01"), "/api/alpha/reminders")) {
+            assertFalse(policy.isAgentUnaryRequestAllowed(app, "GET", target, null, false));
+        }
+    }
+
+    // spec/app/calendar/reminderReopen.md, "Confirm submits only the same reviewed reminder once"
+    @Test public void reviewedReopenUsesAnExactBoundedCalendarPostOnly() {
+        var policy = AlphaSuitePolicy.defaults();
+        String app = "ai.alphacompute.native.calendar";
+        String route = "/api/alpha/calendar/reopen-reminder";
+        byte[] bytes = new byte[1024];
+        assertTrue(policy.isAgentUnaryRequestAllowed(app, "POST", route, bytes, false));
+        assertFalse(policy.isAgentRouteAllowed(app, route));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "GET", route, bytes, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "POST", route, bytes, true));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "POST", route, null, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "POST", route, new byte[0], false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "POST", route, new byte[1025], false));
+        for (String target : java.util.List.of(route + "?id=other", route + "/extra", "/api/alpha/reminders/items/a/reopen")) {
+            assertFalse(policy.isAgentUnaryRequestAllowed(app, "POST", target, bytes, false));
+        }
+        for (String other : java.util.List.of("ai.alphacompute.native.reminders", "ai.alphacompute.os.overlay",
+            "ai.alphacompute.calendar", "other.app")) {
+            assertFalse(policy.isAgentUnaryRequestAllowed(other, "POST", route, bytes, false));
+        }
+    }
+
     @Test public void nativeOverlayCanReadNotificationsFeedWithoutMarkingRead() {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
         String overlay = "ai.alphacompute.os.overlay";

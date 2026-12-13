@@ -16,6 +16,7 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.ContentObserver
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -78,6 +79,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
     private var libraryLoadJob: Job? = null
     private var activeScope: PhotosScope? = null
     private var externalLoadJob: Job? = null
+    private var askJob: Job? = null
     private var pendingOpen: VerifiedAgentOpen? = null
     private var pendingRevision = 0L
     private var preview by mutableStateOf<ParsedPhotosIntent.ViewMedia?>(null)
@@ -188,7 +190,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
                         onCloseViewer = ::closeViewer,
                         onStepViewer = { delta -> store.stepViewer(delta) },
                         onShare = { item -> shareItem(item) },
-                        onAskAlpha = { item -> askAlphaAboutPhoto(item) },
+                        onAskAlpha = ::askAlphaAboutPhoto,
                         onOpenInfo = { item -> openInfoSheet(item) },
                         onCloseInfo = { store.setInfoSheetOpen(false) },
                         onRequestDelete = { item -> requestDelete(item) },
@@ -232,6 +234,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
+        askJob?.cancel()
         libraryLoadJob?.cancel()
         currentScreen()
         refusePendingOpen()
@@ -449,13 +452,21 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
         }.getOrDefault(false)
     }
 
-    private fun askAlphaAboutPhoto(item: PhotoItem): Boolean {
-        if (!canActOnLibraryItem(item)) return false
-        val launched = AskAlphaPhotoLauncher.launch(this, item)
-        if (!launched) {
-            store.setStatusMessage("Ask Alpha overlay is not installed")
+    // spec/app/photos/viewer.md, "Story: Share what I am looking at"
+    private fun askAlphaAboutPhoto(item: PhotoItem, shown: Bitmap) {
+        val foreground = visit ?: return
+        val revision = store.navigationRevision
+        fun current() = foreground === visit && hasWindowFocus() && preview == null && pendingOpen == null &&
+            pendingDeleteUri == null && pendingConfirmLegacyDelete == null &&
+            store.canAsk(item, revision) && canActOnLibraryItem(item)
+        if (askJob?.isActive == true || !current()) return
+        askJob = lifecycleScope.launch {
+            val jpeg = thumbnailCache.readForDraft(applicationContext, item, shown)
+            if (!isActive || !current()) return@launch
+            if (jpeg == null || !PhotoDraftProvider.launch(this@PhotosActivity, jpeg)) {
+                store.setStatusMessage("This photo could not be attached.")
+            }
         }
-        return launched
     }
 
     private fun requestDelete(item: PhotoItem): Boolean {

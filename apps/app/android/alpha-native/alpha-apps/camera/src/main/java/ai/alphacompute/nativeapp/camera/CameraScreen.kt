@@ -292,7 +292,7 @@ fun CameraScreen(
                         )
                     }
                     val savedPdf = uiState.lastSavedPdfUri
-                    if (savedPdf != null && !uiState.launchMode.isExternalCapture && !uiState.launchMode.isSecure) {
+                    if (savedPdf != null && uiState.canOpenSavedPdf(savedPdf)) {
                         Surface(
                             onClick = { onOpenSavedPdf(savedPdf) },
                             shape = CircleShape,

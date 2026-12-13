@@ -1,9 +1,7 @@
 package ai.alphacompute.nativeapp.photos
 
-import android.content.ClipData
 import android.content.ContentUris
 import android.content.Context
-import android.content.Intent
 import android.database.Cursor
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -16,6 +14,7 @@ import android.util.LruCache
 import android.util.Size
 import androidx.core.net.toUri
 import androidx.exifinterface.media.ExifInterface
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -58,6 +57,25 @@ class PhotoThumbnailCache(
         }
         return decoded
     }
+
+    // spec/app/photos/viewer.md, "Story: Share what I am looking at"
+    internal suspend fun readForDraft(context: Context, item: PhotoItem, shown: Bitmap): ByteArray? =
+        withContext(decodeDispatcher) {
+            runCatching {
+                if (!MediaStorePhotosRepository.stillCurrent(context, item)) return@runCatching null
+                val fresh = decodeBoundedBitmap(context, item.uriString.toUri(), 2048) ?: return@runCatching null
+                try {
+                    if (fresh.width > 2048 || fresh.height > 2048 || !fresh.sameAs(shown)) return@runCatching null
+                    val bytes = ByteArrayOutputStream()
+                    if (!fresh.compress(Bitmap.CompressFormat.JPEG, 95, bytes) ||
+                        !MediaStorePhotosRepository.stillCurrent(context, item)
+                    ) return@runCatching null
+                    bytes.toByteArray()
+                } finally {
+                    fresh.recycle()
+                }
+            }.getOrNull()
+        }
 
     fun evictAll() {
         generation++
@@ -272,6 +290,21 @@ object MediaStorePhotosRepository {
             )
         }
 
+    internal fun stillCurrent(context: Context, item: PhotoItem): Boolean {
+        if (item.kind != MediaKind.IMAGE || item.modifiedVersion <= 0 || item.sizeBytes <= 0) return false
+        val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, item.id)
+        if (uri.toString() != item.uriString) return false
+        val version = if (Build.VERSION.SDK_INT >= 30) MediaStore.MediaColumns.GENERATION_MODIFIED
+            else MediaStore.MediaColumns.DATE_MODIFIED
+        val fields = arrayOf(version, MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.IS_PENDING)
+        val projection = if (Build.VERSION.SDK_INT >= 30) fields + MediaStore.MediaColumns.IS_TRASHED else fields
+        return context.contentResolver.query(uri, projection, null, null, null)?.use {
+            it.count == 1 && it.moveToFirst() && projection.indices.none(it::isNull) &&
+                it.getLong(0) == item.modifiedVersion && it.getLong(1) == item.sizeBytes &&
+                it.getInt(2) == 0 && (projection.size == 3 || it.getInt(3) == 0)
+        } == true
+    }
+
     private fun queryCollection(
         context: Context,
         collection: Uri,
@@ -355,36 +388,5 @@ object MediaStorePhotosRepository {
                 }
             }
         }
-    }
-}
-
-object AskAlphaPhotoLauncher {
-    const val OVERLAY_PACKAGE = "ai.alphacompute.os.overlay"
-    const val ASSISTANT_PACKAGE = "ai.alphacompute.native.assistant"
-
-    fun buildSendIntent(targetPackage: String, item: PhotoItem): Intent {
-        val uri = item.uriString.toUri()
-        val prompt = PhotosOrganizer.buildAskAlphaPrompt(item)
-        return Intent(Intent.ACTION_SEND).apply {
-            setPackage(targetPackage)
-            type = item.mimeType.ifBlank { "image/*" }
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_TEXT, prompt)
-            putExtra("prompt", prompt)
-            putExtra(Intent.EXTRA_SUBJECT, item.displayName)
-            clipData = ClipData.newRawUri(item.displayName, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-    }
-
-    fun launch(context: Context, item: PhotoItem): Boolean {
-        val targets = listOf(OVERLAY_PACKAGE, ASSISTANT_PACKAGE)
-        for (pkg in targets) {
-            val intent = buildSendIntent(pkg, item)
-            if (runCatching { context.startActivity(intent); true }.getOrDefault(false)) {
-                return true
-            }
-        }
-        return false
     }
 }

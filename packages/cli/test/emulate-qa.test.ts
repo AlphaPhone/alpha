@@ -8,7 +8,7 @@ import { Window } from "happy-dom";
 import { afterEach, describe, expect, test } from "vitest";
 import { coverage, coverageLines, deviceReports, readQaList } from "../src/commands/qa/coverage.ts";
 import type { Serial } from "../src/commands/qa/device-adb.ts";
-import { actOnPrompt, insertPrompt, openPage } from "../src/commands/qa/device-page.ts";
+import { actOnPrompt, insertPrompt, openPage, pageReader } from "../src/commands/qa/device-page.ts";
 import { type DeviceCaseResult, shotsOf } from "../src/commands/qa/device-run.ts";
 import type { StoreTurn } from "../src/commands/qa/device-store.ts";
 import { deviceRunEvidence, dropScreenshots, earlierResults } from "../src/commands/qa/device.ts";
@@ -956,6 +956,7 @@ function deviceWebView(markup: string) {
   const page = {
     evaluate: (source: string): Promise<unknown> => Promise.resolve<unknown>(runInNewContext(source, {
       document, Node: window.Node, innerWidth: 360, innerHeight: 640, devicePixelRatio: 1,
+      getComputedStyle: window.getComputedStyle.bind(window),
       visualViewport: { scale: 1, offsetLeft: 0, offsetTop: 0 },
     })),
   };
@@ -963,6 +964,44 @@ function deviceWebView(markup: string) {
 }
 
 describe("device QA preserves the owner's drafts and reviews", () => {
+  test('Clock reports the active chooser and only the requested sound after it closes (spec/app/clock/alarms.md, "Story: Manage my alarms")', async () => {
+    const { window, document, page } = deviceWebView(
+      '<main data-alpha-view="Clock"></main>' +
+      '<div role="dialog" style="visibility:visible" data-alpha-thin-layer="clock-alarm-draft" data-state="open"><h2>New alarm</h2>' +
+      '<input aria-label="Label" value="private label"><button role="combobox" aria-label="Alarm sound" aria-expanded="false" aria-controls="options">private sound</button></div>' +
+      '<div role="dialog" style="visibility:visible" id="options" data-alpha-thin-layer="clock-alarm-sound" data-state="closed" hidden><h2>Alarm sound</h2>' +
+      '<div role="listbox" aria-label="Alarm sound options"><button role="option">Chime</button></div></div>',
+    );
+    try {
+      const look = pageReader(page.evaluate);
+      const alarm = async (prompt: string) => (await look(prompt, [])).alarm;
+      const draft = document.querySelector('[role="dialog"]');
+      const sound = document.querySelector('[role="combobox"]');
+      const options = document.getElementById("options");
+      if (!draft || !sound || !options) throw new Error("Missing Clock draft or chooser");
+      const initial = await look("Press Add alarm", []);
+      expect(initial.alarm).toEqual({ panel: "New alarm" });
+      expect(JSON.stringify(initial)).not.toContain("private");
+      draft.setAttribute("aria-hidden", "true");
+      sound.setAttribute("aria-expanded", "true");
+      options.removeAttribute("hidden");
+      options.setAttribute("data-state", "open");
+      expect(await alarm("Press Alarm sound")).toEqual({ panel: "Alarm sound" });
+      sound.textContent = "Chime";
+      expect(await alarm("Press Chime")).toEqual({ panel: "Alarm sound" });
+      options.setAttribute("hidden", "");
+      options.setAttribute("data-state", "closed");
+      draft.removeAttribute("aria-hidden");
+      sound.setAttribute("aria-expanded", "false");
+      expect(await alarm("Press Chime")).toEqual({ panel: "New alarm", selectedSound: "Chime" });
+      expect(await alarm("Fill Alarm sound with Pulse")).toEqual({ panel: "New alarm" });
+      sound.textContent = "Pulse";
+      expect(await alarm("Fill Alarm sound with Pulse")).toEqual({ panel: "New alarm", selectedSound: "Pulse" });
+    } finally {
+      await window.happyDOM.close();
+    }
+  });
+
   test('Calendar search requires a wide view before typing (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
     const { window, document, page, commands } = deviceWebView(
       '<div data-alpha-view="Calendar"></div><section aria-label="Ask Alpha"><div><textarea data-alpha-composer></textarea></div></section>',

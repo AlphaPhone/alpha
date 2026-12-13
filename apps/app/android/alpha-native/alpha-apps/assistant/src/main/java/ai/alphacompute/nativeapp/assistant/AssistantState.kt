@@ -1,5 +1,7 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ipc.ReplyQuestions
+import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.ipc.VoiceFinalizer
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
@@ -195,6 +197,13 @@ data class AssistantUiState(
             origin != activeThreadId && threads.any { it.id == origin }
         }
 
+    // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+    internal fun canAnswer(turn: AssistantTurn): Boolean =
+        turn.author == TurnAuthor.ASSISTANT && !turn.id.startsWith("f-") && !turn.calendarText &&
+            noticePage?.later == null && visibleTurns.lastOrNull() === turn && canStartEmptyThread &&
+            !isAttachSheetOpen && selectedTurnId == null && readingAloudTurnId == null &&
+            recalledTurnId == null && !unclaimedVoiceDraft && voicePhase == VoiceUiPhase.IDLE
+
     internal val canStartEmptyThread: Boolean
         get() = canChangeThread && !isRuntimeSheetOpen && lastError == null &&
             retryablePrompt == null && retryableAttachments.isEmpty()
@@ -356,6 +365,7 @@ class AssistantStore(
     private val voiceBridge: AssistantVoiceBridge = NoOpVoiceBridge(),
     initialThreads: List<AssistantThread> = emptyList(),
     private val speechOutput: AssistantSpeechOutput = NoOpSpeechOutput(),
+    private val questions: ReplyQuestions = ReplyQuestions(),
     private val voiceAllowed: () -> Boolean = { true },
 ) {
     private val _uiState: MutableStateFlow<AssistantUiState>
@@ -812,7 +822,7 @@ class AssistantStore(
         val turn = state.visibleTurns.firstOrNull {
             it.id == turnId && it.author == TurnAuthor.ASSISTANT && it.text.isNotBlank()
         } ?: return
-        val spoken = AssistantRichTextParser.toSpokenText(turn.text).ifBlank { turn.text.trim() }
+        val spoken = turn.replyContent().spokenText
         if (spoken.isEmpty() || !stopSpeech()) return
         _uiState.update { it.copy(readingAloudTurnId = turnId) }
         speak(spoken)
@@ -1181,6 +1191,22 @@ class AssistantStore(
         )
     }
 
+    // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+    internal fun questionAvailable(name: String): Boolean =
+        activeSession?.let { questions.available(it, name) } == true
+
+    internal suspend fun answerQuestion(shown: AssistantUiState, turn: AssistantTurn, name: String, index: Int) {
+        val session = activeSession ?: return
+        if (currentScreenState() !== shown || !shown.canAnswer(turn) || noticeRead.value != null ||
+            waitingForShare || handedOffReply != null || playback !== Playback.Idle ||
+            transport.connectionState.value.mode != TransportMode.BINDER_LIVE
+        ) return
+        val question = turn.replyContent().choices.singleOrNull { it.name == name } ?: return
+        val option = question.options.getOrNull(index) ?: return
+        questions.take(session, name) ?: return
+        submitPrompt(explicitPrompt = option.value)
+    }
+
     suspend fun submitPrompt(
         explicitPrompt: String? = null,
         fromVoice: Boolean = false,
@@ -1441,7 +1467,10 @@ class AssistantStore(
         persistence.appendTurn(threadId, assistantTurn, assistantSeq)
 
         val voiceStillHere = _uiState.value.isVoiceSheetOpen || handedOffReply != null
-        val shouldSpeakVoiceReply = keepVoiceOpen && voiceStillHere && !_uiState.value.isSpeakerMuted && reply.text.isNotBlank()
+        val spokenReply = if (keepVoiceOpen && voiceStillHere && !_uiState.value.isSpeakerMuted) {
+            assistantTurn.replyContent().spokenText
+        } else ""
+        val shouldSpeakVoiceReply = spokenReply.isNotBlank()
         _uiState.update { state ->
             val updatedThreads = state.threads.map { thread ->
                 if (thread.id == threadId) {
@@ -1472,7 +1501,6 @@ class AssistantStore(
         }
 
         if (shouldSpeakVoiceReply) {
-            val spokenReply = AssistantRichTextParser.toSpokenText(reply.text).ifBlank { reply.text.trim() }
             speak(spokenReply) {
                 val current = _uiState.value
                 if (isCurrent() && current.voiceVisit == currentState.voiceVisit &&
