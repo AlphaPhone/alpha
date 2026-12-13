@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.ipc.requestPlatformCloud
 import android.content.ComponentName
 import android.content.Context
@@ -30,6 +31,7 @@ import org.json.JSONObject
 
 object CalendarRemoteRoutes {
     const val REMINDER_DAYS = "/api/alpha/calendar/reminder-days"
+    const val REOPEN_REMINDER = "/api/alpha/calendar/reopen-reminder"
     const val AGENT_CALENDAR_FEED = "/api/lifeops/calendar/feed"
     const val AGENT_CALENDAR_LIST = "/api/lifeops/calendar/calendars"
     const val AGENT_CALENDAR_EVENTS = "/api/lifeops/calendar/events"
@@ -226,6 +228,7 @@ interface CalendarRemoteSyncClient {
     fun disconnect()
     suspend fun awaitConnected(timeoutMs: Long = 2_500L): Boolean = true
     suspend fun fetchRemoteSnapshot(windowStartMs: Long, windowEndMs: Long, zone: ZoneId): CalendarRemoteSnapshot
+    suspend fun reopenReminder(review: CalendarReopen): Boolean = false
     suspend fun createAgentEvent(event: CalendarEvent, zone: ZoneId): CalendarEvent? = null
     suspend fun updateAgentEvent(event: CalendarEvent, zone: ZoneId): CalendarEvent? = null
     suspend fun deleteAgentEvent(eventId: String): Boolean = false
@@ -245,6 +248,7 @@ object NoOpCalendarRemoteSyncClient : CalendarRemoteSyncClient {
 class BinderCalendarRemoteSyncClient(
     private val agentProbe: BinderBrokerProbe,
     private val cloudProbe: CloudBrokerProbe = NoOpCloudBrokerProbe,
+    private val nowMs: () -> Long = System::currentTimeMillis,
 ) : CalendarRemoteSyncClient {
     @Volatile
     private var agentLive: Boolean = false
@@ -479,6 +483,19 @@ class BinderCalendarRemoteSyncClient(
             reminders = reminders.orEmpty(),
             remindersIncomplete = reminders == null,
         )
+    }
+
+    // spec/app/calendar/reminderReopen.md, "Confirm submits only the same reviewed reminder once"
+    override suspend fun reopenReminder(review: CalendarReopen): Boolean {
+        val session = agentProbe.ownerSession.value ?: return false
+        val probe = agentProbe.forSession(session)
+        if (!probe.isConnected) return false
+        val body = CalendarReminderDays.reopenRequest(review, nowMs()) ?: return false
+        val frame = BrokerRequestFrame(nextCallId("cal-reopen"), "POST", CalendarRemoteRoutes.REOPEN_REMINDER, body.toString())
+        val response = brokerCall { probe.request(frame) } ?: return false
+        return response.callId == frame.callId && response.status == 200 && response.isSuccess &&
+            response.errorMessage == null && response.bodyBytes == null &&
+            CalendarReminderDays.reopened(response.bodyJson, body) && probe.isConnected
     }
 
     override suspend fun createAgentEvent(event: CalendarEvent, zone: ZoneId): CalendarEvent? {

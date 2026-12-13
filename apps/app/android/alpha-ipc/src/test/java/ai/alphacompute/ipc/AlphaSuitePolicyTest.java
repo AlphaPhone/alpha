@@ -4767,6 +4767,28 @@ public final class AlphaSuitePolicyTest {
         }
     }
 
+    // spec/app/calendar/reminderReopen.md, "Confirm submits only the same reviewed reminder once"
+    @Test public void reviewedReopenUsesAnExactBoundedCalendarPostOnly() {
+        var policy = AlphaSuitePolicy.defaults();
+        String app = "ai.alphacompute.native.calendar";
+        String route = "/api/alpha/calendar/reopen-reminder";
+        byte[] bytes = new byte[1024];
+        assertTrue(policy.isAgentUnaryRequestAllowed(app, "POST", route, bytes, false));
+        assertFalse(policy.isAgentRouteAllowed(app, route));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "GET", route, bytes, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "POST", route, bytes, true));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "POST", route, null, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "POST", route, new byte[0], false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "POST", route, new byte[1025], false));
+        for (String target : java.util.List.of(route + "?id=other", route + "/extra", "/api/alpha/reminders/items/a/reopen")) {
+            assertFalse(policy.isAgentUnaryRequestAllowed(app, "POST", target, bytes, false));
+        }
+        for (String other : java.util.List.of("ai.alphacompute.native.reminders", "ai.alphacompute.os.overlay",
+            "ai.alphacompute.calendar", "other.app")) {
+            assertFalse(policy.isAgentUnaryRequestAllowed(other, "POST", route, bytes, false));
+        }
+    }
+
     @Test public void nativeOverlayCanReadNotificationsFeedWithoutMarkingRead() {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
         String overlay = "ai.alphacompute.os.overlay";

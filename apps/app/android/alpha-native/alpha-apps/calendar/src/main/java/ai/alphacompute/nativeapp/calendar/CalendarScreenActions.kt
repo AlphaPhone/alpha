@@ -40,7 +40,7 @@ class CalendarScreenFrame internal constructor(
 )
 
 internal fun CalendarUiState.canOpenVisibleEventRows(): Boolean = draft == null && selectedEvent == null && selectedReminder == null &&
-    pendingDeletion == null && (panel is CalendarPanel.Search || (panel == CalendarPanel.Closed &&
+    reopening == null && pendingDeletion == null && (panel is CalendarPanel.Search || (panel == CalendarPanel.Closed &&
         (viewMode == CalendarViewMode.DAY || viewMode == CalendarViewMode.AGENDA)))
 
 internal fun CalendarStore.calendarScreenSurface(
@@ -48,7 +48,9 @@ internal fun CalendarStore.calendarScreenSurface(
     confirm: suspend ((CalendarScreenFrame) -> Boolean) -> Boolean?,
 ): ScreenSurface? {
     val state = frame.state
-    if (uiState.value !== state || state.pendingDeletion != null || state.draft?.approvalPending == true) return null
+    if (uiState.value !== state || state.reopening != null || state.pendingDeletion != null ||
+        state.draft?.approvalPending == true
+    ) return null
     suspend fun confirmState(matches: (CalendarUiState) -> Boolean) = confirm { matches(it.state) }
 
     // spec/app/calendar/index.md, "Opening a reminder shows that reminder by itself until I go back"
@@ -167,7 +169,7 @@ internal fun CalendarStore.calendarScreenSurface(
     }
 
     fun isLanding(current: CalendarUiState): Boolean =
-        current.draft == null && current.selectedEvent == null && current.selectedReminder == null
+        current.draft == null && current.selectedEvent == null && current.selectedReminder == null && current.reopening == null
     fun onPanel(expected: CalendarPanel): (CalendarUiState) -> Boolean = { isLanding(it) && it.panel == expected }
     val month = state.panel == CalendarPanel.Month
     val day = state.panel == CalendarPanel.Closed && state.viewMode == CalendarViewMode.DAY

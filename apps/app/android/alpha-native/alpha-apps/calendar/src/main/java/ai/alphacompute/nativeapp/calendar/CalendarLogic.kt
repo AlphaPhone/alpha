@@ -110,6 +110,14 @@ sealed interface CalendarEntry {
     val title: String
 }
 
+// spec/app/calendar/reminderReopen.md, "The review holds one complete selection and one attempt"
+data class CalendarReopen(
+    val item: CalendarReminder,
+    val dueAtMs: Long,
+    val zone: ZoneId,
+    val sending: Boolean = false,
+)
+
 data class CalendarReminderCompletion(
     val dueAtMs: Long,
     val completedAtMs: Long,
@@ -130,6 +138,9 @@ data class CalendarReminder(
 ) : CalendarEntry {
     // spec/app/reminders/index.md, "A dated reminder with no time comes due at nine in the morning of its date"
     internal val minute: Int get() = dueMinute ?: 540
+
+    internal val canReopen: Boolean
+        get() = completedAtMs != null && recurrence == "none" && revision > 0
 
     internal fun status(today: LocalDate, nowMinute: Int, zone: ZoneId): String {
         if (completedAtMs != null) return "Completed"
@@ -393,6 +404,7 @@ data class CalendarUiState(
     internal val navigationRevision: Long = 0L,
     val reminders: List<CalendarReminder> = emptyList(),
     val selectedReminder: CalendarReminder? = null,
+    val reopening: CalendarReopen? = null,
 ) {
     private val disconnected: Boolean
         get() = !permissions.readCalendar && !syncStatus.agentConnected && !syncStatus.cloudConnected && events.isEmpty()
@@ -877,6 +889,7 @@ class CalendarStore(
     private val localEventStore: LocalCalendarEventStore = InMemoryLocalCalendarEventStore(),
     private val zoneProvider: () -> ZoneId = { ZoneId.systemDefault() },
     private val todayProvider: () -> LocalDate = { LocalDate.now(zoneProvider()) },
+    private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
     private val _uiState = MutableStateFlow(CalendarUiState(selectedDate = todayProvider()))
     val uiState: StateFlow<CalendarUiState> = _uiState.asStateFlow()
@@ -932,10 +945,13 @@ class CalendarStore(
     private inline fun updateScreen(kind: ScreenUpdate = ScreenUpdate.CHANGE, change: (CalendarUiState) -> CalendarUiState) {
         _uiState.update { current ->
             val changed = change(current)
-            val next = if (changed.selectedReminder != null &&
+            val selected = if (changed.selectedReminder != null &&
                 (changed.selectedDate != current.selectedDate || changed.panel != CalendarPanel.Closed ||
                     changed.selectedEventId != null || changed.draft != null || changed.pendingDeletion != null)
             ) changed.copy(selectedReminder = null) else changed
+            val next = if (selected.reopening != null && selected.reopening.item !== selected.selectedReminder) {
+                selected.copy(reopening = null)
+            } else selected
             if (next == current && kind != ScreenUpdate.REFRESH) current else next.copy(
                 screenRevision = current.screenRevision + 1,
                 navigationRevision = if (kind == ScreenUpdate.FEED) current.navigationRevision else current.screenRevision + 1,
@@ -1206,7 +1222,65 @@ class CalendarStore(
         return true
     }
 
+    // spec/app/calendar/reminderReopen.md, "The review holds one complete selection and one attempt"
+    internal fun startReopen(shown: CalendarUiState): Boolean {
+        val item = shown.selectedReminder ?: return false
+        if (uiState.value !== shown || shown.reopening != null || phoneOnly || !item.canReopen ||
+            shown.syncStatus.remindersIncomplete || shown.syncStatus.isSyncing || shown.reminders.none { it === item }
+        ) return false
+        val zone = zoneProvider()
+        val now = nowMs()
+        val original = item.dueAt(zone)
+        val due = if (original > now) original else ((now + 119_999L) / 60_000L) * 60_000L
+        val local = Instant.ofEpochMilli(due).atZone(zone)
+        if (due <= now || local.year !in 1970..9999 || zone.rules.getValidOffsets(local.toLocalDateTime()).size != 1 ||
+            (original > now && (local.toLocalDate() != item.dueDate || local.hour * 60 + local.minute != item.minute))
+        ) return false
+        updateScreen { it.copy(reopening = CalendarReopen(item, due, zone), statusBanner = null) }
+        return true
+    }
+
+    // spec/app/calendar/reminderReopen.md, "A cancelled review has no effect, and only the current answer can retire a sent review"
+    internal fun cancelReopen(shown: CalendarUiState): Boolean {
+        if (uiState.value !== shown || shown.reopening?.sending != false) return false
+        updateScreen { it.copy(reopening = null) }
+        return true
+    }
+
+    // spec/app/calendar/reminderReopen.md, "Confirm submits only the same reviewed reminder once"
+    internal suspend fun confirmReopen(shown: CalendarUiState): Boolean {
+        val review = shown.reopening ?: return false
+        if (uiState.value !== shown || review.sending || shown.selectedReminder !== review.item || phoneOnly) return false
+        if (zoneProvider() != review.zone || nowMs() >= review.dueAtMs) {
+            updateScreen { it.copy(reopening = null, statusBanner = "Review the reminder again to check the new time.") }
+            return false
+        }
+        val client = remoteSyncClient
+        val attempt = review.copy(sending = true)
+        updateScreen { it.copy(reopening = attempt) }
+        fun current() = client === remoteSyncClient && uiState.value.reopening === attempt
+        val accepted = try {
+            currentCoroutineContext().ensureActive()
+            client.reopenReminder(attempt).also { currentCoroutineContext().ensureActive() }
+        } catch (cancelled: CancellationException) {
+            if (current()) invalidateSnapshot()
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+        if (!current()) return false
+        if (zoneProvider() != review.zone) {
+            invalidateSnapshot()
+            return false
+        }
+        updateScreen { it.copy(statusBanner = if (accepted) "Reminder reopened without an alert."
+            else "Couldn’t confirm the change. Check Reminders before trying again.") }
+        syncRemoteSources()
+        return accepted && client === remoteSyncClient
+    }
+
     internal fun closeReminder(shown: CalendarUiState): Boolean {
+        if (shown.reopening != null) return false
         if (uiState.value !== shown || shown.selectedReminder == null) return false
         updateScreen { it.copy(selectedReminder = null) }
         return true
@@ -1890,6 +1964,13 @@ object CalendarContextBuilder {
         val selected = state.selectedEvent
         val dayEvents = CalendarDateMath.eventsOnDate(state.events, state.selectedDate, zone)
         return when {
+            state.reopening != null -> ForegroundContextSnapshot(
+                view = "calendar",
+                route = "alpha://calendar",
+                screen = "review",
+                summary = "Calendar",
+                sensitive = true,
+            )
             state.selectedReminder != null -> ForegroundContextSnapshot(
                 view = "calendar",
                 route = "alpha://calendar/reminder",

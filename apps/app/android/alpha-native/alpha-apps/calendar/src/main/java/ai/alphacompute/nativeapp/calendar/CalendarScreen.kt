@@ -98,9 +98,13 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -253,6 +257,9 @@ fun CalendarScreen(
     onOpenEvent: (String) -> Unit,
     onOpenReminder: (CalendarReminder) -> Unit,
     onCloseReminder: () -> Unit,
+    onStartReopen: (() -> Unit)?,
+    onCancelReopen: () -> Unit,
+    onConfirmReopen: () -> Unit,
     onCloseEventDetail: () -> Unit,
     onNewEvent: () -> Unit,
     onNewEventAtHour: (LocalDate, Int) -> Unit,
@@ -282,6 +289,14 @@ fun CalendarScreen(
     val draft = uiState.draft
     val selectedEvent = uiState.selectedEvent
     val pendingDelete = uiState.pendingDeletion?.takeIf { it.event == selectedEvent }
+
+    uiState.reopening?.let { review ->
+        SideEffect { onScreenRendered(false) }
+        if (onStartReopen != null && review.item === uiState.selectedReminder) {
+            CalendarReopenPage(palette, review, onCancelReopen, onConfirmReopen)
+        }
+        return
+    }
 
     if (draft?.approvalPending == true) {
         SideEffect { onScreenRendered(false) }
@@ -352,7 +367,10 @@ fun CalendarScreen(
     }
 
     uiState.selectedReminder?.let { reminder ->
-        CalendarReminderPage(palette, reminder, zone, today, nowMinutes, navigation, onCloseReminder)
+        CalendarReminderPage(
+            palette, reminder, zone, today, nowMinutes,
+            uiState.statusBanner, onDismissStatusBanner, onStartReopen, navigation, onCloseReminder,
+        )
         SideEffect { onScreenRendered(true) }
         return
     }
@@ -733,13 +751,11 @@ private fun OgCalendarStatusPill(
             text = message,
             fontSize = 14.sp,
             color = palette.foreground,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
         )
         IconButton(
             onClick = onDismiss,
-            modifier = Modifier.screenPlacement(navigation, panel, DISMISS_CALENDAR_STATUS_LABEL).size(36.dp),
+            modifier = Modifier.screenPlacement(navigation, panel, DISMISS_CALENDAR_STATUS_LABEL).size(48.dp),
         ) {
             Icon(
                 imageVector = Icons.Outlined.Close,
@@ -1708,6 +1724,9 @@ private fun CalendarReminderPage(
     zone: ZoneId,
     today: LocalDate,
     nowMinutes: Int,
+    statusBanner: String?,
+    onDismissStatus: () -> Unit,
+    onStartReopen: (() -> Unit)?,
     navigation: ScreenPlacements<CalendarPanel>,
     onBack: () -> Unit,
 ) {
@@ -1731,6 +1750,9 @@ private fun CalendarReminderPage(
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            statusBanner?.let { message ->
+                item { OgCalendarStatusPill(palette, message, navigation, CalendarPanel.Closed, onDismissStatus) }
+            }
             item {
                 Text(reminder.title, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = palette.foreground)
             }
@@ -1752,6 +1774,15 @@ private fun CalendarReminderPage(
                     Text("Repeats · $it", color = palette.secondary)
                 }
             }
+            if (reminder.canReopen && onStartReopen != null) {
+                item {
+                    Button(
+                        onClick = onStartReopen,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.pillActiveBg, contentColor = palette.pillActiveFg),
+                    ) { Text("Reopen reminder") }
+                }
+            }
             if (history.isNotEmpty()) {
                 item { Text("Completion history", fontWeight = FontWeight.SemiBold, color = palette.foreground) }
                 itemsIndexed(history) { _, row ->
@@ -1761,6 +1792,57 @@ private fun CalendarReminderPage(
                         if (row.skippedDates > 0) Text("Skipped dates · ${row.skippedDates}", color = palette.secondary)
                     }
                 }
+            }
+        }
+    }
+}
+
+// spec/app/calendar/reminderReopen.md, "Story: Review reopening the selected reminder without an alert"
+@Composable
+private fun CalendarReopenPage(
+    palette: OgCalendarPalette,
+    review: CalendarReopen,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val zone = review.zone
+    val stamp = remember(zone) { DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT) }
+    fun dateAndTime(ms: Long): String {
+        val time = Instant.ofEpochMilli(ms).atZone(zone)
+        val offset = time.offset.id.takeUnless { it == "Z" }.orEmpty()
+        return "${stamp.format(time)} (UTC$offset)"
+    }
+    val original = review.item.dueAt(zone)
+    Column(
+        modifier = Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding().navigationBarsPadding()
+            .semantics { paneTitle = "Reopen reminder" }
+            .verticalScroll(rememberScrollState())
+            .padding(start = 20.dp, top = 16.dp, end = 20.dp, bottom = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            "Reopen without an alert?",
+            modifier = Modifier.semantics { heading() },
+            fontSize = 24.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.foreground,
+        )
+        Text(review.item.title, color = palette.foreground, fontWeight = FontWeight.Medium)
+        Text("Phone time · ${zone.id}", color = palette.secondary)
+        review.item.completedAtMs?.let { Text("Completed ${dateAndTime(it)}", color = palette.secondary) }
+        if (original != review.dueAtMs) Text("Previously due ${dateAndTime(original)}", color = palette.secondary)
+        Text("Due ${dateAndTime(review.dueAtMs)}", color = palette.foreground)
+        Text("No alert", color = palette.foreground)
+        if (review.sending) {
+            Text("Saving…", modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = palette.foreground)
+        } else {
+            Button(
+                onClick = onConfirm,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.pillActiveBg, contentColor = palette.pillActiveFg),
+            ) { Text("Save without alert") }
+            TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Text("Cancel", color = palette.foreground)
             }
         }
     }

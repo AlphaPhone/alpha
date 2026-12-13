@@ -564,7 +564,8 @@
         "/api/status",
         "/api/auth/me",
         "/api/lifeops/calendar",
-        "/api/alpha/calendar/reminder-days"
+        "/api/alpha/calendar/reminder-days",
+        "/api/alpha/calendar/reopen-reminder"
       ],
       "allowedCloudRoutePrefixes": [
         "/api/v1/user",
