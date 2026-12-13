@@ -55,10 +55,17 @@ class WorkflowsAgentClient(
     val isLive: Boolean
         get() = probe.isConnected
 
+    // spec/app/workflows/approvals.md, "The agent's answer shows what it took: approved, denied, or not applied because the asking moved on"
+    private suspend fun completeReply(frame: BrokerRequestFrame, status: Int = 200) =
+        probe.request(frame)?.takeIf {
+            isLive && it.callId == frame.callId && it.isSuccess && it.status == status &&
+                it.errorMessage == null && it.bodyBytes == null
+        }?.bodyJson
+
     private suspend fun read(path: String): String? {
         if (!isLive) return null
         return try {
-            probe.request(BrokerRequestFrame(nextId("read"), "GET", path))?.takeIf { it.isSuccess }?.bodyJson
+            completeReply(BrokerRequestFrame(nextId("read"), "GET", path))
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -274,7 +281,12 @@ class WorkflowsAgentClient(
         return resp?.isSuccess == true && WorkflowsJsonCodec.confirmsTaskChange(resp.bodyJson, taskId, verb)
     }
 
-    suspend fun decideApproval(item: PendingApprovalItem, approved: Boolean, current: () -> Boolean): Boolean {
+    suspend fun decideApproval(
+        item: PendingApprovalItem,
+        approved: Boolean,
+        current: () -> Boolean,
+        onDispatch: () -> Unit,
+    ): Boolean {
         if (!isLive || approved && !item.supported || !current()) return false
         return when (item.source) {
             ApprovalSource.WORKFLOW_EXECUTION -> {
@@ -287,17 +299,18 @@ class WorkflowsAgentClient(
                     read(WorkflowsApiRoutes.executionApprovals(runId)), runId, workflowId, version,
                 ) ?: return false
                 if (item !in latest || !current()) return false
-                val resp = probe.request(
+                onDispatch()
+                val reply = completeReply(
                     BrokerRequestFrame(
                         callId = nextId("wf-dec"),
                         method = "POST",
                         path = WorkflowsApiRoutes.executionApprovalDecide(runId, nodeId, item.iteration),
                         bodyJson = WorkflowsJsonCodec.encodeWorkflowApprovalDecision(version, digest, approved),
                     ),
+                    status = 202,
                 ) ?: return false
-                if (!resp.isSuccess) return false
                 val answered = WorkflowsJsonCodec.parseExecutionApprovals(
-                    resp.bodyJson, runId, workflowId, version, if (approved) "approved" else "denied",
+                    reply, runId, workflowId, version, if (approved) "approved" else "denied",
                 ) ?: return false
                 answered.any { it.nodeId == nodeId && it.iteration == item.iteration && it.requestDigest == digest }
             }
@@ -305,7 +318,8 @@ class WorkflowsAgentClient(
                 val revision = item.revision ?: return false
                 val live = WorkflowsJsonCodec.parseAgentApprovals(read(WorkflowsApiRoutes.APPROVALS_PENDING)) ?: return false
                 if (item !in live || !current()) return false
-                val resp = probe.request(
+                onDispatch()
+                val reply = completeReply(
                     BrokerRequestFrame(
                         callId = nextId("ap-dec"),
                         method = "POST",
@@ -313,7 +327,7 @@ class WorkflowsAgentClient(
                         bodyJson = WorkflowsJsonCodec.encodeAgentApprovalResolve(revision, approved),
                     ),
                 ) ?: return false
-                resp.isSuccess && WorkflowsJsonCodec.confirmsAgentDecision(resp.bodyJson, item.id, approved)
+                WorkflowsJsonCodec.confirmsAgentDecision(reply, item.id, approved)
             }
         }
     }
