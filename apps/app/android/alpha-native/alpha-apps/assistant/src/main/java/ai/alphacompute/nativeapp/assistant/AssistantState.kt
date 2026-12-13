@@ -22,6 +22,7 @@ import org.json.JSONObject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 
@@ -634,12 +635,16 @@ class AssistantStore(
         val matches = expected.threads.filter { it.conversationId == page.conversationId }
         if (matches.size > 1) return false
         val thread = matches.singleOrNull() ?: page
-        if (matches.isEmpty()) {
-            persistence.saveThreadHeader(thread, ++epochClock)
-            persistence.replaceThreadTurns(thread.id, thread.turns)
+        val storage = persistence
+        val insertAt = if (matches.isEmpty()) epochClock + 1L else null
+        fun current() = persistence === storage && currentScreenState() === expected
+        try {
+            if (!storage.selectNoticeThread(thread, insertAt, ::current)) return false
+        } catch (_: Exception) {
+            return false
         }
-        if (currentScreenState() !== expected) return false
-        persistence.selectedThreadId = thread.id
+        if (!current()) return false
+        if (insertAt != null) epochClock = insertAt
         _uiState.value = expected.copy(
             threads = if (matches.isEmpty()) listOf(thread) + expected.threads else expected.threads,
             activeThreadId = thread.id,
@@ -1345,6 +1350,13 @@ object AssistantContextBuilder {
 object AssistantAgentOpenHandler {
     private const val ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
     private val notice = Regex("alpha://assistant/thread/($ID)(?:[?]messageId=($ID))?")
+
+    // spec/app/assistant/chats.md, "A hit opens its conversation around its message, and another conversation only while the turn and the composer are free"
+    internal suspend fun awaitNoticeComposer(store: AssistantStore, verified: VerifiedAgentOpen) {
+        if (verified.claimId != null || verified.ticket != 0 || verified.nonce != null || verified.payload != null) return
+        val conversation = notice.matchEntire(verified.uri)?.groupValues?.get(1) ?: return
+        store.uiState.first { it.canOpenNotice(conversation) }
+    }
 
     // spec/app/assistant/chats.md, "A hit opens its conversation around its message, and another conversation only while the turn and the composer are free"
     internal suspend fun open(
