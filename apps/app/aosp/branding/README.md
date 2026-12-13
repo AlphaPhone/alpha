@@ -7,7 +7,7 @@ Settings, SystemUI, the keyguard, navigation controllers, permissions or account
 
 | Surface | Reused authority | Alpha customization |
 | --- | --- | --- |
-| Boot animation | Existing Alpha SVG; pinned elizaOS/os brand-independent frame packer | Alpha blue field, white mark, short reveal |
+| Boot animation | Alpha emblem and Denton display font | White mark on Alpha blue, then Alpha Phone |
 | Lock/Home wallpaper | Existing Alpha launcher mark and palette; Android WallpaperManager | True-black wallpaper with no artwork ("Ink"); native clock and notifications remain |
 | Native Settings, Wi-Fi, screen security | Complete AOSP Settings activities and preference hierarchy | DeviceDefault/Material color roles and app label |
 | Shade and Quick Settings | Complete AOSP SystemUI controllers, tiles and notification layouts | Shared system palette and Alpha labels |
@@ -22,11 +22,10 @@ and truthful permission text are not relabeled as Alpha-owned services.
 
 ## Build and admission
 
-Boot-animation generation uses the hash-pinned shared OS packer recorded in `tools.lock.json`
-(pending alignment with the workspace `eliza.lock.json` pin when branding staging is ported into
-`apps/app/scripts/aosp.ts`). Legacy scripts referenced in earlier revisions (`scripts/generate-alpha-os-branding.ts`,
-`scripts/stage-alpha-os-branding.py`, `test/aosp-fresh-presets.test.py`) live under `legacy/` and are not
-invoked by `apps/app/scripts/aosp.ts` yet.
+The native Pixel suite stage runs `apps/app/scripts/AlphaBootAnimation.java` with the Android build JDK.
+It draws `packages/design-system/brand/mark.svg` and the bundled Denton display font into a stored ZIP,
+checks the archive, and records its SHA-256 in the suite manifest. The product makefile installs the same
+archive for light and dark boots. Confirm both target files match this digest before device qualification.
 
 Five explicit overlay packages use unique Alpha identities and a declared priority above
 the retained factory overlays. This avoids the duplicate package names used by factory

@@ -477,6 +477,21 @@ export function renderNativeSecureCameraOverlay(xml: string): string {
   return xml.replace(pattern, `$1${NATIVE_CAMERA_PACKAGE}$2`);
 }
 
+// spec/app/image/index.md, "The branding packet is staged only into a production Pixel 10a"
+function stageBootAnimation(repoRoot: string, suiteOut: string): string {
+  const zip = path.join(suiteOut, "branding/generated/bootanimation.zip");
+  mkdirSync(path.dirname(zip), { recursive: true });
+  const java = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, "bin/java") : "java";
+  execFileSync(java, [
+    "-Djava.awt.headless=true", path.join(repoRoot, "apps/app/scripts/AlphaBootAnimation.java"),
+    path.join(repoRoot, "packages/design-system/brand/mark.svg"),
+    path.join(repoRoot, "apps/app/android/alpha-native/alpha-apps/reminders/src/main/res/font/denton.ttf"),
+    zip,
+  ], { stdio: ["ignore", "ignore", "pipe"] });
+  execFileSync("unzip", ["-tqq", zip], { stdio: "pipe" });
+  return sha256File(zip);
+}
+
 /** Validates the canonical Alpha OLED wallpaper PNG and stages it as AlphaFrameworkOverlay's default_wallpaper drawable. */
 export function stageDefaultWallpaper(repoRoot: string, suiteOut: string): StagedDefaultWallpaper {
   const sourcePath = path.join(repoRoot, ALPHA_NEXT_WALLPAPER_SOURCE);
@@ -1263,6 +1278,7 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
   }
   writeFileSync(secureCameraOverlay, renderNativeSecureCameraOverlay(readFileSync(secureCameraOverlay, "utf8")));
   const wallpaper = stageDefaultWallpaper(options.repoRoot, suiteOut);
+  const bootAnimationSha256 = stageBootAnimation(options.repoRoot, suiteOut);
   copyTreeClean(path.join(options.repoRoot, "apps/app/aosp/launcher3"), path.join(suiteOut, "launcher3"));
   const partnerLayout = path.join(suiteOut, "launcher3/partner/res/xml/partner_default_layout.xml");
   if (existsSync(partnerLayout)) {
@@ -1318,6 +1334,7 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
     schemaVersion: 1,
     signerSha256,
     ...patches,
+    bootAnimationSha256,
     wallpaper: {
       source: ALPHA_NEXT_WALLPAPER_SOURCE,
       overlayDrawable: FRAMEWORK_DEFAULT_WALLPAPER_REL,

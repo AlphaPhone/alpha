@@ -597,6 +597,25 @@ describe("pixel-native-suite", () => {
     expect(repoOverlayWallpaper.equals(sourceWallpaper)).toBe(true);
     expect(result.wallpaperSha256).toBe(expectedWallpaperSha);
 
+    const branding = path.join(stagedDir, "alpha-next-suite/branding");
+    const boot = path.join(branding, "generated/bootanimation.zip");
+    const make = readFileSync(path.join(branding, "branding.mk"), "utf8");
+    for (const name of ["bootanimation.zip", "bootanimation-dark.zip"]) {
+      expect(make).toContain(`generated/bootanimation.zip:$(TARGET_COPY_OUT_PRODUCT)/media/${name}`);
+    }
+    execFileSync("python3", ["-I", "-B", "-c", [
+      "import sys, struct, zipfile",
+      "with zipfile.ZipFile(sys.argv[1]) as archive:",
+      "    assert all(item.compress_type == zipfile.ZIP_STORED for item in archive.infolist())",
+      "    assert archive.read('desc.txt').decode().splitlines() == ['1080 2424 30', 'p 1 0 part0 #0000FF', 'p 0 29 part1 #0000FF']",
+      "    for part, count in [('part0', 24), ('part1', 1)]:",
+      "        frames = [f'{part}/{i:04d}.png' for i in range(count)]",
+      "        assert frames == [name for name in archive.namelist() if name.startswith(part + '/') and name.endswith('.png')]",
+      "        assert archive.read(part + '/trim.txt').decode().splitlines() == ['800x480+140+972'] * count",
+      "        assert all(struct.unpack('>II', archive.read(name)[16:24]) == (800, 480) for name in frames)",
+      "    assert archive.read('part0/0000.png') != archive.read('part0/0023.png') == archive.read('part1/0000.png')",
+    ].join("\n"), boot]);
+
     const stagedDefaultPerms = readFileSync(
       path.join(stagedDir, "alpha-next-suite/native-suite/default-permissions-alpha-native-suite.xml"),
       "utf8",
@@ -618,6 +637,7 @@ describe("pixel-native-suite", () => {
       readonly provisionPrivappPatch: string;
       readonly cameraGesturePackage: string;
       readonly platformModules: readonly string[];
+      readonly bootAnimationSha256: string;
       readonly wallpaper: {
         readonly source: string;
         readonly overlayDrawable: string;
@@ -636,6 +656,7 @@ describe("pixel-native-suite", () => {
     expect(suiteManifest.provisionPrivappPatch).toBe("skipped");
     expect(suiteManifest.cameraGesturePackage).toBe(NATIVE_CAMERA_PACKAGE);
     expect(suiteManifest.platformModules).toEqual([...PIXEL_NATIVE_PLATFORM_MODULES]);
+    expect(suiteManifest.bootAnimationSha256).toBe(createHash("sha256").update(readFileSync(boot)).digest("hex"));
     expect(suiteManifest.wallpaper).toMatchObject({
       source: ALPHA_NEXT_WALLPAPER_SOURCE,
       overlayDrawable: FRAMEWORK_DEFAULT_WALLPAPER_REL,
