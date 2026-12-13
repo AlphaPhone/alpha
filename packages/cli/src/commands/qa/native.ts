@@ -1488,8 +1488,8 @@ const emptyTrash: Matches = ({ aboveDock, has }) =>
 const fileTools: Matches = ({ has }) => has("Filter files") && has("New folder") && has("Open a file") && has("Scan document");
 const filesHome: Matches = ({ has, fields }) => has("Files tools") && has("All files") && has("Internal storage")
   && fields.length === 0 && !has("Filter files") && !has("Close filter");
-const filesFilter = (query: string): Matches => ({ has, fields }) => fields.length === 1 && fields[0]?.text === query
-  && has("Close filter") && has("Clear filter") === (query !== "") && (query !== "" || has("Search files"));
+const filesFilter = (query: string): Matches => ({ has, field }) => field?.description === "Search files"
+  && field.text === query && has("Close filter") && has("Clear filter") === (query !== "");
 const signedOutInbox: Matches = ({ has, fields }) => fields.length === 0 && has("Inbox") && has("Sign in to Alpha")
   && has("Gmail reaches Alpha through your Alpha account.") && has("Sign in") && has("Try again");
 const emptyWallet: Matches = ({ has, fields }) => fields.length === 0 && has("Crypto") && has("Passes & Cards") && has("Refresh wallet")
@@ -1508,8 +1508,8 @@ const readyPhoto: Matches = ({ has, buttonEnabled }) => buttonEnabled("Take phot
   && !has("Dismiss detected code") && !has("No camera hardware detected on this device");
 const dualLensPhoto: Matches = (ui) => readyPhoto(ui) && ui.has("Switch camera");
 const photoTimer = (setting: string): Matches => (ui) => readyPhoto(ui) && ui.buttonEnabled("Timer: " + setting, setting) === true;
-const mapWith = (next: "Light map" | "Dark map", query = ""): Matches => ({ has, fields }) =>
-  fields.length === 1 && fields[0]?.text === query && has("Clear search") === (query !== "")
+const mapWith = (next: "Light map" | "Dark map", query = ""): Matches => ({ has, field }) =>
+  field?.description === "Search" && field.text === query && has("Clear search") === (query !== "")
   && has("Zoom in") && has("Zoom out") && has(next) && !has(next === "Dark map" ? "Light map" : "Dark map");
 
 const unlinked: Record<UnlinkedApp, Matches> = {

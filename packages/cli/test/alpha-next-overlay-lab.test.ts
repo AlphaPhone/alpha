@@ -1237,8 +1237,11 @@ test('live journeys distinguish missing Files access and the opposite map style 
   const filled = liveStep("files-tools", -3);
   const clear = liveNode("Clear filter") + liveNode("Close filter");
   expect(filled.after(files(liveNode("Orchid") + clear))).toBe(false);
-  expect(filled.after(files(liveField("", "Orchid") + clear))).toBe(true);
-  expect(liveStep("files-tools", -2).after(files(liveNode("Search files") + liveField("") + liveNode("Close filter")))).toBe(true);
+  expect(filled.after(files(liveField("", "Orchid") + clear))).toBe(false);
+  expect(filled.after(files(liveField("Search files", "Orchid") + clear))).toBe(true);
+  const cleared = liveStep("files-tools", -2);
+  expect(cleared.after(files(liveNode("Search files") + liveField("") + liveNode("Close filter")))).toBe(false);
+  expect(cleared.after(files(liveField("Search files") + liveNode("Close filter")))).toBe(true);
   const map = (next: string, search = "") => liveUi("ai.alphacompute.native.maps",
     liveField("Search", search) + liveNode("Zoom in") + liveNode("Zoom out") + liveNode(next));
   expect(initialBlocker("Maps", map("Dark map"))).toContain("light style");
