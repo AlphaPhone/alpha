@@ -3,12 +3,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import {
+  DECISION_MODEL_ENV_KEYS,
   DECISION_MODEL_TYPE,
   type DecisionModelClient,
   type DecisionParams,
   createCloudflareClefClient,
   createTypeSafeJevClient,
   estimateDecisionCostUsd,
+  formatDecisionModelStatus,
+  pickDecisionModelEnv,
   registerAlphaDecisionModels,
   resolveDecisionModelConfig,
   validateDecisionParams,
@@ -71,6 +74,78 @@ describe("decision-models wire contract and Alpha plugin integration", () => {
     if (jev?.kind === "typesafe-jev") {
       expect(jev.config.allowBetaImages).toBe(true);
     }
+
+    const withParityAliases = resolveDecisionModelConfig({
+      CLOUDFLARE_ACCOUNT_ID: "acct-alias",
+      CLOUDFLARE_AUTH_TOKEN: "tok-alias",
+      CLOUDFLARE_CLEF_MODEL: "clef-omni",
+      CLOUDFLARE_AI_BASE_URL: "https://gateway.example.test/ai",
+      DECISION_MODEL_TIMEOUT_MS: "2200",
+      ALPHA_DECISION_TIMEOUT_MS: "4500",
+    });
+    expect(withParityAliases?.kind).toBe("cloudflare-clef");
+    if (withParityAliases?.kind === "cloudflare-clef") {
+      expect(withParityAliases.config.model).toBe("clef-omni");
+      expect(withParityAliases.config.baseUrl).toBe("https://gateway.example.test/ai");
+      expect(withParityAliases.config.timeoutMs).toBe(2200);
+    }
+
+    const picked = pickDecisionModelEnv({
+      CLOUDFLARE_ACCOUNT_ID: "acct-1",
+      CLOUDFLARE_API_TOKEN: "tok-1",
+      DECISION_MODEL_TIMEOUT_MS: "900",
+      UNRELATED_SECRET: "must-not-be-picked",
+    });
+    expect(picked).toEqual({
+      CLOUDFLARE_ACCOUNT_ID: "acct-1",
+      CLOUDFLARE_API_TOKEN: "tok-1",
+      DECISION_MODEL_TIMEOUT_MS: "900",
+    });
+    expect(DECISION_MODEL_ENV_KEYS).toContain("DECISION_MODEL_TIMEOUT_MS");
+    expect(DECISION_MODEL_ENV_KEYS).toContain("CLOUDFLARE_AI_GATEWAY_URL");
+  });
+
+  it("logs concise decision model startup status without leaking tokens or account IDs", () => {
+    const logs: string[] = [];
+    const registered: string[] = [];
+    const runtime = {
+      registerModel: (modelType: string) => {
+        registered.push(modelType);
+      },
+      logger: {
+        info: (message: string) => {
+          logs.push(message);
+        },
+      },
+    };
+
+    expect(registerAlphaDecisionModels(runtime, { environment: {} })).toBe(false);
+    expect(logs).toEqual(["decisionModel: disabled"]);
+
+    const secretToken = "cf_secret_token_never_log_me";
+    const secretAccount = "acct_secret_id_never_log_me";
+    expect(
+      registerAlphaDecisionModels(runtime, {
+        environment: {
+          ALPHA_DECISION_PROVIDER: "cloudflare",
+          CLOUDFLARE_ACCOUNT_ID: secretAccount,
+          CLOUDFLARE_API_TOKEN: secretToken,
+          CLOUDFLARE_AI_GATEWAY_URL: "https://gateway.secret.test/v1",
+        },
+      }),
+    ).toBe(true);
+    expect(registered).toEqual([DECISION_MODEL_TYPE]);
+    expect(logs[1]).toBe("decisionModel: enabled(cloudflare/clef-2)");
+    expect(logs.join("\n")).not.toContain(secretToken);
+    expect(logs.join("\n")).not.toContain(secretAccount);
+    expect(logs.join("\n")).not.toContain("gateway.secret.test");
+    expect(
+      formatDecisionModelStatus({
+        provider: "typesafe-ai",
+        model: "jev-latest",
+        decide: () => Promise.reject(new Error("unused")),
+      }),
+    ).toBe("decisionModel: enabled(typesafe/jev-latest)");
   });
 
   it("enforces strict Clef 2 and Jev input validation bounds", () => {

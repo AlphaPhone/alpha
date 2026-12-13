@@ -393,6 +393,57 @@ export function createTypeSafeJevClient(config: TypeSafeJevConfig): DecisionMode
   };
 }
 
+export const DECISION_MODEL_SECRET_ENV_KEYS = [
+  "CLOUDFLARE_ACCOUNT_ID",
+  "CLOUDFLARE_API_TOKEN",
+  "CLOUDFLARE_AUTH_TOKEN",
+  "TYPESAFE_API_KEY",
+  "JEV_API_KEY",
+] as const;
+
+export const DECISION_MODEL_CONFIG_ENV_KEYS = [
+  "ALPHA_DECISION_PROVIDER",
+  "ALPHA_DECISION_MODEL",
+  "CLOUDFLARE_CLEF_MODEL",
+  "DECISION_MODEL_TIMEOUT_MS",
+  "ALPHA_DECISION_TIMEOUT_MS",
+  "CLOUDFLARE_AI_GATEWAY_URL",
+  "CLOUDFLARE_API_BASE_URL",
+  "CLOUDFLARE_AI_BASE_URL",
+  "TYPESAFE_API_BASE_URL",
+  "TYPESAFE_BASE_URL",
+  "TYPESAFE_JEV_MODEL",
+  "TYPESAFE_ALLOW_BETA_IMAGES",
+] as const;
+
+export const DECISION_MODEL_ENV_KEYS = [
+  ...DECISION_MODEL_CONFIG_ENV_KEYS,
+  ...DECISION_MODEL_SECRET_ENV_KEYS,
+] as const;
+
+export function pickDecisionModelEnv(
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+): Record<string, string> {
+  const picked: Record<string, string> = {};
+  for (const key of DECISION_MODEL_ENV_KEYS) {
+    const value = environment[key];
+    if (typeof value === "string" && value.trim().length > 0) {
+      picked[key] = value;
+    }
+  }
+  return picked;
+}
+
+export function formatDecisionModelStatus(client: DecisionModelClient | undefined): string {
+  if (client === undefined) return "decisionModel: disabled";
+  const providerLabel = client.provider === "cloudflare-workers-ai"
+    ? "cloudflare"
+    : client.provider === "typesafe-ai"
+      ? "typesafe"
+      : client.provider;
+  return `decisionModel: enabled(${providerLabel}/${client.model})`;
+}
+
 export type ResolvedDecisionConfig =
   | { readonly kind: "cloudflare-clef"; readonly config: CloudflareClefConfig }
   | { readonly kind: "typesafe-jev"; readonly config: TypeSafeJevConfig };
@@ -403,15 +454,21 @@ export function resolveDecisionModelConfig(
   const requested = (environment.ALPHA_DECISION_PROVIDER ?? "").trim().toLowerCase();
   if (requested === "off" || requested === "disabled" || requested === "none") return undefined;
 
-  const timeoutParsed = Number(environment.ALPHA_DECISION_TIMEOUT_MS);
+  const rawTimeout = (environment.DECISION_MODEL_TIMEOUT_MS ?? environment.ALPHA_DECISION_TIMEOUT_MS ?? "").trim();
+  const timeoutParsed = rawTimeout.length > 0 ? Number(rawTimeout) : Number.NaN;
   const timeoutMs = Number.isFinite(timeoutParsed) && timeoutParsed > 0 ? timeoutParsed : DEFAULT_DECISION_TIMEOUT_MS;
 
   const cfAccount = (environment.CLOUDFLARE_ACCOUNT_ID ?? "").trim();
-  const cfToken = (environment.CLOUDFLARE_API_TOKEN ?? "").trim();
-  const cfBaseUrl = (environment.CLOUDFLARE_AI_GATEWAY_URL ?? environment.CLOUDFLARE_API_BASE_URL ?? "").trim() || undefined;
+  const cfToken = (environment.CLOUDFLARE_API_TOKEN ?? environment.CLOUDFLARE_AUTH_TOKEN ?? "").trim();
+  const cfBaseUrl = (
+    environment.CLOUDFLARE_AI_GATEWAY_URL
+    ?? environment.CLOUDFLARE_API_BASE_URL
+    ?? environment.CLOUDFLARE_AI_BASE_URL
+    ?? ""
+  ).trim() || undefined;
 
   const jevKey = (environment.TYPESAFE_API_KEY ?? environment.JEV_API_KEY ?? "").trim();
-  const jevBaseUrl = (environment.TYPESAFE_API_BASE_URL ?? "").trim() || undefined;
+  const jevBaseUrl = (environment.TYPESAFE_API_BASE_URL ?? environment.TYPESAFE_BASE_URL ?? "").trim() || undefined;
   const jevModel = (environment.TYPESAFE_JEV_MODEL ?? "").trim() || undefined;
   const allowBetaImages = (environment.TYPESAFE_ALLOW_BETA_IMAGES ?? "").trim().toLowerCase() === "true";
 
@@ -423,7 +480,7 @@ export function resolveDecisionModelConfig(
     };
   }
 
-  const explicitModel = (environment.ALPHA_DECISION_MODEL ?? "").trim().toLowerCase();
+  const explicitModel = (environment.ALPHA_DECISION_MODEL ?? environment.CLOUDFLARE_CLEF_MODEL ?? "").trim().toLowerCase();
   const clefModelFromEnv: ClefModelSelector =
     explicitModel === "clef-flash" || explicitModel === "clef-omni" ? explicitModel : "clef-2";
 
@@ -473,6 +530,9 @@ interface RegisterableDecisionRuntime {
     priority?: number,
     metadata?: Record<string, unknown>,
   ) => void;
+  logger?: {
+    info?: (message: string) => void;
+  };
 }
 
 /**
@@ -485,12 +545,25 @@ export function registerAlphaDecisionModels(
     readonly environment?: Readonly<Record<string, string | undefined>>;
     readonly client?: DecisionModelClient;
     readonly priority?: number;
+    readonly log?: (message: string) => void;
   } = {},
 ): boolean {
   const target = runtime as RegisterableDecisionRuntime | undefined;
+  const emitStatus = (line: string): void => {
+    if (typeof options.log === "function") {
+      options.log(line);
+      return;
+    }
+    if (typeof target?.logger?.info === "function") {
+      target.logger.info(line);
+    }
+  };
   if (typeof target?.registerModel !== "function") return false;
   const client = options.client ?? createDecisionModelFromEnv(options.environment ?? {});
-  if (client === undefined) return false;
+  if (client === undefined) {
+    emitStatus(formatDecisionModelStatus(undefined));
+    return false;
+  }
 
   const priority = options.priority ?? 10;
   target.registerModel(
@@ -515,5 +588,6 @@ export function registerAlphaDecisionModels(
       provider: client.provider,
     },
   );
+  emitStatus(formatDecisionModelStatus(client));
   return true;
 }

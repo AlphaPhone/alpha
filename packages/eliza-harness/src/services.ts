@@ -638,10 +638,48 @@ export const characterOf = (email: string) => ({ name: "Alpha", system: `You are
  * the phone, and the views the phone declares, so the agent can show its apps; `persist` keeps its conversations in `state`.
  * `network` is a module Node imports first, which routes a provider's hosts to its local fake (`slackNetwork`).
  */
+export const DECISION_CHILD_ENV_KEYS = [
+  "ALPHA_DECISION_PROVIDER",
+  "ALPHA_DECISION_MODEL",
+  "CLOUDFLARE_CLEF_MODEL",
+  "DECISION_MODEL_TIMEOUT_MS",
+  "ALPHA_DECISION_TIMEOUT_MS",
+  "CLOUDFLARE_ACCOUNT_ID",
+  "CLOUDFLARE_API_TOKEN",
+  "CLOUDFLARE_AUTH_TOKEN",
+  "CLOUDFLARE_AI_GATEWAY_URL",
+  "CLOUDFLARE_API_BASE_URL",
+  "CLOUDFLARE_AI_BASE_URL",
+  "TYPESAFE_API_KEY",
+  "JEV_API_KEY",
+  "TYPESAFE_API_BASE_URL",
+  "TYPESAFE_BASE_URL",
+  "TYPESAFE_JEV_MODEL",
+  "TYPESAFE_ALLOW_BETA_IMAGES",
+] as const;
+
 export interface DevAgentOptions {
   /** Only opt in when the active agent pack explicitly bundles `@elizaos/plugin-trajectory-logger`. Defaults to false so `ALPHA_DEV_TRAJECTORIES=1` never breaks agent boot. */
   readonly includeTrajectoryPlugin?: boolean;
   readonly decisionProvider?: string;
+  readonly decisionEnv?: Readonly<Record<string, string | undefined>>;
+}
+
+export function collectDecisionChildEnv(
+  sourceEnv: Readonly<Record<string, string | undefined>> = process.env,
+  devOptions?: DevAgentOptions,
+): Record<string, string> {
+  const collected: Record<string, string> = {};
+  for (const key of DECISION_CHILD_ENV_KEYS) {
+    const raw = devOptions?.decisionEnv?.[key] ?? sourceEnv[key];
+    if (typeof raw === "string" && raw.trim().length > 0) {
+      collected[key] = raw;
+    }
+  }
+  if (devOptions?.decisionProvider !== undefined && devOptions.decisionProvider.trim().length > 0) {
+    collected.ALPHA_DECISION_PROVIDER = devOptions.decisionProvider;
+  }
+  return collected;
 }
 
 export async function startAgent(state: string, cloud: Cloud, key: DeviceKey, character: { name: string; system: string },
@@ -655,6 +693,7 @@ export async function startAgent(state: string, cloud: Cloud, key: DeviceKey, ch
     pack.policy as Record<string, unknown>,
     devOptions?.includeTrajectoryPlugin === true,
   );
+  const decisionChildEnv = collectDecisionChildEnv(process.env, devOptions);
   const envAdditions: Record<string, string> = {
     ...(browserNotesSpeech === undefined ? {} : { ALPHA_BROWSER_NOTES_SPEECH_SOCKET: browserNotesSpeech }),
     ...(devOptions?.decisionProvider === undefined ? {} : { ALPHA_DECISION_PROVIDER: devOptions.decisionProvider }),
@@ -681,6 +720,7 @@ export async function startAgent(state: string, cloud: Cloud, key: DeviceKey, ch
       TMPDIR: home,
       TZ: timeZone ?? "UTC",
       NODE_EXTRA_CA_CERTS: cloud.caFile,
+      ...decisionChildEnv,
       ...(key.mailBroker === undefined ? {} : {
         ELIZA_MANAGED_GMAIL_READ_BROKER: key.mailBroker.url,
         ELIZA_MANAGED_GMAIL_READ_BROKER_TOKEN: key.mailBroker.token,
@@ -714,7 +754,12 @@ const owner = { email: "owner@alpha.test", credits: 50_000_000 };
  * The agent runs in the owner's time zone, the dev server's own, as the phone's does (its launch and its process
  * clock), so "6 PM" is the owner's 6 PM; the journeys' agents keep UTC.
  */
-export async function startEliza(keep?: string, real?: RealModel, speech?: SpeechConfig) {
+export async function startEliza(
+  keep?: string,
+  real?: RealModel,
+  speech?: SpeechConfig,
+  devOptions?: DevAgentOptions,
+) {
   const { character } = await builtPack();
   const state = keep === undefined ? scratch() : owned(path.join(keep, "harness"));
   let cloud: Cloud | undefined;
@@ -724,7 +769,7 @@ export async function startEliza(keep?: string, real?: RealModel, speech?: Speec
     if (key === undefined) throw new Error(`missing device key for ${owner.email}`);
     const socket = process.env.ALPHA_LOCAL_SPEECH_SOCKET;
     const browserNotesSpeech = socket === undefined || !path.isAbsolute(socket) ? undefined : socket;
-    const agent = await startAgent(keep ?? state, cloud, key, character, keep !== undefined, browserNotesSpeech, Intl.DateTimeFormat().resolvedOptions().timeZone);
+    const agent = await startAgent(keep ?? state, cloud, key, character, keep !== undefined, browserNotesSpeech, Intl.DateTimeFormat().resolvedOptions().timeZone, undefined, devOptions);
     const activeCloud = cloud;
     const trajectoriesEnabled = isDevTrajectoriesEnabled(process.env);
     return {

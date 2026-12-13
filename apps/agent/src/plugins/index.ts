@@ -16,9 +16,11 @@ import {
   type DecisionImage, type DecisionImageMediaType, type DecisionJsonValue, type DecisionModelClient,
   type DecisionNoulQuestion, type DecisionParams, type DecisionProviderName, type DecisionQuestion,
   type DecisionResult, type DecisionScoreQuestion, type ResolvedDecisionConfig, type TypeSafeJevConfig,
+  DECISION_MODEL_CONFIG_ENV_KEYS, DECISION_MODEL_ENV_KEYS, DECISION_MODEL_SECRET_ENV_KEYS,
   DECISION_MODEL_TYPE, DECISION_PRICING_USD_PER_1M_INPUT, createCloudflareClefClient,
   createDecisionModelFromEnv, createTypeSafeJevClient, estimateDecisionCostUsd,
-  registerAlphaDecisionModels, resolveDecisionModelConfig, validateDecisionParams,
+  formatDecisionModelStatus, pickDecisionModelEnv, registerAlphaDecisionModels,
+  resolveDecisionModelConfig, validateDecisionParams,
 } from "./decision-models.ts";
 import { driveReviewRoute } from "./drive-review.vibe";
 import { type CloudAccount, importLegacyStoreForRuntime, type LegacyStoreOpener, parseEarlierOwner } from "./legacy-import.ts";
@@ -203,7 +205,11 @@ export function alphaAppsModuleWith(options: {
   readonly configurePlannerProfile?: (runtime: AgentRuntimeLike, profile: AlphaPlannerProfile) => void;
 } = {}): ModuleFactory<never> {
   return (context: ModuleContext) => {
-    const environment = context.launch.environment;
+    const processDecisionEnv = pickDecisionModelEnv(process.env);
+    const launchEnv = context.launch.environment;
+    const environment = Object.keys(processDecisionEnv).length === 0
+      ? launchEnv
+      : { ...processDecisionEnv, ...launchEnv };
     const launch = context.launch as { readonly model?: { readonly backend?: string } } | undefined;
     const { plugin } = createAlphaAppsPlugin({
       stateDirectory: context.stateDirectory,
@@ -213,8 +219,8 @@ export function alphaAppsModuleWith(options: {
       environment,
       configurePlannerProfile: options.configurePlannerProfile,
       earlierImport: {
-        legacyStoreDir: environment?.ALPHA_LEGACY_STORE_DIR,
-        owner: parseEarlierOwner(environment?.ALPHA_LEGACY_OWNER),
+        legacyStoreDir: launchEnv?.ALPHA_LEGACY_STORE_DIR,
+        owner: parseEarlierOwner(launchEnv?.ALPHA_LEGACY_OWNER),
         account: context.launch.account,
         conversationWorldId: context.conversationOwner?.world,
         openLegacyStore: options.openLegacyStore,
@@ -240,9 +246,11 @@ export {
   type DecisionImage, type DecisionImageMediaType, type DecisionJsonValue, type DecisionModelClient,
   type DecisionNoulQuestion, type DecisionParams, type DecisionProviderName, type DecisionQuestion,
   type DecisionResult, type DecisionScoreQuestion, type ResolvedDecisionConfig, type TypeSafeJevConfig,
+  DECISION_MODEL_CONFIG_ENV_KEYS, DECISION_MODEL_ENV_KEYS, DECISION_MODEL_SECRET_ENV_KEYS,
   DECISION_MODEL_TYPE, DECISION_PRICING_USD_PER_1M_INPUT, createCloudflareClefClient,
   createDecisionModelFromEnv, createTypeSafeJevClient, estimateDecisionCostUsd,
-  registerAlphaDecisionModels, resolveDecisionModelConfig, validateDecisionParams,
+  formatDecisionModelStatus, pickDecisionModelEnv, registerAlphaDecisionModels,
+  resolveDecisionModelConfig, validateDecisionParams,
 };
 export { AlphaLocalPiiController, LOCAL_PII_ENABLED_SETTING, LOCAL_PII_ROUTE_PATH, PII_ENTITY_RECOGNIZER_SERVICE_NAME } from "./local-pii.ts";
 export {

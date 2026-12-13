@@ -120,6 +120,7 @@ export {
   withDevTrajectoryPolicy,
 } from "./dev-trajectories.ts";
 export {
+  DECISION_CHILD_ENV_KEYS,
   type Agent,
   type Cloud,
   type DevAgentOptions,
@@ -129,6 +130,7 @@ export {
   type Reply,
   type SpeechConfig,
   characterOf,
+  collectDecisionChildEnv,
   said,
   scratch,
   startAgent,

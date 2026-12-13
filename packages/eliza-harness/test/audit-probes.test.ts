@@ -17,6 +17,7 @@ import {
   withDevTrajectoryPolicy,
 } from "../src/dev-trajectories.ts";
 import { startProvider } from "../src/providers/provider-routes.ts";
+import { DECISION_CHILD_ENV_KEYS, collectDecisionChildEnv } from "../src/services.ts";
 
 const tempDirs: string[] = [];
 
@@ -360,5 +361,37 @@ describe("Probes A-F raw-input audit harness", () => {
       await new Promise<void>((done) => agentServer.close(() => done()));
       await provider.stop();
     }
+  });
+
+  it("collects only whitelisted decision env vars for child process spawning without leaking unrelated keys", () => {
+    expect(collectDecisionChildEnv({})).toEqual({});
+    const collected = collectDecisionChildEnv(
+      {
+        CLOUDFLARE_ACCOUNT_ID: "acct-env",
+        CLOUDFLARE_API_TOKEN: "tok-env",
+        CLOUDFLARE_AI_GATEWAY_URL: "https://gateway.example.test/run",
+        DECISION_MODEL_TIMEOUT_MS: "1800",
+        UNRELATED_KEY: "ignore-me",
+        BLANK_KEY: "   ",
+      },
+      {
+        decisionProvider: "clef-2",
+        decisionEnv: {
+          ALPHA_DECISION_MODEL: "clef-flash",
+          CLOUDFLARE_API_TOKEN: "tok-override",
+        },
+      },
+    );
+    expect(collected).toEqual({
+      ALPHA_DECISION_PROVIDER: "clef-2",
+      ALPHA_DECISION_MODEL: "clef-flash",
+      CLOUDFLARE_ACCOUNT_ID: "acct-env",
+      CLOUDFLARE_API_TOKEN: "tok-override",
+      CLOUDFLARE_AI_GATEWAY_URL: "https://gateway.example.test/run",
+      DECISION_MODEL_TIMEOUT_MS: "1800",
+    });
+    expect("UNRELATED_KEY" in collected).toBe(false);
+    expect(DECISION_CHILD_ENV_KEYS).toContain("TYPESAFE_API_KEY");
+    expect(DECISION_CHILD_ENV_KEYS).toContain("CLOUDFLARE_API_BASE_URL");
   });
 });
