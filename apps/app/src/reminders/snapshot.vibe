@@ -2,9 +2,9 @@
 import type { RemindersSnapshot } from "@repo/launcher-records"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { fromAreas } from "../home/cards.vibe"
-import { dueInstantMs } from "./recurrence.ts"
+import { dueSortInstantMs } from "./recurrence.ts"
 import { RemindersShelf } from "./shelf.vibe"
-import { isItemOverdue } from "./store.ts"
+import { itemEntryOf } from "./store.ts"
 
 /** The on-device copy of the resident reminder document. */
 export const snapshotKey = "alpha.reminders.snapshot@1"
@@ -14,10 +14,9 @@ export const numbersKey = "alpha.reminders.numbers@1"
 export function pushToHomeAgenda(snapshot: RemindersSnapshot, hiddenIds: ReadonlySet<string>, nowMs: number): void {
   const dated = snapshot.items
     .filter((item) => !hiddenIds.has(item.id) && item.dueDate !== null)
-    .map((item) => ({
-      due: dueInstantMs(item.dueDate, item.dueMinute) ?? nowMs,
-      overdue: isItemOverdue(item, nowMs),
-      done: item.completed,
+    .map((item, at) => ({
+      due: dueSortInstantMs(item.dueDate, item.dueMinute) ?? nowMs,
+      entry: itemEntryOf(item, { id: at + 1, listId: 1, nowMs }),
       title: item.title,
     }))
   fromAreas.reminders(dated)
