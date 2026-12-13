@@ -628,15 +628,6 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         ) {
             return
         }
-        if (parsed.openInNewTab) {
-            val active = store.uiState.value.activeTab
-            if (active != null && active.isBlank && !active.isPrivate) {
-                store.navigateActiveTab(targetUrl)
-            } else {
-                store.openUrlInNewTab(targetUrl, isPrivate = false)
-            }
-        } else {
-            store.navigateActiveTab(targetUrl)
-        }
+        store.openIncomingUrl(targetUrl, allowCurrentPage = !parsed.openInNewTab)
     }
 }

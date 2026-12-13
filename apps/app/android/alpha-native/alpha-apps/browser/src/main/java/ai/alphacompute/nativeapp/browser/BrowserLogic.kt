@@ -71,6 +71,9 @@ data class BrowserTab(
     val isBlank: Boolean
         get() = url.isBlank()
 
+    internal val hasUnfinishedSearch: Boolean
+        get() = pendingSearch != null || (!committed && (lastCommand?.action as? BrowserNavAction.LoadUrl)?.search != null)
+
     val stopped: Boolean
         get() = lastCommand?.action == BrowserNavAction.Stop
 
@@ -275,8 +278,7 @@ class BrowserStore(
         val saved = savedTabs ?: return null
         val owner = ownerSession.value
         if ((draftOwner != null && draftOwner !== owner) || state.clearing || tab.isPrivate ||
-            tab.pageTextSensitive || tab.pendingSearch != null ||
-            (!tab.committed && (tab.lastCommand?.action as? BrowserNavAction.LoadUrl)?.search != null) ||
+            tab.pageTextSensitive || tab.hasUnfinishedSearch ||
             (!tab.isBlank && BrowserUrlEngine.isSensitivePageUrl(tab.url))
         ) return null
         val selected = saved.singleOrNull { it.id == tab.id }
@@ -519,6 +521,16 @@ class BrowserStore(
         return true
     }
 
+    // spec/app/browser/index.md, "Story: Open, pick and close tabs"
+    internal fun openIncomingUrl(rawUrl: String, allowCurrentPage: Boolean): Boolean {
+        val state = uiState.value
+        val tab = state.activeTab
+        val reusable = tab != null && !tab.isPrivate && (tab.isBlank || allowCurrentPage) &&
+            state.activeSheet == BrowserSheet.NONE && !state.isEditingOmnibox && !state.findState.active &&
+            tab.homeQuery.isEmpty() && !tab.hasUnfinishedSearch
+        return if (reusable) navigateActiveTab(rawUrl) else openUrlInNewTab(rawUrl) != null
+    }
+
     fun openUrlInNewTab(rawUrl: String, isPrivate: Boolean = false): String? {
         val safeUrl = BrowserUrlEngine.sanitizeWebUrl(rawUrl) ?: return null
         val tabId = openNewTab(isPrivate = isPrivate) ?: return null
@@ -555,10 +567,8 @@ class BrowserStore(
         val state = _uiState.value
         if (tabId == state.activeTabId) return null
         val tab = state.tabs.firstOrNull { it.id == tabId } ?: return null
-        val pending = tab.pendingSearch != null ||
-            (!tab.committed && (tab.lastCommand?.action as? BrowserNavAction.LoadUrl)?.search != null)
         val next = when {
-            pending || BrowserUrlEngine.isAlphaAppLinkCallback(tab.url) ->
+            tab.hasUnfinishedSearch || BrowserUrlEngine.isAlphaAppLinkCallback(tab.url) ->
                 BrowserTab(id = tab.id, isPrivate = tab.isPrivate, navigationGeneration = tab.navigationGeneration + 1)
             tab.isBlank -> tab
             else -> {
@@ -1323,8 +1333,7 @@ class BrowserStore(
         val normal = state.tabs
             .filterNot { it.isPrivate }
             .mapIndexed { index, tab ->
-                val pending = tab.pendingSearch != null ||
-                    (!tab.committed && (tab.lastCommand?.action as? BrowserNavAction.LoadUrl)?.search != null)
+                val pending = tab.hasUnfinishedSearch
                 val callback = BrowserUrlEngine.isAlphaAppLinkCallback(tab.url)
                 val previous = if (pending) saved.firstOrNull { it.id == tab.id && !BrowserUrlEngine.isAlphaAppLinkCallback(it.url) } else null
                 PersistedTabEntry(
@@ -1571,14 +1580,11 @@ object BrowserAgentOpenHandler {
             }
             "open", "go", null -> {
                 if (!rawUrl.isNullOrBlank()) {
-                    val state = store.uiState.value
-                    val reuse = existingWindow && state.activeTab?.isPrivate == false &&
-                        state.activeSheet == BrowserSheet.NONE && !state.isEditingOmnibox && !state.findState.active &&
-                        state.activeTab?.homeQuery?.isEmpty() == true &&
-                        state.activeTab?.pendingSearch == null && target.payloadJson?.let { json ->
-                            runCatching { JSONObject(json).opt("newTab") == false }.getOrDefault(false)
-                        } == true
-                    val ok = if (reuse) store.navigateActiveTab(rawUrl) else store.openUrlInNewTab(rawUrl) != null
+                    val reuse = existingWindow && target.payloadJson?.let { json ->
+                        runCatching { JSONObject(json).opt("newTab") == false }.getOrDefault(false)
+                    } == true
+                    val ok = if (reuse) store.openIncomingUrl(rawUrl, allowCurrentPage = true)
+                        else store.openUrlInNewTab(rawUrl) != null
                     if (ok) {
                         val safe = BrowserUrlEngine.sanitizeWebUrl(rawUrl).orEmpty()
                         verified.reply(true, """{"view":"browser","url":"${BinderJsonCodec.escape(safe)}"}""", null)

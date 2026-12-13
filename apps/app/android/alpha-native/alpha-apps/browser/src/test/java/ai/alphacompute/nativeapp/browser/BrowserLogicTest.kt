@@ -165,9 +165,14 @@ class BrowserLogicTest {
         }
         for (source in listOf(db, unread)) {
             val next = createStore(source, sessions = sessions)
+            val initial = next.uiState.value
             next.enter(true, pending) { error("Replayed the launch") }
-            assertFalse(next.uiState.value.isEditingOmnibox)
-            assertFalse(next.uiState.value.activeTabId == id)
+            // A replacement can still be selected on disk. It must never inherit the old editor.
+            assertTrue(initial === next.uiState.value)
+            assertEquals(source === db, initial.activeTabId == id)
+            assertFalse(initial.isEditingOmnibox)
+            assertEquals("", initial.omniboxText)
+            assertEquals("", initial.activeTab?.homeQuery)
         }
         assertNotNull(first.openNewTab(isPrivate = true, editAddress = true))
         assertNull(first.forRecreation())
@@ -460,9 +465,65 @@ class BrowserLogicTest {
         assertEquals(before, store.uiState.value.tabs)
     }
 
+    // spec/app/browser/index.md, "Story: Open, pick and close tabs"
+    @Test
+    fun incomingLinksAndApprovedOpensLeaveAnUnsubmittedSearchOnItsOwnTab() {
+        val destination = "https://example.org/next"
+        for (source in listOf("view", "web-search", "approved")) {
+            val store = createStore()
+            val id = store.uiState.value.activeTabId
+            store.updateHomeQuery(id, "not submitted")
+            val original = requireNotNull(store.uiState.value.activeTab)
+            val target = if (source == "approved") {
+                val intent = VerifiedAgentOpen(
+                    uri = "alpha://browser/open?url=https%3A%2F%2Fexample.org%2Fnext",
+                    claimId = "open", ticket = 1, nonce = "nonce", payload = """{"newTab":false}""",
+                )
+                assertTrue(BrowserAgentOpenHandler.apply(store, intent, existingWindow = true))
+                destination
+            } else {
+                val parsed = requireNotNull(if (source == "view") {
+                    BrowserIntentParser.parse(BrowserIntentParser.ACTION_VIEW, destination, null)
+                } else {
+                    BrowserIntentParser.parse(BrowserIntentParser.ACTION_WEB_SEARCH, null, "other search")
+                })
+                val url = requireNotNull(parsed.url)
+                assertTrue(store.openIncomingUrl(url, allowCurrentPage = !parsed.openInNewTab))
+                url
+            }
+            val next = store.uiState.value
+            assertEquals(2, next.tabs.size)
+            assertEquals(target, next.activeTab?.url)
+            assertFalse(store.submitAddress(id, "not submitted"))
+            store.selectTab(id)
+            assertEquals(original, store.uiState.value.activeTab)
+            assertTrue(store.uiState.value.history.isEmpty())
+        }
+    }
+
+    // spec/app/browser/index.md, "Story: Open, pick and close tabs"
+    @Test
+    fun externalLaunchReusesOnlyAnIdleNormalBlankTab() {
+        val store = createStore()
+        val first = store.uiState.value.activeTabId
+        val destination = "https://example.org/page"
+        assertTrue(store.openIncomingUrl(destination, allowCurrentPage = false))
+        assertEquals(first, store.uiState.value.activeTabId)
+        assertTrue(store.openIncomingUrl(destination, allowCurrentPage = false))
+        assertEquals(2, store.uiState.value.tabs.size)
+        for (privateTab in listOf(false, true)) {
+            val id = requireNotNull(store.openNewTab(isPrivate = privateTab, editAddress = !privateTab))
+            assertTrue(store.openIncomingUrl(destination, allowCurrentPage = false))
+            assertTrue(store.uiState.value.tabs.single { it.id == id }.isBlank)
+            assertFalse(requireNotNull(store.uiState.value.activeTab).isPrivate)
+        }
+    }
+
+    // spec/app/browser/index.md, "Story: Open, pick and close tabs"
     @Test
     fun approvedNavigationReusesOnlyTheVisibleNormalTabAndConfirmsTheExactTarget() {
-        val store = createStore()
+        val owner = session()
+        val store = createStore(sessions = MutableStateFlow(owner))
         val first = store.uiState.value.activeTabId
         var reply: String? = null
         fun open(existing: Boolean, payload: String?) {
@@ -490,6 +551,14 @@ class BrowserLogicTest {
         store.setEditingOmnibox(true)
         open(true, current)
         assertEquals(8, store.uiState.value.tabs.size)
+        for (site in listOf(null, "https://example.org/")) {
+            assertTrue(store.searchFromAgent("waiting", site, owner))
+            val pending = requireNotNull(store.uiState.value.activeTab)
+            open(true, current)
+            assertFalse(pending.id == store.uiState.value.activeTabId)
+            assertEquals(pending, store.uiState.value.tabs.single { it.id == pending.id })
+            assertFalse(store.isCurrentSearch(pending.id, requireNotNull(pending.lastCommand).seq))
+        }
     }
 
     @Test
