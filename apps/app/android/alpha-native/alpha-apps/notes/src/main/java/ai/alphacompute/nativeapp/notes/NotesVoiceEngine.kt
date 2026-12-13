@@ -405,6 +405,12 @@ internal class NotesVoiceRecorder(
     val isRecording: Boolean
         get() = recorder != null
 
+    internal fun eraseDeleted(path: String): Boolean {
+        val file = File(path)
+        if (file.parentFile != directory || !file.name.matches(Regex("""voice_[A-Za-z0-9_-]{1,128}\.m4a"""))) return false
+        return !file.exists() || file.delete()
+    }
+
     fun start(clipId: String): Boolean {
         if (isRecording || !clipId.matches(Regex("[A-Za-z0-9_-]{1,128}"))) return false
         return try {

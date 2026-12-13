@@ -298,11 +298,13 @@ public final class AlphaApplication extends Application {
    var actions = new IntentFilter(Intent.ACTION_USER_BACKGROUND);
    actions.addAction(Intent.ACTION_USER_FOREGROUND);
    actions.addAction(Intent.ACTION_TIME_CHANGED);
+   actions.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+   actions.addAction(Intent.ACTION_DATE_CHANGED);
    registerWithUserPresent(this, userTransitions(() -> {
     AlphaContextRegistryService.clearResident();
     overlay.onResidentChanged();
     widgets.custodyChanged();
-   }, refresh), actions);
+   }, refresh, widgets::localTimeChanged), actions);
   }
  }
 
@@ -352,14 +354,19 @@ public final class AlphaApplication extends Application {
   }
  }
 
- static BroadcastReceiver userTransitions(Runnable retire, Runnable refresh) {
+ static BroadcastReceiver userTransitions(Runnable retire, Runnable refresh, Runnable localTimeChanged) {
   return new BroadcastReceiver() {
    @Override public void onReceive(Context context, Intent intent) {
     if (Intent.ACTION_USER_BACKGROUND.equals(intent.getAction())) {
      AlphaAgentService.stopRuntime(context);
      retire.run();
      context.stopService(new Intent(context, AlphaFloatingOverlayService.class));
-    } else if (Intent.ACTION_TIME_CHANGED.equals(intent.getAction()) || Intent.ACTION_USER_PRESENT.equals(intent.getAction())) {
+    } else if (Intent.ACTION_TIME_CHANGED.equals(intent.getAction())) {
+     refresh.run();
+     localTimeChanged.run();
+    } else if (Intent.ACTION_TIMEZONE_CHANGED.equals(intent.getAction()) || Intent.ACTION_DATE_CHANGED.equals(intent.getAction())) {
+     localTimeChanged.run();
+    } else if (Intent.ACTION_USER_PRESENT.equals(intent.getAction())) {
      refresh.run();
     } else if (Intent.ACTION_USER_FOREGROUND.equals(intent.getAction())) {
      refresh.run();
