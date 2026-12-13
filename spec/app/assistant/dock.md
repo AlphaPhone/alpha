@@ -561,6 +561,10 @@ drag. Returning to a taller window restores the owner's choice of full
 height or the share left before expanding. A short window reserves room
 for the editor or voice controls before laying out the conversation.
 Attachments, replies and pending requests can scroll in the space above.
+Opening **Attach media** in the floating chat lets the owner scroll
+through the actions to **Search chat**, even sideways with larger text.
+Each row is at least 48 dp high. Scrolling leaves screenshot restrictions
+in place.
 
 Opening Search messages stops the automatic scroll to a new reply.
 The selected match stays in view. Search keeps its name after typing,

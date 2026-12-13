@@ -50,11 +50,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Message
 import androidx.compose.material.icons.automirrored.rounded.Reply
@@ -754,16 +756,21 @@ internal fun AssistantScreen(
     }
 
     if (attachSheetState != null) {
-        AttachMediaBottomSheet(
-            navigation = navigation,
+        ModalBottomSheet(
+            contentWindowInsets = { alphaSheetInsets() },
+            onDismissRequest = { onAttachSheetOpenChange(false) },
             sheetState = attachSheetState,
-            onPhotoLibrary = onPickPhotoLibrary,
-            onTakePhoto = onTakePhoto,
-            onFiles = onPickFiles,
-            onCaptureScreenshot = onCaptureScreenshot,
-            onSearchChat = ::openSearch,
-            onDismiss = { onAttachSheetOpenChange(false) },
-        )
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            AssistantAttachmentActions(
+                navigation = navigation,
+                onPhotoLibrary = onPickPhotoLibrary,
+                onTakePhoto = onTakePhoto,
+                onFiles = onPickFiles,
+                onCaptureScreenshot = onCaptureScreenshot,
+                onSearchChat = ::openSearch,
+            )
+        }
     }
 
     if (runtimeSheetState != null) {
@@ -2023,33 +2030,28 @@ internal fun AssistantInlineSearchBar(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AttachMediaBottomSheet(
+internal fun AssistantAttachmentActions(
     navigation: AssistantScreenNavigation,
-    sheetState: SheetState,
     onPhotoLibrary: () -> Unit,
     onTakePhoto: () -> Unit,
     onFiles: () -> Unit,
     onCaptureScreenshot: () -> Unit,
     onSearchChat: () -> Unit,
-    onDismiss: () -> Unit,
 ) {
     val search = AssistantNavigationControl.OPEN_SEARCH
     DisposableEffect(navigation) {
         onDispose { navigation.removed(search) }
     }
-    ModalBottomSheet(
-        contentWindowInsets = { alphaSheetInsets() },
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 20.dp),
+            modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
@@ -2093,14 +2095,13 @@ private fun AttachMediaBottomSheet(
                     modifier = Modifier.weight(1f),
                 )
             }
-
-            AttachSheetTile(
-                icon = Icons.Outlined.Search,
-                label = search.label,
-                onClick = onSearchChat,
-                modifier = Modifier.fillMaxWidth().assistantControl(navigation, search),
-            )
         }
+        AttachSheetTile(
+            icon = Icons.Outlined.Search,
+            label = search.label,
+            onClick = onSearchChat,
+            modifier = Modifier.fillMaxWidth().assistantControl(navigation, search),
+        )
     }
 }
 

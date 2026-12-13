@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.database.Cursor
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
@@ -140,6 +141,12 @@ object MediaStorePhotosRepository {
         (images + videos).sortedByDescending { it.dateTakenMs }
     }
 
+    private fun Cursor.mediaDateMs(taken: Int, added: Int): Long {
+        if (taken >= 0 && !isNull(taken)) getLong(taken).takeIf { it > 0L }?.let { return it }
+        val seconds = if (added >= 0 && !isNull(added)) getLong(added) else 0L
+        return if (seconds in 1..Long.MAX_VALUE / 1_000L) seconds * 1_000L else 0L
+    }
+
     suspend fun resolveExternalUri(
         context: Context,
         uri: Uri,
@@ -160,10 +167,18 @@ object MediaStorePhotosRepository {
         }
         var name = uri.lastPathSegment?.substringAfterLast('/') ?: "Media item"
         var size = 0L
+        var date = 0L
+        val mediaItem = uri.authority == MediaStore.AUTHORITY && uri.pathSegments.let {
+            it.size == 4 && (it[1] == "video" || it[1] == "images") && it[2] == "media" && it[3].toLongOrNull() != null
+        }
+        val common = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+        val projection = if (mediaItem) {
+            common + arrayOf(MediaStore.MediaColumns.DATE_TAKEN, MediaStore.MediaColumns.DATE_ADDED)
+        } else common
         runCatching {
-            context.contentResolver.query(
+            resolver.query(
                 uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                projection,
                 null,
                 null,
                 null,
@@ -177,6 +192,12 @@ object MediaStorePhotosRepository {
                     if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
                         size = cursor.getLong(sizeIdx)
                     }
+                    if (mediaItem) {
+                        date = cursor.mediaDateMs(
+                            cursor.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN),
+                            cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED),
+                        )
+                    }
                 }
             }
         }
@@ -186,7 +207,7 @@ object MediaStorePhotosRepository {
             displayName = name,
             mimeType = resolvedMime,
             kind = kind,
-            dateTakenMs = System.currentTimeMillis(),
+            dateTakenMs = date,
             sizeBytes = size,
             bucketId = "external",
             bucketName = "Opened externally",
@@ -307,17 +328,6 @@ object MediaStorePhotosRepository {
                     } else {
                         if (kind == MediaKind.VIDEO) "video/mp4" else "image/jpeg"
                     }
-                    val takenMs = if (dateTakenIdx >= 0 && !cursor.isNull(dateTakenIdx)) {
-                        cursor.getLong(dateTakenIdx)
-                    } else {
-                        0L
-                    }
-                    val addedMs = if (dateAddedIdx >= 0 && !cursor.isNull(dateAddedIdx)) {
-                        cursor.getLong(dateAddedIdx) * 1_000L
-                    } else {
-                        0L
-                    }
-                    val resolvedDate = if (takenMs > 0L) takenMs else addedMs
                     val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
                     val width = if (widthIdx >= 0 && !cursor.isNull(widthIdx)) cursor.getInt(widthIdx) else 0
                     val height = if (heightIdx >= 0 && !cursor.isNull(heightIdx)) cursor.getInt(heightIdx) else 0
@@ -332,7 +342,7 @@ object MediaStorePhotosRepository {
                         displayName = displayName.ifBlank { if (kind == MediaKind.VIDEO) "Video_$id" else "Photo_$id" },
                         mimeType = mimeType,
                         kind = kind,
-                        dateTakenMs = resolvedDate,
+                        dateTakenMs = cursor.mediaDateMs(dateTakenIdx, dateAddedIdx),
                         sizeBytes = size,
                         width = width,
                         height = height,

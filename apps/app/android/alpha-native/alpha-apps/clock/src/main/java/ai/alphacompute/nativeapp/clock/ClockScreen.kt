@@ -344,6 +344,8 @@ internal fun ClockScreen(
     onFinishSnooze: (Long, Int?) -> Unit,
     onCloseAlarmDraft: (Long) -> Unit,
     onSaveAlarmDraft: (Long) -> Unit,
+    ringMuted: Boolean,
+    onMuteRinging: () -> Unit,
     onDismissRinging: () -> Unit,
     onSnoozeRinging: () -> Unit,
     onOpenTimerCreator: () -> Unit,
@@ -403,6 +405,8 @@ internal fun ClockScreen(
             alert = if (privateRing) ringing.copy(
                 title = if (ringing.kind == RingingAlert.Kind.ALARM) "Alpha alarm" else "Alpha timer",
             ) else ringing,
+            muted = ringMuted,
+            onMute = onMuteRinging,
             onDismiss = onDismissRinging,
             onSnooze = onSnoozeRinging,
         )
@@ -2762,6 +2766,8 @@ private fun AddWorldCitySheetOverlay(
 @Composable
 internal fun RingingAlertScreen(
     alert: RingingAlert,
+    muted: Boolean,
+    onMute: () -> Unit,
     onDismiss: () -> Unit,
     onSnooze: () -> Unit,
 ) = key(alert.kind, alert.id, alert.occurrenceMs) {
@@ -2779,29 +2785,34 @@ internal fun RingingAlertScreen(
             val gap = if (compact) 8.dp else 12.dp
             val actions: @Composable (Modifier) -> Unit = { modifier ->
                 val button = modifier.heightIn(min = 54.dp)
-                val inset = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                Button(
-                    onClick = onDismiss,
-                    colors = ButtonDefaults.buttonColors(containerColor = AlphaElectricBlue, contentColor = Color.White),
-                    shape = CircleShape,
-                    contentPadding = inset,
-                    modifier = button,
-                ) {
-                    Text(DISMISS_ALERT_LABEL, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                val inset = PaddingValues(horizontal = if (compact) 4.dp else 12.dp, vertical = 6.dp)
+                @Composable
+                fun AlertAction(label: String, onClick: () -> Unit, primary: Boolean = false, enabled: Boolean = true) {
+                    Button(
+                        onClick = onClick,
+                        enabled = enabled,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (primary) AlphaElectricBlue else Color(0xFF151515),
+                            disabledContainerColor = Color(0xFF151515),
+                        ),
+                        shape = CircleShape,
+                        contentPadding = inset,
+                        modifier = button,
+                    ) {
+                        BasicText(
+                            text = label,
+                            style = TextStyle(
+                                color = if (enabled) Color.White else Color(0xFF9A9A9A),
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 16.sp),
+                            maxLines = 1,
+                        )
+                    }
                 }
-                Button(
-                    onClick = onSnooze,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF151515), contentColor = Color.White),
-                    shape = CircleShape,
-                    contentPadding = inset,
-                    modifier = button,
-                ) {
-                    Text(
-                        text = if (alert.kind == RingingAlert.Kind.ALARM) SNOOZE_ALERT_LABEL else "+1 min",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
+                AlertAction(DISMISS_ALERT_LABEL, onDismiss, primary = true)
+                AlertAction(if (alert.kind == RingingAlert.Kind.ALARM) SNOOZE_ALERT_LABEL else "+1 min", onSnooze)
+                AlertAction(if (muted) "Muted" else "Mute", onMute, enabled = !muted)
             }
             Column(
                 modifier = Modifier.fillMaxSize().padding(horizontal = padding, vertical = if (compact) 8.dp else 24.dp),

@@ -1314,7 +1314,9 @@ opens its actual status sheet and **Press Close runtime status** returns
 to the same conversation. Each receipt waits for the destination to be
 drawn.
 **Press Attach in the Assistant app** opens Actions. While it covers
-chat, only **Search chat** is offered, once the sheet is fully open.
+chat, only **Search chat** is offered to the agent, once the sheet is
+fully open. On a short screen or with larger text, Search chat stays
+visible while the owner scrolls through the media options above it.
 **Press Search chat in the Assistant app** opens the conversation's
 inline search. **Fill Search messages in the Assistant app with** and
 a single line changes only that local search. Confirmation waits for

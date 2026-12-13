@@ -430,6 +430,11 @@ pure def played(s: Viewer, position: int, by: Actor): Viewer =
 ### The info sheet opens over the item showing
 
 The sheet shows the loaded item's date, filename, file size and dimensions.
+Opening a single photo or video from Camera reads only the granted item.
+The viewer and its sheet use the capture date, falling back to the date
+added to the library. If neither is available they show “Unknown date”.
+Opening the item again or rotating the phone never substitutes the current
+time. Other providers need only supply the standard name and size.
 For a video with a known duration it also shows the length. The phone's
 folder and the names of personal albums that contain that exact item
 appear when those facts are available. The locked viewer does not offer

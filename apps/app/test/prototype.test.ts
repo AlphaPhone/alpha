@@ -384,6 +384,55 @@ it('Keeps my draft when declining, answering and hanging up (spec/app/phone/comm
   }
 });
 
+it('Restores a contact draft between native calls from the same number (spec/app/phone/index.md, "Story: Know when a call is live"; spec/app/phone/comms.md, "Story: Answer or decline a call while I talk to Alpha")', async () => {
+  const { phone, page, scenario } = await preview("index");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  await scenario("phone-log");
+  await phone.getByRole("tab", { name: "Contacts" }).click();
+  await button("New contact").click();
+  const draft = phone.getByRole("dialog", { name: "New contact" });
+  const name = draft.getByRole("textbox", { name: "Name", exact: true });
+  const number = draft.getByRole("textbox", { name: "Phone", exact: true });
+  await name.fill("Unsaved contact");
+  await number.fill("5550188");
+  await scenario("incoming-call");
+  expect(await draft.count()).toBe(0);
+  expect(await button("Answer call").isVisible()).toBe(true);
+  await page.keyboard.press("Escape");
+  expect(await name.inputValue()).toBe("Unsaved contact");
+  expect(await number.inputValue()).toBe("5550188");
+  expect(await draft.locator("[data-native-control]").count()).toBe(0);
+  await scenario("incoming-call");
+  expect(await draft.count()).toBe(0);
+  await button("Decline call").click();
+  expect(await name.inputValue()).toBe("Unsaved contact");
+  expect(await number.inputValue()).toBe("5550188");
+  expect(await draft.locator('[data-native-control="Name"]').count()).toBe(1);
+});
+
+it('Returns to the active native call after taking notes (spec/app/phone/index.md, "Story: Know when a call is live")', async () => {
+  const { phone, page, scenario } = await preview("index");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  await scenario("incoming-call");
+  await button("Answer call").click();
+  for (const label of ["Mute", "Speaker"]) {
+    expect(await button(label).getAttribute("aria-pressed")).toBe("false");
+    await button(label).click();
+    expect(await button(label).getAttribute("aria-pressed")).toBe("true");
+  }
+  await page.keyboard.press("Escape");
+  await button("Return to call").click();
+  await button("Notes").click();
+  expect(await phone.getByRole("textbox", { name: "Note title" }).inputValue()).toBe("Call with Daniel Park");
+  await phone.getByRole("button", { name: /^Return to call/ }).click();
+  expect(await button("Mute").getAttribute("aria-pressed")).toBe("true");
+  await button("End call").click();
+  expect(await button("End call").count()).toBe(0);
+  expect(await phone.getByRole("tab", { name: "Recents" }).isVisible()).toBe(true);
+});
+
 it('Returns from the drawer preview and opens Notes from Home (spec/app/home/index.md, "Story: Open an app")', async () => {
   const { action, phone } = await preview("apps");
   await phone.getByRole("button", { name: "Close apps" }).click();
