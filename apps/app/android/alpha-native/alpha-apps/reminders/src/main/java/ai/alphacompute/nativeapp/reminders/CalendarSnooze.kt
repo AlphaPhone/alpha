@@ -1,0 +1,82 @@
+package ai.alphacompute.nativeapp.reminders
+
+import ai.alphacompute.nativeapp.common.ipc.CalendarSnoozeRequest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
+// spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
+private fun RemindersPersistence.selected(id: String) =
+    if (this is SqliteRemindersPersistence) loadItem(id) else loadItems().singleOrNull { it.id == id }
+
+// spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
+internal suspend fun snoozeFromCalendar(
+    id: String,
+    revision: Int,
+    untilMs: Long,
+    persistence: RemindersPersistence,
+    agent: RemindersAgentClient,
+    scheduler: ReminderAlarmScheduler,
+    now: () -> Long,
+    current: () -> Boolean,
+): Boolean {
+    val context = currentCoroutineContext()
+    fun live(): Boolean {
+        context.ensureActive()
+        return current() && agent.isLive && untilMs - now() in 1L..600_000L
+    }
+    if (!CalendarSnoozeRequest.supports(id) || revision !in 1 until Int.MAX_VALUE ||
+        !ReminderTimeMath.isValidSnooze(untilMs) || !live()
+    ) return false
+
+    return try {
+        val (local, prior) = persistence.atomic { persistence.selected(id) to persistence.loadRevisions() }
+        if (prior.items[id] != local?.revision || local != null && (prior.version < 0 || local.revision != revision)) return false
+        val first = if (local == null) agent.calendarSnapshot(id) ?: return false else null
+        val saved = local ?: first?.items?.singleOrNull { it.id == id } ?: return false
+        if (!live() || saved.revision != revision || saved.completed || saved.completedAtMs != null ||
+            saved.alertMinutes == null || saved.alertMinutes !in 0..1440 || saved.notifiedAtMs?.let { it >= untilMs } == true ||
+            ReminderTimeMath.parseCivilDate(saved.dueDate) == null || saved.dueMinute?.let { it !in 0..1439 } == true
+        ) return false
+        val list = first?.lists?.singleOrNull { it.id == saved.listId }
+        if (first != null && (first.version < prior.version || saved.agentTaskId in first.deletedAgentTaskIds ||
+                saved.listId != DEFAULT_REMINDER_LIST_ID && list == null ||
+                !persistence.atomic {
+                    persistence.selected(id) == null && persistence.loadRevisions() == prior &&
+                        (saved.listId !in prior.lists || persistence.loadLists().any { it.id == saved.listId })
+                })
+        ) return false
+
+        val next = saved.copy(revision = revision + 1, snoozedUntilMs = untilMs, notifiedAtMs = null)
+        if (!live()) return false
+        val receipt = agent.syncBanner(ReminderBannerAction.SNOOZE, saved, next) ?: return false
+        if (!live() || receipt.version <= (first?.version ?: prior.version)) return false
+        val committed = persistence.atomic {
+            val known = persistence.loadRevisions()
+            if (!live() || known.items[id] != local?.revision || receipt.version <= known.version) return@atomic false
+            if (local != null) {
+                if (!persistence.replaceCurrentItem(local, receipt.item, receipt.version)) return@atomic false
+            } else {
+                val items = persistence.loadItems()
+                if (items.any { it.id == id }) return@atomic false
+                val lists = persistence.loadLists()
+                val added = list?.takeIf { lists.none { row -> row.id == it.id } }
+                if (added != null && added.id in known.lists) return@atomic false
+                persistence.commitSnapshot(lists + listOfNotNull(added), items + receipt.item, known.copy(
+                    version = receipt.version,
+                    items = known.items + (id to receipt.item.revision),
+                    lists = if (added == null) known.lists else known.lists + (added.id to added.updatedAtMs),
+                ))
+            }
+            if (persistence.loadUndo()?.itemId == id) persistence.saveUndo(null)
+            true
+        }
+        if (!committed || persistence.selected(id) != receipt.item || !live()) return false
+        scheduler.schedule(receipt.item, untilMs)
+        true
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
+    }
+}

@@ -23,6 +23,7 @@ import ai.alphacompute.os.overlay.model.HudLifecycleState
 import ai.alphacompute.os.overlay.model.HudSheetTab
 import ai.alphacompute.os.overlay.model.NotificationDigestEntry
 import ai.alphacompute.os.overlay.model.NotificationPrivacyState
+import ai.alphacompute.os.overlay.model.InlineApprovalRequest
 import ai.alphacompute.os.overlay.model.OverlayVoiceUiPhase
 import ai.alphacompute.os.overlay.model.OwnerComposerVisit
 import ai.alphacompute.os.overlay.model.PhoneUseHudReducer
@@ -808,6 +809,103 @@ class OverlayStateTest {
         assertEquals(retained, visit.submit(retired) { true })
         val ordinary = visit.edit(base, "Summarize this attachment")
         assertEquals(OwnerComposerVisit.Submission.Send, visit.submit(ordinary) { error("Ordinary sends use the existing path") })
+    }
+
+    private val choiceTurn = AssistTurn(
+        id = 17, userPrompt = "Find a park", receipts = emptyList(),
+        answer = "Use GPS?\n[CHOICE:maps-share id=g1]\nYes share=Yes\nNo=Cancel\n[/CHOICE]",
+    )
+
+    // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+    @Test
+    fun choicesCannotConsumeDraftsAttachmentsReviewsOrVoiceEvenAfterTheButtonWasDrawn() {
+        val questions = SheetQuestions()
+        val session = draftSession()
+        val window = Any()
+        val state = AssistSheetState(turns = listOf(choiceTurn), brokerConnected = true)
+        val offer = requireNotNull(questions.offer(session, "room", window, state))
+        val image = ScreenshotAttachment("id", "image.png", "image/png", "YQ==", "data:image/png;base64,YQ==", 1, 1, 1)
+        val busy = listOf(
+            state.copy(composerText = "Private draft"),
+            state.copy(composerText = " "),
+            state.copy(attachedScreenshots = listOf(image)),
+            state.copy(sharedAttachments = listOf("attachment")),
+            state.copy(replyQuoteText = "quote"),
+            state.copy(editingTurnId = choiceTurn.id),
+            state.copy(attachSheetOpen = true),
+            state.copy(pendingApproval = InlineApprovalRequest("a", "Ask", "Review")),
+            state.copy(isVoiceListening = true),
+            state.copy(readingAloudTurnId = choiceTurn.id),
+            state.copy(voicePartialTranscript = "partial"),
+            state.copy(selectedActionMessageKey = "a:17"),
+            state.copy(isSending = true),
+            state.copy(brokerConnected = false),
+            state.copy(turns = listOf(choiceTurn.copy(id = 13, isPending = true), choiceTurn)),
+        ) + OverlayVoiceUiPhase.entries.filter { it != OverlayVoiceUiPhase.IDLE }.map { state.copy(voicePhase = it) }
+        for (changed in busy) {
+            assertNull(questions.offer(session, "room", window, changed))
+            assertNull(offer.take(session, "room", window, changed, choiceTurn, "maps-share/g1", 1))
+        }
+        assertEquals("No", offer.take(session, "room", window, state, choiceTurn, "maps-share/g1", 1)?.value)
+    }
+
+    @Test
+    fun choicesBelongToTheLatestExactMessageInTheCurrentForegroundConversationOnly() {
+        val questions = SheetQuestions()
+        val session = draftSession()
+        val window = Any()
+        val state = AssistSheetState(turns = listOf(choiceTurn), brokerConnected = true)
+        val offer = requireNotNull(questions.offer(session, "room", window, state))
+        assertNull(questions.offer(null, "room", window, state))
+        assertNull(questions.offer(session, null, window, state))
+        assertNull(questions.offer(session, "room", null, state))
+        for (other in listOf(draftSession(), draftSession(epoch = 2), draftSession(scope = "c"))) {
+            assertNull(offer.take(other, "room", window, state, choiceTurn, "maps-share/g1", 0))
+        }
+        assertNull(offer.take(session, "another", window, state, choiceTurn, "maps-share/g1", 0))
+        assertNull(offer.take(session, "room", Any(), state, choiceTurn, "maps-share/g1", 0))
+        assertNull(offer.take(session, "room", null, state, choiceTurn, "maps-share/g1", 0))
+        assertNull(offer.take(session, "room", window, state.copy(conversationVisit = 1), choiceTurn, "maps-share/g1", 0))
+        assertNull(offer.take(session, "room", window, state, choiceTurn.copy(), "maps-share/g1", 0))
+        assertNull(offer.take(session, "room", window, state, choiceTurn, "other", 0))
+        assertNull(offer.take(session, "room", window, state, choiceTurn, "maps-share/g1", 2))
+        val newer = state.copy(turns = listOf(choiceTurn, choiceTurn.copy(id = 18)))
+        assertNull(offer.take(session, "room", window, newer, choiceTurn, "maps-share/g1", 0))
+        for (turn in listOf(choiceTurn.copy(isError = true), choiceTurn.copy(isLocal = true), choiceTurn.copy(isPending = true))) {
+            assertNull(questions.offer(session, "room", window, state.copy(turns = listOf(turn))))
+        }
+        for (text in listOf(choiceTurn.answer + choiceTurn.answer, choiceTurn.answer.replace("Cancel", "Yes"))) {
+            val ambiguous = choiceTurn.copy(answer = text)
+            val changed = state.copy(turns = listOf(ambiguous))
+            assertNull(questions.offer(session, "room", window, changed)?.take(session, "room", window, changed, ambiguous, "maps-share/g1", 0))
+        }
+        assertTrue(offer.available("maps-share/g1"))
+    }
+
+    @Test
+    fun onlyDefiniteRefusalReturnsAQuestionAndEvenAReopenedSheetCannotReplayIt() {
+        val questions = SheetQuestions()
+        val session = draftSession()
+        val state = AssistSheetState(turns = listOf(choiceTurn), brokerConnected = true)
+        fun take(owner: ResidentSession, index: Int): SheetQuestions.Answer? {
+            val window = Any()
+            return questions.offer(owner, "room", window, state)?.take(owner, "room", window, state, choiceTurn, "maps-share/g1", index)
+        }
+        val refused = requireNotNull(take(session, 1))
+        assertNull(take(session, 0))
+        val unavailable = AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable("Disconnected")
+        assertTrue(refused.returnIfUnsent(unavailable))
+        val uncertain = requireNotNull(take(session, 0))
+        assertFalse(refused.returnIfUnsent(unavailable))
+        assertFalse(uncertain.returnIfUnsent(AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed(0, "Unknown", canRetry = false)))
+        assertFalse(uncertain.returnIfUnsent(unavailable))
+        assertNull(take(draftSession(), 0))
+        val other = draftSession(scope = "c")
+        val accepted = requireNotNull(take(other, 0))
+        assertFalse(accepted.returnIfUnsent(AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success(
+            AlphaOverlayBrokerProtocol.BrokerChatReply("OK", emptyList()),
+        )))
+        assertNull(take(other, 1))
     }
 
     private fun draftSession(scope: String = "a", visit: String? = "b", epoch: Int = 1) =

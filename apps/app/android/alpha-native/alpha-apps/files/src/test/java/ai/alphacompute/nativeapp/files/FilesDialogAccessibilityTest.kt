@@ -58,12 +58,11 @@ class FilesDialogAccessibilityTest {
         RenderFilesDialogs(
             palette = rememberFilesPalette(), uiState = state,
             onCloseInfo = {}, onPreviewEntry = {}, onOpenExternal = {}, onShare = {},
-            onRequestRename = {}, onConfirmRename = { _, name -> actions.add(name) },
-            onDismissRename = { actions.add("Cancel") }, onRequestDelete = {},
+            onRequestRename = {}, onRequestDelete = {},
             onRequestRestore = { actions.add("Restore") }, deleteReady = deleteReady,
             onConfirmDelete = { actions.add(it.id) }, onDismissDelete = { actions.add("Cancel") },
-            onFolderNameChange = {}, onConfirmNewFolder = { actions.add(it) },
-            onDismissNewFolder = { actions.add("Cancel") },
+            onDraftNameChange = {}, onConfirmName = { actions.add(it.name) },
+            onDismissName = { actions.add("Cancel") },
         )
     }
 
@@ -212,7 +211,7 @@ class FilesDialogAccessibilityTest {
     @Config(qualifiers = "ar-rEG-ldrtl-w640dp-h320dp-land-mdpi")
     fun landscapeKeepsNewFolderEditableAndCreateOwnerOnly() {
         val draft = NewFolderDraft("Private plans")
-        dialog({ FileDialogs(storage.copy(newFolderDraft = draft)) }) { root ->
+        dialog({ FileDialogs(storage.copy(nameDraft = draft)) }) { root ->
             assertTrue(FILES_FOLDER_NAME_LABEL in placements.visible(draft.group))
             root.scrollToActions()
             val offered = placements.visible(draft.group)
@@ -222,6 +221,29 @@ class FilesDialogAccessibilityTest {
             val (_, create) = root.checkButtons(FILES_CANCEL_LABEL, "Create")
             create.press()
             assertEquals(listOf(draft.name), actions)
+        }
+    }
+
+    // spec/app/files/index.md, "Story: Change my files"
+    @Test
+    @Config(qualifiers = "ar-rEG-ldrtl-w640dp-h320dp-land-mdpi")
+    fun landscapeKeepsRenameEditableAndCancellationReachable() {
+        val entry = FileEntry("item", "Trips", storage.rootPath + "/Trips", null, true, 0L, 0L, "inode/directory")
+        val store = FilesStore(storage.copy(entries = listOf(entry)))
+        store.openInfo(entry)
+        store.openRenameDialog(entry)
+        store.updateDraftName("Private plans")
+        val shown = store.uiState.value
+        val draft = requireNotNull(shown.nameDraft)
+        dialog({ FileDialogs(shown) }) { root ->
+            val visible = placements.visible(draft.group)
+            assertTrue(FILES_NAME_LABEL in visible)
+            assertFalse(draft.name in visible || entry.name in visible)
+            root.scrollToActions()
+            assertTrue(FILES_CANCEL_LABEL in placements.visible(draft.group))
+            val (cancel, _) = root.checkButtons(FILES_CANCEL_LABEL, FILES_RENAME_LABEL)
+            cancel.press()
+            assertEquals(listOf("Cancel"), actions)
         }
     }
 }

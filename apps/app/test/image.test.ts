@@ -3118,11 +3118,15 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     return { apksDir, source: frameworksSource(directory) };
   };
 
+  const launcherSuite = (tools: NonNullable<typeof sdkTools>) => {
+    const directory = scratch();
+    return { directory, ...fixtureSuiteApks(directory, (dir) => fixtureLauncher(dir, tools)) };
+  };
+
   it.skipIf(sdkTools === undefined)('stages the suite around Alpha\'s launcher, staged and checked as `pnpm aosp stage` stages it, with Launcher3 only a way back (spec/app/image/index.md, "Both staging commands stage the same launcher policy, and refuse a launcher that is not a product priv-app or misses a grant"; spec/app/image/index.md, "The image assigns Home and communication roles to the installed handlers and gives Core its service defaults")', async () => {
     const tools = sdkTools;
     if (tools === undefined) return;
-    const directory = scratch();
-    const { apksDir, source } = fixtureSuiteApks(directory, (dir) => fixtureLauncher(dir, tools));
+    const { directory, apksDir, source } = launcherSuite(tools);
     const output = join(directory, "staged-cf");
     const result = await run("suite", "stage", "--target", "cuttlefish", "--output", output, "--apks-dir", apksDir, "--aosp-source", source,
       "--aapt", tools.aapt, "--apksigner", tools.apksigner, "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play", "--with-themes");
@@ -3267,8 +3271,7 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
   it.skipIf(sdkTools === undefined)('keeps Home Core as the only dialer and SMS default alongside native apps (spec/app/image/index.md, "Headless Core requires Launcher3 and delegates dialer and SMS to Phone and Messages on the native suite")', async () => {
     const tools = sdkTools;
     if (tools === undefined) return;
-    const directory = scratch();
-    const { apksDir, source } = fixtureSuiteApks(directory, (dir) => fixtureLauncher(dir, tools));
+    const { directory, apksDir, source } = launcherSuite(tools);
     const core = join(apksDir, "launcher-debug.apk");
     const nativeDir = join(directory, "native-apks");
     mkdirSync(nativeDir);

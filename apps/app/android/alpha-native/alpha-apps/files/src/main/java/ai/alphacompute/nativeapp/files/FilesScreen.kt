@@ -273,16 +273,14 @@ fun FilesScreen(
     onOpenExternal: (FileEntry) -> Unit,
     onShare: (FileEntry) -> Unit,
     onRequestRename: (FileEntry) -> Unit,
-    onConfirmRename: (FileEntry, String) -> Unit,
-    onDismissRename: () -> Unit,
     onRequestDelete: (FileEntry) -> Unit,
     onRequestRestore: (FileEntry) -> Unit,
     onConfirmDelete: (FileEntry) -> Unit,
     onDismissDelete: () -> Unit,
     onOpenNewFolder: () -> Unit,
-    onFolderNameChange: (String) -> Unit,
-    onConfirmNewFolder: (String) -> Unit,
-    onDismissNewFolder: () -> Unit,
+    onDraftNameChange: (String) -> Unit,
+    onConfirmName: (FilesNameDraft) -> Unit,
+    onDismissName: (FilesNameDraft) -> Unit,
     onScanDocument: () -> Unit,
     onOpenSafPicker: () -> Unit,
     onRequestAllFilesAccess: () -> Unit,
@@ -340,16 +338,14 @@ fun FilesScreen(
             onOpenExternal = onOpenExternal,
             onShare = onShare,
             onRequestRename = onRequestRename,
-            onConfirmRename = onConfirmRename,
-            onDismissRename = onDismissRename,
             onRequestDelete = onRequestDelete,
             onRequestRestore = onRequestRestore,
             onConfirmDelete = onConfirmDelete,
             deleteReady = !selectionBusy && trashReady,
             onDismissDelete = onDismissDelete,
-            onFolderNameChange = onFolderNameChange,
-            onConfirmNewFolder = onConfirmNewFolder,
-            onDismissNewFolder = onDismissNewFolder,
+            onDraftNameChange = onDraftNameChange,
+            onConfirmName = onConfirmName,
+            onDismissName = onDismissName,
         )
         return
     }
@@ -431,12 +427,10 @@ fun FilesScreen(
                     onOpen = onOpenSafPicker,
                 )
             } else {
-                if (marked == null && !atHome && uiState.section == FilesSection.BROWSE && uiState.canNavigateUp) {
+                if (marked == null && !atHome && uiState.section == FilesSection.BROWSE && uiState.breadcrumbs.isNotEmpty()) {
                     FilesBreadcrumbTrail(
                         palette = palette,
-                        breadcrumbs = uiState.breadcrumbs.mapIndexed { index, crumb ->
-                            if (index == 0) crumb.copy(label = FILES_ALL_LABEL) else crumb
-                        },
+                        breadcrumbs = uiState.breadcrumbs,
                         onSelectBreadcrumb = onNavigateBreadcrumb,
                     )
                 }
@@ -549,16 +543,14 @@ fun FilesScreen(
         onOpenExternal = onOpenExternal,
         onShare = onShare,
         onRequestRename = onRequestRename,
-        onConfirmRename = onConfirmRename,
-        onDismissRename = onDismissRename,
         onRequestDelete = onRequestDelete,
         onRequestRestore = onRequestRestore,
         onConfirmDelete = onConfirmDelete,
         deleteReady = !selectionBusy && trashReady,
         onDismissDelete = onDismissDelete,
-        onFolderNameChange = onFolderNameChange,
-        onConfirmNewFolder = onConfirmNewFolder,
-        onDismissNewFolder = onDismissNewFolder,
+        onDraftNameChange = onDraftNameChange,
+        onConfirmName = onConfirmName,
+        onDismissName = onDismissName,
     )
 }
 
@@ -1373,10 +1365,11 @@ private fun FilesBreadcrumbTrail(
     breadcrumbs: List<BreadcrumbItem>,
     onSelectBreadcrumb: (String) -> Unit,
 ) {
+    val scroll = rememberScrollState()
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
+            .horizontalScroll(scroll)
             .padding(horizontal = 20.dp, vertical = 2.dp)
             .padding(bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1397,6 +1390,7 @@ private fun FilesBreadcrumbTrail(
                     color = palette.muted,
                     fontSize = 13.sp,
                     modifier = Modifier
+                        .fileTarget(breadcrumbLabel(index)) { !scroll.isScrollInProgress }
                         .clip(RoundedCornerShape(6.dp))
                         .clickable { onSelectBreadcrumb(crumb.path) }
                         .padding(horizontal = 2.dp, vertical = 6.dp),
@@ -1952,16 +1946,14 @@ internal fun RenderFilesDialogs(
     onOpenExternal: (FileEntry) -> Unit,
     onShare: (FileEntry) -> Unit,
     onRequestRename: (FileEntry) -> Unit,
-    onConfirmRename: (FileEntry, String) -> Unit,
-    onDismissRename: () -> Unit,
     onRequestDelete: (FileEntry) -> Unit,
     onRequestRestore: (FileEntry) -> Unit,
     onConfirmDelete: (FileEntry) -> Unit,
     deleteReady: Boolean,
     onDismissDelete: () -> Unit,
-    onFolderNameChange: (String) -> Unit,
-    onConfirmNewFolder: (String) -> Unit,
-    onDismissNewFolder: () -> Unit,
+    onDraftNameChange: (String) -> Unit,
+    onConfirmName: (FilesNameDraft) -> Unit,
+    onDismissName: (FilesNameDraft) -> Unit,
 ) {
     uiState.selectedInfoEntry?.let { infoEntry ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1989,15 +1981,6 @@ internal fun RenderFilesDialogs(
         }
     }
 
-    uiState.renameTarget?.let { target ->
-        RenameEntryDialog(
-            palette = palette,
-            entry = target,
-            onConfirm = { newName -> onConfirmRename(target, newName) },
-            onDismiss = onDismissRename,
-        )
-    }
-
     uiState.deleteTarget?.let { target ->
         DeleteEntryDialog(
             palette = palette,
@@ -2009,13 +1992,13 @@ internal fun RenderFilesDialogs(
         )
     }
 
-    uiState.newFolderDraft?.let { draft ->
-        NewFolderDialog(
+    uiState.nameDraft?.let { draft ->
+        FilesNameDialog(
             palette = palette,
             draft = draft,
-            onNameChange = onFolderNameChange,
-            onConfirm = onConfirmNewFolder,
-            onDismiss = onDismissNewFolder,
+            onNameChange = onDraftNameChange,
+            onConfirm = { onConfirmName(draft) },
+            onDismiss = { onDismissName(draft) },
         )
     }
 }
@@ -2614,7 +2597,7 @@ internal fun FilesCardDialog(
     title: String,
     message: String? = null,
     cancelLabel: String = FILES_CANCEL_LABEL,
-    draft: NewFolderDraft? = null,
+    draft: FilesNameDraft? = null,
     confirmLabel: String,
     confirmEnabled: Boolean = true,
     destructive: Boolean = false,
@@ -2705,70 +2688,24 @@ internal fun FilesCardDialog(
 }
 
 @Composable
-private fun RenameEntryDialog(
+private fun FilesNameDialog(
     palette: FilesPalette,
-    entry: FileEntry,
-    onConfirm: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var text by remember(entry.id) { mutableStateOf(entry.name) }
-    val error = FilesOrganizer.validateFileName(text)
-
-    FilesCardDialog(
-        palette = palette,
-        title = "Rename",
-        confirmLabel = "Rename",
-        confirmEnabled = error == null && text.trim() != entry.name,
-        onDismiss = onDismiss,
-        onConfirm = { onConfirm(text.trim()) },
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                singleLine = true,
-                isError = error != null,
-                placeholder = { Text("Name", color = palette.muted) },
-                shape = RoundedCornerShape(12.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = palette.foreground,
-                    unfocusedBorderColor = palette.border,
-                    focusedTextColor = palette.foreground,
-                    unfocusedTextColor = palette.foreground,
-                    cursorColor = palette.foreground,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (error != null) {
-                Text(
-                    text = error,
-                    color = palette.destructive,
-                    fontSize = 12.sp,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun NewFolderDialog(
-    palette: FilesPalette,
-    draft: NewFolderDraft,
+    draft: FilesNameDraft,
     onNameChange: (String) -> Unit,
-    onConfirm: (String) -> Unit,
+    onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val text = draft.name
-    val error = if (text.isEmpty()) null else FilesOrganizer.validateFileName(text)
+    val error = if (draft is NewFolderDraft && text.isEmpty()) null else FilesOrganizer.validateFileName(text)
 
     FilesCardDialog(
         palette = palette,
-        title = FILES_NEW_FOLDER_LABEL,
+        title = draft.title,
         draft = draft,
-        confirmLabel = "Create",
-        confirmEnabled = text.trim().isNotEmpty() && FilesOrganizer.validateFileName(text) == null,
+        confirmLabel = if (draft is RenameDraft) FILES_RENAME_LABEL else "Create",
+        confirmEnabled = error == null && text.isNotBlank() && (draft !is RenameDraft || text.trim() != draft.entry.name),
         onDismiss = onDismiss,
-        onConfirm = { onConfirm(text.trim()) },
+        onConfirm = onConfirm,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             OutlinedTextField(
@@ -2776,7 +2713,7 @@ private fun NewFolderDialog(
                 onValueChange = onNameChange,
                 singleLine = true,
                 isError = error != null,
-                placeholder = { Text(FILES_FOLDER_NAME_LABEL, color = palette.muted) },
+                placeholder = { Text(draft.fieldLabel, color = palette.muted) },
                 shape = RoundedCornerShape(12.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = palette.foreground,
@@ -2785,7 +2722,8 @@ private fun NewFolderDialog(
                     unfocusedTextColor = palette.foreground,
                     cursorColor = palette.foreground,
                 ),
-                modifier = Modifier.fileTarget(FILES_FOLDER_NAME_LABEL, draft.group).fillMaxWidth(),
+                modifier = Modifier.fileTarget(draft.fieldLabel, draft.group).fillMaxWidth()
+                    .semantics { contentDescription = draft.fieldLabel },
             )
             if (error != null) {
                 Text(

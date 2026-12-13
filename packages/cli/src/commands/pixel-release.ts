@@ -7,6 +7,7 @@ import { link, mkdir, mkdtemp, open, readFile, readdir, rm, stat, writeFile } fr
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import type * as ElizaOs from "@elizaos/os";
 import { defineCommand } from "../runner.ts";
 import { stageVerifiedPolicyRecord } from "./pixel-bundle.ts";
 import { pixelPolicyImageLimit } from "./pixel-image-policy.ts";
@@ -636,7 +637,7 @@ export function verifiedUpdaterPackage(apk: string, work: string, platformCertif
   return { packageName: "ai.eliza.systemupdater", versionCode, signerSha256 };
 }
 
-type UpdaterManifestParser = Pick<typeof import("@elizaos/os"), "parseXmlTree" | "parseAaptAttributeValue">;
+type UpdaterManifestParser = Pick<typeof ElizaOs, "parseXmlTree" | "parseAaptAttributeValue">;
 type UpdaterManifestNode = ReturnType<UpdaterManifestParser["parseXmlTree"]>;
 
 function hasUpdaterFilter(component: UpdaterManifestNode, action: string, category?: string) {

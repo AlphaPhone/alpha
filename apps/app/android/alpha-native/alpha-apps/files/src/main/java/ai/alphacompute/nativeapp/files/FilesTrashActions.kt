@@ -46,7 +46,7 @@ private fun FilesUiState.reviewItems(action: FilesTrashAction): List<FileEntry>?
     val item = deleteTarget ?: return null
     if (section != FilesSection.TRASH || isHomeScreen || isOpenDocumentMode || !hasAllFilesAccess ||
         listing != FilesListing.READY || selection != null || selectionOperation != null || selectedInfoEntry != null ||
-        menu != null || renameTarget != null || isNewFolderDialogOpen || previewState != null ||
+        menu != null || nameDraft != null || resolvingDocument || previewState != null ||
         reviewingErase || trashMarked.isNotEmpty() ||
         !FilesTrashActions.canManage(item) || visibleEntries.singleOrNull { it.id == item.id } !== item
     ) return null

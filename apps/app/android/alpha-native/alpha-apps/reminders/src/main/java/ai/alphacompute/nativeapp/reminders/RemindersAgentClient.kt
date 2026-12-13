@@ -98,6 +98,15 @@ class RemindersAgentClient(
         return RemindersJsonCodec.parseItemResponse(resp.bodyJson).second
     }
 
+    // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
+    internal suspend fun calendarSnapshot(id: String): RemindersSnapshot? {
+        if (!isLive) return null
+        val frame = BrokerRequestFrame(nextId("rem-calendar"), "GET", RemindersApiRoutes.BASE)
+        val response = probe.request(frame, timeoutMs = 3_000L) ?: return null
+        if (!isLive || response.status != 200 || !response.isSuccess || response.callId != frame.callId) return null
+        return RemindersJsonCodec.parseSnapshot(response.bodyJson, calendarId = id)
+    }
+
     internal data class BannerReceipt(val item: ReminderItem, val version: Int)
 
     internal suspend fun syncBanner(
@@ -128,8 +137,8 @@ class RemindersAgentClient(
             bodyJson = body,
         )
         val response = probe.request(frame, timeoutMs = 3_000L) ?: return null
-        if (!probe.isConnected || !response.isSuccess || response.callId != attempt) return null
-        val (item, snapshot) = RemindersJsonCodec.parseItemResponse(response.bodyJson)
+        if (!probe.isConnected || response.status != 200 || !response.isSuccess || response.callId != attempt) return null
+        val (item, snapshot) = RemindersJsonCodec.parseItemResponse(response.bodyJson, snooze = action == ReminderBannerAction.SNOOZE)
         if (item == null || item.id != after.id || item.revision < after.revision ||
             snapshot == null || snapshot.items.singleOrNull { it.id == item.id } != item
         ) return null
@@ -138,7 +147,8 @@ class RemindersAgentClient(
                 ReminderBannerAction.COMPLETE -> if (after.completed) it.completed else
                     !it.completed && after.dueDate != null && it.dueDate != null && it.dueDate >= after.dueDate &&
                         it.snoozedUntilMs == null && it.notifiedAtMs == null
-                ReminderBannerAction.SNOOZE -> !it.completed && it.snoozedUntilMs == after.snoozedUntilMs
+                ReminderBannerAction.SNOOZE -> !it.completed && it.revision == before.revision + 1 &&
+                    it == after.copy(updatedAtMs = it.updatedAtMs)
                 ReminderBannerAction.DISMISS -> !it.completed && it.notifiedAtMs == after.notifiedAtMs
             }
         }?.let { BannerReceipt(it, snapshot.version) }

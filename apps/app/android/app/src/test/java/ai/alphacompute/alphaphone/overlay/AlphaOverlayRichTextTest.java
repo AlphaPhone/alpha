@@ -167,6 +167,45 @@ public final class AlphaOverlayRichTextTest {
         assertEquals("Asking...", partialChoice.displayMarkdown());
     }
 
+    // spec/app/assistant/reply.md, "Story: Read a reply with its cards"
+    @Test
+    public void namedQuestionsRetainTheirScopeAndEveryValidInboxOption() {
+        String thread = "[CHOICE:inbox-thread-chat:42.a id=chat:42.a]\n"
+            + "inbox reply chat:42.a=Reply to Alex\ninbox snooze chat:42.a=Snooze\ninbox archive chat:42.a=Archive\n[/CHOICE]";
+        String draft = "[CHOICE:inbox-draft-chat:42.a id=chat:42.a]\n"
+            + "inbox approve chat:42.a=Send\ninbox archive chat:42.a=Archive\n[/CHOICE]";
+        var choices = AlphaOverlayRichText.parse(thread + "\n" + draft + "\n"
+            + "[CHOICE id=pick allow_custom]\nx=First\ny=Second\n[/CHOICE]", false).choices();
+        assertEquals(3, choices.size());
+        assertEquals("inbox-thread-chat:42.a/chat:42.a", choices.get(0).question());
+        assertEquals("inbox-draft-chat:42.a/chat:42.a", choices.get(1).question());
+        assertEquals("pick", choices.get(2).question());
+        assertEquals(List.of(
+            new AlphaOverlayRichText.ChoiceOption("inbox reply chat:42.a", "Reply to Alex"),
+            new AlphaOverlayRichText.ChoiceOption("inbox snooze chat:42.a", "Snooze"),
+            new AlphaOverlayRichText.ChoiceOption("inbox archive chat:42.a", "Archive")
+        ), choices.get(0).options());
+    }
+
+    // spec/app/assistant/reply.md, "Story: Read a reply with its cards"
+    @Test
+    public void ambiguousOrMalformedChoiceBlocksNeverOfferASubsetOfTheirAnswers() {
+        String open = "[CHOICE:maps-share id=pick]\n";
+        String close = "\n[/CHOICE]";
+        String body = "yes=Share\nno=Decline";
+        for (var invalid : List.of("yes=Share", body + "\nextra", body + "\nextra=one=two", body + "\n",
+            body + "\n next = share ", body + "\n yes =Another", body + "\n =Empty", body + "\nother= ",
+            body + "\n" + "x".repeat(501) + "=Too long", body + "\nother=" + "x".repeat(81))) {
+            assertTrue(AlphaOverlayRichText.parse(open + invalid + close, false).choices().isEmpty());
+        }
+        String valid = open + body + close;
+        String repeated = valid + "\n```\nexample\n```\n" + valid;
+        for (var refused : List.of(repeated, "[CHOICE:maps-share]\n" + body + close,
+            open + "broken" + close + "\n" + valid, "Example " + valid, "```\n" + valid + "\n```")) {
+            assertTrue(AlphaOverlayRichText.parse(refused, false).choices().isEmpty());
+        }
+    }
+
     @Test
     public void formatsMarkdownIntoSpannablesWithoutRawSyntaxAndPreservesSnakeCase() {
         String md = "## Top Spots\n- **Blue Bottle** with *pour over* and `espresso`\n- Visit [Alpha](https://alphacompute.ai) [Plain](http://insecure.test) https://status.alphacompute.ai. and ~~old~~ `my_var_name` snake_case_id\n> Fresh roast daily";

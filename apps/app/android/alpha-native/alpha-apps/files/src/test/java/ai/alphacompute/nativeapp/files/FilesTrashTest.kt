@@ -49,6 +49,8 @@ class FilesTrashTest {
         assertNull(shown.copy(searchQuery = "first").trashSelection())
         assertNull(shown.copy(section = FilesSection.TRASH).trashSelection())
         assertNull(shown.copy(isOpenDocumentMode = true).trashSelection())
+        assertNull(shown.copy(nameDraft = NewFolderDraft()).trashSelection())
+        assertNull(shown.copy(nameDraft = RenameDraft(first, RenameListing(shown))).trashSelection())
         assertNull(shown.copy(hasAllFilesAccess = false, mediaSections = setOf(shown.section)).trashSelection())
         assertNull(shown.copy(listing = FilesListing.LOADING).trashSelection())
         assertFalse(review().matches(shown.copy()))
@@ -249,6 +251,10 @@ class FilesTrashTest {
     @Test
     fun eraseRequiresCurrentIndexedPrimaryItemAndOneSuccessfulConditionalWrite() {
         val confirmed = manage(FilesTrashAction.ERASE)
+        for (draft in listOf(NewFolderDraft(), RenameDraft(first, null))) {
+            val blocked = confirmed.shown.copy(nameDraft = draft)
+            assertFalse(manage(FilesTrashAction.ERASE, state = blocked).matches(blocked))
+        }
         val row = confirmed.targets.single().row
         val item = confirmed.entries.single()
         assertTrue(confirmed.matches(confirmed.shown))

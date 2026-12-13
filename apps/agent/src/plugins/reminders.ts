@@ -1,7 +1,12 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 import type { ReminderItemRecord, ReminderSubtaskRecord } from "@repo/launcher-records";
 import { createHash, randomUUID } from "node:crypto";
-import { reminderAttemptPattern, reminderBinding, reminderDueToday, statedReminderMinute, taskSteps } from "../../gen/agent.ts";
+import { Option, Schema } from "effect";
+import {
+  calendarReminderBytes, calendarReminderDatePattern, calendarReminderIncluded, calendarReminderLimit, calendarReminderPath, calendarReminderWindow,
+  calendarReopenLimit, calendarReopenPath, calendarReopenTime,
+  reminderAttemptPattern, reminderBinding, reminderDueToday, statedReminderMinute, taskSteps,
+} from "../../gen/agent.ts";
 import { type ScheduledTasksApi, type VerbRequest, readTurnContext, scheduledTasksServiceType, showsApp } from "@elizaos/agent-host";
 import { extractUserText, incomingMessagePersistenceSnapshot, unwrapUserMessageText, type Memory } from "@elizaos/core";
 import { windowWordsOf, wordsGiveAClock, zoneNamedIn } from "@elizaos/plugin-calendar-client";
@@ -913,10 +918,177 @@ function completeReminderRoute(store: AlphaAppsStore, runtime: AgentRuntimeLike 
   };
 }
 
+// spec/agent/index.md, "Calendar reads only this owner's reminders dated inside its window"
+const calendarReminderId = Schema.Trimmed.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u));
+const calendarMinute = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1439 }));
+const calendarRevision = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }));
+const calendarInstant = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 253402300799999 }));
+const calendarCompletion = Schema.Struct({
+  dueAtMs: calendarInstant, completedAtMs: calendarInstant,
+  skippedDates: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 39999 }))),
+});
+const validCalendarReminder = Schema.is(Schema.Struct({
+  id: calendarReminderId,
+  title: Schema.Trimmed.check(Schema.isNonEmpty(), Schema.isMaxLength(240)),
+  dueMinute: Schema.NullOr(calendarMinute),
+  alertMinutes: Schema.NullOr(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1440 }))),
+  recurrence: Schema.declare((value): value is ReminderItemRecord["recurrence"] => parseRecurrence(value) !== undefined),
+  history: Schema.optionalKey(Schema.Array(calendarCompletion).check(Schema.isMaxLength(32))),
+  completed: Schema.Boolean,
+  completedAtMs: Schema.NullOr(calendarInstant),
+  snoozedUntilMs: Schema.NullOr(calendarInstant),
+  revision: calendarRevision,
+}));
+
+function calendarDay(value: unknown): number | undefined {
+  if (typeof value !== "string" || value.length !== 10) return undefined;
+  const date = parseCivilDate(value);
+  return date === undefined ? undefined : Date.UTC(date.year, date.month - 1, date.day) / 86_400_000;
+}
+
+function calendarReminder(item: ReminderItemRecord, dueDate: string) {
+  const { id, title, dueMinute, completedAtMs, alertMinutes, recurrence, revision, snoozedUntilMs } = item;
+  const history = (item.history ?? []).map(({ dueAtMs, completedAtMs, skippedDates = 0 }) => ({ dueAtMs, completedAtMs, skippedDates }));
+  return { id, title, dueDate, dueMinute, completedAtMs, alertMinutes, recurrence, history, revision, snoozedUntilMs };
+}
+
+// spec/agent/index.md, "Calendar reads only this owner's reminders dated inside its window"
+function calendarReminderRoute(store: AlphaAppsStore): AgentRoute {
+  const accepts = { kind: "pattern", pattern: calendarReminderDatePattern } as const;
+  return {
+    method: "GET", path: calendarReminderPath,
+    query: [{ key: "from", accepts }, { key: "until", accepts }],
+    handler: ({ query, body }) => {
+      const from = query.get("from");
+      const until = query.get("until");
+      const first = calendarDay(from);
+      const after = calendarDay(until);
+      if (body !== undefined || query.size !== 2 || first === undefined || after === undefined || !calendarReminderWindow(first, after)) {
+        return { status: 400, body: { error: "invalid_reminder_window" } };
+      }
+      const invalid = { status: 500, body: { error: "invalid_calendar_reminders" } };
+      const overflow = { status: 413, body: { error: "calendar_reminders_too_large" } };
+      const items: ReturnType<typeof calendarReminder>[] = [];
+      const ids = new Set<string>();
+      for (const item of store.getReminders().items) {
+        if (item?.dueDate === null) continue;
+        const due = calendarDay(item?.dueDate);
+        if (due === undefined) return invalid;
+        if (!calendarReminderIncluded(first, after, due)) continue;
+        if (items.length >= calendarReminderLimit) return overflow;
+        if (!validCalendarReminder(item) || item.title.includes("\0") || ids.has(item.id) ||
+            item.completed !== (item.completedAtMs !== null)) return invalid;
+        ids.add(item.id);
+        items.push(calendarReminder(item, item.dueDate));
+      }
+      const result = { version: 1, from, until, items };
+      return Buffer.byteLength(JSON.stringify(result)) > calendarReminderBytes ? overflow : { status: 200, body: result };
+    },
+  };
+}
+
+// spec/agent/index.md, "Calendar reopens only the reviewed one-time reminder without an alert"
+const readCalendarReopen = Schema.decodeUnknownOption(Schema.Struct({
+  id: calendarReminderId, expectedRevision: calendarRevision, dueDate: Schema.String,
+  dueMinute: calendarMinute, dueAtMs: calendarInstant.check(Schema.isGreaterThan(0)),
+}), { onExcessProperty: "error" });
+
+function calendarReopenRoute(store: AlphaAppsStore, runtime: AgentRuntimeLike | undefined, timeZone: string): AgentRoute {
+  return {
+    method: "POST", path: calendarReopenPath, maxBodyBytes: calendarReopenLimit,
+    handler: async ({ parameters, query, body, rawBodyBytes, signal }) => {
+      if ((rawBodyBytes ?? 0) > calendarReopenLimit) return { status: 413, body: { error: "reminder_reopen_too_large" } };
+      const invalid = { status: 400, body: { error: "invalid_reminder_reopen" } };
+      const refused = { status: 409, body: { error: "reminder_reopen_unconfirmed" } };
+      const request = readCalendarReopen(body);
+      if (parameters.size !== 0 || query.size !== 0 || Option.isNone(request)) return invalid;
+      const { id, expectedRevision, dueDate, dueMinute, dueAtMs } = request.value;
+      if (calendarDay(dueDate) === undefined || dueAtMs % 60_000 !== 0 ||
+        civilToEpochMs(dueDate, dueMinute, timeZone) !== dueAtMs || todayCivilDate(dueAtMs, timeZone) !== dueDate ||
+        extractIsoDueMinute(new Date(dueAtMs).toISOString(), timeZone) !== dueMinute) return invalid;
+
+      const rows = store.getReminders().items;
+      const matching = rows.filter((row) => row?.id === id);
+      const before = matching[0];
+      if (before === undefined) return { status: 404, body: { error: "reminder_not_found" } };
+      if (matching.length !== 1 || !validCalendarReminder(before) || before.revision !== expectedRevision ||
+        !before.completed || before.completedAtMs === null || before.recurrence !== "none" || calendarDay(before.dueDate) === undefined ||
+        expectedRevision > Number.MAX_SAFE_INTEGER - (before.agentTaskId === null ? 1 : 2)) return refused;
+      if (before.agentTaskId !== null && (typeof before.agentTaskId !== "string" || !before.agentTaskId.trim() ||
+        rows.some((row) => row !== before && row?.agentTaskId === before.agentTaskId))) return refused;
+      const previous = dueInstant(before, timeZone);
+      const canWrite = () => {
+        const now = store.now();
+        return !signal.aborted && previous !== null && calendarReopenTime(previous, dueAtMs, now) &&
+          (previous <= now || (before.dueDate === dueDate && (before.dueMinute ?? 540) === dueMinute));
+      };
+      if (!canWrite()) return refused;
+
+      const detached = await detachCompletedTask(store, runtime, before, timeZone);
+      const current = itemNamed(store, id);
+      if (!detached.followed || current === undefined || current !== detached.item || !current.completed ||
+        current.agentTaskId !== null || !canWrite()) return refused;
+      const item = store.updateItem(id, { completed: false, completedAtMs: null, dueDate, dueMinute, alertMinutes: null, snoozedUntilMs: null, notifiedAtMs: null });
+      if (item === undefined) return refused;
+      return { status: 200, body: { id, revision: item.revision, dueDate, dueMinute, completed: item.completed, alertMinutes: item.alertMinutes } };
+    },
+  };
+}
+
+// spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
+function restoreReminderRoute(store: AlphaAppsStore, runtime: AgentRuntimeLike | undefined, timeZone: string): AgentRoute {
+  const finishRestore = async (before: ReminderItemRecord | undefined, restored: ReminderItemRecord) => {
+    const until = restored.snoozedUntilMs;
+    return taskAnswer(store, await followTask(store, runtime, before, restored, timeZone, true,
+      until !== null && until > store.now() ? until : undefined));
+  };
+  return {
+    method: "POST",
+    path: "/api/alpha/reminders/items/{id}/restore",
+    handler: async (input) => {
+      const id = input.parameters.get("id") ?? "";
+      const body = asRecord(input.body);
+      if (body.undoCompletion !== undefined || body.expectedRevision !== undefined) {
+        const expected = expectedRevisionOf(body);
+        if (expected === undefined || expected === null || typeof body.expectedRevision !== "number" || typeof body.undoCompletion !== "string" ||
+          body.undoCompletion.length !== 36 || Object.keys(body).length !== 2) {
+          return { status: 400, body: { error: "invalid_reminder_undo" } };
+        }
+        const before = itemNamed(store, id);
+        if (before?.agentTaskId && scheduledTasksOf(runtime) === undefined) {
+          return { status: 409, body: { error: "scheduled_task_unavailable" } };
+        }
+        const restored = store.restoreCompletion(id, expected, body.undoCompletion);
+        if (restored === undefined) return { status: 409, body: { error: "reminder_completion_changed" } };
+        return finishRestore(before, restored);
+      }
+      const rawItem = asRecord(body.item);
+      if (rawItem.id !== undefined && (typeof rawItem.id !== "string" || rawItem.id.trim() !== id)) {
+        return { status: 400, body: { error: "invalid_reminder_item" } };
+      }
+      const before = itemNamed(store, id);
+      if (before?.agentTaskId && scheduledTasksOf(runtime) === undefined) {
+        return { status: 409, body: { error: "scheduled_task_unavailable" } };
+      }
+      if (body.completionOnly !== undefined) {
+        if (body.completionOnly !== true || rawItem.id !== id) return { status: 400, body: { error: "invalid_reminder_undo" } };
+        if (before === undefined) return { status: 409, body: { error: "reminder_completion_changed" } };
+      }
+      const restored = store.restoreItem(id, body.item);
+      if (restored === undefined) return before === undefined
+        ? { status: 404, body: { error: "reminder_not_found" } }
+        : { status: 409, body: { error: "reminder_completion_changed" } };
+      return finishRestore(before, restored);
+    },
+  };
+}
+
 /** HTTP routes under `/api/alpha/reminders` for bidirectional sync between Alpha Reminders UI and the resident agent. */
 export function remindersRoutes(store: AlphaAppsStore, runtime: AgentRuntimeLike | undefined, timeZone: string): AgentRoute[] {
   const deleteAttempt = { key: "idempotencyKey", accepts: { kind: "pattern", pattern: reminderAttemptPattern } } as const;
   return [
+    calendarReminderRoute(store),
+    calendarReopenRoute(store, runtime, timeZone),
     {
       method: "GET",
       path: "/api/alpha/reminders",
@@ -1135,48 +1307,6 @@ export function remindersRoutes(store: AlphaAppsStore, runtime: AgentRuntimeLike
         return { status: 200, body: { item, snapshot: store.getReminders() } };
       },
     },
-    {
-      method: "POST",
-      path: "/api/alpha/reminders/items/{id}/restore",
-      handler: async (input) => {
-        const id = input.parameters.get("id") ?? "";
-        const body = asRecord(input.body);
-        if (body.undoCompletion !== undefined || body.expectedRevision !== undefined) {
-          const expected = expectedRevisionOf(body);
-          if (expected === undefined || expected === null || typeof body.expectedRevision !== "number" || typeof body.undoCompletion !== "string" ||
-            body.undoCompletion.length !== 36 || Object.keys(body).length !== 2) {
-            return { status: 400, body: { error: "invalid_reminder_undo" } };
-          }
-          const before = itemNamed(store, id);
-          if (before?.agentTaskId && scheduledTasksOf(runtime) === undefined) {
-            return { status: 409, body: { error: "scheduled_task_unavailable" } };
-          }
-          const restored = store.restoreCompletion(id, expected, body.undoCompletion);
-          if (restored === undefined) return { status: 409, body: { error: "reminder_completion_changed" } };
-          const until = restored.snoozedUntilMs;
-          return taskAnswer(store, await followTask(store, runtime, before, restored, timeZone, true,
-            until !== null && until > store.now() ? until : undefined));
-        }
-        const rawItem = asRecord(body.item);
-        if (rawItem.id !== undefined && (typeof rawItem.id !== "string" || rawItem.id.trim() !== id)) {
-          return { status: 400, body: { error: "invalid_reminder_item" } };
-        }
-        const before = itemNamed(store, id);
-        if (before?.agentTaskId && scheduledTasksOf(runtime) === undefined) {
-          return { status: 409, body: { error: "scheduled_task_unavailable" } };
-        }
-        if (body.completionOnly !== undefined) {
-          if (body.completionOnly !== true || rawItem.id !== id) return { status: 400, body: { error: "invalid_reminder_undo" } };
-          if (before === undefined) return { status: 409, body: { error: "reminder_completion_changed" } };
-        }
-        const restored = store.restoreItem(id, body.item);
-        if (restored === undefined) return before === undefined
-          ? { status: 404, body: { error: "reminder_not_found" } }
-          : { status: 409, body: { error: "reminder_completion_changed" } };
-        const until = restored.snoozedUntilMs;
-        return taskAnswer(store, await followTask(store, runtime, before, restored, timeZone, true,
-          until !== null && until > store.now() ? until : undefined));
-      },
-    },
+    restoreReminderRoute(store, runtime, timeZone),
   ];
 }

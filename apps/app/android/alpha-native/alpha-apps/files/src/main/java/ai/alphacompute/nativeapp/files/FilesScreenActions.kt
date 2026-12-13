@@ -37,9 +37,13 @@ internal const val FILES_REFRESH_LABEL = "Refresh"
 internal const val FILES_GRID_LABEL = "Grid view"
 internal const val FILES_LIST_LABEL = "List view"
 internal const val FILES_FOLDER_NAME_LABEL = "Folder name"
+internal const val FILES_NAME_LABEL = "Name"
 internal const val FILES_CANCEL_LABEL = "Cancel"
 private const val FILES_CONTROL_LIMIT = 16
 internal const val FOLDER_PREFIX = "Open folder in position "
+
+internal fun breadcrumbLabel(index: Int): String =
+    if (index == 0) FILES_INTERNAL_LABEL else "Open breadcrumb in position ${index + 1}"
 
 internal fun FileEntry.folderLabel(index: Int): String? =
     if (isDirectory && path != null && index + 1 in screenRowPositions) "$FOLDER_PREFIX${index + 1}" else null
@@ -57,7 +61,7 @@ internal class FilesControlGroup {
 
 internal val FilesUiState.controlGroup: FilesControlGroup
     get() = when {
-        newFolderDraft != null -> newFolderDraft.group
+        nameDraft != null -> nameDraft.group
         hasOwnerDialog -> FilesControlGroup.OWNER
         selectedInfoEntry != null -> FilesControlGroup.INFO
         menu == FilesMenu.PREVIEW -> FilesControlGroup.PREVIEW_MENU
@@ -96,7 +100,7 @@ internal suspend fun FilesStore.confirmFilesFrame(
 
 internal class FilesScreenHandlers(
     val selectSection: (FilesSection) -> Unit,
-    val openAll: () -> Unit,
+    val openDirectory: (String) -> Unit,
     val openFolder: (FileEntry) -> Unit,
     val browseStorage: (FilesUiState) -> Boolean,
     val navigateBack: () -> Unit,
@@ -122,8 +126,8 @@ internal fun FilesStore.filesScreenSurface(
     confirm: suspend ((FilesScreenFrame) -> Boolean) -> Boolean?,
 ): ScreenSurface? {
     val state = frame.state
-    if (!state.hasAllFilesAccess || state.isOpenDocumentMode || state.renameTarget != null || state.deleteTarget != null ||
-        state.selectionOperation != null || state.reviewingErase) return null
+    if (!state.hasAllFilesAccess || state.isOpenDocumentMode || state.resolvingDocument ||
+        state.deleteTarget != null || state.selectionOperation != null || state.reviewingErase) return null
     if (state.isLoading && state.previewState == null && state.selectedInfoEntry == null) return null
 
     val controls = mutableListOf<ScreenControl>()
@@ -147,7 +151,7 @@ internal fun FilesStore.filesScreenSurface(
     fun ownerOptions(entry: FileEntry) {
         if (!entry.canWrite) return
         change(FILES_RENAME_LABEL, { openRenameDialog(entry) }) {
-            it.state.renameTarget === entry && FILES_RENAME_LABEL in it.visible
+            (it.state.nameDraft as? RenameDraft)?.entry === entry && FILES_RENAME_LABEL in it.visible
         }
         button(FILES_DELETE_LABEL) {
             handlers.reviewDelete(entry)
@@ -172,7 +176,7 @@ internal fun FilesStore.filesScreenSurface(
         }
     }
 
-    val draft = state.newFolderDraft
+    val draft = state.nameDraft
     val layer = when {
         state.selection != null -> {
             if (!state.selectionFolder() || state.menu != null || FILES_CANCEL_SELECTION_LABEL !in frame.visible) return null
@@ -181,26 +185,40 @@ internal fun FilesStore.filesScreenSurface(
             "files-selection"
         }
         draft != null -> {
-            if (state.section != FilesSection.BROWSE || state.atHome || preview != null || info != null ||
-                state.menu != null || FILES_NEW_FOLDER_LABEL !in frame.visible
-            ) return null
-            if (FILES_FOLDER_NAME_LABEL in frame.visible) {
-                controls.add(ScreenControl.Field(FILES_FOLDER_NAME_LABEL) { value ->
+            if (preview != null || info != null || state.menu != null || draft.title !in frame.visible) return null
+            val dialog = when (draft) {
+                is NewFolderDraft -> {
+                    if (state.section != FilesSection.BROWSE || state.atHome) return null
+                    "files-folder-draft"
+                }
+                is RenameDraft -> {
+                    if (draft.listing?.matches(state) != true) return null
+                    "files-rename-draft"
+                }
+            }
+            if (draft.fieldLabel in frame.visible) {
+                controls.add(ScreenControl.Field(draft.fieldLabel) { value ->
                     if (value.length > 255 || (value.isNotEmpty() && FilesOrganizer.validateFileName(value) != null)) {
                         false
                     } else {
-                        updateFolderName(value)
+                        updateDraftName(value)
                         confirm {
-                            it.state.newFolderDraft?.name == value && it.state.currentDirectoryPath == state.currentDirectoryPath &&
-                                FILES_FOLDER_NAME_LABEL in it.visible
+                            val shown = it.state.nameDraft
+                            shown?.name == value && shown.fieldLabel == draft.fieldLabel && draft.fieldLabel in it.visible &&
+                                it.state.currentDirectoryPath == state.currentDirectoryPath &&
+                                (draft !is RenameDraft || (shown is RenameDraft && shown.entry === draft.entry && shown.listing === draft.listing))
                         }
                     }
                 })
             }
-            change(FILES_CANCEL_LABEL, { setNewFolderDialogOpen(false) }) {
-                !it.state.hasOwnerDialog && listingMatches(it.state, FilesSection.BROWSE, state.currentDirectoryPath)
+            change(FILES_CANCEL_LABEL, { dismissNameDraft(draft) }) {
+                !it.state.hasOwnerDialog && when (draft) {
+                    is NewFolderDraft -> listingMatches(it.state, FilesSection.BROWSE, state.currentDirectoryPath)
+                    is RenameDraft -> draft.listing?.matches(it.state) == true && it.state.previewState == null &&
+                        it.state.selectedInfoEntry == null && it.state.menu == null
+                }
             }
-            "files-folder-draft"
+            dialog
         }
         info != null -> {
             change(FILES_CLOSE_INFO_LABEL, ::closeInfo) {
@@ -324,7 +342,7 @@ internal fun FilesStore.filesScreenSurface(
             }
             if (state.atHome) {
                 menu(FILES_TOOLS_LABEL, FilesMenu.LIBRARY)
-                change(FILES_ALL_LABEL, handlers.openAll) { listingMatches(it.state, FilesSection.BROWSE, state.rootPath) }
+                change(FILES_ALL_LABEL, { handlers.openDirectory(state.rootPath) }) { listingMatches(it.state, FilesSection.BROWSE, state.rootPath) }
                 for (section in FilesSection.entries) {
                     change(section.label, { handlers.selectSection(section) }) {
                         listingMatches(it.state, section, state.currentDirectoryPath)
@@ -345,6 +363,16 @@ internal fun FilesStore.filesScreenSurface(
                     listingMatches(it.state, state.section, state.currentDirectoryPath)
                 }
                 if (state.section == FilesSection.BROWSE) {
+                    val trail = state.breadcrumbs
+                    for (index in 0 until trail.lastIndex) {
+                        if (controls.size >= FILES_CONTROL_LIMIT) break
+                        val ancestor = trail[index]
+                        if (ancestor.label == "." || ancestor.label == "..") break
+                        change(breadcrumbLabel(index), { handlers.openDirectory(ancestor.path) }) {
+                            listingMatches(it.state, FilesSection.BROWSE, ancestor.path) &&
+                                it.state.listing == FilesListing.READY && !it.state.showsFilter
+                        }
+                    }
                     val entries = state.visibleEntries
                     val folders = frame.visible.mapNotNull { label ->
                         val position = label.substringAfter(FOLDER_PREFIX, "").toIntOrNull() ?: return@mapNotNull null
