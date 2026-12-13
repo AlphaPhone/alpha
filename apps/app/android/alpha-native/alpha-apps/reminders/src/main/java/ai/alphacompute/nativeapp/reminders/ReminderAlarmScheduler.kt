@@ -62,6 +62,15 @@ object ReminderAlarmContract {
         !item.completed && revision in 1 until Int.MAX_VALUE && occurrence > 0L &&
             item.revision == revision && item.notifiedAtMs == occurrence
 
+    internal fun identity(wireId: String, revision: Int, occurrence: Long): Uri =
+        Uri.fromParts("alpha-reminder", wireId, "$revision-$occurrence")
+
+    internal fun matchesOpen(address: AlertAddress, item: ReminderItem, uri: Uri): Boolean {
+        val occurrence = item.notifiedAtMs ?: return false
+        return item.id == address.itemId && matchesBanner(item, item.revision, occurrence) &&
+            uri == identity(address.wireId, item.revision, occurrence)
+    }
+
     internal suspend fun applyBanner(
         action: ReminderBannerAction,
         saved: ReminderItem,
@@ -75,7 +84,7 @@ object ReminderAlarmContract {
     ) {
         if (!matchesBanner(saved, revision, occurrence) || agent?.isLive == false) return
         val updated = when (action) {
-            ReminderBannerAction.COMPLETE -> complete(saved, now)
+            ReminderBannerAction.COMPLETE -> complete(saved, now, zone)
             ReminderBannerAction.SNOOZE -> snooze(saved, maxOf(now, occurrence), DEFAULT_SNOOZE_MINUTES)
             ReminderBannerAction.DISMISS -> saved.copy(
                 notifiedAtMs = maxOf(now, occurrence),
@@ -90,16 +99,17 @@ object ReminderAlarmContract {
         if (action == ReminderBannerAction.DISMISS) scheduler.cancel(saved.id) else scheduler.sync(updated, now, zone)
         if (agent == null || persistence.loadRevisions().items[saved.id] != revision) return
         val receipt = agent.syncBanner(action, saved, updated) ?: return
-        if (!agent.isLive || !persistence.replaceCurrentItem(updated, receipt, confirmed = true)) return
-        if (ReminderTimeMath.alertTriggerMs(receipt, zone) != ReminderTimeMath.alertTriggerMs(updated, zone)) {
-            scheduler.sync(receipt, now, zone)
+        if (!agent.isLive || !persistence.replaceCurrentItem(updated, receipt.item, receipt.version)) return
+        if (ReminderTimeMath.alertTriggerMs(receipt.item, zone) != ReminderTimeMath.alertTriggerMs(updated, zone)) {
+            scheduler.sync(receipt.item, now, zone)
         }
     }
 
-    fun complete(item: ReminderItem, now: Long): ReminderItem {
-        val nextDate = item.dueDate?.let { ReminderTimeMath.advanceRecurrenceDate(it, item.recurrence) }
+    fun complete(item: ReminderItem, now: Long, zone: ZoneId = ZoneId.systemDefault()): ReminderItem {
+        val nextDate = ReminderTimeMath.nextFutureDate(item, now, zone)
         return item.copy(
             dueDate = nextDate ?: item.dueDate,
+            subtasks = if (nextDate == null) item.subtasks else item.subtasks.map { it.copy(done = false) },
             completed = nextDate == null,
             completedAtMs = if (nextDate == null) now else null,
             snoozedUntilMs = null,
@@ -252,7 +262,7 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
     private fun postDueNotification(context: Context, item: ReminderItem): Boolean {
         val occurrence = item.notifiedAtMs ?: return false
         val itemId = item.id
-        val identity = Uri.fromParts("alpha-reminder", itemId, "${item.revision}-$occurrence")
+        val identity = ReminderAlarmContract.identity(itemId, item.revision, occurrence)
         val manager = context.getSystemService(NotificationManager::class.java) ?: return false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(

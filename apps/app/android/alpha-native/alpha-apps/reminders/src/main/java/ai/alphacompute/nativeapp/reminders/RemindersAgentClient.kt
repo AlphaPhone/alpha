@@ -97,11 +97,13 @@ class RemindersAgentClient(
         return RemindersJsonCodec.parseItemResponse(resp.bodyJson).second
     }
 
+    internal data class BannerReceipt(val item: ReminderItem, val version: Int)
+
     internal suspend fun syncBanner(
         action: ReminderBannerAction,
         before: ReminderItem,
         after: ReminderItem,
-    ): ReminderItem? {
+    ): BannerReceipt? {
         if (!probe.isConnected) return null
         val attempt = "rem-banner-${UUID.randomUUID()}"
         val path = when (action) {
@@ -128,27 +130,27 @@ class RemindersAgentClient(
         if (!probe.isConnected || !response.isSuccess || response.callId != attempt) return null
         val (item, snapshot) = RemindersJsonCodec.parseItemResponse(response.bodyJson)
         if (item == null || item.id != after.id || item.revision < after.revision ||
-            snapshot?.items?.singleOrNull { it.id == item.id } != item
+            snapshot == null || snapshot.items.singleOrNull { it.id == item.id } != item
         ) return null
         return item.takeIf {
             when (action) {
-                ReminderBannerAction.COMPLETE -> it.completed ||
-                    (before.recurrence != ReminderRecurrence.NONE && before.dueDate != null &&
-                        it.dueDate != null && it.dueDate > before.dueDate)
+                ReminderBannerAction.COMPLETE -> if (after.completed) it.completed else
+                    !it.completed && after.dueDate != null && it.dueDate != null && it.dueDate >= after.dueDate &&
+                        it.snoozedUntilMs == null && it.notifiedAtMs == null
                 ReminderBannerAction.SNOOZE -> !it.completed && it.snoozedUntilMs == after.snoozedUntilMs
                 ReminderBannerAction.DISMISS -> !it.completed && it.notifiedAtMs == after.notifiedAtMs
             }
-        }
+        }?.let { BannerReceipt(it, snapshot.version) }
     }
 
-    suspend fun completeItem(itemId: String): RemindersSnapshot? {
+    suspend fun completeItem(itemId: String, expectedRevision: Int): RemindersSnapshot? {
         if (!probe.isConnected) return null
         val resp = probe.request(
             BrokerRequestFrame(
                 callId = nextId("rem-done"),
                 method = "POST",
                 path = RemindersApiRoutes.complete(itemId),
-                bodyJson = "{}",
+                bodyJson = """{"expectedRevision":$expectedRevision}""",
             ),
         ) ?: return null
         if (!resp.isSuccess) return null

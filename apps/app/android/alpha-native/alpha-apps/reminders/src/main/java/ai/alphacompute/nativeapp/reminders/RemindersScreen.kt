@@ -355,10 +355,7 @@ internal fun RemindersScreen(
             onSetEditorPage = onSetEditorPage,
             onSave = onSaveDraft,
             onClose = onCloseEditor,
-            onDelete = { id ->
-                onCloseEditor()
-                onDelete(id)
-            },
+            onDelete = onDelete,
             onControlPlaced = onControlPlaced,
             onViewportPlaced = onEditorViewportPlaced,
             onCoverChanged = onCoverChanged,

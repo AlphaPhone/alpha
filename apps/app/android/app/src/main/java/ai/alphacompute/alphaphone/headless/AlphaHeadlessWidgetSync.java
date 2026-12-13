@@ -276,7 +276,7 @@ public final class AlphaHeadlessWidgetSync {
         clockRevision++;
         clearTimerDeadline();
         try {
-            AlphaClockWidgetProvider.updateSummary(appContext, null, null);
+            AlphaClockWidgetProvider.retireTimer(appContext);
         } catch (RuntimeException unavailable) {
             Log.w(TAG, "Widget host unavailable while retiring Clock");
         }
@@ -532,7 +532,8 @@ public final class AlphaHeadlessWidgetSync {
                 return true;
             }
         }
-        AlphaClockWidgetProvider.updateSummary(appContext, timers == null ? "Timers unavailable" : null, null);
+        if (timers == null) AlphaClockWidgetProvider.showUnavailable(appContext);
+        else AlphaClockWidgetProvider.updateSummary(appContext, null, null);
         return true;
     }
 

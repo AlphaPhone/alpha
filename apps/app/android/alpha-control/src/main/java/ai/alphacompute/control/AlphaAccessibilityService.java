@@ -5,6 +5,7 @@ import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.app.KeyguardManager;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Path;
 import android.graphics.Rect;
@@ -232,6 +233,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private static final String TAG_SERVICE = "AlphaAccessibilityService";
     private static final String TAG_POLICY = "AlphaControlPolicy";
     private static final String SELF_PACKAGE = "ai.alphacompute.alphaphone";
+    private static final String CALENDAR_PACKAGE = "ai.alphacompute.native.calendar";
     private static final String SHEET_PACKAGE = "ai.alphacompute.os.overlay";
     private static final String SYSTEM_UI_PACKAGE = "com.android.systemui";
     private static final String ANDROID_SYSTEM_PACKAGE = "android";
@@ -1611,8 +1613,35 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             || Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && primary.getDisplayId() != Display.DEFAULT_DISPLAY) return -1;
         var root = primary.getRoot();
         if (root == null || root.getWindowId() != primary.getId() || !root.isVisibleToUser()
-            || !underlyingPackage.equals(nodeText(root.getPackageName())) || isProtectedOrBlocked(windows, primary, root)) return -1;
-        return LIVE.get() == this && underlyingPackage.equals(activePackage) ? primary.getId() : -1;
+            || !underlyingPackage.equals(nodeText(root.getPackageName()))) return -1;
+        String activity = activeActivity;
+        if (CALENDAR_PACKAGE.equals(underlyingPackage)) {
+            for (var other : windows) {
+                if (other.getType() == AccessibilityWindowInfo.TYPE_APPLICATION && other.getId() != primary.getId()) return -1;
+            }
+            if (!visibleOwnerCalendar(underlyingPackage, activity, protectedWindow(windows, primary, root, underlyingPackage),
+                this::signedOwnerCalendar)) return -1;
+        } else if (isProtectedOrBlocked(windows, primary, root)) return -1;
+        return LIVE.get() == this && underlyingPackage.equals(activePackage) && activity.equals(activeActivity)
+            && interactiveOwner(this) ? primary.getId() : -1;
+    }
+
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    static boolean visibleOwnerCalendar(String pkg, String activity, boolean protectedWindow, BooleanSupplier signedOwner) {
+        if (protectedWindow || !CALENDAR_PACKAGE.equals(pkg) || activity == null
+            || !(activity.isEmpty() || activity.equals("ai.alphacompute.nativeapp.calendar.CalendarActivity"))) return false;
+        try {
+            return signedOwner.getAsBoolean();
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    private boolean signedOwnerCalendar() {
+        UserManager users = getSystemService(UserManager.class);
+        return SELF_PACKAGE.equals(getPackageName()) && users != null
+            && users.getUserProfiles().equals(List.of(android.os.Process.myUserHandle()))
+            && getPackageManager().checkSignatures(SELF_PACKAGE, CALENDAR_PACKAGE) == PackageManager.SIGNATURE_MATCH;
     }
 
     boolean isForegroundProtectedOrBlockedForCapture() {
@@ -1629,21 +1658,21 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         if (primaryRoot != null && primaryRoot.getPackageName() != null && !isSelfNode(primaryRoot)) {
             pkg = primaryRoot.getPackageName().toString();
         }
-        String securityOverlayPkg = findSystemSecurityOverlayPackage(windows);
-        if (securityOverlayPkg != null) {
-            return true;
-        }
+        if (protectedWindow(windows, primary, primaryRoot, pkg)) return true;
+        String activity = pkg.equals(activePackage) ? activeActivity : "";
+        return !pkg.isEmpty() && AlphaControlPolicy.isBlockedTarget(pkg, activity);
+    }
+
+    private boolean protectedWindow(List<AccessibilityWindowInfo> windows, AccessibilityWindowInfo primary,
+        AccessibilityNodeInfo primaryRoot, String pkg) {
+        if (findSystemSecurityOverlayPackage(windows) != null) return true;
         String title = primary != null && primary.getTitle() != null ? primary.getTitle().toString() : "";
         boolean privateTab = AlphaControlPolicy.isPrivateBrowserWindow(pkg, title, activeWindowFlagSecure);
         boolean sensitiveFocused = isSensitiveViewActive(windows, primaryRoot);
         AlphaControlPolicy.ScreenProtection protection = AlphaControlPolicy.classifyUnlockedScreen(
             activeWindowFlagSecure, privateTab, sensitiveFocused
         );
-        if (protection != AlphaControlPolicy.ScreenProtection.ScreenClear) {
-            return true;
-        }
-        String activity = pkg.equals(activePackage) ? activeActivity : "";
-        return !pkg.isEmpty() && AlphaControlPolicy.isBlockedTarget(pkg, activity);
+        return protection != AlphaControlPolicy.ScreenProtection.ScreenClear;
     }
 
     /** Record whether WindowManager reported FLAG_SECURE on the foreground window. */

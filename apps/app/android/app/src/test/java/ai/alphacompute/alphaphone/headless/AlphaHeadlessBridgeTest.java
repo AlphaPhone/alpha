@@ -169,7 +169,13 @@ public final class AlphaHeadlessBridgeTest {
         assertTrue(sync.syncOnce(p -> p == AlphaClockWidgetProvider.class).clockUpdated());
         assertEquals("Timers unavailable", prefs.getString("clock_active_summary", null));
         assertFalse(prefs.contains("clock_active_detail"));
+        sync.localTimeChanged();
+        assertEquals("Timers unavailable", prefs.getString("clock_active_summary", null));
         timers.set("{\"timers\":[]}");
+        duringRead.set(() -> sync.timerChanged(epoch));
+        assertFalse(sync.syncOnce(p -> p == AlphaClockWidgetProvider.class).clockUpdated());
+        assertEquals("Timers unavailable", prefs.getString("clock_active_summary", null));
+        assertFalse(prefs.contains("clock_active_detail"));
         assertTrue(sync.syncOnce(p -> p == AlphaClockWidgetProvider.class).clockUpdated());
         assertFalse(prefs.contains("clock_active_summary"));
     }

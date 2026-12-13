@@ -865,8 +865,7 @@ public final class AlphaFloatingOverlayControllerTest {
 
     /** A real signed foreground target with a unique Android assist token and a controllable role grant. */
     private static final class ComposingControls {
-        final ComponentName app = new ComponentName("ai.alphacompute.native.calendar",
-            "ai.alphacompute.nativeapp.calendar.CalendarActivity");
+        final ComponentName app;
         final VoiceInteractionSession.ActivityId id = activityId();
         final AtomicBoolean permitted = new AtomicBoolean(true);
         final AlphaFloatingOverlayController overlay;
@@ -877,6 +876,12 @@ public final class AlphaFloatingOverlayControllerTest {
         final java.util.Set<VoiceInteractionSession.ActivityId> visible;
 
         ComposingControls(Activity host, boolean listening) throws Exception {
+            this(host, listening, new ComponentName("ai.alphacompute.native.calendar",
+                "ai.alphacompute.nativeapp.calendar.CalendarActivity"));
+        }
+
+        ComposingControls(Activity host, boolean listening, ComponentName app) throws Exception {
+            this.app = app;
             shadowOf(host.getApplication().getSystemService(android.os.UserManager.class)).setUserForeground(true);
             signApp(host, host.getPackageName());
             if (!AlphaIpcContract.CORE_PACKAGE.equals(host.getPackageName())) signApp(host, AlphaIpcContract.CORE_PACKAGE);
@@ -899,6 +904,8 @@ public final class AlphaFloatingOverlayControllerTest {
             setField(session, "coreAssistVisit", visit);
             setField(overlay, "coreAssistVisit", visit);
             setField(visit, "admittedOwnedApp", true);
+            setField(visit, "localAssistant", screen.isSignedLocalAssistant(app));
+            setField(overlay, "sheetOverAssistant", visit.localAssistant());
             setField(overlay, "mode", AlphaFloatingOverlayController.Mode.SHEET);
             setField(overlay, "sheetPresentation", new Object());
             setField(overlay, "rootView", new View(host));
@@ -1021,6 +1028,44 @@ public final class AlphaFloatingOverlayControllerTest {
             assertFalse(task.screen.allowsForegroundObservation());
             task.permitted.set(true);
             assertEquals(AlphaScreenContextActivity.Access.HIDDEN, task.visit.screenAccess());
+            task.overlay.chatClientForTest().close();
+        }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test public void aKeyboardOverAssistantKeepsOnlyItsLocalRouteAndRequiresTheSameFreshVisit() throws Exception {
+        var app = new ComponentName("ai.alphacompute.native.assistant", "ai.alphacompute.nativeapp.assistant.AssistantActivity");
+        assertTrue(ai.alphacompute.control.AlphaControlPolicy.isBlockedTarget(app.getPackageName(), app.getClassName()));
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            for (boolean beforeTyping : List.of(false, true)) {
+                var task = new ComposingControls(activity.get(), false, app);
+                if (beforeTyping) task.field.setText("");
+                var identity = task.repeat();
+                assertNotNull(identity);
+                assertTrue(task.visit.localAssistant());
+                task.field.setText("Press Threads");
+                assertSame(identity, task.repeat());
+                assertTrue(identity.accepts(app, task.id));
+                assertFalse(identity.accepts(app, activityId()));
+                var refresh = new AlphaVoiceInteractionSession.ScreenRefresh("visit", app.getPackageName(), 500,
+                    identity.current(), true, app);
+                assertTrue(refresh.accepts(510, 550, 600, app));
+                assertFalse(refresh.accepts(499, 550, 600, app));
+                var generic = new ArrayList<AlphaNativeScreen.Description>();
+                task.visit.describe(generic::add);
+                assertEquals(1, generic.size());
+                assertNull(generic.get(0));
+                assertSame(identity, getField(task.visit, "controlsToCheck"));
+                task.permitted.set(false);
+                var replies = new ArrayList<String>();
+                task.visit.localAssistantControl(AlphaNativeScreen.AssistantCommand.parse("Press Threads"), () -> true, replies::add);
+                assertEquals(List.of(AlphaNativeScreen.ASSISTANT_UNSEEN), replies);
+                assertFalse(task.visit.localAssistant());
+                assertFalse(task.visit.hasAdmittedOwnedApp());
+                assertFalse(task.screen.foregroundAvailable());
+                assertEquals("Press Threads", task.field.getText().toString());
+                task.overlay.chatClientForTest().close();
+            }
         }
     }
 
@@ -1029,14 +1074,14 @@ public final class AlphaFloatingOverlayControllerTest {
             var task = new ComposingControls(activity.get(), false);
             var identity = task.repeat();
             assertNotNull(identity);
-            var replies = new ArrayList<AlphaNativeScreen.Description>();
-            Consumer<AlphaNativeScreen.Description> reply = replies::add;
+            var replies = new ArrayList<Boolean>();
+            Consumer<Boolean> reply = replies::add;
             setField(task.visit, "waitingForControls", reply);
             task.overlay.setSeeScreenEnabledForTest(false);
             task.overlay.setSeeScreenEnabledForTest(true);
             assertFalse(identity.accepts(task.app, task.id));
             assertEquals(1, replies.size());
-            assertNull(replies.get(0));
+            assertEquals(Boolean.FALSE, replies.get(0));
             assertNull(task.repeat());
             assertFalse(task.visit.hasAdmittedOwnedApp());
         }

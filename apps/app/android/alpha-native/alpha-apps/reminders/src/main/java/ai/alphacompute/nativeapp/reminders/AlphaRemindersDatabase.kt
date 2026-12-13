@@ -105,6 +105,7 @@ data class ReminderRevisions(
 }
 
 interface RemindersPersistence {
+    fun <T> atomic(change: () -> T): T
     fun loadRevisions(): ReminderRevisions
     fun commitSnapshot(lists: List<ReminderList>, items: List<ReminderItem>, revisions: ReminderRevisions)
     fun loadLists(): List<ReminderList>
@@ -113,12 +114,13 @@ interface RemindersPersistence {
     fun deleteList(listId: String)
     fun replaceAllLists(lists: List<ReminderList>)
     fun upsertItem(item: ReminderItem)
-    fun replaceCurrentItem(before: ReminderItem, after: ReminderItem, confirmed: Boolean = false): Boolean
+    fun replaceCurrentItem(before: ReminderItem, after: ReminderItem, confirmedVersion: Int? = null): Boolean
     fun replaceAllItems(items: List<ReminderItem>)
-    fun deleteItem(itemId: String)
+    fun deleteCurrentItem(before: ReminderItem): Boolean
 }
 
 class InMemoryRemindersPersistence : RemindersPersistence {
+    override fun <T> atomic(change: () -> T): T = synchronized(this, change)
     private var remote = ReminderRevisions()
     override fun loadRevisions() = remote
 
@@ -162,10 +164,14 @@ class InMemoryRemindersPersistence : RemindersPersistence {
         items[item.id] = item
     }
 
-    override fun replaceCurrentItem(before: ReminderItem, after: ReminderItem, confirmed: Boolean): Boolean {
+    @Synchronized
+    override fun replaceCurrentItem(before: ReminderItem, after: ReminderItem, confirmedVersion: Int?): Boolean {
         if (before.id != after.id || items[before.id] != before) return false
+        if (confirmedVersion != null) {
+            if (confirmedVersion < remote.version) return false
+            remote = remote.copy(version = confirmedVersion, items = remote.items + (after.id to after.revision))
+        }
         upsertItem(after)
-        if (confirmed) remote = remote.copy(items = remote.items + (after.id to after.revision))
         return true
     }
 
@@ -174,9 +180,7 @@ class InMemoryRemindersPersistence : RemindersPersistence {
         items.forEach { this.items[it.id] = it }
     }
 
-    override fun deleteItem(itemId: String) {
-        items.remove(itemId)
-    }
+    override fun deleteCurrentItem(before: ReminderItem): Boolean = items.remove(before.id, before)
 }
 
 class AlphaRemindersDatabase(context: Context, ownerScope: String? = null) : SQLiteOpenHelper(
@@ -211,6 +215,8 @@ class AlphaRemindersDatabase(context: Context, ownerScope: String? = null) : SQL
 class SqliteRemindersPersistence(
     private val dbHelper: AlphaRemindersDatabase,
 ) : RemindersPersistence {
+
+    override fun <T> atomic(change: () -> T): T = dbHelper.writableDatabase.transaction { change() }
 
     override fun loadRevisions(): ReminderRevisions {
         val items = mutableMapOf<String, Int>()
@@ -395,15 +401,19 @@ class SqliteRemindersPersistence(
         )
     }
 
-    override fun replaceCurrentItem(before: ReminderItem, after: ReminderItem, confirmed: Boolean): Boolean {
+    override fun replaceCurrentItem(before: ReminderItem, after: ReminderItem, confirmedVersion: Int?): Boolean {
         if (before.id != after.id) return false
         val db = dbHelper.writableDatabase
         return db.transaction {
             if (loadItem(before.id) != before) return false
-            db.replaceOrThrow(RemindersDbSchema.TABLE_ITEMS, null, itemToValues(after))
-            if (confirmed) {
+            if (confirmedVersion != null) {
+                db.rawQuery("SELECT value FROM reminder_sync WHERE key = 'version'", null).use { rows ->
+                    if (rows.moveToFirst() && rows.getInt(0) > confirmedVersion) return false
+                }
+                db.execSQL("INSERT OR REPLACE INTO reminder_sync(key,value) VALUES('version',?)", arrayOf(confirmedVersion))
                 db.execSQL("INSERT OR REPLACE INTO reminder_sync(key,value) VALUES(?,?)", arrayOf("item:${after.id}", after.revision))
             }
+            db.replaceOrThrow(RemindersDbSchema.TABLE_ITEMS, null, itemToValues(after))
             true
         }
     }
@@ -418,12 +428,12 @@ class SqliteRemindersPersistence(
         }
     }
 
-    override fun deleteItem(itemId: String) {
-        dbHelper.writableDatabase.delete(
-            RemindersDbSchema.TABLE_ITEMS,
-            "${RemindersDbSchema.COL_ID} = ?",
-            arrayOf(itemId),
-        )
+    override fun deleteCurrentItem(before: ReminderItem): Boolean {
+        val db = dbHelper.writableDatabase
+        return db.transaction {
+            loadItem(before.id) == before &&
+                db.delete(RemindersDbSchema.TABLE_ITEMS, "${RemindersDbSchema.COL_ID} = ?", arrayOf(before.id)) == 1
+        }
     }
 
     private fun listToValues(list: ReminderList): ContentValues = ContentValues().apply {

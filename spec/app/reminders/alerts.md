@@ -12,6 +12,19 @@ revision ringing, syncs each banner action once via the kit's
 > in another app, never early, and to complete, snooze or dismiss it right from
 > the banner without stale taps acting on an older revision.
 
+In standalone Android Reminders, opening a banner checks the saved reminder,
+source, revision and occurrence before switching lists or opening its editor.
+A completion, snooze or dismissal from the shade takes precedence over an
+older copy still visible in the app. A stale edit or delete refreshes the row,
+keeps any draft and asks for review without sending a change. Editing the
+same occurrence after it has fired retires its obsolete controls without
+alerting again.
+
+Standalone Reminders merges the latest saved rows and their acknowledged
+versions together. A delayed snapshot cannot erase a newer confirmed banner
+action. Deleting a list or clearing completed items checks the reviewed rows
+again and saves the whole change before cancelling their alerts.
+
 ### Alerts tracks each scheduled reminder alert, which ringing alert currently occupies the banner, and the next attempt id
 
 ```quint
@@ -122,6 +135,11 @@ pure def fire(s: Alerts, id: int, now: int): AlertMoved =
 ```
 
 ### Completing from the banner marks the exact ringing revision completed, clears the banner and syncs once
+
+Completion retires this occurrence. For a repeating reminder the item stays
+active. Scheduling the next occurrence uses a new revision and the first
+alert after completion, following [Reminders](./index.md). A tap from the
+previous occurrence cannot complete the new one.
 
 ```quint
 pure def canCompleteFromBanner(s: Alerts, id: int, expectedRevision: int): bool =
@@ -278,8 +296,16 @@ pure def alwaysBannerIsRinging(s: Alerts): bool =
 ```quint
 pure def stepBannerActionClearsBanner(before: Alerts, via: str, after: Alerts, out: List[AlertEffect]): bool =
   (via == "completeFromBanner" or via == "snoozeFromBanner" or via == "dismissFromBanner") implies (
-    out.some(e => match e { | ClearBanner(c) => true | _ => false })
-      and after.nextAttempt == before.nextAttempt + 1)
+    after.nextAttempt == before.nextAttempt + 1
+      and out.some(e => match e {
+        | ClearBanner(c) =>
+            entryOf(before.entries, c.id).phase == Ringing
+              and after.bannerId != c.id
+              and entryOf(after.entries, c.id).revision == entryOf(before.entries, c.id).revision + 1
+              and entryOf(after.entries, c.id).attempt.id == before.nextAttempt
+              and entryOf(after.entries, c.id).attempt.outcome == A::Sent
+        | _ => false
+      }))
 
 pure def stepReopenRearmsScheduled(before: Alerts, via: str, after: Alerts, out: List[AlertEffect]): bool =
   via == "reopen" implies (

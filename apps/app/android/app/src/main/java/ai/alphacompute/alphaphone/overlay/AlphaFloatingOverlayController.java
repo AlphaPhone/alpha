@@ -1081,6 +1081,8 @@ public final class AlphaFloatingOverlayController implements
             var visit = coreAssistVisit;
             out.println("assistVisit=" + (visit != null) + " admitted=" + (visit != null && visit.hasAdmittedOwnedApp())
                 + " refreshing=" + (pendingScreenRefresh != null));
+            out.println("localAssistant=" + (visit != null && visit.open() && visit.localAssistant())
+                + " assistantDeferred=" + (visit != null && visit.deferredAssistantIdentity()));
             out.println("composerBusy=" + composerBusy() + " attachments=" + pendingAttachments.size()
                 + " attach=" + screenBounds(attachButton) + " capture=" + screenBounds(attachScreenshotTile)
                 + " captureEnabled=" + capturing + " screenshotChoice=" + screenshotChoiceBounds(active)
@@ -1092,6 +1094,35 @@ public final class AlphaFloatingOverlayController implements
                 ? talk : null) + " stop=" + screenBounds(isVoiceSessionActive() && !controlActive
                 ? (mode == Mode.SHEET ? sheetVoiceStopButton : pillCancelButton) : null));
         }
+    }
+
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    private record CalendarProbe(Object presentation, long visit, long epoch, long sampled, boolean current, boolean available) {}
+    private CompletableFuture<CalendarProbe> calendarProbe;
+
+    void dumpCalendarVisibility(PrintWriter out) {
+        Object presentation = sheetPresentation;
+        long visit = brokerForegroundVisit.get();
+        long epoch = ai.eliza.os.agent.AgentService.channel().policy().servingEpoch();
+        if (!BuildConfig.DEBUG || presentation == null || mode != Mode.SHEET || turnInFlight || epoch <= 0
+            || !"ai.alphacompute.native.calendar".equals(foregroundPackage) || isDeviceLocked() || isSensitiveHidden()) return;
+        out.println("calendarControlBlocked=" + AlphaControlPolicy.isBlockedTarget(foregroundPackage, foregroundActivity)
+            + " calendarNoSnapshot=" + (capturedScreen == null));
+        if (calendarProbe != null) {
+            if (!calendarProbe.isDone()) return;
+            var sample = calendarProbe.getNow(null);
+            if (sample != null && sample.presentation() == presentation && sample.visit() == visit && sample.epoch() == epoch
+                && SystemClock.elapsedRealtime() - sample.sampled() <= 5000L) {
+                out.println("calendarCurrent=" + sample.current() + " calendarAvailable=" + sample.available()
+                    + " calendarSample=" + sample.sampled());
+            }
+        }
+        calendarProbe = CompletableFuture.supplyAsync(() -> {
+            var source = captureCalendarRead();
+            boolean current = source != null && source.current().getAsBoolean();
+            boolean available = current && source.availability().getAsBoolean() && source.current().getAsBoolean();
+            return new CalendarProbe(presentation, visit, epoch, SystemClock.elapsedRealtime(), current, available);
+        }).exceptionally(unavailable -> null);
     }
 
     private String screenshotChoiceBounds(boolean active) {
@@ -2317,10 +2348,10 @@ public final class AlphaFloatingOverlayController implements
                 brokerForegroundVisit.incrementAndGet();
             }
             if (mode == Mode.SHEET && (changed || blockedTarget || shouldHide || keyguardHidden)) {
-                boolean eligible = hasPackage && !shouldHide && !keyguardHidden && !assistantHidden && !recentsOrSysUi;
-                boolean repeated = eligible && blockedTarget && !changed && !cleanAct.isEmpty()
+                boolean visible = hasPackage && !shouldHide && !keyguardHidden && !recentsOrSysUi;
+                boolean repeated = visible && blockedTarget && !changed && !cleanAct.isEmpty()
                     && cleanAct.equals(previousActivity);
-                changeUnderlyingScreen(effectivePkg, blockedTarget, eligible, repeated);
+                changeUnderlyingScreen(effectivePkg, blockedTarget, visible && !assistantHidden, repeated);
             }
             if (recentsOrSysUi) {
                 cancelPendingPlacementSettle();
@@ -2398,10 +2429,12 @@ public final class AlphaFloatingOverlayController implements
     private boolean deferSignedControls(String pkg) {
         var visit = coreAssistVisit;
         Object presentation = sheetPresentation;
-        if (visit == null || presentation == null || !composerBusy()) return false;
+        if (visit == null || presentation == null) return false;
+        boolean assistant = sheetOverAssistant && visit.localAssistant() && isFullScreenAssistantSurface(pkg);
+        if (!assistant && !composerBusy()) return false;
         var component = new ComponentName(pkg, foregroundActivity);
         if (!AlphaNativeScreen.requiresAppControls(component)) return false;
-        boolean composing = !turnInFlight && ((inputField != null && inputField.length() > 0)
+        boolean composing = !turnInFlight && (assistant || (inputField != null && inputField.length() > 0)
             || voiceListening || voicePaused || voiceTranscribing);
         long generation = interactionGeneration.get();
         BooleanSupplier permitted = currentAssistConsent(visit);
@@ -2409,8 +2442,8 @@ public final class AlphaFloatingOverlayController implements
             && sheetPresentation == presentation && generation == interactionGeneration.get()
             && pkg.equals(foregroundPackage) && component.getClassName().equals(foregroundActivity)
             && isRootVisible() && !sheetDismissing && !keyguardHidden && !isDeviceLocked() && !isSensitiveHidden()
-            && !assistantForegroundHidden && !systemOverlayHidden && !controlActive
-            && !pickerHidden && !screenConsentHidden && pendingAttachments.isEmpty()
+            && (assistant ? sheetOverAssistant && assistantForegroundHidden : !assistantForegroundHidden)
+            && !systemOverlayHidden && !controlActive && !pickerHidden && !screenConsentHidden && pendingAttachments.isEmpty()
             && quotedMessageText.isEmpty() && editingMessageId.isEmpty() && pendingLease == null && pendingScreenReview == null);
     }
 
@@ -8718,7 +8751,7 @@ public final class AlphaFloatingOverlayController implements
         var assist = coreAssistVisit;
         boolean localAssistant = assist != null && assist.localAssistant();
         boolean fill = command instanceof AlphaNativeScreen.AssistantFill;
-        if (!localAssistant && !command.appOnly()) return false;
+        if (!localAssistant && !sheetOverAssistant && !command.appOnly()) return false;
         var visit = new ComposerVisit(sheetPresentation, assist, sheetCard, inputField);
         if (!clearSheetCommand(visit, request)) return true;
         if (!fill) appendMessageBubble(true, request.trim());
@@ -8726,14 +8759,16 @@ public final class AlphaFloatingOverlayController implements
         if (!seeScreenEnabled) {
             showLocalAssistantReply(screenRead.reply("Turn on See screen to use the app’s controls."), speakReply);
         } else if (!localAssistant) {
-            showLocalAssistantReply(fill ? "Open the Assistant app and ask from there to fill its draft."
+            showLocalAssistantReply(sheetOverAssistant ? AlphaNativeScreen.ASSISTANT_UNSEEN
+                : fill ? "Open the Assistant app and ask from there to fill its draft."
                 : "Open the Assistant app and ask from there to use its controls.", speakReply);
         } else if (command instanceof AlphaNativeScreen.AssistantFill draft && !draft.valid()) {
             showLocalAssistantReply("Enter a draft between 1 and 4,000 characters.", speakReply);
         } else {
-            long revision = composerRevision;
+            ChatOrigin origin = chatOrigin();
+            BooleanSupplier consent = currentAssistConsent(assist);
             assist.localAssistantControl(command,
-                () -> currentComposer(visit) && seeScreenEnabled && revision == composerRevision,
+                () -> currentComposer(visit) && consent.getAsBoolean() && origin.equals(chatOrigin()),
                 text -> showLocalAssistantReply(screenRead.reply(text), speakReply));
         }
         return true;
