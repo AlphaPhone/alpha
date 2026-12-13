@@ -432,6 +432,7 @@ class InboxWave2ParityTest {
         assertEquals(true, actions.perform(caller, message, forward.id, ScreenInput.Press))
         assertEquals(ComposeMode.FORWARD, store.uiState.value.composeDraft?.mode)
         store.closeCompose()
+        assertTrue(store.answerDiscard(store.uiState.value, discard = true))
 
         assertTrue(store.restoreMessage("tr-1"))
         assertTrue(store.uiState.value.messages.isEmpty())

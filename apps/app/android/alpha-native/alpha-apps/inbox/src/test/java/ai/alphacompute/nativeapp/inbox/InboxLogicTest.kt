@@ -1171,6 +1171,7 @@ class InboxLogicTest {
         assertNull(openedMsg)
         assertEquals("Awaiting redraw", store.uiState.value.composeDraft?.subject)
         store.closeCompose()
+        assertTrue(store.answerDiscard(store.uiState.value, discard = true))
         assertTrue(InboxAgentOpenHandler.apply(store, verified(2)) { openedMsg = it })
         assertTrue(replied)
         assertEquals("g99", openedMsg)
@@ -1423,6 +1424,7 @@ class InboxLogicTest {
         assertEquals("reply@example.test", store.uiState.value.composeDraft?.toText)
         assertEquals("Re: Read", store.uiState.value.composeDraft?.subject)
         store.closeCompose()
+        assertTrue(store.answerDiscard(store.uiState.value, discard = true))
         store.selectAccount("b")
         assertTrue(store.openMessage("m"))
         val now = requireNotNull(store.uiState.value.activeSummary)
@@ -1471,6 +1473,47 @@ class InboxLogicTest {
         assertNull(InboxJsonCodec.parseOperationReceipt(success.replace("\"providerResult\":{}", "\"providerResult\":null")))
     }
 
+    // spec/app/inbox/drafts.md, "Story: Set a draft aside or discard it"
+    @Test
+    fun backAsksOnceAndOnlyTheCurrentOwnerDialogCanDiscard() = runTest {
+        val probe = FakeCloudProbe { error("A local discard must not contact Gmail") }
+        val store = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence())
+        assertTrue(store.openCompose())
+        val empty = store.uiState.value
+        store.closeCompose(empty)
+        assertNull(store.uiState.value.composeDraft)
+
+        val draft = ComposeDraft(bodyText = "Keep this draft")
+        assertTrue(store.openCompose(draft))
+        store.closeCompose(empty)
+        assertFalse(store.uiState.value.discarding)
+        store.closeCompose()
+        val first = store.uiState.value
+        assertTrue(first.discarding)
+        assertTrue(first.composeDraft === draft)
+        assertTrue(InboxContextBuilder.fromState(first).sensitive)
+        val frame = InboxScreenFrame(first, setOf("Discard", "Keep", INBOX_BODY, INBOX_CLOSE_COMPOSE))
+        assertNull(store.inboxScreenSurface(frame, this) { _, _ -> null })
+        store.closeCompose()
+        assertFalse(store.acceptsExternalNavigation())
+        assertFalse(store.openCompose(ComposeDraft(subject = "Another draft")))
+        store.updateComposeDraft { it.copy(bodyText = "Changed") }
+        assertTrue(store.uiState.value === first)
+        assertTrue(store.answerDiscard(first, discard = false))
+        assertTrue(store.uiState.value.composeDraft === draft)
+
+        store.closeCompose()
+        assertFalse(store.answerDiscard(first, discard = true))
+        val second = store.uiState.value
+        assertFalse(store.answerDiscard(second.copy(), discard = true))
+        assertTrue(store.answerDiscard(second, discard = true))
+        assertNull(store.uiState.value.composeDraft)
+        assertTrue(store.openCompose(draft.copy()))
+        assertFalse(store.answerDiscard(second, discard = true))
+        assertEquals(draft, store.uiState.value.composeDraft)
+        assertTrue(probe.requests.isEmpty())
+    }
+
     // spec/app/inbox/drafts.md, "Story: Find out whether a send went"
     @Test
     fun unknownSendChecksItsOwnReceiptOnceAndRequiresAnExplicitNewReview() = runTest {
@@ -1509,6 +1552,12 @@ class InboxLogicTest {
         store.clearStatusNotice()
         assertFalse(store.sendCurrentDraft())
         assertFalse(store.sendCurrentDraft(first, first.unconfirmedSend))
+        store.closeCompose()
+        val question = store.uiState.value
+        assertEquals(first.unconfirmedSend, question.unconfirmedSend)
+        assertFalse(store.sendCurrentDraft(question, first.unconfirmedSend))
+        assertTrue(store.answerDiscard(question, discard = false))
+        assertEquals(first.unconfirmedSend, store.uiState.value.unconfirmedSend)
         assertEquals(1, attempts.size)
         val second = async(start = CoroutineStart.UNDISPATCHED) { store.sendCurrentDraft(againAfter = first.unconfirmedSend) }
         assertTrue(store.uiState.value.isSending)
@@ -1616,10 +1665,17 @@ class InboxLogicTest {
         assertEquals(original, store.uiState.value.composeDraft)
         assertEquals(false, store.uiState.value.composeAccount?.canSend)
         assertFalse(store.sendCurrentDraft())
+        store.closeCompose()
+        val beforeSwitch = store.uiState.value
+        assertTrue(beforeSwitch.discarding)
         accounts = "[$b]"
         assertTrue(store.refreshAll())
+        assertFalse(store.uiState.value.discarding)
+        assertFalse(store.answerDiscard(beforeSwitch, discard = true))
+        assertEquals(original, store.uiState.value.composeDraft)
         assertTrue(probe.requests.none { it.method == "POST" })
         store.closeCompose()
+        assertTrue(store.answerDiscard(store.uiState.value, discard = true))
         assertTrue(store.openCompose(next))
         assertEquals("b", store.uiState.value.composeAccount?.connectionId)
         accounts = """[{"connected":true,"connectionId":"b","identity":{"email":"b@example.test"},"linkedAt":"2026-12-01T00:00:00Z","grantedCapabilities":["google.gmail.triage","google.gmail.send"]}]"""
@@ -1730,6 +1786,8 @@ class InboxLogicTest {
         assertFalse(store.openCompose(pending.copy(subject = "Do not replace the pending choice")))
         assertFalse(store.confirmReplaceComposeDraft(pending.copy()))
         store.updateComposeDraft { it.copy(bodyText = "Hidden mutation") }
+        store.closeCompose()
+        assertFalse(store.uiState.value.discarding)
         assertTrue(store.uiState.value.pendingComposeDraft === pending)
         assertTrue(store.uiState.value.composeDraft === preserved)
 
@@ -1749,6 +1807,7 @@ class InboxLogicTest {
         assertNull(store.uiState.value.pendingComposeDraft)
 
         store.closeCompose()
+        assertTrue(store.answerDiscard(store.uiState.value, discard = true))
         assertTrue(store.openCompose())
         assertTrue(
             store.openCompose(
