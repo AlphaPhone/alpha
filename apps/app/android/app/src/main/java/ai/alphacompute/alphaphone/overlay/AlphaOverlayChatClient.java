@@ -2368,6 +2368,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 && (description == null || description.current().getAsBoolean()) && epoch == channel.policy().servingEpoch();
             // spec/app/assistant/composer.md, "A quoted message goes with the next send, until the owner removes the quote"
             String forkContext = null;
+            Map<String, Object> preparedHeaders = null;
             if (!browser && !readingScreen && description != null && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()) {
                 JSONArray controls = shown == null ? null : shown.optJSONArray("controls");
                 if (coreScreen != null && controls != null && controls.length() > 0 && coreScreen.current().getAsBoolean()) {
@@ -2377,6 +2378,14 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                         if (!description.current().getAsBoolean() || !coreScreen.current().getAsBoolean()
                             || !listener.isSeeScreenEnabled()) throw new ScreenChanged();
                         if (!turnCurrent.getAsBoolean()) return;
+                        // Core alone registers the full negotiated set. The worker verifies its own screen-only context.
+                        var enrollment = deviceActionClient;
+                        if (enrollment != null) {
+                            preparedHeaders = enrollment.prepareTurnHeaders(channel, epoch, turnCurrent);
+                            if (!continueScreenTurn(turnCurrent, origin)) return;
+                            if (!description.current().getAsBoolean() || !coreScreen.current().getAsBoolean()
+                                || !listener.isSeeScreenEnabled()) throw new ScreenChanged();
+                        }
                         forkContext = pendingForkContext.getAndSet("");
                         String request = applyQuoteAndForkContext(prompt, quotedText, forkContext);
                         if (runCoreScreen(convId, request, speakReply, origin, turnCurrent, coreScreen)) return;
@@ -2458,7 +2467,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 if (shared != null && (shared.epoch() != channel.policy().servingEpoch()
                     || !listener.isSeeScreenEnabled() || !shared.current().getAsBoolean())) throw new ScreenChanged();
                 AlphaHeadlessDeviceActionClient devClient = deviceActionClient;
-                Map<String, Object> rawTurnHeaders = devClient != null ? devClient.prepareTurnHeaders(channel) : Map.of();
+                Map<String, Object> rawTurnHeaders = preparedHeaders != null ? preparedHeaders
+                    : devClient != null ? devClient.prepareTurnHeaders(channel) : Map.of();
                 Map<String, Object> turnHeaders = AlphaAgentBrokerService.alignClientIdHeader(rawTurnHeaders, headlessViewClientId);
                 StreamedReply reply = new StreamedReply(prompt, preTurnReviews);
                 reply.readRequest = payload.getString("clientMessageId");

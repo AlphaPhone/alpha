@@ -17,10 +17,14 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   }
   const { world, enrollment, exchanges, agent: connected, conversation } = await createResidentConversation(mine);
   let statusAvailable = true;
+  let contextAvailable = true;
+  const workerRegistrations: string[] = [];
   let scriptedFrames: readonly unknown[] | undefined;
   const scriptedPosts: string[] = [];
   const agent = (request: Request) => {
     const path = new URL(request.url).pathname;
+    if (path === "/api/client-devices/register" || path === "/api/client-devices/revoke") workerRegistrations.push(path);
+    if (!contextAvailable && path === "/api/client-devices/context") return Promise.resolve(new Response("{}", { status: 401 }));
     if (!statusAvailable && path === "/api/status") return Promise.resolve(new Response("{}", { status: 503 }));
     if (scriptedFrames !== undefined && request.method === "POST" && (path.endsWith("/messages/stream") || path.endsWith("/messages"))) {
       scriptedPosts.push(path);
@@ -149,6 +153,15 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     expect(exchanges.some(({ path }) => path.endsWith("/messages/stream"))).toBe(false);
     statusAvailable = true;
 
+    contextAvailable = false;
+    lease = crypto.randomUUID();
+    sendEvent?.("turn", { id: "no-native-enrollment", text: "Press Grid view", conversation });
+    await onScreen(() => expect(replies.find(({ id }) => id === "no-native-enrollment")).toMatchObject({ kind: "unavailable" }));
+    expect(workerRegistrations).toEqual([]);
+    expect(exchanges.some(({ path }) => path.endsWith("/messages/stream"))).toBe(false);
+    expect(actions).toEqual([]);
+    contextAvailable = true;
+
     const done = { type: "done", fullText: "", messageId: "a", userMessageId: "u", agentName: "Alpha", actionResults: [] };
     const askWithFrames = async (frames: readonly unknown[]) => {
       scriptedFrames = frames;
@@ -197,6 +210,9 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     expect(search).toBe("Tokyo");
     expect([...enrollment.journal.values()].map((entry) => entry.acknowledged)).toEqual([true, true]);
     expect(exchanges.filter(({ path, status }) => path.endsWith("/receipt") && status === 200)).toHaveLength(2);
+    expect(exchanges.filter(({ path }) => path.endsWith("/messages/stream"))
+      .map(({ headers }) => headers["x-eliza-device-capabilities"])).toEqual(["screen.control.v1", "screen.control.v1"]);
+    expect(workerRegistrations).toEqual([]);
 
     const interrupted = "Read the native Notes toolbar.";
     await mine.script({ kind: "stall", first: "[answer] Reading the toolbar" }, interrupted);

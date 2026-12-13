@@ -376,6 +376,21 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertEquals(List.of("GET /api/client-devices/capabilities", "GET /api/client-devices/context"), paths);
     }
 
+    @Test public void unavailableOrMismatchedContextNeverReplacesAnEnrollment() throws Exception {
+        for (int status : List.of(503, 403, 200)) {
+            List<String> paths = new ArrayList<>();
+            var offered = capabilitiesJson("sms.compose.v1", "screen.control.v1");
+            var wrong = contextJson().put("installationId", "another");
+            var device = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, query -> null, new RecordingLauncher(), testExecutor);
+            var state = device.ensureEnrolled((method, path, body, headers) -> {
+                paths.add(method + " " + path);
+                return AlphaHeadlessDeviceActionClient.ROUTE_CAPABILITIES.equals(path) ? okJson(offered) : statusJson(status, wrong);
+            }, 1L);
+            assertNull(state);
+            assertEquals(List.of("GET /api/client-devices/capabilities", "GET /api/client-devices/context"), paths);
+        }
+    }
+
     @Test public void ensureEnrolledSkipsWhenNativeMessagesNotInstalled() {
         RecordingLauncher launcher = new RecordingLauncher();
         launcher.installed = false;

@@ -1640,6 +1640,14 @@ pure def lawOnlyTheChoosingDraftKeepsAPermittedPicture(chosenVisit: CaptureVisit
 
 ### A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front
 
+On a new Android Core installation, the native phone negotiates its
+supported capabilities before handing the first eligible turn to the
+screen worker. Registration includes screen control only when offered.
+The worker checks the existing owner and installation and sends only
+`screen.control.v1` for its turn. It cannot register, revoke or replace
+the phone. If it cannot verify the enrollment, it returns before sending
+the message so the ordinary guarded path can handle it once.
+
 The phone declares `screen.control.v1`, and the agent proposes a
 `screen_press` or a `screen_fill` that names a control by the label the
 turn's description gave it

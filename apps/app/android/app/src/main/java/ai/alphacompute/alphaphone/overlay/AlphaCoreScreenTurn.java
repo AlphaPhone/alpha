@@ -70,7 +70,7 @@ final class AlphaCoreScreenTurn {
 
     boolean admitsAgentRoute(String route) {
         return chatRoutes.contains(route) || Set.of("/api/status", "/api/client-devices/capabilities",
-            "/api/client-devices/context", "/api/client-devices/register", "/api/client-devices/proposals").contains(route)
+            "/api/client-devices/context", "/api/client-devices/proposals").contains(route)
             || route.matches("/api/client-devices/proposals/[A-Za-z0-9_-]{1,128}/(decision|claim|receipt)");
     }
 

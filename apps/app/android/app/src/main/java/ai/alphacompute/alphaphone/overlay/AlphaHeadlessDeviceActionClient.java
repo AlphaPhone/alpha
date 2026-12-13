@@ -1313,8 +1313,19 @@ public final class AlphaHeadlessDeviceActionClient {
             return Map.of();
         }
         long epoch = channel.policy() == null ? 0L : channel.policy().servingEpoch();
-        EnrollmentState state = ensureEnrolled(rpcForChannel(channel, epoch), epoch);
-        return state == null ? Map.of() : state.headers();
+        return prepareTurnHeaders(channel, epoch, () -> true);
+    }
+
+    Map<String, Object> prepareTurnHeaders(AgentChannel channel, long epoch, BooleanSupplier current) {
+        if (!BuildConfig.ALPHA_CORE_HEADLESS || epoch <= 0 || !current.getAsBoolean()) return Map.of();
+        Rpc rpc = rpcForChannel(channel, epoch);
+        EnrollmentState state = ensureEnrolled((method, path, body, headers) -> {
+            synchronized (channel.policy()) {
+                if (!current.getAsBoolean() || channel.policy().servingEpoch() != epoch) return CompletableFuture.completedFuture(null);
+                return rpc.request(method, path, body, headers);
+            }
+        }, epoch);
+        return state == null || !current.getAsBoolean() || channel.policy().servingEpoch() != epoch ? Map.of() : state.headers();
     }
 
     Map<String, Object> browserTurnHeaders(Map<String, Object> headers, AlphaFilesReply.Mode mode) {
@@ -1526,24 +1537,15 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
-    private static String readContextEnrollmentId(Rpc rpc, Map<String, Object> headers, String expectedAgentId) {
-        try {
-            AgentChannel.Response ctxResp = rpc.request("GET", ROUTE_CONTEXT, null, headers)
-                .get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-            if (ctxResp == null || ctxResp.status() != 200 || ctxResp.body() == null) {
-                return null;
-            }
-            JSONObject ctxJson = new JSONObject(new String(ctxResp.body(), StandardCharsets.UTF_8));
-            String agentId = ctxJson.optString("agentId", "").trim();
-            String installationId = ctxJson.optString("installationId", "").trim();
-            if (!expectedAgentId.equals(agentId) || !expectedAgentId.equals(installationId)) {
-                return null;
-            }
-            String enrollmentId = ctxJson.optString("enrollmentId", "").trim();
-            return enrollmentId.isEmpty() ? null : enrollmentId;
-        } catch (Exception unavailable) {
-            return null;
-        }
+    /** Only an explicit missing authorization permits a registration attempt. */
+    private static String readContextEnrollmentId(Rpc rpc, Map<String, Object> headers, String expectedAgentId) throws Exception {
+        AgentChannel.Response response = rpc.request("GET", ROUTE_CONTEXT, null, headers)
+            .get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        if (response != null && response.status() == 401) return null;
+        if (response == null || response.status() != 200 || response.body() == null) return "";
+        JSONObject context = new JSONObject(new String(response.body(), StandardCharsets.UTF_8));
+        if (!expectedAgentId.equals(context.opt("agentId")) || !expectedAgentId.equals(context.opt("installationId"))) return "";
+        return context.opt("enrollmentId") instanceof String id ? id.trim() : "";
     }
 
     /** Polls {@code GET /api/client-devices/proposals} asynchronously and presents any pending proposal for owner review. */
