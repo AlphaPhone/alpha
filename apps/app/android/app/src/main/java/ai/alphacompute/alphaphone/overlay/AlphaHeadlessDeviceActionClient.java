@@ -3654,13 +3654,16 @@ public final class AlphaHeadlessDeviceActionClient {
                     && calendarDraftUri(draft).equals(result.opt("route")) ? ExecutionOutcome.APPLIED : ExecutionOutcome.UNKNOWN;
             }
             if (!"browser".equals(result.opt("view"))) return ExecutionOutcome.UNKNOWN;
-            if (op instanceof BrowserNavigateOperation nav && result.length() == 2 && nav.url().equals(result.opt("url"))) {
+            // BrowserUrlEngine serializes the admitted URI using toASCIIString. Compare the
+            // exact expected wire spelling without decoding or normalizing the reply.
+            if (op instanceof BrowserNavigateOperation nav && result.length() == 2
+                && new java.net.URI(nav.url()).toASCIIString().equals(result.opt("url"))) {
                 return ExecutionOutcome.APPLIED;
             }
             if (op instanceof BrowserSearchOperation search && search.query().equals(result.opt("query"))
                 && (search.site() == null ? result.length() == 2
                     : result.length() == 3 && search.site().equals(result.opt("site")))) return ExecutionOutcome.APPLIED;
-        } catch (JSONException malformed) {
+        } catch (JSONException | java.net.URISyntaxException malformed) {
             return ExecutionOutcome.UNKNOWN;
         }
         return ExecutionOutcome.UNKNOWN;

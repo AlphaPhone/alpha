@@ -46,6 +46,12 @@ internal data class RetainedPage(val view: Any, val navigation: Long)
 
 internal fun openTabLabel(position: Int) = "Open tab in position $position"
 
+internal fun closeTabLabel(position: Int, title: String, current: Boolean, privateTab: Boolean) = when {
+    current -> "Close current tab"
+    privateTab -> "Close private tab $position"
+    else -> "Close tab $position, $title"
+}
+
 internal data class TabCard(val position: Int, val tab: BrowserTab, val page: RetainedPage)
 
 class BrowserScreenFrame internal constructor(

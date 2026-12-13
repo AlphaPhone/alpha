@@ -214,6 +214,9 @@ class BrowserStore(
             null
         }
         val restoredTabs = savedTabs.orEmpty().mapNotNull { entry ->
+            if (BrowserUrlEngine.isAlphaAppLinkCallback(entry.url)) {
+                return@mapNotNull BrowserTab(id = entry.id, updatedEpochMs = entry.updatedEpochMs)
+            }
             val safeUrl = if (entry.url.isBlank()) "" else BrowserUrlEngine.sanitizeWebUrl(entry.url) ?: return@mapNotNull null
             BrowserTab(
                 id = entry.id,
@@ -243,6 +246,7 @@ class BrowserStore(
             ),
         )
         uiState = _uiState.asStateFlow()
+        if (savedTabs?.any { BrowserUrlEngine.isAlphaAppLinkCallback(it.url) } == true) persistNormalTabs()
     }
 
     internal fun updateHomeQuery(tabId: String, query: String) {
@@ -696,7 +700,9 @@ class BrowserStore(
         val before = _uiState.value
         var updatedHistory = before.history
         var historyFailed = false
-        if (!targetBefore.isPrivate && before.libraryStatus == BrowserLibraryStatus.READY) {
+        if (!targetBefore.isPrivate && before.libraryStatus == BrowserLibraryStatus.READY &&
+            !BrowserUrlEngine.isAlphaAppLinkCallback(effectiveUrl)
+        ) {
             val visit = HistoryEntry(java.util.UUID.randomUUID().toString(), effectiveUrl, effectiveTitle, stamp)
             try {
                 persistence.recordHistory(visit)
@@ -929,6 +935,7 @@ class BrowserStore(
             return libraryNotice("Open Library to check your saved bookmarks.")
         }
         val safeUrl = BrowserUrlEngine.sanitizeWebUrl(active.url) ?: return libraryNotice("Check the page address.")
+        if (BrowserUrlEngine.isAlphaAppLinkCallback(safeUrl)) return false
         if (state.isCurrentPageBookmarked) {
             if (deleteBookmark(safeUrl)) libraryNotice("Removed bookmark.")
             return false
@@ -1235,11 +1242,12 @@ class BrowserStore(
             .mapIndexed { index, tab ->
                 val pending = tab.pendingSearch != null ||
                     (!tab.committed && (tab.lastCommand?.action as? BrowserNavAction.LoadUrl)?.search != null)
-                val previous = if (pending) savedTabs?.firstOrNull { it.id == tab.id } else null
+                val callback = BrowserUrlEngine.isAlphaAppLinkCallback(tab.url)
+                val previous = if (pending) saved.firstOrNull { it.id == tab.id && !BrowserUrlEngine.isAlphaAppLinkCallback(it.url) } else null
                 PersistedTabEntry(
                     id = tab.id,
-                    url = if (pending) previous?.url.orEmpty() else tab.url,
-                    title = if (pending) previous?.title.orEmpty() else tab.title,
+                    url = if (pending || callback) previous?.url.orEmpty() else tab.url,
+                    title = if (pending || callback) previous?.title.orEmpty() else tab.title,
                     isDesktopMode = tab.isDesktopMode,
                     position = index,
                     selected = tab.id == selected,

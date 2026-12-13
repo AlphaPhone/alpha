@@ -280,6 +280,59 @@ class BrowserLogicTest {
     }
 
     @Test
+    fun closeLabelsIdentifyTheRightTabWithoutReadingOutPrivatePageTitles() {
+        assertEquals("Close current tab", closeTabLabel(7, "Trip", true, false))
+        assertEquals("Close tab 12, Trip", closeTabLabel(12, "Trip", false, false))
+        assertEquals("Close tab 13, Trip", closeTabLabel(13, "Trip", false, false))
+        assertEquals("Close private tab 14", closeTabLabel(14, "Private title", false, true))
+    }
+
+    @Test
+    fun anAlphaReturnIsNeverReopenedFromDiskOrAddedToTheLibrary() {
+        val callback = "https://cloud.alphaphone.dev/alphaphone/connect/return#state=fixture"
+        val db = InMemoryBrowserPersistence()
+        db.replaceTabs(listOf(
+            PersistedTabEntry("first", "https://example.org/", "Guide", false, 0, 1),
+            PersistedTabEntry("return", callback, "Old callback", false, 1, 2, selected = true),
+        ))
+        val store = createStore(db)
+        val active = requireNotNull(store.uiState.value.activeTab)
+        assertEquals("return", active.id)
+        assertTrue(active.isBlank)
+        assertNull(active.lastCommand)
+        assertTrue(db.loadTabs().last().url.isEmpty())
+        assertEquals("Guide", db.loadTabs().first().title)
+        assertTrue(store.navigateActiveTab(callback))
+        assertTrue(db.loadTabs().last().url.isEmpty())
+        store.onWebPageFinished("return", callback, "Callback", false, false)
+        assertFalse(store.toggleBookmarkForActiveTab())
+        assertTrue(db.loadBookmarks().isEmpty())
+        assertTrue(db.loadHistory().isEmpty())
+        assertTrue(db.loadTabs().last().url.isEmpty())
+        assertFalse(db.loadTabs().last().title.contains("Callback"))
+    }
+
+    @Test
+    fun approvedBrowserUrlsMustRemainLoadableAfterEncoding() {
+        val store = createStore()
+        var reply: String? = null
+        fun open(url: String) = BrowserAgentOpenHandler.apply(store, VerifiedAgentOpen(
+            uri = "alpha://browser/open?url=" + java.net.URLEncoder.encode(url, "UTF-8"),
+            claimId = "open", ticket = 1, nonce = "nonce", payload = null,
+            replySink = AgentOpenReplySink { _, ok, result, _ -> reply = if (ok) result else null },
+        ))
+        assertTrue(open("https://example.org/café?q=a%2Fb#menu"))
+        val encoded = "https://example.org/caf%C3%A9?q=a%2Fb#menu"
+        assertEquals(encoded, org.json.JSONObject(requireNotNull(reply)).getString("url"))
+        assertEquals(encoded, store.uiState.value.activeTab?.url)
+        val before = store.uiState.value.tabs
+        // Fits as input, but exceeds the WebView command limit as UTF-8 escapes.
+        assertFalse(open("https://example.org/" + "é".repeat(1_500)))
+        assertNull(reply)
+        assertEquals(before, store.uiState.value.tabs)
+    }
+
+    @Test
     fun approvedNavigationReusesOnlyTheVisibleNormalTabAndConfirmsTheExactTarget() {
         val store = createStore()
         val first = store.uiState.value.activeTabId

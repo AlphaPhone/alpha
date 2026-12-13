@@ -1473,7 +1473,7 @@ private fun BrowserTabsOverlay(
                         IconButton(onClick = { onCloseTab(tab.id) }) {
                             Icon(
                                 imageVector = BrowserOgIcons.Close,
-                                contentDescription = "Close tab",
+                                contentDescription = closeTabLabel(index + 1, title, isCurrent, tab.isPrivate),
                                 tint = palette.foreground,
                                 modifier = Modifier.size(17.dp),
                             )
