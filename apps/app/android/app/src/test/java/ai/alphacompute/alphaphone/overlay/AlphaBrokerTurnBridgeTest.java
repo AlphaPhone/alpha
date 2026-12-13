@@ -156,7 +156,8 @@ public final class AlphaBrokerTurnBridgeTest {
         String choices = AlphaIpcContract.KEY_PREFERENCES;
         String off = "{\"askFirst\":false}";
         var request = new AlphaHeadlessDeviceActionClient.CalendarRequest(
-            "00000000-1234-4abc-9000-000000000001", CONV_ID, 1L, TEST_AGENT_ID, "owner", TEST_ENROLLMENT_ID, null, null);
+            "00000000-1234-4abc-9000-000000000001", CONV_ID, 1L, TEST_AGENT_ID, "owner", TEST_ENROLLMENT_ID, null, null,
+            java.util.Set.of("calendar.edit-draft.v1"));
         var session = DEFAULT_SCOPE.session();
         assertNull(AlphaPreferencesProvider.readForCore(app, choices));
         assertTrue(request.addressedTo(session, ASSISTANT_CALLER, true, null).destination().directAllowed());
