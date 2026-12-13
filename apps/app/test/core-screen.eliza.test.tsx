@@ -44,6 +44,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     { view: "maps", label: "Place name", layer: "maps-place-name", noun: "place name" },
     { view: "messages", label: "Message (optional)", layer: "messages-new-conversation", noun: "message" },
     { view: "files", label: "Folder name", layer: "files-folder-draft", noun: "folder name" },
+    { view: "files", label: "Name", layer: "files-rename-draft", noun: "rename" },
     { view: "calendar", label: "Title", layer: "calendar-new-event", noun: "event" },
     { view: "contacts", label: "Name", layer: "contacts-new", noun: "contact" },
     { view: "reminders", label: "Title", layer: "reminders-editor", noun: "reminder" },

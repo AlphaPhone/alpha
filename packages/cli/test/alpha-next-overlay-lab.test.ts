@@ -1558,7 +1558,7 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   const folderList = (first: number, count: number, top: number, barTop: number, clipped = false) => {
     const rows = Array.from({ length: count }, (_, i) => '<node clickable="true" bounds="[0,' + (clipped ? Math.max(i * 60, top) : i * 60) + '][200,' + (i + 1) * 60 + ']">'
       + liveNode("Row " + String(first + i).padStart(2, "0")) + "</node>").join("");
-    const tree = "<hierarchy>" + (liveNode("AlphaRows5594") + liveNode("Parent folder") + liveNode("Files options")
+    const tree = "<hierarchy>" + (liveNode("Internal storage") + liveNode("AlphaRows5594") + liveNode("Parent folder") + liveNode("Files options")
       + '<node scrollable="true" bounds="[0,' + top + '][200,1200]">' + rows + "</node>")
       .replaceAll("<node ", `<node package="${pkg}" `) + "</hierarchy>";
     const parsed = parseLiveWindow(tree, pkg, undefined, { window: { top: barTop, bottom: barTop + 78, left: 10, right: 190 }, density: 1.375 });
@@ -1566,24 +1566,25 @@ test('live replies settle only on repeated idle answers and keep private drafts 
     return parsed;
   };
   const atBar = liveStep("files-clearance", 0, folderList(1, 3, 0, 109));
-  const clear = "Files\nVisible controls include Parent folder, Files options, Open folder in position 1, Open folder in position 2";
+  const clear = "Files\nVisible controls include Parent folder, Files options, Internal storage, Open folder in position 1, Open folder in position 2";
   expect(atBar.reply.test(clear + ".")).toBe(true);
   for (const header of ["Refresh", "Parent folder", "Files options, Files options"]) {
     expect(atBar.reply.test(clear.replace("Files options", header) + ".")).toBe(false);
   }
-  const capped = clear + Array.from({ length: 12 }, (_, i) => ", Open folder in position " + (i + 3)).join("");
+  const capped = clear + Array.from({ length: 11 }, (_, i) => ", Open folder in position " + (i + 3)).join("");
   for (const tall of [folderList(1, 15, 0, 849), folderList(1, 16, 0, 909)]) {
     const reply = liveStep("files-clearance", 0, tall).reply;
     expect(reply.test(capped + ".")).toBe(true);
-    expect(reply.test(capped + ", Open folder in position 15.")).toBe(false);
-    expect(reply.test(capped.replace(", Open folder in position 14", "."))).toBe(false);
+    expect(reply.test(capped + ", Open folder in position 14.")).toBe(false);
+    expect(reply.test(capped.replace(", Open folder in position 13", "."))).toBe(false);
+    expect(reply.test(capped.replace("Internal storage, ", "") + ", Open folder in position 14.")).toBe(false);
   }
   expect(() => liveStep("files-scroll", 0, folderList(47, 19, 0, 1140))).toThrow("fully visible");
   expect(atBar.reply.test(clear + ", Open folder in position 3.")).toBe(false);
   expect(atBar.after(folderList(1, 3, 0, 108))).toBe(false);
   expect(atBar.after(liveUi(pkg, liveNode("Parent folder") + liveNode("Row 01")))).toBe(false);
   const folders = liveStep("files-scroll", 0, folderList(60, 5, 20, 250));
-  const shown = "Files\nVisible controls include Files options, Parent folder, Open folder in position 61, Open folder in position 62, Open folder in position 63.";
+  const shown = "Files\nVisible controls include Files options, Parent folder, Internal storage, Open folder in position 61, Open folder in position 62, Open folder in position 63.";
   expect(folders.reply.test(shown)).toBe(true);
   expect(folders.after(folderList(60, 5, 20, 250, true))).toBe(true);
   expect(() => liveStep("files-scroll", 0, folderList(61, 4, 20, 250, true))).toThrow("fully visible");
@@ -1596,6 +1597,26 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   const child = (label: string) => liveUi("ai.alphacompute.native.files", liveNode(label) + liveNode("Parent folder") + liveNode("Empty folder"));
   expect(liveStep("files-scroll", 1).after(child("Row 61"))).toBe(true);
   expect(liveStep("files-scroll", 1).after(child("Row 62"))).toBe(false);
+  const trail = liveStep("files-breadcrumbs", 1);
+  const path = "Files\nVisible controls include Files options, Parent folder, Internal storage, Open breadcrumb in position 2.";
+  expect(trail.reply.test(path)).toBe(true);
+  for (const label of ["Row 01", "AlphaRows5594", "Open breadcrumb in position 3", "Open folder in position 2"]) {
+    expect(trail.reply.test(path.replace("Open breadcrumb in position 2", label))).toBe(false);
+  }
+  const root = liveStep("files-breadcrumbs");
+  expect(root.after(folderList(1, 3, 0, 108))).toBe(false);
+  expect(root.after(liveUi(pkg, liveNode("All files") + liveNode("Internal storage") + liveNode("Files options")))).toBe(true);
+  const rename = (text: string, label = "Name") => liveUi(pkg, liveNode("Rename") + liveNode("Cancel")
+    + liveNode(text, `content-desc="${label}" enabled="true"`, "EditText"));
+  const readRename = liveStep("files-rename", 0);
+  expect(readRename.reply.test("Rename\nVisible controls include Name, Cancel.")).toBe(true);
+  expect(readRename.reply.test("Rename\nVisible controls include Name, Cancel, Rename.")).toBe(false);
+  expect(readRename.after(rename("Row 01"))).toBe(true);
+  const changeName = liveStep("files-rename", 1);
+  expect(changeName.after(rename("Row 01"))).toBe(false);
+  expect(changeName.after(rename("Orchard", "Folder name"))).toBe(false);
+  expect(changeName.after(rename("Orchard"))).toBe(true);
+  expect(liveStep("files-rename").after(folderList(1, 3, 0, 109))).toBe(true);
   const callIcon = '<node class="android.view.View" bounds="[2,4][12,16]" content-desc="Place call" enabled="true" clickable="false"/>';
   const call = (enabled: string, caption = callIcon) =>
     `<node class="android.view.View" bounds="[1,2][19,20]" clickable="true" ${enabled}>`

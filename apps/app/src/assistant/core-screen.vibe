@@ -59,7 +59,8 @@ const screenNoLongerCurrent = { kind: "finished", text: "I couldn’t start that
 const screenControlUnavailable = { kind: "finished", text: "That control isn’t available to Ask Alpha on this screen." } as const
 const screenReviewUnavailable = { kind: "finished", text: "I couldn’t show the approval card, so the screen action didn’t run." } as const
 const draftKinds: ReadonlyMap<string, string> = new Map([
-  ["files-folder-draft", "folder name"], ["notes-folder-draft", "folder name"], ["notes", "note"],
+  ["files-folder-draft", "folder name"], ["files-rename-draft", "rename"],
+  ["notes-folder-draft", "folder name"], ["notes", "note"],
   ["reminders-new-list", "list"], ["reminders", "reminder"], ["calendar", "event"], ["contacts", "contact"],
   ["clock-new-timer", "timer"], ["clock", "alarm"], ["wallet", "pass"], ["maps", "place name"],
   ["workflows", "workflow"], ["inbox", "email"], ["messages", "message"], ["signal", "message"],

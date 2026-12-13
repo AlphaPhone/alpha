@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.common.ipc
 
 import ai.alphacompute.ipc.AlphaIpcContract
+import ai.alphacompute.ipc.AlphaSuitePolicy
 import ai.alphacompute.ipc.IAlphaAgentBroker
 import ai.alphacompute.ipc.IAlphaRequestCallback
 import ai.alphacompute.ipc.PfdStreams
@@ -63,7 +64,8 @@ object AlphaBinderContract {
     const val PATH_LOCAL_PII = "/api/alpha/privacy/local-pii"
 
     internal fun requiresInteractiveScreen(path: String): Boolean =
-        path == PATH_LOCAL_PII || path == PATH_CHAT || path == PATH_CONVERSATIONS || path.startsWith("$PATH_CONVERSATIONS/")
+        path == PATH_LOCAL_PII || path == AlphaSuitePolicy.CALENDAR_REOPEN || path == PATH_CHAT ||
+            path == PATH_CONVERSATIONS || path.startsWith("$PATH_CONVERSATIONS/")
     const val PATH_CONTROL_STATE = "/api/alpha/control/state"
     const val PATH_NOTIFICATIONS_STATUS = "/api/alpha/notifications/status"
     const val PATH_NOTES_ASK = "/api/notes/ask"

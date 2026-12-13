@@ -206,7 +206,8 @@ internal fun AssistantScreen(
     onCancelEditing: () -> Unit = {},
     onForkFromTurn: (String) -> Unit = {},
     onToggleReadAloud: (String) -> Unit = {},
-    onSelectChoice: (String) -> Unit = {},
+    questionAvailable: (String) -> Boolean = { false },
+    onSelectChoice: (AssistantTurn, String, Int) -> Unit = { _, _, _ -> },
     onRuntimeSheetOpenChange: (Boolean) -> Unit,
     onRemoveScreenshot: (String) -> Unit = {},
     onRetryLastPrompt: () -> Unit,
@@ -655,7 +656,11 @@ internal fun AssistantScreen(
                                     onReply = { onReplyToTurn(turn.id) },
                                     onToggleReadAloud = { onToggleReadAloud(turn.id) },
                                     onFork = if (uiState.canChangeThread) ({ onForkFromTurn(turn.id) }) else null,
-                                    onSelectChoice = onSelectChoice,
+                                    questionAvailable = questionAvailable.takeIf {
+                                        idx == activeTurns.lastIndex && connectionState.mode == TransportMode.BINDER_LIVE &&
+                                            uiState.canAnswer(turn)
+                                    },
+                                    onSelectChoice = { name, index -> onSelectChoice(turn, name, index) },
                                     onActionComplete = onClearTurnSelection,
                                 )
                             }
@@ -904,7 +909,8 @@ private fun AssistantTurnBlock(
     onReply: () -> Unit,
     onToggleReadAloud: () -> Unit,
     onFork: (() -> Unit)?,
-    onSelectChoice: (String) -> Unit,
+    questionAvailable: ((String) -> Boolean)?,
+    onSelectChoice: (String, Int) -> Unit,
     onActionComplete: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -1009,30 +1015,31 @@ private fun AssistantTurnBlock(
             }
         }
 
-        if (parsed.choices.isNotEmpty()) {
+        val choices = parsed.choices.filter { questionAvailable?.invoke(it.name) == true }
+        if (choices.isNotEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 30.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                parsed.choices.forEach { choice ->
+                choices.forEach { choice ->
                     AssistantShareChoiceRow(
                         choice = choice,
-                        onSelect = onSelectChoice,
+                        onSelect = { index -> onSelectChoice(choice.name, index) },
                     )
                 }
             }
         }
 
-        if (isSelected && turn.text.isNotBlank()) {
+        if (isSelected && (parsed.plainText.isNotBlank() || parsed.spokenText.isNotBlank())) {
             MessageActionsPillRow(
                 onFork = onFork,
                 isOwner = false,
                 isReadingAloud = isReadingAloud,
                 onReply = onReply,
                 onCopy = {
-                    val cleanCopy = parsed.plainText.ifBlank { parsed.spokenText.ifBlank { turn.text } }
+                    val cleanCopy = parsed.plainText.ifBlank { parsed.spokenText }
                     copyAssistantText(context, cleanCopy)
                     onActionComplete()
                 },

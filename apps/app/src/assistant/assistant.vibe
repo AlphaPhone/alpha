@@ -8,6 +8,7 @@ import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Conversation from "../../gen/app__assistant.effect.vibe"
 import * as Attachments from "../../gen/app__assistant__attachments.effect.vibe"
 import { picker } from "./attachment-picker.vibe"
+import { reviewShown } from "../../gen/app__assistant__cards.effect.vibe"
 import * as Chats from "../../gen/app__assistant__chats.effect.vibe"
 import * as Composer from "../../gen/app__assistant__composer.effect.vibe"
 import * as Dock from "../../gen/app__assistant__dock.effect.vibe"
@@ -36,7 +37,7 @@ import { Machine as Shell, type Shell as Placed, type View, barApp, canAgentGoHo
 import { Machine as Canvas } from "../../gen/app__shell__keyboard.effect.vibe"
 import { Machine as Layers, listed as layerListed } from "../../gen/app__shell__layers.effect.vibe"
 import { accountLayerId, accountSectionNow, accountSections, accountTabOf } from "./account-context.ts"
-import { directCalendarChanged, type Ran } from "../calendar/asked.ts"
+import { boundIn, directCalendarChanged, type Asked, type Ran } from "../calendar/asked.ts"
 import { CalendarReviews } from "../calendar/reviews.vibe"
 import { syncClockNow } from "../clock/sync.vibe"
 import { type AgendaSource, type CalendarObject, calendarSubjects, dateOfDay, subjectNow } from "../calendar/selection.ts"
@@ -70,7 +71,7 @@ import { inboxDraftOnScreen, nativeScreenShown, screenReadCommand, screenReadRep
 import { MapsContext, mapsDirectionsIn, openMapsDirections, relayingMaps } from "./maps-context.vibe"
 import { type MediaCard, MediaReview, mediaReview, noted, ranDirect, standing } from "./media-review.vibe"
 import {
-  applyPendingReviewDecisions, capturePendingReviews, emptyPendingReviews, hasSlackSendDraft,
+  applyPendingReviewDecisions, capturePendingReviews, emptyPendingReviews, hasPendingEmailDraft, hasSlackSendDraft,
   hasTelegramSendProposal, parsePendingReviewDecisions, type PendingReviewSnapshot,
 } from "./pending-reviews.vibe"
 import { SlackDesk } from "../slack/desk.vibe"
@@ -84,7 +85,8 @@ import { attachmentAuthority, dropFiles, readFiles, rememberFiles, retireTranscr
 import { readMessage, readPage } from "./read-aloud.vibe"
 import { executeVoiceModeCommand, voiceModeCommand } from "../settings/voice-command.vibe"
 import { phoneStatus } from "../settings/status.vibe"
-import { withoutTurnTags } from "./words.ts"
+import { replyBlocks, withoutTurnTags } from "./words.ts"
+import type { MessageSelection } from "./message-actions.vibe"
 import { type DraftAddress, exchangePhoneDraft, readPhoneDraft } from "./draft-device.vibe"
 import { adoptEarlierDraft } from "./earlier-draft.vibe"
 import { offerRecordingSummary } from "./recording-summary.vibe"
@@ -1150,8 +1152,9 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const chats = try history.get()
     const known = board.known(chats.chosen)
     const text = (request?.text ?? board.outgoing).trim()
-    const localPanel = request?.contact === undefined ? screenPanelCommand(text, viewOf(context.showing)) : undefined
     const composer = try (try Composer.Machine).get()
+    const choice = request === undefined && board.heldQuestion?.hold === composer.hold ? board.heldQuestion : undefined
+    const localPanel = choice === undefined && request?.contact === undefined ? screenPanelCommand(text, viewOf(context.showing)) : undefined
     const held = request === undefined ? composer.held : Composer.blankMessage
     const stage = board.staged
     const contact = request?.contact
@@ -1167,7 +1170,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     }
     if (controller.conversation?.id !== known.record.id) try ignore(tryPromise(() => controller.bind(known.record)))
     const review = try MediaReview
-    const enrolled = context.sensitive ? undefined : try review.session()
+    const enrolled = context.sensitive || choice !== undefined ? undefined : try review.session()
     const messageTarget = enrolled === undefined ? undefined : try review.messageTarget()
     // spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view"
     const mayAskFiles = enrolled !== undefined && request === undefined && told && !held.mail && !held.transcript && files.length === 0 && quoted === undefined
@@ -1178,7 +1181,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     board.change({ steps: [] })
     const transcript = staged?.transcript
     const attachedPage = sameBinding(board.snapshot().page?.binding, composer.binding) ? board.snapshot().page : undefined
-    const effectiveTold = try ensureOptionalFieldsSupport(told, held.mail || held.transcript || attachedPage !== undefined)
+    const effectiveTold = choice === undefined && (try ensureOptionalFieldsSupport(told, held.mail || held.transcript || attachedPage !== undefined))
     const mailReview = try reviewedEmailForSend(held.mail, staged?.mail, effectiveTold)
     if (!mailReview.ok) return try endRefused(queue, ticket, true)
     const authority = staged?.authority
@@ -1187,11 +1190,11 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       board.change({ attachmentNotice: "Could not verify the owner for these attachments. Try again." })
       return try endRefused(queue, ticket, true)
     }
-    const plainWords = request === undefined && !held.mail && !held.transcript && files.length === 0 && quoted === undefined ? text : undefined
+    const plainWords = choice === undefined && request === undefined && !held.mail && !held.transcript && files.length === 0 && quoted === undefined ? text : undefined
     // spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"
     const pendingBeforeTurn = try turnReviews(board, chats.chosen, known.record.id, context.revision, context.sensitive, effectiveTold)
     const { metadata: screen, captured, sms, attachment: openFile } = try screenTold(effectiveTold, context, pendingBeforeTurn.summaries.length > 0, transcript?.offered, mailReview.email, attachedPage?.offered, attachedPage === undefined ? plainWords : undefined)
-    const visit = screenVisit(captured, request === undefined ? text : "")
+    const visit = screenVisit(captured, choice === undefined && request === undefined ? text : "")
     const inboxDraft = screen?.screen?.view === "inbox" ? inboxDraftOnScreen() : undefined
     const selected = screen?.observation?.selectedObject
     const owns = try ownsSeat(board, seat)
@@ -1332,10 +1335,11 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const marked = request === undefined && currentComposer.away === "Asked" ? draftSlot(board, currentComposer.binding) : undefined
     const store = try KeyValueStore.KeyValueStore
     const mark = { revision: currentComposer.draft.base, length: board.outgoing.length }
-    const recentVoice = recentVoiceTurnsPayload(board.unsyncedUnifiedLinesFor(known.record.id))
+    const recentVoice = recentVoiceTurnsPayload(choice === undefined ? board.unsyncedUnifiedLinesFor(known.record.id) : [])
     const sent = effect (direct: boolean) => {
       const metadata = {
         ...screen,
+        ...(choice !== undefined && told ? { askBeforeActing: true } : {}),
         ...(effectiveTold ? delivery(views.clientId, try views.shown(), direct ? "direct-files-v1" : undefined) : {}),
         ...(pendingBeforeTurn.summaries.length > 0 ? { pendingReviews: pendingBeforeTurn.summaries } : {}),
         ...(recentVoice.turns.length > 0 ? { recentVoiceTurns: recentVoice.turns } : {}),
@@ -1355,6 +1359,23 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       return try endRefused(queue, ticket, true, Conversation.canRefuse(try conversation.get(), ticket))
     }
     const chargedTo = try allowanceOwner()
+    // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+    if (choice !== undefined) {
+      const waiting = try turnReviews(board, chats.chosen, known.record.id, context.revision, false, true)
+      const stillOwner = try ownsSeat(board, seat)
+      const placed = try (try Shell).get()
+      const live = try history.get()
+      const lines = board.page(choice.page)
+      const active = try conversation.get()
+      if (!stillOwner || board.draftSeat !== seat || choice !== board.heldQuestion || placed.route !== choice.route
+        || !Dock.isOpen(placed.assistant) || live.chosen !== chats.chosen || live.page.ticket !== choice.page
+        || live.page.status !== "Loaded" || lines.at(-2) !== choice.line || lines.at(-1) !== mine
+        || !Conversation.canFinish(active, ticket) || active.turn.stopping || active.context.sensitive
+        || context.revision !== active.context.revision || waiting.summaries.length > 0) {
+        board.drop(pageTicket, mine)
+        return try endRefused(queue, ticket, true, Conversation.canRefuse(active, ticket))
+      }
+    }
     const first = try sent(asksDirect)
     const directFiles = asksDirect && !resendWithoutMode(first, asksDirect)
     const result = directFiles || !asksDirect ? first : try sent(false)
@@ -1385,7 +1406,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       try settleReplied({
         newNote: plainWords !== undefined && !context.sensitive && attachedPage === undefined && openFile === undefined
           && pendingBeforeTurn.summaries.length === 0 && /^open notes and (?:press|tap|click) (?:the )?new note(?: button)?[.!]?$/iu.test(plainWords.trim()),
-        ticket, told, context, seat, chosen: chats.chosen, conversationId: known.record.id, pageTicket, mine, visit, asked,
+        ticket, told: choice === undefined && told, context, seat, chosen: chats.chosen, conversationId: known.record.id, pageTicket, mine, visit, asked,
         directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, inboxDraft, transcript, result, untold, pendingBeforeTurn,
       })
     } else if (result?.kind === "AgentFailed" && finishing && result.reply?.userMessageId !== undefined && result.reply.userMessageId !== "") {
@@ -1536,14 +1557,16 @@ effect function staged(ticket: number, attachments: number): Conversation.Event!
   return { type: "uploaded", ticket, ok: true }
 }
 
-effect function settled(hold: number, sent: boolean): void!!(Talk | Composer.Machine | MailQuestions) {
+effect function settled(hold: number, sent: boolean): void!!(Talk | Composer.Machine | MailQuestions | Chats.Machine) {
   const composer = try Composer.Machine
   const { board } = try Talk
   const event: Composer.Event = sent ? { type: "commit", hold } : { type: "release", hold }
   if (!Composer.enabled(try composer.get(), event)) return
   const staged = board.staged
-  if (sent) board.change({ files: [], filesBinding: undefined, filesAuthority: undefined, transcript: undefined, page: undefined, attachmentNotice: "" })
-  else giveBack(board)
+  if (sent) {
+    board.heldQuestion = undefined
+    board.change({ files: [], filesBinding: undefined, filesAuthority: undefined, transcript: undefined, page: undefined, attachmentNotice: "" })
+  } else try giveBack(board, hold)
   try contained(composer.send(event), "settling the composer")
   if (!sent) {
     const restored = board.snapshot().typed
@@ -1614,10 +1637,17 @@ export effect function keepBoth(): boolean!!(Composer.Machine | Talk) {
   return true
 }
 
-function giveBack(board: Board) {
+// spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+effect function giveBack(board: Board, hold: number): void!!(Chats.Machine | Composer.Machine) {
+  const live = try (try Composer.Machine).get()
+  if (live.hold !== hold || live.away === "Free" || live.binding.owner !== (board.draftSeat?.number ?? 0)) return
   const { typed } = board.snapshot()
+  const question = board.heldQuestion
+  const seat = board.draftSeat
+  board.heldQuestion = undefined
   board.change({ typed: typed === "" ? board.outgoing : `${board.outgoing}\n${typed}` })
   board.outgoing = ""
+  if (question?.hold === hold) try ignore((try Chats.Machine).send({ type: "unanswered", question: question.question }, () => board.draftSeat === seat))
 }
 
 /** An admitted app opening still belongs to the completed reply and its screen. */
@@ -2137,7 +2167,7 @@ effect function slotRead(ticket: number, binding: Composer.Binding, recover: boo
 }
 
 // spec/app/assistant/composer.md, "A write that lands clears any sending mark, and one that finds another revision stops until both texts are kept or the message it marks is checked"
-effect function wrote(ticket: number, binding: Composer.Binding, sending: boolean): Composer.Event!!(Agent | KeyValueStore.KeyValueStore | Talk | Composer.Machine) {
+effect function wrote(ticket: number, binding: Composer.Binding, sending: boolean): Composer.Event!!(Agent | KeyValueStore.KeyValueStore | Talk | Composer.Machine | Chats.Machine) {
   const { board } = try Talk
   const machine = try Composer.Machine
   const composer = try machine.get()
@@ -2148,19 +2178,19 @@ effect function wrote(ticket: number, binding: Composer.Binding, sending: boolea
   if (!sameBinding(live.binding, binding) || live.writing !== ticket || slot?.key !== draftSlot(board, binding)?.key) {
     return { type: "wrote", ticket, result: "Lost", revision: 0 }
   }
-  const lost = (): Composer.Event => {
-    if (sending) giveBack(board)
-    return { type: "wrote", ticket, result: "Lost", revision: 0 }
+  const lost = effect {
+    if (sending) try giveBack(board, live.hold)
+    return { type: "wrote", ticket, result: "Lost", revision: 0 } as const
   }
   if (slot === undefined) {
     return binding.owner === 0 && !sending
       ? { type: "wrote", ticket, result: "Landed", revision: base + 1 }
-      : lost()
+      : (try lost)
   }
-  if (held.found === "Failure" || (slot.phone !== undefined && held.found === "Corrupt")) return lost()
+  if (held.found === "Failure" || (slot.phone !== undefined && held.found === "Corrupt")) return (try lost)
   if (held.revision > base) {
     board.change({ saved: held.text })
-    if (sending) giveBack(board)
+    if (sending) try giveBack(board, live.hold)
     return { type: "wrote", ticket, result: held.found === "Sending" ? "Marked" : "Collided", revision: held.revision }
   }
   const text = sending ? board.outgoing : board.snapshot().typed
@@ -2173,7 +2203,7 @@ effect function wrote(ticket: number, binding: Composer.Binding, sending: boolea
   if (!sameBinding(then.binding, binding) || then.writing !== ticket || slot.key !== draftSlot(board, binding)?.key) {
     return { type: "wrote", ticket, result: "Lost", revision: 0 }
   }
-  return landed ? { type: "wrote", ticket, result: "Landed", revision: base + 1 } : lost()
+  return landed ? { type: "wrote", ticket, result: "Landed", revision: base + 1 } : (try lost)
 }
 
 // spec/app/assistant/composer.md, "A message written before its conversation existed moves into the new one, then its old slot is cleared on the exact revision read"
@@ -2191,15 +2221,15 @@ effect function cleared(attempt: number, binding: Composer.Binding, revision: nu
 }
 
 // spec/app/assistant/index.md, "A message is asked when the agent can be reached, the screen may be sent and no turn is in flight"; spec/app/assistant/index.md, "A message that cannot be asked is given back at once: a typed one to the composer, a card's prompt to its card"
-effect function asked(hold: number, attachments: number): void!!(Conversation.Machine | Composer.Machine | Talk) {
+effect function asked(hold: number, attachments: number): void!!(Conversation.Machine | Composer.Machine | Talk | Chats.Machine) {
   const conversation = try Conversation.Machine
   if (try contained(conversation.send({ type: "ask", hold, prompt: 0, attachments }), "asking")) return
   if (try contained(conversation.send({ type: "decline", hold, prompt: 0 }), "declining")) return
-  giveBack((try Talk).board)
+  try giveBack((try Talk).board, hold)
   try contained((try Composer.Machine).send({ type: "release", hold }), "releasing unasked composer")
 }
 
-function carryComposer(fx: Composer.Effect): Job<Composer.Event, Agent | KeyValueStore.KeyValueStore | Talk | Composer.Machine | Conversation.Machine, []> {
+function carryComposer(fx: Composer.Effect): Job<Composer.Event, Agent | KeyValueStore.KeyValueStore | Talk | Composer.Machine | Conversation.Machine | Chats.Machine, []> {
   return match (fx) {
     when { tag: "ReadSlot", let ticket, let binding, let recover, let keep }: answer("slot", slotRead(ticket, binding, recover, keep), { type: "slotRead", ticket, found: "Failure", revision: 0 });
     when { tag: "Write", let ticket, let binding, let sending }: answer(`write ${ticket}`, wrote(ticket, binding, sending), { type: "wrote", ticket, result: "Lost", revision: 0 });
@@ -2736,6 +2766,78 @@ export effect function askComms(request: CommsRequest): void!!(Chats.Machine | C
   if (!(try contained(chats.send(start), "opening a conversation for the request")) && board.waitingRequest?.ticket === ticket) {
     board.waitingRequest = undefined
   }
+}
+
+// spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+// spec/app/assistant/composer.md, "A reply choice holds only the answer in an empty composer"
+export interface ReplyChoice {
+  readonly route: number
+  readonly seat: DraftSeat
+  readonly selection: MessageSelection
+  readonly line: Line
+  readonly question: string
+  readonly value: string
+}
+
+export function voiceLeavesChoicesFree(voice: Voice.Voice | undefined): boolean {
+  return voice !== undefined && Voice.quiet(voice) && voice.recorder.stage === "Closed"
+}
+
+// spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+export function reviewsLeaveChoicesFree(board: Board, conversation: number, revision: number, calendar: Asked): boolean {
+  if (calendar.shown === "ChangeUnderWay" && boundIn(calendar, conversation) !== undefined) return false
+  if (hasPendingEmailDraft(board, conversation, board.known(conversation)?.record.id)) return false
+  return !board.snapshot().media.some((card) => {
+    if (card.conversation !== conversation || card.asked === true || card.phone?.tag === "Unavailable") return false
+    const newer = card.spoken === undefined && card.spokenSms === undefined && card.reviewRequest !== undefined && card.reviewRequest !== board.lastSentId
+    return card.decision === "Deciding" || reviewShown(card.revision, revision, newer, card.notice !== undefined, card.decision !== undefined) === "ReviewLive"
+  })
+}
+
+export effect function answerChoice(offer: ReplyChoice): void!!(Agent | Talk | Chats.Machine | Composer.Machine | Conversation.Machine | Voice.Machine | Shell | CalendarReviews) {
+  const { seat, selection, line, question, value } = offer
+  const { board } = try Talk
+  if (board.draftSeat !== seat || line.mine || line.phoneCommand === true || line.failure !== undefined || line.notice !== undefined) return
+  const offered = replyBlocks(line.text).choices.find((one) => one.id === question)
+  if (!offered?.options.some((one) => one.value === value)) return
+  const chats = try Chats.Machine
+  const composer = try Composer.Machine
+  const conversation = try Conversation.Machine
+  const voice = try Voice.Machine
+  const shell = try Shell
+  const calendar = (try CalendarReviews).asked
+  const current = (live: Chats.Chats, writing: Composer.Composer) => {
+    const placed = Effect.runSync(shell.get())
+    if (placed.route !== offer.route || !Dock.isOpen(placed.assistant)) return false
+    const seen = board.snapshot()
+    const page = seen.pages.get(selection.page)
+    const talking = Effect.runSync(conversation.get())
+    return Chats.replyChoiceReady(
+      live.page.status === "Loaded" && page?.bounds?.later === undefined && page?.lines.at(-1) === line,
+      board.draftSeat === seat && writing.binding.owner === seat.number && writing.binding.conversation === selection.conversation
+        && live.chosen === selection.conversation && live.page.ticket === selection.page && page?.conversation === live.chosen
+        && selection.message > 0 && selection.message <= live.messages && board.messageId(selection.message) === line.id,
+      Composer.canHoldAnswer(writing, true) && seen.typed === "" && seen.waitingToSend === undefined
+        && reviewsLeaveChoicesFree(board, live.chosen, talking.context.revision, calendar.snapshot())
+        && board.sendWhenMade === 0 && board.waitingRequest === undefined && board.postingRequest === undefined,
+      Conversation.askable(talking) && !Conversation.pending(talking) && !Chats.making(live) && !Chats.unsure(live),
+      voiceLeavesChoicesFree(Effect.runSync(voice.get())),
+    )
+  }
+  const live = try chats.get()
+  if (!Chats.canAnswerQuestion(live, question) || !current(live, try composer.get()) || !(try ownsSeat(board, seat))) return
+  const room = board.known(live.chosen)?.record
+  if (room === undefined || (try turnReviews(board, live.chosen, room.id, (try conversation.get()).context.revision, false, true)).summaries.length > 0) return
+  if (!(try contained(chats.send({ type: "answerQuestion", question },
+    (state) => current(state, Effect.runSync(composer.get()))), "taking an answer"))) return
+  const held = try contained(composer.send({ type: "holdAnswer", askable: true }, (writing) => {
+    const shown = Effect.runSync(chats.get())
+    if (!shown.answered.includes(question) || !current(shown, writing)) return false
+    board.hold(value)
+    board.heldQuestion = { hold: writing.hold + 1, question, route: offer.route, page: selection.page, line }
+    return true
+  }), "holding an answer")
+  if (!held) try ignore(chats.send({ type: "unanswered", question }, () => board.draftSeat === seat))
 }
 
 export effect function startAndSend(start: Chats.Event): void!!(Chats.Machine | Talk) {

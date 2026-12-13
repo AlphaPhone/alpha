@@ -515,7 +515,15 @@ describe("Browser hit-test", () => {
     await expect.element(draftMinute).toHaveTextContent("01");
 
     const sound = alarm.getByRole("combobox", { name: "Alarm sound", exact: true });
-    await sound.click();
+    sound.element().scrollIntoView({ block: "center" });
+    const pressSound = { type: "screen_press", label: "Alarm sound" } as const;
+    const read = screenVisit(screenShown("clock", 1, false, true, false), "What controls are visible?");
+    expect(screenRunNow(pressSound, false, read)).toBe("ControlNotRun");
+    const openSound = await askFrom(draftDock, "open-alarm-sound", pressSound);
+    expect(openSound).toMatchObject({ screen: { ...alarmScreen, controls: expect.arrayContaining([
+      { role: "button", label: "Alarm sound" },
+      expect.objectContaining({ role: "field", label: "Snooze duration", value: "20m" }) as unknown,
+    ]) as unknown } });
     const soundChoices = page.getByRole("dialog", { name: "Alarm sound", exact: true });
     const soundDock = soundChoices.getByRole("region", { name: "Ask Alpha", exact: true });
     const soundComposer = soundDock.getByRole("textbox", { name: "Message Alpha", exact: true });
@@ -535,6 +543,15 @@ describe("Browser hit-test", () => {
     await expect.element(soundChoices).not.toBeInTheDocument();
     await askFrom(draftDock, "refuse-alarm-sound-prefix", { type: "screen_fill", label: "Alarm sound", value: "Ra" }, "failed");
     await expect.element(sound).toHaveTextContent("Pulse");
+    await sound.click();
+    await expect.element(soundChoices.getByRole("option", { name: "Pulse", exact: true })).toHaveAttribute("aria-selected", "true");
+    await soundChoices.getByRole("button", { name: "Close Alarm sound", exact: true }).click();
+    await expect.element(soundChoices).not.toBeInTheDocument();
+    snooze.element().scrollIntoView({ block: "center" });
+    await askFrom(draftDock, "open-alarm-snooze", { type: "screen_press", label: "Snooze duration" });
+    await expect.element(choice.getByRole("option", { name: "20m", exact: true })).toHaveAttribute("aria-selected", "true");
+    await choice.getByRole("button", { name: "Close Snooze duration", exact: true }).click();
+    await expect.element(choice).not.toBeInTheDocument();
     await expect.element(draftLabel).toHaveValue("Morning walk");
     expect(world.clock.alarms).toEqual([saved]);
     await alarm.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -1127,6 +1144,7 @@ describe("Browser hit-test", () => {
     expect(offered).toMatchObject({ view: "clock", layer: "clock-alarm-draft", controls: expect.arrayContaining([
       expect.objectContaining({ role: "field", label: "Alarm label", id: expect.any(String) as unknown }) as unknown,
       expect.objectContaining({ role: "field", label: "Snooze duration", id: expect.any(String) as unknown }) as unknown,
+      expect.objectContaining({ role: "button", label: "Snooze duration", id: expect.any(String) as unknown }) as unknown,
       expect.objectContaining({ role: "button", label: "Save", consequence: "outward" }) as unknown,
     ]) as unknown });
     expect(offered?.controls.find(({ label }) => label === "Save")?.id).toBeUndefined();
@@ -1198,8 +1216,11 @@ describe("Browser hit-test", () => {
     expect(JSON.stringify(thinOffer())).not.toContain("Morning walk");
     await actThin("Snooze duration", "15m");
     await expect.element(snooze).toHaveTextContent("15m");
-    const invalidDuration = thinOffer()?.controls.find(({ label }) => label === "Snooze duration")?.id ?? "";
-    expect(thinBridge()?.perform(invalidDuration, "20")).toBe("refused");
+    const durationHandle = (role: "field" | "button") => thinOffer()?.controls.find((control) =>
+      control.label === "Snooze duration" && control.role === role)?.id ?? "";
+    expect(thinBridge()?.perform(durationHandle("field"), "20")).toBe("refused");
+    expect(thinBridge()?.perform(durationHandle("field"))).toBe("refused");
+    expect(thinBridge()?.perform(durationHandle("button"), "20m")).toBe("refused");
     await expect.element(snooze).toHaveTextContent("15m");
 
     const oldDraftField = thinOffer()?.controls.find(({ label }) => label === "Alarm label")?.id ?? "";
@@ -1237,7 +1258,7 @@ describe("Browser hit-test", () => {
     const staleOption = options?.controls.find(({ label }) => label === "20m")?.id ?? "";
     await userEvent.keyboard("{Escape}");
     await expect.element(chooser).not.toBeInTheDocument();
-    await snooze.click();
+    await actThin("Snooze duration");
     await expect.element(chooser).toBeVisible();
     expect(thinBridge()?.perform(staleOption)).toBe("refused");
     await actThin("20m");
@@ -1249,11 +1270,11 @@ describe("Browser hit-test", () => {
     expect(thinOffer()?.controls.find(({ label }) => label === "Preview sound")).toBeUndefined();
     await actThin("Alarm sound", "Pulse");
     await expect.element(sound).toHaveTextContent("Pulse");
-    const closedSound = thinOffer()?.controls.find(({ label }) => label === "Alarm sound")?.id ?? "";
+    const closedSound = thinOffer()?.controls.find(({ label, role }) => label === "Alarm sound" && role === "field")?.id ?? "";
     expect(thinBridge()?.perform(closedSound, "Pu")).toBe("refused");
     await expect.element(sound).toHaveTextContent("Pulse");
 
-    const formerSoundField = thinOffer()?.controls.find(({ label }) => label === "Alarm sound")?.id ?? "";
+    const formerSoundField = thinOffer()?.controls.find(({ label, role }) => label === "Alarm sound" && role === "field")?.id ?? "";
     await sound.click();
     const sounds = page.getByRole("dialog", { name: "Alarm sound", exact: true });
     await expect.element(sounds.getByRole("option", { name: "Pulse", exact: true })).toHaveAttribute("aria-selected", "true");
@@ -1266,7 +1287,7 @@ describe("Browser hit-test", () => {
     const formerSoundChoice = shownSounds?.controls.find(({ label }) => label === "Chime")?.id ?? "";
     await userEvent.keyboard("{Escape}");
     await expect.element(sounds).not.toBeInTheDocument();
-    await sound.click();
+    await actThin("Alarm sound");
     await expect.element(sounds).toBeVisible();
     expect(thinBridge()?.perform(formerSoundChoice)).toBe("refused");
     await actThin("Chime");

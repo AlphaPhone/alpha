@@ -100,6 +100,7 @@ object AlphaIntentUriGrants {
 
     // spec/app/assistant/attachments.md, "Story: Choose files to attach"
     class PendingPicker {
+        val pending: Boolean get() = scope != null
         private var scope: String? = null
         private var epoch: Long = 0
         private var deferred: (() -> Unit)? = null

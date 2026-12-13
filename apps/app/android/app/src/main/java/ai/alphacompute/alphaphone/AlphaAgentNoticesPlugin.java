@@ -141,6 +141,8 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
       var visit = shade.admitted();
       if (visit == null || !owner.equals(visit.owner())) throw new SecurityException("Notice presentation owner changed");
       feed.check();
+      if (!AlphaNotificationChannels.prepareProjection(app, notification.getString("priority"))) return false;
+      feed.check();
       boolean posted = NativeNotificationProjector.post(app, tapActivityClass(), owner, notification);
       if (posted && !feed.account().equals(signedIn(store))) {
        NativeNotificationProjector.withdraw(app, owner, notification.getString("id"));

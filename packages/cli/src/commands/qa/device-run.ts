@@ -207,7 +207,7 @@ function observedOf(qa: QaCase, seen: { readonly state: PageState; readonly turn
     ...(turn === undefined || turn.failureKind === "" ? {} : { failureKind: turn.failureKind }),
     unapproved: qa.outward ? applied.map((operation) => `${operation.type} was applied on the phone, and the lever approves nothing`) : [],
     state: {
-      viewAtAsk: turn?.viewAtAsk ?? "", screen: { view: state.view, citySearch: state.citySearch,
+      viewAtAsk: turn?.viewAtAsk ?? "", screen: { view: state.view, citySearch: state.citySearch, alarm: state.alarm,
         matchedDraft: state.matchedDraft, draftFocused: state.draftFocused, unavailable: state.withheld ? "sensitive" : undefined,
         shown: state.shown, tabs: state.tabs.filter((tab) => tab.selected).map((tab) => tab.label), chips: state.chips },
       shownReplies: shown, cards: seen.cards, steps: turn?.steps ?? [], operations: turn?.operations ?? [],
@@ -355,7 +355,7 @@ async function askOnPage(session: Attempt, page: Page, qa: QaCase, fresh: boolea
   for (;;) {
     state = await look();
     const now = performance.now();
-    const next = JSON.stringify([state.view, state.shown, state.citySearch, state.matchedDraft, state.draftFocused, state.turn, state.cards.map((card) => [card.kind, card.label, card.text]), state.busy]);
+    const next = JSON.stringify([state.view, state.shown, state.citySearch, state.alarm, state.matchedDraft, state.draftFocused, state.turn, state.cards.map((card) => [card.kind, card.label, card.text]), state.busy]);
     if (next !== signature) {
       signature = next;
       quietSince = now;
