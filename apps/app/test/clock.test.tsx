@@ -837,6 +837,22 @@ describe("Clock journeys", () => {
     expect(remote.snapshot.timers[0]).toMatchObject({ status: "paused", remainingMs: 120_000, revision: 4 });
   });
 
+  it('Keeps a synced timer at the last exact deadline after adding a minute (spec/app/clock/timers.md, "Adding time extends a running or paused timer and restarts a ringing timer")', async () => {
+    const startMs = new Date(2026, 10, 24, 9).getTime();
+    const remote = emptyRemote(startMs);
+    const limit = Number.MAX_SAFE_INTEGER - startMs;
+    const timer = { ...teaTimer(startMs), remainingMs: limit - 60_000 };
+    remote.snapshot = { ...remote.snapshot, version: 1, timers: [timer] };
+    const { waitFor } = await mountClock(startMs, remote);
+    await waitFor(Timers.Machine, (s) => s.items.length === 1);
+    await clickTab("Timers");
+    const sent = remote.waitForPut();
+    await press("Add 1 minute to Tea");
+    await sent;
+    expect(remote.snapshot.timers[0]?.remainingMs).toBe(limit);
+    expect(button("Add 1 minute to Tea")?.disabled).toBe(true);
+  });
+
   it('Does not report a late reply as syncing a newer edit (spec/app/clock/timers.md, "Adding time extends a running or paused timer and restarts a ringing timer")', async () => {
     const startMs = new Date(2026, 10, 24, 9).getTime();
     const remote = emptyRemote(startMs);

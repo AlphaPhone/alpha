@@ -544,14 +544,24 @@ describe("Alpha product plugin: Clock actions, provider, and routes", () => {
     const version = store.getClock().version;
     const city = store.addWorldCity({ city: "Tokyo", timeZone: "Asia/Tokyo" });
     const snapshot = store.getClock();
-    const stale = await put({ world: [], worldBaseVersion: version, deletedTimerIds: ["gone"] });
-    expect(stale).toMatchObject({ status: 409, body: { error: "clock_world_conflict" } });
+    for (const replacement of [
+      { world: [], worldBaseVersion: version },
+      { world: [city], worldBaseVersion: version },
+      { world: [], version: version + 1 },
+      { world: [{ ...city, city: "Kyoto" }] },
+    ]) {
+      const stale = await put({ ...replacement, deletedTimerIds: ["gone"] });
+      expect(stale).toMatchObject({ status: 409, body: { error: "clock_world_conflict" } });
+      expect(store.getClock()).toEqual(snapshot);
+    }
     for (const body of [
       { worldBaseVersion: 0 }, { worldBaseVersion: "1", world: [] },
       { worldBaseVersion: snapshot.version, world: [null] }, { world: [city, city] },
     ]) expect((await put(body)).status).toBe(400);
     expect(store.getClock()).toEqual(snapshot);
-    expect((await put({ world: [], worldBaseVersion: snapshot.version })).status).toBe(200);
+    expect((await put({ world: [city], deletedTimerIds: ["old"] })).status).toBe(200);
+    expect(store.getClock()).toMatchObject({ world: [city], deletedTimerIds: ["old"] });
+    expect((await put({ world: [], worldBaseVersion: store.getClock().version })).status).toBe(200);
     expect(store.getClock().world).toEqual([]);
   });
 
@@ -2600,12 +2610,17 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(JSON.stringify(followUp)).not.toContain("Unlisted");
         expect(await ask("What else is on this screen?", sharedPrivacy)).toEqual(await ask("What is on this screen?", sharedPrivacy));
         for (const change of [{ expired: true }, { expired: true, signed: false }, { staleReadback: true }]) {
-          expect(await ask(more, { ...sharedPrivacy, ...change })).toEqual(unavailable);
+          expect(await ask(more, { ...sharedPrivacy, ...change })).toEqual({
+            ...unavailable, text: "[answer] I haven’t scrolled. The current screen description is unavailable.",
+          });
           expect(await ask("What else is on this screen?", { ...sharedPrivacy, ...change })).toEqual(unavailable);
         }
         expect(await ask(question, { ...menu, expired: true })).toEqual(unavailable);
-        expect(await ask(more, { ...sharedPrivacy, hosted: true, expired: true })).toHaveProperty("messages.0.content", expect.stringContaining("unavailable"));
-        expect(await ask(more, { ...sharedPrivacy, hosted: true, sensitive: true })).toHaveProperty("messages.0.content", expect.stringContaining("unavailable"));
+        for (const change of [{ expired: true }, { sensitive: true }]) {
+          const refusal = await ask(more, { ...sharedPrivacy, hosted: true, ...change });
+          expect(refusal).toHaveProperty("messages.0.content", expect.stringContaining("I haven’t scrolled. The current screen description is unavailable."));
+          expect(refusal).toMatchObject({ toolChoice: "none", tools: [] });
+        }
         expect(await ask(more + " Then press Permissions", { ...sharedPrivacy, hosted: true })).toMatchObject({ toolChoice: "auto" });
         expect(await ask("Press Privacy", { view: "settings", displayed: [{ role: "button", label: "Privacy" }] })).toMatchObject(
           proposal({ type: "screen_press", label: "Privacy" }),

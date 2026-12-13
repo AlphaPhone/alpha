@@ -268,6 +268,73 @@ class ClockLogicTest {
         assertFalse(store.dismissAlarm(alarm.id))
     }
 
+    // spec/app/clock/alarms.md, "Editing an alarm replaces its wall settings, clears ringing or snooze state, and bumps its revision"
+    @Test
+    fun savingAnOffAlarmKeepsItOffAndDeletionBelongsToOneVisit() {
+        val disk = InMemoryClockPersistence()
+        val alarm = AlarmRecord("wake", 7, 15, enabled = false)
+        disk.upsertAlarm(alarm)
+        val scheduler = RecordingScheduler()
+        val store = ClockStore(disk, scheduler)
+        val visit = requireNotNull(store.openEditAlarmDraft(alarm.id))
+        assertTrue(store.updateAlarmDraftTime(visit, 8, 30))
+        val saved = requireNotNull(store.saveAlarmDraft(visit))
+        assertEquals(8 to 30, saved.hour to saved.minute)
+        assertFalse(saved.enabled)
+        assertEquals(0L, saved.nextTriggerEpochMs)
+        assertEquals(saved, disk.loadAlarms().single())
+        assertTrue(ClockJsonCodec.encodeUpdateAlarmBody(saved).contains(""""enabled":false"""))
+        assertTrue(store.uiState.value.statusBanner.orEmpty().contains("off"))
+        assertTrue(scheduler.scheduledAlarms.isEmpty())
+        assertFalse(store.deleteAlarm(AlarmDeletion(alarm)))
+        assertFalse(store.toggleAlarm(alarm))
+        val previous = requireNotNull(store.openEditAlarmDraft(saved.id))
+        assertTrue(store.closeAlarmDraft(previous))
+        val current = requireNotNull(store.openEditAlarmDraft(saved.id))
+        assertFalse(store.deleteAlarm(AlarmDeletion(saved, previous)))
+        assertFalse(store.deleteAlarm(AlarmDeletion(saved)))
+        assertTrue(store.openSnooze(current))
+        assertFalse(store.deleteAlarm(AlarmDeletion(saved, current)))
+        assertTrue(store.finishSnooze(requireNotNull(store.uiState.value.alarmDraft?.snoozeVisit), null))
+        assertTrue(store.deleteAlarm(AlarmDeletion(saved, current)))
+        assertNull(store.uiState.value.alarmDraft)
+        assertTrue(disk.loadAlarms().isEmpty())
+    }
+
+    // spec/app/clock/alarms.md, "Editing an alarm replaces its wall settings, clears ringing or snooze state, and bumps its revision"
+    @Test
+    fun saveAndDeleteKeepTheDraftWhenTheAlarmChangedInTheListOrInStorage() {
+        for (removed in listOf(false, true)) for (inList in listOf(false, true)) {
+            val disk = InMemoryClockPersistence()
+            val alarm = AlarmRecord("wake", 7, 0, enabled = false)
+            disk.upsertAlarm(alarm)
+            val scheduler = RecordingScheduler()
+            val events = mutableListOf<ClockSyncEvent>()
+            val store = ClockStore(disk, scheduler, onSyncEvent = { events += it })
+            val visit = requireNotNull(store.openEditAlarmDraft(alarm.id))
+            assertTrue(store.updateAlarmDraftLabel(visit, "Keep my draft"))
+            val draft = store.uiState.value.alarmDraft
+            if (removed) disk.deleteAlarm(alarm.id) else disk.upsertAlarm(alarm.copy(hour = 8))
+            if (inList) {
+                store.reloadFromPersistence()
+                disk.upsertAlarm(alarm)
+            }
+            val listed = store.uiState.value.alarms
+            val stored = disk.loadAlarms()
+            assertNull(store.saveAlarmDraft(visit))
+            assertNotNull(store.uiState.value.statusBanner)
+            store.clearStatusBanner()
+            assertFalse(store.deleteAlarm(AlarmDeletion(alarm, visit)))
+            assertNotNull(store.uiState.value.statusBanner)
+            assertEquals(draft, store.uiState.value.alarmDraft)
+            assertEquals(listed, store.uiState.value.alarms)
+            assertEquals(stored, disk.loadAlarms())
+            assertTrue(events.isEmpty())
+            assertTrue(scheduler.scheduledAlarms.isEmpty())
+            assertTrue(scheduler.canceledAlarmIds.isEmpty())
+        }
+    }
+
     // spec/app/clock/timers.md, "Creating a timer adds a ready or running countdown under the limit"
     @Test
     fun fullClockKeepsDraftsAndSchedulesAndAllowsEditingAnExistingAlarm() {
@@ -989,6 +1056,40 @@ class ClockLogicTest {
 
     // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
     @Test
+    fun openingAnAlarmOverATimerDraftReturnsToTheSameEditorAfterTheRing() {
+        val now = 1_800_000_000_000L
+        for (posted in listOf(false, true)) {
+            val disk = InMemoryClockPersistence()
+            val alarm = AlarmRecord("wake", 7, 15, nextTriggerEpochMs = now)
+            disk.upsertAlarm(alarm)
+            val store = ClockStore(disk, wallClockMs = { now })
+            store.selectTab(ClockTab.TIMER)
+            val visit = store.openTimerCreator()
+            store.updateTimerCreator(minutes = 8, label = "Tea")
+            val page = store.uiState.value.screenPage()
+            if (posted) {
+                disk.upsertAlarm(alarm.copy(isRinging = true))
+                store.reloadFromPersistence()
+                assertTrue(store.openRingingAlert(alarm.id, "ALARM", now))
+            } else {
+                assertTrue(store.triggerAlarmRinging(alarm.id))
+            }
+            assertNull(store.uiState.value.screenPage())
+            val alert = requireNotNull(store.uiState.value.ringingAlert)
+            if (posted) {
+                assertTrue(store.respondToRing(alert, snooze = false))
+            } else {
+                store.applyParsedIntent(requireNotNull(ClockIntentParser.parse(ClockIntentParser.ACTION_SNOOZE_ALARM)))
+            }
+            assertEquals(ClockTab.TIMER, store.uiState.value.selectedTab)
+            assertEquals(visit, store.uiState.value.timerCreatorVisit)
+            assertEquals(page, store.uiState.value.screenPage())
+            assertEquals(ClockTab.TIMER, ClockStore(disk, wallClockMs = { now }).uiState.value.selectedTab)
+        }
+    }
+
+    // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
+    @Test
     fun tappingASecondRingSelectsThatOccurrenceAndQueuesTheChosenTimerBehindAlarms() {
         val now = 1_800_000_000_000L
         val disk = InMemoryClockPersistence()
@@ -1157,6 +1258,8 @@ class ClockLogicTest {
         assertFalse(recreatedAfterPermissionDialog.applyParsedIntent(setTimerNoLength))
         assertEquals(ClockTab.TIMER, recreatedAfterPermissionDialog.uiState.value.selectedTab)
         assertEquals("Pasta", recreatedAfterPermissionDialog.uiState.value.timerCreatorLabel)
+        assertTrue(recreatedAfterPermissionDialog.uiState.value.screenPage() is ClockScreenPage.TimerDraft)
+        assertEquals(1, recreatedAfterPermissionDialog.uiState.value.timers.size)
 
         val skipUiTimer = requireNotNull(
             ClockIntentParser.parse(
@@ -1197,6 +1300,7 @@ class ClockLogicTest {
             ),
         )
         assertNull(ClockIntentParser.parse(action = ClockIntentParser.ACTION_VIEW, dataUri = "alpha://clock/unknown"))
+        assertNull(ClockIntentParser.parse(action = ClockIntentParser.ACTION_VIEW, dataUri = "alpha://clock/timer/unknown"))
         assertNull(ClockIntentParser.parse(action = ClockIntentParser.ACTION_VIEW, dataUri = "alpha://notes/timer"))
     }
 
@@ -1242,6 +1346,7 @@ class ClockLogicTest {
         device.closeAddCitySheet()
 
         for (route in listOf(
+            "timer/unknown?seconds=10",
             "unknown", "new_alarm?hour=24", "set_alarm?hour=7&minute=60", "set_alarm?minute=1",
             "timers?seconds=-1", "timers?seconds=1.5", "timer?length=86401", "stopwatch?action=unknown",
             "world?city=", "world?city=Atlantis", "world?q=India", "world?city=Asia%2FKolkata", "world?city=Tok",

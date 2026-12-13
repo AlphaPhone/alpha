@@ -148,9 +148,13 @@ countdown or its deadline cannot be stored exactly in milliseconds.
 
 ```quint
 pure val weight_addTime = 3
+pure val maxExactMs = 9007199254740991
 
 pure def canAddTime(s: Timers, id: int, deltaMs: int, at: int): bool =
-  hasTimer(s.items, id) and timerOf(s.items, id).status != Ready and deltaMs > 0 and at >= 0
+  val timer = timerOf(s.items, id)
+  val limit = maxExactMs - deltaMs
+  hasTimer(s.items, id) and timer.status != Ready and deltaMs > 0 and at >= 0
+    and timer.remainingMs <= limit - at and (timer.status != Running or timer.endAt <= limit)
 
 pure def addTime(s: Timers, id: int, deltaMs: int, at: int): Timers =
   { ...s, items: s.items.listMap(t =>

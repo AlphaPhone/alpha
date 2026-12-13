@@ -163,7 +163,27 @@ public final class AlphaIpcContract {
         }
     }
 
-    public enum ScreenRead { NONE, CURRENT, WITH_SCROLL_REQUEST }
+    /** A local fill's exact literal, empty for a missing or invalid separator, null for a different request. */
+    public static String localDraft(String request, String field) {
+        String command = request.stripLeading();
+        String polite = "Please ";
+        int start = command.regionMatches(true, 0, polite, 0, polite.length()) ? polite.length() : 0;
+        String prefix = "Fill " + field + " with";
+        if (!command.regionMatches(true, start, prefix, 0, prefix.length())) return null;
+        int end = start + prefix.length();
+        if (end == command.length()) return "";
+        int separator = command.codePointAt(end);
+        if (separator == ' ') return command.substring(end + 1);
+        return Character.isLetter(separator) ? null : "";
+    }
+
+    public enum ScreenRead {
+        NONE, CURRENT, WITH_SCROLL_REQUEST;
+
+        public String reply(String outcome) {
+            return this == WITH_SCROLL_REQUEST ? "I haven’t scrolled. " + outcome : outcome;
+        }
+    }
 
     public static ScreenRead screenRead(String request) {
         if (request == null) return ScreenRead.NONE;
