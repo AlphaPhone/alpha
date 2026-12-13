@@ -84,6 +84,9 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
     companion object {
         const val EXTRA_ROUTE = "ai.alphacompute.os.settings.EXTRA_ROUTE"
         const val EXTRA_THEME = "ai.alphacompute.os.settings.EXTRA_THEME"
+
+        internal fun shouldConsumeLaunch(flags: Int, restored: Boolean = false): Boolean =
+            !restored && (flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
     }
 
     private val viewModel: AlphaOsSettingsViewModel by viewModels()
@@ -97,7 +100,9 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
         enableEdgeToEdge()
         devicePrivacyController = DevicePrivacyController(AndroidDevicePrivacyAdapter(applicationContext))
         devicePrivacyController.refresh()
-        applyLaunchIntent(intent)
+        if (shouldConsumeLaunch(intent?.flags ?: 0, restored = savedInstanceState != null)) {
+            applyLaunchIntent(intent)
+        }
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -143,6 +148,7 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (!shouldConsumeLaunch(intent.flags)) return
         setIntent(intent)
         applyLaunchIntent(intent)
     }
