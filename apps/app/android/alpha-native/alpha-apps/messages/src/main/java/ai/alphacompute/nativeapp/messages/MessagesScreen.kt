@@ -1220,7 +1220,7 @@ private fun NewChatDialog(
                     report()
                 }
             },
-            titleModifier = Modifier.onGloballyPositioned {
+            onTitlePlaced = {
                 layout.title.coordinates = it
                 report()
             },
@@ -1238,7 +1238,7 @@ internal fun NewConversationSheetContent(
     onCancel: () -> Unit,
     onContinue: () -> Unit,
     controlModifier: (NewChatField?) -> Modifier = { Modifier },
-    titleModifier: Modifier = Modifier,
+    onTitlePlaced: (LayoutCoordinates) -> Unit = {},
     retry: (() -> Unit)? = null,
     canContinue: Boolean = true,
 ) {
@@ -1249,7 +1249,8 @@ internal fun NewConversationSheetContent(
             .padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
     ) {
         AlphaEntryHeader(
-            "New conversation", onCancel, titleModifier, controlModifier(null), MESSAGES_CANCEL_NEW_CHAT_LABEL,
+            "New conversation", onCancel, Modifier.onGloballyPositioned(onTitlePlaced),
+            controlModifier(null), MESSAGES_CANCEL_NEW_CHAT_LABEL,
         )
         Surface(shape = RoundedCornerShape(20.dp), color = colors.surfaceContainerHigh) {
             Column {

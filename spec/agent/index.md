@@ -132,6 +132,18 @@ later activity may receive the same Android service, but it starts a
 new binding. A temporary service disconnect leaves Android free to
 reconnect the current binding.
 
+A failed binding can retry after 500, 1,500 and 4,500 milliseconds.
+Once those attempts run out, the owner can choose **Reconnect** in
+the visible, unlocked chat. This only restores the connection. It
+cannot replay a message, voice request or approval.
+
+Core shares a single outstanding wake check across status queries,
+subscriptions and requests that find the resident unavailable. A
+failed check frees the next attempt. A refused runtime inventory
+waits for an explicit restart, a changed owner or a replacement
+runtime. Temporary verification I/O failures use the same bounded
+restart delays as other recoverable starts.
+
 ```quint
 pure def overlayBindingCurrent(wanted: bool, active: int, callback: int): bool =
   wanted and active > 0 and callback == active
@@ -2053,7 +2065,10 @@ and shared control labels. A read-only Photos album can be identified as an
 open photo album using its fixed description. A native app can supply a
 fixed public heading for its current view and layer, including a nested
 picker such as **Priority** in Reminders, the **New list** editor or a
-notice such as **Contacts off**.
+notice such as **Contacts off**. In native Settings, Ask Alpha can name
+**Account**, **Passwords & autofill**, **System updates**, **AI engine & API keys**
+and **Device & privacy** from their fixed headings. The titles reveal no
+account details, keys, build information or privacy choices.
 The whole native heading must match the public title for that app and layer.
 A heading alone grants no actions. The same layer can have a different
 public title in the launcher. For example, Inbox calls its list **Inbox**

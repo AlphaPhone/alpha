@@ -40,7 +40,6 @@ it.each([
   await finishTurn(alpha, chat);
 }, 300_000);
 
-// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 async function openWithResident(name: "Browser" | "Inbox") {
   const mine = owner();
   const { world, enrollment } = enrolledPhone();
@@ -84,7 +83,7 @@ async function openWithResident(name: "Browser" | "Inbox") {
   return { alpha, world, apply };
 }
 
-it('Edits, clears and cancels a blank address through the resident (spec/app/browser/address.md, "Story: Go where I typed")', async () => {
+it('Edits, clears and cancels a blank address through the resident (spec/app/browser/address.md, "Story: Go where I typed"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const { alpha, world, apply } = await openWithResident("Browser");
   const tabs = () => browser.runtime(alpha).runPromise(Effect.flatMap(Tabs, (machine) => machine.get()));
   await onScreen(async () => {
@@ -106,7 +105,7 @@ it('Edits, clears and cancels a blank address through the resident (spec/app/bro
   expect(world.browser.handedOff).toEqual([]);
 }, 300_000);
 
-it('Reads Sent through the resident without a mail write (spec/app/inbox/index.md, "Choosing a folder or a search reads its first page")', async () => {
+it('Reads Sent through the resident without a mail write (spec/app/inbox/index.md, "Choosing a folder or a search reads its first page"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const { alpha, world, apply } = await openWithResident("Inbox");
   const page = () => inbox.runtime(alpha).runPromise(Effect.flatMap(Inbox, (machine) => machine.get()));
   await onScreen(async () => {

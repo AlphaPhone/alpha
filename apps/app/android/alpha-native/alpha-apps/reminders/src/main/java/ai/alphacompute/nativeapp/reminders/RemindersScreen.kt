@@ -1931,12 +1931,7 @@ private fun ReminderEditorFullPage(
                     .selectableGroup(),
             ) {
                 OgListGroup(palette = palette) {
-                    val choices = if (subPage == ReminderEditorPage.LIST) {
-                        lists.map { list -> ReminderEditorChoice(list.name) { it.copy(listId = list.id) } }
-                    } else {
-                        subPage.fixedChoices()
-                    }
-                    choices.forEachIndexed { index, choice ->
+                    subPage.choices(lists).forEachIndexed { index, choice ->
                         if (index > 0) {
                             HorizontalDivider(
                                 modifier = Modifier.padding(horizontal = 18.dp),
@@ -1948,8 +1943,7 @@ private fun ReminderEditorFullPage(
                             label = choice.label,
                             selected = choice.applyTo(draft) == draft,
                             palette = palette,
-                            modifier = if (subPage == ReminderEditorPage.LIST) Modifier
-                                else Modifier.onRemindersControlPlaced(choice.label, onControlPlaced),
+                            modifier = Modifier.onRemindersControlPlaced(choice.controlLabel, onControlPlaced),
                             onClick = {
                                 onUpdateDraft(choice.applyTo)
                                 onSetEditorPage(ReminderEditorPage.FORM)

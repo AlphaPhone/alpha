@@ -37,8 +37,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
@@ -293,6 +295,7 @@ public final class AlphaAgentBrokerService extends Service {
     private volatile Function<AlphaAgentService.Session, SignalDeviceSync.Request> signalSync = AlphaAgentService::prepareSignalSync;
     private volatile Supplier<AlphaAgentService.Session> sessionSupplier = () -> AlphaAgentService.servingSession(this);
     private final Map<String, ActiveHandle> active = new ConcurrentHashMap<>();
+    private final AtomicBoolean wakePending = new AtomicBoolean();
     private final ExecutorService ioWorkers = PfdStreams.newBoundedDaemonPool(IO_MAX_THREADS, IO_QUEUE_CAPACITY, "AlphaAgentBrokerIo");
 
     private final IAlphaAgentBroker.Stub binder = new IAlphaAgentBroker.Stub() {
@@ -595,24 +598,25 @@ public final class AlphaAgentBrokerService extends Service {
         return channelSupplier.get();
     }
 
-    private void triggerAgentStartQuietly() {
-        Runnable starter = ensureAgentStarted;
-        if (destroyed || starter == null) return;
-        try {
-            starter.run();
-        } catch (RuntimeException ignored) {
-        }
+    private boolean serving() {
+        AgentChannel channel = agentChannel();
+        return channel != null && channel.policy().servingEpoch() != 0L;
     }
 
-    private void triggerAgentStartAsyncIfStopped() {
-        if (destroyed) return;
-        AgentChannel channel = agentChannel();
-        if (channel != null && channel.policy().servingEpoch() != 0L) {
-            return;
-        }
+    private void triggerAgentStartIfStopped(Executor executor) {
+        if (destroyed || serving() || !wakePending.compareAndSet(false, true)) return;
         try {
-            ioWorkers.execute(this::triggerAgentStartQuietly);
+            executor.execute(() -> {
+                try {
+                    Runnable starter = ensureAgentStarted;
+                    if (!destroyed && starter != null && !serving()) starter.run();
+                } catch (RuntimeException ignored) {
+                } finally {
+                    wakePending.set(false);
+                }
+            });
         } catch (RejectedExecutionException ignored) {
+            wakePending.set(false);
         }
     }
 
@@ -621,7 +625,7 @@ public final class AlphaAgentBrokerService extends Service {
     }
 
     private String statusAndEnsureStarted(String verifiedPackage) {
-        triggerAgentStartAsyncIfStopped();
+        triggerAgentStartIfStopped(ioWorkers);
         return AlphaAgentService.suiteStatus(this, verifiedPackage).toString();
     }
 
@@ -705,9 +709,7 @@ public final class AlphaAgentBrokerService extends Service {
                 failure = FailCode.BROKEN;
             }
             if (failure != null && handle.finish(false)) {
-                if (failure == FailCode.NOT_READY && handle.channel.policy().servingEpoch() == 0L) {
-                    triggerAgentStartQuietly();
-                }
+                if (failure == FailCode.NOT_READY) triggerAgentStartIfStopped(Runnable::run);
                 reject.accept(failure);
             }
         }, shutdown);
@@ -983,7 +985,7 @@ public final class AlphaAgentBrokerService extends Service {
             notifyEventEnd(cb, subId, "failed", failCodeName(refused));
             return;
         }
-        triggerAgentStartAsyncIfStopped();
+        triggerAgentStartIfStopped(ioWorkers);
         AtomicLong seq = new AtomicLong(0);
         Runnable push = () -> {
             if (destroyed || handle.ended) return;

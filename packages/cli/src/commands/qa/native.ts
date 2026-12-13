@@ -918,7 +918,7 @@ export async function liveWindow(adb: Pick<Adb, "shell" | "host">, pkg: string, 
   }
   const xml = await adb.host(["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => "");
   const window = density && (pkg === nativePackage("Files") || pkg === nativePackage("Notes")
-    || pkg === nativePackage("Contacts") || pkg === nativePackage("Reminders"))
+    || pkg === nativePackage("Contacts") || pkg === nativePackage("Reminders") || pkg === nativePackage("Settings"))
     ? restingDock(windowBlocks(await adb.shell("dumpsys window windows"))) : undefined;
   return parseLiveWindow(xml, pkg, expected, window && density ? { window, density } : undefined);
 }
@@ -1454,6 +1454,11 @@ const savedReminder = (number: string): Matches => ({ fields, has }) => has("Edi
   && fields[1]?.description === "Notes" && fields[1].text === "Scratch note " + number;
 const secondReminder = savedReminder("02");
 const reminderWithPriority: Matches = (ui) => secondReminder(ui) && ui.rowAboveDock("Priority", "None");
+const blankReminder = (priority: string): Matches => (ui) => ui.has("New reminder") && ui.has("Back") && ui.has("Save")
+  && ui.fields.length === 2 && ui.fields.every((field) => field.text === "")
+  && ui.rowAboveDock("Priority", priority) && ui.rowAboveDock("List", "Reminders");
+const reminderLists: Matches = ({ has, fields }) => fields.length === 0 && has("List") && has("Back")
+  && has("Reminders") && !has("Save") && !has("Priority");
 const reminderPriority: Matches = ({ has, fields }) => fields.length === 0 && !has("Save")
   && ["Priority", "Back", "None", "Low", "Medium", "High"].every(has);
 const scrolledReminders: Matches = ({ field, has }) => field?.text === "Orchid" && has("Clear")
@@ -1521,6 +1526,8 @@ const threads: Matches = ({ has }) => has("Close threads") && has("New") && has(
 const runtimeStatus: Matches = ({ has, labels }) => has("Close runtime status") && labels.some((label) => label.startsWith("Control bridge:"));
 const settingsHub: Matches = ({ has, fields }) => fields.length === 0 && has("Alpha OS") && has("Resident Agent")
   && has("Local AI") && !has("Refresh local AI status");
+const updateStatus: Matches = ({ has, fields, buttonEnabled }) => fields.length === 0 && has("System updates")
+  && !has("Resident Agent") && !has("Open Android settings?") && buttonEnabled("Refresh update status") === true;
 const localAi: Matches = ({ has, fields }) => fields.length === 0 && has("Local AI") && has("Refresh local AI status") && !has("Resident Agent");
 const workflowFilters = (query: string): Matches => ({ has, field }) => has("Close filters") && has("Filter workflows")
   && has("Type") && has("Status") && field?.text === query && has("Clear search") === (query !== "");
@@ -1608,6 +1615,16 @@ export const liveJourneys: readonly LiveJourney[] = [
   withheldSetup("Signal"),
   withheldSetup("Slack"),
   withheldSetup("Telegram"),
+  {
+    id: "live-settings-updates", app: "Settings", criterion: "Ask Alpha refreshes only the displayed update status and returns to the Settings hub",
+    initial: (ui) => settingsHub(ui) && ui.aboveDock("System updates"),
+    steps: [
+      { prompt: "Press System updates", reply: /^Done\.$/u, after: updateStatus },
+      { prompt: "What controls are visible", reply: /^System updates\s+Visible controls include Back, Refresh update status\.$/u, after: updateStatus },
+      { prompt: "Press Refresh update status", reply: /^Done\.$/u, after: updateStatus },
+      { prompt: "Press Back", reply: /^Done\.$/u, after: settingsHub },
+    ],
+  },
   {
     id: "live-settings-local-ai", app: "Settings", criterion: "Ask Alpha opens Local AI, identifies the status controls and returns to the Settings hub",
     initial: settingsHub,
@@ -1916,6 +1933,20 @@ export const liveJourneys: readonly LiveJourney[] = [
         };
       },
       returnToToday,
+    ],
+  },
+  {
+    id: "live-reminders-choices", app: "Reminders", initial: restingReminders,
+    criterion: "Ask Alpha sets Priority on a pristine reminder and returns from a reviewed list choice by position without saving",
+    steps: [
+      { prompt: "Press New reminder", reply: /^Done\.$/u, after: blankReminder("None") },
+      { prompt: "Press Priority", reply: /^Done\.$/u, after: reminderPriority },
+      { prompt: "Press High", reply: /^Done\.$/u, after: blankReminder("High") },
+      { prompt: "Press List", reply: /^Done\.$/u, after: reminderLists },
+      { prompt: "What controls are visible", after: reminderLists,
+        reply: /^List\s+Visible controls include Back, Select list in position 1\.$/u },
+      { prompt: "Press Select list in position 1", reply: /^Done\.$/u, after: blankReminder("High"),
+        review: { title: "Press “Select list in position 1”", detail: "Reminders\n\nSelect list in position 1 for this draft. The reminder stays unsaved." } },
     ],
   },
   {

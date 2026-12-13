@@ -1721,6 +1721,47 @@ class AssistantStateTest {
         store.closeVoiceSheet()
     }
 
+    // spec/app/voice/index.md, "Story: Go where the conversation takes me"
+    @Test
+    fun voiceControlsExpireOnPaneLossAndReopeningVoiceInTheSameEditor() {
+        val screen = AssistantScreenVisit {}
+        val voice = FakeVoiceBridge()
+        val store = createStore(voiceBridge = voice)
+        screen.resume()
+        screen.foreground(true)
+        val visit = requireNotNull(screen.token)
+        val idle = store.uiState.value
+        store.openVoiceSheet()
+        val first = store.uiState.value
+        voice.partialCallback?.invoke("live")
+        assertTrue(screen.currentVoice(visit, first, store.uiState.value))
+        assertFalse(screen.currentVoice(visit, idle, store.uiState.value))
+        store.closeVoiceSheet()
+        assertFalse(screen.currentVoice(visit, first, store.uiState.value))
+        assertFalse(screen.currentVoice(visit, idle, store.uiState.value))
+        store.openVoiceSheet()
+        val second = store.uiState.value
+        assertTrue(store.currentEditor(first))
+        assertFalse(screen.currentVoice(visit, first, second))
+        screen.foreground(false)
+        assertFalse(screen.currentVoice(visit, second, second))
+        screen.foreground(true)
+        assertFalse(screen.currentVoice(visit, second, second))
+        assertTrue(screen.currentVoice(screen.token, second, second))
+        store.closeVoiceSheet()
+    }
+
+    @Test
+    fun revokedMicrophonePermissionRejectsALateFinalBeforeItCanSubmit() {
+        val voice = FakeVoiceBridge()
+        val store = createStore(voiceBridge = voice)
+        store.openVoiceSheet { _, _ -> error("Revoked microphone sent words") }
+        voice.recognitionAvailable = false
+        requireNotNull(voice.finalCallback)("unavailable")
+        assertFalse(store.uiState.value.isVoiceSheetOpen)
+        assertEquals("", store.uiState.value.composerText)
+    }
+
     @Test
     fun assistantActivityHandsOffActiveVoiceOnlyWhenBackgroundedAcrossApps() {
         assertTrue(AssistantActivity.shouldHandoffVoiceOnStop(true, false, false))
@@ -1746,7 +1787,11 @@ class AssistantStateTest {
             val store = createStore(persistence = storage, voiceBridge = voice, probe = probe)
             store.openVoiceSheet { _, _ -> error("A handoff must not submit locally") }
             voice.partialCallback?.invoke("early words")
-            assertEquals("early words", store.handOffVoice {}?.heard)
+            assertEquals("early words", store.leaveVoiceScreen(true) {}?.heard)
+            val stops = voice.endCalls
+            store.keepHandedOffReply()
+            assertNull(store.leaveVoiceScreen(false) { error("Duplicate handoff") })
+            assertEquals(stops, voice.endCalls)
             voice.finalCallback?.invoke("stale recognizer")
             assertEquals("", store.uiState.value.composerText)
             val decline = requireNotNull(voice.unclaimed)

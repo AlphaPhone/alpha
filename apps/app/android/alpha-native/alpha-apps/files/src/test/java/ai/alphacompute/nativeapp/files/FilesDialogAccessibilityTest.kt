@@ -54,7 +54,7 @@ class FilesDialogAccessibilityTest {
     }
 
     @Composable
-    private fun dialogs(state: FilesUiState) {
+    private fun FileDialogs(state: FilesUiState) {
         RenderFilesDialogs(
             palette = rememberFilesPalette(), uiState = state,
             onCloseInfo = {}, onPreviewEntry = {}, onOpenExternal = {}, onShare = {},
@@ -157,7 +157,7 @@ class FilesDialogAccessibilityTest {
     fun aLongNameKeepsBothDeleteActionsReachableWithoutExposingTheName() {
         val name = "A".repeat(220) + ".pdf"
         val file = FileEntry("original", name, storage.rootPath + "/" + name, null, false, 1L, 0L, "application/pdf")
-        dialog({ dialogs(storage.copy(entries = listOf(file), deleteTarget = file)) }) { root ->
+        dialog({ FileDialogs(storage.copy(entries = listOf(file), deleteTarget = file)) }) { root ->
             val nodes = root.semanticsOwner.unmergedRootSemanticsNode.walk()
             assertTrue(nodes.any { it.label() == "Delete “" + name + "”?" })
             root.scrollToActions(requireScroll = true)
@@ -193,7 +193,7 @@ class FilesDialogAccessibilityTest {
     @Config(qualifiers = "ar-rEG-ldrtl-w640dp-h320dp-land-mdpi")
     fun landscapeKeepsNewFolderEditableAndCreateOwnerOnly() {
         val draft = NewFolderDraft("Private plans")
-        dialog({ dialogs(storage.copy(newFolderDraft = draft)) }) { root ->
+        dialog({ FileDialogs(storage.copy(newFolderDraft = draft)) }) { root ->
             assertTrue(FILES_FOLDER_NAME_LABEL in placements.visible(draft.group))
             root.scrollToActions()
             val offered = placements.visible(draft.group)

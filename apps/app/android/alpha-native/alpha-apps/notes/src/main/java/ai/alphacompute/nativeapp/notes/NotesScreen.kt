@@ -1295,8 +1295,7 @@ private fun NotesHomeScreen(
             confirmLabel = "Create",
             draft = creating.name,
             onDraftChange = { onListModeChange(NotesListMode.NewFolder(it)) },
-            fieldModifier = listPlacement(NotesScreenControl.FOLDER_NAME),
-            cancelModifier = listPlacement(NotesScreenControl.CANCEL),
+            placement = ::listPlacement,
             onDrawn = { NotesListCoverEffect(creating, onListCoverChanged) },
             palette = palette,
             existingFolders = uiState.folders,
@@ -2652,8 +2651,7 @@ private fun FolderNameDialog(
     excludingFolderId: String?,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
-    fieldModifier: Modifier = Modifier,
-    cancelModifier: Modifier = Modifier,
+    placement: (NotesScreenControl) -> Modifier = { Modifier },
     onDrawn: @Composable () -> Unit = {},
 ) {
     val normalized = NoteFolderRules.normalizeName(draft)
@@ -2705,7 +2703,7 @@ private fun FolderNameDialog(
                         unfocusedBorderColor = palette.border,
                         cursorColor = palette.accent,
                     ),
-                    modifier = fieldModifier.fillMaxWidth(),
+                    modifier = placement(NotesScreenControl.FOLDER_NAME).fillMaxWidth(),
                 )
             }
         },
@@ -2723,7 +2721,7 @@ private fun FolderNameDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, modifier = cancelModifier) {
+            TextButton(onClick = onDismiss, modifier = placement(NotesScreenControl.CANCEL)) {
                 Text(NotesScreenControl.CANCEL.label, color = palette.muted)
             }
         },
