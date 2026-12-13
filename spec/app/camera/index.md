@@ -697,7 +697,9 @@ pure def shutter(s: Camera, by: Actor): Done =
 
 ### A capture answers the shutter in flight: the agent's goes to its request, and every photo saved becomes the last
 
-A photo the phone could not save is said in the banner.
+When the owner's photo cannot be saved, Camera says so in the banner.
+If a capture for the agent fails or cannot be confirmed, Camera reports
+the uncertain result to that request.
 
 ```quint
 pure def remember(photo: int, c: Camera): Camera = { ...c, last: photo }
