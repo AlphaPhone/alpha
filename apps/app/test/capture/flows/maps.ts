@@ -1,5 +1,5 @@
 import { crc32, deflateSync } from "node:zlib";
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
 import { account } from "../../fakes/cloud.ts";
 import { cloudPlace, cloudRoute, gallery, harbour } from "../../fakes/maps.ts";
 import type { Scene } from "../../fakes/scene.ts";
@@ -74,6 +74,14 @@ const unavailable = refusal(503, "provider_unavailable", "Provider unavailable."
 
 /** How many routes Cloud was asked for so far. */
 const routesAsked = (world: Scene) => world.maps.asked.filter(({ path }) => path === "/api/v1/maps/routes").length;
+
+/** Select the same named start for the route and navigation captures. */
+async function fromHarbourGallery({ page, world }: Capture, origin: Locator) {
+  await origin.fill("gallery");
+  await origin.press("Enter");
+  world.maps.routes = [cloudRoute("gallery", gallery.coordinate, harbour.coordinate, 600, 3)];
+  await button(page, "From Harbour Gallery").click();
+}
 
 /** Cloud's next search answered with a wait of two minutes, which a search for a starting point meets. */
 async function waitNamed({ page, world }: Capture) {
@@ -705,10 +713,7 @@ export const maps: AreaFlows = {
         await button(page, "Directions").click();
         await page.waitForTimeout(2000);
         await shot("no start yet: choose a starting point");
-        await origin.fill("gallery");
-        await origin.press("Enter");
-        capture.world.maps.routes = [cloudRoute("gallery", gallery.coordinate, harbour.coordinate, 600, 3)];
-        await button(page, "From Harbour Gallery").click();
+        await fromHarbourGallery(capture, origin);
         await page.waitForTimeout(2000);
         await shot("a route from Harbour Gallery");
         capture.world.maps.routes = [cloudRoute("reverse", harbour.coordinate, gallery.coordinate, 600, 3)];
@@ -788,10 +793,7 @@ export const maps: AreaFlows = {
         await origin.press("Enter");
         await page.waitForTimeout(2500);
         await shot("coordinates typed on Google's map: no route from them");
-        await origin.fill("gallery");
-        await origin.press("Enter");
-        capture.world.maps.routes = [cloudRoute("gallery", gallery.coordinate, harbour.coordinate, 600, 3)];
-        await button(page, "From Harbour Gallery").click();
+        await fromHarbourGallery(capture, origin);
         await page.waitForTimeout(2500);
         await shot("a route from Harbour Gallery on Google's map");
       },
@@ -1357,10 +1359,7 @@ export const maps: AreaFlows = {
         await openMaps(capture);
         await cafe(page);
         await button(page, "Directions").click();
-        await origin.fill("gallery");
-        await origin.press("Enter");
-        capture.world.maps.routes = [cloudRoute("gallery", gallery.coordinate, harbour.coordinate, 600, 3)];
-        await button(page, "From Harbour Gallery").click();
+        await fromHarbourGallery(capture, origin);
         await button(page, "Start").and(page.locator(":enabled")).waitFor({ timeout: 30_000 });
         await button(page, "Start").click();
         await button(page, "End navigation").waitFor();

@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.ipc.requestPlatformCloud
 import android.content.ComponentName
 import android.content.Context
@@ -29,6 +30,8 @@ import org.json.JSONException
 import org.json.JSONObject
 
 object CalendarRemoteRoutes {
+    const val REMINDER_DAYS = "/api/alpha/calendar/reminder-days"
+    const val REOPEN_REMINDER = "/api/alpha/calendar/reopen-reminder"
     const val AGENT_CALENDAR_FEED = "/api/lifeops/calendar/feed"
     const val AGENT_CALENDAR_LIST = "/api/lifeops/calendar/calendars"
     const val AGENT_CALENDAR_EVENTS = "/api/lifeops/calendar/events"
@@ -48,6 +51,9 @@ data class CalendarRemoteSnapshot(
     val cloudConnected: Boolean = false,
     val cloudAccountEmail: String? = null,
     val incomplete: Boolean = false,
+    val sourcesChecked: Boolean = true,
+    val reminders: List<CalendarReminder> = emptyList(),
+    val remindersIncomplete: Boolean = false,
 )
 
 data class CloudRequestFrame(
@@ -190,6 +196,10 @@ class AndroidCloudBrokerProbe(context: Context, private val isCurrent: () -> Boo
         readySignal.complete(false)
     }
 
+    internal fun connectIfNeeded() {
+        if (!bound) connect()
+    }
+
     override suspend fun awaitReady(timeoutMs: Long): Boolean {
         if (isConnected) return true
         if (!bound) return false
@@ -218,6 +228,7 @@ interface CalendarRemoteSyncClient {
     fun disconnect()
     suspend fun awaitConnected(timeoutMs: Long = 2_500L): Boolean = true
     suspend fun fetchRemoteSnapshot(windowStartMs: Long, windowEndMs: Long, zone: ZoneId): CalendarRemoteSnapshot
+    suspend fun reopenReminder(review: CalendarReopen): Boolean = false
     suspend fun createAgentEvent(event: CalendarEvent, zone: ZoneId): CalendarEvent? = null
     suspend fun updateAgentEvent(event: CalendarEvent, zone: ZoneId): CalendarEvent? = null
     suspend fun deleteAgentEvent(eventId: String): Boolean = false
@@ -237,6 +248,7 @@ object NoOpCalendarRemoteSyncClient : CalendarRemoteSyncClient {
 class BinderCalendarRemoteSyncClient(
     private val agentProbe: BinderBrokerProbe,
     private val cloudProbe: CloudBrokerProbe = NoOpCloudBrokerProbe,
+    private val nowMs: () -> Long = System::currentTimeMillis,
 ) : CalendarRemoteSyncClient {
     @Volatile
     private var agentLive: Boolean = false
@@ -315,8 +327,17 @@ class BinderCalendarRemoteSyncClient(
         var cloudConnected = false
         var cloudEmail: String? = null
         var incomplete = false
+        var reminders: List<CalendarReminder>? = null
 
         if (agentLive || agentProbe.isConnected) {
+            val from = Instant.ofEpochMilli(windowStartMs).atZone(zone).toLocalDate()
+            val until = Instant.ofEpochMilli(windowEndMs).atZone(zone).toLocalDate()
+            val days = CalendarReminderDays.path(from, until)
+            if (days != null) {
+                reminders = brokerCall {
+                    agentProbe.request(BrokerRequestFrame(nextCallId("cal-days"), "GET", days))
+                }?.takeIf { it.status == 200 && it.isSuccess }?.let { CalendarReminderDays.read(it.bodyJson, from, until) }
+            }
             val encodedMin = urlEncode(timeMin)
             val encodedMax = urlEncode(timeMax)
             val encodedTz = urlEncode(zone.id)
@@ -361,7 +382,8 @@ class BinderCalendarRemoteSyncClient(
             }
         }
 
-        if (cloudProbe.isConnected || cloudProbe.awaitReady()) {
+        val cloudReady = cloudProbe.isConnected || cloudProbe.awaitReady()
+        if (cloudReady) {
             val accountsResp = brokerCall {
                 cloudProbe.request(
                     CloudRequestFrame(
@@ -457,7 +479,23 @@ class BinderCalendarRemoteSyncClient(
             cloudConnected = cloudConnected,
             cloudAccountEmail = cloudEmail,
             incomplete = incomplete,
+            sourcesChecked = agentConnected && cloudReady,
+            reminders = reminders.orEmpty(),
+            remindersIncomplete = reminders == null,
         )
+    }
+
+    // spec/app/calendar/reminderReopen.md, "Confirm submits only the same reviewed reminder once"
+    override suspend fun reopenReminder(review: CalendarReopen): Boolean {
+        val session = agentProbe.ownerSession.value ?: return false
+        val probe = agentProbe.forSession(session)
+        if (!probe.isConnected) return false
+        val body = CalendarReminderDays.reopenRequest(review, nowMs()) ?: return false
+        val frame = BrokerRequestFrame(nextCallId("cal-reopen"), "POST", CalendarRemoteRoutes.REOPEN_REMINDER, body.toString())
+        val response = brokerCall { probe.request(frame) } ?: return false
+        return response.callId == frame.callId && response.status == 200 && response.isSuccess &&
+            response.errorMessage == null && response.bodyBytes == null &&
+            CalendarReminderDays.reopened(response.bodyJson, body) && probe.isConnected
     }
 
     override suspend fun createAgentEvent(event: CalendarEvent, zone: ZoneId): CalendarEvent? {

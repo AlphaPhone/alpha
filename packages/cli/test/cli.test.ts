@@ -1479,6 +1479,20 @@ sys.exit(2)
       }
       execFileSync("zip", ["-q", archive, ...files], { cwd: directory });
       await expect(verifyPixelInputPackages(archive, out)).resolves.toBeUndefined();
+      const overlay = "VENDOR/overlay/KeyboardTheme/KeyboardTheme.apk";
+      const built = path.join(out, "vendor/overlay/KeyboardTheme/KeyboardTheme.apk");
+      fs.mkdirSync(path.dirname(path.join(directory, overlay)), { recursive: true });
+      fs.writeFileSync(path.join(directory, overlay), "light");
+      execFileSync("zip", ["-q", archive, overlay], { cwd: directory });
+      await expect(verifyPixelInputPackages(archive, out)).rejects.toThrow(/KeyboardTheme\.apk/);
+      fs.mkdirSync(path.dirname(built), { recursive: true });
+      fs.writeFileSync(built, "dark");
+      await expect(verifyPixelInputPackages(archive, out)).rejects.toThrow(/differs from the inspected product/);
+      execFileSync("zip", ["-qd", archive, overlay], { cwd: directory });
+      await expect(verifyPixelInputPackages(archive, out)).rejects.toThrow(/KeyboardTheme\.apk/);
+      fs.copyFileSync(built, path.join(directory, overlay));
+      execFileSync("zip", ["-q", archive, overlay], { cwd: directory });
+      await expect(verifyPixelInputPackages(archive, out)).resolves.toBeUndefined();
       fs.writeFileSync(path.join(out, "system/app/LatinIME/LatinIME.apk"), "different keyboard");
       await expect(verifyPixelInputPackages(archive, out)).rejects.toThrow(/differs from the inspected product/);
       fs.writeFileSync(path.join(directory, "PRODUCT/HeliBoard.apk"), "competing first-boot keyboard");
@@ -2515,20 +2529,32 @@ sys.exit(2)
       fs.writeFileSync(path.join(matrix, "area.json"), JSON.stringify([
         { id: "area.judged", prompt: "Judged", expect: { state: "held", stateMatches: "held" } },
         { id: "area.open", prompt: "Open", expect: { state: "held" } },
+        { id: "area.unmet", prompt: "Unmet", expect: { state: "held", stateMatches: "held" } },
+        { id: "area.ready", prompt: "Ready", expect: { state: "held", stateMatches: "held" } },
       ]));
       const list = path.join(home, "qa-list.json");
-      fs.writeFileSync(list, JSON.stringify([{ section: "S", line: "judged", cases: ["area.judged"] }, { section: "S", line: "open", cases: ["area.open"] }]));
+      fs.writeFileSync(list, JSON.stringify(["judged", "open", "unmet", "ready"].map((line) => ({ section: "S", line, cases: [`area.${line}`] }))));
       const runs = path.join(home, ".cache/alpha/qa/tree/runs/1");
       fs.mkdirSync(runs, { recursive: true });
       fs.writeFileSync(path.join(runs, "report.json"), JSON.stringify({ results: [
         { id: "area.judged", status: "pass", checks: [{ name: "stateMatches", verdict: "pass", reason: "" }] },
         { id: "area.open", status: "pass", checks: [{ name: "state", verdict: "unchecked", reason: "" }] },
+        { id: "area.unmet", status: "pass", checks: [{ name: "stateMatches", verdict: "pass" }], observed: { unmet: ["missing row"] } },
+      ] }));
+      const device = path.join(home, "device");
+      fs.mkdirSync(device);
+      fs.writeFileSync(path.join(device, "report.json"), JSON.stringify({ serial: "test", results: [
+        { id: "area.unmet", status: "pass", checks: [{ name: "stateMatches", verdict: "pass" }], observed: { unmet: ["missing row"] } },
+        { id: "area.ready", status: "pass", checks: [{ name: "stateMatches", verdict: "pass" }], observed: { unmet: [] } },
       ] }));
       process.env.HOME = home;
       const recorded = createRecorder();
-      await runCli({ argv: ["qa", "coverage", "--json", "--matrix", matrix, "--list", list, "--reports", path.join(home, "none")], commands, rootDir: templateRoot, cwd: templateRoot, io: recorded.io });
+      await runCli({ argv: ["qa", "coverage", "--json", "--matrix", matrix, "--list", list, "--reports", device], commands, rootDir: templateRoot, cwd: templateRoot, io: recorded.io });
       const { data } = parseJson(recorded.out()) as { data: { lines: readonly { line: string; covered: string; cases: readonly { local?: { unjudged?: readonly string[] } }[] }[] } };
-      expect(data.lines.map((line) => [line.line, line.covered, line.cases[0]?.local?.unjudged ?? []])).toEqual([["judged", "local", []], ["open", "unjudged", ["state"]]]);
+      expect(data.lines.map((line) => [line.line, line.covered, line.cases[0]?.local?.unjudged ?? []])).toEqual([
+        ["judged", "local", []], ["open", "unjudged", ["state"]], ["unmet", "open", []], ["ready", "device", []],
+      ]);
+      expect(data.lines[2]?.cases[0]).toMatchObject({ local: { status: "pass", unmet: 1 }, device: { status: "pass", unmet: 1 } });
     } finally {
       process.env.HOME = was;
       fs.rmSync(home, { recursive: true, force: true });

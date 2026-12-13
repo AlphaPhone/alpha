@@ -1,6 +1,7 @@
 package ai.alphacompute.os.overlay.model
 
 import ai.alphacompute.ipc.PlacePresentation
+import ai.alphacompute.nativeapp.common.ipc.ReplyChoice
 import android.content.Context
 import android.content.Intent
 import androidx.compose.ui.graphics.Color
@@ -35,22 +36,12 @@ data class OverlayCardSpec(
         get() = tagName.equals("MAPSCARD", ignoreCase = true)
 }
 
-data class OverlayChoiceOption(
-    val value: String,
-    val label: String,
-)
-
-data class OverlayShareChoice(
-    val id: String,
-    val options: List<OverlayChoiceOption>,
-)
-
 data class ParsedOverlayReply(
     val displayMarkdown: String,
     val plainText: String,
     val spokenText: String,
     val cards: List<OverlayCardSpec>,
-    val choices: List<OverlayShareChoice> = emptyList(),
+    val choices: List<ReplyChoice> = emptyList(),
 )
 
 object OverlayRichTextParser {
@@ -66,9 +57,7 @@ object OverlayRichTextParser {
     private val PARTIAL_TOOL_TAIL = Regex("(?i)<(?:t(?:o(?:o(?:l(?:_(?:c(?:a(?:l(?:l)?)?)?)?)?)?)?)?|f(?:u(?:n(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?)?$")
     private val FORM_BLOCK = Regex("(?is)\\[\\s*FORM\\s*\\].*?\\[\\s*/\\s*FORM\\s*\\]")
     private val FORM_OPEN = Regex("(?i)\\[\\s*FORM\\s*\\]")
-    private val CHOICE_BLOCK = Regex("(?is)\\[\\s*CHOICE(?::([A-Za-z0-9_-]+))?(?:\\s+id=([A-Za-z0-9_-]{1,128}))?\\s*\\](.*?)\\[\\s*/\\s*CHOICE\\s*\\]")
     private val CHOICE_OPEN = Regex("(?i)\\[\\s*CHOICE(?::[^\\]\\n]*)?\\s*\\]")
-    private val CHOICE_OPTION_LINE = Regex("^([^=\\n]{1,500})=([^=\\n]{1,80})$")
     private val CARD_OPEN = Regex("\\[\\s*([A-Za-z][A-Za-z0-9_]*CARD)\\s*\\]")
     private val PARTIAL_CARD_TAIL = Regex("\\[\\s*[A-Za-z0-9_:\\-= ]{0,48}$")
     private val HEADING_LINE = Regex("^ {0,3}#{1,6}(?:[ \\t]+(.*?))?(?:[ \\t]+#+)?[ \\t]*$")
@@ -86,7 +75,7 @@ object OverlayRichTextParser {
         }
         val cards = mutableListOf<OverlayCardSpec>()
         val placeResults = mutableSetOf<Map<String, Any?>>()
-        val choices = mutableListOf<OverlayShareChoice>()
+        val choices = mutableListOf<ReplyChoice>()
         val proseOut = StringBuilder(rawText.length)
         val rawLines = rawText.split("\n")
         val outsideChunk = StringBuilder()
@@ -134,7 +123,7 @@ object OverlayRichTextParser {
             plainText = plainText,
             spokenText = spokenText,
             cards = cards.toList(),
-            choices = choices.toList(),
+            choices = if (streaming) emptyList() else ReplyChoice.offered(choices),
         )
     }
 
@@ -452,7 +441,7 @@ object OverlayRichTextParser {
         streaming: Boolean,
         proseOut: StringBuilder,
         cards: MutableList<OverlayCardSpec>,
-        choices: MutableList<OverlayShareChoice>,
+        choices: MutableList<ReplyChoice>,
         placeResults: MutableSet<Map<String, Any?>>,
     ) {
         var cleaned = stripTurnTags(chunk, streaming)
@@ -492,30 +481,11 @@ object OverlayRichTextParser {
     private fun stripToolCallsAndMetaBlocks(
         text: String,
         streaming: Boolean,
-        outChoices: MutableList<OverlayShareChoice>,
+        outChoices: MutableList<ReplyChoice>,
     ): String {
         var out = TOOL_CALL_BLOCK.replace(text, "")
         out = FORM_BLOCK.replace(out, "")
-        val afterChoices = StringBuilder(out.length)
-        var cursor = 0
-        for (match in CHOICE_BLOCK.findAll(out)) {
-            afterChoices.append(out, cursor, match.range.first)
-            val choiceId = match.groupValues.getOrNull(2)?.trim().orEmpty()
-            val body = match.groupValues.getOrNull(3).orEmpty()
-            val opts = body.split("\n").mapNotNull { rawLine ->
-                val trimmed = rawLine.trim()
-                val opt = CHOICE_OPTION_LINE.matchEntire(trimmed) ?: return@mapNotNull null
-                val value = opt.groupValues[1].trim()
-                val label = opt.groupValues[2].trim()
-                if (value.isNotEmpty() && label.isNotEmpty()) OverlayChoiceOption(value, label) else null
-            }
-            if (opts.size >= 2) {
-                outChoices += OverlayShareChoice(choiceId, opts)
-            }
-            cursor = match.range.last + 1
-        }
-        afterChoices.append(out, cursor, out.length)
-        out = afterChoices.toString()
+        out = ReplyChoice.extract(out, outChoices)
         if (streaming) {
             TOOL_CALL_OPEN.find(out)?.let { out = out.substring(0, it.range.first) }
             FORM_OPEN.find(out)?.let { out = out.substring(0, it.range.first) }

@@ -478,7 +478,12 @@ only show the completion information still present in their saved record.
 
 Completing an uncompleted repeating reminder keeps it active on the next due day
 whose alert is after completion. A repeating reminder with no alert advances
-to its next future due time. Calendar shows how many elapsed repeat dates
+to its next future due time. Standalone Reminders applies the same rule to
+completions from the app and from the banner, using the phone's time zone.
+Each skipped month advances from the previous clamped date. Completing
+a January 31 monthly repeat in early March of a non-leap year sets March 28
+as the next due date. The next occurrence starts with unchecked subtasks.
+Calendar shows how many elapsed repeat dates
 were skipped with the occurrence that was completed. Undo keeps the prior
 due day. Completing a one-off reminder marks it completed. Toggling a
 completed reminder reopens it.
@@ -553,6 +558,19 @@ pure def deleteItem(s: Reminders, itemId: int, at: int): Moved =
 ```
 
 ### Undo within five seconds restores a hidden deletion or reverts the completed reminder's exact prior state
+
+Standalone Reminders shows dated completion history, including skipped dates,
+in the reminder editor. It retains the last 32 occurrences in the selected
+source's private database. Older rows keep their recorded completion time
+without inventing past due dates. The original due instant excludes a snooze.
+
+An in-app completion on the device or while offline holds the previous
+occurrence and its history in that same source for five seconds. Reopening
+the app or rotating the screen never restarts this time. An online completion
+offers Undo only after the resident confirms the exact item and returns its
+one-use identifier. Changing the item or the active signed session invalidates
+the corresponding online offer. A refused or uncertain answer remains visible
+until dismissed. An uncertain Undo is never sent again automatically.
 
 ```quint
 pure def canUndoAction(s: Reminders, now: int): bool =

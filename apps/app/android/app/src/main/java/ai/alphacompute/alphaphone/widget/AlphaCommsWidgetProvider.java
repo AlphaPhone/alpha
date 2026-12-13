@@ -6,11 +6,14 @@ import ai.alphacompute.alphaphone.headless.AlphaHeadlessWidgetSync;
 import android.app.PendingIntent;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProvider;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.view.View;
 import android.widget.RemoteViews;
+import java.util.function.Predicate;
 
 /** Native Alpha Comms widget summarizing Messages, Calls, Telegram, Slack, and Signal. */
 public final class AlphaCommsWidgetProvider extends AppWidgetProvider {
@@ -21,6 +24,20 @@ public final class AlphaCommsWidgetProvider extends AppWidgetProvider {
     private static final String KEY_DETAIL = "comms_summary_detail";
     private static final String KEY_STATUS = "comms_summary_status";
     private static final String KEY_UNREAD_COUNT = "comms_unread_count";
+    private static final String KEY_SOURCE = "comms_unread_source";
+
+    // spec/app/home/cards.md, "Story: Open my day from a card"
+    public enum Source {
+        TELEGRAM("ai.alphacompute.native.telegram", "ai.alphacompute.nativeapp.telegram.TelegramActivity"),
+        SIGNAL("ai.alphacompute.native.signal", "ai.alphacompute.nativeapp.signal.SignalActivity"),
+        SLACK("ai.alphacompute.native.slack", "ai.alphacompute.nativeapp.slack.SlackActivity");
+
+        private final AlphaWidgetTheme.LaunchTarget target;
+
+        Source(String app, String activity) {
+            target = new AlphaWidgetTheme.LaunchTarget(app, activity, Intent.ACTION_MAIN, "comms-widget", false);
+        }
+    }
 
     @Override public void onUpdate(Context context, AppWidgetManager manager, int[] appWidgetIds) {
         var views = buildViews(context);
@@ -37,9 +54,7 @@ public final class AlphaCommsWidgetProvider extends AppWidgetProvider {
         if (ACTION_REFRESH.equals(action)) {
             refreshAll(context);
         } else if (ACTION_OPEN_COMMS.equals(action)) {
-            AlphaWidgetTheme.LaunchTarget target = AlphaWidgetTheme.resolveCommsTarget(
-                pkg -> AlphaWidgetTheme.isTrustedCompanionInstalled(context, pkg)
-            );
+            AlphaWidgetTheme.LaunchTarget target = resolveTarget(context);
             AlphaWidgetTheme.launchOrFallbackOverlay(context, target, "comms-widget", false);
         }
     }
@@ -57,6 +72,12 @@ public final class AlphaCommsWidgetProvider extends AppWidgetProvider {
         int unreadCount,
         String channelStatus
     ) {
+        updateSummary(context, headline, detail, unreadCount, channelStatus, null);
+    }
+
+    public static void updateSummary(
+        Context context, String headline, String detail, int unreadCount, String channelStatus, Source source
+    ) {
         if (context == null) return;
         SharedPreferences.Editor editor = context
             .getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE)
@@ -65,6 +86,8 @@ public final class AlphaCommsWidgetProvider extends AppWidgetProvider {
         AlphaWidgetTheme.writeBoundedPref(editor, KEY_DETAIL, detail, AlphaWidgetTheme.MAX_DETAIL_CHARS);
         AlphaWidgetTheme.writeBoundedPref(editor, KEY_STATUS, channelStatus, AlphaWidgetTheme.MAX_STATUS_CHARS);
         editor.putInt(KEY_UNREAD_COUNT, Math.max(0, unreadCount));
+        editor.putString(KEY_SOURCE, source != null && unreadCount > 0 && headline != null && !headline.isBlank()
+            ? source.name() : null);
         editor.apply();
         refreshAll(context);
     }
@@ -72,6 +95,33 @@ public final class AlphaCommsWidgetProvider extends AppWidgetProvider {
     /** Re-renders all placed instances of {@link AlphaCommsWidgetProvider}. */
     public static void refreshAll(Context context) {
         AlphaWidgetTheme.refreshProvider(context, AlphaCommsWidgetProvider.class, AlphaCommsWidgetProvider::buildViews);
+    }
+
+    private static AlphaWidgetTheme.LaunchTarget resolveTarget(Context context) {
+        var cache = context.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
+        return resolveTarget(cache, pkg -> AlphaWidgetTheme.isTrustedCompanionInstalled(context, pkg), target -> {
+            try {
+                var component = new ComponentName(target.packageName(), target.className());
+                var activity = context.getPackageManager().getActivityInfo(component, 0);
+                return activity.exported && activity.enabled && activity.applicationInfo.enabled && activity.permission == null;
+            } catch (PackageManager.NameNotFoundException | RuntimeException unavailable) {
+                return false;
+            }
+        });
+    }
+
+    static AlphaWidgetTheme.LaunchTarget resolveTarget(
+        SharedPreferences cache, Predicate<String> trusted, Predicate<AlphaWidgetTheme.LaunchTarget> available
+    ) {
+        String selected = cache.getString(KEY_SOURCE, null);
+        if (selected != null && cache.getInt(KEY_UNREAD_COUNT, 0) > 0 && cache.contains(KEY_HEADLINE)) {
+            for (Source source : Source.values()) {
+                if (source.name().equals(selected) && trusted.test(source.target.packageName()) && available.test(source.target)) {
+                    return source.target;
+                }
+            }
+        }
+        return AlphaWidgetTheme.resolveCommsTarget(trusted);
     }
 
     static RemoteViews buildViews(Context context) {
@@ -122,9 +172,7 @@ public final class AlphaCommsWidgetProvider extends AppWidgetProvider {
             views.setViewVisibility(R.id.alpha_comms_badge, View.VISIBLE);
         }
 
-        AlphaWidgetTheme.LaunchTarget nativeTarget = AlphaWidgetTheme.resolveCommsTarget(
-            pkg -> AlphaWidgetTheme.isTrustedCompanionInstalled(context, pkg)
-        );
+        AlphaWidgetTheme.LaunchTarget nativeTarget = resolveTarget(context);
         Intent fallbackBroadcast = new Intent(context, AlphaCommsWidgetProvider.class).setAction(ACTION_OPEN_COMMS);
         PendingIntent pendingOpen = AlphaWidgetTheme.buildPendingIntent(context, 301, nativeTarget, fallbackBroadcast);
         views.setOnClickPendingIntent(R.id.alpha_comms_widget_root, pendingOpen);

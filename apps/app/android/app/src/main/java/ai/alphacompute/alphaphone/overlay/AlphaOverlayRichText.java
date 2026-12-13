@@ -18,9 +18,12 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -39,9 +42,11 @@ final class AlphaOverlayRichText {
     private static final Pattern PARTIAL_TOOL_TAIL = Pattern.compile("(?i)<(?:t(?:o(?:o(?:l(?:_(?:c(?:a(?:l(?:l)?)?)?)?)?)?)?)?|f(?:u(?:n(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?)?$");
     private static final Pattern FORM_BLOCK = Pattern.compile("(?is)\\[\\s*FORM\\s*\\].*?\\[\\s*/\\s*FORM\\s*\\]");
     private static final Pattern FORM_OPEN = Pattern.compile("(?i)\\[\\s*FORM\\s*\\]");
-    private static final Pattern CHOICE_BLOCK = Pattern.compile("(?is)\\[\\s*CHOICE(?::([A-Za-z0-9_-]+))?(?:\\s+id=([A-Za-z0-9_-]{1,128}))?\\s*\\](.*?)\\[\\s*/\\s*CHOICE\\s*\\]");
-    private static final Pattern CHOICE_OPEN = Pattern.compile("(?i)\\[\\s*CHOICE(?::[^\\]\\n]*)?\\s*\\]");
-    private static final Pattern CHOICE_OPTION_LINE = Pattern.compile("^([^=\\n]{1,500})=([^=\\n]{1,80})$");
+    private static final Pattern CHOICE_BLOCK = Pattern.compile(
+        "(?ims)^[ \\t]*\\[CHOICE(?::([A-Za-z0-9._:-]{1,160}))?(?:[ \\t]+id=([A-Za-z0-9._:-]{1,128}))?"
+            + "(?:[ \\t]+allow_custom)?[ \\t]*\\][ \\t]*\\n(.*?)^[ \\t]*\\[/CHOICE\\][ \\t]*$");
+    private static final Pattern CHOICE_OPEN = Pattern.compile("(?im)^[ \\t]*\\[CHOICE(?:[: \\t][^\\]\\n]*)?\\]");
+    private static final Pattern CHOICE_OPTION_LINE = Pattern.compile("^([^=\\r\\n]{1,500})=([^=\\r\\n]{1,80})$");
     private static final Pattern CARD_OPEN = Pattern.compile("\\[\\s*([A-Za-z][A-Za-z0-9_]*CARD)\\s*\\]");
     private static final Pattern PARTIAL_CARD_TAIL = Pattern.compile("\\[\\s*[A-Za-z0-9_:\\-= ]{0,48}$");
     private static final Pattern HEADING_LINE = Pattern.compile("^ {0,3}#{1,6}(?:[ \\t]+(.*?))?(?:[ \\t]+#+)?[ \\t]*$");
@@ -76,7 +81,7 @@ final class AlphaOverlayRichText {
 
     record ChoiceOption(String value, String label) {}
 
-    record ShareChoice(String id, List<ChoiceOption> options) {}
+    record ShareChoice(String id, String question, List<ChoiceOption> options) {}
 
     record ParsedReply(
         String displayMarkdown,
@@ -92,7 +97,7 @@ final class AlphaOverlayRichText {
         }
         List<CardSpec> cards = new ArrayList<>();
         Set<String> placeResults = new HashSet<>();
-        List<ShareChoice> choices = new ArrayList<>();
+        Map<String, ShareChoice> choices = new LinkedHashMap<>();
         StringBuilder proseOut = new StringBuilder(rawText.length());
         String[] rawLines = rawText.split("\n", -1);
         StringBuilder outsideChunk = new StringBuilder();
@@ -131,6 +136,7 @@ final class AlphaOverlayRichText {
             appendProcessedProse(outsideChunk.toString(), streaming, proseOut, cards, choices, placeResults);
         }
 
+        choices.values().removeIf(java.util.Objects::isNull);
         String displayMarkdown = normalizeBlankLines(proseOut.toString());
         String plainText = stripMarkdownToPlainText(displayMarkdown, false);
         String spokenText = stripMarkdownToPlainText(displayMarkdown, true);
@@ -142,7 +148,7 @@ final class AlphaOverlayRichText {
             plainText,
             spokenText,
             Collections.unmodifiableList(cards),
-            Collections.unmodifiableList(choices)
+            List.copyOf(choices.values())
         );
     }
 
@@ -340,7 +346,7 @@ final class AlphaOverlayRichText {
         boolean streaming,
         StringBuilder proseOut,
         List<CardSpec> cards,
-        List<ShareChoice> choices,
+        Map<String, ShareChoice> choices,
         Set<String> placeResults
     ) {
         String cleaned = stripTurnTags(chunk, streaming);
@@ -378,7 +384,24 @@ final class AlphaOverlayRichText {
         return out.toString();
     }
 
-    private static String stripToolCallsAndMetaBlocks(String text, boolean streaming, List<ShareChoice> outChoices) {
+    // spec/app/assistant/reply.md, "Story: Read a reply with its cards"
+    private static ShareChoice parseChoice(String id, String question, String body) {
+        if (!body.endsWith("\n")) return null;
+        List<ChoiceOption> options = new ArrayList<>();
+        var values = new HashSet<String>();
+        var labels = new TreeSet<String>(String.CASE_INSENSITIVE_ORDER);
+        for (String line : body.substring(0, body.length() - 1).split("\n", -1)) {
+            Matcher option = CHOICE_OPTION_LINE.matcher(line.trim());
+            if (!option.matches()) return null;
+            String value = option.group(1).trim();
+            String label = option.group(2).trim();
+            if (value.isBlank() || label.isBlank() || !values.add(value) || !labels.add(label)) return null;
+            options.add(new ChoiceOption(value, label));
+        }
+        return options.size() < 2 ? null : new ShareChoice(id, question, List.copyOf(options));
+    }
+
+    private static String stripToolCallsAndMetaBlocks(String text, boolean streaming, Map<String, ShareChoice> outChoices) {
         String out = TOOL_CALL_BLOCK.matcher(text).replaceAll("");
         out = FORM_BLOCK.matcher(out).replaceAll("");
         Matcher choiceMatcher = CHOICE_BLOCK.matcher(out);
@@ -386,23 +409,11 @@ final class AlphaOverlayRichText {
         int cursor = 0;
         while (choiceMatcher.find()) {
             afterChoices.append(out, cursor, choiceMatcher.start());
-            String choiceId = choiceMatcher.group(2) == null ? "" : choiceMatcher.group(2).trim();
-            String body = choiceMatcher.group(3) == null ? "" : choiceMatcher.group(3);
-            List<ChoiceOption> opts = new ArrayList<>();
-            for (String rawLine : body.split("\n")) {
-                String trimmed = rawLine.trim();
-                if (trimmed.isEmpty()) continue;
-                Matcher optMatch = CHOICE_OPTION_LINE.matcher(trimmed);
-                if (optMatch.matches()) {
-                    String value = optMatch.group(1).trim();
-                    String label = optMatch.group(2).trim();
-                    if (!value.isEmpty() && !label.isEmpty()) {
-                        opts.add(new ChoiceOption(value, label));
-                    }
-                }
-            }
-            if (opts.size() >= 2) {
-                outChoices.add(new ShareChoice(choiceId, Collections.unmodifiableList(opts)));
+            String scope = choiceMatcher.group(1);
+            String id = choiceMatcher.group(2);
+            if (id != null) {
+                String question = scope == null ? id : scope + "/" + id;
+                outChoices.put(question, outChoices.containsKey(question) ? null : parseChoice(id, question, choiceMatcher.group(3)));
             }
             cursor = choiceMatcher.end();
         }

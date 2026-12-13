@@ -68,6 +68,12 @@ class AssistantRichTextTest {
 
         val choiceRaw = "Share location?\n[CHOICE:maps-share id=c7]\nShare now=Share\nSkip=Not now\n[/CHOICE]\n[FORM]hidden[/FORM]"
         val choiceParsed = AssistantRichTextParser.parse(choiceRaw, streaming = false)
+        val mixed = anchoredRaw + "\n" + choiceRaw + "\n" + anchoredRaw
+        val settled = AssistantRichTextParser.parse(mixed)
+        assertEquals(1, settled.cards.size)
+        assertEquals("maps-share/c7", settled.choices.single().name)
+        assertTrue(AssistantRichTextParser.parse(mixed, streaming = true).choices.isEmpty())
+        assertTrue(AssistantRichTextParser.parse(mixed + "\n" + choiceRaw).choices.isEmpty())
         assertEquals("Share location?", choiceParsed.displayMarkdown)
         assertEquals(1, choiceParsed.choices.size)
         assertEquals("c7", choiceParsed.choices.single().id)

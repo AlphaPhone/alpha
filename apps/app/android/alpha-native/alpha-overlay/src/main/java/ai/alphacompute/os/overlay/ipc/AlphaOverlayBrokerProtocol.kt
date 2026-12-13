@@ -5,6 +5,8 @@ import ai.alphacompute.ipc.AlphaSuitePolicy
 import ai.alphacompute.nativeapp.common.ipc.AssistantReplyEnvelope
 import ai.alphacompute.nativeapp.common.ipc.AssistantSendProblem
 import ai.alphacompute.nativeapp.common.ipc.NotificationDigestPolicy
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
+import ai.alphacompute.os.overlay.model.CalendarTurn
 import ai.alphacompute.nativeapp.common.ipc.ReviewedEmail
 import ai.alphacompute.notifications.NotificationPrivacyFilter
 import ai.alphacompute.os.overlay.model.ActiveAppContext
@@ -149,6 +151,7 @@ object AlphaOverlayBrokerProtocol {
     data class BrokerChatReply(
         val text: String,
         val receipts: List<AssistToolReceipt>,
+        val calendar: CalendarTurn? = null,
     )
 
     /** Recovery destination surfaced alongside calm error notices when Settings action helps. */
@@ -222,10 +225,14 @@ object AlphaOverlayBrokerProtocol {
         sharedAttachments: List<String> = emptyList(),
         askBeforeActing: Boolean = false,
         reviewedEmail: ReviewedEmail? = null,
+        clientMessageId: String? = null,
+        calendarDelivery: Boolean = false,
+        calendarOwner: Boolean = false,
     ): BrokerRequestFrame {
         require(reviewedEmail == null || (images.isEmpty() && sharedAttachments.isEmpty() && activeContext == null))
         val safeId = java.net.URLEncoder.encode(conversationId.trim(), "UTF-8").replace("+", "%20")
         val root = JSONObject().put("text", prompt.trim())
+        if (clientMessageId != null) root.put("clientMessageId", clientMessageId)
         val validImages = images.filter { it.data.isNotBlank() && it.mimeType.isNotBlank() && it.name.isNotBlank() }
         if (validImages.isNotEmpty()) {
             val imageArray = JSONArray()
@@ -273,7 +280,16 @@ object AlphaOverlayBrokerProtocol {
             method = "POST",
             path = "$PATH_CONVERSATIONS/$safeId/messages",
             inlineBody = root.toString().toByteArray(StandardCharsets.UTF_8),
-            headersJson = chatHeadersJson(),
+            headersJson = JSONObject(AssistantReplyEnvelope.headers)
+                .put("x-elizaos-client-id", "alpha-overlay")
+                .apply {
+                    if (calendarDelivery && clientMessageId != null && reviewedEmail == null) {
+                        put("X-Alpha-Calendar-Completion", "1")
+                        if (calendarOwner && !askBeforeActing && activeContext?.isSensitive != true &&
+                            images.isEmpty() && sharedAttachments.isEmpty()
+                        ) put("X-Alpha-Calendar-Owner", "1")
+                    }
+                }.toString(),
         )
     }
 
@@ -330,8 +346,16 @@ object AlphaOverlayBrokerProtocol {
     fun parseChatResponse(rawJson: String, nextSnapId: Int = 1): BrokerChatReply? =
         (decodeChatOutcome(rawJson, 200, nextSnapId) as? BrokerChatOutcome.Success)?.reply
 
-    internal fun decodeChatOutcome(rawJson: String, status: Int, nextSnapId: Int): BrokerChatOutcome? = runCatching {
-        val envelope = AssistantReplyEnvelope(rawJson, status)
+    internal data class ChatPost(val session: ResidentSession?, val conversationId: String, val requestId: String)
+
+    internal fun decodeChatOutcome(
+        rawJson: String,
+        status: Int,
+        nextSnapId: Int,
+        post: ChatPost? = null,
+    ): BrokerChatOutcome? = runCatching {
+        val terminal = runCatching { JSONObject(rawJson) }.getOrElse { JSONObject() }
+        val envelope = AssistantReplyEnvelope(terminal, status)
         val problem = envelope.problem
         var snapCursor = nextSnapId.coerceIn(1, Int.MAX_VALUE - 1)
         val receipts = envelope.receipts(onlyVerified = problem != null).map { item ->
@@ -362,7 +386,10 @@ object AlphaOverlayBrokerProtocol {
         }
         val cleanReply = AntiSlopPolicy.stripCannedAckPrefix(envelope.text.orEmpty())
         if (cleanReply.isEmpty() && receipts.isEmpty()) return null
-        BrokerChatOutcome.Success(BrokerChatReply(text = cleanReply, receipts = receipts))
+        val calendar = if (status == 200 && post?.session != null) {
+            CalendarTurn.confirmed(post.session, post.conversationId, post.requestId, terminal)
+        } else null
+        BrokerChatOutcome.Success(BrokerChatReply(text = cleanReply, receipts = receipts, calendar = calendar))
     }.getOrNull()
 
     /**
@@ -1350,9 +1377,6 @@ object AlphaOverlayBrokerProtocol {
         val segment = stripped.substringAfterLast('/').trim()
         return segment.ifEmpty { rawUri }
     }
-
-    private fun chatHeadersJson(): String =
-        JSONObject(AssistantReplyEnvelope.headers).put("x-elizaos-client-id", "alpha-overlay").toString()
 
     internal fun defaultHeadersJson(): String =
         JSONObject()

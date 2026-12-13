@@ -133,7 +133,7 @@ public final class AlphaNavigationService extends Service {
    if (active == null || active.owner != owner) return false;
   }
   NotificationManager manager = context.getSystemService(NotificationManager.class);
-  ensureChannel(manager);
+  ensureChannel(context, manager);
   Notification notice = new Notification.Builder(context, CHANNEL)
    .setSmallIcon(R.drawable.ic_navigation)
    .setContentTitle(bounded(title).isEmpty() ? "Arrived" : bounded(title))
@@ -265,13 +265,12 @@ public final class AlphaNavigationService extends Service {
   if (startId < 0) stopSelf(); else stopSelf(startId);
  }
 
- private static void ensureChannel(NotificationManager manager) {
-  if (manager.getNotificationChannel(CHANNEL) != null) return;
+ private static void ensureChannel(Context context, NotificationManager manager) {
   NotificationChannel channel = new NotificationChannel(CHANNEL, "Maps navigation", NotificationManager.IMPORTANCE_LOW);
   channel.setDescription("Shows the next turn while Maps navigation is running");
   channel.setShowBadge(false);
   channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-  manager.createNotificationChannel(channel);
+  AlphaNotificationChannels.create(context, manager, channel);
  }
 
  /** Opens Maps in the launcher, as the ongoing notification's tap does. */
@@ -281,7 +280,7 @@ public final class AlphaNavigationService extends Service {
  }
 
  private Notification notification(Session session) {
-  ensureChannel(getSystemService(NotificationManager.class));
+  ensureChannel(this, getSystemService(NotificationManager.class));
   Notification.Builder notification = new Notification.Builder(this, CHANNEL)
    .setSmallIcon(R.drawable.ic_navigation)
    .setContentTitle(session == null || session.title.isEmpty() ? "Navigation" : session.title)

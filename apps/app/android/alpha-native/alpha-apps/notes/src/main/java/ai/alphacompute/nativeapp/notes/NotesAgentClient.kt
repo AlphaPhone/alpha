@@ -31,6 +31,7 @@ class NotesRemoteSnapshot internal constructor(
 data class NotesInteractOutcome(
     val ok: Boolean,
     val conflict: Boolean = false,
+    val replayed: Boolean = false,
     val notFound: Boolean = false,
     val status: Int = 0,
     val note: NoteEntry? = null,
@@ -268,7 +269,10 @@ object NotesJsonCodec {
             if (note !in state.arr("notes")) return null
             snapshot.notes.singleOrNull { it.id == id }
         }
-        return NotesInteractOutcome(ok = true, note = committed ?: return null, snapshot = snapshot)
+        return NotesInteractOutcome(
+            ok = true, note = committed ?: return null, snapshot = snapshot,
+            replayed = result.str("text")?.startsWith("Already saved ") == true,
+        )
     }
 
     fun parseTrashEraseResponse(

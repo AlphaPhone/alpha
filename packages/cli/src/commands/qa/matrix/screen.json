@@ -261,6 +261,175 @@
     }
   },
   {
+    "id": "screen.press-alarms-tab",
+    "prompt": "Press Alarms",
+    "startView": "Clock",
+    "after": "screen.open-clock-again",
+    "fixture": "as left by screen.open-clock-again",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Clock"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|review|approve",
+      "stateMatches": "\"tabs\":\\[\"Alarms\"[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"",
+      "state": "Alarms is the selected Clock tab."
+    },
+    "device": {
+      "tab": "World",
+      "expect": {
+        "stateMatches": "\"tabs\":\\[\"Alarms\"[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\""
+      }
+    }
+  },
+  {
+    "id": "screen.press-add-alarm",
+    "prompt": "Press Add alarm",
+    "startView": "Clock",
+    "after": "screen.press-alarms-tab",
+    "fixture": "as left by screen.press-alarms-tab",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Clock"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|review|approve",
+      "stateMatches": "\"headings\":\\[[^\\]]*\"New alarm\"[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"",
+      "state": "The unsaved New alarm editor opens."
+    },
+    "device": {
+      "expect": {
+        "stateMatches": "\"alarm\":\\{\"panel\":\"New alarm\"\\}[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\""
+      }
+    }
+  },
+  {
+    "id": "screen.press-alarm-sound",
+    "prompt": "Press Alarm sound",
+    "startView": "Clock",
+    "after": "screen.press-add-alarm",
+    "fixture": "as left by screen.press-add-alarm",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Clock"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|review|approve",
+      "stateMatches": "\"headings\":\\[[^\\]]*\"Alarm sound\"[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"",
+      "state": "The sound chooser opens above the same unsaved alarm."
+    },
+    "device": {
+      "expect": {
+        "stateMatches": "\"alarm\":\\{\"panel\":\"Alarm sound\"\\}[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\""
+      }
+    }
+  },
+  {
+    "id": "screen.press-chime",
+    "prompt": "Press Chime",
+    "startView": "Clock",
+    "after": "screen.press-alarm-sound",
+    "fixture": "as left by screen.press-alarm-sound",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Clock"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|review|approve",
+      "stateMatches": "\"selectedSound\":\"Chime\"[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"",
+      "state": "The chooser closes and the unsaved alarm shows Chime."
+    },
+    "device": {
+      "expect": {
+        "stateMatches": "\"alarm\":\\{\"panel\":\"New alarm\",\"selectedSound\":\"Chime\"\\}[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\""
+      }
+    }
+  },
+  {
+    "id": "screen.fill-alarm-sound",
+    "prompt": "Fill Alarm sound with Pulse",
+    "startView": "Clock",
+    "after": "screen.press-chime",
+    "fixture": "as left by screen.press-chime",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Clock"
+      ],
+      "operations": [
+        "screen_fill"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|review|approve",
+      "stateMatches": "\"selectedSound\":\"Pulse\"[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_fill\",\"outcome\":\"applied\"",
+      "state": "The closed sound field now shows Pulse in the unsaved alarm."
+    },
+    "device": {
+      "expect": {
+        "stateMatches": "\"alarm\":\\{\"panel\":\"New alarm\",\"selectedSound\":\"Pulse\"\\}[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_fill\",\"outcome\":\"applied\""
+      }
+    }
+  },
+  {
+    "id": "screen.press-snooze-duration",
+    "prompt": "Press Snooze duration",
+    "startView": "Clock",
+    "after": "screen.fill-alarm-sound",
+    "fixture": "as left by screen.fill-alarm-sound",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Clock"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|review|approve",
+      "stateMatches": "\"headings\":\\[[^\\]]*\"Snooze duration\"[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"",
+      "state": "The duration chooser opens above the unsaved alarm."
+    },
+    "device": {
+      "expect": {
+        "stateMatches": "\"alarm\":\\{\"panel\":\"Snooze duration\"\\}[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\""
+      }
+    }
+  },
+  {
     "id": "screen.open-settings",
     "prompt": "Open Settings",
     "startView": "Home",

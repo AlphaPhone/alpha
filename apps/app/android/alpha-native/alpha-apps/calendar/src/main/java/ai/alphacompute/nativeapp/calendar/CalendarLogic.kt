@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.calendar
 
+import ai.alphacompute.nativeapp.common.ipc.CalendarSnoozeRequest
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
@@ -104,13 +105,85 @@ internal fun formatCalendarPickerLabel(calendar: CalendarAccount, calendars: Lis
     return "$name ($scope $position)"
 }
 
+// spec/app/calendar/index.md, "Story: See reminders among my events"
+sealed interface CalendarEntry {
+    val id: String
+    val title: String
+}
+
+// spec/app/calendar/reminderReopen.md, "The review holds one complete selection and one attempt"
+data class CalendarReopen(
+    val item: CalendarReminder,
+    val dueAtMs: Long,
+    val zone: ZoneId,
+    val sending: Boolean = false,
+)
+
+// spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
+class CalendarSnooze(val item: CalendarReminder, val untilMs: Long)
+
+data class CalendarReminderCompletion(
+    val dueAtMs: Long,
+    val completedAtMs: Long,
+    val skippedDates: Int = 0,
+)
+
+data class CalendarReminder(
+    override val id: String,
+    override val title: String,
+    val dueDate: LocalDate,
+    val dueMinute: Int?,
+    val completedAtMs: Long? = null,
+    val alertMinutes: Int? = null,
+    val recurrence: String? = null,
+    val history: List<CalendarReminderCompletion> = emptyList(),
+    val revision: Long = 0L,
+    val snoozedUntilMs: Long? = null,
+) : CalendarEntry {
+    // spec/app/reminders/index.md, "A dated reminder with no time comes due at nine in the morning of its date"
+    internal val minute: Int get() = dueMinute ?: 540
+
+    internal val canSnooze: Boolean
+        get() = completedAtMs == null && alertMinutes != null && alertMinutes in 0..1440 &&
+            revision in 1L until Int.MAX_VALUE.toLong() && CalendarSnoozeRequest.supports(id)
+
+    internal val canReopen: Boolean
+        get() = completedAtMs != null && recurrence == "none" && revision > 0
+
+    internal fun status(today: LocalDate, nowMinute: Int, zone: ZoneId): String {
+        if (completedAtMs != null) return "Completed"
+        val now = today.atStartOfDay().plusMinutes(nowMinute.toLong()).atZone(zone).toInstant().toEpochMilli()
+        if (snoozedUntilMs != null && snoozedUntilMs > now) return "Snoozed"
+        return if (dueDate < today || (dueDate == today && dueMinute != null && dueMinute < nowMinute)) {
+            "Overdue"
+        } else "Scheduled"
+    }
+
+    internal fun coversHour(day: LocalDate, hour: Int): Boolean =
+        dueDate == day && minute < (hour + 1) * 60 && minute + 50 > hour * 60
+
+    internal fun dueAt(zone: ZoneId): Long =
+        dueDate.atStartOfDay().plusMinutes(minute.toLong()).atZone(zone).toInstant().toEpochMilli()
+
+    internal fun completions(zone: ZoneId): List<CalendarReminderCompletion> {
+        val done = completedAtMs ?: return history
+        return if (history.any { it.completedAtMs == done }) history
+            else history.takeLast(31) + CalendarReminderCompletion(dueAt(zone), done)
+    }
+}
+
+internal fun CalendarEntry.start(zone: ZoneId): Long = when (this) {
+    is CalendarEvent -> startEpochMs
+    is CalendarReminder -> dueAt(zone)
+}
+
 data class CalendarEvent(
-    val id: String,
+    override val id: String,
     val eventId: String,
     val calendarId: String,
     val calendarName: String,
     val source: CalendarSource,
-    val title: String,
+    override val title: String,
     val description: String = "",
     val location: String = "",
     val startEpochMs: Long,
@@ -127,7 +200,7 @@ data class CalendarEvent(
     val providerTitle: String? = null,
     val iCalUid: String? = null,
     val origin: CalendarOrigin? = null,
-) {
+) : CalendarEntry {
     internal fun sameProviderEvent(other: CalendarEvent): Boolean =
         source == other.source && origin == other.origin && grantId == other.grantId &&
             calendarId == other.calendarId && eventId == other.eventId
@@ -181,6 +254,7 @@ data class CalendarDraft(
     val writeNonce: String = UUID.randomUUID().toString(),
     val unconfirmedKey: String? = null,
     val approvalPending: Boolean = false,
+    internal val agentEdit: Boolean = false,
 ) {
     fun matchesCalendar(calendar: CalendarAccount): Boolean =
         calendar.selectionKey == targetCalendarKey &&
@@ -282,11 +356,14 @@ data class CalendarSyncStatus(
     val lastSyncedLabel: String? = null,
     val incomplete: Boolean = false,
     val deviceIncomplete: Boolean = false,
+    val remindersIncomplete: Boolean = false,
 ) {
     val readNotice: String?
         get() = when {
             isSyncing -> "Checking calendars…"
+            (incomplete || deviceIncomplete) && remindersIncomplete -> "Some events and reminders may be missing."
             incomplete || deviceIncomplete -> "Some events may be missing."
+            remindersIncomplete -> "Reminders unavailable."
             else -> null
         }
 }
@@ -333,7 +410,36 @@ data class CalendarUiState(
     val statusBanner: String? = null,
     val screenRevision: Long = 0L,
     internal val navigationRevision: Long = 0L,
+    val reminders: List<CalendarReminder> = emptyList(),
+    val selectedReminder: CalendarReminder? = null,
+    val reopening: CalendarReopen? = null,
+    val snoozing: CalendarSnooze? = null,
 ) {
+    internal val reminderBusy: Boolean get() = reopening != null || snoozing != null
+
+    internal val snoozeLabel: String?
+        get() = when {
+            snoozing != null -> "Saving snooze…"
+            selectedReminder?.canSnooze == true -> "Snooze reminder 10 minutes"
+            else -> null
+        }
+
+    private val disconnected: Boolean
+        get() = !permissions.readCalendar && !syncStatus.agentConnected && !syncStatus.cloudConnected && events.isEmpty()
+
+    internal val emptyNotice: String?
+        get() = syncStatus.readNotice ?: if (disconnected) "Connect a calendar to see your schedule." else null
+
+    internal val scheduleNotice: String?
+        get() = if (disconnected) "Not connected" else syncStatus.readNotice
+
+    internal fun searchEntries(query: String, zone: ZoneId): List<CalendarEntry> {
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
+        return (events.filter { it.title.contains(q, true) || it.location.contains(q, true) || it.description.contains(q, true) } +
+            reminders.filter { it.title.contains(q, true) }).sortedBy { it.start(zone) }
+    }
+
     val selectedEvent: CalendarEvent?
         get() = selectedEventId?.let { id -> events.firstOrNull { it.id == id } }
 
@@ -548,6 +654,28 @@ object CalendarDateMath {
         return result
     }
 
+    // spec/app/calendar/presentation.md, "Schedule shows upcoming events and reminders through the end of next month"
+    internal fun scheduleLast(start: LocalDate): LocalDate =
+        YearMonth.from(start).plusMonths(1).atEndOfMonth().coerceAtMost(LocalDate.of(9999, 12, 31))
+
+    internal fun schedule(
+        events: List<CalendarEvent>,
+        reminders: List<CalendarReminder>,
+        start: LocalDate,
+        zone: ZoneId,
+    ): List<Pair<LocalDate, List<CalendarEntry>>> {
+        val days = scheduleLast(start).toEpochDay() - start.toEpochDay() + 1
+        if (reminders.isEmpty()) return groupAgendaEvents(events, start, days.toInt(), zone)
+        val byDate = reminders.groupBy { it.dueDate }
+        return (0L until days).mapNotNull { offset ->
+            val date = start.plusDays(offset)
+            val rows = eventsOnDate(events, date, zone) + byDate[date].orEmpty()
+            if (rows.isEmpty()) null else date to rows.sortedBy {
+                if (it is CalendarEvent && it.isAllDay) Long.MIN_VALUE else it.start(zone)
+            }
+        }
+    }
+
     fun groupAgendaEvents(
         events: List<CalendarEvent>,
         startDate: LocalDate,
@@ -631,7 +759,7 @@ object CalendarDateMath {
 }
 
 data class CalendarTimelineBlock(
-    val event: CalendarEvent,
+    val event: CalendarEntry,
     val startHours: Float,
     val durationHours: Float,
     val lane: Int,
@@ -643,6 +771,7 @@ object CalendarTimelineLayout {
         events: List<CalendarEvent>,
         date: LocalDate,
         zone: ZoneId,
+        reminders: List<CalendarReminder> = emptyList(),
     ): List<CalendarTimelineBlock> {
         val dayStartMs = date.atStartOfDay(zone).toInstant().toEpochMilli()
         val dayEndMs = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
@@ -651,22 +780,24 @@ object CalendarTimelineLayout {
             .map { event ->
                 val clampedStart = maxOf(event.startEpochMs, dayStartMs)
                 val clampedEnd = minOf(maxOf(event.endEpochMs, clampedStart + 15 * 60_000L), dayEndMs)
-                val startH = ((clampedStart - dayStartMs) / 3_600_000.0).toFloat().coerceIn(0f, 23.75f)
-                val durH = ((clampedEnd - clampedStart) / 3_600_000.0).toFloat().coerceAtLeast(0.5f)
-                Triple(event, startH, durH)
+                fun hour(ms: Long) = if (ms >= dayEndMs) 24f else
+                    Instant.ofEpochMilli(ms).atZone(zone).toLocalTime().toSecondOfDay() / 3600f
+                val startH = hour(clampedStart)
+                Triple<CalendarEntry, Float, Float>(event, startH, (hour(clampedEnd) - startH).coerceAtLeast(0.83f))
             }
-            .sortedWith(compareBy<Triple<CalendarEvent, Float, Float>> { it.second }.thenByDescending { it.third })
+            .plus(reminders.filter { it.dueDate == date }.map { Triple(it, it.minute / 60f, 0.83f) })
+            .sortedWith(compareBy<Triple<CalendarEntry, Float, Float>> { it.second }.thenByDescending { it.third })
 
         if (timed.isEmpty()) return emptyList()
 
         val result = mutableListOf<CalendarTimelineBlock>()
-        val cluster = mutableListOf<Triple<CalendarEvent, Float, Float>>()
+        val cluster = mutableListOf<Triple<CalendarEntry, Float, Float>>()
         var clusterEnd = 0f
 
         fun flushCluster() {
             if (cluster.isEmpty()) return
             val laneEnds = mutableListOf<Float>()
-            val assigned = mutableListOf<Pair<Triple<CalendarEvent, Float, Float>, Int>>()
+            val assigned = mutableListOf<Pair<Triple<CalendarEntry, Float, Float>, Int>>()
             for (item in cluster) {
                 val laneIndex = laneEnds.indexOfFirst { it <= item.second + 0.001f }
                 val chosenLane = if (laneIndex >= 0) {
@@ -776,6 +907,8 @@ class CalendarStore(
     private val localEventStore: LocalCalendarEventStore = InMemoryLocalCalendarEventStore(),
     private val zoneProvider: () -> ZoneId = { ZoneId.systemDefault() },
     private val todayProvider: () -> LocalDate = { LocalDate.now(zoneProvider()) },
+    private val nowMs: () -> Long = System::currentTimeMillis,
+    private val requestSnooze: suspend (CalendarReminder, Long) -> Boolean = { _, _ -> false },
 ) {
     private val _uiState = MutableStateFlow(CalendarUiState(selectedDate = todayProvider()))
     val uiState: StateFlow<CalendarUiState> = _uiState.asStateFlow()
@@ -793,7 +926,16 @@ class CalendarStore(
 
     private fun invalidateSnapshot() {
         ++remoteRequest
-        updateScreen { it.copy(syncStatus = it.syncStatus.copy(isSyncing = false)) }
+        updateScreen {
+            it.copy(
+                reminders = emptyList(), selectedReminder = null,
+                syncStatus = it.syncStatus.copy(isSyncing = false, remindersIncomplete = !phoneOnly || it.syncStatus.remindersIncomplete),
+            )
+        }
+    }
+
+    internal fun leaveCalendar() {
+        if (!phoneOnly || uiState.value.reminders.isNotEmpty()) invalidateSnapshot()
     }
 
     internal fun setRemoteClient(client: CalendarRemoteSyncClient) {
@@ -808,11 +950,11 @@ class CalendarStore(
                 calendars = deviceCalendarsCache,
                 events = deviceEventsCache,
                 panel = if (changedOwner && state.panel is CalendarPanel.Search) CalendarPanel.Closed else state.panel,
-                draft = state.draft?.takeIf { it.targetSource == CalendarSource.DEVICE },
+                draft = state.draft?.takeIf { it.targetSource == CalendarSource.DEVICE && !it.agentEdit },
                 selectedEventId = state.selectedEventId?.takeIf { id -> deviceEventsCache.any { it.id == id } },
                 pendingDeletion = null,
                 statusBanner = null,
-                syncStatus = CalendarSyncStatus(deviceIncomplete = state.syncStatus.deviceIncomplete),
+                syncStatus = CalendarSyncStatus(deviceIncomplete = state.syncStatus.deviceIncomplete, remindersIncomplete = true),
             )
         }
     }
@@ -821,7 +963,16 @@ class CalendarStore(
 
     private inline fun updateScreen(kind: ScreenUpdate = ScreenUpdate.CHANGE, change: (CalendarUiState) -> CalendarUiState) {
         _uiState.update { current ->
-            val next = change(current)
+            val changed = change(current)
+            val selected = if (changed.selectedReminder != null &&
+                (changed.selectedDate != current.selectedDate || changed.panel != CalendarPanel.Closed ||
+                    changed.selectedEventId != null || changed.draft != null || changed.pendingDeletion != null)
+            ) changed.copy(selectedReminder = null) else changed
+            val next = when {
+                selected.reopening != null && selected.reopening.item !== selected.selectedReminder -> selected.copy(reopening = null)
+                selected.snoozing != null && selected.snoozing.item !== selected.selectedReminder -> selected.copy(snoozing = null)
+                else -> selected
+            }
             if (next == current && kind != ScreenUpdate.REFRESH) current else next.copy(
                 screenRevision = current.screenRevision + 1,
                 navigationRevision = if (kind == ScreenUpdate.FEED) current.navigationRevision else current.screenRevision + 1,
@@ -893,31 +1044,74 @@ class CalendarStore(
         }
     }
 
-    suspend fun syncRemoteSources(): CalendarUiState? {
+    suspend fun syncRemoteSources(): CalendarUiState? = syncRemoteSources(null)
+
+    private suspend fun syncRemoteSources(hold: CalendarSnooze?): CalendarUiState? {
         val request = ++remoteRequest
         val month = _uiState.value.visibleMonth
         val zone = zoneProvider()
         val (windowStart, windowEnd) = CalendarDateMath.queryWindowForMonth(_uiState.value.visibleMonth, zone)
-        updateScreen(ScreenUpdate.FEED) { it.copy(syncStatus = it.syncStatus.copy(isSyncing = true)) }
+        updateScreen(ScreenUpdate.FEED) {
+            val pending = it.copy(syncStatus = it.syncStatus.copy(isSyncing = true))
+            if (hold != null && it.snoozing === hold) pending else pending.copy(reminders = emptyList(), selectedReminder = null)
+        }
         val result = try {
-            remoteSyncClient.fetchRemoteSnapshot(windowStart, windowEnd, zone)
+            remoteSyncClient.fetchRemoteSnapshot(windowStart, windowEnd, zone).also { currentCoroutineContext().ensureActive() }
         } catch (e: CancellationException) {
             if (request == remoteRequest) invalidateSnapshot()
             throw e
         } catch (_: Exception) {
-            CalendarRemoteSnapshot(incomplete = true)
+            CalendarRemoteSnapshot(incomplete = true, remindersIncomplete = true)
         }
         if (request != remoteRequest) return null
         if (month != _uiState.value.visibleMonth || zone != zoneProvider()) {
             invalidateSnapshot()
             return null
         }
+        return publishSnapshot(result)
+    }
+
+    internal suspend fun refreshForEdit(day: LocalDate, zone: ZoneId, isCurrent: () -> Boolean): CalendarUiState? {
+        val initial = uiState.value
+        val client = remoteSyncClient
+        val month = YearMonth.from(day)
+        val (start, end) = CalendarDateMath.queryWindowForMonth(month, zone)
+        val snapshot = client.fetchRemoteSnapshot(start, end, zone)
+        currentCoroutineContext().ensureActive()
+        if (!isCurrent() || client !== remoteSyncClient || zone != zoneProvider() ||
+            uiState.value.navigationRevision != initial.navigationRevision || !stillOnPage(initial) ||
+            snapshot.incomplete || !snapshot.sourcesChecked ||
+            (!phoneOnly && !snapshot.agentConnected && !snapshot.cloudConnected) ||
+            (initial.syncStatus.agentConnected && !snapshot.agentConnected) ||
+            (initial.syncStatus.cloudConnected && !snapshot.cloudConnected)
+        ) return null
+        invalidateSnapshot()
+        selectDate(day)
+        if (initial.visibleMonth == month) refreshLocalCalendar()
+        return publishSnapshot(snapshot).takeUnless { it.syncStatus.deviceIncomplete }
+    }
+
+    private fun publishSnapshot(result: CalendarRemoteSnapshot): CalendarUiState {
         val perms = systemProvider.permissionsSnapshot()
         if (perms != _uiState.value.permissions) refreshLocalCalendar()
         remoteCalendarsCache = dedupeCalendars(result.calendars)
         remoteEventsCache = CalendarDateMath.distinctRemoteIds(result.events)
         val combinedCalendars = deviceCalendarsCache + remoteCalendarsCache
         val combinedEvents = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
+        val month = uiState.value.visibleMonth
+        val first = month.minusMonths(1).atDay(1)
+        val end = month.plusMonths(2).atDay(1)
+        val seen = hashSetOf<String>()
+        val invalid = result.remindersIncomplete || (phoneOnly && result.reminders.isNotEmpty()) ||
+            result.reminders.any {
+                it.revision <= 0 || it.id.isBlank() || !seen.add(it.id) || it.title.isBlank() ||
+                    it.dueDate < first || it.dueDate >= end || !CalendarDateMath.supports(it.dueDate) ||
+                    it.minute !in 0..1439 || (it.alertMinutes != null && it.alertMinutes < 0) ||
+                    it.snoozedUntilMs?.let { time -> !CalendarDateMath.supportsEpoch(time) } == true ||
+                    it.completedAtMs?.let { time -> !CalendarDateMath.supportsEpoch(time) } == true ||
+                    it.history.any { row -> row.skippedDates < 0 || !CalendarDateMath.supportsEpoch(row.dueAtMs) ||
+                        !CalendarDateMath.supportsEpoch(row.completedAtMs) }
+            }
         updateScreen(ScreenUpdate.FEED) { state ->
             val keepSelected = state.selectedEvent?.takeIf { before ->
                 combinedEvents.any { it.id == before.id && it.sameProviderEvent(before) }
@@ -925,6 +1119,8 @@ class CalendarStore(
             state.copy(
                 calendars = combinedCalendars,
                 events = combinedEvents,
+                reminders = if (invalid) emptyList() else result.reminders,
+                selectedReminder = null,
                 selectedEventId = keepSelected,
                 pendingDeletion = state.pendingDeletion?.takeIf { it.event in combinedEvents },
                 dataSource = if (perms.readCalendar || combinedEvents.isNotEmpty() || result.agentConnected || result.cloudConnected) {
@@ -938,8 +1134,9 @@ class CalendarStore(
                     cloudAccountEmail = result.cloudAccountEmail,
                     isSyncing = false,
                     incomplete = result.incomplete,
+                    remindersIncomplete = invalid,
                     deviceIncomplete = state.syncStatus.deviceIncomplete,
-                    lastSyncedLabel = if (!result.incomplete && (result.agentConnected || result.cloudConnected)) "Synced" else null,
+                    lastSyncedLabel = if (!invalid && !result.incomplete && (result.agentConnected || result.cloudConnected)) "Synced" else null,
                 ),
             )
         }
@@ -947,6 +1144,7 @@ class CalendarStore(
     }
 
     fun selectViewMode(mode: CalendarViewMode) {
+        if (mode == CalendarViewMode.AGENDA && uiState.value.viewMode != mode) selectDate(uiState.value.today)
         updateScreen {
             it.copy(
                 viewMode = mode,
@@ -979,6 +1177,8 @@ class CalendarStore(
     }
 
     internal fun today(): LocalDate = todayProvider()
+
+    internal fun currentZone(): ZoneId = zoneProvider()
 
     // spec/app/calendar/index.md, "When the date changes, a calendar on today moves to the new today, and any other day stays the same date"
     /** Returns true when a change of civil day needs a fresh feed for the new anchor. */
@@ -1028,7 +1228,129 @@ class CalendarStore(
         selectDate(next)
     }
 
+    // spec/app/calendar/index.md, "Opening a reminder shows that reminder by itself until I go back"
+    internal fun openReminder(shown: CalendarUiState, item: CalendarReminder): Boolean {
+        if (uiState.value !== shown || shown.selectedReminder != null || shown.selectedEventId != null ||
+            shown.pendingDeletion != null || shown.draft != null || shown.syncStatus.isSyncing ||
+            shown.syncStatus.remindersIncomplete || shown.reminders.none { it === item }
+        ) return false
+        val visible = when (val panel = shown.panel) {
+            CalendarPanel.Month -> false
+            is CalendarPanel.Search -> panel.query.isNotBlank() && item.title.contains(panel.query.trim(), true)
+            CalendarPanel.Closed -> if (shown.viewMode == CalendarViewMode.AGENDA) {
+                item.dueDate in shown.selectedDate..CalendarDateMath.scheduleLast(shown.selectedDate)
+            } else item.dueDate == shown.selectedDate
+        }
+        if (!visible) return false
+        updateScreen { it.copy(selectedReminder = item, panel = CalendarPanel.Closed, statusBanner = null) }
+        return true
+    }
+
+    // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
+    internal suspend fun snoozeReminder(shown: CalendarUiState): Boolean {
+        val item = shown.selectedReminder ?: return false
+        if (uiState.value !== shown || shown.reminderBusy || phoneOnly || !item.canSnooze ||
+            shown.syncStatus.remindersIncomplete || shown.syncStatus.isSyncing || shown.reminders.none { it === item }
+        ) return false
+        val client = remoteSyncClient
+        val now = nowMs()
+        val until = now + 600_000L
+        if (until <= now || until <= 0L || !CalendarDateMath.supportsEpoch(until)) return false
+        val attempt = CalendarSnooze(item, until)
+        updateScreen { it.copy(snoozing = attempt, statusBanner = null) }
+        val navigation = uiState.value.navigationRevision
+        fun current() = client === remoteSyncClient && uiState.value.snoozing === attempt
+        val accepted = try {
+            currentCoroutineContext().ensureActive()
+            requestSnooze(item, until).also { currentCoroutineContext().ensureActive() }
+        } catch (cancelled: CancellationException) {
+            if (current()) invalidateSnapshot()
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+        if (!current()) return false
+        val fresh = syncRemoteSources(attempt) ?: return false
+        if (client !== remoteSyncClient || fresh.navigationRevision != navigation || uiState.value !== fresh) return false
+        val expected = if (accepted) item.copy(revision = item.revision + 1, snoozedUntilMs = until) else item
+        val row = fresh.reminders.singleOrNull { it.id == item.id }
+        if (accepted && row != null && row.revision <= expected.revision && row != expected) invalidateSnapshot()
+        updateScreen {
+            it.copy(
+                selectedReminder = row?.takeIf { candidate -> candidate == expected },
+                statusBanner = if (accepted) "Snooze saved for 10 minutes."
+                    else "Couldn’t confirm snooze. Check Reminders before trying again.",
+            )
+        }
+        return accepted
+    }
+
+    // spec/app/calendar/reminderReopen.md, "The review holds one complete selection and one attempt"
+    internal fun startReopen(shown: CalendarUiState): Boolean {
+        val item = shown.selectedReminder ?: return false
+        if (uiState.value !== shown || shown.reopening != null || phoneOnly || !item.canReopen ||
+            shown.syncStatus.remindersIncomplete || shown.syncStatus.isSyncing || shown.reminders.none { it === item }
+        ) return false
+        val zone = zoneProvider()
+        val now = nowMs()
+        val original = item.dueAt(zone)
+        val due = if (original > now) original else ((now + 119_999L) / 60_000L) * 60_000L
+        val local = Instant.ofEpochMilli(due).atZone(zone)
+        if (due <= now || local.year !in 1970..9999 || zone.rules.getValidOffsets(local.toLocalDateTime()).size != 1 ||
+            (original > now && (local.toLocalDate() != item.dueDate || local.hour * 60 + local.minute != item.minute))
+        ) return false
+        updateScreen { it.copy(reopening = CalendarReopen(item, due, zone), statusBanner = null) }
+        return true
+    }
+
+    // spec/app/calendar/reminderReopen.md, "A cancelled review has no effect, and only the current answer can retire a sent review"
+    internal fun cancelReopen(shown: CalendarUiState): Boolean {
+        if (uiState.value !== shown || shown.reopening?.sending != false) return false
+        updateScreen { it.copy(reopening = null) }
+        return true
+    }
+
+    // spec/app/calendar/reminderReopen.md, "Confirm submits only the same reviewed reminder once"
+    internal suspend fun confirmReopen(shown: CalendarUiState): Boolean {
+        val review = shown.reopening ?: return false
+        if (uiState.value !== shown || review.sending || shown.selectedReminder !== review.item || phoneOnly) return false
+        if (zoneProvider() != review.zone || nowMs() >= review.dueAtMs) {
+            updateScreen { it.copy(reopening = null, statusBanner = "Review the reminder again to check the new time.") }
+            return false
+        }
+        val client = remoteSyncClient
+        val attempt = review.copy(sending = true)
+        updateScreen { it.copy(reopening = attempt) }
+        fun current() = client === remoteSyncClient && uiState.value.reopening === attempt
+        val accepted = try {
+            currentCoroutineContext().ensureActive()
+            client.reopenReminder(attempt).also { currentCoroutineContext().ensureActive() }
+        } catch (cancelled: CancellationException) {
+            if (current()) invalidateSnapshot()
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+        if (!current()) return false
+        if (zoneProvider() != review.zone) {
+            invalidateSnapshot()
+            return false
+        }
+        updateScreen { it.copy(statusBanner = if (accepted) "Reminder reopened without an alert."
+            else "Couldn’t confirm the change. Check Reminders before trying again.") }
+        syncRemoteSources()
+        return accepted && client === remoteSyncClient
+    }
+
+    internal fun closeReminder(shown: CalendarUiState): Boolean {
+        if (shown.reminderBusy) return false
+        if (uiState.value !== shown || shown.selectedReminder == null) return false
+        updateScreen { it.copy(selectedReminder = null) }
+        return true
+    }
+
     fun openEvent(eventId: String): Boolean {
+        if (uiState.value.selectedReminder != null) return false
         val events = _uiState.value.events
         val target = events.singleOrNull { it.id == eventId } ?: events.singleOrNull { it.eventId == eventId }
             ?: return false
@@ -1046,9 +1368,13 @@ class CalendarStore(
         return true
     }
 
-    internal fun stillOnPage(initial: CalendarUiState): Boolean {
+    internal fun stillOnPage(initial: CalendarUiState, allowExistingDraft: Boolean = false): Boolean {
         val state = _uiState.value
-        return state.draft == null && state.pendingDeletion == null && state.selectedDate == initial.selectedDate &&
+        val unchanged = if (allowExistingDraft) {
+            state.draft === initial.draft && state.pendingDeletion === initial.pendingDeletion
+        } else state.draft == null && state.pendingDeletion == null
+        return unchanged && state.selectedReminder == null && initial.selectedReminder == null &&
+            state.selectedDate == initial.selectedDate &&
             state.selectedEventId == initial.selectedEventId && state.viewMode == initial.viewMode && state.panel == initial.panel
     }
 
@@ -1199,6 +1525,20 @@ class CalendarStore(
 
     fun openEditEventDraft(eventId: String): Long? {
         val event = _uiState.value.events.firstOrNull { it.id == eventId && it.supportsEditing } ?: return null
+        val draft = editDraft(event) ?: return null
+        updateScreen { it.copy(draft = draft, pendingDeletion = null, statusBanner = null) }
+        return draft.visit
+    }
+
+    internal fun showAgentEdit(expected: CalendarUiState, draft: CalendarDraft): Boolean {
+        updateScreen {
+            if (it !== expected || it.draft != null || it.pendingDeletion != null) it
+            else it.copy(draft = draft, panel = CalendarPanel.Closed, selectedEventId = null, statusBanner = null)
+        }
+        return uiState.value.draft === draft
+    }
+
+    internal fun editDraft(event: CalendarEvent): CalendarDraft? {
         if (!CalendarDateMath.supportsEpoch(event.startEpochMs) || !CalendarDateMath.supportsEpoch(event.endEpochMs)) return null
         val zone = zoneProvider()
         val visit = nextDraftVisit++
@@ -1229,32 +1569,25 @@ class CalendarStore(
         val account = _uiState.value.calendars.singleOrNull {
             it.id == event.calendarId && it.source == event.source && it.origin == event.origin && it.grantId == event.grantId
         }
-        updateScreen {
-            it.copy(
-                draft = CalendarDraft(
-                    visit = visit,
-                    editingEvent = event,
-                    title = event.title,
-                    location = event.location,
-                    description = event.description,
-                    startDate = startDate,
-                    startHour = startHour,
-                    startMinute = startMinute,
-                    endDate = endDate,
-                    endHour = endHour,
-                    endMinute = endMinute,
-                    isAllDay = event.isAllDay,
-                    targetCalendarId = event.calendarId,
-                    targetCalendarKey = account?.selectionKey,
-                    targetGrantId = event.grantId,
-                    targetOrigin = event.origin,
-                    targetSource = event.source,
-                ),
-                pendingDeletion = null,
-                statusBanner = null,
-            )
-        }
-        return visit
+        return CalendarDraft(
+            visit = visit,
+            editingEvent = event,
+            title = event.title,
+            location = event.location,
+            description = event.description,
+            startDate = startDate,
+            startHour = startHour,
+            startMinute = startMinute,
+            endDate = endDate,
+            endHour = endHour,
+            endMinute = endMinute,
+            isAllDay = event.isAllDay,
+            targetCalendarId = event.calendarId,
+            targetCalendarKey = account?.selectionKey,
+            targetGrantId = event.grantId,
+            targetOrigin = event.origin,
+            targetSource = event.source,
+        )
     }
 
     private fun editableDraft(visit: Long): CalendarDraft? = _uiState.value.draft?.takeIf {
@@ -1694,6 +2027,19 @@ object CalendarContextBuilder {
         val selected = state.selectedEvent
         val dayEvents = CalendarDateMath.eventsOnDate(state.events, state.selectedDate, zone)
         return when {
+            state.reminderBusy -> ForegroundContextSnapshot(
+                view = "calendar",
+                route = "alpha://calendar",
+                screen = "review",
+                summary = "Calendar",
+                sensitive = true,
+            )
+            state.selectedReminder != null -> ForegroundContextSnapshot(
+                view = "calendar",
+                route = "alpha://calendar/reminder",
+                screen = "reminder",
+                summary = "Reminder",
+            )
             draft?.approvalPending == true -> ForegroundContextSnapshot(
                 view = "calendar",
                 route = "alpha://calendar/approval",
@@ -1732,7 +2078,8 @@ object CalendarContextBuilder {
                 view = "calendar",
                 route = "alpha://calendar/${state.viewMode.name.lowercase(Locale.ROOT)}?date=${state.selectedDate}",
                 screen = state.viewMode.name.lowercase(Locale.ROOT),
-                summary = "${state.selectedDate}: ${state.syncStatus.readNotice ?: formatCalendarEventCount(dayEvents.size)}",
+                summary = if (dayEvents.isEmpty() && (state.reminders.isNotEmpty() || state.emptyNotice != null)) "Calendar · ${state.selectedDate}"
+                    else "${state.selectedDate}: ${state.syncStatus.readNotice ?: formatCalendarEventCount(dayEvents.size)}",
                 sensitive = false,
                 metadata = mapOf(
                     "viewMode" to state.viewMode.name.lowercase(Locale.ROOT),
@@ -1740,7 +2087,7 @@ object CalendarContextBuilder {
                     "dayEventCount" to dayEvents.size.toString(),
                     "agentSynced" to (state.syncStatus.agentConnected && state.syncStatus.readNotice == null).toString(),
                     "cloudSynced" to (state.syncStatus.cloudConnected && state.syncStatus.readNotice == null).toString(),
-                    "incomplete" to (state.syncStatus.incomplete || state.syncStatus.deviceIncomplete).toString(),
+                    "incomplete" to (state.syncStatus.incomplete || state.syncStatus.deviceIncomplete || state.syncStatus.remindersIncomplete).toString(),
                 ),
             )
         }
@@ -1754,8 +2101,16 @@ object CalendarAgentOpenHandler {
         zone: ZoneId = ZoneId.systemDefault(),
         brokerWaitTimeoutMs: Long = CalendarStore.COLD_OPEN_BROKER_WAIT_MS,
         syncTimeoutMs: Long = CalendarStore.COLD_OPEN_SYNC_TIMEOUT_MS,
+        confirmDraft: suspend (CalendarDraft) -> Boolean = { false },
         isCurrent: () -> Boolean = { true },
     ): Boolean {
+        if (store.uiState.value.selectedReminder != null) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return false
+        }
+        if (verified.uri == ai.alphacompute.ipc.AlphaCalendarEdit.URI) {
+            return CalendarAgentEdit.open(store, verified, zone, syncTimeoutMs, confirmDraft, isCurrent)
+        }
         fun refuse(): Boolean {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
             return false

@@ -124,6 +124,7 @@ function createInitialSignalState() {
     proposals: P.nativeSuite ? [] : [
       {
         id: "sp-1",
+        conversationId: "conv-1",
         revision: 1,
         kind: "send",
         chatId: "sig-maya",
@@ -1849,7 +1850,7 @@ function renderHomeSignalCard(S) {
 
 function renderAssistantSignalSlot(S) {
   if (S.scenario === "empty" || S.scenario === "signed-out" || S.signal.stage !== "authenticated" || S.view === "Signal") return "";
-  const pending = S.signal.proposals.find((p) => p.status === "pending");
+  const pending = S.signal.proposals.find((p) => p.status === "pending" && p.conversationId === S.assistant.conversationId);
   if (!pending) return "";
   return `<div style="margin-top:0.5rem" data-proto-id="assistant-signal-draft">${renderProposalCard(pending, { compact: true, protoId: `asst-signal-proposal-${pending.id}` })}</div>`;
 }
@@ -3271,6 +3272,7 @@ P.registerDomain("signal", {
       const pid = `sp-${Date.now()}`;
       S.signal.proposals.unshift({
         id: pid,
+        conversationId: S.assistant.conversationId,
         revision: 1,
         kind: "send",
         chatId: "sig-maya",

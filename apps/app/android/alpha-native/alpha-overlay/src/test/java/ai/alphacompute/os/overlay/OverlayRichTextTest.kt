@@ -56,6 +56,12 @@ class OverlayRichTextTest {
 
         val choiceRaw = "Use GPS?\n[CHOICE:maps-share id=g1]\nYes share=Yes\nNo=Cancel\n[/CHOICE]"
         val choiceParsed = OverlayRichTextParser.parse(choiceRaw, streaming = false)
+        val mixed = anchoredRaw + "\n" + choiceRaw + "\n" + anchoredRaw
+        val settled = OverlayRichTextParser.parse(mixed)
+        assertEquals(1, settled.cards.size)
+        assertEquals("maps-share/g1", settled.choices.single().name)
+        assertTrue(OverlayRichTextParser.parse(mixed, streaming = true).choices.isEmpty())
+        assertTrue(OverlayRichTextParser.parse(mixed + "\n" + choiceRaw).choices.isEmpty())
         assertEquals("Use GPS?", choiceParsed.displayMarkdown)
         assertEquals(1, choiceParsed.choices.size)
         assertEquals("Yes share", choiceParsed.choices.single().options.first().value)
