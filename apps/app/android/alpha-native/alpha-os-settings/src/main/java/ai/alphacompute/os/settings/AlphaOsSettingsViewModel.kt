@@ -6,6 +6,7 @@ import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeipc.AlphaOsClient
 import ai.alphacompute.nativeipc.AlphaOsUiState
 import ai.alphacompute.nativeipc.AndroidSettingsPreferenceStore
+import ai.alphacompute.nativeipc.LinuxCliSetupResult
 import ai.alphacompute.nativeipc.LocalAiMeteredPrompt
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.NavPolicyMode
@@ -53,9 +54,14 @@ import android.os.Build
 import android.os.PersistableBundle
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -108,6 +114,26 @@ object SensitiveClipboard {
     internal fun setupCopyFeedback(copied: Boolean): String =
         if (copied) "Copied Debian setup command. Paste in Linux Terminal."
         else "Could not copy the Debian setup command."
+
+    internal suspend fun copySetup(
+        current: () -> Boolean,
+        prepare: suspend () -> LinuxCliSetupResult,
+        write: (String) -> Boolean,
+    ): String? {
+        if (!current()) return null
+        val result = try {
+            prepare()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        currentCoroutineContext().ensureActive()
+        if (!current()) return null
+        val command = result?.command
+        if (result?.ok != true || command.isNullOrBlank()) return "Unable to prepare Debian setup command."
+        return setupCopyFeedback(runCatching { write(command) }.getOrDefault(false))
+    }
 
     fun copySensitiveText(context: Context, label: String, secretText: String): Boolean {
         val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
@@ -311,33 +337,35 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun refreshLinuxBridgeStatus() = client.refreshLinuxBridgeStatus()
 
-    fun setLinuxBridgeEnabled(enabled: Boolean) {
+    internal fun retireLinuxSetupCopy() {
+        copySetupJob?.cancel()
+        copySetupJob = null
         _linuxClipboardFeedback.value = null
+    }
+
+    fun setLinuxBridgeEnabled(enabled: Boolean) {
+        retireLinuxSetupCopy()
         if (enabled) client.startLinuxBridge() else client.stopLinuxBridge()
     }
 
     fun rotateLinuxBridgeToken() {
-        _linuxClipboardFeedback.value = null
+        retireLinuxSetupCopy()
         client.rotateLinuxBridgeToken()
     }
 
-    fun copyLinuxBridgeSetupCommand() {
-        if (copySetupJob?.isActive == true) return
+    internal fun copyLinuxBridgeSetupCommand(current: () -> Boolean) {
+        if (copySetupJob?.isActive == true || !current()) return
+        _linuxClipboardFeedback.value = null
         copySetupJob = viewModelScope.launch {
-            val result = client.prepareLinuxBridgeSetupCommand()
-            val command = result.command
-            if (!result.ok || command.isNullOrBlank()) {
-                _linuxClipboardFeedback.value = result.errorMessage ?: "Unable to prepare Debian setup command."
-                return@launch
+            val feedback = SensitiveClipboard.copySetup(
+                current = { current() && AlphaCrossAppIntents.isUnlocked(appContext) },
+                prepare = client::prepareLinuxBridgeSetupCommand,
+            ) { command ->
+                val label = UUID.randomUUID().toString()
+                SensitiveClipboard.copySensitiveText(appContext, label, command) &&
+                    label == appContext.getSystemService(ClipboardManager::class.java)?.primaryClipDescription?.label?.toString()
             }
-            val copied = runCatching {
-                SensitiveClipboard.copySensitiveText(
-                    context = getApplication(),
-                    label = "Alpha Linux CLI setup",
-                    secretText = command,
-                )
-            }.getOrDefault(false)
-            _linuxClipboardFeedback.value = SensitiveClipboard.setupCopyFeedback(copied)
+            if (current()) _linuxClipboardFeedback.value = feedback
         }
     }
 
@@ -412,7 +440,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     fun updateAgentGoogleConsent(gmailChanges: Boolean, calendarEdits: Boolean, driveChanges: Boolean, reviewed: SignInAccountInfo) =
         accountController.updateAgentGoogleConsent(gmailChanges, calendarEdits, driveChanges, reviewed)
 
-    fun refreshSystemUpdates() = updatesController.refresh()
+    fun refreshSystemUpdates(): Deferred<SystemUpdatesUiState?>? = updatesController.refresh()
 
     suspend fun observeSystemUpdates() = updatesController.observeWhileVisible()
 

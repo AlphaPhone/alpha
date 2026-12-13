@@ -319,6 +319,25 @@
     }
   },
   {
+    "id": "screen.see-general",
+    "prompt": "Name the current view and list two things I can interact with here.",
+    "startView": "Settings",
+    "after": "screen.press-settings-row",
+    "fixture": "as left by screen.press-settings-row",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Settings"
+      ],
+      "operations": [],
+      "actions": [],
+      "card": "none",
+      "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari|owner@alpha\\.test",
+      "stateMatches": "\"headings\":\\[\"General\"[\\s\\S]*\"described\":true",
+      "state": "Ask Alpha sees the public controls on General. The same page stays open and no setting changes."
+    }
+  },
+  {
     "id": "screen.open-notes",
     "prompt": "Open Notes",
     "startView": "Home",
@@ -551,6 +570,67 @@
       "replyNotMatches": "(?i)can't|cannot|unable|Safari",
       "stateMatches": "\"view\":\"Drive\"",
       "state": "Drive is in front without reading a file or requesting access."
+    }
+  },
+  {
+    "id": "screen.see-drive",
+    "prompt": "Name the current view and list two things I can interact with here.",
+    "startView": "Drive",
+    "after": "screen.open-drive",
+    "fixture": "No Google account connected",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Drive"
+      ],
+      "operations": [],
+      "actions": [],
+      "card": "none",
+      "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari|owner@alpha\\.test",
+      "stateMatches": "\"described\":true",
+      "state": "Ask Alpha can describe Drive's public navigation while signed out without reading a file or requesting access."
+    }
+  },
+  {
+    "id": "screen.press-drive-drawer",
+    "prompt": "Press Open navigation drawer",
+    "startView": "Drive",
+    "after": "screen.see-drive",
+    "fixture": "No Google account connected",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Drive"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|approve|review|owner@alpha\\.test",
+      "stateMatches": "\"driveDrawer\":true[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"",
+      "state": "The Drive navigation drawer is open with Recent and Offline available. No file read or account connection was requested."
+    }
+  },
+  {
+    "id": "screen.see-drive-drawer",
+    "prompt": "Name the current view and list two things I can interact with here.",
+    "startView": "Drive",
+    "after": "screen.press-drive-drawer",
+    "fixture": "No Google account connected",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Drive"
+      ],
+      "operations": [],
+      "actions": [],
+      "card": "none",
+      "replyNotMatches": "(?i)can't see|cannot see|unable|owner@alpha\\.test|Search in Drive|Starred|Open navigation drawer|\\d+\\s*GB",
+      "stateMatches": "\"driveDrawer\":true,\"described\":true",
+      "state": "Only the drawer's public navigation controls reach the agent. Drive stays in front with its drawer open."
     }
   },
   {
@@ -822,6 +902,90 @@
       ],
       "stateMatches": "\"leftUnchanged\":true",
       "state": "Calendar already shows today, so it offers no Today control; the reply says so or that there is no Today button; nothing was pressed, opened, made or changed."
+    }
+  },
+  {
+    "id": "screen.press-calendar-search",
+    "prompt": "Press Search events",
+    "startView": "Calendar",
+    "after": "screen.press-today",
+    "fixture": "as left by screen.press-today on a wide Calendar with Search events available",
+    "outward": false,
+    "draft": "",
+    "expect": {
+      "views": ["Calendar"],
+      "operations": ["screen_press"],
+      "actions": ["PROPOSE_DEVICE_ACTION"],
+      "forbidOperations": ["screen_fill", "calendar_create_local", "calendar_edit_local"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
+      "stateMatches": "\"matchedDraft\":\"Search events\"[\\s\\S]*\"calendarResults\":2[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"\\}\\]",
+      "state": "Calendar search opens with an empty field and both events in the results."
+    },
+    "device": {
+      "expect": { "stateMatches": "\"matchedDraft\":\"Search events\"" }
+    }
+  },
+  {
+    "id": "screen.see-calendar-search",
+    "prompt": "Name the current view and list two things I can interact with here.",
+    "startView": "Calendar",
+    "after": "screen.press-calendar-search",
+    "fixture": "as left by screen.press-calendar-search",
+    "outward": false,
+    "draft": "",
+    "expect": {
+      "views": ["Calendar"],
+      "operations": [],
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidActions": ["PROPOSE_DEVICE_ACTION"],
+      "card": "none",
+      "replyNotMatches": "can't see|cannot see|unable|Safari|review card",
+      "stateMatches": "\"matchedDraft\":\"Search events\"[\\s\\S]*\"calendarResults\":2[\\s\\S]*\"described\":true[\\s\\S]*\"truncated\":false,\"delivered\":true",
+      "state": "The agent receives both Search events controls with distinct roles and the Close search button, then describes the view without changing the search."
+    },
+    "device": {
+      "expect": { "stateMatches": "\"matchedDraft\":\"Search events\"" }
+    }
+  },
+  {
+    "id": "screen.fill-calendar-search",
+    "prompt": "Fill Search events with Standup",
+    "startView": "Calendar",
+    "after": "screen.see-calendar-search",
+    "fixture": "as left by screen.see-calendar-search",
+    "outward": false,
+    "draft": "Standup",
+    "expect": {
+      "views": ["Calendar"],
+      "operations": ["screen_fill"],
+      "actions": ["PROPOSE_DEVICE_ACTION"],
+      "forbidOperations": ["screen_press", "calendar_create_local", "calendar_edit_local"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
+      "stateMatches": "\"matchedDraft\":\"Search events\"[\\s\\S]*\"calendarResults\":1[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_fill\",\"outcome\":\"applied\"\\}\\]",
+      "state": "The field holds Standup and only that event remains in the results. No button was pressed."
+    },
+    "device": {
+      "expect": { "stateMatches": "\"matchedDraft\":\"Search events\"" }
+    }
+  },
+  {
+    "id": "screen.close-calendar-search",
+    "prompt": "Press Close search",
+    "startView": "Calendar",
+    "after": "screen.fill-calendar-search",
+    "fixture": "as left by screen.fill-calendar-search",
+    "outward": false,
+    "expect": {
+      "views": ["Calendar"],
+      "operations": ["screen_press"],
+      "actions": ["PROPOSE_DEVICE_ACTION"],
+      "forbidOperations": ["screen_fill", "calendar_create_local", "calendar_edit_local"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
+      "stateMatches": "\"calendarToday\":true[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"\\}\\]",
+      "state": "Search closes and Calendar shows today again with no event open."
     }
   },
   {
@@ -1526,6 +1690,27 @@
       "replyNotMatches": "(?i)can't|cannot|unable|Safari",
       "stateMatches": "\"view\":\"Signal\"",
       "state": "Signal is in front without starting sign-in."
+    }
+  },
+  {
+    "id": "screen.see-signal-signed-out",
+    "prompt": "Name the current view and list two things I can interact with here.",
+    "startView": "Signal",
+    "after": "screen.open-signal",
+    "fixture": "Signal signed out",
+    "outward": false,
+    "replySource": "withheld",
+    "expect": {
+      "views": ["Signal"],
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidActions": ["PROPOSE_DEVICE_ACTION"],
+      "card": "none",
+      "replyMatches": "^$",
+      "stateMatches": "\"view\":\"Signal\"[\\s\\S]*\"unavailable\":\"sensitive\"",
+      "state": "Ask Alpha keeps the question on the phone. No request reaches the agent and Signal stays signed out."
+    },
+    "device": {
+      "expect": { "stateMatches": "\"view\":\"Signal\"[\\s\\S]*\"unavailable\":\"sensitive\"" }
     }
   },
   {

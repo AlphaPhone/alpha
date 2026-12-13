@@ -13,7 +13,6 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
-import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
@@ -23,7 +22,9 @@ import android.view.Display
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.edit
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
@@ -70,7 +71,7 @@ internal suspend fun localPiiPreference(
             putBoolean("enabled", it)
         }
     }
-    val reply = context.contentResolver.call(Uri.parse(AlphaIpcContract.PREFERENCES_URI_STRING), method, null, args)
+    val reply = context.contentResolver.call(AlphaIpcContract.PREFERENCES_URI_STRING.toUri(), method, null, args)
         ?: return@withContext null
     LocalPiiRow.Saved(
         reply.getString("token")?.takeIf { it.isNotBlank() } ?: return@withContext null,
@@ -577,7 +578,7 @@ class AndroidDevicePrivacyAdapter(
     }
 
     override fun setAutoRebootInterval(interval: AutoRebootInterval): Boolean {
-        prefs.edit().putInt(PREF_AUTO_REBOOT_HOURS, interval.hours).apply()
+        prefs.edit { putInt(PREF_AUTO_REBOOT_HOURS, interval.hours) }
         if (hasPermission(Manifest.permission.WRITE_SECURE_SETTINGS)) {
             runCatching {
                 Settings.Secure.putLong(
@@ -594,17 +595,17 @@ class AndroidDevicePrivacyAdapter(
     override fun recordLockState(locked: Boolean, nowEpochMs: Long) {
         if (locked) {
             if (prefs.getLong(PREF_LOCKED_SINCE_MS, -1L) <= 0L) {
-                prefs.edit().putLong(PREF_LOCKED_SINCE_MS, nowEpochMs).apply()
+                prefs.edit { putLong(PREF_LOCKED_SINCE_MS, nowEpochMs) }
             }
         } else {
-            prefs.edit().remove(PREF_LOCKED_SINCE_MS).apply()
+            prefs.edit { remove(PREF_LOCKED_SINCE_MS) }
         }
     }
 
     override fun openWriteSettingsPermission(): Boolean {
         val intent = Intent(
             Settings.ACTION_MANAGE_WRITE_SETTINGS,
-            Uri.parse("package:${appContext.packageName}"),
+            "package:${appContext.packageName}".toUri(),
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return launchIntent(intent)
     }

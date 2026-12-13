@@ -99,6 +99,7 @@ data class MailFullMessage(
     val bodyText: String,
     val bodyHtml: String? = null,
     val attachments: List<MailAttachment> = emptyList(),
+    internal val previewOnly: Boolean = false,
 )
 
 enum class ComposeMode(val wire: String, val title: String) {
@@ -195,6 +196,17 @@ data class InboxUiState(
         connectionStatus == InboxConnectionStatus.REAUTH_REQUIRED) && messages.isEmpty()
     val activeSummary: MailSummary? get() = threadMessages.lastOrNull()?.summary
         ?: messages.firstOrNull { it.id == selectedMessageId }
+
+    // spec/app/inbox/marking.md, "Story: Mark mail read or unread"
+    internal val readTarget: MailSummary?
+        get() {
+            val id = selectedMessageId ?: return null
+            if (isLoadingThread || composeDraft != null || hasPrivatePrompt ||
+                connectionStatus != InboxConnectionStatus.CONNECTED || activeAccount?.canModify != true
+            ) return null
+            return threadMessages.singleOrNull { it.summary.id == id }
+                ?.takeUnless { it.previewOnly || it.summary.draftId != null }?.summary
+        }
 
     val activeAccount: GoogleMailAccount?
         get() = accounts.singleOrNull { it.connectionId == activeAccountId && it.canRead }

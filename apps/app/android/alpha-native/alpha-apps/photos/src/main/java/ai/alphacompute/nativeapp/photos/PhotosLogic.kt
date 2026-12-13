@@ -168,6 +168,11 @@ data class PhotosUiState(
             items.firstOrNull { it.bucketId == id }?.bucketName
         }
 
+    val libraryViewerItem: PhotoItem?
+        get() = if (externalViewItem == null && !isPickMode && permissionState.readable &&
+            libraryLoad == PhotosLibraryLoad.READY
+        ) activeViewerItem else null
+
     val activeViewerItem: PhotoItem?
         get() {
             val uri = activeViewerUri ?: return null
@@ -521,7 +526,7 @@ class PhotosStore(
     fun stepViewer(delta: Int): PhotoItem? {
         navigationRevision++
         val state = _uiState.value
-        val activeUri = state.activeViewerUri ?: return null
+        val activeUri = state.libraryViewerItem?.uriString ?: return null
         val list = state.visibleItems
         val currentIdx = list.indexOfFirst { it.uriString == activeUri }
         if (currentIdx < 0) return null
@@ -554,11 +559,12 @@ class PhotosStore(
     fun setInfoSheetOpen(open: Boolean) {
         navigationRevision++
         _uiState.update {
+            val show = open && it.libraryViewerItem != null
             it.copy(
                 infoRequest = it.infoRequest + 1,
                 activeExif = null,
-                isInfoSheetOpen = open && it.activeViewerItem != null,
-                isLoadingExif = open && it.activeViewerItem != null,
+                isInfoSheetOpen = show,
+                isLoadingExif = show,
             )
         }
     }

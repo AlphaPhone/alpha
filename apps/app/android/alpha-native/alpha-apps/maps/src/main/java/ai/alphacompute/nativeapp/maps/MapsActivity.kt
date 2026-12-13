@@ -38,6 +38,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineScope
@@ -542,7 +544,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
     private fun askForLocation() {
         if (task.hasPermission() || task.permissionPending || !isActivityResumed) return
         task.permissionVisit = task.visits.current.value
-        access.edit().putBoolean("asked", true).apply()
+        access.edit { putBoolean("asked", true) }
         locationPermissionLauncher.launch(
             arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
         )
@@ -569,7 +571,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
 
     private fun dialPlacePhone(rawPhone: String) {
         val dialable = MapsPlaceContactUtils.sanitizeDialablePhone(rawPhone) ?: return
-        val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$dialable"))
+        val dialIntent = Intent(Intent.ACTION_DIAL, "tel:$dialable".toUri())
         try {
             startActivity(dialIntent)
         } catch (_: ActivityNotFoundException) {
@@ -589,7 +591,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
 
     private fun openPlaceWebsite(rawWebsite: String) {
         val safeUrl = MapsPlaceContactUtils.sanitizeWebsiteUrl(rawWebsite) ?: return
-        val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+        val viewIntent = Intent(Intent.ACTION_VIEW, safeUrl.toUri()).apply {
             addCategory(Intent.CATEGORY_BROWSABLE)
         }
         try {

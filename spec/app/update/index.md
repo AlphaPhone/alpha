@@ -908,6 +908,13 @@ After Install update, it says what came of it. A check that failed, a
 missing permission, an install that could not start and a channel whose
 newer release is signed for another build are marked as trouble.
 
+When native Settings loses contact with Core during installation, or Core
+returns no valid answer about whether installation is pending, Settings
+keeps watching the same installation while the page is visible. It cannot
+start a second install on the strength of a missing answer. A refresh
+holds Android confirmation until Core confirms the current request. A
+cancelled or failed refresh leaves the owner free to try again.
+
 ```quint
 pure def noteText(s: Updates): str =
   if (s.note == Ready) "A compatible update is ready below."

@@ -35,6 +35,11 @@ then `check`).
 > when the agent needs me to sign in, when it is connected and when
 > it has verified my session. Losing that session clears the old status.
 
+Core can split a large reply fragment across several Binder calls. It
+checks the account and agent launch before each call. If the session
+disappears or changes, Core ends the stream as unavailable and withholds
+the remaining bytes.
+
 ### An unreadable credential store pauses startup and preserves the current account
 
 If the phone cannot read the credential journal or its active key, it
@@ -55,6 +60,39 @@ pure def lawResidentRetryBounded(previous: int): bool =
   residentRetrySeconds(previous) >= 2 and residentRetrySeconds(previous) <= 300
 pure def lawResidentRecoveryRespectsStop(readable: bool, unlockedOwner: bool, stopped: bool): bool =
   (not(readable) or not(unlockedOwner) or stopped) implies not(residentMayRecover(readable, unlockedOwner, stopped))
+```
+
+### Core checks the local launch before reporting it ready
+
+Core opens the local channel only after a successful health reply for
+the current launch. It requires the boolean `ready: true`, runtime `ok`,
+agent state `running` and an integer epoch equal to this launch's number.
+A quoted flag, quoted epoch or fractional epoch counts as a failed probe,
+including after startup. It cannot clear earlier failures or restore the
+restart budget.
+
+```quint
+type LocalHealth = { status: int, ready: bool, runtimeOk: bool, running: bool, epoch: int }
+type LocalReply = InvalidHealth | TypedHealth(LocalHealth)
+
+pure def localLaunchReady(reply: LocalReply, launch: int): bool =
+  match reply {
+    | InvalidHealth => false
+    | TypedHealth(body) => body.status >= 200 and body.status < 300 and
+        body.ready and body.runtimeOk and body.running and body.epoch == launch
+  }
+
+pure def lawLocalLaunchRejectsMalformed(launch: int): bool =
+  not(localLaunchReady(InvalidHealth, launch))
+pure def lawLocalLaunchRejectsStale(returned: int, launch: int): bool =
+  returned != launch implies not(localLaunchReady(TypedHealth({
+    status: 200, ready: true, runtimeOk: true, running: true, epoch: returned
+  }), launch))
+pure def lawLocalLaunchRejectsUnready(launch: int, ready: bool, ok: bool, running: bool): bool =
+  localLaunchReady(TypedHealth({ status: 200, ready: ready, runtimeOk: ok, running: running, epoch: launch }), launch)
+    implies (ready and ok and running)
+pure def lawLocalLaunchAcceptsReady(launch: int): bool =
+  localLaunchReady(TypedHealth({ status: 200, ready: true, runtimeOk: true, running: true, epoch: launch }), launch)
 ```
 
 ### Settings verifies the current resident session
@@ -93,6 +131,18 @@ still wants Core. A stopped activity retires its pending requests. A
 later activity may receive the same Android service, but it starts a
 new binding. A temporary service disconnect leaves Android free to
 reconnect the current binding.
+
+A failed binding can retry after 500, 1,500 and 4,500 milliseconds.
+Once those attempts run out, the owner can choose **Reconnect** in
+the visible, unlocked chat. This only restores the connection. It
+cannot replay a message, voice request or approval.
+
+Core shares a single outstanding wake check across status queries,
+subscriptions and requests that find the resident unavailable. A
+failed check frees the next attempt. A refused runtime inventory
+waits for an explicit restart, a changed owner or a replacement
+runtime. Temporary verification I/O failures use the same bounded
+restart delays as other recoverable starts.
 
 ```quint
 pure def overlayBindingCurrent(wanted: bool, active: int, callback: int): bool =
@@ -2030,7 +2080,10 @@ and shared control labels. A read-only Photos album can be identified as an
 open photo album using its fixed description. A native app can supply a
 fixed public heading for its current view and layer, including a nested
 picker such as **Priority** in Reminders, the **New list** editor or a
-notice such as **Contacts off**.
+notice such as **Contacts off**. In native Settings, Ask Alpha can name
+**Account**, **Passwords & autofill**, **System updates**, **AI engine & API keys**
+and **Device & privacy** from their fixed headings. The titles reveal no
+account details, keys, build information or privacy choices.
 The whole native heading must match the public title for that app and layer.
 A heading alone grants no actions. The same layer can have a different
 public title in the launcher. For example, Inbox calls its list **Inbox**

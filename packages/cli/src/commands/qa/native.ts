@@ -6,10 +6,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { CliContext, CommandResult, FlagSpecs, FlagValues } from "../../runner.ts";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "../pixel-native-suite.ts";
 import { sleepMs } from "../../lib/sleep.ts";
-import { type Adb, adbFor, ALPHA_PACKAGE, focusedWindow, followVoice, inputTextArgument, pickSerial, pressKey, shellWord, tap, versionCode, visibleKeyboardFrame, voiceIdentity, wakeAndUnlock } from "./device-adb.ts";
+import { type Adb, adbFor, ALPHA_PACKAGE, focusedKeyboard, focusedWindow, followVoice, inputTextArgument, pickSerial, pressKey, type ScreenPoint, shellWord, tap, versionCode, voiceIdentity, wakeAndUnlock } from "./device-adb.ts";
 
 const run = promisify(execFile);
 
@@ -153,7 +153,7 @@ function* windowNodes(xml: string) {
     const text = windowText(/\btext="([^"]*)"/.exec(attrs)?.[1]);
     const description = windowText(/\bcontent-desc="([^"]*)"/.exec(attrs)?.[1]);
     const label = text || description;
-    yield { label, pkg, bounds: bounds[0], x: (l + r) / 2, y: (t + b) / 2, top: t, bottom: b, text, description, attrs,
+    yield { label, pkg, bounds: bounds[0], x: (l + r) / 2, y: (t + b) / 2, left: l, right: r, top: t, bottom: b, text, description, attrs,
       index, parent: parent?.attrs, parentIndex: parent?.index, sized: r > l && b > t };
   }
 }
@@ -898,12 +898,15 @@ type LiveApp = DraftApp | UnlinkedApp | "Assistant" | "Browser" | "Camera" | "Cl
 const nativePackage = (app: LiveApp) => app === "Settings" ? "ai.alphacompute.os.settings"
   : app === "HUD" ? "ai.alphacompute.os.overlay" : "ai.alphacompute.native." + app.toLowerCase();
 
-async function inFront(adb: Adb, app: LiveApp) {
-  const top = await adb.shell("dumpsys activity activities | grep -m 1 topResumedActivity=");
-  const component = nativePackage(app) + (app === "Settings" ? "/.AlphaSettingsHubActivity"
+function nativeComponent(app: LiveApp) {
+  return nativePackage(app) + (app === "Settings" ? "/.AlphaSettingsHubActivity"
     : app === "HUD" ? "/.AlphaPhoneUseHudActivity"
     : "/ai.alphacompute.nativeapp." + app.toLowerCase() + "." + app + "Activity");
-  return top.includes(" u0 " + component + " ");
+}
+
+async function inFront(adb: Adb, app: LiveApp) {
+  const top = await adb.shell("dumpsys activity activities | grep -m 1 topResumedActivity=");
+  return top.includes(" u0 " + nativeComponent(app) + " ");
 }
 
 type DraftReview = { readonly title: string; readonly detail: string };
@@ -918,15 +921,17 @@ export async function liveWindow(adb: Pick<Adb, "shell" | "host">, pkg: string, 
   }
   const xml = await adb.host(["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => "");
   const window = density && (pkg === nativePackage("Files") || pkg === nativePackage("Notes")
-    || pkg === nativePackage("Contacts") || pkg === nativePackage("Reminders"))
+    || pkg === nativePackage("Contacts") || pkg === nativePackage("Reminders") || pkg === nativePackage("Settings"))
     ? restingDock(windowBlocks(await adb.shell("dumpsys window windows"))) : undefined;
-  return parseLiveWindow(xml, pkg, expected, window && density ? { window, density } : undefined);
+  const keyboard = pkg === nativePackage("Reminders") && xml.includes('focused="true"')
+    ? focusedKeyboard(await adb.shell("dumpsys window displays"), nativeComponent("Reminders")) : undefined;
+  return parseLiveWindow(xml, pkg, expected, window && density ? { window, density } : undefined, keyboard?.ime[1]);
 }
 
 const fullDate = new Intl.DateTimeFormat("en-US", { dateStyle: "full", timeZone: "UTC" });
 
 /** Only a complete, package-matched window can establish a live checkpoint. */
-export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview, dock?: { window: Frame; density: number }) {
+export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview, dock?: { window: Frame; density: number }, keyboardTop?: number) {
   if (!xml.includes("</hierarchy>")) return undefined;
   const nodes = [...windowNodes(xml)].filter((node) => node.sized && node.pkg === pkg);
   if (nodes.length === 0) return undefined;
@@ -1052,25 +1057,35 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
   const forms = pkg === nativePackage("Contacts") ? controls.filter(({ attrs }) =>
     attrs.includes('class="android.widget.ScrollView"') && attrs.includes('scrollable="true"')) : [];
   const contactViewport = dock && forms.length === 1 && forms[0] && forms[0].bottom <= dock.window.top ? forms[0] : undefined;
-  const folderRows = bar && pkg === nativePackage("Files") && has("AlphaRows5594") ? controls.flatMap(({ text, parent, parentIndex }) => {
-    const row = /^Row (\d{2})$/u.exec(text);
-    if (!row || !parent?.includes('clickable="true"')) return [];
-    const list = controls.find((node) => node.index === parentIndex)?.parent;
-    if (!list?.includes('scrollable="true"')) return [];
-    const bounds = frameNamed(parent.replace('bounds="', 'bounds='), "bounds");
-    const viewport = frameNamed(list.replace('bounds="', 'bounds='), "bounds");
-    if (!bounds || !viewport || bounds.left >= bar.right || bounds.right <= bar.left) return [];
+  const folders = pkg === nativePackage("Files") && has("AlphaRows5594") && bar;
+  const reminders = pkg === nativePackage("Reminders") && field !== undefined && (field.description === "Search reminders"
+    || controls.some((node) => node.parentIndex === field.index && node.description === "Search reminders"));
+  const searchKeyboard = reminders && field.attrs.includes('focused="true"') && keyboardTop !== undefined;
+  const parents = new Map(folders || reminders ? controls.map((node) => [node.index, node] as const) : []);
+  const rows = folders || reminders ? controls.flatMap(({ text, parentIndex }) => {
+    const row = (folders ? /^Row (\d{2})$/u : /^Orchid bench (\d{2})$/u).exec(text);
+    if (!row || parentIndex === undefined) return [];
+    const bounds = parents.get(parentIndex);
+    if (!bounds?.attrs.includes('clickable="true"') || bounds.attrs.includes('enabled="false"')) return [];
+    let viewport = bounds;
+    while (!viewport.attrs.includes('scrollable="true"')) {
+      const parent = viewport.parentIndex === undefined ? undefined : parents.get(viewport.parentIndex);
+      if (!parent) return [];
+      viewport = parent;
+    }
+    if (bounds.left < viewport.left || bounds.right > viewport.right
+      || (folders && (bounds.left >= folders.right || bounds.right <= folders.left))) return [];
     return [{
       position: Number(row[1]),
       height: bounds.bottom - bounds.top,
-      clear: bounds.top >= viewport.top && bounds.bottom <= Math.min(bar.top, viewport.bottom),
-      behindBar: bounds.top <= centre(bar).y && bounds.bottom > centre(bar).y,
+      clear: bounds.top >= viewport.top && bounds.bottom <= Math.min(bar?.top ?? viewport.bottom, keyboardTop ?? viewport.bottom, viewport.bottom),
+      behindBar: folders && bounds.top <= centre(folders).y && bounds.bottom > centre(folders).y,
     }];
   }) : [];
-  const rowHeight = Math.max(0, ...folderRows.map((row) => row.height));
-  const visibleFolders = folderRows.filter((row) => row.clear && row.height === rowHeight).map((row) => row.position);
-  const overlapsFolder = folderRows.some((row) => row.behindBar);
-  return { visibleFolders, overlapsFolder, aboveDock, rowAboveDock, contactViewport, labels, has, showsReplyEnd, selected, disabled, buttonEnabled, deviceAlerts, dialReadout, exposes, button, field, fields, review, dates,
+  const rowHeight = Math.max(0, ...rows.map((row) => row.height));
+  const visibleRows = rows.filter((row) => row.clear && row.height === rowHeight).map((row) => row.position);
+  const overlapsFolder = rows.some((row) => row.behindBar);
+  return { visibleRows, searchKeyboard, overlapsFolder, aboveDock, rowAboveDock, contactViewport, labels, has, showsReplyEnd, selected, disabled, buttonEnabled, deviceAlerts, dialReadout, exposes, button, field, fields, review, dates,
     selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
 }
 
@@ -1096,17 +1111,17 @@ const lowerAlarm = (duration: string, vibrate: boolean, silent = false): Matches
   && (silent ? has("Silent") && has("Select sound") : has("Default alarm") && has("Mute alarm sound"));
 const snoozePicker: Matches = ({ has, selected, fields }) => has("Close snooze duration") && !has("Cancel")
   && !has("Vibrate") && fields.length === 0 && ["5m", "10m", "15m", "20m", "30m"].every((label) => selected(label) === (label === "10m"));
-const folderList: Matches = ({ has, fields, visibleFolders }) => fields.length === 0 && has("AlphaRows5594")
+const folderList: Matches = ({ has, fields, visibleRows }) => fields.length === 0 && has("AlphaRows5594")
   && has("Parent folder") && has("Files options") && !has("Empty folder")
-  && visibleFolders.every((position, index) => position >= 1 && position <= 65 && position - index === visibleFolders[0]);
+  && visibleRows.every((position, index) => position >= 1 && position <= 65 && position - index === visibleRows[0]);
 function offeredFolders(ui: LiveWindow): readonly number[] {
   const maxControls = 16;
   const browseControls = 2;
-  return ui.visibleFolders.slice(0, maxControls - browseControls);
+  return ui.visibleRows.slice(0, maxControls - browseControls);
 }
-const firstFolders: Matches = (ui) => folderList(ui) && ui.overlapsFolder && ui.visibleFolders[0] === 1;
+const firstFolders: Matches = (ui) => folderList(ui) && ui.overlapsFolder && ui.visibleRows[0] === 1;
 const deepFolders: Matches = (ui) => folderList(ui) && !ui.has("Row 01")
-  && [61, 62, 63].every((position) => ui.visibleFolders.includes(position)) && offeredFolders(ui).includes(61);
+  && [61, 62, 63].every((position) => ui.visibleRows.includes(position)) && offeredFolders(ui).includes(61);
 
 function readFolders(prompt: string, ready: Matches) {
   return (before: LiveWindow): LiveStep => {
@@ -1114,7 +1129,7 @@ function readFolders(prompt: string, ready: Matches) {
     const folders = offeredFolders(before).map((position) => "Open folder in position " + position).join(", ");
     return {
       prompt,
-      after: (ui) => ready(ui) && ui.visibleFolders.join() === before.visibleFolders.join(),
+      after: (ui) => ready(ui) && ui.visibleRows.join() === before.visibleRows.join(),
       reply: new RegExp("^Files\\s+Visible controls include "
         + "(?:Files options, Parent folder|Parent folder, Files options), " + folders + "\\.$", "u"),
     };
@@ -1122,7 +1137,7 @@ function readFolders(prompt: string, ready: Matches) {
 }
 
 const pausedTestClip = (elapsed?: string): Matches => ({ has, labels }) => has("AlphaSeekLab5594.mp4")
-  && has("Play") && !has("Pause") && has("Close photo") && has("Video position") && has("0:12")
+  && has("Play") && !has("Pause") && has("Close video") && has("Video position") && has("0:12")
   && labels.filter((label) => /^0:\d\d$/u.test(label)).length === 2 && (elapsed === undefined || has(elapsed));
 const contactLabels = ["Name", "Phone", "Second phone (optional)", "Email", "Company", "Job title", "Address", "Notes"] as const;
 
@@ -1231,6 +1246,22 @@ export function liveDraft(ui: LiveWindow | undefined, prompt: string, text: stri
   return ui.field.text === text && ui.button("Send") ? ui : undefined;
 }
 
+type LiveSend = ScreenPoint & {
+  readonly keyboard: NonNullable<ReturnType<typeof focusedKeyboard>>;
+  readonly field: string;
+  readonly send: string;
+};
+
+/** Only tap a draft still above the same keyboard in the same sheet, without retaining its contents. */
+export function liveSend(ui: LiveWindow | undefined, keyboard: ReturnType<typeof focusedKeyboard>, before?: LiveSend): LiveSend | undefined {
+  const send = ui?.button("Send");
+  if (!ui?.field || !send || !keyboard) return undefined;
+  const [left, top, right] = keyboard.ime;
+  if ([ui.field, send].some((node) => node.left < left || node.right > right || node.bottom > top)) return undefined;
+  const target = { x: send.x, y: send.y, keyboard, field: ui.field.bounds, send: send.bounds };
+  return before && !isDeepStrictEqual(before, target) ? undefined : target;
+}
+
 /** Wait for the exact owner review, then two consecutive idle observations of this turn's answer. */
 export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }: LiveStep, privateValues = new Set<string>()) {
   if (privateDraft) privateValues.add(privateDraft);
@@ -1245,6 +1276,7 @@ export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }
   let clipped = false;
   return {
     checked,
+    hasPriorReceipt: (ui: LiveWindow | undefined) => shownPrompt ? ui?.has(shownPrompt) : ui?.labels.some((text) => reply.test(text)),
     get waiting() { return phase === "waiting"; },
     get needsSpace() { return clipped; },
     observe(ui: LiveWindow | undefined, status: OverlayState | undefined) {
@@ -1271,7 +1303,7 @@ export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }
       const expired = ownerText !== undefined && text === "I couldn’t start that action because the screen changed or expired.";
       if (!expired && !reply.test(text)) return undefined;
       if (ownerText && (ui.labels[end - 2] !== ownerText || ui.labels.indexOf(ownerText) !== end - 2)) {
-        clipped = !privateDraft && !review && status.sheetDetent === "HALF" && start === end - 2 && !ui.has(ownerText);
+        clipped = !privateDraft && phase !== "required" && status.sheetDetent === "HALF" && start === end - 2 && !ui.has(ownerText);
         return undefined;
       }
       previous = text;
@@ -1291,7 +1323,7 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
   const manualVoice = id.startsWith("live-assistant-voice-");
   let recordTyping = !(app in unlinked) && app !== "HUD" && !manualVoice;
   const privateValues = new Set<string>();
-  const keyboardFrame = async () => visibleKeyboardFrame(await adb.shell("dumpsys window displays"));
+  const keyboardFrame = async () => focusedKeyboard(await adb.shell("dumpsys window displays"), SHEET_WINDOW);
   const gestures = async () => (await adb.shell("cmd overlay lookup --user current android android:integer/config_navBarInteractionMode")).trim() === "2";
   let before = initial;
   let previousReply: RegExp | undefined;
@@ -1321,15 +1353,23 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     if (!empty(open) || open?.has(prompt)) {
       return fail("Need a focused, empty Core composer and a fresh chat before " + stage(step));
     }
-    if (!await waitFor(keyboardFrame, phone.replyMs)) {
-      return fail("No on-screen keyboard. Enable the software keyboard with hardware input on the disposable emulator.");
+    let previous: ReturnType<typeof focusedKeyboard>;
+    const opened = await waitFor(async () => {
+      const current = await keyboardFrame();
+      const settled = isDeepStrictEqual(previous, current);
+      previous = current;
+      return settled ? current : undefined;
+    }, phone.replyMs);
+    if (!opened) {
+      return fail("No stable keyboard over the navigation bar with Ask Alpha focused. Enable the software keyboard on the disposable emulator.");
     }
     const focusedDraft = async (text: string) => liveDraft(await readCore(), prompt, text);
     let prefix = "";
     for (const word of prompt.split(" ")) {
       const part = prefix ? " " + word : word;
       const typed = inputTextArgument(part);
-      if (!typed || !await waitFor(() => focusedDraft(prefix), phone.replyMs) || !await inFront(adb, app)) {
+      if (!typed || !await waitFor(() => focusedDraft(prefix), phone.replyMs) || !await inFront(adb, app)
+        || (await keyboardFrame())?.token !== opened.token) {
         return fail("Could not safely type " + stage(step));
       }
       await adb.shell("input text " + shellWord(typed));
@@ -1337,27 +1377,26 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     }
     const draft = await waitFor(() => focusedDraft(prompt), phone.replyMs);
     if (!draft) return fail("Could not verify the exact focused draft and Send. Check for keyboard corrections. No Send tap was attempted for this turn.");
-    const visibleSend = async (ui: LiveWindow | undefined) => {
-      const send = ui?.button("Send");
+    const visibleSend = async (ui: LiveWindow | undefined, beforeCapture?: LiveSend) => {
+      if (!ui || (previousReply && !ui.showsReplyEnd(previousReply)) || !await gestures() || !await inFront(adb, app)) return undefined;
       const keyboard = await keyboardFrame();
-      return ui?.field && send && keyboard && (!previousReply || ui.showsReplyEnd(previousReply))
-        && Math.max(ui.field.bottom, send.bottom) <= keyboard[1]
-        && await gestures() && await inFront(adb, app) ? send : undefined;
+      return keyboard?.token === opened.token ? liveSend(ui, keyboard, beforeCapture) : undefined;
     };
-    let send = await visibleSend(draft);
+    const send = await visibleSend(draft);
     if (!send) return fail("Keep the previous reply above the composer and the focused draft and Send above a visible keyboard with gesture navigation.");
-    if ((privateDraft || step.review) && [open, draft].some((ui) => step.shownPrompt
-      ? ui?.has(step.shownPrompt) : ui?.labels.some((text) => step.reply.test(text)))) {
+    if ((privateDraft || step.review) && [open, draft].some(answer.hasPriorReceipt)) {
       return fail("The previous chat already shows a draft receipt.");
     }
     if (privateDraft || step.review) recordTyping = false;
     if (recordTyping) {
       const file = await shot(phone, id + "-typing" + (index === 0 ? "" : "-" + (index + 1)));
-      send = await visibleSend(await focusedDraft(prompt));
-      if (!send) {
-        fs.rmSync(file);
-        return fail("The draft, keyboard or navigation changed during capture.");
+      let confirmed: LiveSend | undefined;
+      try {
+        confirmed = await visibleSend(await focusedDraft(prompt), send);
+      } finally {
+        if (!confirmed) fs.rmSync(file);
       }
+      if (!confirmed) return fail("The sheet, draft, keyboard or navigation changed during capture.");
       typingScreenshots.push(file);
     }
     await tap(adb, send);
@@ -1455,9 +1494,19 @@ const savedReminder = (number: string): Matches => ({ fields, has }) => has("Edi
   && fields[1]?.description === "Notes" && fields[1].text === "Scratch note " + number;
 const secondReminder = savedReminder("02");
 const reminderWithPriority: Matches = (ui) => secondReminder(ui) && ui.rowAboveDock("Priority", "None");
+const blankReminder = (priority: string): Matches => (ui) => ui.has("New reminder") && ui.has("Back") && ui.has("Save")
+  && ui.fields.length === 2 && ui.fields.every((field) => field.text === "")
+  && ui.rowAboveDock("Priority", priority) && ui.rowAboveDock("List", "Reminders");
+function reviewedReminderPress(label: string, reason: string, after: Matches): LiveStep {
+  const prompt = "Press " + label;
+  return { prompt, shownPrompt: prompt, reply: /^Done\.$/u, after,
+    review: { title: "Press “" + label + "”", detail: "Reminders\n\n" + reason } };
+}
+const reminderLists: Matches = ({ has, fields }) => fields.length === 0 && has("List") && has("Back")
+  && has("Reminders") && !has("Save") && !has("Priority");
 const reminderPriority: Matches = ({ has, fields }) => fields.length === 0 && !has("Save")
   && ["Priority", "Back", "None", "Low", "Medium", "High"].every(has);
-const scrolledReminders: Matches = ({ field, has }) => field?.text === "Orchid" && has("Clear")
+const scrolledReminders: Matches = ({ field, has, visibleRows }) => field?.text === "Orchid" && has("Clear") && has("New reminder") && visibleRows.includes(14)
   && !has("Orchid bench 01") && has("Orchid bench 14") && has("Scratch note 14") && !has("Save");
 const emptyReminderList: Matches = ({ has, field }) => has("Reminders") && has("Back") && has("Sort and filter")
   && has("All clear") && !has("New list") && !has("Show completed") && !has("Hide completed") && field?.text === "";
@@ -1522,6 +1571,8 @@ const threads: Matches = ({ has }) => has("Close threads") && has("New") && has(
 const runtimeStatus: Matches = ({ has, labels }) => has("Close runtime status") && labels.some((label) => label.startsWith("Control bridge:"));
 const settingsHub: Matches = ({ has, fields }) => fields.length === 0 && has("Alpha OS") && has("Resident Agent")
   && has("Local AI") && !has("Refresh local AI status");
+const updateStatus: Matches = ({ has, fields, buttonEnabled }) => fields.length === 0 && has("System updates")
+  && !has("Resident Agent") && !has("Open Android settings?") && buttonEnabled("Refresh update status") === true;
 const localAi: Matches = ({ has, fields }) => fields.length === 0 && has("Local AI") && has("Refresh local AI status") && !has("Resident Agent");
 const workflowFilters = (query: string): Matches => ({ has, field }) => has("Close filters") && has("Filter workflows")
   && has("Type") && has("Status") && field?.text === query && has("Clear search") === (query !== "");
@@ -1609,6 +1660,16 @@ export const liveJourneys: readonly LiveJourney[] = [
   withheldSetup("Signal"),
   withheldSetup("Slack"),
   withheldSetup("Telegram"),
+  {
+    id: "live-settings-updates", app: "Settings", criterion: "Ask Alpha refreshes only the displayed update status and returns to the Settings hub",
+    initial: (ui) => settingsHub(ui) && ui.aboveDock("System updates"),
+    steps: [
+      { prompt: "Press System updates", reply: /^Done\.$/u, after: updateStatus },
+      { prompt: "What controls are visible", reply: /^System updates\s+Visible controls include Back, Refresh update status\.$/u, after: updateStatus },
+      { prompt: "Press Refresh update status", reply: /^Done\.$/u, after: updateStatus },
+      { prompt: "Press Back", reply: /^Done\.$/u, after: settingsHub },
+    ],
+  },
   {
     id: "live-settings-local-ai", app: "Settings", criterion: "Ask Alpha opens Local AI, identifies the status controls and returns to the Settings hub",
     initial: settingsHub,
@@ -1920,6 +1981,19 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
+    id: "live-reminders-choices", app: "Reminders", initial: restingReminders,
+    criterion: "Ask Alpha sets Priority on a pristine reminder and returns from a reviewed list choice by position without saving",
+    steps: [
+      { prompt: "Press New reminder", reply: /^Done\.$/u, after: blankReminder("None") },
+      { prompt: "Press Priority", reply: /^Done\.$/u, after: reminderPriority },
+      { prompt: "Press High", reply: /^Done\.$/u, after: blankReminder("High") },
+      { prompt: "Press List", reply: /^Done\.$/u, after: reminderLists },
+      { prompt: "What controls are visible", after: reminderLists,
+        reply: /^List\s+Visible controls include Back, Select list in position 1\.$/u },
+      reviewedReminderPress("Select list in position 1", "Select list in position 1 for this draft. The reminder stays unsaved.", blankReminder("High")),
+    ],
+  },
+  {
     id: "live-reminders-search", app: "Reminders", initial: reminderOverview,
     criterion: "Ask Alpha opens the second of 17 Orchid bench matches, reads the fields without their values, opens Priority and returns to the same unchanged draft",
     steps: [
@@ -1936,11 +2010,12 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
-    id: "live-reminders-scroll", app: "Reminders", initial: scrolledReminders,
+    id: "live-reminders-scroll", app: "Reminders",
+    initial: (ui) => scrolledReminders(ui) && ui.searchKeyboard && isDeepStrictEqual(ui.visibleRows, [13, 14, 15]),
     criterion: "Ask Alpha identifies only the three fully visible matches above the keyboard and opens the fourteenth saved reminder",
     steps: [
       { prompt: "What controls are visible right now", after: scrolledReminders,
-        reply: /^Search reminders\s+Visible controls include (?=.*Open reminder in position 13\b)(?=.*Open reminder in position 14\b)(?=.*Open reminder in position 15\b)(?![\s\S]*(?:Orchid|Scratch note|position (?!1[345]\b)))/u },
+        reply: /^Search reminders\s+Visible controls include New reminder, Open reminder in position 13, Open reminder in position 14, Open reminder in position 15, Search reminders, Clear\.$/u },
       { prompt: "Press Open reminder in position 14", reply: /^Done\.$/, after: savedReminder("14") },
     ],
   },
@@ -1948,8 +2023,7 @@ export const liveJourneys: readonly LiveJourney[] = [
     id: "live-reminders-return", app: "Reminders", initial: secondReminder,
     criterion: "Ask Alpha returns from the second Orchid bench match after owner review, clears the search and opens the same saved reminder from All",
     steps: [
-      { prompt: "Press Back", reply: /^Done\.$/, after: reminderMatches,
-        review: { title: "Press “Back”", detail: "Reminders\n\nGoing back can discard unsaved changes to this reminder." } },
+      reviewedReminderPress("Back", "Going back can discard unsaved changes to this reminder.", reminderMatches),
       { prompt: "Press Clear", reply: /^Done\.$/, after: reminderOverview },
       { prompt: "Press All", reply: /^Done\.$/, after: ({ has, field }) => has("All") && has("Sort and filter")
         && field?.text === "" && has("Orchid bench 02") && !has("Clear") },
@@ -2012,11 +2086,11 @@ export const liveJourneys: readonly LiveJourney[] = [
     criterion: "Ask Alpha names the controls without the filename, seeks the same paused clip twice and closes the viewer",
     steps: [
       { prompt: "What controls are visible", after: pausedTestClip(),
-        reply: /^Photo viewer\s+Visible controls include (?=.*Video position)(?=.*Play)(?![\s\S]*(?:AlphaSeekLab|0:\d\d|content:\/\/|Pause))/iu },
+        reply: /^Video viewer\s+Visible controls include (?=.*Close video)(?=.*Video position)(?=.*Play)(?![\s\S]*(?:AlphaSeekLab|0:\d\d|content:\/\/|Pause))/iu },
       { prompt: "Fill Video position with 8.2", after: pausedTestClip("0:08"), reply: /^Done\.$/u },
       { prompt: "Fill Video position with 1.2", after: pausedTestClip("0:01"), reply: /^Done\.$/u },
-      { prompt: "Press Close photo", reply: /^Done\.$/u,
-        after: ({ has }) => has("Library") && has("AlphaSeekLab5594.mp4") && !has("Video position") && !has("Close photo") },
+      { prompt: "Press Close video", reply: /^Done\.$/u,
+        after: ({ has }) => has("Library") && has("AlphaSeekLab5594.mp4") && !has("Video position") && !has("Close video") },
     ],
   },
   {

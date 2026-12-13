@@ -66,7 +66,7 @@ interface AssistantVoiceBridge {
         onAudioEnded: () -> Unit = {},
     ): VoiceCaptureMode = beginCapture(onPartial, onFinal, onEnded)
     fun endCapture()
-    fun finishForHandoff(): VoiceFinalizer.Ticket? {
+    fun finishForHandoff(onUnclaimed: (String?) -> Unit): VoiceFinalizer.Ticket? {
         endCapture()
         return null
     }
@@ -198,11 +198,11 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
         return if (active) VoiceCaptureMode.PREPARING else VoiceCaptureMode.MANUAL_FALLBACK
     }
 
-    override fun finishForHandoff(): VoiceFinalizer.Ticket? {
+    override fun finishForHandoff(onUnclaimed: (String?) -> Unit): VoiceFinalizer.Ticket? {
         val capture = finalizer ?: return null
         recognizer = null
         finalizer = null
-        return capture.detach().also { outgoing = it }
+        return capture.detach { onUnclaimed(it) }.also { outgoing = it }
     }
 
     override fun endCapture() {

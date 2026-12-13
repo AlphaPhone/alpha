@@ -18,7 +18,6 @@ import android.Manifest
 import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import android.provider.CalendarContract
 import androidx.activity.compose.BackHandler
@@ -36,6 +35,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import java.time.Instant
@@ -452,7 +452,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
 
     private fun openMeetingUrl(rawUrl: String) {
         val safeUrl = CalendarMeetingLinkExtractor.sanitizeMeetingUrl(rawUrl) ?: return
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+        val intent = Intent(Intent.ACTION_VIEW, safeUrl.toUri()).apply {
             addCategory(Intent.CATEGORY_BROWSABLE)
         }
         try {

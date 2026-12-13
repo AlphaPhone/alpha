@@ -1080,12 +1080,15 @@ async function planScreenTurn(runtime: IAgentRuntime, params: Record<string, unk
       ...fields, label: { ...asRecord(fields.label), enum: [command.label] },
       ...(command.type === "screen_fill" ? { value: { ...asRecord(fields.value), enum: [command.value] } } : {}),
     } }] };
-    instruction = command.type === "screen_fill"
-      ? "Call PROPOSE_DEVICE_ACTION with screen_fill and copy the person's requested text exactly into value."
-      : "Call PROPOSE_DEVICE_ACTION with screen_press for the named control.";
+    instruction = "Call PROPOSE_DEVICE_ACTION exactly once. Copy these arguments as data. Return only the tool call.\n"
+      + JSON.stringify({ cue: "", operation: command });
   }
-  const note = "Only a tool call can perform this request. " + instruction + " Set cue to an empty string. Do not write a reply before the result.";
-  params.messages = [...messages.slice(0, -1), { ...latest, content: String(latest.content) + "\n" + note }];
+  if ("operation" in target) {
+    params.messages = [{ role: "user", content: request + HOST_NOTE_SEPARATOR + instruction }];
+  } else {
+    const note = "Only a tool call can perform this request. " + instruction + " Set cue to an empty string. Do not write a reply before the result.";
+    params.messages = [...messages.slice(0, -1), { ...latest, content: String(latest.content) + "\n" + note }];
+  }
   params.tools = [{ ...tool, parameters: { ...schema, properties: narrowed } }];
   params.toolChoice = "required";
   const budget = 256 + Buffer.byteLength(JSON.stringify(request));
@@ -1329,6 +1332,8 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["photos-tools", "Photos tools"],
     ["photos-videos", "Videos"],
     ["photos-viewer", "Photo viewer"],
+    ["photos-video-viewer", "Video viewer"],
+    ["photos-video-info", "Video info"],
   ])],
   ["reminders", new Map([
     ["reminders-edit-editor", "Edit reminder"],
@@ -1346,6 +1351,11 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ])],
   ["settings", new Map([
     ["settings-os-hub", "Alpha OS"],
+    ["settings-os-account", "Account"],
+    ["settings-os-passwords", "Passwords & autofill"],
+    ["settings-os-provider-keys", "AI engine & API keys"],
+    ["settings-os-updates", "System updates"],
+    ["settings-os-device-privacy", "Device & privacy"],
     ["settings-os-linux-terminal", "Linux Terminal"],
     ["settings-os-local-ai", "Local AI"],
     ["settings-os-local-ai-cellular-confirmation", "Cellular download confirmation"],
@@ -1486,7 +1496,9 @@ function screenFacts(screen: ScreenDescription, read: NonNullable<ReturnType<typ
     return listed.includes(state === undefined || (role === "tab" && screen.tab === label) ? line : `${line} (value "${state}"`);
   });
   const selected = controls.find(({ role, label, state }) => role === "tab" && state === "selected" && screen.tab === label);
-  const title = panel === undefined || panel === view ? `The current view is ${view}` : `${panel} is open in ${view}`;
+  const title = panel === undefined || panel === view ? `The current view is ${view}`
+    : typeof read === "object" && read.enabledOnly ? `The current view is ${view}. The open section is ${panel}`
+    : `${panel} is open in ${view}`;
   const facts = read === "selection" ? [] : [selected ? `${title} with the “${selected.label}” tab selected.` : title + "."];
   const total = facts.length + requested.length;
   let size = JSON.stringify(facts).length;

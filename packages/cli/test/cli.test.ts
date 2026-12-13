@@ -1322,6 +1322,8 @@ sys.exit(2)
       .sort((one, two) => Number(two.slice(8)) - Number(one.slice(8)))[0];
     if (!platform) throw new Error("Android platform resources are required to link the updater");
     const manifest = path.join(directory, "AndroidManifest.xml");
+    const sdkManifest = fs.readFileSync(new URL(import.meta.resolve("@elizaos/os/aosp/system-updater/AndroidManifest.xml")), "utf8");
+    const eliza = await import("@elizaos/os");
     const xml = path.join(directory, "res/values");
     const cert = new X509Certificate(fs.readFileSync(path.resolve(import.meta.dirname, "../../../apps/app/aosp/signing/public/releasekey.x509.pem"))).raw;
     const certificateSha256 = createHash("sha256").update(cert).digest("hex");
@@ -1330,18 +1332,18 @@ sys.exit(2)
     const github = ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"];
     const product = "alpha_stallion_phone", device = "stallion";
     const build = (manifestUrl: string, hosts: readonly string[], options: { readonly enabled?: boolean; readonly product?: string; readonly device?: string; readonly version?: string; readonly major?: string } = {}) => {
-      const resource = '<resources><bool name="os_update_enabled">' + (options.enabled ?? true) + '</bool><string name="os_update_product">' + (options.product ?? product) + '</string><string name="os_update_device">' + (options.device ?? device) + '</string><string name="os_update_manifest">' + manifestUrl +
+      const resource = '<resources><string name="os_update_name">Updater</string><bool name="other_enabled">true</bool><bool name="os_update_enabled">' + (options.enabled ?? true) + '</bool><string name="os_update_product">' + (options.product ?? product) + '</string><string name="os_update_device">' + (options.device ?? device) + '</string><string name="os_update_manifest">' + manifestUrl +
         '</string><string name="os_update_ota_certificate">' + certificateSha256 + '</string><string name="os_update_owner_certificate">' +
         cert.toString("base64") + '</string><string-array name="os_update_hosts">' + hosts.map(host => "<item>" + host + "</item>").join("") + "</string-array></resources>";
       fs.writeFileSync(path.join(xml, "config.xml"), resource);
       const compiled = path.join(directory, "resources.zip"), apk = path.join(directory, "updater.apk");
       execFileSync(aapt2, ["compile", "--dir", path.join(directory, "res"), "-o", compiled]);
       execFileSync(aapt2, ["link", "--version-code", options.version ?? "219148658", ...(options.major === undefined ? [] : ["--version-code-major", options.major]), "--manifest", manifest, "-I", path.join(sdk, "platforms", platform, "android.jar"), "-o", apk, compiled]);
-      return () => verifyCompiledUpdater(apk, directory, { manifestUrl, certificateSha256, versionCode: 219148658, hosts: manifestUrl === stable ? github : ["pixel-lab.example.test"], product, device });
+      return () => verifyCompiledUpdater(eliza, apk, directory, { manifestUrl, certificateSha256, versionCode: 219148658, hosts: manifestUrl === stable ? github : ["pixel-lab.example.test"], product, device });
     };
     try {
       fs.mkdirSync(xml, { recursive: true });
-      fs.writeFileSync(manifest, '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ai.eliza.systemupdater"><application/></manifest>');
+      fs.writeFileSync(manifest, sdkManifest);
       vi.stubEnv("PATH", tools + path.delimiter + process.env.PATH);
       const apk = path.join(directory, "updater.apk");
       expect(build(stable, github, { version: "37" })).toThrow("package version differs");
@@ -1369,7 +1371,6 @@ sys.exit(2)
           profile: { manifestUrl: stable, hosts: github, certificateSha256, product, device } });
       };
       const buildDate = 1796985458;
-      const eliza = await import("@elizaos/os");
       if ("systemUpdaterVersionCode" in eliza) {
         await expect(image([buildDate, buildDate])).rejects.toThrow("strictly ordered");
         await expect(image([buildDate + 1])).rejects.toThrow("package version differs");
@@ -1388,6 +1389,25 @@ sys.exit(2)
       expect(build(stable, github, { enabled: false })).toThrow("must be enabled");
       expect(build(stable, github, { product: "other" })).toThrow("different channel");
       expect(build(stable, github, { device: "other" })).toThrow("different channel");
+      const brokenManifests = [
+        [sdkManifest.replace(/<application\b[\s\S]*?<\/application>/, "<application/>"), "component UpdateActivity"],
+        [sdkManifest.replace("<application ", '<application android:enabled="false" '), "one enabled application"],
+        [sdkManifest.replace("<application ", '<application android:hasCode="false" '), "one enabled application"],
+        [sdkManifest.replace('minSdkVersion="37"', 'minSdkVersion="38"'), "support Android 17"],
+        [sdkManifest.replace("<uses-sdk ", '<uses-sdk android:maxSdkVersion="36" '), "support Android 17"],
+        [sdkManifest.replace(/(<receiver\b[^>]*android:enabled=")[^"]+"/, '$1false"'), "component SystemUpdateJob$Boot"],
+        [sdkManifest.replace('@bool/os_update_enabled', '@bool/other_enabled'), "component UpdateActivity"],
+        [sdkManifest.replace("android.intent.action.MY_PACKAGE_REPLACED", "android.intent.action.OTHER"), "scheduling receiver"],
+        [sdkManifest.replace('android:permission="android.permission.BIND_JOB_SERVICE"', ""), "job permission"],
+        [sdkManifest.replace('<category android:name="android.intent.category.DEFAULT"', '</intent-filter><intent-filter><category android:name="android.intent.category.DEFAULT"'), "Settings activity"],
+        [sdkManifest.replace('android.settings.SYSTEM_UPDATE_SETTINGS"/>', 'android.settings.SYSTEM_UPDATE_SETTINGS"/><data android:scheme="https"/>'), "Settings activity"],
+        [sdkManifest.replace("android.permission.INTERNET", "android.permission.ACCESS_WIFI_STATE"), "permission INTERNET"],
+        [sdkManifest.replace('android.permission.RECEIVE_BOOT_COMPLETED"/>', 'android.permission.RECEIVE_BOOT_COMPLETED" android:maxSdkVersion="36"/>'), "permission RECEIVE_BOOT_COMPLETED"],
+      ] as const;
+      for (const [broken, reason] of brokenManifests) {
+        fs.writeFileSync(manifest, broken);
+        expect(build(stable, github), reason).toThrow(reason);
+      }
     } finally { vi.unstubAllEnvs(); fs.rmSync(directory, { recursive: true, force: true }); }
   }, 180_000);
 

@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { visibleKeyboardFrame } from "@repo/cli";
 import headlessRuntime from "../aosp/headless-runtime.json" with { type: "json" };
 import heliBoard from "../aosp/heliboard/heliboard-pin.json" with { type: "json" };
@@ -2033,7 +2034,7 @@ function observeSendTarget(adb: AdbClient, button: UiNode | undefined) {
   const buttonAboveKeyboard = button !== undefined && button.packageName === CORE_PACKAGE && button.clickable && frame !== undefined
     && button.bounds[0] >= 0 && button.bounds[1] >= 0 && button.bounds[2] > button.bounds[0] && button.bounds[3] > button.bounds[1]
     && button.bounds[3] <= frame[1];
-  return { frame, activeIme, keyboardHeightDp, keyboard, configuredTheme, contactsNotice, navigation, button: button?.bounds, buttonAboveKeyboard };
+  return { frame, densityDpi: density, activeIme, keyboardHeightDp, keyboard, configuredTheme, contactsNotice, navigation, button: button?.bounds, buttonAboveKeyboard };
 }
 
 /** The active LatinIME keyboard's non-content diagnostic fields, unknown on builds predating them. */
@@ -2049,12 +2050,39 @@ export function parseKeyboardDiagnostics(method: string) {
   };
 }
 
-function isAlphaKeyboard(component: string | null): boolean {
-  return component !== null && /^com\.android\.inputmethod\.latin\/(?:com\.android\.inputmethod\.latin)?\.LatinIME$/.test(component);
-}
+const positivePixels = Schema.Int.check(Schema.isGreaterThan(0));
+const pixelMeasurements = Schema.Struct({
+  schemaVersion: Schema.Literal(1), stage: Schema.Literal("public-launcher-ask-input"), home: Schema.String,
+  bootIdSha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  conversationSheet: Schema.Literal(true), promptSubmitted: Schema.Literal(true), buttonAboveKeyboard: Schema.Literal(true),
+  activeIme: Schema.String.check(Schema.isPattern(/^com\.android\.inputmethod\.latin\/(?:com\.android\.inputmethod\.latin)?\.LatinIME$/)),
+  configuredTheme: Schema.Literal(4), contactsNotice: Schema.Literal(false), navigation: Schema.Literal("2"),
+  keyboard: Schema.Struct({ theme: Schema.Literal(4), width: positivePixels, height: positivePixels }),
+  frame: Schema.Tuple([Schema.Literal(0), positivePixels, Schema.Literal(1080), Schema.Literal(2424)]),
+  densityDpi: Schema.Literal(420), keyboardHeightDp: Schema.Number,
+  button: Schema.Tuple([Schema.Int, Schema.Int, positivePixels, positivePixels]),
+});
+
+/** The stock portrait Pixel 10a's compact IME occupied 898 px including suggestions and navigation. */
+const compactPixelInput = Schema.makeFilter<typeof pixelMeasurements.Type>(
+  ({ home, frame, densityDpi, keyboardHeightDp, keyboard, button: [left, top, right, bottom] }) => {
+    const height = frame[3] - frame[1];
+    return home.startsWith(CORE_PACKAGE + "/") && height <= 898 && keyboardHeightDp === height * 160 / densityDpi
+      && keyboard.width <= frame[2] && keyboard.height <= height
+      && left >= 0 && left < right && right <= frame[2] && top >= 0 && top < bottom && bottom <= frame[1];
+  },
+);
+
+/** Recheck the same measured geometry when the release owner imports the device report. */
+export const passedPixelInput = Schema.Struct({
+  ...pixelMeasurements.fields, fingerprint: Schema.String, ok: Schema.Literal(true),
+}).check(compactPixelInput);
 
 /** Runs the compact WebView sheet journey with the same shell access available on signed Pixel user builds. */
 async function checkPublicLauncherInput(adb: AdbClient, outDir: string) {
+  const readBoot = () => adb.shell("cat /proc/sys/kernel/random/boot_id").trim();
+  const boot = readBoot();
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(boot)) throw new Error("Could not identify the Pixel boot");
   const home = parseResolvedActivityComponent(adb.shell("cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME"));
   if (!home?.startsWith(CORE_PACKAGE + "/")) throw new Error("The public monolith Alpha launcher must hold HOME for the compact WebView check");
   adb.shell("input keyevent KEYCODE_WAKEUP");
@@ -2098,18 +2126,17 @@ async function checkPublicLauncherInput(adb: AdbClient, outDir: string) {
       !node.editable && (node.text === prompt || node.contentDesc === prompt));
     promptSubmitted = showsPrompt(await observe(showsPrompt));
   }
-  const report = {
+  const observation = {
     schemaVersion: 1,
     stage: "public-launcher-ask-input",
     home,
+    bootIdSha256: createHash("sha256").update(boot).digest("hex"),
     conversationSheet: true,
     fingerprint: adb.shell("getprop ro.build.fingerprint").trim(),
     ...target,
     promptSubmitted,
-    ok: promptSubmitted && isAlphaKeyboard(target.activeIme) && target.keyboard.theme === 4
-      && (target.keyboard.width ?? 0) > 0 && (target.keyboard.height ?? 0) > 0
-      && target.configuredTheme === 4 && target.contactsNotice === false && Number(target.navigation) === 2,
   };
+  const report = { ...observation, ok: readBoot() === boot && Schema.is(pixelMeasurements.check(compactPixelInput))(observation) };
   writeFileSync(join(outDir, "ask-input-report.json"), JSON.stringify(report, null, 2) + "\n");
   return report;
 }

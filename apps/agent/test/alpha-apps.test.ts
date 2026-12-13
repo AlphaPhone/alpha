@@ -2212,6 +2212,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           options: {
             readonly hosted?: boolean;
             readonly hostScreen?: string;
+            readonly history?: readonly { role: string; content: string }[];
             readonly retryCue?: string;
             readonly otherRoom?: boolean;
             readonly renderer?: boolean;
@@ -2271,7 +2272,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           const run = () => runWithTrajectoryContext({ roomId, messageId: id, secretSwapSession: options.secretSwapSession }, async () => {
             currentNote = controlNote?.(runtime, message);
             const prefix = options.shownPrefix ?? options.secretSwapSession?.substituteText(text) ?? text;
-            const messages = [{
+            const messages = [...(options.history ?? []), {
               role: "user",
               content: `${prefix}\n\nNote from the agent host, not the person:\n${options.hostScreen ?? '- button "Unlisted"\nPress Unlisted'}`,
             }];
@@ -2659,10 +2660,19 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             { role: "button", label: "Calendar" }, { role: "button", label: "Clock" }],
           hostScreen: 'view: home\n- button "Phone, 4 waiting" (disabled)\n- button "Calendar"\n- button "Clock"',
         } as const;
-        const available = await ask("Name the current view and list two things I can interact with here.", homeWithSheet);
+        const availableQuestion = "Name the current view and list two things I can interact with here.";
+        const available = await ask(availableQuestion, homeWithSheet);
         expect(available).toMatchObject({ toolChoice: "none", tools: [] });
         expect(JSON.stringify(available)).toMatch(/Home.*Calendar.*Clock/u);
         expect(JSON.stringify(available)).not.toContain("4 waiting");
+        const driveHome = await ask(availableQuestion, {
+          hosted: true, renderer: true, view: "drive", reading: { layer: "Drive", tab: "Home", text: "Home" },
+          displayed: [{ role: "button", label: "Search in Drive", disabled: true }, { role: "button", label: "Starred" }, { role: "button", label: "Shared" }],
+          hostScreen: 'view: drive\n- button "Search in Drive" (disabled)\n- button "Starred"\n- button "Shared"',
+        });
+        expect(driveHome).toMatchObject({ toolChoice: "none", tools: [] });
+        expect(JSON.stringify(driveHome)).toMatch(/current view is Drive.*section is Home.*Starred.*Shared/u);
+        expect(JSON.stringify(driveHome)).not.toContain("Search in Drive");
         expect(JSON.stringify(await ask("What controls are visible?", homeWithSheet))).toMatch(/Phone, 4 waiting.*disabled/u);
         const retry = await ask(cityQuestion, { ...picker, retryCue: "Note from the agent host, not the person: try again" });
         expect(JSON.stringify(retry)).toEqual(JSON.stringify(readOnly));
@@ -2780,9 +2790,25 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Set the name to Alex", phoneDraft)).toMatchObject(proposal({ type: "screen_fill", label: "Name", value: "Alex" }));
         expect(await ask("Set the name to Alex then send", phoneDraft)).toMatchObject(inference);
         expect(await ask("Type " + phone + " into the phone field", phoneDraft)).toMatchObject(proposal(phoneFill));
-        const masked = await ask(ownerCommand, { ...phoneDraft, hosted: true });
+        const history = [
+          { role: "user", content: "Press Quick add reminder" },
+          { role: "assistant", content: "I am pressing Quick add reminder." },
+        ];
+        const sort = await ask("Press Sort and filter", {
+          hosted: true, history, view: "reminders", displayed: [{ role: "button", label: "Sort and filter" }],
+        });
+        expect(sort).toMatchObject({
+          toolChoice: "required",
+          messages: [{ role: "user", content: expect.stringMatching(/^Press Sort and filter\n/u) }],
+          tools: [{ name: proposalTool.name, parameters: { properties: {
+            operation: { anyOf: [{ properties: { type: { enum: ["screen_press"] }, label: { enum: ["Sort and filter"] } } }] },
+          } } }],
+        });
+        expect(JSON.stringify(sort)).not.toMatch(/Quick add reminder|Unlisted/u);
+        const masked = await ask(ownerCommand, { ...phoneDraft, hosted: true, history });
         expect(masked).toMatchObject(hostedFill("Phone", phoneReference));
         expect(JSON.stringify(masked)).not.toContain(phone);
+        expect(JSON.stringify(masked)).not.toMatch(/Quick add reminder|Unlisted/u);
         expect(await ask(ownerCommand, { ...phoneDraft, shownPrefix: ownerCommand, hosted: true })).toMatchObject({ toolChoice: "auto" });
         for (const invalid of [{ signed: false }, { asReply: true }, { sensitive: true }, { reading: { ...city.reading, revisionOffset: -1 } }]) {
           expect(await ask(typeCity, { ...city, ...invalid, hosted: true })).toMatchObject({ toolChoice: "auto" });
@@ -3106,6 +3132,21 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           view: "reminders", reading: { layer: "reminders-editor-priority", text: "Priority" },
           displayed: [{ role: "button", label: "High" }],
         })).toMatchObject({ text: "[answer] Priority is open in Reminders.", toolCalls: [] });
+        const settings = { view: "settings", displayed: [{ role: "button", label: "Back" }] } as const;
+        for (const [layer, text] of [
+          ["settings-os-account", "Account"],
+          ["settings-os-passwords", "Passwords & autofill"],
+          ["settings-os-provider-keys", "AI engine & API keys"],
+          ["settings-os-updates", "System updates"],
+          ["settings-os-device-privacy", "Device & privacy"],
+        ] as const) {
+          expect(await ask("Which panel is open?", { ...settings, reading: { layer, text } }))
+            .toMatchObject({ text: `[answer] ${text} is open in Settings.`, toolCalls: [] });
+        }
+        expect(await ask("Which panel is open?", {
+          ...settings, reading: { layer: "settings-os-updates", text: "System updates\nPrivate build" },
+        })).toMatchObject({ text: "[answer] The current view is Settings.", toolCalls: [] });
+        expect(JSON.stringify(selections.at(-1)?.messages)).not.toContain("Private build");
         const drive = { view: "drive", displayed: [{ role: "button", label: "Home" }] } as const;
         expect(await ask("Which tab is open?", {
           ...drive, reading: { layer: "Drive", tab: "Files · My Drive", text: "Files · My Drive" },
