@@ -521,6 +521,12 @@ object ClockJsonCodec {
         append('}')
     }
 
+    private fun CJsonValue.Obj.milliseconds(key: String): Long? =
+        (entries[key] as? CJsonValue.Num)?.raw?.toLongOrNull()?.takeIf { it in 0L..MAX_CLOCK_WIRE_MS }
+
+    private fun CJsonValue.Obj.validTime(key: String): Boolean =
+        key !in entries || entries[key] == CJsonValue.Null || milliseconds(key) != null
+
     private fun parseAlarm(obj: CJsonValue.Obj?): ClockRemoteAlarm? {
         if (obj == null) return null
         val id = obj.str("id")?.takeIf { it.isNotBlank() } ?: return null
@@ -528,6 +534,15 @@ object ClockJsonCodec {
             val value = obj.entries[key] ?: return default
             return (value as? CJsonValue.Num)?.raw?.toIntOrNull()?.takeIf { it in range }
         }
+        for (key in listOf("enabled", "vibrate", "missed")) {
+            if (key in obj.entries && obj.bool(key) == null) return null
+        }
+        val enabled = obj.bool("enabled") ?: true
+        val phase = if ("phase" in obj.entries) (obj.str("phase") ?: return null) else "idle"
+        if (phase !in setOf("idle", "ringing", "snoozed") || !enabled && phase != "idle") return null
+        if (!obj.validTime("fireAtMs") || !obj.validTime("snoozeUntilMs")) return null
+        val snooze = obj.milliseconds("snoozeUntilMs")
+        if (phase == "snoozed" && (snooze == null || snooze == 0L)) return null
         return ClockRemoteAlarm(
             id = id,
             hour = field("hour", 0..23) ?: return null,
@@ -539,38 +554,35 @@ object ClockJsonCodec {
                 else -> "radar"
             },
             vibrate = obj.bool("vibrate") ?: true,
-            enabled = obj.bool("enabled") ?: true,
+            enabled = enabled,
             snoozeMinutes = field("snoozeMinutes", 1..60, 10) ?: return null,
-            phase = obj.str("phase")?.lowercase(Locale.ROOT) ?: "idle",
-            fireAtMs = obj.long("fireAtMs"),
-            snoozeUntilMs = obj.long("snoozeUntilMs"),
+            phase = phase,
+            fireAtMs = obj.milliseconds("fireAtMs"),
+            snoozeUntilMs = snooze,
             missed = obj.bool("missed") ?: false,
-            revision = (obj.int("revision") ?: 1).coerceAtLeast(1),
-            updatedAtMs = obj.long("updatedAtMs") ?: 0L,
+            revision = field("revision", 0..Int.MAX_VALUE, 1) ?: return null,
+            updatedAtMs = if ("updatedAtMs" in obj.entries) (obj.milliseconds("updatedAtMs") ?: return null) else 0L,
         )
     }
 
     private fun parseTimer(obj: CJsonValue.Obj?): ClockRemoteTimer? {
         if (obj == null) return null
         val id = obj.str("id")?.takeIf { it.isNotBlank() } ?: return null
-        fun field(key: String): Long? =
-            (obj.entries[key] as? CJsonValue.Num)?.raw?.toLongOrNull()?.takeIf { it in 0L..MAX_CLOCK_WIRE_MS }
-
-        val durationMs = field("durationMs")?.takeIf { it in 1_000L..MAX_TIMER_DURATION_MS } ?: return null
+        val durationMs = obj.milliseconds("durationMs")?.takeIf { it in 1_000L..MAX_TIMER_DURATION_MS } ?: return null
         val status = if ("status" in obj.entries) (obj.str("status") ?: return null).lowercase(Locale.ROOT) else "ready"
         val remaining = when {
-            "remainingMs" in obj.entries -> field("remainingMs") ?: return null
+            "remainingMs" in obj.entries -> obj.milliseconds("remainingMs") ?: return null
             status == "ringing" -> 0L
             else -> durationMs
         }
         for (key in listOf("endAtMs", "startedAtMs", "ringStartedAtMs")) {
-            if (key in obj.entries && obj.entries[key] != CJsonValue.Null && field(key) == null) return null
+            if (!obj.validTime(key)) return null
         }
-        val start = field("startedAtMs")
-        val end = field("endAtMs")
+        val start = obj.milliseconds("startedAtMs")
+        val end = obj.milliseconds("endAtMs")
         when (status) {
             "ready" -> if (remaining != durationMs) return null
-            "running" -> if (remaining == 0L || end != null && (end == 0L || start != null && end < start)) return null
+            "running" -> if (remaining == 0L || end == null || end <= (start ?: 0L)) return null
             "paused" -> if (remaining == 0L) return null
             "ringing" -> if (remaining != 0L) return null
             else -> return null
@@ -583,7 +595,7 @@ object ClockJsonCodec {
             status = status,
             startedAtMs = start,
             endAtMs = end,
-            ringStartedAtMs = field("ringStartedAtMs"),
+            ringStartedAtMs = obj.milliseconds("ringStartedAtMs"),
             revision = (obj.int("revision") ?: 1).coerceAtLeast(1),
             updatedAtMs = obj.long("updatedAtMs") ?: 0L,
         )

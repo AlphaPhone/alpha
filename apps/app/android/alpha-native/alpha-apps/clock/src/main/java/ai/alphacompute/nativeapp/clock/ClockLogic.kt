@@ -819,6 +819,8 @@ class ClockStore(
     private var stopwatchUpdatedAtMs = 0L
     private var stopwatchStartedWallMs: Long? = null
     private var remoteVersion = 0
+    private var checkedNotificationEdit = latestNotificationEdit
+    private var notificationEdit = persistence.loadMeta(META_NOTIFICATION_EDIT)
 
     private val _uiState = MutableStateFlow(loadInitialState(advanceTimersOnOpen))
     val uiState: StateFlow<ClockUiState> = _uiState.asStateFlow()
@@ -905,7 +907,39 @@ class ClockStore(
     private fun ClockUiState.revisionWithCities(cities: List<WorldCityRecord>): Long =
         if (selectedTab == ClockTab.WORLD && worldCities != cities) screenRevision + 1 else screenRevision
 
+    internal fun noteNotificationEdit() {
+        val edit = UUID.randomUUID().toString()
+        persistence.putMeta(META_NOTIFICATION_EDIT, edit)
+        notificationEdit = edit
+    }
+
+    internal fun publishNotificationEdit() {
+        latestNotificationEdit = notificationEdit
+    }
+
+    private fun mergeNotificationEdits() = synchronized(metaLock) {
+        val edit = persistence.loadMeta(META_NOTIFICATION_EDIT) ?: return@synchronized
+        if (notificationEdit == edit) return@synchronized
+        val alarmIds = ClockJsonCodec.decodeStringSet(persistence.loadMeta(META_DIRTY_ALARMS)) - alarmDeletions.history
+        val timerIds = ClockJsonCodec.decodeStringSet(persistence.loadMeta(META_DIRTY_TIMERS)) - timerDeletions.history
+        val alarms = persistence.loadAlarms().filter { it.id in alarmIds }.associateBy { it.id }
+        val timers = persistence.loadTimers().filter {
+            it.id in timerIds && it.status == TimerStatus.IDLE
+        }.associateBy { it.id }
+        dirtyAlarmIds += alarms.keys
+        dirtyTimerIds += timers.keys
+        notificationEdit = edit
+        pendingEdit.set(PendingEdit())
+        _uiState.update { state ->
+            state.copy(
+                alarms = state.alarms.map { alarms[it.id] ?: it },
+                timers = state.timers.map { timers[it.id] ?: it },
+            )
+        }
+    }
+
     fun reloadFromPersistence() {
+        mergeNotificationEdits()
         val fresh = loadInitialState()
         _uiState.update { current ->
             current.copy(
@@ -1676,6 +1710,11 @@ class ClockStore(
     }
 
     fun tick() {
+        val latest = latestNotificationEdit
+        if (checkedNotificationEdit != latest) {
+            mergeNotificationEdits()
+            checkedNotificationEdit = latest
+        }
         val now = wallClockMs()
         if (_uiState.value.alarms.any { it.timedOutAt(now) }) {
             val zone = zoneProvider()
@@ -1811,6 +1850,7 @@ class ClockStore(
                 _uiState.update { it.copy(isSyncing = false, agentLive = client.isLive) }
                 return@withLock false
             }
+            mergeNotificationEdits()
             val restore = remote.isFreshClock && synchronized(metaLock) {
                 syncedAlarmIds.isNotEmpty() || syncedTimerIds.isNotEmpty() || syncedWorldCityIds.isNotEmpty() ||
                     alarmDeletions.history.isNotEmpty() || timerDeletions.history.isNotEmpty() || stopwatchRevision > 0
@@ -1887,11 +1927,14 @@ class ClockStore(
                     snoozes = push.alarms.associate { it.id to persistence.loadMeta(snoozeKey(it.id))?.toLongOrNull() },
                 )
                 val acked = client.syncSnapshot(body)
+                mergeNotificationEdits()
                 if (pendingEdit.get() !== sending) {
                     _uiState.update { it.copy(isSyncing = false) }
                     return@withLock false
                 }
-                if (acked == null || acked.version < push.version || !acked.covers(mergedState)) {
+                if (acked == null || acked.version < push.version || !acked.covers(mergedState) ||
+                    (dirtyStopwatch && acked.stopwatch != push.stopwatch)
+                ) {
                     _uiState.update { it.copy(isSyncing = false, statusBanner = "Clock couldn't confirm the changes. Check sync and try again.") }
                     return@withLock false
                 }
@@ -1920,6 +1963,7 @@ class ClockStore(
         var missingAlarmId: String? = null
         var repair: PendingEdit? = null
         val applied = syncMutex.withLock {
+            mergeNotificationEdits()
             val sending = PendingEdit()
             if (!pendingEdit.compareAndSet(queued, sending)) return@withLock pendingEdit.get() == null
             val snapshot: ClockRemoteSnapshot? = when (event) {
@@ -1952,10 +1996,11 @@ class ClockStore(
                     val (version, wire) = synchronized(metaLock) {
                         (remoteVersion + 1) to buildRemoteStopwatchLocked(sw, now)
                     }
-                    val firstAck = client.syncStopwatch(version, wire)
-                    if (pendingEdit.get() !== sending) return@withLock false
-                    val ackedSw = firstAck?.stopwatch
-                    if (firstAck != null && ackedSw != null && ackedSw.revision > wire.revision) {
+                    val firstAck = client.syncStopwatch(version, wire) ?: return@withLock false
+                    mergeNotificationEdits()
+                    if (pendingEdit.get() !== sending || firstAck.version < version) return@withLock false
+                    val ackedSw = firstAck.stopwatch ?: return@withLock false
+                    if (ackedSw.revision > wire.revision) {
                         val (retryVersion, retryWire) = synchronized(metaLock) {
                             stopwatchRevision = maxOf(stopwatchRevision, ackedSw.revision + 1)
                             stopwatchUpdatedAtMs = now.coerceAtLeast(0L)
@@ -1964,12 +2009,15 @@ class ClockStore(
                             persistSyncMetaLocked()
                             (maxOf(remoteVersion, firstAck.version) + 1) to bumped
                         }
-                        client.syncStopwatch(retryVersion, retryWire) ?: firstAck
+                        client.syncStopwatch(retryVersion, retryWire)?.takeIf {
+                            it.version >= retryVersion && it.stopwatch == retryWire
+                        }
                     } else {
-                        firstAck
+                        firstAck.takeIf { ackedSw == wire }
                     }
                 }
             }
+            mergeNotificationEdits()
             if (snapshot == null || pendingEdit.get() !== sending) return@withLock false
             val worldEvent = event is ClockSyncEvent.AddWorldCity || event is ClockSyncEvent.RemoveWorldCity
             if (!applyRemoteSnapshotLocked(snapshot, clearLocalDirty = false, acknowledged = event.takeUnless { worldEvent })) {
@@ -2116,6 +2164,10 @@ class ClockStore(
                 is ClockSyncEvent.CreateTimer -> acknowledged.timerId !in timerIds
                 is ClockSyncEvent.UpdateTimer -> acknowledged.timerId !in timerIds
                 is ClockSyncEvent.UpsertAlarm -> acknowledged.alarmId !in alarmIds
+                is ClockSyncEvent.SnoozeAlarm -> remote.alarms.none {
+                    it.id == acknowledged.alarmId && it.enabled && it.phase == "snoozed" && (it.snoozeUntilMs ?: 0L) > 0L
+                }
+                is ClockSyncEvent.DismissAlarm -> remote.alarms.none { it.id == acknowledged.alarmId && it.phase == "idle" }
                 is ClockSyncEvent.DeleteTimer -> acknowledged.timerId in timerIds
                 is ClockSyncEvent.DeleteAlarm -> acknowledged.alarmId in alarmIds
                 else -> clearLocalDirty && (!alarmIds.containsAll(dirtyAlarmIds - remoteDeletedAlarms) ||
@@ -2565,10 +2617,13 @@ class ClockStore(
 
     private fun markAlarmDirty(alarmId: String) {
         synchronized(metaLock) {
+            mergeNotificationEdits()
             dirtyAlarmIds.add(alarmId)
-            pendingDeletedAlarmIds.remove(alarmId)
+            if (pendingDeletedAlarmIds.remove(alarmId)) {
+                persistence.putMeta(META_DEL_ALARMS, ClockJsonCodec.encodeStringSet(pendingDeletedAlarmIds))
+            }
             alarmRevisions[alarmId] = (alarmRevisions[alarmId] ?: 0) + 1
-            persistSyncMetaLocked()
+            persistence.putMeta(META_DIRTY_ALARMS, ClockJsonCodec.encodeStringSet(dirtyAlarmIds))
         }
     }
 
@@ -2584,10 +2639,13 @@ class ClockStore(
 
     private fun markTimerDirty(timerId: String) {
         synchronized(metaLock) {
+            mergeNotificationEdits()
             dirtyTimerIds.add(timerId)
-            pendingDeletedTimerIds.remove(timerId)
+            if (pendingDeletedTimerIds.remove(timerId)) {
+                persistence.putMeta(META_DEL_TIMERS, ClockJsonCodec.encodeStringSet(pendingDeletedTimerIds))
+            }
             timerRevisions[timerId] = (timerRevisions[timerId] ?: 0) + 1
-            persistSyncMetaLocked()
+            persistence.putMeta(META_DIRTY_TIMERS, ClockJsonCodec.encodeStringSet(dirtyTimerIds))
         }
     }
 
@@ -2602,6 +2660,7 @@ class ClockStore(
     }
 
     private fun persistSyncMetaLocked() {
+        mergeNotificationEdits()
         persistence.putMeta(META_SYNCED_ALARMS, ClockJsonCodec.encodeStringSet(syncedAlarmIds))
         persistence.putMeta(META_SYNCED_TIMERS, ClockJsonCodec.encodeStringSet(syncedTimerIds))
         persistence.putMeta(META_SYNCED_WORLD, ClockJsonCodec.encodeStringSet(syncedWorldCityIds))
@@ -2634,6 +2693,8 @@ class ClockStore(
         private const val META_STOPWATCH_STATE = "clock_stopwatch_state"
         private const val META_REMOTE_VERSION = "clock_remote_version"
         private const val META_SELECTED_TAB = "clock_selected_tab"
+        private const val META_NOTIFICATION_EDIT = "clock_notification_edit"
+        @Volatile private var latestNotificationEdit: String? = null
     }
 }
 

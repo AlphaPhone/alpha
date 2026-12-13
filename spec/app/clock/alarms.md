@@ -220,6 +220,12 @@ pure def stepUndoRestoresDeleted(before: Alarms, via: str, after: Alarms): bool 
 > snooze for its configured duration, disable a one-off alarm on dismiss while
 > advancing a repeating alarm, and surface missed alarms cleanly.
 
+A notification acts only on the named occurrence in the active owner's
+Clock. Snooze or Dismiss saves that decision and the pending sync together
+before stopping the alert. If saving fails, the alert stays available.
+An open Clock picks up the decision even offline, keeps an unfinished
+edit and ignores an older reply for the previous occurrence.
+
 ### An enabled alarm rings only once its scheduled or snoozed time has come
 
 ```quint
@@ -358,7 +364,11 @@ pure def rezone(s: Alarms, id: int, fireAt: int, now: int): Alarms =
 ### Syncing from the resident agent admits only valid, unique, bounded alarm lists
 
 The phone waits to replace its alarm list from the resident agent while a
-deletion is held for Undo.
+deletion is held for Undo. A malformed live alarm invalidates the
+snapshot. Neither a read nor a write receipt may replace the owner's
+schedule or clear a pending edit with such a snapshot. When an older
+installation has no sync metadata, matching its saved alarms by their
+original IDs keeps their scheduled times on the first sync.
 
 ```quint
 pure def canApplySync(s: Alarms, synced: List[Alarm], nextIssued: int): bool =
