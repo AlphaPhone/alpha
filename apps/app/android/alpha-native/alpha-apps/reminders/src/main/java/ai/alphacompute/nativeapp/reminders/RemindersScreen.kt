@@ -288,7 +288,7 @@ internal fun RemindersScreen(
     onDeleteList: (String, ListDeleteMode) -> Unit,
     onClearCompleted: () -> Unit,
     onClearNotice: () -> Unit,
-    sourceSelector: @Composable () -> Unit = {},
+    sourceSelector: @Composable (cover: @Composable () -> Unit) -> Unit = {},
     reportControl: (String, LayoutCoordinates, () -> Boolean) -> Unit,
     reportRow: (ReminderRow, LayoutCoordinates, () -> Boolean) -> Unit,
     onEditorViewportPlaced: (LayoutCoordinates) -> Unit,
@@ -385,7 +385,6 @@ internal fun RemindersScreen(
             .statusBarsPadding(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            if (!drilledIn && !searching) sourceSelector()
             val showDrilledHeader = drilledIn && !searching
             if (showDrilledHeader) {
                 RemindersTopHeader(
@@ -425,6 +424,9 @@ internal fun RemindersScreen(
                         onControlPlaced = onControlPlaced,
                         modifier = Modifier.weight(1f),
                     )
+                    if (!drilledIn && !searching) {
+                        sourceSelector { TrackRemindersCover(RemindersCover.OWNER, onCoverChanged) }
+                    }
                     IconButton(
                         onClick = onOpenNewEditor,
                         modifier = Modifier.onRemindersControlPlaced(REMINDERS_NEW_LABEL, onControlPlaced).size(44.dp),

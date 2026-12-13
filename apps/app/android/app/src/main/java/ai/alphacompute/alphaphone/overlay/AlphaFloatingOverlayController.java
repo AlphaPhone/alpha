@@ -36,6 +36,7 @@ import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.Region;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -743,6 +744,8 @@ public final class AlphaFloatingOverlayController implements
     private ImageButton attachButton;
     private LinearLayout sheetVoiceBar;
     private AlphaDockWaveformView sheetVoiceWaveform;
+    private TextView sheetVoiceLabel;
+    private boolean voiceConnecting;
     private ImageButton sheetVoiceMuteButton;
     private ImageButton sheetVoicePauseButton;
     private ImageButton sheetVoiceStopButton;
@@ -836,6 +839,8 @@ public final class AlphaFloatingOverlayController implements
     private boolean systemOverlayHidden;
     private boolean recentsSystemUiHidden;
     private boolean envSystemOverlayHidden;
+    private AlphaAccessibilityService.VolumeRail volumeRail;
+    private Region sheetTouchRegion;
     private boolean envHideAnimating;
     private boolean externalImeVisible;
     private boolean bottomInteractiveControls;
@@ -1123,7 +1128,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void startInPlaceDockVoice() {
-        if (isDeviceLocked() || isSensitiveHidden()) return;
+        if (isDeviceLocked() || isSensitiveHidden() || externalImeVisible) return;
         cancelPendingPlacementSettle();
         dockStowed = false;
         cancelDockAnchorTransition();
@@ -1812,6 +1817,7 @@ public final class AlphaFloatingOverlayController implements
             boolean replace = fresh || (named && !conversation.equals(chatClient.activeConversationId()));
             if (generation != interactionGeneration.get() || isDeviceLocked() || isSensitiveHidden()
                 || !AlphaFloatingOverlayService.isForegroundPrimaryUser(appContext) || !current.getAsBoolean()
+                || (mode != Mode.SHEET && externalImeVisible)
                 || (fresh && named) || (replace && composerBusy()) || chatClient.isVoiceActivityActive()) {
                 AlphaVoiceContinuation.decline(finalWords);
                 return;
@@ -1896,7 +1902,8 @@ public final class AlphaFloatingOverlayController implements
 
     private boolean isSheetTalkVoiceActive() {
         boolean talkSpeaking = voiceSpeaking && readingAloudMessageId.isEmpty();
-        return voiceListening || voicePaused || voiceTranscribing || talkSpeaking;
+        return voiceListening || voicePaused || voiceTranscribing || talkSpeaking
+            || (turnInFlight && chatClient.isSpokenTurnPending());
     }
 
     private boolean isVoiceSessionActive() {
@@ -2009,6 +2016,7 @@ public final class AlphaFloatingOverlayController implements
             envSystemOverlayHidden = false;
             systemOverlayHidden = false;
             externalImeVisible = false;
+            volumeRail = null;
             if (activeWindowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY) {
                 detachForHostChange();
             }
@@ -2450,17 +2458,28 @@ public final class AlphaFloatingOverlayController implements
             .start();
     }
 
+    public void onOverlayEnvironmentChanged(boolean systemHidden, boolean imeVisible, boolean bottomControls) {
+        onOverlayEnvironmentChanged(systemHidden, imeVisible, bottomControls, null);
+    }
+
     @Override public void onOverlayEnvironmentChanged(
         boolean nextSystemOverlayHidden,
         boolean nextExternalImeVisible,
-        boolean nextBottomInteractiveControls
+        boolean nextBottomInteractiveControls,
+        AlphaAccessibilityService.VolumeRail nextRail
     ) {
+        if (nextExternalImeVisible && Looper.myLooper() == Looper.getMainLooper() && mode != Mode.SHEET) {
+            chatClient.retireVoiceCapture();
+        }
         mainHandler.post(() -> {
+            boolean railChanged = !java.util.Objects.equals(volumeRail, nextRail);
+            volumeRail = nextRail;
             boolean bottomChanged = bottomInteractiveControls != nextBottomInteractiveControls;
             bottomInteractiveControls = nextBottomInteractiveControls;
             if (nextSystemOverlayHidden && mode == Mode.SHEET) {
                 collapseSheet();
             }
+            if (nextExternalImeVisible && mode != Mode.SHEET) chatClient.retireVoiceCapture();
             boolean currentlyHiddenByEnv = systemOverlayHidden || (externalImeVisible && mode != Mode.SHEET);
             boolean wantHiddenByEnv = nextSystemOverlayHidden || (nextExternalImeVisible && mode != Mode.SHEET);
             if (wantHiddenByEnv) {
@@ -2485,6 +2504,7 @@ public final class AlphaFloatingOverlayController implements
                 recentsSystemUiHidden = false;
                 systemOverlayHidden = false;
                 externalImeVisible = false;
+                if (railChanged && mode == Mode.SHEET) updateWindowParamsForCurrentMode();
                 if (bottomChanged && mode != Mode.SHEET) {
                     if (rootView != null && rootView.isLaidOut() && rootView.getVisibility() == View.VISIBLE
                         && !AlphaOverlayMotion.isReducedMotion(appContext)) {
@@ -3437,9 +3457,14 @@ public final class AlphaFloatingOverlayController implements
 
     @Override public void onVoiceState(boolean listening, String statusText) {
         runOnMain(() -> {
+            if (listening && mode != Mode.SHEET && externalImeVisible) {
+                chatClient.retireVoiceCapture();
+                return;
+            }
             voiceListening = listening;
             String normalizedStatus = statusText == null ? "" : statusText.trim();
             String lowerStatus = normalizedStatus.toLowerCase(Locale.ROOT);
+            voiceConnecting = listening && (lowerStatus.startsWith("starting") || lowerStatus.startsWith("connecting"));
             voiceTranscribing = !listening && lowerStatus.contains("transcrib");
             if (listening) {
                 voicePaused = false;
@@ -3450,7 +3475,7 @@ public final class AlphaFloatingOverlayController implements
             } else if (!normalizedStatus.isEmpty()) {
                 voicePaused = false;
             }
-            if (!listening && !voiceTranscribing && !voicePaused) {
+            if (!listening || voiceConnecting) {
                 voicePartialText = "";
                 clearVoiceInterimBubble();
             }
@@ -3519,9 +3544,10 @@ public final class AlphaFloatingOverlayController implements
     }
 
     @Override public void onVoicePartialTranscript(String partial) {
-        postForInteraction(() -> {
+        runOnMain(() -> {
+            if (!voiceListening || voiceConnecting || voicePaused || voiceTranscribing || isSensitiveHidden() || keyguardHidden) return;
             voicePartialText = partial == null ? "" : partial.trim();
-            if (mode == Mode.SHEET && voiceListening) {
+            if (mode == Mode.SHEET) {
                 updateVoiceInterimBubble(voicePartialText);
             } else if (mode != Mode.SHEET) {
                 updatePillAppearance();
@@ -3803,6 +3829,7 @@ public final class AlphaFloatingOverlayController implements
             rootView = built;
             layoutParams = params;
             sheetWindowRoot = sheetHost;
+            sheetTouchRegion = null;
             sheetLayoutParams = null;
             sheetWindowAttached = false;
             mode = initialMode;
@@ -3869,6 +3896,7 @@ public final class AlphaFloatingOverlayController implements
         host.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             int newH = bottom - top;
             int oldH = oldBottom - oldTop;
+            if (v == sheetWindowRoot && mode == Mode.SHEET) syncVolumeRegion();
             if (v == sheetWindowRoot && newH > 0 && newH != oldH && mode == Mode.SHEET && sheetCard != null && !sheetDragging && !sheetDismissing) {
                 syncSettledSheetGeometry(computeSheetBounds());
             }
@@ -4020,6 +4048,7 @@ public final class AlphaFloatingOverlayController implements
         attachButton = null;
         sheetVoiceBar = null;
         sheetVoiceWaveform = null;
+        sheetVoiceLabel = null;
         sheetVoiceMuteButton = null;
         sheetVoicePauseButton = null;
         sheetVoiceStopButton = null;
@@ -4172,7 +4201,7 @@ public final class AlphaFloatingOverlayController implements
             if (voiceSpeaking) {
                 chatClient.interruptSpeechAndListen();
             } else if (voiceListening) {
-                if (!chatClient.finishAmbientRecording()) chatClient.toggleVoiceInput();
+                chatClient.finishCurrentRecording();
             }
         });
         LinearLayout.LayoutParams waveLp = new LinearLayout.LayoutParams(dp(72), dp(28));
@@ -6130,15 +6159,28 @@ public final class AlphaFloatingOverlayController implements
         waveform.setId(R.id.alpha_overlay_voice_waveform);
         waveform.setPreferredBarCount(35);
         waveform.setBarColor(activePalette.alphaBlue());
+        waveform.setForegroundGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         waveform.setOnClickListener(view -> {
-            if (voiceSpeaking) {
-                chatClient.interruptSpeechAndListen();
-            }
+            if (view != sheetVoiceWaveform || mode != Mode.SHEET || !view.isEnabled() || !shownOnSheet(view)
+                || sheetDismissing || keyguardHidden || isDeviceLocked() || isSensitiveHidden()) return;
+            if (voiceSpeaking) chatClient.interruptSpeechAndListen();
+            else if (voiceListening && !voicePaused && !voiceTranscribing) chatClient.finishCurrentRecording();
         });
-        LinearLayout.LayoutParams waveLp = new LinearLayout.LayoutParams(0, dp(28), 1f);
+        FrameLayout activity = new FrameLayout(ctx);
+        activity.addView(waveform, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+        TextView phase = new TextView(ctx);
+        phase.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        phase.setSingleLine();
+        phase.setEllipsize(TextUtils.TruncateAt.END);
+        phase.setGravity(Gravity.CENTER);
+        phase.setIncludeFontPadding(false);
+        phase.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        activity.addView(phase, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(22), Gravity.TOP));
+        LinearLayout.LayoutParams waveLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
         waveLp.setMarginEnd(dp(10));
-        bar.addView(waveform, waveLp);
+        bar.addView(activity, waveLp);
         sheetVoiceWaveform = waveform;
+        sheetVoiceLabel = phase;
 
         ImageButton muteBtn = createDockIconButton(
             ctx,
@@ -7158,6 +7200,43 @@ public final class AlphaFloatingOverlayController implements
             voicePaused || !enabled ? activePalette.voicePaused() : activePalette.ink()));
     }
 
+    private String voicePhaseLabel() {
+        if (voiceSpeaking) return "Speaking";
+        if (voicePaused) return "Muted";
+        if (voiceListening) return voiceConnecting ? "Connecting" : "Listening";
+        if (voiceTranscribing) return "Transcribing";
+        if (turnInFlight) return "Thinking";
+        return "";
+    }
+
+    private void configureVoiceWaveform(AlphaDockWaveformView waveform, boolean visible) {
+        boolean interrupt = visible && voiceSpeaking;
+        boolean finish = visible && voiceListening && !voiceConnecting && !voicePaused && !voiceTranscribing && !interrupt;
+        String action = interrupt ? "Interrupt reply and listen" : finish ? "Finish speaking and send" : null;
+        waveform.setContentDescription(action);
+        waveform.setTooltipText(action);
+        waveform.setEnabled(action != null);
+        waveform.setClickable(action != null);
+        int inset = finish ? dp(30) : 0;
+        waveform.setPaddingRelative(0, dp(22), inset, dp(4));
+        if (sheetVoiceLabel != null) {
+            sheetVoiceLabel.setTextColor(activePalette.ink());
+            sheetVoiceLabel.setPaddingRelative(0, 0, inset, 0);
+            String label = visible ? voicePhaseLabel() : "";
+            if (!TextUtils.equals(sheetVoiceLabel.getText(), label)) sheetVoiceLabel.setText(label);
+        }
+        if (finish) {
+            Drawable arrow = waveform.getForeground();
+            if (arrow == null) {
+                arrow = waveform.getContext().getDrawable(R.drawable.ic_alpha_lucide_arrow_up).mutate();
+                waveform.setForeground(arrow);
+            }
+            arrow.setTint(activePalette.accent());
+        } else {
+            waveform.setForeground(null);
+        }
+    }
+
     private void updateSheetComposerMode() {
         if (composerBar == null || sheetVoiceBar == null) return;
         boolean showVoice = mode == Mode.SHEET && isSheetTalkVoiceActive();
@@ -7167,10 +7246,11 @@ public final class AlphaFloatingOverlayController implements
             closeAttachMediaSheet();
         }
         if (sheetVoiceWaveform != null) {
+            configureVoiceWaveform(sheetVoiceWaveform, showVoice);
             if (!showVoice) {
                 sheetVoiceWaveform.setPhase(AlphaDockWaveformView.Phase.IDLE);
             } else if (voiceListening) {
-                sheetVoiceWaveform.setBarColor(activePalette.alphaBlue());
+                sheetVoiceWaveform.setBarColor(activePalette.accent());
                 sheetVoiceWaveform.setPhase(AlphaDockWaveformView.Phase.LISTENING);
             } else if (voicePaused) {
                 sheetVoiceWaveform.setBarColor(activePalette.voicePaused());
@@ -7181,7 +7261,7 @@ public final class AlphaFloatingOverlayController implements
                     ? AlphaDockWaveformView.Phase.TRANSCRIBING
                     : AlphaDockWaveformView.Phase.THINKING);
             } else if (voiceSpeaking) {
-                sheetVoiceWaveform.setBarColor(activePalette.voiceSpeaking());
+                sheetVoiceWaveform.setBarColor(activePalette.isDark() ? activePalette.accent() : activePalette.voiceSpeaking());
                 sheetVoiceWaveform.setPhase(AlphaDockWaveformView.Phase.SPEAKING);
             } else {
                 sheetVoiceWaveform.setPhase(AlphaDockWaveformView.Phase.IDLE);
@@ -8889,6 +8969,8 @@ public final class AlphaFloatingOverlayController implements
         int targetHeightPx = activePlacement.cameraBubble()
             ? dp(48)
             : (activePlacement.wideBar() ? dp(AlphaIpcContract.DOCK_BAR_HEIGHT_DP) : dp(54));
+        pillLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP,
+            voiceListening || voicePaused || voiceSpeaking || voiceTranscribing ? 12f : 15f);
         pillContainer.setContentDescription(null);
         pillContainer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         boolean cameraBubble = activePlacement.cameraBubble();
@@ -9023,18 +9105,20 @@ public final class AlphaFloatingOverlayController implements
             }
             if (pillContentRow != null) pillContentRow.setVisibility(View.VISIBLE);
             pillLabel.setShimmerActive(false, false);
-            pillLabel.setVisibility(View.GONE);
+            pillLabel.setText(voicePhaseLabel());
+            pillLabel.setTextColor(activePalette.ink());
+            pillLabel.setVisibility(View.VISIBLE);
             pillActiveDot.setVisibility(View.GONE);
             if (pillWaveform != null) {
-                pillWaveform.setPreferredBarCount(35);
+                pillWaveform.setPreferredBarCount(18);
                 if (voiceListening) {
-                    pillWaveform.setBarColor(activePalette.alphaBlue());
+                    pillWaveform.setBarColor(activePalette.accent());
                     pillWaveform.setPhase(AlphaDockWaveformView.Phase.LISTENING);
                 } else if (voicePaused) {
                     pillWaveform.setBarColor(activePalette.voicePaused());
                     pillWaveform.setPhase(AlphaDockWaveformView.Phase.PAUSED);
                 } else {
-                    pillWaveform.setBarColor(activePalette.voiceSpeaking());
+                    pillWaveform.setBarColor(activePalette.isDark() ? activePalette.accent() : activePalette.voiceSpeaking());
                     pillWaveform.setPhase(AlphaDockWaveformView.Phase.SPEAKING);
                 }
                 pillWaveform.setVisibility(View.VISIBLE);
@@ -10015,11 +10099,43 @@ public final class AlphaFloatingOverlayController implements
         };
     }
 
+    static Region sheetTouches(int width, int height, Region slider) {
+        Region touches = new Region(0, 0, width, height);
+        touches.op(slider, Region.Op.DIFFERENCE);
+        return touches;
+    }
+
+    private void syncVolumeRegion() {
+        if (Build.VERSION.SDK_INT < 33 || sheetWindowRoot == null) return;
+        var host = sheetWindowRoot;
+        var rail = activeWindowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+            && externalScreenReveal == null && !isWindowHiddenPassThrough() ? volumeRail : null;
+        if (rail == null && sheetTouchRegion == null) return;
+        var surface = host.getRootSurfaceControl();
+        int width = host.getWidth();
+        int height = host.getHeight();
+        if (surface == null || width <= 0 || height <= 0) return;
+        int[] origin = new int[2];
+        host.getLocationOnScreen(origin);
+        Region slider = rail == null ? null : rail.localRegion(origin[0], origin[1], width, height);
+        Region next = slider == null || slider.isEmpty() ? null : sheetTouches(width, height, slider);
+        if (java.util.Objects.equals(next, sheetTouchRegion)) return;
+        surface.setTouchableRegion(next);
+        sheetTouchRegion = next;
+        int left = next != null && rail.left() ? slider.getBounds().right : 0;
+        int right = next != null && !rail.left() ? width - slider.getBounds().left : 0;
+        host.setPadding(left, 0, right, 0);
+    }
+
     private boolean configureSheetWindow(boolean showKeyboard, boolean revealingExternal, boolean hidden) {
         int size = revealingExternal ? 1 : ViewGroup.LayoutParams.MATCH_PARENT;
-        int gravity = revealingExternal ? Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL : Gravity.FILL;
+        var rail = !hidden && activeWindowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY ? volumeRail : null;
+        boolean narrow = rail != null && Build.VERSION.SDK_INT < 33;
+        int width = narrow ? rail.availableWidth() : size;
+        int gravity = revealingExternal ? Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL : !narrow ? Gravity.FILL
+            : Gravity.FILL_VERTICAL | (rail.left() ? Gravity.RIGHT : Gravity.LEFT);
         int flags = revealingExternal ? 0 : WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-            | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+            | (rail == null ? WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH : WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
         if (screenFocusYield != null || hidden) flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
         if (hidden) flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
         int softInputMode = revealingExternal ? WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
@@ -10027,16 +10143,16 @@ public final class AlphaFloatingOverlayController implements
                 | (screenFocusYield != null ? WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
                     : showKeyboard ? WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE : WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED);
         if (sheetLayoutParams == null) {
-            sheetLayoutParams = new WindowManager.LayoutParams(size, size, activeWindowType, flags, PixelFormat.TRANSLUCENT);
+            sheetLayoutParams = new WindowManager.LayoutParams(width, size, activeWindowType, flags, PixelFormat.TRANSLUCENT);
             if (Build.VERSION.SDK_INT >= 30) sheetLayoutParams.setFitInsetsTypes(0);
             sheetLayoutParams.setTitle("AskAlphaOverlaySheet");
-        } else if (!retrySheetLayout && sheetLayoutParams.width == size && sheetLayoutParams.height == size
+        } else if (!retrySheetLayout && sheetLayoutParams.width == width && sheetLayoutParams.height == size
             && sheetLayoutParams.gravity == gravity && sheetLayoutParams.x == 0 && sheetLayoutParams.y == 0
             && sheetLayoutParams.flags == flags && sheetLayoutParams.softInputMode == softInputMode
             && sheetLayoutParams.windowAnimations == 0) {
             return false;
         }
-        sheetLayoutParams.width = size;
+        sheetLayoutParams.width = width;
         sheetLayoutParams.height = size;
         sheetLayoutParams.gravity = gravity;
         sheetLayoutParams.x = 0;
@@ -10141,6 +10257,8 @@ public final class AlphaFloatingOverlayController implements
             }
         }
         sheetWindowAttached = false;
+        sheetTouchRegion = null;
+        if (sheetWindowRoot != null) sheetWindowRoot.setPadding(0, 0, 0, 0);
         if (rootView != null && mode != Mode.SHEET && rootView.isAttachedToWindow()) {
             ViewCompat.requestApplyInsets(rootView);
         }
@@ -10261,6 +10379,7 @@ public final class AlphaFloatingOverlayController implements
                             }
                         }
                     }
+                    syncVolumeRegion();
                     retrySheetLayout = false;
                 } catch (RuntimeException failed) {
                     retrySheetLayout = true;

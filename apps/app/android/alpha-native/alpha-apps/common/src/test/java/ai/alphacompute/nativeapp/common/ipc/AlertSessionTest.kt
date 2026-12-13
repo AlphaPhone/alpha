@@ -37,6 +37,21 @@ class AlertSessionTest {
     }
 
     @Test
+    fun sourceMenuKeepsDeviceAndVerifiedAccountSeparateAndHidesStaleChoices() {
+        val owner = requireNotNull(AlertSession.read("""{"alertOwnerScope":"$a"}""", null))
+        val other = requireNotNull(AlertSession.read("""{"alertOwnerScope":"$b"}""", null))
+        assertTrue(alertSourceOptions(null, null).isEmpty())
+        assertTrue(alertSourceOptions(owner, null).isEmpty())
+        assertTrue(alertSourceOptions(owner, other).isEmpty())
+        for (selected in listOf(null, owner)) {
+            val choices = alertSourceOptions(selected, owner)
+            assertEquals(listOf("This device", "Alpha"), choices.map { it.first })
+            assertNull(choices.first().second)
+            assertSame(owner, choices.last().second)
+        }
+    }
+
+    @Test
     fun sameAlarmIdNeverReusesDeviceOrOtherOwnerStorage() {
         val ids = listOf(null, a, b).map { AlertAddress(it, "alarm:/x #1") }
         assertEquals(3, ids.map { it.wireId }.distinct().size)

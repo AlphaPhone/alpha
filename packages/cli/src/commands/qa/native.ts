@@ -978,6 +978,8 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     return owner.attrs.includes('enabled="true"') ? true : owner.attrs.includes('enabled="false"') ? false : undefined;
   };
   const disabled = (label: string) => buttonEnabled(label) === false;
+  const deviceAlerts = controls.some(({ description }) => description === "Alert source, This device")
+    && buttonEnabled("Alert source, This device") === true && !has("Alert source, Alpha");
   const dialReadout = (expected: string) => {
     const displays = controls.filter(({ attrs }) => attrs.includes('class="android.widget.HorizontalScrollView"'));
     return displays.length === 1 && displays[0]?.text === expected;
@@ -1025,7 +1027,7 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
   const rowHeight = Math.max(0, ...folderRows.map((row) => row.height));
   const visibleFolders = folderRows.filter((row) => row.clear && row.height === rowHeight).map((row) => row.position);
   const overlapsFolder = folderRows.some((row) => row.behindBar);
-  return { visibleFolders, overlapsFolder, aboveDock, contactViewport, labels, has, selected, disabled, buttonEnabled, dialReadout, exposes, button, field, fields, review, dates,
+  return { visibleFolders, overlapsFolder, aboveDock, contactViewport, labels, has, selected, disabled, buttonEnabled, deviceAlerts, dialReadout, exposes, button, field, fields, review, dates,
     selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
 }
 
@@ -1335,7 +1337,7 @@ const blankBrowser: Matches = ({ has, field }) => field?.text === "" && field.de
   && has("Menu") && !has("Back to page") && !has("Close menu");
 const addressDraft = (value: string): Matches => ({ has, field }) => field?.text === value && (field.description === "Address" || has("Address"))
   && has("Cancel editing") && has("Clear address") === (value !== "") && !has("Back to page");
-const reminderOverview: Matches = ({ field, has, labels }) => field?.text === "" && has("This device") && has("New reminder")
+const reminderOverview: Matches = ({ field, has, labels, deviceAlerts }) => field?.text === "" && deviceAlerts && has("New reminder")
   && has("Today") && has("Scheduled") && has("All") && has("Reminders") && labels.filter((label) => label === "17").length === 2;
 const reminderMatches: Matches = ({ field, has }) => field?.text === "Orchid" && has("Clear") && has("17 matches")
   && has("Orchid bench 01") && has("Orchid bench 02") && has("Scratch note 02") && !has("Save");

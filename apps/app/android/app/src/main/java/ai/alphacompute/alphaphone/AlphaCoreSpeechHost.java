@@ -199,6 +199,7 @@ public final class AlphaCoreSpeechHost implements AutoCloseable {
         private final Context appContext;
         private final BiConsumer<String, JSONObject> events;
         private final Consumer<Boolean> screen;
+        private final boolean overlay;
 
         HeadlessLocalSpeech(Context appContext, BiConsumer<String, JSONObject> events, Consumer<Boolean> screen, Storage storage) {
             this(appContext, events, screen, storage, "");
@@ -209,6 +210,12 @@ public final class AlphaCoreSpeechHost implements AutoCloseable {
             this.appContext = appContext;
             this.events = events;
             this.screen = screen;
+            this.overlay = storage == Storage.OVERLAY;
+        }
+
+        @Override protected ResidentRoute residentRoute(String ownerId) {
+            if (!overlay) return super.residentRoute(ownerId);
+            return () -> AlphaTalkTransport.openOverlay(appContext, ownerId);
         }
 
         @PluginMethod public void discardRecording(PluginCall call) {
