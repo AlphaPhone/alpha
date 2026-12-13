@@ -871,7 +871,30 @@ build, with the test mocks on, offers to reset it: the slot is removed only
 while it still holds exactly what was read when the owner confirmed, and
 any write since leaves it.
 
+Before the editor starts, the phone checks the saved record against its
+owner's form. If the record says the draft was kept but the stored fields
+are malformed, there are no readable edits to offer back. The phone keeps
+the damaged bytes, explains the problem, and treats an interrupted write
+with the same care as on any restart. A temporary failure to read the
+store does not establish that the fields were malformed. A later slot
+check cannot close a form or take away a restore offer.
+
 ```quint
+type StoredEditor = { record: Editor, malformed: bool }
+
+pure def checkedRecord(stored: StoredEditor): Editor =
+  val s = stored.record
+  val cold = restart(s)
+  if (s.kept and stored.malformed) { ...withoutForm(cold.write, cold), unreadable: true } else s
+
+pure def lawOnlyDamagedRecordsLoseTheirOffer(s: Editor, malformed: bool): bool =
+  val read = checkedRecord({ record: s, malformed: malformed })
+  val cold = restart(s)
+  if (not(s.kept and malformed)) read.form == s.form and read.kept == s.kept and read.owner == s.owner
+    and read.draft == s.draft and read.banner == s.banner and read.write == s.write and read.unreadable == s.unreadable
+  else read.unreadable and read.form == NoForm and read.owner == s.owner and read.write == cold.write
+    and read.unknownCreate == cold.unknownCreate and read.latched.subseteq(cold.latched) and cold.latched.subseteq(read.latched)
+
 pure def canSlotUnreadable(s: Editor): bool = s.form == NoForm and not(s.unreadable)
 
 pure def slotUnreadable(s: Editor): Editor = { ...s, unreadable: true }
@@ -899,6 +922,12 @@ pure def sometimesAFormOverAnUnreadableSlot(s: Editor): bool = s.unreadable and 
 The shell keeps each owner's draft in that owner's own slot, so the edits
 are offered back when that owner signs in again. A write in flight ends
 first.
+
+The phone verifies the owner index before using a slot. A missing index
+does not make an existing draft or hidden calendar list available for
+reassignment. When the index is unreadable or the phone cannot confirm a
+new assignment, the editor reports the slot as unreadable. It cannot open,
+replace or reset a saved draft during that visit.
 
 ```quint
 pure def canOwnerChanged(s: Editor, owner: int): bool = owner != s.owner and owner >= 0 and not(inFlight(s))
