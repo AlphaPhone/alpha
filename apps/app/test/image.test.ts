@@ -521,6 +521,18 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       ].join("\n"), out, pilotTargets]);
       return run("pilot-input-check", "--target-files", pilotTargets, "--aapt2", tools.aapt2);
     };
+    const keyboardOverride = "product/overlay/LightKeyboard.apk";
+    resourceApk(keyboardOverride, overlay("light", "com.android.inputmethod.latin", 99), { "integer/config_default_keyboard_theme": "3" });
+    const lightTheme = { ok: false, problems: [expect.stringContaining("config_default_keyboard_theme is 3")] };
+    const overriddenPilot = await checkPilot();
+    rmSync(join(out, keyboardOverride));
+    expect(await run("sign-input-check", "--target-files", pilotTargets)).toMatchObject(lightTheme);
+    expect(overriddenPilot).toMatchObject(lightTheme);
+    gestureMode("0");
+    const threeButtons = { ok: false, problems: [expect.stringContaining("must select Android navigation mode 2")] };
+    expect(await checkPilot()).toMatchObject(threeButtons);
+    expect(await run("sign-input-check", "--target-files", pilotTargets)).toMatchObject(threeButtons);
+    gestureMode("2");
     const admittedPilot = await checkPilot();
     expect(admittedPilot, admittedPilot.ok ? undefined : admittedPilot.said).toMatchObject({ ok: true, value: { verified: true } });
     pilotUpdater(true, 37);
