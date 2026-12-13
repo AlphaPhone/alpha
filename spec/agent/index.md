@@ -132,6 +132,18 @@ later activity may receive the same Android service, but it starts a
 new binding. A temporary service disconnect leaves Android free to
 reconnect the current binding.
 
+A failed binding can retry after 500, 1,500 and 4,500 milliseconds.
+Once those attempts run out, the owner can choose **Reconnect** in
+the visible, unlocked chat. This only restores the connection. It
+cannot replay a message, voice request or approval.
+
+Core shares a single outstanding wake check across status queries,
+subscriptions and requests that find the resident unavailable. A
+failed check frees the next attempt. A refused runtime inventory
+waits for an explicit restart, a changed owner or a replacement
+runtime. Temporary verification I/O failures use the same bounded
+restart delays as other recoverable starts.
+
 ```quint
 pure def overlayBindingCurrent(wanted: bool, active: int, callback: int): bool =
   wanted and active > 0 and callback == active

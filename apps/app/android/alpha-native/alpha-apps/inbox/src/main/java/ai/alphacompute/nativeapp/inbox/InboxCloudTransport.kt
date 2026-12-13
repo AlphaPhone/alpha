@@ -62,26 +62,28 @@ data class CloudResponseFrame(
     val isSuccess: Boolean
         get() = errorCode == null && status in 200..299
 
-    private fun refusal(field: String): String? {
-        if (status !in 400..599) return null
+    private fun envelopeField(field: String): String? {
         val envelope = MailJsonParser.parse(bodyJson) as? MailJson.Obj ?: return null
         return (envelope.map[field] as? MailJson.Str)?.value
     }
 
     val isReauthError: Boolean
         get() {
-            if (isSuccess) return false
-            return status == 401 || status == 403 ||
-                errorCode in setOf("sign-in-required", "mail-lease-upgrade-required", "reauth-required",
-                    "google_reauth_required", "reauth_required") || refusal("error") == "google_reauth_required"
+            if (status == 401 || status == 403 ||
+                errorCode == "sign-in-required" || errorCode == "mail-lease-upgrade-required" ||
+                errorCode?.contains("reauth", ignoreCase = true) == true
+            ) return true
+            // An error envelope can have a successful transport status. A quoted error in an email is just text.
+            val denied = "google_reauth_required"
+            return bodyJson.contains(denied, ignoreCase = true) &&
+                envelopeField("error").equals(denied, ignoreCase = true)
         }
 
     internal fun labelFailure(): CloudCallResult<Nothing>? = when {
-        isSuccess -> null
         status == 0 && errorCode == "reauth-required" && bodyJson.isBlank() ->
             CloudCallResult.Failed("Sign in to Alpha to change mail.")
-        status == 403 && errorCode == null && refusal("error") == "access_denied" &&
-            refusal("reason") == "capability_missing" ->
+        status == 403 && errorCode == null && envelopeField("error") == "access_denied" &&
+            envelopeField("reason") == "capability_missing" ->
             CloudCallResult.Failed("This account cannot change mail.")
         isReauthError -> CloudCallResult.ReauthRequired
         else -> null

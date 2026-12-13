@@ -167,6 +167,7 @@ fun AssistSheetScreen(
     modifier: Modifier = Modifier,
     editorVisit: Any? = null,
     onReconnect: (() -> Unit)? = null,
+    onMinimizeCapture: (() -> Unit)? = null,
 ) {
     val statusColors = LocalAlphaOverlayStatusColors.current
     val tokens = LocalAlphaOverlayDockTokens.current
@@ -434,7 +435,11 @@ fun AssistSheetScreen(
                         isSensitiveScreen = state.activeContext?.isSensitive == true,
                         onReturnToOriginal = onReturnToOriginal.takeIf { state.hasOriginal && state.canSwitchChat },
                         onToggleExpand = { settle(position.copy(expanded = !position.expanded)) },
-                        onMinimize = { dismissSmoothly() },
+                        onMinimize = {
+                            val recording = state.voicePhase == OverlayVoiceUiPhase.LISTENING ||
+                                state.voicePhase == OverlayVoiceUiPhase.TRANSCRIBING
+                            if (recording && onMinimizeCapture != null) onMinimizeCapture() else dismissSmoothly()
+                        },
                         modifier = dragZoneModifier,
                     )
 

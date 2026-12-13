@@ -156,7 +156,9 @@ then builds, signs and publishes automatically.
    uploads it to `app-stable-alphacompute`, checks its anonymous download, and
    only then moves `alpha-update-stable.json`, which phones install from. It
    reads the manifest back, checks channel health and records the floor.
-3. `queue-pixel` starts the [Pixel release](.github/workflows/release-pixel.yml) and
+3. Until the first production enrollment on `main`, `queue-pixel` reports the OS
+   hold and checks any existing request for that publication. The signed launcher
+   stays available. After enrollment it starts the [Pixel release](.github/workflows/release-pixel.yml) and
    waits for it to admit this APK while the launcher channel still names it. Before
    allocating a build machine, the Pixel release stops at `enrollment-check` unless
    `main` carries the reviewed [production enrollment](docs/development.md#os-updater-enrollment-on-gcp).
@@ -570,7 +572,7 @@ configured scopes are in `knip.config.js`, `.madgerc`, `.jscpd.json` and
 | PR merged into `main` or `develop` | The retirement workflow cancels any active run of `ci` for that PR. |
 | Nightly | Every check fresh under the fixed nightly profile; saved counterexamples become a pull request into the branch the run checked, or the default branch for a tag run. Beside it, the three `selftest:tools` tasks without the selftest's shared tool runs |
 | Successful CI for a canonical `main` push | Opens or resumes the draft for the reserved version. Alpha builds and signs the APK, verifies its public download, then moves the launcher manifest and records the published version. [Releasing](#releasing) |
-| Successful launcher publication or reconciliation on `main` | Queues the Pixel release with the published APK embedded. GCP builds and signs the image after `enrollment-check` accepts the release owner’s evidence on `main`. |
+| Successful launcher publication or reconciliation on `main` | After first enrollment, queues the Pixel release with the published APK embedded. GCP builds and signs the image after `enrollment-check` accepts the release owner’s evidence on `main`. |
 | Successful production Pixel signing | Queues OS publication. GitHub serves each signed whole OTA on its versioned release alongside the APK, fastboot image, AVB public key, signed release record and release index, while `os-stable` keeps only `alpha-os-update.json`. A whole OTA of 2 GiB or more holds publication. [Pixel release handoff](docs/development.md#cut-a-pixel-release-from-github) |
 
 GitHub may require a maintainer with write access to approve workflow runs

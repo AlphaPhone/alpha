@@ -324,23 +324,40 @@ class InboxStore(
         }
     }
 
-    internal fun noticeUnavailable() {
+    internal suspend fun noticeUnavailable() {
+        val state = _uiState.value
+        if (state.connectionStatus == InboxConnectionStatus.REAUTH_REQUIRED) return
+        if (!cloudClient.isConnected || (state.connectionStatus == InboxConnectionStatus.LOADING && !state.isLoadingList)) {
+            val request = accessRead + 1
+            refreshAll()
+            if (request != accessRead) return
+        }
         _uiState.update { it.copy(statusNotice = "Couldn’t verify this notification. Check the message in Inbox.") }
     }
 
-    internal suspend fun openNotice(notice: InboxNotice, current: () -> Boolean): MailSummary? {
+    // spec/app/inbox/notices.md, "Story: Open my message from a notice"
+    internal val noticeVisit: Long get() = threadRead
+
+    internal suspend fun openNotice(
+        notice: InboxNotice,
+        reader: Long = noticeVisit,
+        current: () -> Boolean,
+    ): MailSummary? {
         val before = _uiState.value
-        if (!current() || !acceptsExternalNavigation() || before.isOperating || before.isLoadingThread) return null
+        if (reader != threadRead || !current() || !acceptsExternalNavigation() || before.isOperating || before.isLoadingThread) return null
         val request = ++threadRead
-        val listed = cloudClient.fetchAccounts() as? CloudCallResult.Ok ?: return null
-        val accounts = listed.value.filter { it.canRead }
-        val target = accounts.singleOrNull { it.connectionId == notice.accountId } ?: return null
         fun stillCurrent(): Boolean = current() && request == threadRead && !_uiState.value.isOperating &&
             _uiState.value.composeDraft == before.composeDraft && acceptsExternalNavigation()
+        val listed = cloudClient.fetchAccounts()
         if (!stillCurrent()) return null
+        if (listed is CloudCallResult.ReauthRequired) revokeAccess()
+        val accounts = (listed as? CloudCallResult.Ok)?.value?.filter { it.canRead } ?: return null
+        val target = accounts.singleOrNull { it.connectionId == notice.accountId } ?: return null
         val read = cloudClient.readThreadOrMessage(target.connectionId, notice.messageId, notice.threadId)
+        if (!stillCurrent()) return null
+        if (read is CloudCallResult.ReauthRequired) revokeAccess()
         val message = (read as? CloudCallResult.Ok)?.value?.singleOrNull { it.summary.id == notice.messageId } ?: return null
-        if (!notice.matches(message.summary) || !stillCurrent()) return null
+        if (!notice.matches(message.summary)) return null
         accessRead++
         if (before.accounts.any { it !in accounts }) cache.clearAll()
         cache.saveAccounts(accounts)

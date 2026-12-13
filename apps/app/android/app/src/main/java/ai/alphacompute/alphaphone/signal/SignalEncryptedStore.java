@@ -932,6 +932,10 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         if (chatId == null || chatId.isBlank()) return new ReadReceipt(0, 0);
         synchronized (lock) {
             String key = chatId.trim();
+            if (upToTimestamp <= 0L) {
+                ChatRecord chat = chats.get(key);
+                return new ReadReceipt(0, chat == null ? 0 : chat.unreadCount());
+            }
             List<MessageRecord> list = messagesByChat.get(key);
             int marked = 0;
             int remainingUnread = 0;
@@ -939,7 +943,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 for (int i = 0; i < list.size(); i++) {
                     MessageRecord m = list.get(i);
                     if ("inbound".equals(m.direction()) && !m.read()) {
-                        if (upToTimestamp <= 0L || m.timestamp() <= upToTimestamp) {
+                        if (m.timestamp() <= upToTimestamp) {
                             list.set(i, new MessageRecord(
                                 m.id(), m.chatId(), m.senderId(), m.senderName(), m.direction(),
                                 m.text(), m.timestamp(), true, m.attachments(),

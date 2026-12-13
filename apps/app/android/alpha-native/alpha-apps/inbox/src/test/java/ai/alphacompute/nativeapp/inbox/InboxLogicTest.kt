@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -209,6 +210,143 @@ class InboxLogicTest {
         assertFalse(store.refreshAll())
         assertEquals(InboxConnectionStatus.REAUTH_REQUIRED, store.uiState.value.connectionStatus)
         assertNull(actions.offer(assistant, landing()))
+    }
+
+    // spec/app/inbox/notices.md, "Story: Open my message from a notice"
+    @Test
+    fun noticeExpiryIncludesBindingTimeAndCannotReopenOnALateConnection() = runTest {
+        val ended = mutableListOf<Boolean>()
+        val waiting = InboxNoticeOpening(this, "first", 1L) { _, unavailable -> ended.add(unavailable) }
+        delay(29_999L)
+        assertTrue(ended.isEmpty())
+        delay(2L)
+        assertEquals(listOf(true), ended)
+        waiting.start { error("Expired tap opened") }
+        waiting.cancelOpening()
+        val blocked = InboxNoticeOpening(this, "second", 2L) { _, unavailable -> ended.add(unavailable) }
+        delay(20_000L)
+        val gate = CompletableDeferred<Unit>()
+        var cancelled = false
+        blocked.start {
+            try {
+                gate.await()
+                error("Stalled tap resumed")
+            } finally {
+                cancelled = true
+            }
+        }
+        delay(10_001L)
+        assertTrue(cancelled)
+        gate.complete(Unit)
+        assertEquals(listOf(true, true), ended)
+    }
+
+    // spec/app/inbox/notices.md, "Story: Open my message from a notice"
+    @Test
+    fun noticeCancellationReplacementAndBindFailureFinishOnlyTheirOwnOpening() = runTest {
+        val ended = mutableListOf<Pair<String, Boolean>>()
+        fun opening(receipt: String) = InboxNoticeOpening(this, receipt, 1L) { tap, unavailable ->
+            ended.add(tap.receipt to unavailable)
+        }
+        val previous = opening("previous")
+        previous.cancelOpening()
+        previous.start { error("Previous session opened") }
+        opening("refused").cancelOpening(unavailable = true)
+        val current = opening("current")
+        var opens = 0
+        current.start { opens++ }
+        current.start { opens++ }
+        delay(30_001L)
+        assertEquals(1, opens)
+        assertEquals(listOf("previous" to false, "refused" to true, "current" to false), ended)
+    }
+
+    // spec/app/inbox/notices.md, "Story: Open my message from a notice"
+    @Test
+    fun rejectedTapLoadsTheColdMailboxOnceWithoutOpeningAMessage() = runTest {
+        val accounts = CompletableDeferred<Unit>()
+        val probe = FakeCloudProbe { frame ->
+            accounts.await()
+            CloudResponseFrame(frame.callId, 200, "[]")
+        }
+        val store = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence())
+        var failures = 0
+        val tap = InboxNoticeOpening(this, "receipt", store.noticeVisit) { _, unavailable ->
+            if (unavailable) failures++
+        }
+        tap.start { tap.reject() }
+        delay(1L)
+        assertEquals(1, failures)
+        val recovery = async(start = CoroutineStart.UNDISPATCHED) { store.noticeUnavailable() }
+        store.noticeUnavailable()
+        accounts.complete(Unit)
+        recovery.await()
+        assertEquals(listOf(AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS), probe.requests.map { it.path })
+        assertEquals(InboxConnectionStatus.UNLINKED, store.uiState.value.connectionStatus)
+        assertFalse(store.uiState.value.isLoadingList)
+        assertNotNull(store.uiState.value.statusNotice)
+        assertNull(store.uiState.value.selectedMessageId)
+    }
+
+    // spec/app/inbox/notices.md, "Story: Open my message from a notice"
+    @Test
+    fun aMessageQuotingAGoogleErrorIsNotARevokedGrant() {
+        val message = CloudResponseFrame("read", 200, """{"bodyText":"google_reauth_required"}""")
+        assertFalse(message.isReauthError)
+        assertFalse(message.copy(bodyJson = """{"messages":[{"error":"google_reauth_required"}]}""").isReauthError)
+        assertFalse(message.copy(status = 503).isReauthError)
+        val denied = message.copy(bodyJson = """{"error":"google_reauth_required"}""")
+        assertTrue(denied.isReauthError)
+        assertEquals(CloudCallResult.ReauthRequired, denied.labelFailure())
+        assertTrue(message.copy(status = 403).isReauthError)
+    }
+
+    // spec/app/inbox/notices.md, "Story: Open my message from a notice"
+    @Test
+    fun noticeReauthClearsOnlyTheCurrentMailboxAndKeepsTheReconnectMessage() = runTest {
+        val tap = InboxNotice("token", "a", "same", "t", question = false)
+        val cache = InMemoryInboxCachePersistence()
+        val account = GoogleMailAccount("a", "", true, listOf("google.gmail.triage"))
+        cache.saveAccounts(listOf(account))
+        var denyAccounts = false
+        val probe = FakeCloudProbe { frame ->
+            if (frame.path == AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS && !denyAccounts) {
+                CloudResponseFrame(frame.callId, 200,
+                    """[{"connected":true,"connectionId":"a","grantedCapabilities":["google.gmail.triage"]}]""")
+            } else CloudResponseFrame(frame.callId, 401, "{}")
+        }
+        val store = InboxStore(InboxCloudClient(probe), cache)
+        var checks = 0
+        assertNull(store.openNotice(tap) { ++checks < 3 })
+        assertEquals(listOf(account), cache.loadAccounts())
+        assertNull(store.openNotice(tap) { true })
+        assertTrue(cache.loadAccounts().isEmpty())
+        assertEquals(InboxConnectionStatus.REAUTH_REQUIRED, store.uiState.value.connectionStatus)
+        store.noticeUnavailable()
+        assertTrue(store.uiState.value.statusNotice.orEmpty().contains("Reconnect"))
+        denyAccounts = true
+        val cold = InboxStore(InboxCloudClient(probe), cache)
+        assertNull(cold.openNotice(tap) { true })
+        assertEquals(InboxConnectionStatus.REAUTH_REQUIRED, cold.uiState.value.connectionStatus)
+        assertEquals(5, probe.requests.size)
+    }
+
+    // spec/app/inbox/notices.md, "Story: Open my message from a notice"
+    @Test
+    fun noticeClaimCannotOverrideAMailboxChangeEvenAfterSwitchingBack() = runTest {
+        val store = MarkingMailbox().session()
+        assertTrue(store.refreshAll())
+        val opening = store.noticeVisit
+        val tap = InboxNotice("token", "a", "same", "t", question = true)
+        store.selectAccount("b")
+        assertNull(store.openNotice(tap, opening) { true })
+        assertEquals("b", store.uiState.value.activeAccountId)
+        assertNull(store.uiState.value.selectedMessageId)
+        store.selectAccount("a")
+        assertNull(store.openNotice(tap, opening) { true })
+        assertNull(store.uiState.value.selectedMessageId)
+        assertNotNull(store.openNotice(tap, store.noticeVisit) { true })
+        assertEquals("same", store.uiState.value.selectedMessageId)
     }
 
     @Test

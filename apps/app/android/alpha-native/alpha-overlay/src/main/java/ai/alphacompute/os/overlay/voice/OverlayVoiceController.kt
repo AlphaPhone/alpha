@@ -182,6 +182,9 @@ class OverlayVoiceController(
         alphaSpeaking = speaking
     }
 
+    internal val captureVisit: Any? get() = finalizer ?: currentState.takeIf { it.isPaused }
+    internal val hasHandoff: Boolean get() = outgoing != null
+
     fun handoffTranscript(): String? =
         currentState.handoffTranscript?.takeIf { recognizer != null && hasRecordAudioPermission() }
 

@@ -41,6 +41,26 @@ pure def lawEnrollmentNeedsMailAndNotices(otherMailbox: bool, connected: bool, t
 > under the account it came for, and an Ask Alpha tap to check that the
 > opened email still matches the notice before spending the tap.
 
+### An unclaimed native tap expires without changing the current mailbox
+
+Core offers a tap to the current resident session for 30 seconds.
+Inbox starts its own 30-second deadline when it receives the offer.
+Waiting for Core to bind counts toward that deadline. A later visit to
+the same mailbox cannot reuse an earlier reader. Losing the binding,
+an expired tap or an unreadable message returns the owner to Inbox
+with feedback. A cold Inbox still loads its ordinary list. A current
+access denial clears cached mail and asks the owner to reconnect.
+A message that quotes an error code does not revoke access.
+
+```quint
+pure def mayClaimMailTap(sameSession: bool, sameReader: bool, ageMs: int): bool =
+  sameSession and sameReader and ageMs >= 0 and ageMs < 30000
+
+pure def lawOldMailTapStaysClosed(sameSession: bool, sameReader: bool, ageMs: int): bool =
+  (not(sameSession) or not(sameReader) or ageMs < 0 or ageMs >= 30000) implies
+    not(mayClaimMailTap(sameSession, sameReader, ageMs))
+```
+
 ### Ask Alpha from a notice checks the same email again before spending the tap
 
 The Ask Alpha action opens that message and offers to add its full plain
