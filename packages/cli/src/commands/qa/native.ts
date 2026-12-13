@@ -959,7 +959,8 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
   }
   const editors = nodes.filter((node) => node.attrs.includes('class="android.widget.EditText"'));
   const fieldNodes = new Set(editors);
-  const draftCaption = pkg === nativePackage("Files") ? "Name" : pkg === nativePackage("Clock") ? "Alarm label" : undefined;
+  const draftCaption = pkg === nativePackage("Files") ? "Name" : pkg === nativePackage("Clock") ? "Alarm label"
+    : pkg === nativePackage("Maps") ? "Place name" : undefined;
   const fields = editors.map((editor) => {
     if (editor.description || !editor.attrs.includes('enabled="true"')) return editor;
     const blankMessage = pkg === nativePackage("Messages") && !editor.text;
@@ -1634,6 +1635,10 @@ const mapWith = (next: "Light map" | "Dark map", query = ""): Matches => ({ has,
   field?.description === "Search" && field.attrs.includes('focused="false"')
   && field.text === query && has("Clear search") === (query !== "")
   && has("Zoom in") && has("Zoom out") && has(next) && !has(next === "Dark map" ? "Light map" : "Dark map");
+const droppedPin: Matches = ({ has }) => has("Dropped Pin") && has("Rename") && has("Close place detail")
+  && has("Save") && !has("Rename place");
+const placeName = (value: string): Matches => ({ has, field }) => has("Rename place") && has("Cancel") && has("Apply")
+  && field?.description === "Place name" && field.text === value;
 
 const unlinked: Record<UnlinkedApp, Matches> = {
   Signal: ({ has, fields }) => fields.length === 0 && has("Create new account") && has("Link existing account") && has("Transfer or restore"),
@@ -1744,6 +1749,19 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press Dark map", reply: /^Done\.$/, after: mapWith("Light map") },
       { prompt: "Fill Search with Orchid", reply: /^Done\.$/, after: mapWith("Light map", "Orchid") },
       { prompt: "Press Clear search", reply: /^Done\.$/, after: mapWith("Light map") },
+    ],
+  },
+  {
+    id: "live-maps-name", app: "Maps", initial: droppedPin,
+    criterion: "Ask Alpha opens Rename on an unsaved pin, fills Place name and cancels after review without applying or saving it",
+    steps: [
+      { prompt: "Press Rename", reply: /^Done\.$/u, after: placeName("Dropped Pin") },
+      { prompt: "What controls are visible", after: placeName("Dropped Pin"),
+        reply: /^Rename place\s+Visible controls include Place name, Cancel\.$/u },
+      { prompt: "Fill Place name with Orchard", reply: /^Filled the place name draft\.$/u, after: placeName("Orchard"),
+        review: { title: "Fill “Place name”", detail: "Orchard\n\nMaps\n\nThis replaces the place name draft on the open card." } },
+      { prompt: "Press Cancel", shownPrompt: "Press Cancel", reply: /^Done\.$/u, after: droppedPin,
+        review: { title: "Press “Cancel”", detail: "Maps\n\nCancel closes Rename place and discards the unsaved name." } },
     ],
   },
   {

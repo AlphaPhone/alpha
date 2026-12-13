@@ -652,6 +652,13 @@ draws. The screen offer and the context of that opening share no sender,
 address, thread identifier or message content. Verification conversations
 stay hidden. Back from that opening confirms after the conversation
 closes and the same filtered list draws again.
+Native Messages can offer **Load earlier conversations** on the list
+and **Load earlier messages** in a read conversation. The whole button
+must be visible and still. A press requests one earlier page and confirms
+only after the matching provider read and redraw in the same visit.
+Changing the account, permission, filter or conversation ends the offer.
+An agent page request never acknowledges unread messages. The offer
+includes no participants, message text or provider identifiers.
 A conversation offers Back and its own fully visible Text message or RCS message field.
 Both require review because leaving or replacing the draft can discard
 unsent text. The review shows what the owner asked to fill. After approval,
@@ -757,6 +764,13 @@ The offer carries no place name, coordinates, results, route details,
 or typed value. Permission, credits, share, provider waits, and reviews
 withhold the place or name offer. Returning to Calendar, applying a
 name, saving, sharing, and requesting directions stay with the owner.
+On a native Maps card that allows renaming, **Rename** opens **Rename
+place**. Only **Place name** and **Cancel** can be offered in the
+dialog. Both require review. A fill changes only the draft and confirms
+after the same field draws the exact text. Cancel discards the draft
+and returns to the same card. A different card, owner edit or closed
+dialog invalidates the request. The offer shares no name, coordinates
+or search text. The owner alone applies the name or saves the place.
 The packaged apps use the suite's exact application and view identity
 for these offers. The app marks the scope and the controls it can offer
 in that scope. An explicit screen question can name a panel's fixed

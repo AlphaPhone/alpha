@@ -902,7 +902,8 @@ pure def unquote(c: Composer): Composer = { ...c, editor: { ...c.editor, quote: 
 ### Text another area hands to Ask Alpha goes only into an empty composer, as a draft the owner sends
 
 Nothing handed over is sent by the area that handed it, and it never
-replaces what the owner already typed.
+replaces what the owner already typed. A file, quote, edit, mail,
+transcript or shared page also keeps the composer occupied.
 
 An explicit Android share that starts Assistant may wait unopened for
 the first verified session. It expires after three seconds. While the
@@ -914,11 +915,15 @@ too long, Assistant asks the owner to reconnect and share again. An
 unverified open editor cannot pass its contents along with a share.
 
 ```quint
-pure def canHandOver(c: Composer): bool = c.slot == Open and c.away == Free and not(c.editor.text)
+pure def canHandOver(c: Composer): bool = c.slot == Open and c.away == Free and c.editor == blankMessage
+
+pure def lawHandoversWaitForAnEmptyMessage(c: Composer): bool =
+  canHandOver(c) implies (not(c.editor.text) and attachments(c.editor) == 0 and c.editor.quote == 0
+    and c.editor.editing == 0 and not(offered(c.editor)))
 
 pure def androidShareReady(c: Composer, ageMs: int, sameVisit: bool, untouched: bool, unlocked: bool): bool =
   canHandOver(c) and c.binding.owner > 0 and sameVisit and untouched and unlocked
-    and ageMs >= 0 and ageMs < 3000 and c.editor == blankMessage
+    and ageMs >= 0 and ageMs < 3000
 
 pure def lawAndroidShareRequiresTheOriginalEmptyEditor(c: Composer, ageMs: int, sameVisit: bool, untouched: bool, unlocked: bool): bool =
   androidShareReady(c, ageMs, sameVisit, untouched, unlocked) implies (
@@ -929,7 +934,7 @@ pure def lawAndroidShareRequiresTheOriginalEmptyEditor(c: Composer, ageMs: int, 
 pure def handOver(c: Composer): Composer = { ...c, draft: D::edit(c.draft), editor: { ...c.editor, text: true }, long: false }
 
 pure def stepAHandoverNeverOverwritesTyping(before: Composer, via: str, after: Composer, out: List[Effect]): bool =
-  via == "handOver" implies (not(before.editor.text) and out == List())
+  via == "handOver" implies (before.editor == blankMessage and out == List())
 ```
 
 ### Edit and resend puts a message the owner sent in an empty composer, to be sent as a new message

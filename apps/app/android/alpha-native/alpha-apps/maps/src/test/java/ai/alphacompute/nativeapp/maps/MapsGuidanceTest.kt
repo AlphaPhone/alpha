@@ -93,7 +93,7 @@ class MapsGuidanceTest {
         val buttons = mapOf<MapsPlacement.Target, Any>(MapsPlacement.Button.ZOOM_IN to Any())
         fun frame() = requireNotNull(frames.capture(state, MapTileStyle.LIGHT, null, buttons, visits.current.value))
         val caller = Any()
-        val actions = ScreenActions<Any, MapsScreenFrame> { store.mapsScreenSurface(it) { _, _ -> true } }
+        val actions = ScreenActions<Any, MapsScreenFrame> { store.mapsScreenSurface(it, frames) { _, _ -> true } }
         val shown = frame()
         val zoom = requireNotNull(actions.offer(caller, shown)).targets.single()
         assertTrue(shown === frame())
@@ -214,8 +214,9 @@ class MapsGuidanceTest {
             assertEquals(null to "Unavailable", receipt)
             assertEquals(candidate.takeIf { it in previews }, state.activeRoute)
             assertEquals(candidate.google, state.googleMapMissing)
-            val actions = ScreenActions<Any, MapsScreenFrame> { store.mapsScreenSurface(it) { _, _ -> null } }
-            val frame = MapsScreenFrames().capture(state, MapTileStyle.LIGHT, null, mapOf(MapsPlacement.Button.CLOSE_DIRECTIONS to Any()))
+            val frames = MapsScreenFrames()
+            val actions = ScreenActions<Any, MapsScreenFrame> { store.mapsScreenSurface(it, frames) { _, _ -> null } }
+            val frame = frames.capture(state, MapTileStyle.LIGHT, null, mapOf(MapsPlacement.Button.CLOSE_DIRECTIONS to Any()))
             assertTrue(actions.offer(Any(), frame)?.targets.orEmpty().none { it.label == "Start navigation" })
             assertFalse(store.startNavigation())
             store.handleParsedIntent(requireNotNull(MapsIntentParser.parseUri("google.navigation:q=0,0.01")))
