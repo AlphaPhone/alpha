@@ -458,6 +458,109 @@ class AssistantOgParityTest {
         assertEquals(1, voice.beginCalls)
     }
 
+    // spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun stopVoiceRetiresAThinkingTurnAndIgnoresALateReplyWithoutStoppingANewVisit() = runTest {
+        val gate = CompletableDeferred<AssistantAgentReply>()
+        val voice = LevelFakeVoiceBridge()
+        val speech = FakeSpeechOutput()
+        val store = AssistantStore(RecordingTransport { _, _ -> gate.await() }, voiceBridge = voice, speechOutput = speech)
+        store.openVoiceSheet()
+        val visit = store.uiState.value.voiceVisit
+        val sending = launch { store.submitPrompt("First turn", fromVoice = true) }
+        advanceUntilIdle()
+        assertEquals(VoiceUiPhase.THINKING, store.uiState.value.voicePhase)
+        var cancellations = 0
+        store.stopVoiceConversation(visit) {
+            assertNull(store.pendingSend)
+            cancellations++
+        }
+        assertEquals(1, cancellations)
+        assertFalse(store.uiState.value.isVoiceSheetOpen)
+        assertFalse(store.uiState.value.voiceHoldsScreen)
+        assertFalse(store.uiState.value.isSending)
+        assertNotNull(store.uiState.value.lastError)
+        store.openVoiceSheet()
+        store.stopVoiceConversation(visit) { error("Retired Stop affected a new visit") }
+        gate.complete(AssistantAgentReply("Late reply"))
+        sending.join()
+        assertEquals(VoiceUiPhase.LISTENING, store.uiState.value.voicePhase)
+        assertEquals(listOf("First turn"), store.uiState.value.visibleTurns.map { it.text })
+        assertTrue(speech.spoken.isEmpty())
+        assertEquals(2, voice.beginCalls)
+    }
+
+    // spec/app/voice/index.md, "Interrupt stops Alpha speaking and listens for the next turn"
+    @Test
+    fun interruptListensOnceAfterConfirmedSilenceWithoutMutingTheNextAnswer() = runTest {
+        val voice = LevelFakeVoiceBridge()
+        val speech = FakeSpeechOutput()
+        val store = AssistantStore(RecordingTransport(), voiceBridge = voice, speechOutput = speech)
+        store.openVoiceSheet()
+        store.submitPrompt("First turn", fromVoice = true)
+        val first = store.playbackVisit
+        val done = requireNotNull(speech.lastOnDone)
+        val failed = requireNotNull(speech.lastOnError)
+        speech.confirmStop = {
+            done()
+            assertEquals(1, voice.beginCalls)
+            true
+        }
+        store.interruptVoiceReply(first)
+        assertEquals(1, speech.stopCalls)
+        assertEquals(2, voice.beginCalls)
+        assertEquals(VoiceUiPhase.LISTENING, store.uiState.value.voicePhase)
+        assertFalse(store.uiState.value.isSpeakerMuted)
+        voice.partialCallback?.invoke("Next words")
+        done()
+        failed()
+        store.interruptVoiceReply(first)
+        assertEquals("Next words", store.uiState.value.voiceTranscript)
+        speech.confirmStop = { true }
+        store.submitPrompt("Next words", fromVoice = true)
+        store.interruptVoiceReply(first)
+        assertEquals(VoiceUiPhase.SPEAKING, store.uiState.value.voicePhase)
+        assertEquals(2, speech.spoken.size)
+        assertEquals(1, speech.stopCalls)
+        val second = store.playbackVisit
+        store.stopVoiceConversation(store.uiState.value.voiceVisit) { error("No pending send") }
+        store.interruptVoiceReply(second)
+        requireNotNull(speech.lastOnDone)()
+        assertEquals(2, speech.stopCalls)
+        assertEquals(2, voice.beginCalls)
+        assertFalse(store.uiState.value.isVoiceSheetOpen)
+    }
+
+    // spec/app/voice/index.md, "Interrupt stops Alpha speaking and listens for the next turn"
+    @Test
+    fun interruptCannotStartCaptureAfterAnUnconfirmedStopOrLossOfAccess() = runTest {
+        for (reason in listOf("stop", "permission", "lock", "owner", "release")) {
+            val voice = LevelFakeVoiceBridge()
+            val speech = FakeSpeechOutput()
+            var allowed = true
+            val store = AssistantStore(RecordingTransport(), voiceBridge = voice, speechOutput = speech, voiceAllowed = { allowed })
+            store.openVoiceSheet()
+            store.submitPrompt("Test", fromVoice = true)
+            val ticket = store.playbackVisit
+            when (reason) {
+                "owner" -> store.replaceOwner(InMemoryAssistantPersistence())
+                "release" -> store.release()
+                else -> speech.confirmStop = {
+                    voice.permission = reason != "permission"
+                    allowed = reason != "lock"
+                    reason != "stop"
+                }
+            }
+            store.interruptVoiceReply(ticket)
+            requireNotNull(speech.lastOnDone)()
+            store.interruptVoiceReply(ticket)
+            assertFalse(reason, store.uiState.value.isVoiceSheetOpen)
+            assertEquals(reason, 1, voice.beginCalls)
+            if (reason == "stop") assertNotNull(store.uiState.value.lastError)
+        }
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun aNonDuplexMicWaitsForTheActualReplyEndAndResumesOnlyOnce() = runTest {
