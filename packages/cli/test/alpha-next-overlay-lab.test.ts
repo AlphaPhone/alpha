@@ -1249,6 +1249,17 @@ test('live journeys distinguish missing Files access and the opposite map style 
   expect(searchReminders?.initial(overview(sourceButton("This device") + sourceButton("Alpha")))).toBe(false);
   expect(searchReminders?.initial(overview(liveNode("Alert source, This device")))).toBe(false);
 
+  const resting = (focused: boolean, enabled: boolean) => liveUi("ai.alphacompute.native.reminders",
+    liveNode("", `content-desc="Search reminders" enabled="true" focused="${focused}"`, "EditText")
+      + ["New reminder", "New list", "Today", "Scheduled", "0", "0", "0", "0", "0"].map((label) => liveNode(label)).join("")
+      + `<node bounds="[22,737][518,829]" enabled="${enabled}" clickable="true">`
+      + '<node class="android.widget.TextView" bounds="[110,767][482,799]" text="Reminders" clickable="false"/>'
+      + '<node class="android.widget.TextView" bounds="[482,772][493,795]" text="0" clickable="false"/></node>',
+    undefined, { window: { top: 1050, bottom: 1140, left: 0, right: 540 }, density: 1.375 });
+  const beforePress = liveStep("reminders-list", 0);
+  expect(beforePress.after(resting(false, true))).toBe(true);
+  expect(beforePress.after(resting(true, true))).toBe(false);
+  expect(beforePress.after(resting(false, false))).toBe(false);
   const list = liveStep("reminders-list", 2);
   const reminders = (text: string, extra = "") => liveUi("ai.alphacompute.native.reminders",
     liveNode("Reminders") + liveNode("Back") + liveNode("Sort and filter") + liveNode("All clear") + liveField("New reminder...", text) + extra);

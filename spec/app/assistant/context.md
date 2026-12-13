@@ -901,6 +901,10 @@ The receipt confirms the next complete answer for that exact filter in the
 same mounted form. A changed draft or folder retires the offer.
 In the launcher, a Reminders list is offered under its name. Its count
 is a separate value, so a change in count does not rename the control.
+On the native overview, typing in Ask Alpha leaves an idle **Search
+reminders** field unfocused. Minimizing chat keeps the default list
+visible for **Press Reminders**. If the owner was searching, the field
+keeps its focus and the keyboard still limits which rows are available.
 In Sort and filter, Ask Alpha can tell which sort and priority are
 selected in the current menu. Both the launcher and the native app
 keep those choices in the description. A question about the selection

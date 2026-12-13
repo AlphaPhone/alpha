@@ -1402,6 +1402,9 @@ const practiceStep = ({ selectedDate }: LiveWindow): LiveStep => {
 
 const emptyReminders: Matches = ({ has, labels }) => has("New reminder") && has("Today") && has("Scheduled") && !has("Save")
   && labels.filter((text) => text === "0").length >= 5 && !labels.some((text) => /^[1-9]\d*$/.test(text));
+const restingReminders: Matches = (ui) => emptyReminders(ui) && ui.has("New list") && ui.aboveDock("Reminders")
+  && ui.buttonEnabled("Reminders", "0") === true && ui.field?.description === "Search reminders"
+  && ui.field.text === "" && ui.field.attrs.includes('focused="false"');
 const blankBrowser: Matches = ({ has, field }) => field?.text === "" && field.description === "Search Google or type a URL"
   && has("Menu") && !has("Back to page") && !has("Close menu");
 const addressDraft = (value: string): Matches => ({ has, field }) => field?.text === value && (field.description === "Address" || has("Address"))
@@ -1830,9 +1833,9 @@ export const liveJourneys: readonly LiveJourney[] = [
   {
     id: "live-reminders-list", app: "Reminders",
     criterion: "Ask Alpha opens the default list, reads the current sort and priority, shows completed reminders and restores the filter",
-    initial: (ui) => emptyReminders(ui) && ui.has("New list") && ui.has("Reminders"),
+    initial: restingReminders,
     steps: [
-      { prompt: "What controls are visible", reply: /^Reminders\s+Visible controls include [^\n]*\bReminders\b/u, after: emptyReminders },
+      { prompt: "What controls are visible", reply: /^Reminders\s+Visible controls include [^\n]*\bReminders\b/u, after: restingReminders },
       { prompt: "Press Reminders", reply: /^Done\.$/, after: emptyReminderList },
       { prompt: "What controls are available", reply: /^Reminders\s+Visible controls include (?=.*Sort and filter)(?=.*New reminder\.\.\.)/u, after: emptyReminderList },
       { prompt: "Press Sort and filter", reply: /^Done\.$/, after: reminderFilters(false) },
