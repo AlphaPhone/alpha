@@ -541,9 +541,34 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
-    public record CameraCaptureResult(boolean taken, String mediaId, int width, int height) {
-        public static CameraCaptureResult unavailable() {
-            return new CameraCaptureResult(false, null, 0, 0);
+    private record CameraCaptureResult(String mediaId, int width, int height) {
+        static CameraCaptureResult read(AlphaHeadlessViewOpenHandler.ActionOpenReceipt receipt) {
+            if (receipt == null || !receipt.switched() || receipt.errorCode() != null || receipt.resultJson() == null) {
+                return null;
+            }
+            try {
+                JSONObject result = new JSONObject(receipt.resultJson());
+                if (result.opt("mediaId") instanceof String id && !id.isBlank()
+                    && result.opt("width") instanceof Integer width && width > 0
+                    && result.opt("height") instanceof Integer height && height > 0
+                    && "image/jpeg".equals(result.opt("mime"))) {
+                    return new CameraCaptureResult(id, width, height);
+                }
+            } catch (JSONException malformed) {
+                return null;
+            }
+            return null;
+        }
+
+        static ExecutionOutcome failure(AlphaHeadlessViewOpenHandler.ActionOpenReceipt receipt) {
+            if (receipt == null) return ExecutionOutcome.UNAVAILABLE;
+            if (receipt.switched() || receipt.resultJson() != null || receipt.errorCode() == null) return ExecutionOutcome.UNKNOWN;
+            return switch (receipt.errorCode()) {
+                case "Declined" -> ExecutionOutcome.REJECTED_BY_OWNER;
+                case "NotReady", "RouteRefused", "Unauthorized", "PermissionDenied", "TooLarge", "Protected" ->
+                    ExecutionOutcome.UNAVAILABLE;
+                default -> ExecutionOutcome.UNKNOWN;
+            };
         }
     }
 
@@ -922,8 +947,8 @@ public final class AlphaHeadlessDeviceActionClient {
             return false;
         }
 
-        default CameraCaptureResult capturePhoto(String lens) {
-            return CameraCaptureResult.unavailable();
+        default AlphaHeadlessViewOpenHandler.ActionOpenReceipt capturePhoto(String lens, long servingEpoch) {
+            return null;
         }
 
         default FilesAction prepareFiles(DeviceOperation operation, long epoch, boolean reviewed) {
@@ -1870,7 +1895,8 @@ public final class AlphaHeadlessDeviceActionClient {
 
     private static CameraCapturePhotoOperation parseCameraCapturePhotoOperation(JSONObject operation) {
         String rawLens = optTrimmedString(operation, "lens");
-        if (rawLens == null) return new CameraCapturePhotoOperation(null);
+        if (!operation.has("lens")) return new CameraCapturePhotoOperation(null);
+        if (!(operation.opt("lens") instanceof String) || rawLens == null) return null;
         String norm = rawLens.toLowerCase(Locale.ROOT);
         if ("front".equals(norm)) return new CameraCapturePhotoOperation("front");
         if ("back".equals(norm) || "rear".equals(norm)) return new CameraCapturePhotoOperation("back");
@@ -2426,9 +2452,9 @@ public final class AlphaHeadlessDeviceActionClient {
         }
         if (op instanceof CameraCapturePhotoOperation cam) {
             String detail = cam.lens() == null
-                ? "Open Camera to take a photo."
-                : "Open the " + ("front".equals(cam.lens()) ? "front" : "rear") + " camera to take a photo.";
-            return new ReviewPrompt("Take a photo?", detail, "Take photo", "Cancel");
+                ? "Review the photo in the viewfinder before taking it."
+                : "Review the " + ("front".equals(cam.lens()) ? "front" : "rear") + " camera view before taking the photo.";
+            return new ReviewPrompt("Open Camera?", detail, "Open Camera", "Cancel");
         }
         if (op instanceof FilesFilterOperation filter) {
             StringBuilder sb = new StringBuilder("Show matching files");
@@ -2673,11 +2699,17 @@ public final class AlphaHeadlessDeviceActionClient {
             return ExecutionOutcome.APPLIED;
         }
         if (op instanceof CameraCapturePhotoOperation cam) {
-            CameraCaptureResult shot = actionExecutor.capturePhoto(cam.lens());
-            if (shot == null || !shot.taken() || shot.mediaId() == null || shot.mediaId().isBlank()
-                || shot.width() <= 0 || shot.height() <= 0) {
-                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
-                return ExecutionOutcome.UNAVAILABLE;
+            var acknowledgment = actionExecutor.capturePhoto(cam.lens(), state.servingEpoch());
+            CameraCaptureResult shot = CameraCaptureResult.read(acknowledgment);
+            if (shot == null) {
+                var outcome = CameraCaptureResult.failure(acknowledgment);
+                if (outcome == ExecutionOutcome.UNKNOWN) {
+                    postReceiptBody(rpc, state, id, digest, attemptId,
+                        new JSONObject().put("outcome", "unknown").put("operationId", id));
+                } else {
+                    postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                }
+                return outcome;
             }
             JSONObject receipt = new JSONObject()
                 .put("version", 1)
@@ -4094,7 +4126,11 @@ public final class AlphaHeadlessDeviceActionClient {
                 return true;
             }
 
-            @Override public CameraCaptureResult capturePhoto(String lens) {
+            @Override public AlphaHeadlessViewOpenHandler.ActionOpenReceipt capturePhoto(String lens, long servingEpoch) {
+                var owner = AlphaAgentService.servingSession(appContext);
+                if (owner == null || owner.epoch() != servingEpoch || !AlphaIpcContract.isInteractiveAndUnlocked(appContext)) {
+                    return null;
+                }
                 String uri = buildCameraCaptureUri(lens);
                 String payload = "";
                 try {
@@ -4103,23 +4139,7 @@ public final class AlphaHeadlessDeviceActionClient {
                     payload = obj.toString();
                 } catch (JSONException ignored) {
                 }
-                AlphaHeadlessViewOpenHandler.ActionOpenReceipt receipt =
-                    launchSignedAlphaUriWithReceipt(appContext, "camera", uri, payload, CAMERA_CAPTURE_TIMEOUT_MS);
-                if (receipt == null || !receipt.switched() || receipt.resultJson() == null) {
-                    return CameraCaptureResult.unavailable();
-                }
-                try {
-                    JSONObject parsed = new JSONObject(receipt.resultJson());
-                    String mediaId = optTrimmedString(parsed, "mediaId");
-                    int width = parsed.optInt("width", 0);
-                    int height = parsed.optInt("height", 0);
-                    if (mediaId == null || width <= 0 || height <= 0) {
-                        return CameraCaptureResult.unavailable();
-                    }
-                    return new CameraCaptureResult(true, mediaId, width, height);
-                } catch (JSONException ignored) {
-                    return CameraCaptureResult.unavailable();
-                }
+                return launchSignedAlphaUriWithReceipt(appContext, "camera", uri, payload, CAMERA_CAPTURE_TIMEOUT_MS, owner);
             }
 
             @Override public FilesAction prepareFiles(DeviceOperation op, long epoch, boolean reviewed) {
@@ -4337,7 +4357,7 @@ public final class AlphaHeadlessDeviceActionClient {
                 launcher.collapseOverlay();
                 try {
                     var receipt = future.get(timeoutMs, TimeUnit.MILLISECONDS);
-                    return owner == null || owner.equals(AlphaAgentService.servingSession(appContext))
+                    return owner == null || (launcher.isCurrent() && owner.equals(AlphaAgentService.servingSession(appContext)))
                         ? receipt : new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "Stale");
                 } catch (Exception timedOut) {
                     return new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "Timeout");

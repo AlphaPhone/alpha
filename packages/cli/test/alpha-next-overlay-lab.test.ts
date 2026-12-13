@@ -4,7 +4,7 @@
 import { expect, test, vi } from "vitest";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "../src/commands/pixel-native-suite.ts";
 import { isSerial } from "../src/commands/qa/device-adb.ts";
-import { hostResult, initialBlocker, liveJourneys, liveWindow, lockedOverlayResult, nativeHostAtRest, NATIVE_CRITERIA, NATIVE_DOCK_HOSTS, overlayState, parseLiveWindow, replyAfterPrompt, stableReply, transcriptFrame, voiceControl } from "../src/commands/qa/native.ts";
+import { hostResult, initialBlocker, liveDraft, liveJourneys, liveWindow, lockedOverlayResult, nativeHostAtRest, NATIVE_CRITERIA, NATIVE_DOCK_HOSTS, overlayState, parseLiveWindow, replyAfterPrompt, stableReply, transcriptFrame, voiceControl } from "../src/commands/qa/native.ts";
 import { runOverlayLab } from "../src/commands/alpha-next-overlay-lab.ts";
 
 const flags = { serial: "emulator-5630", avd: "alpha_disposable_36", dryRun: false };
@@ -1068,6 +1068,21 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
     + liveField(firstLabel, number) + liveField("Recipient", recipient) + liveField("Message (optional)"));
   const before = liveStep("messages-draft", 0);
   expect(before.after(compact("", ""))).toBe(true);
+  const child = (name: string) => `<node class="android.view.View" bounds="[2,4][12,16]" text="" content-desc="${name}" enabled="true" clickable="false"/>`;
+  const editor = (content: string, value = "") => liveField("", value).replace("/>", ">" + content + "</node>");
+  const newConversation = (recipient: string) => liveUi("ai.alphacompute.native.messages",
+    liveNode("New conversation") + liveNode("Cancel") + compose + editor(child("Phone number"))
+      + recipient + editor(child("Message (optional)")));
+  const name = child("Recipient");
+  expect(before.after(newConversation(editor(name)))).toBe(true);
+  expect(messages.after(newConversation(liveField("Recipient", "Alex")))).toBe(true);
+  expect(messages.after(newConversation(editor(name, "Alex")))).toBe(false);
+  for (const unrelated of [
+    editor("") + name, editor(container(false, name)), editor(name + name), editor(name + child("Phone number")),
+    editor(name.replace("[2,4][12,16]", "[3,4][11,16]")), editor(name.replace('clickable="false"', 'clickable="true"')),
+    editor(name.replace('enabled="true"', 'enabled="false"')), editor(name.replace('enabled="true"', 'enabled="true" password="true"')),
+    editor(liveNode("Recipient")), editor(liveNode("", 'content-desc="Recipient" clickable="false"')),
+  ]) expect(before.after(newConversation(unrelated))).toBe(false);
   expect(() => before.after(compact("", "Saved"))).toThrow(/already contains text/);
   expect(messages.after(compact("", "Alex"))).toBe(true);
   expect(messages.after(compact("Alex", ""))).toBe(false);
@@ -1234,11 +1249,27 @@ test('live journeys distinguish missing Files access and the opposite map style 
   expect(initialBlocker("Files", files(access))).toBeUndefined();
   expect(initialBlocker("Files", files(access + liveNode("Allow all files access")))).toContain("access screen");
   expect(initialBlocker("Files", files(liveNode("Files tools") + liveNode("Internal storage")))).toBeUndefined();
-  const map = (next: string, search = "") => liveUi("ai.alphacompute.native.maps",
-    liveField("Search", search) + liveNode("Zoom in") + liveNode("Zoom out") + liveNode(next));
+  const filled = liveStep("files-tools", -3);
+  const clear = liveNode("Clear filter") + liveNode("Close filter");
+  expect(filled.after(files(liveNode("Orchid") + clear))).toBe(false);
+  expect(filled.after(files(liveField("", "Orchid") + clear))).toBe(false);
+  expect(filled.after(files(liveField("Search files", "Orchid") + clear))).toBe(true);
+  const cleared = liveStep("files-tools", -2);
+  expect(cleared.after(files(liveNode("Search files") + liveField("") + liveNode("Close filter")))).toBe(false);
+  expect(cleared.after(files(liveField("Search files") + liveNode("Close filter")))).toBe(true);
+  const map = (next: string, search = "", { focused = false, named = true, clearable = false } = {}) =>
+    liveUi("ai.alphacompute.native.maps", liveNode(search, `content-desc="${named ? "Search" : ""}" enabled="true" focused="${focused}"`, "EditText")
+      + liveNode("Search") + liveNode("Zoom in") + liveNode("Zoom out") + liveNode(next) + (clearable ? liveNode("Clear search") : ""));
   expect(initialBlocker("Maps", map("Dark map"))).toContain("light style");
   expect(initialBlocker("Maps", map("Dark map", "Paris"))).toBeUndefined();
   expect(initialBlocker("Maps", map("Light map"))).toBeUndefined();
+  const readMap = liveStep("maps-style", 0);
+  expect(readMap.after(map("Light map"))).toBe(true);
+  expect(readMap.after(map("Light map", "", { focused: true }))).toBe(false);
+  expect(readMap.after(map("Light map", "", { named: false }))).toBe(false);
+  const query = liveStep("maps-style", -2);
+  expect(query.after(map("Light map", "Orchid"))).toBe(false);
+  expect(query.after(map("Light map", "Orchid", { clearable: true }))).toBe(true);
 
   const hud = (pane: "phone" | "digest" | "collapsed", extra = "") => liveUi("ai.alphacompute.os.overlay",
     liveNode("Phone Use - Idle") + liveNode("No active Phone Use lease") + liveNode("Close HUD")
@@ -1369,6 +1400,40 @@ test('live drafts wait for the owner and the exact new receipt (spec/app/assista
     expect(answer.observe(receipt, idleSheet)).toMatchObject({ description: "Minimize chat" });
     expect(() => answer.observe(review, active)).toThrow("Unexpected review");
   }
+});
+
+test('the Assistant journey types Runtime consistently and still requires an exact focused draft (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+  const close = liveStep("assistant-draft", 2);
+  const draft = (text: string, focused = true) => liveUi(core, liveNode("Ask Alpha sheet")
+    + liveNode(text, 'content-desc="Message Alpha" enabled="true" focused="' + focused + '"', "EditText")
+    + liveNode("", 'content-desc="Send" enabled="true" clickable="true" resource-id="' + core + ':id/alpha_overlay_send"', "ImageButton"));
+  expect(close.prompt).toBe("Press Close Runtime status");
+  const typed = draft(close.prompt);
+  expect(liveDraft(typed, close.prompt, close.prompt)).toBe(typed);
+  expect(liveDraft(draft("Press Close runtime status"), close.prompt, close.prompt)).toBeUndefined();
+  expect(liveDraft(draft(close.prompt, false), close.prompt, close.prompt)).toBeUndefined();
+  const fill = liveStep("assistant-draft", 3);
+  expect(liveDraft(draft(fill.prompt.replace("Morning", "morning")), fill.prompt, fill.prompt)).toBeUndefined();
+  const manual = (text: string, send: boolean, extra = "", field = "Voice prompt", focused = false) =>
+    liveUi("ai.alphacompute.native.assistant", liveNode(text, 'enabled="true" focused="' + focused + '" content-desc="' + field + '"', "EditText")
+      + liveNode("", 'content-desc="Close voice input" enabled="true" clickable="true"', "Button")
+      + liveNode("Send message", 'enabled="' + send + '" clickable="true"', "Button") + extra);
+  const emptyVoice = liveStep("assistant-voice-close", 0);
+  const namedVoice = liveStep("assistant-voice-draft", 1);
+  const afterVoice = liveStep("assistant-voice-draft", 2);
+  expect(emptyVoice.after(manual("", false))).toBe(true);
+  expect(emptyVoice.after(manual("", true))).toBe(false);
+  expect(emptyVoice.after(manual("", false, "", "Voice prompt", true))).toBe(false);
+  expect(emptyVoice.after(manual("", false, liveNode("Stop listening")))).toBe(false);
+  expect(namedVoice.after(manual("Orchid", true))).toBe(true);
+  expect(namedVoice.after(manual("Orchid", false))).toBe(false);
+  expect(namedVoice.after(manual("Orchid", true, "", "Message Alpha"))).toBe(false);
+  expect(afterVoice.after(manual("", false))).toBe(false);
+  expect(afterVoice.reply.test("The Assistant app is showing Voice input. Visible controls include Close voice input, Voice prompt.")).toBe(false);
+  const reply = stableReply(close);
+  const done = liveAnswer(liveNode(close.prompt) + liveNode("Done."));
+  expect(reply.observe(done, idleSheet)).toBeUndefined();
+  expect(reply.observe(done, idleSheet)).toBeDefined();
 });
 
 test('live replies settle only on repeated idle answers and keep private drafts withheld (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
@@ -1576,7 +1641,8 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(privateReply.observe(receipt, idleSheet)).toBeUndefined();
   expect(privateReply.observe(receipt, idleSheet)).toBeDefined();
   const address = liveStep("browser-address", 2);
-  const filled = stableReply(address);
+  const privateValues = new Set<string>();
+  const filled = stableReply(address, privateValues);
   const done = (prompt: string) => liveAnswer(liveNode(prompt) + liveNode("Done."));
   expect(() => filled.observe(done(address.prompt), idleSheet)).toThrow("echoed");
   expect(filled.observe(done("Press Edit address"), idleSheet)).toBeUndefined();
@@ -1587,8 +1653,30 @@ test('live replies settle only on repeated idle answers and keep private drafts 
     + liveField("", value) + liveNode("Cancel editing") + liveNode("Clear address"));
   expect(address.after(browser("orchid.invalid"))).toBe(true);
   expect(address.after(browser("other.invalid"))).toBe(false);
-  const readAddress = liveStep("browser-address", 3).reply;
+  const followUp = liveStep("browser-address", 3);
+  const readAddress = followUp.reply;
+  const readingAgain = stableReply(followUp, privateValues);
+  const summary = liveNode(followUp.prompt) + liveNode("Edit address&#10;Visible controls include Clear address, Cancel editing, Address.");
+  const leaked = liveAnswer(liveNode("Prior reply", 'content-desc="Found orchid.invalid"') + summary);
+  expect(() => readingAgain.checked(leaked)).toThrow("echoed");
+  expect(() => readingAgain.observe(leaked, idleSheet)).toThrow("echoed");
+  expect(readingAgain.observe(liveAnswer(summary), idleSheet)).toBeUndefined();
+  expect(readingAgain.observe(liveAnswer(summary), idleSheet)).toBeDefined();
   expect(readAddress.test("Edit address\nVisible controls include Clear address, Cancel editing, Address.")).toBe(true);
   expect(readAddress.test("Edit address\nVisible controls include Clear address, Cancel editing.")).toBe(false);
   expect(readAddress.test("Edit address\nVisible controls include Address, Clear address, Cancel editing. orchid.invalid")).toBe(false);
+  const library = (...visible: string[]) => liveUi("ai.alphacompute.native.browser",
+    ["Back to page", "Bookmarks", "History", "Downloads", ...visible].map((text) => liveNode(text)).join(""));
+  const bookmarks = liveStep("browser-library", 2);
+  const history = liveStep("browser-library", 4);
+  expect(bookmarks.after(library("No bookmarks"))).toBe(true);
+  expect(history.after(library("No bookmarks"))).toBe(false);
+  expect(history.after(library("No history", "Clear history"))).toBe(true);
+  for (const other of ["No bookmarks", "Retry", "Reset browser data", "Remove from history", "Remove bookmark"]) {
+    const covered = library("No history", "Clear history", other);
+    expect(bookmarks.after(covered)).toBe(false);
+    expect(history.after(covered)).toBe(false);
+  }
+  expect(history.reply.test("History\nVisible controls include Back to page, Bookmarks, History, Clear history.")).toBe(false);
+  expect(history.reply.test("Bookmarks\nVisible controls include Back to page, Bookmarks, History.")).toBe(false);
 });

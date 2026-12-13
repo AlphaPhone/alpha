@@ -232,6 +232,12 @@ pure def lawAReadyReplyWaitsAtMostTheBound(cue: Cue, navigation: bool, leftMs: i
 
 ### A failure refused before any output replaces the streamed text; any other failure is added after it
 
+A successful connection can still carry a failed turn. The standalone
+Assistant and the overlay check both the envelope and its reply before
+using any answer text. They show the reason without reading the failed
+answer aloud or repeating the request. A verified receipt for a finished
+action remains visible separately from the failure.
+
 The kinds are a refused credential, spent credits, a limit reached, a
 provider issue, a timeout, a missing capability, no provider, out of funds,
 and any other failure; a stop reads as any other. Out of funds is Cloud
@@ -389,6 +395,15 @@ its Try again, goes when another message is sent, typed or spoken, and
 when another chat is shown; the reply read again keeps its plain notice.
 Nothing is sent again, bought or upgraded by itself.
 
+In the separate Assistant and the sheet, Try again restores the failed
+message, its original quote and its screenshots only to a free editor in
+that conversation. It cannot replace a newer draft. Restoring the editor
+does not send. Send with another screenshot is a new message, even if the
+words match the failed turn. A missing conversation after posting never
+redirects the message to another chat. If delivery is unknown, the owner
+is told to check this chat. A Stop button belongs to one turn and a late
+answer cannot replace its notice or end the next turn.
+
 In the native overlay an answer can fail even when the screen was
 available. Alpha names a provider, account or plan problem only when
 the agent returned that reason. It never shows raw provider diagnostics.
@@ -398,6 +413,13 @@ to check the conversation and offers no immediate replay.
 
 ```quint
 type Fix = NoFix | SignInFix | FundingFix | RetryFix
+
+pure def failedMessageRecallAllowed(refused: bool, sameTurn: bool, freeEditor: bool, knownOutcome: bool): bool =
+  refused and sameTurn and freeEditor and knownOutcome
+
+pure def lawUncertainOrStaleMessagesCannotDisplaceDrafts(refused: bool, sameTurn: bool, freeEditor: bool, knownOutcome: bool): bool =
+  (not(knownOutcome) or not(sameTurn) or not(freeEditor) or not(refused)) implies
+    not(failedMessageRecallAllowed(refused, sameTurn, freeEditor, knownOutcome))
 
 pure def managesPlan(kind: Failure): bool = kind == InsufficientCredits or kind == OutOfFunds
 

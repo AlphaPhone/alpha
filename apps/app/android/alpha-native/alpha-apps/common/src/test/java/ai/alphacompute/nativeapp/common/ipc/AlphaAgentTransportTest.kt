@@ -150,7 +150,8 @@ class AlphaAgentTransportTest {
             statusJson = """{"ready":true,"localModel":"Gemma 4 E2B (Q4)"}""",
             handler = { frame ->
                 when (frame.path) {
-                    AlphaBinderContract.PATH_CHAT -> BrokerResponseFrame(
+                    AlphaBinderContract.PATH_CONVERSATIONS -> BrokerResponseFrame(frame.callId, 200, """{"conversations":[{"id":"today"}]}""")
+                    "/api/conversations/today/messages" -> BrokerResponseFrame(
                         callId = frame.callId,
                         status = 200,
                         bodyJson = """{"reply":"Moved sync to 4:30 PM on system calendar.","toolTitle":"Calendar Event moved","toolSummary":"Design Sync -> 4:30 PM","executionTier":"AppFunctions"}""",
@@ -181,9 +182,12 @@ class AlphaAgentTransportTest {
 
         val chatReply = transport.sendAssistantPrompt("Move design sync", threadId = "thread-today")
         assertEquals("Moved sync to 4:30 PM on system calendar.", chatReply.text)
+        val posts = probe.capturedRequests.filter { it.path == "/api/conversations/today/messages" }
+        assertEquals("applied", org.json.JSONObject(posts.single().headersJson).getString("x-eliza-device-cut-off-effect"))
+        assertTrue(probe.capturedRequests.filterNot { it in posts }.all { !it.headersJson.contains("cut-off-effect") })
         assertEquals(1, chatReply.receipts.size)
         assertEquals(ToolReceiptCategory.CALENDAR, chatReply.receipts.first().category)
-        assertTrue(probe.capturedRequests.any { it.method == "POST" && it.path == AlphaBinderContract.PATH_CHAT && it.bodyJson!!.contains("thread-today") })
+        assertTrue(probe.capturedRequests.any { it.method == "POST" && it.path == "/api/conversations/today/messages" && it.bodyJson!!.contains("thread-today") })
 
         val noteAnalysis = transport.analyzeNote("Packing", "", listOf("65W charger", "Earbuds"))
         assertEquals("2 packing items left before boarding.", noteAnalysis.summary)
@@ -196,12 +200,46 @@ class AlphaAgentTransportTest {
     }
 
     @Test
+    fun chatUsesOnlyTheReplyFieldsAndHonorsHttpAccountRefusals() = runTest {
+        val cases = listOf(
+            402 to AssistantSendProblem.ACCOUNT,
+            403 to AssistantSendProblem.SIGN_IN,
+            200 to null,
+        )
+        for ((status, expected) in cases) {
+            val probe = FakeBinderProbe(
+                bindSucceeds = true,
+                statusJson = """{"ready":true}""",
+                handler = { frame ->
+                    if (frame.method == "GET") BrokerResponseFrame(frame.callId, 200, """{"conversations":[{"id":"one"}]}""")
+                    else BrokerResponseFrame(frame.callId, status, """{
+                        "actionResults":[{"data":{"fullText":"private diagnostic","toolTitle":"fake","toolSummary":"fake"}}],
+                        "reply":{"text":"Calendar checked."}
+                    }""")
+                },
+            )
+            val transport = ResilientAlphaAgentTransport(probe)
+            transport.connect()
+            val result = runCatching { transport.sendAssistantPrompt("Check calendar", threadId = "today") }
+            if (expected == null) {
+                assertEquals("Calendar checked.", result.getOrThrow().text)
+                assertTrue(result.getOrThrow().receipts.isEmpty())
+            } else {
+                val failure = result.exceptionOrNull() as AssistantSendFailure
+                assertEquals(expected, failure.problem)
+                assertFalse(failure.problem.canReview)
+            }
+        }
+    }
+
+    @Test
     fun binderRequestRejectsCannedAckWithoutInventingAToolReceipt() = runTest {
         val probe = FakeBinderProbe(
             bindSucceeds = true,
             statusJson = """{"model":"Gemma 4 E2B"}""",
             handler = { frame ->
-                BrokerResponseFrame(
+                if (frame.path == AlphaBinderContract.PATH_CONVERSATIONS) BrokerResponseFrame(frame.callId, 200, """{"conversations":[{"id":"today"}]}""")
+                else BrokerResponseFrame(
                     callId = frame.callId,
                     status = 200,
                     bodyJson = """{"reply":"On it. Checking right now!"}""",
@@ -213,19 +251,19 @@ class AlphaAgentTransportTest {
 
         val failure = runCatching { transport.sendAssistantPrompt("Check my calendar") }
         assertTrue(failure.exceptionOrNull() is IllegalStateException)
-        assertEquals(1, probe.capturedRequests.count { it.path == AlphaBinderContract.PATH_CHAT })
+        assertEquals(1, probe.capturedRequests.count { it.path == "/api/conversations/today/messages" })
     }
 
     @Test
     fun jsonCodecEscapesAndExtractsNestedStringsSafely() {
-        val body = BinderJsonCodec.buildChatRequestBody("Quote \"test\"\nLine 2", "t-1")
-        assertEquals("Quote \"test\"\nLine 2", BinderJsonCodec.extractStringField(body, "message"))
+        val body = BinderJsonCodec.buildConversationMessageBody("Quote \"test\"\nLine 2", "t-1")
+        assertEquals("Quote \"test\"\nLine 2", BinderJsonCodec.extractStringField(body, "text"))
         assertEquals("t-1", BinderJsonCodec.extractStringField(body, "threadId"))
 
-        val imageBody = BinderJsonCodec.buildChatRequestBody(
+        val imageBody = BinderJsonCodec.buildConversationMessageBody(
             prompt = "What's in this screenshot?",
             threadId = "t-2",
-            attachments = listOf("data:image/jpeg;base64,AQIDBA=="),
+            attachments = listOf("content://image", "data:image/jpeg;base64,AQIDBA=="),
             images = listOf(
                 ChatImageAttachment(
                     dataUrl = "data:image/jpeg;base64,AQIDBA==",
@@ -235,7 +273,7 @@ class AlphaAgentTransportTest {
                 ),
             ),
         )
-        assertEquals(listOf("data:image/jpeg;base64,AQIDBA=="), BinderJsonCodec.extractStringArrayField(imageBody, "attachments"))
+        assertEquals(listOf("content://image"), BinderJsonCodec.extractStringArrayField(imageBody, "attachments"))
         assertTrue(imageBody.contains("\"images\":[{\"data\":\"AQIDBA==\",\"mimeType\":\"image/jpeg\",\"name\":\"shot.jpg\"}]"))
 
         val convBody = BinderJsonCodec.buildConversationMessageBody(
@@ -256,6 +294,8 @@ class AlphaAgentTransportTest {
         assertEquals("chat", BinderJsonCodec.extractConversationId("""{"owner":{"id":"actor"},"conversations":[{"id":"chat"}]}"""))
         assertEquals(null, BinderJsonCodec.extractConversationId("""{"conversations":[],"id":"unrelated"}"""))
         assertEquals(null, BinderJsonCodec.extractConversationId("""{"conversation":{"id":42}}"""))
+        assertEquals(null, BinderJsonCodec.extractConversationId("""{"conversations":[{"id":"wrong"}]}""", creating = true))
+        assertEquals(null, BinderJsonCodec.extractConversationId("""{"id":" wrong "}""", creating = true))
 
         val largeBase64 = "B".repeat(80_000)
         val largeDataUrl = "data:image/jpeg;base64,$largeBase64"
@@ -279,6 +319,35 @@ class AlphaAgentTransportTest {
 
         val noteReq = BinderJsonCodec.buildNoteAskRequestBody("List", "Line1", listOf("Buy \"milk\"", "Eggs"))
         assertEquals(listOf("Buy \"milk\"", "Eggs"), BinderJsonCodec.extractStringArrayField(noteReq, "uncheckedItems"))
+    }
+
+    @Test
+    fun onlyAnExplicitlyEmptyListCanCreateAndAFailedCreationNeverPostsToLegacyChat() = runTest {
+        for (status in listOf(404, 405)) {
+            val probe = FakeBinderProbe(bindSucceeds = true, handler = { frame ->
+                BrokerResponseFrame(frame.callId, status, "")
+            })
+            val transport = ResilientAlphaAgentTransport(probe)
+            transport.connect()
+            val failure = runCatching { transport.sendAssistantPrompt("Only here") }.exceptionOrNull()
+            assertEquals(AssistantSendProblem.UNAVAILABLE, (failure as AssistantSendFailure).problem)
+            assertEquals(listOf("GET /api/conversations"), probe.capturedRequests.map { it.method + " " + it.path })
+            transport.disconnect()
+        }
+        for (body in listOf(null, "bad", "{}", """{"conversations":[{}]}""", """{"conversations":[{"id":" x"}]}""", """{"conversations":[]}""")) {
+            val probe = FakeBinderProbe(bindSucceeds = true, handler = { frame ->
+                if (frame.method == "GET") body?.let { BrokerResponseFrame(frame.callId, 200, it) }
+                else BrokerResponseFrame(frame.callId, 503, "")
+            })
+            val transport = ResilientAlphaAgentTransport(probe)
+            transport.connect()
+            val failure = runCatching { transport.sendAssistantPrompt("Only here") }.exceptionOrNull()
+            assertTrue(failure is AssistantSendFailure)
+            val expected = if (body == """{"conversations":[]}""") listOf("GET", "POST") else listOf("GET")
+            assertEquals(expected, probe.capturedRequests.map { it.method })
+            assertTrue(probe.capturedRequests.all { it.path == AlphaBinderContract.PATH_CONVERSATIONS })
+            transport.disconnect()
+        }
     }
 
     @Test
@@ -506,12 +575,12 @@ class AlphaAgentTransportTest {
         )
         assertFalse(offConv.contains("askBeforeActing"))
 
-        val onChat = BinderJsonCodec.buildChatRequestBody(
+        val onChat = BinderJsonCodec.buildConversationMessageBody(
             prompt = "Delete alarm",
             askBeforeActing = true,
         )
-        assertTrue(onChat.contains("\"metadata\":{\"askBeforeActing\":true}"))
-        val offChat = BinderJsonCodec.buildChatRequestBody(
+        assertTrue(org.json.JSONObject(onChat).getJSONObject("metadata").getBoolean("askBeforeActing"))
+        val offChat = BinderJsonCodec.buildConversationMessageBody(
             prompt = "Delete alarm",
             askBeforeActing = false,
         )

@@ -1,14 +1,22 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ui.ComposerInput
+import ai.alphacompute.nativeapp.common.ui.rememberComposerInput
+import android.os.Looper
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.lifecycle.ViewModelProvider
+import java.time.Duration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -16,12 +24,75 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h640dp-mdpi")
 class AssistantAccessibilityTest {
     private fun SemanticsNode.walk(): List<SemanticsNode> = listOf(this) + children.flatMap { it.walk() }
+
+    // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
+    @Test
+    fun recreationCarriesTheLocalEditorOnceAndDropsItIfLocked() {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            fun task() = ViewModelProvider(controller.get())[AssistantTask::class.java]
+            fun opened() = AssistantStore(task().transport, task().local)
+            val first = opened()
+            first.startNewThread()
+            first.updateComposer("Orchid")
+            task().retainDraft(first, rotating = true)
+            val thread = first.uiState.value.activeThreadId
+            first.release()
+            controller.recreate()
+            val landscape = opened()
+            task().restoreDraft(landscape, unlocked = true)
+            assertEquals(thread, landscape.uiState.value.activeThreadId)
+            assertEquals("Orchid", landscape.uiState.value.composerText)
+            assertEquals(ComposerRightAction.SEND, landscape.uiState.value.composerRightAction)
+            val other = opened()
+            task().restoreDraft(other, unlocked = true)
+            assertEquals("", other.uiState.value.composerText)
+            task().retainDraft(landscape, rotating = true)
+            landscape.release()
+            controller.recreate()
+            val portrait = opened()
+            task().restoreDraft(portrait, unlocked = false)
+            task().restoreDraft(portrait, unlocked = true)
+            assertEquals("", portrait.uiState.value.composerText)
+        }
+    }
+
+    @Test
+    fun aReplacementWithIdenticalTextInOneFrameRetiresThePreviousImeSelectionAndComposition() {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val visit = mutableStateOf(1L)
+            val view = ComposeView(controller.get())
+            controller.get().setContentView(view)
+            lateinit var current: ComposerInput
+            view.setContent { current = rememberComposerInput("draft", {}, visit.value) }
+            fun frame() {
+                view.measure(
+                    View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+                )
+                view.layout(0, 0, 320, 640)
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(80))
+            }
+            frame()
+            val editing = TextFieldValue("draft", TextRange(1, 3), TextRange(1, 4))
+            current.change(editing)
+            frame()
+            assertEquals(editing, current.value)
+            val old = current
+            visit.value++
+            frame()
+            assertEquals(TextFieldValue("draft", TextRange(5)), current.value)
+            old.change(editing.copy(selection = TextRange(0)))
+            frame()
+            assertEquals(TextFieldValue("draft", TextRange(5)), current.value)
+        }
+    }
 
     @Test
     fun compactScreenExposesDistinctEditableFieldsAndAccessibleSearchAndVoiceControls() {

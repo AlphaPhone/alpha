@@ -22,6 +22,7 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -32,7 +33,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Transport seam for live Ask Alpha chat requests (unified conversations + legacy chat) to Alpha Core. */
+/** Transport seam for live Ask Alpha conversation requests to Alpha Core. */
 interface OverlayChatTransport {
     suspend fun sendChat(
         prompt: String,
@@ -84,7 +85,7 @@ interface OverlayHudTransport {
  * Live Binder IPC client for `ai.alphacompute.ipc.ACTION_AGENT_BROKER` (`IAlphaAgentBroker`).
  *
  * Implements wire-exact `IAlphaAgentBroker.request(...)` + `IAlphaRequestCallback` Binder
- * transaction framing for `/api/chat`, `/api/alpha/control/{state,lease,stop}`,
+ * transaction framing for `/api/conversations`, `/api/alpha/control/{state,lease,stop}`,
  * and read-only `/api/notifications`.
  */
 class AlphaOverlayAgentClient internal constructor(
@@ -113,16 +114,15 @@ class AlphaOverlayAgentClient internal constructor(
 
     private val sessions = ResidentSessions()
     val ownerSession = sessions.session
-    val conversationId: String? get() = cachedConversation?.takeIf { it.first === ownerSession.value }?.second
+    private class Destination(val session: ResidentSession?, val id: String? = null, val fresh: Boolean = false)
+    private val destination = AtomicReference(Destination(null))
+    val conversationId: String? get() = destination.get().takeIf { it.session === ownerSession.value }?.id
     private val bindLock = Any()
     private var connection: BrokerConnection? = null
     @Volatile
     private var wantsBinding = false
     @Volatile
     private var remoteBroker: IBinder? = null
-    @Volatile
-    private var cachedConversation: Pair<ResidentSession?, String>? = null
-    private var startFreshConversation: Boolean = false
 
     private val _connected = MutableStateFlow(false)
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
@@ -168,7 +168,7 @@ class AlphaOverlayAgentClient internal constructor(
     private fun clearBrokerLocked() {
         remoteBroker = null
         sessions.bind(null)
-        cachedConversation = null
+        destination.set(Destination(null))
         _connected.value = false
     }
 
@@ -244,14 +244,12 @@ class AlphaOverlayAgentClient internal constructor(
 
     fun restoreConversation(session: ResidentSession?, savedId: String?, startFresh: Boolean) {
         if (session !== ownerSession.value) return
-        cachedConversation = savedId?.takeIf { it.isNotBlank() && !startFresh }?.let { session to it }
-        startFreshConversation = startFresh
+        destination.set(Destination(session, savedId?.takeUnless { startFresh }, startFresh))
     }
 
     /** Drops the cached conversation so the next turn is sent to a newly created conversation. */
     fun resetConversation() {
-        cachedConversation = null
-        startFreshConversation = true
+        destination.set(Destination(ownerSession.value, fresh = true))
     }
 
     /** Polls `GET /api/alpha/control/state` over Binder; returns null when broker is absent. */
@@ -389,8 +387,9 @@ class AlphaOverlayAgentClient internal constructor(
     ): AlphaOverlayBrokerProtocol.BrokerChatOutcome {
         val unavailable = AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable("Couldn’t confirm delivery. Check this chat.")
         if (!current() || session !== ownerSession.value) return unavailable
-        val conversation = resolveConversationId(session, DEFAULT_TIMEOUT_MS) ?: return unavailable
-        if (!current() || session !== ownerSession.value || conversation != conversationId) return unavailable
+        val target = resolveDestination(session, destination.get(), DEFAULT_TIMEOUT_MS) ?: return unavailable
+        val conversation = target.id ?: return unavailable
+        if (!current() || session !== ownerSession.value || destination.get() !== target) return unavailable
         val frame = AlphaOverlayBrokerProtocol.buildConversationMessageRequest(
             callId = nextCallId("msg"),
             conversationId = conversation,
@@ -398,8 +397,9 @@ class AlphaOverlayAgentClient internal constructor(
             reviewedEmail = turn.email,
         )
         val response = executeRequest(
-            frame, AlphaOverlayBrokerProtocol.CHAT_TIMEOUT_MS, allowDeadRebindRetry = false, session = session, canDispatch = current,
-        ) ?: return unavailable
+            frame, AlphaOverlayBrokerProtocol.CHAT_TIMEOUT_MS, allowDeadRebindRetry = false, session = session,
+            canDispatch = { current() && destination.get() === target },
+        ) ?: return unconfirmed()
         return toBrokerChatOutcome(response, nextSnapId)
     }
 
@@ -413,150 +413,96 @@ class AlphaOverlayAgentClient internal constructor(
         timeoutMs: Long = AlphaOverlayBrokerProtocol.CHAT_TIMEOUT_MS,
         contextCurrent: () -> Boolean = { appContext == null },
     ): AlphaOverlayBrokerProtocol.BrokerChatOutcome {
-        if (ensureConnected(minOf(timeoutMs, REBIND_WAIT_TIMEOUT_MS)) == null) {
-            return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable(
+        val selected = destination.get()
+        val broker = ensureConnected(minOf(timeoutMs, REBIND_WAIT_TIMEOUT_MS))
+            ?: return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable(
                 "Alpha Core is not connected. Open Alpha Phone to chat.",
             )
-        }
         if (session !== ownerSession.value || (session == null && appContext != null)) {
             return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable("Alpha is still connecting to your account.")
         }
         val askBeforeActing = askBeforeActingProvider()
-        val pinned = startFreshConversation || conversationId != null
-        val lookupTimeout = minOf(timeoutMs, DEFAULT_TIMEOUT_MS)
-        val unavailable = AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable("Could not open this chat. Try again or start a new one.")
-        val timeout = AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable("Alpha Core did not respond before timing out.")
+        val target = resolveDestination(session, selected, minOf(timeoutMs, DEFAULT_TIMEOUT_MS))
+        val id = target?.id
+            ?: return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable("Could not open this chat. Check the conversation.")
+        fun current() = broker === remoteBroker && session === ownerSession.value && target === destination.get()
         val canDispatch = {
-            activeContext == null || !activeContext.isSensitive &&
-                (appContext == null || SeeScreenPreferenceSync.readSeeScreenEnabled(appContext)) &&
-                contextCurrent()
+            current() && (activeContext == null || !activeContext.isSensitive &&
+                (appContext == null || SeeScreenPreferenceSync.readSeeScreenEnabled(appContext)) && contextCurrent())
         }
-        suspend fun post(id: String?): BinderHttpResponse? {
-            val frame = if (id == null) {
-                AlphaOverlayBrokerProtocol.buildChatRequest(
-                    nextCallId("chat"), prompt, activeContext, sharedAttachments, images, askBeforeActing,
-                )
-            } else {
-                AlphaOverlayBrokerProtocol.buildConversationMessageRequest(
-                    nextCallId("msg"), id, prompt, activeContext, images, sharedAttachments, askBeforeActing,
-                )
-            }
-            return executeRequest(frame, timeoutMs, session = session, canDispatch = canDispatch)
+        suspend fun post(): BinderHttpResponse? {
+            val frame = AlphaOverlayBrokerProtocol.buildConversationMessageRequest(
+                nextCallId("msg"), id, prompt, activeContext, images, sharedAttachments, askBeforeActing,
+            )
+            return executeRequest(frame, timeoutMs, allowDeadRebindRetry = false, session = session, canDispatch = canDispatch)
         }
 
-        var target = resolveConversationId(session, lookupTimeout)
-        if (target == null && pinned) return unavailable
-        var response = post(target) ?: return timeout
-        if (target != null && isLegacyRouteUnsupported(response)) {
-            if (pinned) return unavailable
-            cachedConversation = null
-            if (response.status == 404) {
-                val refreshed = resolveConversationId(session, lookupTimeout, forceRefresh = true)
-                if (refreshed != null && refreshed != target) {
-                    target = refreshed
-                    response = post(target) ?: return timeout
-                }
-            }
-            if (isLegacyRouteUnsupported(response)) {
-                cachedConversation = null
-                target = null
-                response = post(null) ?: return timeout
-            }
+        // spec/app/assistant/index.md, "Every message asked is posted exactly once, under a new ticket, whoever gave the text, with the screen showing and never a sensitive one"
+        var response = post() ?: return unconfirmed()
+        if (response.refusedBeforeDispatch() && current()) {
+            delay(transientRetryBackoffMs)
+            if (!current()) return unconfirmed()
+            response = post() ?: return unconfirmed()
         }
-        if (shouldRetryTransientChat(response)) {
-            awaitTransientRetryBackoff()
-            if (target != null && target != conversationId) return unavailable
-            response = post(target) ?: return timeout
-        }
-        return toBrokerChatOutcome(response, nextSnapId)
+        return if (current()) toBrokerChatOutcome(response, nextSnapId) else unconfirmed()
     }
 
-    private suspend fun awaitTransientRetryBackoff() {
-        val backoff = transientRetryBackoffMs
-        if (backoff > 0L) {
-            delay(backoff)
-        }
-    }
+    private fun BinderHttpResponse.refusedBeforeDispatch(): Boolean =
+        status == 500 && bodyUtf8.isEmpty() && errorCode == AlphaIpcContract.FAIL_NOT_READY && errorMessage == "NOT_READY"
 
-    private fun shouldRetryTransientChat(response: BinderHttpResponse): Boolean {
-        if (remoteBroker == null) return false
-        if (response.errorCode == null && response.status in 200..299 &&
-            AlphaOverlayBrokerProtocol.parseChatResponse(response.bodyUtf8) != null
-        ) {
-            return false
-        }
-        return AlphaOverlayBrokerProtocol.isRetryableTransientChatFailure(
-            httpStatus = response.status,
-            bodyUtf8 = response.bodyUtf8,
-            errorCode = response.errorCode,
-            errorMessage = response.errorMessage,
-        )
-    }
+    private suspend fun resolveDestination(
+        session: ResidentSession?,
+        selected: Destination,
+        timeoutMs: Long,
+    ): Destination? {
+        fun current() = selected === destination.get() && session === ownerSession.value
+        if (!current() || (selected.session != null && selected.session !== session)) return null
+        if (selected.id != null) return selected.takeIf { AlphaIpcContract.isConversationId(selected.id) }
 
-    private suspend fun resolveConversationId(session: ResidentSession?, timeoutMs: Long, forceRefresh: Boolean = false): String? {
-        if (!forceRefresh) {
-            conversationId?.takeIf { it.isNotBlank() }?.let { return it }
+        fun pin(id: String): Destination? {
+            val resolved = Destination(session, id)
+            return resolved.takeIf { current() && destination.compareAndSet(selected, resolved) }
         }
-        if (!startFreshConversation) {
-            val listResp = executeRequest(
+        if (!selected.fresh) {
+            val list = executeRequest(
                 AlphaOverlayBrokerProtocol.buildConversationListRequest(nextCallId("conv-list")),
-                timeoutMs,
-                session = session,
+                timeoutMs, allowDeadRebindRetry = false, session = session, canDispatch = ::current,
             ) ?: return null
-            if (isLegacyRouteUnsupported(listResp) || listResp.errorCode != null || listResp.status !in 200..299) {
-                return null
-            }
-            AlphaOverlayBrokerProtocol.parseConversationId(listResp.bodyUtf8)?.let { existing ->
-                cachedConversation = session to existing
-                return existing
+            if (!current() || list.errorCode != null || list.status !in 200..299) return null
+            val entries = runCatching { org.json.JSONObject(list.bodyUtf8).getJSONArray("conversations") }.getOrNull()
+                ?: return null
+            if (entries.length() > 0) {
+                val id = AlphaOverlayBrokerProtocol.conversationId(entries.optJSONObject(0)) ?: return null
+                return pin(id)
             }
         }
-        val createResp = executeRequest(
+        val created = executeRequest(
             AlphaOverlayBrokerProtocol.buildConversationCreateRequest(nextCallId("conv-new")),
-            timeoutMs,
-            session = session,
+            timeoutMs, allowDeadRebindRetry = false, session = session, canDispatch = ::current,
         ) ?: return null
-        if (createResp.errorCode != null || createResp.status !in 200..299) {
-            return null
-        }
-        val created = AlphaOverlayBrokerProtocol.parseConversationId(createResp.bodyUtf8)
-        if (!created.isNullOrBlank()) {
-            cachedConversation = session to created
-            startFreshConversation = false
-        }
-        return created
+        if (created.errorCode != null || created.status !in 200..299) return null
+        val id = AlphaOverlayBrokerProtocol.parseConversationId(created.bodyUtf8, creating = true) ?: return null
+        return pin(id)
     }
 
-    private fun isLegacyRouteUnsupported(response: BinderHttpResponse): Boolean {
-        val code = response.errorCode.orEmpty().uppercase()
-        return response.status == 404 || response.status == 405 || code == "ROUTE_REFUSED" || code == "ROUTEREFUSED"
-    }
+    private fun unconfirmed(status: Int = 0) = AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed(
+        status, AlphaOverlayBrokerProtocol.UNCONFIRMED_CHAT_MESSAGE, canRetry = false,
+    )
 
     private fun toBrokerChatOutcome(
         response: BinderHttpResponse,
         nextSnapId: Int,
     ): AlphaOverlayBrokerProtocol.BrokerChatOutcome {
         if (response.errorCode != null) {
+            val refused = response.refusedBeforeDispatch()
+            if (!refused && response.errorCode != "CONTEXT_EXPIRED") return unconfirmed(response.status)
             val detail = AlphaOverlayBrokerProtocol.formatBrokerErrorMessage(
-                errorCode = response.errorCode,
-                errorMessage = response.errorMessage,
-                fallback = "Alpha Core could not complete the request.",
+                response.errorCode, response.errorMessage, AlphaOverlayBrokerProtocol.UNCONFIRMED_CHAT_MESSAGE,
             )
-            val action = AlphaOverlayBrokerProtocol.classifyChatFailureAction(response.status, response.bodyUtf8, detail)
-            return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed(response.status, detail, action)
+            return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed(response.status, detail, canRetry = refused)
         }
-        if (response.status !in 200..299) {
-            val message = AlphaOverlayBrokerProtocol.formatChatFailureMessage(response.status, response.bodyUtf8)
-            val action = AlphaOverlayBrokerProtocol.classifyChatFailureAction(response.status, response.bodyUtf8, message)
-            return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed(response.status, message, action)
-        }
-        val parsed = AlphaOverlayBrokerProtocol.parseChatResponse(response.bodyUtf8, nextSnapId)
-            ?: run {
-                val message = AlphaOverlayBrokerProtocol.formatChatFailureMessage(response.status, response.bodyUtf8)
-                val action = AlphaOverlayBrokerProtocol.classifyChatFailureAction(response.status, response.bodyUtf8, message)
-                return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed(response.status, message, action)
-            }
-        return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success(parsed)
+        return AlphaOverlayBrokerProtocol.decodeChatOutcome(response.bodyUtf8, response.status, nextSnapId)
+            ?: unconfirmed(response.status)
     }
 
     /**

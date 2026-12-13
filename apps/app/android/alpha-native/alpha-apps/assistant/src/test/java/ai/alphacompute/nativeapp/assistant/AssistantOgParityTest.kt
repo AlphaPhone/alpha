@@ -578,10 +578,11 @@ class AssistantOgParityTest {
     @Test
     fun aFailedVoiceTurnRemainsMutedUntilTheOwnerResumes() = runTest {
         val voice = LevelFakeVoiceBridge()
-        val store = AssistantStore(RecordingTransport { _, _ -> error("offline") }, voiceBridge = voice)
+        val store = AssistantStore(RecordingTransport { _, _ -> error("private provider diagnostics") }, voiceBridge = voice)
         store.openVoiceSheet()
         store.submitPrompt("Test", fromVoice = true)
-        assertEquals("offline", store.uiState.value.lastError)
+        assertEquals("Alpha couldn’t confirm the outcome. Check this chat before trying again.", store.uiState.value.lastError)
+        assertNull(store.uiState.value.retryablePrompt)
         assertEquals(VoiceUiPhase.MUTED, store.uiState.value.voicePhase)
         assertTrue(store.uiState.value.isVoiceMicMuted)
         assertNull(store.handOffVoice {})

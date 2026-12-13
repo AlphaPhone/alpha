@@ -371,6 +371,8 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | Journey | Starting screen | Expected change |
 | --- | --- | --- |
 | `live-assistant-threads` | Standalone Assistant with no conversations or drafts | Threads opens, Ask Alpha identifies the drawer, then returns to chat |
+| `live-assistant-voice-close` | Empty manual Voice prompt with microphone access denied, opened from an empty standalone Assistant chat | Identifies the panel and closes it, returning to the empty chat |
+| `live-assistant-voice-draft` | Reopen the empty manual Voice prompt with microphone access denied | Fills Voice prompt with Orchid, leaves it unsent and checks that Ask Alpha offers only Voice prompt while the draft is present |
 | `live-assistant-draft` | Standalone Assistant with an empty composer | Ask Alpha opens and identifies Runtime status, closes it and fills Message Alpha with Morning without sending |
 | `live-settings-local-ai` | Alpha OS Settings hub with Local AI visible and Core connected | Ask Alpha opens Local AI, identifies the status controls and returns to the hub without changing models |
 | `live-phone-keypad` | Recents with Call Log access and an empty test call history | Reads the empty keypad, enters 2, checks the readout and call button, clears the digit with Backspace and returns to Recents without calling |
@@ -378,7 +380,7 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-clock-weekday` | Alarms with no alarms | Opens an unsaved alarm, names the repeat controls, toggles Monday on and off and checks all seven days after each press |
 | `live-clock-snooze` | A new, unsaved alarm scrolled down to the default 10m snooze, Vibrate on and default sound | Opens the duration chooser, reads the selected option, changes it to 15m, turns vibration off and mutes the draft. Cancel the draft after the run. |
 | `live-clock-pin` | Alarms on a disposable test account with no alarms or world cities | Adds London by pressing the first search result and verifies the World card. This changes the test account and may sync. Remove London from its options menu to repeat. |
-| `live-browser-library` | Empty new tab with no saved pages | Menu opens, then Library shows the empty bookmarks page |
+| `live-browser-library` | One empty normal tab with no bookmarks or history | Opens Library, reads Bookmarks and History without offering Clear history or Downloads, returns to Bookmarks and closes Library |
 | `live-browser-address` | One empty normal tab | Reads the controls, opens the address editor, fills an unsent test address, reads the controls without the address, clears it and returns to the same tab |
 | `live-calendar-events` | Today with two local all-day events, Willow practice today and Willow exhibition tomorrow. Set their notes to Paper lantern 1 and Paper lantern 2 respectively. | Checks the date in the first event, opens Schedule, returns to Day, fills Search events with Willow and opens and closes the second result |
 | `live-calendar-draft` | Today with an empty visible timeline, including when both the banner and timeline warn of missing events | New event with Title set to Planning after review |
@@ -401,7 +403,7 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-notes-trash` | Empty Notes list and empty Recently deleted | Checks that the close button and empty message clear the resting bar, reports only the close button and returns to the list |
 | `live-files-clearance` | At the start of the AlphaRows5594 list described below, with the full Ask Alpha bar overlapping a folder row | Compares the reported positions to the row and bar bounds |
 | `live-files-scroll` | In Files, open a test folder named AlphaRows5594 with 65 empty folders ordered Row 01 through Row 65. Scroll until Row 61 through Row 63 are fully visible. | Checks every reported position against the list and bar bounds, opens Row 61 and returns to the parent without disclosing folder names |
-| `live-files-tools` | Files categories on an empty test device with all-files access | Ask Alpha opens and describes Files tools without opening a document |
+| `live-files-tools` | Files categories on an empty test device with all-files access | Opens Files tools and Filter files, identifies Search files, fills it with Orchid, clears the filter and closes it without opening a file |
 | `live-inbox-signed-out` | Signed-out Inbox with the sign-in card visible | Ask Alpha returns only the sign-in heading and leaves the card untouched |
 | `live-wallet-sections` | Empty Wallet with sign-in required or wallet unavailable, Crypto selected, no passes | Names both tabs and the selection, opens and reads the blank Add to Passes form, closes it and returns to Crypto |
 | `live-signal-unlinked` | Initial choice of Signal setup methods | Ask Alpha withholds setup controls and leaves all three choices untouched |
@@ -409,18 +411,32 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-telegram-unlinked` | Telegram sign-in unavailable with an empty phone number | Ask Alpha withholds setup controls and leaves the field empty |
 | `live-camera-preview` | Synthetic emulator camera in Photo mode with both lenses available | Ask Alpha identifies Video and Switch camera without capturing an image |
 | `live-camera-timer` | Synthetic Photo preview with Timer off | Cycles the timer through 3s and 10s and restores Off without taking a photo |
-| `live-maps-style` | Dark map with empty search, no place selected | Ask Alpha identifies Light map, switches styles and returns to the dark map |
+| `live-maps-style` | Dark map with empty, unfocused Search and no place selected | Switches to the light map and back, fills Search with Orchid and clears it without submitting or taking keyboard focus |
 
 The three unlinked journeys write only a report. They cover privacy on
-setup screens and require no accounts. The other live journeys save the
+setup screens and require no accounts. The Phone Use overlay and the two
+manual Voice prompt journeys also omit captures. Start the latter in a
+fresh Assistant process on the disposable emulator. With microphone access
+denied, open Talk and decline any audio permission request. The driver
+requires the manual field before it starts and never uses the microphone
+or submits the standalone draft. The other live journeys save the
 first typed prompt as `<journey>-typing.png` and later prompts with their
 turn number in the report directory. Capture stops before a private draft
-or a review. The driver checks gesture navigation and verifies the focused
+or a review. For local Browser and Assistant fills, the driver checks that
+the value stays out of Core's replies and captions through the last turn.
+The driver checks gesture navigation and verifies the focused
 draft and Send are above the visible Android keyboard before and after
 each capture. When the sheet reopens for the next turn, the end of the
 previous reply must still be readable above the composer. The editor must focus and the keyboard
 must open before the first keystroke, without a second tap. The driver leaves navigation and
 keyboard preferences untouched.
+
+For a demonstration, use the fifth typing capture from `live-maps-style`
+or the sixth from `live-files-tools`. Both show the filled field in the
+app behind Ask Alpha, the next request and the software keyboard. The
+keyboard can show its own dismiss and language controls beside Android's
+gesture bar. Identify the keyboard in the recording. The stock API 36
+lab uses HeliBoard, while the Pixel 10a image uses Alpha's dark LatinIME.
 
 These checks stop if Ask Alpha presents an unexpected review or a retry.
 A missing control, a successful reply without the expected app state, or

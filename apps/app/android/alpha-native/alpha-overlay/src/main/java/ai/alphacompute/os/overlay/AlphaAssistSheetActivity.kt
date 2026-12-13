@@ -62,6 +62,7 @@ import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -256,7 +257,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             keepLaunchDraft()
             ownerComposer.leaveForeground(connected = false)
         }
-        if (savedInstanceState == null) applyIncomingIntent(intent)
+        if (shouldConsumeLaunch(intent?.flags ?: 0, restored = savedInstanceState != null)) applyIncomingIntent(intent)
 
         setContent {
             AlphaOverlayTheme {
@@ -266,8 +267,11 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                         .isAppearanceLightNavigationBars = usesLightSurface
                 }
                 val editorOwner = owner
+                val lastTurn = sheetState.turns.lastOrNull()
+                val pendingTurn = lastTurn?.takeIf { it.isPending }
                 AssistSheetScreen(
                     state = sheetState,
+                    editorVisit = editorOwner,
                     onComposerChanged = { text ->
                         if (owner === editorOwner && editorOwner === agentClient.ownerSession.value) {
                             sheetState = ownerComposer.edit(sheetState, text, editorOwner, agentClient.conversationId)
@@ -303,7 +307,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                         }
                     },
                     onStopSending = {
-                        cancelInFlightTurn()
+                        if (owner === editorOwner && isCurrentOwner()) cancelInFlightTurn(pendingTurn)
                     },
                     onApproveInline = {
                         sheetState = AssistSheetReducer.resolvePendingApproval(sheetState)
@@ -372,7 +376,9 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                         }
                     },
                     onRetryTurn = { turnId ->
-                        retryFailedTurn(turnId)
+                        if (owner === editorOwner && isCurrentOwner() && lastTurn === sheetState.turns.lastOrNull()) {
+                            retryFailedTurn(turnId)
+                        }
                     },
                     onOpenSettings = { action ->
                         openAlphaSettings(action)
@@ -505,21 +511,12 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         super.onStop()
     }
 
-    private fun cancelInFlightTurn(reason: String = "Stopped.") {
-        if (activeChatJob?.isActive == true) {
-            activeChatJob?.cancel()
-            val pendingTurn = sheetState.turns.lastOrNull { it.isPending }
-            if (pendingTurn != null) {
-                sheetState = AssistSheetReducer.failSubmission(
-                    sheetState,
-                    pendingTurn.id,
-                    reason,
-                )
-            } else if (sheetState.isSending) {
-                sheetState = sheetState.copy(isSending = false, voicePhase = OverlayVoiceUiPhase.IDLE)
-            }
-        }
+    private fun cancelInFlightTurn(pendingTurn: AssistTurn?) {
+        val stopped = AssistSheetReducer.stopSubmission(sheetState, pendingTurn)
+        if (stopped === sheetState) return
+        activeChatJob?.cancel()
         activeChatJob = null
+        sheetState = stopped
     }
 
     override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
@@ -551,6 +548,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         }
         val finalWords = voiceController.finishForHandoff(::keepUnclaimed)
         val handoff = buildVoiceHandoffIntent(source, agentClient.conversationId, heard)
+            .putExtra(AlphaVoiceContinuation.EXTRA_SPEAKER_MUTED, sheetState.isSpeakerMuted)
             .putExtra("handoff_owner_scope", session.ownerScope)
             .putExtra("handoff_epoch", session.epoch)
             .putExtra("handoff_new_conversation", historyForFreshConversation != null && agentClient.conversationId == null)
@@ -593,6 +591,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (!shouldConsumeLaunch(intent.flags)) return
         retireEmail()
         voiceEntry.retire()
         requestingMic = false
@@ -1011,7 +1010,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 images = images,
                 nextSnapId = sheetState.nextSnapId,
             )
-            if (session !== owner || !isCurrentOwner()) return@launch
+            if (!isActive || session !== owner || !isCurrentOwner()) return@launch
             if (outcome is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success && historyForFreshConversation === seededHistory) {
                 historyForFreshConversation = null
             }
@@ -1021,7 +1020,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable ->
                     AssistSheetReducer.failSubmission(sheetState, turnId, outcome.reason)
                 is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed ->
-                    AssistSheetReducer.failSubmission(sheetState, turnId, outcome.message, outcome.action)
+                    AssistSheetReducer.failSubmission(sheetState, turnId, outcome.message, outcome.action, outcome.canRetry, outcome.receipts)
             }
             sheetState = settled
             val persistable = settled.turns.filter { !it.isPending && !it.isError && !it.isLocal }
@@ -1038,10 +1037,10 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     }
 
     private fun retryFailedTurn(turnId: Int) {
-        val prepared = AssistSheetReducer.prepareRetryTurn(sheetState, turnId) ?: return
-        val (restoredState, prompt) = prepared
-        sheetState = restoredState
-        submitAndPersist(prompt, SubmissionOrigin.Owner)
+        if (attachmentDecodeJobs.isNotEmpty() || !isLocalComposerForeground()) return
+        val restored = AssistSheetReducer.prepareRetryTurn(sheetState, turnId) ?: return
+        ownerComposer.discardDraft()
+        sheetState = restored
     }
 
     private fun openAlphaSettings(action: AlphaOverlayBrokerProtocol.ChatFailureAction) {
@@ -1117,19 +1116,17 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         val isShare = intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE ||
             intent.action == ScreenshotAttachmentCodec.ACTION_ADD_SCREENSHOT_TO_CHAT || streamUris.isNotEmpty()
         val newLaunch = isNewAssistLaunch(intent.action) || initialQuery != null || launchRequest.startVoice
-        if (isShare || newLaunch || trusted) {
-            if (!sheetState.canSwitchChat || attachmentDecodeJobs.any { it.isActive }) {
-                if (isShare || initialQuery != null || launchRequest.startVoice) {
-                    sheetState = sheetState.copy(statusMessage = "Finish the current message before starting another.")
-                }
-                return
+        val replacesDraft = isShare || newLaunch || trusted
+        if (replacesDraft && (!sheetState.canSwitchChat || attachmentDecodeJobs.any { it.isActive })) {
+            if (isShare || initialQuery != null || launchRequest.startVoice) {
+                sheetState = sheetState.copy(statusMessage = "Finish the current message before starting another.")
             }
-            ownerComposer.discardDraft()
+            return
         }
         val sharedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
         val sourcePackage = intent.getStringExtra(ScreenshotAttachmentCodec.EXTRA_SCREENSHOT_SOURCE_PACKAGE)
-            ?: intent.getStringExtra(ScreenshotAttachmentCodec.EXTRA_LEGACY_SOURCE_PACKAGE)
-            ?: intent.getStringExtra(EXTRA_ASSIST_PACKAGE)
+        val legacySourcePackage = intent.getStringExtra(ScreenshotAttachmentCodec.EXTRA_LEGACY_SOURCE_PACKAGE)
+        val assistPackage = intent.getStringExtra(EXTRA_ASSIST_PACKAGE)
         val screenshotIntent = ScreenshotAttachmentCodec.parseIncomingIntent(
             action = intent.action,
             mimeType = intent.type,
@@ -1138,10 +1135,20 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             streamUris = streamUris,
             sourcePackage = sourcePackage,
             trustedPrompt = initialQuery.takeIf { trusted },
+            legacySourcePackage = legacySourcePackage,
+            assistPackage = assistPackage,
         )
-        if (isShare) sheetState = AssistSheetReducer.incomingContext(sheetState, null, true)
+        if (isShare) {
+            if (!ownerComposer.beginShare(screenshotIntent, hasStreams = streamUris.isNotEmpty())) {
+                sheetState = sheetState.copy(statusMessage = "This attachment could not be opened.")
+                return
+            }
+            sheetState = AssistSheetReducer.incomingContext(sheetState, null, true)
+        } else if (replacesDraft) {
+            ownerComposer.discardDraft()
+        }
         if (screenshotIntent != null && (screenshotIntent.isScreenshotAction || streamUris.isNotEmpty())) {
-            if (!screenshotIntent.blockedSelfCapture && screenshotIntent.allAttachmentUris.isNotEmpty()) {
+            if (screenshotIntent.allAttachmentUris.isNotEmpty()) {
                 if (screenshotIntent.draftText.isNotEmpty()) {
                     sheetState = AssistSheetReducer.updateComposer(sheetState, screenshotIntent.draftText)
                 }
@@ -1153,8 +1160,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 sheetState = AssistSheetReducer.updateComposer(sheetState, screenshotIntent.draftText)
             }
             if (!trusted) return
-            val explicitPkg = intent.getStringExtra(EXTRA_ASSIST_PACKAGE)
-                ?: sourcePackage?.takeIf { !ScreenshotAttachmentCodec.isSelfScreenshotSource(it) }
+            val explicitPkg = assistPackage ?: sourcePackage ?: legacySourcePackage
             val resolvedLabel = explicitPkg?.let { agentClient.resolveInstalledAppLabel(it) }
             AlphaOverlayBrokerProtocol.extractAssistContext(
                 webUri = intent.getStringExtra(EXTRA_ASSIST_WEB_URI),
@@ -1167,10 +1173,6 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             return
         }
 
-        if (streamUris.isNotEmpty()) {
-            sheetState = sheetState.copy(statusMessage = "This attachment could not be opened.")
-            return
-        }
         val sharedPayload = AlphaOverlayBrokerProtocol.extractSharedPrompt(
             action = intent.action,
             mimeType = intent.type,
@@ -1391,6 +1393,9 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
         const val ACTION_TEXT_ASK: String = "ai.alphacompute.alphaphone.TEXT_ASK"
         private const val ACTION_OPEN_ASK_ALPHA: String = "ai.alphacompute.os.overlay.ASK_ALPHA"
+
+        internal fun shouldConsumeLaunch(flags: Int, restored: Boolean = false): Boolean =
+            !restored && (flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
 
         internal fun isNewAssistLaunch(action: String?): Boolean =
             action == null || action == Intent.ACTION_MAIN || action == Intent.ACTION_ASSIST ||

@@ -336,6 +336,14 @@ object PhotosIntentParser {
     }
 }
 
+internal class PhotosPlace(
+    val tab: PhotosTab,
+    val album: String?,
+    val query: String,
+    val expanded: Boolean,
+    val viewer: PhotoItem?,
+)
+
 class PhotosStore(
     initialState: PhotosUiState = PhotosUiState(),
 ) {
@@ -345,6 +353,26 @@ class PhotosStore(
     internal var navigationRevision = 0L
         private set
 
+    private var returning: PhotosPlace? = null
+
+    internal fun place(): PhotosPlace? {
+        val state = uiState.value
+        if (state.isPickMode || state.externalViewItem != null || state.permissionState != PhotosPermissionState.FULL ||
+            state.libraryLoad == PhotosLibraryLoad.FAILED
+        ) return null
+        return returning?.takeIf { navigationRevision == 0L } ?: PhotosPlace(
+            state.selectedTab, state.selectedAlbumId, state.searchQuery, state.searchExpanded, state.activeViewerItem,
+        )
+    }
+
+    internal fun returnTo(place: PhotosPlace?) {
+        if (place == null || navigationRevision != 0L || uiState.value.permissionState != PhotosPermissionState.FULL) return
+        returning = place
+        _uiState.update {
+            it.copy(selectedTab = place.tab, selectedAlbumId = place.album, searchQuery = place.query, searchExpanded = place.expanded)
+        }
+    }
+
     fun setPermissionState(
         state: PhotosPermissionState,
         askedLibrary: Boolean = false,
@@ -352,8 +380,9 @@ class PhotosStore(
         supportsReselection: Boolean = false,
         readFailed: Boolean = false,
     ) {
+        val reduced = state != PhotosPermissionState.FULL || readFailed
+        if (reduced) returning = null
         _uiState.update { current ->
-            val reduced = state != PhotosPermissionState.FULL || readFailed
             val external = current.externalViewItem?.takeIf {
                 state != PhotosPermissionState.LOCKED && externalReadGranted && it.uriString == current.activeViewerUri
             }
@@ -380,6 +409,8 @@ class PhotosStore(
     }
 
     fun replaceItems(items: List<PhotoItem>) {
+        val prior = returning?.viewer?.takeIf { navigationRevision == 0L }
+        returning = null
         _uiState.update { state ->
             if (!state.permissionState.readable || state.libraryLoad == PhotosLibraryLoad.FAILED) return@update state
             val previous = state.items.associateBy { it.uriString }
@@ -387,10 +418,10 @@ class PhotosStore(
                 previous[item.uriString]?.takeIf { it == item } ?: item
             }
             current.sortByDescending { it.dateTakenMs }
-            val currentViewer = state.activeViewerUri
+            val currentViewer = state.activeViewerUri ?: prior?.uriString
             val stillValid = currentViewer == null ||
                 state.externalViewItem?.uriString == currentViewer ||
-                state.activeViewerItem?.let { it in items } == true
+                (state.activeViewerItem ?: prior)?.let { it in items } == true
             state.copy(
                 items = current,
                 libraryLoad = PhotosLibraryLoad.READY,
@@ -606,6 +637,7 @@ object PhotosAgentOpenHandler {
         store: PhotosStore,
         verified: VerifiedAgentOpen,
         expectedRevision: Long = store.navigationRevision,
+        showing: ((PhotoItem, String) -> Unit)? = null,
     ): Boolean {
         if (store.navigationRevision != expectedRevision) {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
@@ -623,6 +655,11 @@ object PhotosAgentOpenHandler {
             return false
         }
         val first = target.firstSegment()?.lowercase(Locale.ROOT)
+        val viewer = first == "newest" || first == "item" || first == "photo" || first == "viewer"
+        if (viewer && target.queryOrPayload("search", "q") != null) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return false
+        }
         when (first) {
             "all", "library" -> {
                 store.closeViewer()
@@ -638,7 +675,7 @@ object PhotosAgentOpenHandler {
             }
             "album" -> {
                 val albumQuery = target.secondSegment() ?: target.queryOrPayload("album", "name")
-                val match = store.uiState.value.albums.firstOrNull { album ->
+                val match = store.uiState.value.albums.singleOrNull { album ->
                     albumQuery != null && (
                         album.bucketId.equals(albumQuery, ignoreCase = true) ||
                             album.name.equals(albumQuery, ignoreCase = true)
@@ -653,7 +690,7 @@ object PhotosAgentOpenHandler {
             }
             "item", "photo", "viewer" -> {
                 val idQuery = target.secondSegment() ?: target.queryOrPayload("id", "uri")
-                val match = store.uiState.value.items.firstOrNull { item ->
+                val match = store.uiState.value.items.singleOrNull { item ->
                     idQuery != null && (item.id.toString() == idQuery || item.uriString == idQuery)
                 }
                 if (match == null) {
@@ -664,19 +701,22 @@ object PhotosAgentOpenHandler {
             }
             "newest" -> {
                 val kindFilter = target.queryOrPayload("kind")?.lowercase(Locale.ROOT)
-                val match = store.uiState.value.items
-                    .filter { item ->
-                        when (kindFilter) {
-                            "image" -> item.kind == MediaKind.IMAGE
-                            "video" -> item.kind == MediaKind.VIDEO
-                            else -> true
-                        }
+                val kind = when (kindFilter) {
+                    null -> null
+                    "image" -> MediaKind.IMAGE
+                    "video" -> MediaKind.VIDEO
+                    else -> {
+                        verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                        return false
                     }
-                    .maxByOrNull { it.dateTakenMs }
+                }
+                val match = state.items.firstOrNull { kind == null || it.kind == kind }
                 if (match == null) {
                     verified.reply(false, null, "NotFound")
                     return false
                 }
+                store.selectTab(PhotosTab.ALL)
+                store.setSearchExpanded(false)
                 store.openViewer(match.uriString)
             }
             null, "search" -> Unit
@@ -690,11 +730,10 @@ object PhotosAgentOpenHandler {
             store.updateSearch(q)
         }
         val current = store.uiState.value
-        val count = if (ready && current.permissionState == PhotosPermissionState.FULL) {
-            ""","count":${current.visibleItems.size}"""
-        } else ""
-        val resultJson = """{"view":"photos","tab":"${BinderJsonCodec.escape(current.selectedTab.wireId)}"$count}"""
-        verified.reply(true, resultJson, null)
+        val resultJson = """{"view":"photos","tab":"${BinderJsonCodec.escape(current.selectedTab.wireId)}"}"""
+        val item = current.activeViewerItem
+        if (viewer && showing != null && item != null) showing(item, resultJson)
+        else verified.reply(true, resultJson, null)
         return true
     }
 }

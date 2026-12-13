@@ -195,6 +195,17 @@ returns to the original visit.
 The offer contains the fixed labels, while the page address, draft value
 and suggestions stay on the phone. The owner submits the draft.
 
+Standalone Browser handles an incoming link or search once. Recreating
+its Android screen does not submit it again. Within the same task and
+owner session, the selected normal tab can recover its unfinished address
+and new-tab search from memory when the saved tab still matches. The
+initial blank tab can recover its text while the saved session is empty.
+A local draft started before the first connection can follow that first
+session. It cannot cross a later change of session.
+This excludes private tabs, sensitive input and unfinished agent searches.
+A late keyboard action from another tab cannot change or submit the text.
+A cold launch restores saved tabs without unfinished input.
+
 ```quint
 pure def canCover(s: Browser, layer: Layer): bool = layer != Uncovered and layer != s.layer
 

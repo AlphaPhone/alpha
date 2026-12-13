@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ui.ownerTextField
 import ai.alphacompute.nativeapp.common.ui.rememberComposerInput
 import ai.alphacompute.ipc.HostedInference
 import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
@@ -690,7 +691,7 @@ internal fun AssistantScreen(
                                         modifier = Modifier.weight(1f),
                                     )
                                     val retryPrompt = uiState.retryablePrompt
-                                    if (!retryPrompt.isNullOrBlank()) {
+                                    if (!retryPrompt.isNullOrBlank() && uiState.canChangeThread) {
                                         TextButton(onClick = onRetryLastPrompt) {
                                             Icon(
                                                 imageVector = Icons.Outlined.Refresh,
@@ -698,7 +699,7 @@ internal fun AssistantScreen(
                                                 modifier = Modifier.size(16.dp),
                                             )
                                             Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Retry")
+                                            Text("Try again")
                                         }
                                     }
                                 }
@@ -1361,6 +1362,7 @@ private fun AssistantBottomDock(
 
                 AssistantBottomComposer(
                     navigation = navigation,
+                    editorVisit = uiState.editorVisit,
                     value = uiState.composerText,
                     hasAttachments = uiState.attachedScreenshots.isNotEmpty(),
                     attachEnabled = !uiState.isSending && uiState.attachmentRead == null && uiState.remainingAttachmentSlots > 0,
@@ -1449,8 +1451,9 @@ internal fun AssistantBottomComposer(
     onSend: () -> Unit,
     onStopSending: () -> Unit,
     onStartVoice: () -> Unit,
+    editorVisit: Long = 0L,
 ) {
-    val input = rememberComposerInput(value, onValueChange)
+    val input = rememberComposerInput(value, onValueChange, editorVisit)
     Surface(
         shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1519,7 +1522,7 @@ internal fun AssistantBottomComposer(
                     modifier = Modifier
                         .fillMaxWidth()
                         .assistantControl(navigation, AssistantComposerControl)
-                        .semantics { contentDescription = AssistantComposerControl.label },
+                        .ownerTextField(AssistantComposerControl.label),
                 )
             }
 
@@ -1847,7 +1850,7 @@ private fun VoiceCaptureBottomSheet(
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .semantics { contentDescription = prompt.label }
+                        .ownerTextField(prompt.label)
                         .then(if (canFillPrompt) Modifier.assistantControl(navigation, prompt) else Modifier),
                 )
             }
@@ -1948,7 +1951,7 @@ internal fun AssistantInlineSearchBar(
                             field()
                         }
                     },
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Search messages" },
+                    modifier = Modifier.fillMaxWidth().ownerTextField("Search messages"),
                 )
                 if (query.isNotBlank()) {
                     Text(

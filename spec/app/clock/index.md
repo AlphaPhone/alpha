@@ -29,6 +29,14 @@ defaults to Alarms when none is saved. A request for a specific tab
 opens that tab. Clock keeps device-only data separate from the active
 account. The initial state below describes the renderer.
 
+Returning from Home or rotating the phone keeps the unfinished alarm,
+snooze choice, timer setup or Add city search in the same native Clock
+task. A ringtone choice applies only to the alarm draft that opened the
+picker. Changing storage or losing the selected account session ends
+these visits. After the process ends, Clock restores saved records and
+the selected tab for the storage it opens. Unfinished work stays in
+memory only.
+
 Ask Alpha names the current native tab or editor. **New alarm** opens a
 draft even when the list is empty. The owner opens an existing alarm for
 editing. Before filling **Alarm label** or **Timer label**, Ask Alpha
@@ -80,6 +88,11 @@ pure val timerIdValues = Set(0, 1, 2)
 A completed Ask Alpha view for a Clock tab selects it under this rule.
 When the Android system overlay opens the standalone Clock, the signed
 handoff names the tab and Clock acknowledges opening it after selecting it.
+Clock refuses an unknown route or a request while the alarm editor,
+timer creator or city picker is open. It makes that decision before
+switching from device storage to the account. The handoff must still
+belong to the verified session when the account opens. Ringing alarms
+and timers keep their own delivery path.
 
 ```quint
 pure def canSelectTab(s: ClockView, tab: Tab): bool = s.sheet == NoSheet and tab != s.tab
@@ -88,6 +101,8 @@ pure def selectTab(s: ClockView, tab: Tab): ClockView = { ...s, tab: tab }
 ```
 
 ### One sheet opens at a time, and editing an alarm requires a positive alarm id
+
+An alert covering the sheet also blocks its dismissal controls.
 
 ```quint
 pure def validSheet(sheet: Sheet): bool = match sheet {
@@ -100,20 +115,28 @@ pure def canOpenSheet(s: ClockView, sheet: Sheet): bool =
 
 pure def openSheet(s: ClockView, sheet: Sheet): ClockView = { ...s, sheet: sheet }
 
-pure def canCloseSheet(s: ClockView): bool = s.sheet != NoSheet
+pure def hasAlert(alarmId: AlarmId, timerId: TimerId): bool = alarmId > 0 or timerId > 0
+
+pure def canCloseSheet(s: ClockView): bool =
+  s.sheet != NoSheet and not(hasAlert(s.ringingAlarm, s.ringingTimer))
 
 pure def closeSheet(s: ClockView): ClockView = { ...s, sheet: NoSheet }
 ```
 
 ### Back closes an open sheet before leaving Clock
 
+Back closes the visible sheet. While an alert covers it, Clock handles
+Back without changing the alert, the sheet or its tab.
+
 ```quint
 pure def canBack(s: ClockView): bool = s.sheet != NoSheet
 
-pure def back(s: ClockView): ClockView = { ...s, sheet: NoSheet }
+pure def back(s: ClockView): ClockView =
+  if (canCloseSheet(s)) closeSheet(s) else s
 
 pure def stepBackClosesSheet(before: ClockView, via: str, after: ClockView): bool =
-  via == "back" implies (before.sheet != NoSheet and after.sheet == NoSheet)
+  (via == "back" or via == "closeSheet") implies (before.sheet != NoSheet and
+    (if (hasAlert(before.ringingAlarm, before.ringingTimer)) after == before else after == { ...before, sheet: NoSheet }))
 ```
 
 ### An edit-alarm sheet always names a positive alarm id
@@ -138,7 +161,12 @@ when the resident agent is stopped.
 
 Android keeps the next enabled alarm and each running timer while Clock is closed.
 Pausing, editing, deleting and dismissing update those native deadlines. Tapping a
-posted notification opens its Clock tab and selects the matching ringing alert within its kind. If an alarm has priority, a tapped timer opens after the alarm settles. Clock shows when Android notification
+posted notification selects the matching ringing alert within its kind.
+It opens that tab unless an editor or picker is already open in the same
+store. Back cannot cancel an editor or picker hidden by a ring. It
+returns on its original tab when the alerts settle.
+If an alarm has priority, a tapped timer opens after the alarm settles.
+Clock shows when Android notification
 or exact alarm access limits delivery. Standalone Clock refreshes its exact alarm
 access indicator on opening and returning from settings. Timer ticks and agent
 reads keep that indicator without asking Android again. The scheduler checks
@@ -160,8 +188,6 @@ pure def lawAlarmRingPriority(s: ClockView, alarmId: AlarmId, timerId: TimerId):
 ### Syncing ringing alerts updates playback and clears mute when a new ring starts or all rings end
 
 ```quint
-pure def hasAlert(alarmId: AlarmId, timerId: TimerId): bool = alarmId > 0 or timerId > 0
-
 pure def canSyncAlerts(s: ClockView, alarmId: AlarmId, timerId: TimerId): bool =
   alarmId >= 0 and timerId >= 0 and (alarmId != s.ringingAlarm or timerId != s.ringingTimer)
 
