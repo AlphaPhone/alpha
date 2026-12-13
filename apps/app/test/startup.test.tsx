@@ -289,8 +289,11 @@ describe("startup", () => {
       await until(second.alpha, second.alpha.runtime, Access, (s) => AccessGen.completed(s) || AccessGen.canSkip(s, "Owner"));
       if (button("Skip")) await press("Skip");
     }
+    // spec/app/startup/access.md, "Story: Hear that all is set"
     // spec/app/startup/finish.md, "Story: Hear that all is set"
     await until(second.alpha, second.alpha.runtime, Access, (s) => AccessGen.panel(s) === "AllSet" && s.finish.trouble === "ConnectionFailed");
+    const finished = await second.alpha.runtime.runPromise(Access.use((access) => access.get()));
+    expect(AccessGen.completed(finished) && AccessGen.canDone(finished, "Owner")).toBe(true);
     expect(document.body.textContent).toContain("All set");
     expect(document.body.textContent).toContain("Connection failed");
     await press("Done");
