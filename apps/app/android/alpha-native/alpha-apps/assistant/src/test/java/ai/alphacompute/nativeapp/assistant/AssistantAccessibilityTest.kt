@@ -1,14 +1,21 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ui.ComposerInput
+import ai.alphacompute.nativeapp.common.ui.rememberComposerInput
+import android.os.Looper
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import java.time.Duration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -16,12 +23,44 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h640dp-mdpi")
 class AssistantAccessibilityTest {
     private fun SemanticsNode.walk(): List<SemanticsNode> = listOf(this) + children.flatMap { it.walk() }
+
+    @Test
+    fun aReplacementWithIdenticalTextInOneFrameRetiresThePreviousImeSelectionAndComposition() {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val visit = mutableStateOf(1L)
+            val view = ComposeView(controller.get())
+            controller.get().setContentView(view)
+            lateinit var current: ComposerInput
+            view.setContent { current = rememberComposerInput("draft", {}, visit.value) }
+            fun frame() {
+                view.measure(
+                    View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+                )
+                view.layout(0, 0, 320, 640)
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(80))
+            }
+            frame()
+            val editing = TextFieldValue("draft", TextRange(1, 3), TextRange(1, 4))
+            current.change(editing)
+            frame()
+            assertEquals(editing, current.value)
+            val old = current
+            visit.value++
+            frame()
+            assertEquals(TextFieldValue("draft", TextRange(5)), current.value)
+            old.change(editing.copy(selection = TextRange(0)))
+            frame()
+            assertEquals(TextFieldValue("draft", TextRange(5)), current.value)
+        }
+    }
 
     @Test
     fun compactScreenExposesDistinctEditableFieldsAndAccessibleSearchAndVoiceControls() {

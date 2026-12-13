@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.ipc.AlphaVoiceContinuation
 import ai.alphacompute.ipc.ForegroundAppBar
 import ai.alphacompute.nativeapp.common.ipc.VoiceFinalizer
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
@@ -280,6 +281,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                     }
                 }
 
+                val pendingSend = store.pendingSend
                 fun currentEditor() = session === owner && store.currentEditor(uiState)
 
                 AssistantScreen(
@@ -292,7 +294,11 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                     onNewThread = { if (currentEditor()) store.startNewThread() },
                     onComposerChange = { if (currentEditor()) store.updateComposer(it) },
                     onSendPrompt = { if (currentEditor()) submitActivePrompt() },
-                    onStopSending = { if (currentEditor()) stopActiveSend() },
+                    onStopSending = {
+                        if (currentEditor() && pendingSend === store.pendingSend &&
+                            uiState.attachmentRead == store.uiState.value.attachmentRead
+                        ) stopActiveSend()
+                    },
                     onOpenVoice = { if (currentEditor()) handleVoiceMicTap() },
                     onCloseVoice = { id, state -> currentEditor() && store.closeVoiceSheet(id, state) },
                     onToggleVoiceMicMuted = { if (currentEditor()) store.toggleVoiceMicMuted() },
@@ -326,7 +332,9 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                         }
                     },
                     onRemoveScreenshot = { if (currentEditor()) store.removeScreenshot(it) },
-                    onRetryLastPrompt = { if (currentEditor()) retryActivePrompt() },
+                    onRetryLastPrompt = {
+                        if (currentEditor() && uiState.failedTurn === store.uiState.value.failedTurn) retryActivePrompt()
+                    },
                 )
             }
         }
@@ -439,9 +447,11 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             finalWords?.close()
             return
         }
-        val route = store.uiState.value.conversationRoute
+        val state = store.uiState.value
+        val route = state.conversationRoute
         val handoff = buildVoiceHandoffIntent("native-assistant", (route as? ConversationRoute.Existing)?.id, heard)
             .putExtra("handoff_new_conversation", route is ConversationRoute.New)
+            .putExtra(AlphaVoiceContinuation.EXTRA_SPEAKER_MUTED, state.isSpeakerMuted)
             .putExtra("handoff_owner_scope", session.ownerScope)
             .putExtra("handoff_epoch", session.epoch)
             .putExtra("requested_elapsed_ms", SystemClock.elapsedRealtime())
@@ -499,15 +509,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private fun retryActivePrompt() {
-        if (!requireOwner() || !AlphaCrossAppIntents.isUnlocked(this) || store.uiState.value.isSending || !canStartScreenThread()) return
-        activeSendJob?.cancel()
-        activeSendJob = lifecycleScope.launch {
-            try {
-                store.retryLastPrompt()
-            } finally {
-                if (activeSendJob === coroutineContext[Job]) activeSendJob = null
-            }
-        }
+        if (requireOwner() && AlphaCrossAppIntents.isUnlocked(this) && canStartScreenThread()) store.retryLastPrompt()
     }
 
     private fun stopActiveSend() {

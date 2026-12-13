@@ -1,5 +1,6 @@
 package ai.alphacompute.os.overlay.ipc
 
+import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.ipc.AlphaSuitePolicy
 import ai.alphacompute.nativeapp.common.ipc.NotificationDigestPolicy
 import ai.alphacompute.nativeapp.common.ipc.ReviewedEmail
@@ -64,6 +65,7 @@ object AlphaOverlayBrokerProtocol {
     const val MAX_METADATA_BYTES: Int = 64 * 1024
     const val NO_AI_ENGINE_MESSAGE: String =
         "No AI engine configured. Sign in to Alpha Cloud or add an API key in Alpha Settings."
+    const val UNCONFIRMED_CHAT_MESSAGE: String = "Couldn’t confirm delivery. Check this chat before sending again."
     const val EMPTY_RESPONSE_MESSAGE: String = "Alpha Core returned an empty response."
     const val INSUFFICIENT_CREDITS_MESSAGE: String =
         "Cloud access is unavailable. Check your account in Alpha Settings."
@@ -163,6 +165,7 @@ object AlphaOverlayBrokerProtocol {
             val status: Int,
             val message: String,
             val action: ChatFailureAction = ChatFailureAction.NONE,
+            val canRetry: Boolean = true,
         ) : BrokerChatOutcome
     }
 
@@ -273,19 +276,19 @@ object AlphaOverlayBrokerProtocol {
     }
 
     /** Parses a conversation ID from `GET /api/conversations` or `POST /api/conversations` JSON. */
-    fun parseConversationId(rawJson: String): String? = runCatching {
+    fun parseConversationId(rawJson: String, creating: Boolean = false): String? = runCatching {
         val root = JSONObject(rawJson)
-        val created = root.optJSONObject("conversation")?.optString("id", "")?.trim().orEmpty()
-        if (created.isNotEmpty()) return@runCatching created
-        val list = root.optJSONArray("conversations")
-        if (list != null) {
-            for (i in 0 until list.length()) {
-                val id = list.optJSONObject(i)?.optString("id", "")?.trim().orEmpty()
-                if (id.isNotEmpty()) return@runCatching id
-            }
+        val target = when {
+            creating && root.has("conversations") -> return@runCatching null
+            root.has("conversations") -> root.getJSONArray("conversations").getJSONObject(0)
+            root.has("conversation") -> root.getJSONObject("conversation")
+            else -> root
         }
-        root.optString("id", "").trim().takeIf { it.isNotEmpty() }
+        conversationId(target)
     }.getOrNull()
+
+    internal fun conversationId(entry: JSONObject?): String? =
+        (entry?.opt("id") as? String)?.takeIf(AlphaIpcContract::isConversationId)
 
     /** Builds a `POST /api/chat` Binder frame for Ask Alpha (legacy fallback + unified image fields). */
     fun buildChatRequest(
@@ -550,120 +553,6 @@ object AlphaOverlayBrokerProtocol {
             trimmed.contains("TypeError:") ||
             trimmed.startsWith("Error:") ||
             trimmed.startsWith("FetchError:")
-    }
-
-    /**
-     * Classifies whether a failed chat response is strictly safe for a single silent retry: the broker
-     * refused it before the agent saw it (`NOT_READY`), or the agent itself answered with a transient
-     * failure body. A bare gateway status or a lost/restarted call may follow actions the agent ran.
-     * Never retries when partial output, tool receipts, actionResults, explicit `transient: false`,
-     * or non-transient auth/billing/rate-limit/abort errors are present.
-     */
-    fun isRetryableTransientChatFailure(
-        httpStatus: Int,
-        bodyUtf8: String,
-        errorCode: String? = null,
-        errorMessage: String? = null,
-    ): Boolean {
-        val brokerCode = errorCode.orEmpty().trim().uppercase(Locale.ROOT)
-        if (brokerCode.isNotEmpty()) {
-            return brokerCode == "NOT_READY" || brokerCode == "NOTREADY"
-        }
-        if (httpStatus in setOf(400, 401, 402, 403, 404, 405, 409, 413, 422, 429)) {
-            return false
-        }
-        val parsed = runCatching { JSONObject(bodyUtf8) }.getOrNull()
-        if (parsed != null) {
-            if (parsed.has("transient") && !parsed.optBoolean("transient", true)) {
-                return false
-            }
-            val nestedError = parsed.optJSONObject("error")
-            if (nestedError != null && nestedError.has("transient") && !nestedError.optBoolean("transient", true)) {
-                return false
-            }
-            val receipts = parsed.optJSONArray("receipts")
-            if (receipts != null && receipts.length() > 0) return false
-            val actionResults = parsed.optJSONArray("actionResults")
-            if (actionResults != null && actionResults.length() > 0) return false
-            val nestedReplyText = parsed.optJSONObject("reply")?.let { nested ->
-                firstNonBlank(nested.optString("fullText", ""), nested.optString("text", ""), nested.optString("content", ""))
-            }.orEmpty()
-            val producedText = firstNonBlank(
-                parsed.optString("fullText", ""),
-                nestedReplyText,
-                if (parsed.opt("reply") is String) parsed.optString("reply", "") else "",
-                parsed.optString("text", ""),
-                parsed.optString("content", ""),
-            )
-            if (producedText.isNotEmpty()) return false
-
-            val failureKind = parsed.optString("failureKind", "").trim().lowercase(Locale.ROOT)
-            val planAction = parsed.optString("planAction", "").trim().lowercase(Locale.ROOT)
-            val cloudCode = parsed.optString("cloudCode", "").trim().lowercase(Locale.ROOT)
-            val code = firstNonBlank(
-                parsed.optString("code", ""),
-                nestedError?.optString("code", "").orEmpty(),
-                if (nestedError == null) parsed.optString("error", "") else "",
-            ).trim().lowercase(Locale.ROOT)
-            val rawDetail = firstNonBlank(
-                if (nestedError == null) parsed.optString("error", "") else "",
-                nestedError?.optString("message", "").orEmpty(),
-                parsed.optString("message", ""),
-                parsed.optString("reason", ""),
-                errorMessage.orEmpty(),
-            )
-            val detailLower = rawDetail.lowercase(Locale.ROOT)
-            val primaryKey = failureKind.ifEmpty { code }
-            val nonTransientKinds = setOf(
-                "credential_invalid",
-                "unauthorized",
-                "unauthenticated",
-                "auth_required",
-                "missing_api_key",
-                "invalid_api_key",
-                "cloud_unauthorized",
-                "no_provider",
-                "no_model",
-                "model_unavailable",
-                "provider_not_configured",
-                "no_ai_provider",
-                "insufficient_credits",
-                "allowance_exhausted",
-                "out_of_funds",
-                "rate_limited",
-                "limit_reached",
-                "aborted",
-                "canceled",
-                "cancelled",
-                "missing_capability",
-                "route_refused",
-                "too_large",
-            )
-            if (primaryKey in nonTransientKinds ||
-                code in nonTransientKinds ||
-                cloudCode in nonTransientKinds ||
-                planAction == "sign-in" ||
-                planAction == "funding" ||
-                detailLower.contains("api key") ||
-                detailLower.contains("no provider") ||
-                detailLower.contains("unauthorized") ||
-                detailLower.contains("unauthenticated") ||
-                detailLower.contains("not signed in") ||
-                detailLower.contains("not configured") ||
-                detailLower.contains("insufficient_credits") ||
-                detailLower.contains("out of credits") ||
-                detailLower.contains("libelizainference")
-            ) {
-                return false
-            }
-            if (primaryKey == "timeout" || primaryKey == "timed_out") return true
-            if (primaryKey == "provider_issue" || code == "provider_issue") {
-                return planAction == "retry" || planAction.isEmpty() ||
-                    isTransientTransportCode(code) || isTransientTransportText(rawDetail)
-            }
-            if (isTransientTransportCode(code) || isTransientTransportText(rawDetail)) return true
-        }
-        return false
     }
 
     /** Maps a settled chat error to an optional Settings recovery destination. */

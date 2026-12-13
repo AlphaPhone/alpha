@@ -39,6 +39,7 @@ data class AssistTurn(
     val quotedText: String? = null,
     val errorAction: AlphaOverlayBrokerProtocol.ChatFailureAction = AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
     val showErrorRecovery: Boolean = false,
+    val canRetry: Boolean = false,
     val pendingEmail: Boolean = false,
 )
 
@@ -97,6 +98,9 @@ data class AssistSheetState(
     val selectedActionMessageKey: String? = null,
     val hasOriginal: Boolean = false,
 ) {
+    internal val composerNotice: String?
+        get() = statusMessage?.takeUnless { notice -> turns.lastOrNull()?.let { it.isError && it.answer == notice } == true }
+
     private val textOnly: Boolean
         get() = !isSending && pendingApproval == null && attachedScreenshots.isEmpty() &&
             sharedAttachments.isEmpty() && editingTurnId == null && replyQuoteText == null
@@ -654,6 +658,7 @@ object AssistSheetReducer {
         turnId: Int,
         reply: AlphaOverlayBrokerProtocol.BrokerChatReply,
     ): AssistSheetState {
+        if (state.turns.none { it.id == turnId && it.isPending }) return state
         val cleanAnswer = AntiSlopPolicy.stripCannedAckPrefix(reply.text)
         val maxSnap = reply.receipts.maxOfOrNull { it.readbackSnapId } ?: 0
         val updatedTurns = state.turns.map { turn ->
@@ -682,51 +687,57 @@ object AssistSheetReducer {
         )
     }
 
-    /** Settles a pending turn with an honest disconnected or error message, restoring screenshots for retry. */
+    // spec/app/assistant/index.md, "A stopped message that may have arrived is always checked, or the owner is told to look later"
+    internal fun stopSubmission(state: AssistSheetState, shown: AssistTurn?): AssistSheetState {
+        if (!state.isSending || shown?.isPending != true || state.turns.lastOrNull() !== shown) return state
+        if (shown.pendingEmail) return unconfirmedEmail(state, shown.id)
+        return state.copy(
+            turns = state.turns.dropLast(1) + shown.copy(isPending = false, isError = true),
+            isSending = false,
+            voicePhase = OverlayVoiceUiPhase.IDLE,
+            statusMessage = "Couldn’t confirm the reply stopped. Check this chat later.",
+        )
+    }
+
+    private fun unconfirmedEmail(state: AssistSheetState, turnId: Int) = state.copy(
+        turns = state.turns.filterNot { it.id == turnId },
+        isSending = false,
+        voicePhase = OverlayVoiceUiPhase.IDLE,
+        statusMessage = "Email delivery unconfirmed. Check this chat before trying again from Inbox.",
+    )
+
     fun failSubmission(
         state: AssistSheetState,
         turnId: Int,
         errorMessage: String,
         errorAction: AlphaOverlayBrokerProtocol.ChatFailureAction = AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
+        canRetry: Boolean = true,
     ): AssistSheetState {
-        if (state.turns.any { it.id == turnId && it.pendingEmail }) {
-            return state.copy(
-                turns = state.turns.filterNot { it.id == turnId },
-                isSending = false,
-                voicePhase = OverlayVoiceUiPhase.IDLE,
-                statusMessage = "Email delivery unconfirmed. Check this chat before trying again from Inbox.",
-            )
-        }
+        val pending = state.turns.firstOrNull { it.id == turnId && it.isPending } ?: return state
+        if (pending.pendingEmail) return unconfirmedEmail(state, turnId)
         val message = errorMessage.trim().ifEmpty { "Alpha Core is unavailable." }
         val resolvedAction = if (errorAction != AlphaOverlayBrokerProtocol.ChatFailureAction.NONE) {
             errorAction
         } else {
             AlphaOverlayBrokerProtocol.classifyChatFailureAction(0, "", message)
         }
-        var failedAttachments: List<ScreenshotAttachment> = emptyList()
         val updatedTurns = state.turns.map { turn ->
             if (turn.id == turnId) {
-                failedAttachments = turn.attachments
                 turn.copy(
                     receipts = emptyList(),
                     answer = message,
                     isPending = false,
                     isError = true,
                     errorAction = resolvedAction,
-                    showErrorRecovery = true,
+                    showErrorRecovery = canRetry || resolvedAction != AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
+                    canRetry = canRetry,
                 )
             } else {
                 if (turn.showErrorRecovery) turn.copy(showErrorRecovery = false) else turn
             }
         }
-        val restoredScreenshots = if (state.attachedScreenshots.isEmpty() && failedAttachments.isNotEmpty()) {
-            failedAttachments
-        } else {
-            state.attachedScreenshots
-        }
         return state.copy(
             turns = updatedTurns,
-            attachedScreenshots = restoredScreenshots,
             isSending = false,
             voicePhase = if (state.voicePhase == OverlayVoiceUiPhase.THINKING) {
                 OverlayVoiceUiPhase.IDLE
@@ -737,31 +748,18 @@ object AssistSheetReducer {
         )
     }
 
-    /** Removes a failed turn and restores its prompt, quote, and screenshots for 1-tap retry. */
-    fun prepareRetryTurn(
-        state: AssistSheetState,
-        turnId: Int,
-    ): Pair<AssistSheetState, String>? {
-        if (state.isSending) return null
-        val target = state.turns.firstOrNull { it.id == turnId && it.isError } ?: return null
-        val remainingTurns = state.turns
-            .filterNot { it.id == turnId }
-            .map { if (it.showErrorRecovery) it.copy(showErrorRecovery = false) else it }
-        val restoredAttachments = if (target.attachments.isNotEmpty()) {
-            target.attachments
-        } else {
-            state.attachedScreenshots
-        }
-        val nextState = state.copy(
-            turns = remainingTurns,
-            attachedScreenshots = restoredAttachments,
+    // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"
+    fun prepareRetryTurn(state: AssistSheetState, turnId: Int): AssistSheetState? {
+        if (!state.canSwitchChat || state.attachSheetOpen || state.voicePartialTranscript.isNotEmpty()) return null
+        val target = state.turns.lastOrNull()?.takeIf { it.id == turnId && it.isError && it.showErrorRecovery && it.canRetry } ?: return null
+        return state.copy(
+            turns = state.turns.dropLast(1),
+            composerText = target.userPrompt,
+            attachedScreenshots = target.attachments,
             replyQuoteText = target.quotedText,
-            editingTurnId = null,
             selectedActionMessageKey = null,
-            attachSheetOpen = false,
             statusMessage = null,
         )
-        return nextState to target.userPrompt
     }
 
     /** Runs a full Ask Alpha chat turn over [transport], returning the settled state. */
@@ -806,7 +804,7 @@ object AssistSheetReducer {
             is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable ->
                 failSubmission(pendingState, turnId, outcome.reason)
             is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed ->
-                failSubmission(pendingState, turnId, outcome.message, outcome.action)
+                failSubmission(pendingState, turnId, outcome.message, outcome.action, outcome.canRetry)
         }
     }
 }
