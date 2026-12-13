@@ -67,7 +67,7 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(character.system).toContain("Show a prior place: `MAPS_SELECT`");
     expect(character.system).toContain("`MAPS_NAVIGATION_START` (`tool_search`)");
     expect(character.system).toContain("Current city/area: `MAPS_WHERE_AM_I`");
-    expect(character.system).toContain("`tool_search` `files_filter`");
+    expect(character.system).toContain('run_action(action="files_filter",args={kind:"pdf"})');
     expect(character.system).toContain("`files_open` with `shown`");
     expect(character.system).toContain("`NOTES_LIST`");
     expect(character.system).toContain("`NOTES_GET`");
