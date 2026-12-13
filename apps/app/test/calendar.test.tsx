@@ -2034,6 +2034,54 @@ describe("on a phone", () => {
     expect(world.calendar.events.find((event) => event.id === "ev-standup")?.title).toBe("Private appointment");
   });
 
+  // spec/app/calendar/editor.md, "Another owner signing in closes the editor; the old owner's slot keeps its edits"; spec/app/calendar/editor.md, "The returning owner's kept form is offered once, only over the fields it belongs to"
+  it("returns an unverified update to its original owner without sending the change again", async () => {
+    const { world, alpha, runtime } = await onBrowserCalendar();
+    await openStandupEditor(alpha, runtime);
+    await fill("Title", "Private agenda");
+    await until(alpha, runtime, Editor, (s) => s.kept && s.draft.edits > 0);
+    const { owner, target, draftId } = await runtime.runPromise(Editor.use((m) => m.get()));
+    expect(owner).toBeGreaterThan(0);
+    world.calendar.down = true;
+    await press("Save event");
+    await until(alpha, runtime, Editor, (s) => s.write.outcome === "Unknown" && s.draft.sync === "Saving" && s.latched.includes(target));
+    expect(world.calendar.writes).toEqual(["update ev-standup"]);
+
+    await seen(false);
+    await until(alpha, runtime, View, (s) => !s.front);
+    world.signedIn = false;
+    await seen(true);
+    await until(alpha, runtime, Editor, (s) => s.owner === 0 && s.form === "NoForm");
+    expect(button("Resume event draft")).toBeUndefined();
+    expect(document.querySelector('input[aria-label="Title"]')).toBeNull();
+
+    await seen(false);
+    await until(alpha, runtime, View, (s) => !s.front);
+    const original = account.id;
+    onTestFinished(() => void Object.assign(account, { id: original }));
+    Object.assign(account, { id: "second-owner" });
+    world.signedIn = true;
+    world.calendar.down = false;
+    world.calendar.syncedEvents = [];
+    await seen(true);
+    await until(alpha, runtime, View, (s) => s.front && s.owner > 0 && s.owner !== owner && s.google.status === "Loaded" && !s.googleLimited && s.googleRows === 0);
+    await until(alpha, runtime, Editor, (s) => s.owner > 0 && s.owner !== owner && s.form === "NoForm");
+    expect(button("Resume event draft")).toBeUndefined();
+
+    await seen(false);
+    await until(alpha, runtime, View, (s) => !s.front);
+    Object.assign(account, { id: original });
+    world.calendar.down = true;
+    delete world.calendar.syncedEvents;
+    await seen(true);
+    await until(alpha, runtime, Editor, (s) => s.owner === owner && s.banner === "Available" && s.draftId === draftId);
+    await press("Resume event draft");
+    await until(alpha, runtime, Editor, (s) => s.shown && s.target === target && s.draft.sync === "Edited" && s.latched.includes(target));
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Title"]')?.value).toBe("Private agenda");
+    expect(button("Save event")?.getAttribute("aria-disabled")).toBe("true");
+    expect(world.calendar.writes).toEqual(["update ev-standup"]);
+  });
+
   // spec/app/calendar/link.md, "A result shows only for the owner it ran for; another owner signing in ends setup and refuses its late answers"
   it("does not restore accounts or destinations after a late reply to an invalidated link read", async () => {
     const { runtime } = await onBrowserCalendar();
@@ -2910,6 +2958,8 @@ describe("in a browser", () => {
     world.calendar.stalled = true;
     await hardware("home");
     await until(alpha, runtime, Held, (d) => d.waiting === 0 && d.sending !== 0);
+    // spec/app/calendar/editor.md, "A series can be deleted, and an invitation answered"
+    await vi.waitFor(() => expect(world.calendar.lastDelete).toEqual({ id: "ev-weekly-1", recurrenceScope: "series" }));
     await openCalendar(alpha);
     await drawn(() => {});
     const remainingWeekly = events().filter((el) => (el.getAttribute("aria-label") ?? "").includes("Weekly sync"));

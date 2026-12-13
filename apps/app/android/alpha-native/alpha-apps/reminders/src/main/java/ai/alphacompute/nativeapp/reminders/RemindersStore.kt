@@ -279,7 +279,9 @@ class RemindersStore(
     }
 
     internal fun startAlerts() {
-        if (sourceCurrent()) alarmScheduler.syncAll(uiState.value.items, nowProvider(), zoneProvider())
+        if (!sourceCurrent()) return
+        val saved = persistence.loadItems()
+        if (sourceCurrent()) alarmScheduler.syncAll(saved, nowProvider(), zoneProvider())
     }
 
     // spec/app/reminders/alerts.md, "Story: Alert on due reminders and act from the banner"
@@ -955,15 +957,19 @@ class RemindersStore(
     fun reloadLocal() {
         if (!sourceCurrent()) return
         refreshFromPersistence(notice = null)
-        retryDueAlerts()
+        retryDueAlerts(uiState.value.items)
     }
 
     fun retryDueAlerts() {
-        if (!sourceCurrent()) return
+        if (sourceCurrent()) retryDueAlerts(persistence.loadItems())
+    }
+
+    private fun retryDueAlerts(saved: List<ReminderItem>) {
         val now = nowProvider()
         val zone = zoneProvider()
-        for (item in uiState.value.items) {
-            if (ReminderAlarmContract.canFire(item, now, zone)) alarmScheduler.schedule(item, now)
+        for (item in saved) {
+            if (!sourceCurrent()) return
+            if (ReminderAlarmContract.canFire(item, now, zone)) alarmScheduler.rearm(item, now)
         }
     }
 

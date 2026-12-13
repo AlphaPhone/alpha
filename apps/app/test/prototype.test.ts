@@ -255,8 +255,8 @@ it('Reviews an ordinal on the native List page and changes the unsaved reminder 
   expect(await list.innerText()).toContain("Work");
 });
 
-it('Opens and fills a launcher alarm chooser through Ask Alpha (spec/app/clock/alarms.md, "Story: Manage my alarms")', async () => {
-  const { phone, page, submit } = await preview("index");
+it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visible native alarm and timer rows (spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/timers.md, "Story: Run multiple countdown timers"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const { phone, page, submit, ask } = await preview("index");
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Clock");
   await phone.getByRole("tab", { name: "Alarms" }).click();
   await phone.getByRole("button", { name: "Add alarm", exact: true }).click();
@@ -271,6 +271,76 @@ it('Opens and fills a launcher alarm chooser through Ask Alpha (spec/app/clock/a
   expect(await sound.innerText()).toContain("Pulse");
   await phone.getByRole("button", { name: "Cancel", exact: true }).click();
   await phone.getByRole("button", { name: "Add alarm", exact: true }).waitFor();
+
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.locator('[data-proto-id="proto-build"]').click();
+  await page.clock.pauseAt(new Date("2026-01-01T01:00:00Z"));
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Clock");
+  const receipt = async (control: string) => {
+    await phone.getByRole("button", { name: "Open Ask Alpha" }).click();
+    expect(await phone.locator("[data-screen-reply]").last().innerText()).toContain(`Pressed “${control}”`);
+    await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
+  };
+  const menu = phone.getByRole("button", { name: "Alarm options" });
+  const label = phone.getByRole("textbox", { name: "Alarm label" });
+  const offered = await ask("What controls are visible");
+  expect(offered).toContain("Edit alarm in row 2");
+  expect(offered).not.toMatch(/Wake up|Morning brief|Take vitamins|\d:\d\d|al-\d|Toggle|Delete/);
+  const viewport = { width: 375, height: 812 };
+  await page.setViewportSize({ ...viewport, height: 380 });
+  expect(await ask("What controls are visible")).not.toContain("Edit alarm in row 3");
+  await phone.getByRole("button", { name: /Take vitamins/ }).evaluate(row => row.scrollIntoView({ block: "start" }));
+  expect(await ask("What controls are visible")).toContain("Edit alarm in row 3");
+  await page.setViewportSize(viewport);
+  await menu.nth(1).click();
+  expect(await ask("Press Edit alarm in row 2")).toContain("can’t use this screen");
+  expect(await label.count()).toBe(0);
+  await menu.nth(1).click();
+  await submit("Press Edit alarm in row 2");
+  expect(await label.inputValue()).toBe("Morning brief");
+  await receipt("Edit alarm in row 2");
+  await phone.getByRole("button", { name: "Cancel", exact: true }).click();
+  for (const row of [2, 0]) {
+    await menu.nth(row).click();
+    await phone.getByRole("button", { name: "Delete", exact: true }).click();
+  }
+  await page.clock.fastForward(5000);
+  expect(await ask("Press Edit alarm in row 2")).toContain("couldn’t find");
+  await submit("Press Edit alarm");
+  expect(await label.inputValue()).toBe("Morning brief");
+  await phone.getByRole("button", { name: "Cancel", exact: true }).click();
+  await phone.getByRole("tab", { name: "Timers" }).click();
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  expect(await ask("Press Resume")).toContain("couldn’t find");
+  await button("Start").first().click();
+  await button("Start").click();
+  const timers = await ask("What controls are visible");
+  expect(timers).toContain("Pause timer in row 1, Pause timer in row 2");
+  expect(timers).not.toMatch(/Pour-over|Stretch|\d:\d\d|tm-\d|Reset|Delete|Start/);
+  await page.setViewportSize({ ...viewport, height: 540 });
+  expect(await ask("What controls are visible")).not.toContain("Pause timer in row 2");
+  await page.setViewportSize(viewport);
+  await page.locator('[data-proto-id="proto-ask-alpha"]').click();
+  const prompt = phone.getByRole("textbox", { name: "Ask Alpha" });
+  await prompt.fill("Press Pause timer in row 2");
+  await page.clock.runFor(2000);
+  await prompt.press("Enter");
+  await receipt("Pause timer in row 2");
+  const second = phone.locator('[data-proto-id^="clk-timer-"]').filter({ hasText: "Stretch break" });
+  await second.getByRole("button", { name: "Resume" }).waitFor();
+  expect(await ask("What controls are visible")).toContain("Pause, Resume");
+  await submit("Press Pause");
+  await receipt("Pause");
+  expect(await ask("Press Resume")).toContain("couldn’t find");
+  await submit("Press Resume timer in row 2");
+  await receipt("Resume timer in row 2");
+  await second.getByRole("button", { name: "Pause" }).waitFor();
+  await submit("Press Resume");
+  await receipt("Resume");
+  await button("New timer").click();
+  expect(await ask("What controls are visible")).not.toMatch(/Pause|Resume|Start/);
+  await button("Back to timers").click();
+  expect(await button("Pause").count()).toBe(2);
 });
 
 it('Reviews the draft name and cancels without renaming the selected folder (spec/app/files/index.md, "Story: Change my files")', async () => {

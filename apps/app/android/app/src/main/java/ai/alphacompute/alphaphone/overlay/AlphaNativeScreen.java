@@ -101,6 +101,8 @@ final class AlphaNativeScreen {
     private static final String NATIVE_MESSAGES = "ai.alphacompute.native.messages";
     private static final String NATIVE_MESSAGES_LIST = "messages-list";
     private static final String NATIVE_MESSAGES_THREAD = "messages-thread";
+    private static final Control MESSAGES_BACK = new Control("button", "Back");
+    private static final Control MESSAGES_EARLIER = new Control("button", "Load earlier messages");
     private static final String NATIVE_NEW_CONVERSATION = "messages-new-conversation";
     private static final ComponentName NATIVE_SIGNAL = new ComponentName("ai.alphacompute.native.signal",
         "ai.alphacompute.nativeapp.signal.SignalActivity");
@@ -199,6 +201,8 @@ final class AlphaNativeScreen {
     private static final ComponentName NATIVE_MAPS = new ComponentName("ai.alphacompute.native.maps",
         "ai.alphacompute.nativeapp.maps.MapsActivity");
     private static final String MAPS_RESULTS = "maps-results";
+    private static final String MAPS_PLACE_NAME = "maps-place-name";
+    private static final Set<Control> MAPS_NAME_DRAFT = Set.of(new Control("field", "Place name"), new Control("button", "Cancel"));
     private static final Set<Control> MAPS_SEARCH = Set.of(new Control("field", "Search"), CLEAR_SEARCH);
     private static final Pattern MAPS_RESULT_POSITION = Pattern.compile("Open result in position " + ROW_ORDINAL);
     private static final ComponentName NATIVE_CAMERA = new ComponentName("ai.alphacompute.native.camera",
@@ -290,7 +294,7 @@ final class AlphaNativeScreen {
 
         default boolean appOnly() {
             return this instanceof AssistantFill || this == AssistantNavigation.ATTACH ||
-                this == AssistantNavigation.SEARCH || this == AssistantNavigation.CLOSE_SEARCH;
+                this == AssistantNavigation.SEARCH || ASSISTANT_SEARCH.equals(layer());
         }
 
         static AssistantCommand parse(String request) {
@@ -322,6 +326,8 @@ final class AlphaNativeScreen {
         READ("", null),
         ATTACH(ASSISTANT_CHAT, "Attach"),
         SEARCH(ASSISTANT_ATTACH, "Search chat"),
+        PREVIOUS_MATCH(ASSISTANT_SEARCH, "Previous match"),
+        NEXT_MATCH(ASSISTANT_SEARCH, "Next match"),
         CLOSE_SEARCH(ASSISTANT_SEARCH, "Close search"),
         THREADS(ASSISTANT_CHAT, "Threads"),
         CLOSE_THREADS(ASSISTANT_THREADS, "Close threads"),
@@ -425,7 +431,8 @@ final class AlphaNativeScreen {
             ASSISTANT_CHAT, Set.of(AssistantNavigation.THREADS.control(), AssistantNavigation.RUNTIME.control(),
                 AssistantNavigation.ATTACH.control(), AssistantDraftField.COMPOSER.control),
             ASSISTANT_ATTACH, Set.of(AssistantNavigation.SEARCH.control()),
-            ASSISTANT_SEARCH, Set.of(AssistantDraftField.SEARCH.control, AssistantNavigation.CLOSE_SEARCH.control()),
+            ASSISTANT_SEARCH, Set.of(AssistantDraftField.SEARCH.control, AssistantNavigation.CLOSE_SEARCH.control(),
+                AssistantNavigation.PREVIOUS_MATCH.control(), AssistantNavigation.NEXT_MATCH.control()),
             AssistantNavigation.CLOSE_THREADS.layer(), Set.of(AssistantNavigation.CLOSE_THREADS.control(), AssistantNavigation.NEW_THREAD.control()),
             AssistantNavigation.CLOSE_RUNTIME.layer(), Set.of(AssistantNavigation.CLOSE_RUNTIME.control()),
             ASSISTANT_VOICE_FALLBACK, Set.of(AssistantNavigation.CLOSE_VOICE_INPUT.control(), AssistantDraftField.VOICE_PROMPT.control))),
@@ -462,10 +469,11 @@ final class AlphaNativeScreen {
                 "phone-contact-details", Set.of(new Control("button", "Close contact details")))),
         new App(new ComponentName(NATIVE_MESSAGES, "ai.alphacompute.nativeapp.messages.MessagesActivity"),
             "Messages", Map.of(
-                NATIVE_MESSAGES_LIST, Set.of(new Control("field", "Search messages"), CLEAR_SEARCH, new Control("button", "Start chat")),
+                NATIVE_MESSAGES_LIST, withButtons(Set.of(new Control("field", "Search messages"), CLEAR_SEARCH),
+                    "Start chat", "Load earlier conversations"),
                 NATIVE_NEW_CONVERSATION, Set.of(new Control("field", "Recipient"), new Control("field", "Phone number"),
                     NEW_MESSAGE_DRAFT, new Control("button", "Cancel")),
-                NATIVE_MESSAGES_THREAD, Set.of(new Control("button", "Back"), new Control("button", "Attach"),
+                NATIVE_MESSAGES_THREAD, Set.of(MESSAGES_BACK, MESSAGES_EARLIER, new Control("button", "Attach"),
                     new Control("field", "Text message"), new Control("field", "RCS message")),
                 "messages-attachments", Set.of(new Control("button", "Close attachments")))),
         new App(NATIVE_SIGNAL, "Signal", Map.of(
@@ -533,7 +541,8 @@ final class AlphaNativeScreen {
         new App(NATIVE_MAPS, "Maps", Map.of(
             "maps-main", withButtons(MAPS_SEARCH, "Zoom in", "Zoom out", "Light map", "Dark map"),
             MAPS_RESULTS, withButtons(MAPS_SEARCH, "Close results"),
-            "maps-place-detail", withButtons(MAPS_SEARCH, "Close place detail"),
+            "maps-place-detail", withButtons(MAPS_SEARCH, "Close place detail", "Rename"),
+            MAPS_PLACE_NAME, MAPS_NAME_DRAFT,
             "maps-directions", withButtons(MAPS_SEARCH, "Close directions"),
             "maps-saved", withButtons(MAPS_SEARCH, "Close saved places"))),
         new App(NATIVE_CAMERA, "Camera", Map.of(
@@ -719,6 +728,7 @@ final class AlphaNativeScreen {
 
     private static boolean requiresNativeReview(App app, String layer, Control control) {
         if (NATIVE_NOTES.equals(app.activity().getPackageName())) return NATIVE_NOTES_FOLDER.equals(layer);
+        if (NATIVE_MAPS.equals(app.activity())) return MAPS_PLACE_NAME.equals(layer);
         if (NATIVE_CAMERA.equals(app.activity())) {
             return ("camera-photo".equals(layer) && "Video".equals(control.label()))
                 || ("camera-video".equals(layer) && Set.of("Light on", "Switch camera").contains(control.label()));
@@ -768,7 +778,7 @@ final class AlphaNativeScreen {
         }
         if (!NATIVE_MESSAGES.equals(app.activity().getPackageName())) return false;
         if (NATIVE_NEW_CONVERSATION.equals(layer)) return NEW_MESSAGE_DRAFT.equals(control);
-        return NATIVE_MESSAGES_THREAD.equals(layer) && ("field".equals(control.role()) || "Back".equals(control.label()));
+        return NATIVE_MESSAGES_THREAD.equals(layer) && ("field".equals(control.role()) || MESSAGES_BACK.equals(control));
     }
 
     private static boolean clockAlarmDraft(String layer) {
@@ -837,7 +847,12 @@ final class AlphaNativeScreen {
                     || ".".equals(value.strip()) || "..".equals(value.strip()))) return null;
             }
             var matching = actions.entrySet().stream().filter(entry -> operation.names(entry.getKey())).limit(2).toList();
-            return matching.size() == 1 ? matching.getFirst() : null;
+            if (matching.size() != 1) return null;
+            var selected = matching.getFirst();
+            if (value != null && MAPS_PLACE_NAME.equals(layer) && selected.getValue().controlId() == null
+                && (value.length() > 300 || value.codePoints().allMatch(Character::isSpaceChar)
+                    || value.codePoints().anyMatch(Character::isISOControl))) return null;
+            return selected;
         }
 
         @SuppressWarnings("deprecation")
@@ -861,6 +876,7 @@ final class AlphaNativeScreen {
             Set<Set<String>> selectedGroups = new HashSet<>();
             Set<Control> seen = new HashSet<>();
             boolean expandedRecent = false;
+            var clockRows = NATIVE_CLOCK.equals(activity) ? new ThinNotesObservation.ClockRows() : null;
             boolean cityResult = false;
             boolean reminderRow = false;
             LocalDate earliestDate = null;
@@ -957,7 +973,12 @@ final class AlphaNativeScreen {
                 var recent = RecentPosition.parse(app, place, control);
                 boolean position = calendarDate || recent != null || opensNativeContactPosition(app, place, control)
                     || targetsNativeRow(app, place, control);
-                if ((position ? extras.size() != 6 : !admitted(app, place, control)) || byControl.containsKey(control)) return null;
+                boolean clockRow = clockRows != null && "button".equals(control.role()) && switch (place) {
+                    case "clock-alarms" -> clockRows.addAlarm(label);
+                    case "clock-timer" -> clockRows.addTimer(label);
+                    default -> false;
+                };
+                if ((position || clockRow ? extras.size() != 6 : !admitted(app, place, control)) || byControl.containsKey(control)) return null;
                 if (position && NATIVE_CLOCK.equals(activity)) cityResult = true;
                 if (position && NATIVE_REMINDERS.equals(activity)) reminderRow = true;
                 if (recent != null) {
@@ -985,6 +1006,11 @@ final class AlphaNativeScreen {
             }
             if (NATIVE_PHOTOS.equals(activity) && byControl.containsKey(VIDEO_POSITION)
                 && (!byControl.containsKey(new Control("button", "Play")) || byControl.containsKey(new Control("button", "Pause")))) return null;
+            if (MAPS_PLACE_NAME.equals(layer) && !byControl.keySet().equals(MAPS_NAME_DRAFT)) return null;
+            if (ASSISTANT_SEARCH.equals(layer)
+                && (byControl.containsKey(AssistantNavigation.PREVIOUS_MATCH.control()) || byControl.containsKey(AssistantNavigation.NEXT_MATCH.control()))
+                && !byControl.keySet().equals(app.layers().get(layer))) return null;
+            if (NATIVE_MESSAGES_THREAD.equals(layer) && byControl.containsKey(MESSAGES_EARLIER) && !byControl.containsKey(MESSAGES_BACK)) return null;
             if (reminderRow && !byControl.containsKey(REMINDERS_SEARCH.equals(layer) ? SEARCH_REMINDERS : REMINDERS_BACK)) return null;
             if (REMINDERS_FILTERS.equals(layer) && byControl.keySet().containsAll(REMINDER_COMPLETION)) return null;
             if (BROWSER_FIND.equals(layer) && !byControl.keySet().equals(FIND_CONTROLS) && !byControl.keySet().equals(FIND_WITH_STEPS)) return null;
@@ -1078,6 +1104,7 @@ final class AlphaNativeScreen {
                 case "maps-main" -> "Maps";
                 case MAPS_RESULTS -> "Map search results";
                 case "maps-place-detail" -> "Place details";
+                case MAPS_PLACE_NAME -> "Rename place";
                 case "maps-directions" -> "Directions";
                 case "maps-saved" -> "Saved places";
                 case "camera-photo" -> "Camera photo mode";
@@ -1315,6 +1342,9 @@ final class AlphaNativeScreen {
                 return change + "\n\n" + owner + "\n\nThis edits the draft only. It won’t create a folder.";
             }
             if (value == null) {
+                if ("maps".equals(app) && MAPS_PLACE_NAME.equals(layer)) {
+                    return "Maps\n\nCancel closes Rename place and discards the unsaved name.";
+                }
                 if ("camera".equals(app) && ("camera-photo".equals(layer) || "camera-video".equals(layer))) {
                     return "Camera\n\nThis can turn on the camera light. It won’t take a photo or start recording.";
                 }
@@ -1372,7 +1402,7 @@ final class AlphaNativeScreen {
                 if ("signal".equals(app) && SIGNAL_CONVERSATION.equals(layer) && SIGNAL_BACK.equals(control)) {
                     return "Signal\n\nGoing back can discard the current unsent message and attachments.";
                 }
-                if ("messages".equals(app) && NATIVE_MESSAGES_THREAD.equals(layer) && "Back".equals(control.label())) {
+                if ("messages".equals(app) && NATIVE_MESSAGES_THREAD.equals(layer) && MESSAGES_BACK.equals(control)) {
                     return "Messages\n\nGoing back can discard the current unsent reply.";
                 }
                 if ("files".equals(app) && ThinNotesObservation.movesFilesScannerPage(layer, control.role(), control.label())) {

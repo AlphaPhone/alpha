@@ -959,10 +959,15 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
   }
   const editors = nodes.filter((node) => node.attrs.includes('class="android.widget.EditText"'));
   const fieldNodes = new Set(editors);
-  const fields = pkg !== nativePackage("Messages") ? editors : editors.map((editor) => {
-    if (editor.label || !editor.attrs.includes('enabled="true"')) return editor;
+  const draftCaption = pkg === nativePackage("Files") ? "Name" : pkg === nativePackage("Clock") ? "Alarm label"
+    : pkg === nativePackage("Maps") ? "Place name" : undefined;
+  const fields = editors.map((editor) => {
+    if (editor.description || !editor.attrs.includes('enabled="true"')) return editor;
+    const blankMessage = pkg === nativePackage("Messages") && !editor.text;
+    if (!blankMessage && !(draftCaption && editors.length === 1 && editor.text)) return editor;
     const [child, other] = nodes.filter((node) => node.parentIndex === editor.index && node.label);
     if (!child || other || child.bounds !== editor.bounds || !child.description || child.text
+      || (draftCaption && child.description !== draftCaption)
       || !child.attrs.includes('class="android.view.View"') || !child.attrs.includes('clickable="false"')
       || !child.attrs.includes('enabled="true"') || child.attrs.includes('password="true"')) return editor;
     fieldNodes.add(child);
@@ -1091,7 +1096,22 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
 
 type LiveWindow = NonNullable<Awaited<ReturnType<typeof liveWindow>>>;
 const alarms = ({ has, fields }: LiveWindow) => fields.length === 0 && has("No alarms") && has("New alarm") && has("World");
+const savedAlarms: Matches = ({ has, fields, labels }) => !fields.length && has("New alarm") && has("World")
+  && labels.filter((text) => /^\d{1,2}:\d{2}$/u.test(text)).join(",") === "8:30,9:45"
+  && labels.filter((text) => text === "Alarm options").length === 2
+  && has("Orchard") && has("Meadow") && !has("Brook");
+const secondAlarm = (name: string): Matches => ({ has, field }) => has("Edit alarm") && has("Cancel") && has("This alarm will stay off.")
+  && has("9") && has("45") && has("AM") && field?.description === "Alarm label" && field.text === name;
 const emptyTimers: Matches = ({ has, fields }) => fields.length === 0 && has("No timers") && has("New timer") && !has("Start timer");
+const pairedTimers = (second: "Pause" | "Resume"): Matches => ({ labels, has, fields }) =>
+  !fields.length && has("New timer") && has("World") && !has("Start")
+  && labels.filter((text) => ["Maple", "Birch", "Pause", "Resume", "Delete timer"].includes(text)).join(",")
+    === "Maple,Delete timer,Resume,Birch,Delete timer," + second;
+const stopwatch = (action: "Start" | "Pause" | "Resume", lap: boolean): Matches => ({ labels, has, fields }) =>
+  !fields.length && has("Stopwatch") && has("Alarms") && has(action)
+  && labels.filter((text) => /^(?:Start|Pause|Resume)$/u.test(text)).length === 1
+  && labels.filter((text) => /^Lap \d+(?: · (?:Fastest|Slowest))?$/u.test(text)).join(",").replace(/ · (?:Fastest|Slowest)$/u, "") === (lap ? "Lap 1" : "")
+  && (action === "Start" ? has("00:00.00") : labels.some((text) => /^[0-9]{2}:\d{2}\.\d{2}$/u.test(text) && text !== "00:00.00"));
 const timerDraft = (minutes: "05" | "06"): Matches => ({ has, labels, field }) =>
   field?.description === "Timer label" && !field.text && has("New timer") && has("Back to timers") && has("Start timer")
   && ["Hours", "Minutes", "Seconds"].every((unit) => has("Increase " + unit) && has("Decrease " + unit))
@@ -1558,6 +1578,13 @@ const assistantSearch = (query: string): Matches => ({ has, fields }) =>
   && fields.every(({ attrs }) => attrs.includes('enabled="true"') && attrs.includes('focused="false"'))
   && fields.some(({ description, text }) => description === "Search messages" && text === query)
   && fields.some(({ description, text }) => description === "Message Alpha" && text === "");
+const assistantMatch = (index: 1 | 2): Matches => (ui) => assistantSearch("Orchid")(ui)
+  && ui.has("Previous match") && ui.has("Next match") && ui.has(index + " of 2") && !ui.has((3 - index) + " of 2");
+const matchControls = ["Search messages", "Previous match", "Next match", "Close search"];
+const matchControl = "(?:" + matchControls.join("|") + ")";
+const readMatches = new RegExp("^The Assistant app is showing Search chat\\. Visible controls include "
+  + matchControls.map((label) => "(?=.*" + label + ")").join("")
+  + matchControl + "(?:, " + matchControl + "){3}\\.$", "u");
 const manualPrompt = (text: string): Matches => ({ has, field, buttonEnabled }) =>
   field?.description === "Voice prompt" && field.text === text && field.attrs.includes('enabled="true"')
   && field.attrs.includes('focused="false"')
@@ -1615,6 +1642,14 @@ const mapWith = (next: "Light map" | "Dark map", query = ""): Matches => ({ has,
   field?.description === "Search" && field.attrs.includes('focused="false"')
   && field.text === query && has("Clear search") === (query !== "")
   && has("Zoom in") && has("Zoom out") && has(next) && !has(next === "Dark map" ? "Light map" : "Dark map");
+const droppedPin: Matches = ({ has }) => has("Dropped Pin") && has("Rename") && has("Close place detail")
+  && has("Save") && !has("Rename place");
+const placeName = (value: string): Matches => ({ has, field }) => has("Rename place") && has("Cancel") && has("Apply")
+  && field?.description === "Place name" && field.text === value;
+const inboxPage = (loaded: boolean): Matches => ({ has, field }) => field?.description === "Search messages" && !field.text
+  && has("Start chat") && has("AlphaPage201") && has("AlphaPage0") === loaded && has("Load earlier conversations") !== loaded;
+const threadPage = (loaded: boolean): Matches => ({ has, field }) => field?.description === "Text message" && !field.text
+  && has("Back") && has("AlphaPage2") && has("AlphaPage1") === loaded && has("Load earlier messages") !== loaded;
 
 const unlinked: Record<UnlinkedApp, Matches> = {
   Signal: ({ has, fields }) => fields.length === 0 && has("Create new account") && has("Link existing account") && has("Transfer or restore"),
@@ -1725,6 +1760,19 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press Dark map", reply: /^Done\.$/, after: mapWith("Light map") },
       { prompt: "Fill Search with Orchid", reply: /^Done\.$/, after: mapWith("Light map", "Orchid") },
       { prompt: "Press Clear search", reply: /^Done\.$/, after: mapWith("Light map") },
+    ],
+  },
+  {
+    id: "live-maps-name", app: "Maps", initial: droppedPin,
+    criterion: "Ask Alpha opens Rename on an unsaved pin, fills Place name and cancels after review without applying or saving it",
+    steps: [
+      { prompt: "Press Rename", reply: /^Done\.$/u, after: placeName("Dropped Pin") },
+      { prompt: "What controls are visible", after: placeName("Dropped Pin"),
+        reply: /^Rename place\s+Visible controls include Place name, Cancel\.$/u },
+      { prompt: "Fill Place name with Orchard", reply: /^Filled the place name draft\.$/u, after: placeName("Orchard"),
+        review: { title: "Fill “Place name”", detail: "Orchard\n\nMaps\n\nThis replaces the place name draft on the open card." } },
+      { prompt: "Press Cancel", shownPrompt: "Press Cancel", reply: /^Done\.$/u, after: droppedPin,
+        review: { title: "Press “Cancel”", detail: "Maps\n\nCancel closes Rename place and discards the unsaved name." } },
     ],
   },
   {
@@ -1847,6 +1895,20 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
+    id: "live-assistant-matches", app: "Assistant",
+    criterion: "Ask Alpha moves between two local Assistant search results and closes search without changing the draft",
+    initial: (ui) => assistantSearch("")(ui) && ui.has("Orchid first") && ui.has("Orchid second"),
+    steps: [
+      { prompt: "Fill Search messages in the Assistant app with Orchid", privateDraft: "Orchid",
+        reply: /^Filled Search messages in the Assistant app\.$/u, after: assistantMatch(1) },
+      { prompt: "Which panel is open", after: assistantMatch(1), reply: readMatches },
+      { prompt: "Press Next match in the Assistant app", reply: /^Done\.$/u, after: assistantMatch(2) },
+      { prompt: "Press Previous match in the Assistant app", reply: /^Done\.$/u, after: assistantMatch(1) },
+      { prompt: "Press Close search in the Assistant app", reply: /^Done\.$/u, after: (ui) =>
+        assistantChat(ui) && !ui.has("Close search") && ui.has("Orchid first") && ui.has("Orchid second") },
+    ],
+  },
+  {
     id: "live-assistant-threads", app: "Assistant", criterion: "Ask Alpha opens and identifies Threads, then returns to the empty composer",
     initial: assistantChat,
     steps: [
@@ -1919,6 +1981,42 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press Increase Minutes", reply: /^Done\.$/u, after: timerDraft("06") },
       { prompt: "Press Decrease Minutes", reply: /^Done\.$/u, after: timerDraft("05") },
       { prompt: "Press Back to timers", reply: /^Done\.$/u, after: emptyTimers },
+    ],
+  },
+  {
+    id: "live-clock-countdowns", app: "Clock", initial: pairedTimers("Resume"),
+    criterion: "Ask Alpha resumes the second of two paused test timers by row and pauses that same timer without changing the first",
+    steps: [
+      { prompt: "What controls are visible", after: pairedTimers("Resume"),
+        reply: /^Timers\s+Visible controls include Alarms, (?:Timers, )?Stopwatch, World, New timer, Resume timer in row 1, Resume timer in row 2\.$/u },
+      { prompt: "Press Resume timer in row 2", reply: /^Done\.$/u, after: pairedTimers("Pause") },
+      { prompt: "What controls are available", after: pairedTimers("Pause"),
+        reply: /^Timers\s+Visible controls include Alarms, (?:Timers, )?Stopwatch, World, New timer, Resume, Pause\.$/u },
+      { prompt: "Press Pause", reply: /^Done\.$/u, after: pairedTimers("Resume") },
+    ],
+  },
+  {
+    id: "live-clock-stopwatch", app: "Clock", initial: stopwatch("Start", false),
+    criterion: "Ask Alpha starts a reset stopwatch, records a lap and keeps the same lap through pause and resume",
+    steps: [
+      { prompt: "Press Start", reply: /^Done\.$/u, after: stopwatch("Pause", false) },
+      { prompt: "Press Lap", reply: /^Done\.$/u, after: stopwatch("Pause", true) },
+      { prompt: "Press Pause", reply: /^Done\.$/u, after: stopwatch("Resume", true) },
+      { prompt: "Press Resume", reply: /^Done\.$/u, after: stopwatch("Pause", true) },
+      { prompt: "Tap Pause", reply: /^Done\.$/u, after: stopwatch("Resume", true) },
+    ],
+  },
+  {
+    id: "live-clock-edit", app: "Clock", initial: savedAlarms,
+    criterion: "Ask Alpha identifies two saved alarms by position, opens the second, edits its label after review and cancels without changing either alarm",
+    steps: [
+      { prompt: "What controls are visible", after: savedAlarms,
+        reply: /^Alarms\s+Visible controls include (?:Alarms, )?Timers, Stopwatch, World, New alarm, Edit alarm in row 1, Edit alarm in row 2\.$/u },
+      { prompt: "Press Edit alarm in row 2", reply: /^Done\.$/u, after: secondAlarm("Meadow") },
+      { prompt: "Fill Alarm label with Brook", reply: /^Filled the alarm draft\.$/u, after: secondAlarm("Brook"),
+        review: { title: "Fill “Alarm label”", detail: "Brook\n\nClock\n\nThis edits “Alarm label” in the open draft. It won’t save it." } },
+      { prompt: "Press Cancel", shownPrompt: "Press Cancel", reply: /^Done\.$/u, after: savedAlarms,
+        review: { title: "Press “Cancel”", detail: "Clock\n\nCancel can discard unsaved changes to the current alarm draft." } },
     ],
   },
   {
@@ -2109,6 +2207,24 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   draftJourney("New contact", ({ has }) => has("No contacts yet") && has("New contact") && !has("Save"),
     ["Cancel", "New contact", "Save", "Mobile"], (ui) => contactFields(ui).length > 0, "Name", "Kelly"),
+  {
+    id: "live-messages-inbox", app: "Messages", initial: inboxPage(false),
+    criterion: "Ask Alpha loads the older test conversation while keeping the latest conversation and empty search visible",
+    steps: [
+      { prompt: "What controls are visible", after: inboxPage(false),
+        reply: /^Messages\s+Visible controls include Search messages, Start chat, Load earlier conversations, Open conversation in position 1\.$/u },
+      { prompt: "Press Load earlier conversations", reply: /^Done\.$/u, after: inboxPage(true) },
+    ],
+  },
+  {
+    id: "live-messages-history", app: "Messages", initial: threadPage(false),
+    criterion: "Ask Alpha reveals the first message in an already-read test conversation and leaves its reply empty",
+    steps: [
+      { prompt: "What controls are visible", after: threadPage(false),
+        reply: /^Conversation\s+Visible controls include Back, Load earlier messages, Text message, Attach\.$/u },
+      { prompt: "Press Load earlier messages", reply: /^Done\.$/u, after: threadPage(true) },
+    ],
+  },
   draftJourney("Start chat", ({ has }) => has("Messages access off") && has("Start chat") && !has("New conversation"),
     ["New conversation", "Cancel", "Continue"], 3, "Recipient", "Alex"),
   {

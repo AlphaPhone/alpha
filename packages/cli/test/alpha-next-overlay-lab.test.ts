@@ -672,6 +672,8 @@ function liveStep(id: string, index = -1, ui?: ReturnType<typeof liveUi>) {
 }
 
 const liveField = (label: string, text = "") => liveNode(text, `content-desc="${label}" enabled="true"`, "EditText");
+const fieldCaption = (name: string) => `<node class="android.view.View" bounds="[2,4][12,16]" text="" content-desc="${name}" enabled="true" clickable="false"/>`;
+const nestedField = (content: string, value = "") => liveField("", value).replace("/>", ">" + content + "</node>");
 const liveAnswer = (messages: string) => liveUi(core, liveNode("Ask Alpha sheet") + liveNode("Talk")
   + liveNode("Ask Alpha messages") + messages + liveNode("Add attachment") + liveField("Message Alpha")
   + liveNode("", `content-desc="Minimize chat" enabled="true" clickable="true" resource-id="${core}:id/alpha_overlay_minimize"`, "ImageButton"));
@@ -1068,8 +1070,8 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
     + liveField(firstLabel, number) + liveField("Recipient", recipient) + liveField("Message (optional)"));
   const before = liveStep("messages-draft", 0);
   expect(before.after(compact("", ""))).toBe(true);
-  const child = (name: string) => `<node class="android.view.View" bounds="[2,4][12,16]" text="" content-desc="${name}" enabled="true" clickable="false"/>`;
-  const editor = (content: string, value = "") => liveField("", value).replace("/>", ">" + content + "</node>");
+  const child = fieldCaption;
+  const editor = nestedField;
   const newConversation = (recipient: string) => liveUi("ai.alphacompute.native.messages",
     liveNode("New conversation") + liveNode("Cancel") + compose + editor(child("Phone number"))
       + recipient + editor(child("Message (optional)")));
@@ -1270,6 +1272,27 @@ test('live journeys distinguish missing Files access and the opposite map style 
   const query = liveStep("maps-style", -2);
   expect(query.after(map("Light map", "Orchid"))).toBe(false);
   expect(query.after(map("Light map", "Orchid", { clearable: true }))).toBe(true);
+  const mapView = (body: string) => liveUi("ai.alphacompute.native.maps", body);
+  const nameDialog = liveNode("Rename place") + liveNode("Cancel") + liveNode("Apply");
+  const fillPin = liveStep("maps-name", 2);
+  expect(fillPin.after(mapView(nameDialog + nestedField(fieldCaption("Place name"), "Orchard")))).toBe(true);
+  expect(fillPin.after(mapView(nameDialog + liveField("Place name", "Dropped Pin")))).toBe(false);
+  expect(fillPin.after(mapView(nameDialog + liveField("Search", "Orchard")))).toBe(false);
+  const cancelName = liveStep("maps-name", 3);
+  const pin = liveNode("Rename") + liveNode("Close place detail") + liveNode("Dropped Pin");
+  expect(cancelName.after(mapView(pin + liveNode("Save")))).toBe(true);
+  expect(cancelName.after(mapView(pin + liveNode("Saved")))).toBe(false);
+  const messages = (labels: string[], field: string, draft = "") => liveUi("ai.alphacompute.native.messages",
+    labels.map((text) => liveNode(text)).join("") + liveField(field, draft));
+  const older = liveStep("messages-inbox", 1);
+  const both = ["Start chat", "AlphaPage201", "AlphaPage0"];
+  expect(older.after(messages(both, "Search messages"))).toBe(true);
+  expect(older.after(messages(both.slice(0, 2), "Search messages"))).toBe(false);
+  const history = liveStep("messages-history", 1);
+  const beginning = ["Back", "AlphaPage1", "AlphaPage2"];
+  expect(history.after(messages(beginning, "Text message"))).toBe(true);
+  expect(history.after(messages([...beginning, "Load earlier messages"], "Text message"))).toBe(false);
+  expect(history.after(messages(beginning, "Text message", "Existing reply"))).toBe(false);
 
   const hud = (pane: "phone" | "digest" | "collapsed", extra = "") => liveUi("ai.alphacompute.os.overlay",
     liveNode("Phone Use - Idle") + liveNode("No active Phone Use lease") + liveNode("Close HUD")
@@ -1490,13 +1513,25 @@ test('the Assistant journey keeps the exact Runtime draft and Send above the sam
       + liveNode("", 'content-desc="Close voice input" enabled="true" clickable="true"', "Button")
       + liveNode("Send message", 'enabled="' + send + '" clickable="true"', "Button") + extra);
   const search = liveStep("assistant-search", 3);
-  const searching = (query: string, draft: string, focused = false) => liveUi(assistant,
+  const searching = (query: string, draft: string, focused = false, matches = "") => liveUi(assistant,
     liveNode(query, 'enabled="true" focused="' + focused + '" content-desc="Search messages"', "EditText")
     + liveNode(draft, 'enabled="true" focused="false" content-desc="Message Alpha"', "EditText")
-    + liveNode("Close search") + liveNode("Talk"));
+    + liveNode("Close search") + liveNode("Talk") + matches);
   expect(search.after(searching("Orchid", ""))).toBe(true);
   expect(search.after(searching("", "Orchid"))).toBe(false);
   expect(search.after(searching("Orchid", "", true))).toBe(false);
+  const result = (index: number, draft = "") => searching("Orchid", draft, false,
+    liveNode("Previous match") + liveNode("Next match") + liveNode(index + " of 2"));
+  const next = liveStep("assistant-matches", 2);
+  const matchList = liveStep("assistant-matches", 1).reply;
+  const controls = "The Assistant app is showing Search chat. Visible controls include Close search, Search messages, Previous match, Next match.";
+  expect(matchList.test(controls)).toBe(true);
+  expect(matchList.test(controls + " Orchid")).toBe(false);
+  expect(matchList.test(controls.replace("Previous match", "Next match"))).toBe(false);
+  expect(next.after(result(1))).toBe(false);
+  expect(next.after(result(2))).toBe(true);
+  expect(next.after(result(2, "Orchid"))).toBe(false);
+  expect(liveStep("assistant-matches", 3).after(result(1))).toBe(true);
   const emptyVoice = liveStep("assistant-voice-close", 0);
   const namedVoice = liveStep("assistant-voice-draft", 1);
   const afterVoice = liveStep("assistant-voice-draft", 2);
@@ -1536,6 +1571,29 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(increment.after(timer("00:00:06"))).toBe(false);
   expect(increment.after(timer("00:06:00", "Existing label"))).toBe(false);
   expect(liveStep("clock-timer", 4).after(timer("00:05:00"))).toBe(true);
+  const clock = (...controls: string[]) => liveUi("ai.alphacompute.native.clock", controls.map((text) => liveNode(text)).join(""));
+  const pair = (first: string, second: string) => clock("New timer", "World", "Maple", "Delete timer", first, "Birch", "Delete timer", second);
+  const resumeSecond = liveStep("clock-countdowns", 1);
+  expect(resumeSecond.after(pair("Resume", "Pause"))).toBe(true);
+  expect(resumeSecond.after(pair("Pause", "Resume"))).toBe(false);
+  expect(resumeSecond.after(pair("Resume", "Resume"))).toBe(false);
+  expect(liveStep("clock-countdowns").after(pair("Resume", "Resume"))).toBe(true);
+  const pauseAfterLap = liveStep("clock-stopwatch", 2);
+  const paused = ["Stopwatch", "Alarms", "Resume", "00:10.72"];
+  expect(pauseAfterLap.after(clock(...paused, "Lap 1"))).toBe(true);
+  expect(pauseAfterLap.after(clock(...paused))).toBe(false);
+  expect(pauseAfterLap.after(clock(...paused, "Lap 1", "Lap 2"))).toBe(false);
+  const editor = (time: string, label: string) => liveUi("ai.alphacompute.native.clock",
+    ["Edit alarm", "Cancel", "This alarm will stay off.", ...time.split(":"), "AM"].map((text) => liveNode(text)).join("") + liveField("Alarm label", label));
+  const openAlarm = liveStep("clock-edit", 1);
+  expect(openAlarm.after(editor("8:30", "Orchard"))).toBe(false);
+  expect(openAlarm.after(editor("9:45", "Meadow"))).toBe(true);
+  const changeLabel = liveStep("clock-edit", 2);
+  expect(changeLabel.after(editor("8:30", "Brook"))).toBe(false);
+  expect(changeLabel.after(editor("9:45", "Brook"))).toBe(true);
+  expect(changeLabel.after(editor("9:45", "Meadow"))).toBe(false);
+  const edited = ["Edit alarm", "Cancel", "This alarm will stay off.", "9", "45", "AM"].map((text) => liveNode(text)).join("");
+  expect(changeLabel.after(liveUi("ai.alphacompute.native.clock", edited + nestedField(fieldCaption("Alarm label"), "Brook")))).toBe(true);
   const monday = liveStep("clock-weekday", 2);
   expect(monday.after(repeat(["Monday"]))).toBe(true);
   expect(monday.after(repeat(["Monday", "Tuesday"]))).toBe(false);
@@ -1616,6 +1674,14 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(changeName.after(rename("Row 01"))).toBe(false);
   expect(changeName.after(rename("Orchard", "Folder name"))).toBe(false);
   expect(changeName.after(rename("Orchard"))).toBe(true);
+  const name = fieldCaption("Name");
+  const dialogWith = (field: string) => liveUi(pkg, liveNode("Rename") + liveNode("Cancel") + field);
+  expect(readRename.after(dialogWith(nestedField(name, "Row 01")))).toBe(true);
+  expect(changeName.after(dialogWith(nestedField(name, "Orchard")))).toBe(true);
+  for (const field of [nestedField(name + name, "Orchard"), nestedField(fieldCaption("Folder name"), "Orchard"),
+    liveField("", "Orchard") + name, nestedField(name.replace("12,16", "11,16"), "Orchard")]) {
+    expect(changeName.after(dialogWith(field))).toBe(false);
+  }
   expect(liveStep("files-rename").after(folderList(1, 3, 0, 109))).toBe(true);
   const callIcon = '<node class="android.view.View" bounds="[2,4][12,16]" content-desc="Place call" enabled="true" clickable="false"/>';
   const call = (enabled: string, caption = callIcon) =>

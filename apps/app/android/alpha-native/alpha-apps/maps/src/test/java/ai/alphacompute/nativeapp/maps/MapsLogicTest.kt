@@ -27,6 +27,7 @@ import org.junit.Test
 class MapsLogicTest {
     // spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card"
     // spec/app/maps/index.md, "Saved places open from the map or the search"
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     fun namingCoversTheMapAndRetiresEarlierActionsAndSavedRows() = runTest {
         val remote = object : MapsRemoteService {
@@ -54,15 +55,57 @@ class MapsLogicTest {
         assertFalse(editor.matches(visit, state.copy(savedPlaces = listOf(entry.copy(name = "Changed")))))
 
         val frames = MapsScreenFrames()
-        val controls = mapOf<MapsPlacement.Target, Any>(MapsPlacement.Button.CLOSE_PLACE to Any())
-        fun draw(edit: MapsNameEdit?) = frames.capture(state, MapTileStyle.LIGHT, null, controls, visit, edit)
+        val controls = mutableMapOf<MapsPlacement.Target, Any>(MapsPlacement.Button.CLOSE_PLACE to Any())
+        val dialog = MapsPlacement.Name.entries.associateWith { Any() }
+        fun draw(edit: MapsNameEdit?, owner: MapsVisits.Visit = visit) = frames.capture(
+            store.uiState.value, MapTileStyle.LIGHT, null, if (edit == null) controls else controls + dialog, owner, edit,
+        )
         val assistant = Any()
-        val actions = ScreenActions<Any, MapsScreenFrame> { store.mapsScreenSurface(it) { _, _ -> true } }
+        var redraw = true
+        val actions = ScreenActions<Any, MapsScreenFrame> { before ->
+            store.mapsScreenSurface(before, frames) { expected, matches ->
+                val after = draw(if (redraw) frames.editor else before.editor)
+                true.takeIf { after != null && after.state === expected && matches(after) }
+            }
+        }
+        fun offer() = requireNotNull(actions.offer(assistant, draw(frames.editor)))
+        suspend fun use(label: String, input: ScreenInput = ScreenInput.Press): Boolean? {
+            val id = offer().targets.single { it.label == label }.id
+            return actions.perform(assistant, draw(frames.editor), id, input)
+        }
         val close = requireNotNull(actions.offer(assistant, draw(null))).targets.single().id
         assertNull(draw(editor))
         assertEquals(false, actions.perform(assistant, draw(editor), close, ScreenInput.Press))
         assertNull(actions.offer(assistant, draw(editor)))
         assertEquals(false, actions.perform(assistant, draw(null), close, ScreenInput.Press))
+        controls[MapsPlacement.Button.RENAME] = Any()
+        assertEquals(true, use("Rename"))
+        val opened = requireNotNull(frames.editor)
+        assertEquals(entry.name, opened.text)
+        assertNull(draw(null))
+        assertNull(draw(opened, MapsVisits.Visit(null, "owner")))
+        assertNull(frames.capture(state, MapTileStyle.LIGHT, null, controls + (MapsPlacement.Name.FIELD to Any()), visit, opened))
+        val naming = offer()
+        assertEquals("maps-place-name", naming.layer)
+        assertEquals(listOf("field" to "Place name", "button" to "Cancel"), naming.targets.map { it.role to it.label })
+        val typed = requireNotNull(frames.updateName(opened, "My draft"))
+        assertNull(draw(opened))
+        assertEquals(false, actions.perform(assistant, draw(typed), naming.targets.first().id, ScreenInput.Fill("Old request")))
+        assertEquals(false, actions.perform(assistant, draw(typed), naming.targets.last().id, ScreenInput.Press))
+        for (invalid in listOf("  ", "East\ngate", "x".repeat(MAX_PLACE_NAME + 1))) {
+            assertEquals(false, use("Place name", ScreenInput.Fill(invalid)))
+        }
+        assertTrue(frames.editor === typed)
+        redraw = false
+        assertNull(use("Place name", ScreenInput.Fill("North gate")))
+        redraw = true
+        assertEquals(true, use("Place name", ScreenInput.Fill("South gate")))
+        assertEquals("South gate", frames.editor?.text)
+        assertTrue(store.uiState.value === state)
+        assertEquals(true, use("Cancel"))
+        assertNull(frames.editor)
+        assertEquals("maps-place-detail", offer().layer)
+        assertEquals(entry, store.uiState.value.savedPlaces.single())
         assertTrue(store.uiState.value.selectedPlace === card)
         assertTrue(store.nameSelectedPlace(card, "West gate"))
         assertFalse(editor.matches(visit, store.uiState.value))
@@ -522,7 +565,7 @@ class MapsLogicTest {
         }
         var frame = draw()
         val actions = ScreenActions<Any, MapsScreenFrame> { before ->
-            store.mapsScreenSurface(before) { expected, matches ->
+            store.mapsScreenSurface(before, frames) { expected, matches ->
                 val after = draw()
                 frame = after
                 true.takeIf { after != null && after.state === expected && matches(after) }
@@ -666,7 +709,7 @@ class MapsLogicTest {
         assertFalse(store.uiState.value.isNavigating)
         val frames = MapsScreenFrames()
         val frame = requireNotNull(frames.capture(store.uiState.value, MapTileStyle.LIGHT, null, mapOf(MapsPlacement.Button.CLOSE_DIRECTIONS to Any())))
-        val actions = ScreenActions<Any, MapsScreenFrame> { store.mapsScreenSurface(it) { _, _ -> null } }
+        val actions = ScreenActions<Any, MapsScreenFrame> { store.mapsScreenSurface(it, frames) { _, _ -> null } }
         assertTrue(actions.offer(Any(), frame)?.targets.orEmpty().none { it.label == "Start navigation" })
     }
 

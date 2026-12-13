@@ -1,6 +1,8 @@
 // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
 package ai.alphacompute.nativeapp.common.ipc
 
+import ai.alphacompute.ipc.AlphaIpcContract
+
 data class ReplyOption(val value: String, val label: String)
 
 data class ReplyChoice(val id: String, val options: List<ReplyOption>, val scope: String) {
@@ -29,6 +31,7 @@ data class ReplyChoice(val id: String, val options: List<ReplyOption>, val scope
                 val match = row.matchEntire(line.trim()) ?: return emptyList()
                 val value = match.groupValues[1].trim()
                 val label = match.groupValues[2].trim()
+                if (AlphaIpcContract.isScreenCommandChoice(value)) return emptyList()
                 if (value.isEmpty() || label.isEmpty() || !values.add(value) || !labels.add(label.lowercase())) return emptyList()
                 ReplyOption(value, label)
             }

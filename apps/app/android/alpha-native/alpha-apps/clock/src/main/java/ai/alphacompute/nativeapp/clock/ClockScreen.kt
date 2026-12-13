@@ -39,7 +39,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -133,7 +132,7 @@ internal val CLOCK_ASK_ALPHA_DOCK_CLEARANCE = 108.dp
 
 internal val LocalClockScreenMounts = staticCompositionLocalOf<ClockScreenMounts?> { null }
 
-internal class ClockControlMount(val label: String, val result: CityResult?, val current: State<Boolean>?)
+internal class ClockControlMount(val label: String, val row: ClockRow?, val current: State<Boolean>?)
 
 internal class ClockScreenMounts(private val changed: () -> Unit) {
     private val controls = mutableMapOf<ClockControlMount, LayoutCoordinates>()
@@ -151,8 +150,10 @@ internal class ClockScreenMounts(private val changed: () -> Unit) {
             val inWindow = placement.size.width > 0 && placement.size.height > 0 &&
                 bounds.width + 1 >= placement.size.width && bounds.height + 1 >= placement.size.height
             if (!inWindow) continue
-            if (token.result != null) {
-                if (bounds.bottom > rowBottom || token.result.picker != page || token.result.label != label) continue
+            val row = token.row
+            if (row != null) {
+                if (bounds.bottom > rowBottom || row.page != page) continue
+                if (row.label != label && (row !is TimerRow || row.cardKey != label)) continue
                 if (put(label, token to bounds) != null) {
                     clear()
                     return@buildMap
@@ -210,7 +211,7 @@ private class DrawnPlacement {
 @Composable
 private fun Modifier.clockControl(
     label: String,
-    result: CityResult? = null,
+    row: ClockRow? = null,
     drawing: Any? = null,
     current: (() -> Boolean)? = null,
 ): Modifier {
@@ -220,7 +221,7 @@ private fun Modifier.clockControl(
         remember { derivedStateOf { check.value() } }
     }
     if (visible?.value == false) return this
-    val token = remember(label, result, drawing, visible) { ClockControlMount(label, result, visible) }
+    val token = remember(label, row, drawing, visible) { ClockControlMount(label, row, visible) }
     DisposableEffect(mounts, token) {
         onDispose { mounts.remove(token) }
     }
@@ -1033,6 +1034,7 @@ private fun AlarmsTabContent(
     modifier: Modifier = Modifier,
 ) {
     val list = rememberLazyListState()
+    val page = uiState.overview
     LazyColumn(
         state = list,
         contentPadding = PaddingValues(
@@ -1123,10 +1125,12 @@ private fun AlarmsTabContent(
                 }
             }
 
-            items(uiState.alarms, key = { it.id }) { alarm ->
+            itemsIndexed(page.alarms, key = { _, alarm -> alarm.id }) { index, alarm ->
+                val row = AlarmRow(page, index)
                 OgAlarmCard(
                     alarm = alarm,
                     palette = palette,
+                    modifier = Modifier.clockControl(row.label, row, drawing = row) { list.showsItem(alarm.id, index + 1) },
                     onClick = { onEditAlarm(alarm.id) },
                     onToggle = { onToggleAlarm(alarm) },
                     onAcknowledgeMissed = { onAcknowledgeMissed(alarm) },
@@ -1141,6 +1145,7 @@ private fun AlarmsTabContent(
 private fun OgAlarmCard(
     alarm: AlarmRecord,
     palette: OgClockPalette,
+    modifier: Modifier,
     onClick: () -> Unit,
     onToggle: () -> Unit,
     onAcknowledgeMissed: () -> Unit,
@@ -1164,7 +1169,7 @@ private fun OgAlarmCard(
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = palette.secondary,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
     ) {
         Row(
             modifier = Modifier
@@ -1289,6 +1294,7 @@ private fun TimerTabContent(
     modifier: Modifier = Modifier,
 ) {
     val list = rememberLazyListState()
+    val page = uiState.overview
     LazyColumn(
         state = list,
         contentPadding = PaddingValues(
@@ -1364,10 +1370,12 @@ private fun TimerTabContent(
                 )
             }
         } else {
-            items(uiState.timers, key = { it.id }) { timer ->
+            itemsIndexed(uiState.timers, key = { _, timer -> timer.id }) { index, timer ->
                 OgTimerCard(
                     timer = timer,
                     palette = palette,
+                    row = page.timerRow(index),
+                    visible = { list.showsItem(timer.id, index + 1) },
                     onPause = { onPause(timer.id) },
                     onResume = { onResume(timer.id) },
                     onReset = { onReset(timer.id) },
@@ -1383,6 +1391,8 @@ private fun TimerTabContent(
 private fun OgTimerCard(
     timer: TimerRecord,
     palette: OgClockPalette,
+    row: TimerRow?,
+    visible: () -> Boolean,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onReset: () -> Unit,
@@ -1402,10 +1412,15 @@ private fun OgTimerCard(
         TimerStatus.IDLE -> palette.mutedForeground
     }
 
+    val actions = rememberScrollState()
+    val card = if (row == null) Modifier else Modifier.clockControl(row.cardKey, row, drawing = row, current = visible)
+    val toggle = if (row == null) Modifier else Modifier.clockControl(row.label, row, drawing = row) {
+        visible() && !actions.isScrollInProgress && actions.value == 0
+    }
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = palette.secondary,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = card.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -1511,7 +1526,7 @@ private fun OgTimerCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                    .horizontalScroll(actions),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1524,7 +1539,7 @@ private fun OgTimerCard(
                             contentColor = palette.foreground,
                         ),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                        modifier = Modifier.height(44.dp),
+                        modifier = toggle.height(44.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Pause,
@@ -1532,7 +1547,7 @@ private fun OgTimerCard(
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Pause", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text(timer.status.buttonLabel, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     }
                     TimerStatus.PAUSED, TimerStatus.IDLE -> Button(
                         onClick = onResume,
@@ -1542,7 +1557,7 @@ private fun OgTimerCard(
                             contentColor = Color.White,
                         ),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                        modifier = Modifier.height(44.dp),
+                        modifier = toggle.height(44.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.PlayArrow,
@@ -1551,7 +1566,7 @@ private fun OgTimerCard(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (timer.status == TimerStatus.PAUSED) "Resume" else "Start",
+                            text = timer.status.buttonLabel,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -1566,7 +1581,7 @@ private fun OgTimerCard(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
                         modifier = Modifier.height(44.dp),
                     ) {
-                        Text("Stop", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text(timer.status.buttonLabel, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
 
@@ -2528,7 +2543,7 @@ private fun AlarmEditorSheetOverlay(
                         modifier = Modifier
                             .weight(1f)
                             .height(50.dp)
-                            .clockControl(CANCEL_ALARM_LABEL),
+                            .clockControl(CANCEL_ALARM_LABEL, drawing = draft.visit),
                     ) {
                         Text(
                             text = CANCEL_ALARM_LABEL,

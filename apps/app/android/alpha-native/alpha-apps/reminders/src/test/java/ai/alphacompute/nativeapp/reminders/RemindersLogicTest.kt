@@ -240,6 +240,63 @@ class RemindersLogicTest {
         notifiedAtMs = fixedNowMs, revision = 4,
     )
 
+    // spec/app/reminders/alerts.md, "Story: Alert on due reminders and act from the banner"
+    @Test
+    fun anOldWakeAfterMovingWestRearmsTheLaterWallTimeAndKeepsSnoozesAbsolute() {
+        val waiting = banner.copy(notifiedAtMs = null)
+        val west = ZoneId.of("America/Los_Angeles")
+        val later = Instant.parse("2026-12-08T22:00:00Z").toEpochMilli()
+        val scheduler = RecordingAlarmScheduler()
+        assertTrue(ReminderAlarmContract.canFire(waiting, fixedNowMs, utcZone))
+        assertFalse(ReminderAlarmContract.dueOrRearm(waiting, fixedNowMs, west, scheduler))
+        assertEquals(mapOf(waiting.id to later), scheduler.scheduled)
+        scheduler.scheduled.clear()
+        assertTrue(ReminderAlarmContract.dueOrRearm(waiting, later, west, scheduler))
+        for (retired in listOf(banner, waiting.copy(completed = true), waiting.copy(alertMinutes = null))) {
+            assertFalse(ReminderAlarmContract.dueOrRearm(retired, fixedNowMs, west, scheduler))
+        }
+        assertTrue(scheduler.scheduled.isEmpty())
+        assertTrue(scheduler.cancelled.isEmpty())
+        val snoozed = ReminderAlarmContract.snooze(banner, fixedNowMs, 15)
+        assertFalse(ReminderAlarmContract.dueOrRearm(snoozed, fixedNowMs, west, scheduler))
+        assertEquals(mapOf(waiting.id to fixedNowMs + 900_000L), scheduler.scheduled)
+    }
+
+    // spec/app/reminders/alerts.md, "Story: Alert on due reminders and act from the banner"
+    @Test
+    fun aLatePermissionResultAndOwnerActivationUseTheSavedRowsWithoutLosingAnEditor() {
+        val waiting = banner.copy(notifiedAtMs = null)
+        val disk = bannerDisk().apply { upsertItem(waiting) }
+        val scheduler = RecordingAlarmScheduler()
+        var live = true
+        val store = newStore(disk, scheduler = scheduler, owner = "a".repeat(64), current = { live })
+        store.openNewEditor(initialTitle = "Keep this draft")
+        val draft = requireNotNull(store.uiState.value.editorDraft)
+        scheduler.scheduled.clear()
+        assertTrue(disk.replaceCurrentItem(waiting, banner))
+        store.retryDueAlerts()
+        store.startAlerts()
+        assertTrue(scheduler.scheduled.isEmpty())
+        val snoozed = ReminderAlarmContract.snooze(banner, fixedNowMs, 15)
+        assertTrue(disk.replaceCurrentItem(banner, snoozed))
+        val due = waiting.copy(id = "another")
+        disk.upsertItem(due)
+        store.retryDueAlerts()
+        assertEquals(mapOf(due.id to fixedNowMs), scheduler.scheduled)
+        scheduler.scheduled.clear()
+        assertTrue(disk.deleteCurrentItem(due))
+        store.startAlerts()
+        assertEquals(mapOf(snoozed.id to fixedNowMs + 900_000L), scheduler.scheduled)
+        assertEquals(draft, store.uiState.value.editorDraft)
+        assertTrue(scheduler.cancelled.isEmpty())
+        scheduler.scheduled.clear()
+        disk.upsertItem(due)
+        live = false
+        store.retryDueAlerts()
+        store.startAlerts()
+        assertTrue(scheduler.scheduled.isEmpty())
+    }
+
     private fun bannerDisk() = InMemoryRemindersPersistence().apply {
         commitSnapshot(emptyList(), listOf(banner), ReminderRevisions(2, mapOf(banner.id to banner.revision)))
     }

@@ -23,10 +23,7 @@ public final class AlphaMailWidgetProvider extends AppWidgetProvider {
     private static final String KEY_UNREAD_COUNT = "mail_unread_count";
 
     @Override public void onUpdate(Context context, AppWidgetManager manager, int[] appWidgetIds) {
-        var views = buildViews(context);
-        for (int widgetId : appWidgetIds) {
-            manager.updateAppWidget(widgetId, views);
-        }
+        AlphaWidgetTheme.publish(context, appWidgetIds, AlphaMailWidgetProvider::buildViews, manager::updateAppWidget);
         AlphaHeadlessWidgetSync.onWidgetUpdate(context);
     }
 

@@ -25,10 +25,7 @@ public final class AlphaClockWidgetProvider extends AppWidgetProvider {
     private static final String TIMERS_UNAVAILABLE = "Timers unavailable";
 
     @Override public void onUpdate(Context context, AppWidgetManager manager, int[] appWidgetIds) {
-        var views = buildViews(context);
-        for (int widgetId : appWidgetIds) {
-            manager.updateAppWidget(widgetId, views);
-        }
+        AlphaWidgetTheme.publish(context, appWidgetIds, AlphaClockWidgetProvider::buildViews, manager::updateAppWidget);
         AlphaHeadlessWidgetSync.onWidgetUpdate(context);
     }
 

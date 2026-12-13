@@ -100,6 +100,48 @@ class ClockNotificationCommitTest {
 
     // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
     @Test
+    fun pausingAndResumingRequireTheSavedTimerBeforeChangingTheSchedule() {
+        AlphaClockDatabase(RuntimeEnvironment.getApplication()).use { helper ->
+            val db = helper.writableDatabase
+            val disk = SqliteClockPersistence(helper)
+            val now = 1_800_000_000_000L
+            val timer = TimerRecord("tea", durationMs = 60_000L, remainingMs = 60_000L, endEpochMs = now + 60_000L, status = TimerStatus.RUNNING)
+            disk.upsertTimer(timer)
+            val cancelled = mutableListOf<String>()
+            val scheduled = mutableListOf<TimerRecord>()
+            val scheduler = object : ClockAlertScheduler by NoOpClockAlertScheduler {
+                override fun cancelTimer(timerId: String) { cancelled += timerId }
+                override fun scheduleTimer(timer: TimerRecord) { scheduled += timer }
+            }
+            val events = mutableListOf<ClockSyncEvent>()
+            val store = ClockStore(disk, scheduler, wallClockMs = { now }, onSyncEvent = { events += it })
+            db.execSQL("CREATE TEMP TRIGGER fail_pause BEFORE INSERT ON timers BEGIN SELECT RAISE(ABORT, 'failed'); END")
+            assertFalse(store.pauseTimer(timer.id))
+            db.execSQL("DROP TRIGGER fail_pause")
+            assertEquals(timer, disk.loadTimers().single())
+            assertEquals(timer, store.uiState.value.timers.single())
+            assertNull(disk.loadMeta("clock_dirty_timers"))
+            assertTrue(events.isEmpty())
+            assertTrue(cancelled.isEmpty())
+            assertTrue(store.pauseTimer(timer.id))
+            val paused = timer.copy(status = TimerStatus.PAUSED, endEpochMs = 0L)
+            assertEquals(paused, disk.loadTimers().single())
+            assertEquals(listOf(timer.id), cancelled)
+            db.execSQL("CREATE TEMP TRIGGER corrupt_resume AFTER INSERT ON timers BEGIN UPDATE timers SET remaining_ms = 1; END")
+            assertFalse(store.resumeTimer(timer.id))
+            db.execSQL("DROP TRIGGER corrupt_resume")
+            assertEquals(paused, disk.loadTimers().single())
+            assertEquals(paused, store.uiState.value.timers.single())
+            assertEquals(listOf(ClockSyncEvent.UpdateTimer(timer.id, "pause")), events)
+            assertTrue(scheduled.isEmpty())
+            assertTrue(store.resumeTimer(timer.id))
+            assertEquals(timer, disk.loadTimers().single())
+            assertEquals(listOf(timer), scheduled)
+        }
+    }
+
+    // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
+    @Test
     fun timerDismissalDoesNotTouchAnAlarmSharingItsId() {
         AlphaClockDatabase(RuntimeEnvironment.getApplication()).use { helper ->
             val persistence = SqliteClockPersistence(helper)

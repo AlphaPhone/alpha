@@ -38,8 +38,9 @@ the selected tab for the storage it opens. Unfinished work stays in
 memory only.
 
 Ask Alpha names the current native tab or editor. **New alarm** opens a
-draft even when the list is empty. The owner opens an existing alarm for
-editing. Before filling **Alarm label** or **Timer label**, Ask Alpha
+draft even when the list is empty. Ask Alpha can open an existing alarm
+for editing from its fully visible row. Before filling **Alarm label**
+or **Timer label**, Ask Alpha
 shows the proposed text for the owner's approval, even when the label is
 empty. Ask Alpha can step the time in either draft. In an alarm draft it
 can switch AM or PM, toggle vibration and choose a visible repeat preset.
@@ -161,8 +162,11 @@ current account before opening its alarm store. Device alarms work even
 when the resident agent is stopped.
 
 Android keeps the next enabled alarm and each running timer while Clock is closed.
-Pausing, editing, deleting and dismissing update those native deadlines. Tapping a
-posted notification selects the matching ringing alert within its kind.
+Pausing, editing, deleting and dismissing update those native deadlines.
+Android's next alarm shortcut opens only the enabled alarm's own Clock
+store, with the same account check. Scheduling another alarm cannot
+redirect the shortcut to another store.
+Tapping a posted notification selects the matching ringing alert within its kind.
 It opens that tab unless an editor or picker is already open in the same
 store. Back cannot cancel an editor or picker hidden by a ring. It
 returns on its original tab when the alerts settle.

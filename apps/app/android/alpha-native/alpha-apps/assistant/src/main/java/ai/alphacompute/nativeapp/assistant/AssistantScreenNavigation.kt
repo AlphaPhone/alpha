@@ -19,7 +19,25 @@ internal sealed interface AssistantScreenControl {
     val from: AssistantPanel
 }
 
-internal class AssistantSearch(val query: String)
+internal class AssistantSearch(val query: String, private val cursor: Int = 0) {
+    fun indexIn(matches: List<Int>): Int = cursor.takeIf { it in matches.indices } ?: 0
+
+    fun move(step: AssistantSearchStep, matches: List<Int>): AssistantSearch? =
+        if (matches.isEmpty()) null else AssistantSearch(query, (indexIn(matches) + step.delta).mod(matches.size))
+}
+
+internal fun assistantSearchMatches(turns: List<AssistantTurn>, query: String): List<Int> {
+    val needle = query.trim()
+    if (needle.isEmpty()) return emptyList()
+    return turns.mapIndexedNotNull { index, turn -> index.takeIf { turn.text.contains(needle, ignoreCase = true) } }
+}
+
+internal enum class AssistantSearchStep(override val label: String, val delta: Int) : AssistantScreenControl {
+    PREVIOUS("Previous match", -1),
+    NEXT("Next match", 1);
+
+    override val from = AssistantPanel.SEARCH
+}
 
 internal data object AssistantSearchControl : AssistantScreenControl {
     override val label = "Search messages"
@@ -62,6 +80,7 @@ class AssistantNavigationFrame internal constructor(
     internal val panel: AssistantPanel,
     internal val controls: Set<AssistantScreenControl>,
     internal val search: AssistantSearch?,
+    internal val highlighted: Boolean,
 )
 
 internal class AssistantScreenNavigation(
@@ -77,6 +96,8 @@ internal class AssistantScreenNavigation(
     private val rendered = MutableStateFlow(Presentation(Any(), null))
     private var drawnState: AssistantUiState? = null
     private var drawnSearch: AssistantSearch? = null
+    private var searchMatches: List<Int> = emptyList()
+    private var highlighted: AssistantSearch? = null
     private var changeSearch: (AssistantSearch) -> Unit = {}
     private var shownPanel: () -> AssistantPanel? = { null }
     private var press: suspend (AssistantNavigationControl) -> Boolean = { false }
@@ -93,13 +114,22 @@ internal class AssistantScreenNavigation(
         panel: () -> AssistantPanel?,
         search: AssistantSearch? = null,
         onSearchChange: (AssistantSearch) -> Unit = {},
+        matches: List<Int> = emptyList(),
         onPress: suspend (AssistantNavigationControl) -> Boolean,
     ) {
+        if (drawnSearch !== search || drawnState !== state) highlighted = null
         drawnState = state
         drawnSearch = search
+        searchMatches = matches
         changeSearch = onSearchChange
         shownPanel = panel
         press = onPress
+        current()
+    }
+
+    fun matchDrawn(search: AssistantSearch, turn: Int) {
+        if (drawnSearch !== search || highlighted === search || searchMatches.getOrNull(search.indexIn(searchMatches)) != turn) return
+        highlighted = search
         current()
     }
 
@@ -114,6 +144,7 @@ internal class AssistantScreenNavigation(
     }
 
     fun retire() {
+        highlighted = null
         rendered.value = Presentation(Any(), null)
         onRendered(null)
     }
@@ -130,7 +161,7 @@ internal class AssistantScreenNavigation(
                 (it != AssistantPanel.VOICE_FALLBACK && placements.keys.any { control -> control.from == AssistantPanel.VOICE_FALLBACK }) ||
                 (it != AssistantPanel.RUNTIME && placements.containsKey(AssistantNavigationControl.CLOSE_RUNTIME))
         }
-        val controls = placements.filter { (control, drawn) ->
+        val visible = placements.filter { (control, drawn) ->
             control.from == panel && when (control) {
                 AssistantNavigationControl.OPEN_ATTACH -> state?.canOpenAttachments == true
                 AssistantNavigationControl.CLOSE_VOICE_INPUT -> state?.canCloseEmptyVoiceInput == true
@@ -138,11 +169,16 @@ internal class AssistantScreenNavigation(
                 else -> true
             } && drawn()
         }.keys
+        val canStep = searchMatches.isNotEmpty() && AssistantSearchControl in visible &&
+            AssistantNavigationControl.CLOSE_SEARCH in visible && visible.containsAll(AssistantSearchStep.entries)
+        val controls = if (panel == AssistantPanel.SEARCH && !canStep) visible - AssistantSearchStep.entries else visible
+        val matchDrawn = highlighted != null && highlighted === drawnSearch
         val (visit, before) = rendered.value
         val frame = when {
             state == null || panel == null || controls.isEmpty() -> null
-            before != null && before.state === state && before.panel == panel && before.controls == controls && before.search === drawnSearch -> before
-            else -> AssistantNavigationFrame(visit, state, panel, controls, drawnSearch)
+            before != null && before.state === state && before.panel == panel && before.controls == controls &&
+                before.search === drawnSearch && before.highlighted == matchDrawn -> before
+            else -> AssistantNavigationFrame(visit, state, panel, controls, drawnSearch, matchDrawn)
         }
         onRendered(frame)
         if (before !== frame) rendered.value = Presentation(visit, frame)
@@ -173,6 +209,19 @@ internal class AssistantScreenNavigation(
                     if (destination?.panel == AssistantPanel.CHAT && AssistantComposerControl in destination.controls &&
                         destination.state.showsNewThread(frame.state, created)
                     ) true else null
+                }
+                is AssistantSearchStep -> ScreenControl.Button(control.label) {
+                    if (current() !== frame) return@Button false
+                    val moved = frame.search?.move(control, searchMatches) ?: return@Button false
+                    changeSearch(moved)
+                    val result = awaitFrame(frame) { next ->
+                        next != null && (next.state !== frame.state || next.panel != AssistantPanel.SEARCH ||
+                            next.search !== frame.search && (next.search !== moved || next.highlighted))
+                    }
+                    true.takeIf {
+                        result != null && result.state === frame.state && result.search === moved && result.highlighted &&
+                            control in result.controls && result.matches(frame, AssistantPanel.SEARCH)
+                    }
                 }
                 AssistantSearchControl -> ScreenControl.Field(control.label) { value ->
                     if (current() !== frame || value.isBlank()) return@Field false

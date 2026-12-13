@@ -717,9 +717,25 @@ current session, even if every source is now unavailable. A failed or
 incomplete read cannot confirm that everything is clear. A partial
 summary can include current results. Day preserves the local calendar
 date of an all-day event, keeps ongoing events until their exclusive end
-and labels tomorrow's events. Comms can replace a positive SMS count
-with zero after the messages are read. Losing SMS permission clears the
-previous count and headline.
+and labels tomorrow's events.
+
+After a confirmed change from a phone app, the phone removes the affected
+summary and refreshes it if the widget is placed. A Calendar event affects
+Day, a note affects Brief, and a reminder affects both. An older read
+cannot put back a title the owner removed.
+
+Comms counts unread SMS and both pending and received MMS. It can replace
+a positive count with zero after the messages are read. It checks the
+whole Slack page, including channels whose unread count is unknown.
+A missing inbox, an uncounted channel or another page leaves the summary
+incomplete. A total above 999 is partial even if every inbox answered.
+The count in the headline or source details reads 999+ above that
+limit. The small badge keeps its own limit of 99+.
+
+Before showing a new or saved summary, the phone checks that it may still
+read any local messages used in it. Losing SMS permission retires that
+summary, including its headline and tap destination. A fresh summary
+from other sources can still appear.
 
 ```quint
 type WidgetSummary = SkipWidgetUpdate | WidgetUnknown | WidgetPartial | WidgetEmpty | WidgetItems
@@ -732,6 +748,17 @@ pure def lawWidgetEmptyNeedsEverySource(sameSession: bool, complete: bool, hasIt
   ((result == WidgetEmpty) == (sameSession and complete and not(hasItems))) and
     ((sameSession and not(complete) and not(hasItems)) implies result == WidgetUnknown) and
     ((result == SkipWidgetUpdate) == not(sameSession))
+
+pure def commsSummary(sameSession: bool, localAllowed: bool, usesLocal: bool, complete: bool, count: int): WidgetSummary =
+  if (not(sameSession)) SkipWidgetUpdate
+  else if ((usesLocal and not(localAllowed)) or count < 0) WidgetUnknown
+  else widgetSummary(true, complete and count <= 999, count > 0)
+
+pure def lawCommsRetiresLocalCounts(complete: bool, count: int): bool =
+  commsSummary(true, false, true, complete, count) == WidgetUnknown
+
+pure def lawCommsNeverReportsTruncatedTotalsAsExact(complete: bool, count: int): bool =
+  count > 999 implies commsSummary(true, true, true, complete, count) == WidgetPartial
 ```
 
 ### A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder
@@ -1971,10 +1998,13 @@ by its positive decimal number, and the signed decimal media id Telegram
 supplied. A profile read names the peer by its user, chat or channel key,
 a nonnegative decimal member offset, and a page limit from 1 to 999.
 Message search takes the words, a cursor and a limit, and can name a chat. Resolving a peer takes
-its name. Signal's chat list takes search words, an unread-only flag, and a page limit from 1 to 999;
-Signal's history takes the chat, an optional positive millisecond `before` timestamp, and a page limit;
-Signal's search takes the words, an optional chat, and a page limit;
-and Signal's media read names the attachment by its safe `id`. The phone's native digest inbox reads a result page for its
+its name. Signal's chat list accepts a filter and search words. Its history
+names the chat. Its search sends the words and can name a chat. Each of
+the three accepts an optional opaque cursor matching
+`[A-Za-z0-9_=+/:.-]{1,256}` and a page limit from 1 to 999. A Signal media
+read names the attachment by its safe `id` in the path.
+
+The phone's native digest inbox reads a result page for its
 client by the same `clientId` pattern.
 
 ```quint
