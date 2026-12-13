@@ -1719,7 +1719,7 @@ public final class AlphaOgOverlayDockTest {
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
         Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
         ShadowSettings.setCanDrawOverlays(true);
-        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        AlphaFloatingOverlayController controller = new AlphaFloatingOverlayController(app, null);
         try {
             controller.resetCustomPosition();
             controller.attachFallbackService(app);
@@ -1798,10 +1798,12 @@ public final class AlphaOgOverlayDockTest {
             assertEquals(layoutUpdatesBeforeImeClose, controller.debugSheetLayoutParamsUpdateCount());
 
             EditText editor = sheetRoot.findViewById(R.id.alpha_overlay_input);
-            for (int turn = 0; turn < 14; turn++) {
+            for (int turn = 0; turn < 32; turn++) {
                 controller.beginAssistantTurnForTest();
                 controller.onAssistantDone("Done.", false);
                 drainFrame();
+                layoutFullViewport.run();
+                if (list.getHeight() > transcript.getHeight()) break;
             }
             controller.beginAssistantTurnForTest();
             String reply = "Clock controls";
