@@ -31,7 +31,11 @@ public final class AlphaBrokerTurnBridge {
     private static final int MAX_SSE_LINE_BYTES = 256 * 1024;
 
     /** Verified IPC caller and active resident owner/session binding for broker turn state. */
-    public record TurnScope(String callerOwner, AlphaAgentService.Session session) {
+    public record TurnScope(String callerOwner, AlphaAgentService.Session session, String calendarPackage, boolean calendarOwner) {
+        public TurnScope(String callerOwner, AlphaAgentService.Session session) {
+            this(callerOwner, session, null, false);
+        }
+
         public boolean isValid() {
             return callerOwner != null && !callerOwner.isBlank()
                 && session != null && session.epoch() > 0L
@@ -46,6 +50,7 @@ public final class AlphaBrokerTurnBridge {
     private final AlphaHeadlessReviewCoordinator.ReviewPresenter reviewPresenter;
     private final Predicate<JSONObject> sensitiveCheck;
     private final Supplier<BooleanSupplier> directSourceCapture;
+    private final Supplier<BooleanSupplier> calendarSheetCapture;
     private final Object roomLock = new Object();
     private AlphaAgentService.Session activeSession;
     private final Map<ConversationRoomKey, String> conversationRooms = new LinkedHashMap<>(32, 0.75f, true) {
@@ -82,6 +87,18 @@ public final class AlphaBrokerTurnBridge {
         Predicate<JSONObject> sensitiveCheck,
         Supplier<BooleanSupplier> directSourceCapture
     ) {
+        this(deviceActionClient, reviewCoordinator, reviewPresenter, sensitiveCheck, directSourceCapture, () -> () -> false);
+    }
+
+    AlphaBrokerTurnBridge(
+        AlphaHeadlessDeviceActionClient deviceActionClient,
+        AlphaHeadlessReviewCoordinator reviewCoordinator,
+        AlphaHeadlessReviewCoordinator.ReviewPresenter reviewPresenter,
+        Predicate<JSONObject> sensitiveCheck,
+        Supplier<BooleanSupplier> directSourceCapture,
+        Supplier<BooleanSupplier> calendarSheetCapture
+    ) {
+        this.calendarSheetCapture = calendarSheetCapture;
         this.deviceActionClient = deviceActionClient;
         this.reviewCoordinator = reviewCoordinator;
         this.reviewPresenter = reviewPresenter;
@@ -98,7 +115,8 @@ public final class AlphaBrokerTurnBridge {
             controller.reviewCoordinator(),
             controller.externalReviewPresenter(),
             metadata -> AlphaHeadlessViewOpenHandler.isTurnSensitive(appContext, metadata),
-            controller::captureBrokerDirectOpenSource
+            controller::captureBrokerDirectOpenSource,
+            controller::captureBrokerCalendarSheet
         );
     }
 
@@ -313,6 +331,12 @@ public final class AlphaBrokerTurnBridge {
                 String id = !payload.has("clientMessageId") ? UUID.randomUUID().toString()
                     : payload.opt("clientMessageId") instanceof String clientId ? clientId : null;
                 var offered = deviceActionClient.calendarRequest(id, convId, scope.session().epoch(), finalHeaders);
+                if (offered != null && scope.calendarPackage() != null && payload.has("clientMessageId")) {
+                    boolean directAllowed = directCalendarInput(scope, payload);
+                    BooleanSupplier sheetSource = directAllowed && AlphaFloatingOverlayController.NATIVE_OVERLAY_PACKAGE.equals(scope.calendarPackage())
+                        ? calendarSheetCapture.get() : null;
+                    offered = offered.addressedTo(scope.session(), scope.calendarPackage(), directAllowed, sheetSource);
+                }
                 if (offered != null && !payload.has("clientMessageId")) {
                     payload.put("clientMessageId", id);
                     modified = true;
@@ -345,6 +369,14 @@ public final class AlphaBrokerTurnBridge {
             driveReview,
             browserReviewer(live)
         );
+    }
+
+    static boolean directCalendarInput(TurnScope scope, JSONObject payload) {
+        JSONObject metadata = payload.optJSONObject("metadata");
+        if (!scope.calendarOwner() || payload.has("images") || metadata == null || metadata.has("askBeforeActing")
+            || metadata.has("quote") || metadata.has("attachments") || metadata.has("pendingReviews") || metadata.has("reviewedEmail")) return false;
+        return (AlphaFloatingOverlayController.NATIVE_OVERLAY_PACKAGE.equals(scope.calendarPackage()) && "os-overlay".equals(metadata.opt("source")))
+            || (AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(scope.calendarPackage()) && "native-assistant".equals(metadata.opt("source")));
     }
 
     private static BooleanSupplier safeDirectSource(BooleanSupplier source) {
@@ -578,7 +610,7 @@ public final class AlphaBrokerTurnBridge {
         }
 
         /** Runs post-turn device-action proposal polling and unified review coordination for a completed turn. */
-        public void onTurnComplete(AgentChannel channel, byte[] unaryReplyBody, BooleanSupplier current) {
+        public void onTurnComplete(AgentChannel channel, long status, byte[] unaryReplyBody, BooleanSupplier current) {
             if (owner == null || completed) return;
             completed = true;
             flushSseLine();
@@ -615,7 +647,7 @@ public final class AlphaBrokerTurnBridge {
                     null,
                     owner.reviewPresenter != null ? owner.reviewPresenter::dismissReview : ignored -> {},
                     !sensitiveTurn && AlphaHeadlessDeviceActionClient.calendarPromptAllowsDraft(turnPrompt),
-                    calendarRequest
+                    calendarRequest == null ? null : calendarRequest.confirmedBy(status, root)
                 );
                 owner.deviceActionClient.pollAndReviewPendingProposalsAsync(
                     channel,

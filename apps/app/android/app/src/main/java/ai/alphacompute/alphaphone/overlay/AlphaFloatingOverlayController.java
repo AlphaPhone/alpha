@@ -98,8 +98,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
+import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 import java.util.function.Consumer;
 
@@ -1555,6 +1557,29 @@ public final class AlphaFloatingOverlayController implements
         }
         long capturedVisit = brokerForegroundVisit.get();
         return () -> isBrokerDirectOpenForegroundLive() && brokerForegroundVisit.get() == capturedVisit;
+    }
+
+    // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
+    BooleanSupplier captureBrokerCalendarSheet() {
+        AlphaAccessibilityService service = AlphaAccessibilityService.live();
+        if (service == null) return () -> false;
+        String underlay = service.currentForegroundPackage();
+        return captureBrokerCalendarSheet(() -> service.clearAskSheetWindow(underlay));
+    }
+
+    BooleanSupplier captureBrokerCalendarSheet(IntSupplier window) {
+        long visit = brokerForegroundVisit.get();
+        BooleanSupplier current = () -> brokerForegroundVisit.get() == visit && foregroundConfirmed &&
+            !isDeviceLocked() && !keyguardHidden && !isSensitiveHidden() && !protectedForeground && mode != Mode.SHEET;
+        if (!current.getAsBoolean()) return () -> false;
+        var selected = new AtomicInteger(-1);
+        return () -> {
+            if (!current.getAsBoolean()) return false;
+            int id = window.getAsInt();
+            if (id <= 0) return false;
+            selected.compareAndSet(-1, id);
+            return selected.get() == id && current.getAsBoolean();
+        };
     }
 
     int activeDangerColorForTest() {
