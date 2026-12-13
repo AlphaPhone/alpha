@@ -70,6 +70,8 @@ class AssistantNoticePage(
     val turns: List<AssistantTurn>,
     val anchor: Int,
     val localSize: Int,
+    val earlier: String?,
+    val later: String?,
 )
 
 data class AssistantUiState(
@@ -630,7 +632,7 @@ class AssistantStore(
     }
 
     // spec/app/assistant/chats.md, "A page of the conversation showing is taken only from the newest asking"
-    internal fun showNotice(expected: AssistantUiState, page: AssistantThread, anchor: Int): Boolean {
+    internal fun showNotice(expected: AssistantUiState, page: AssistantThread, window: AssistantNoticePage): Boolean {
         if (currentScreenState() !== expected || !expected.canOpenNotice(page.conversationId ?: return false)) return false
         val matches = expected.threads.filter { it.conversationId == page.conversationId }
         if (matches.size > 1) return false
@@ -639,7 +641,7 @@ class AssistantStore(
         val insertAt = if (matches.isEmpty()) epochClock + 1L else null
         fun current() = persistence === storage && currentScreenState() === expected
         try {
-            if (!storage.selectNoticeThread(thread, insertAt, ::current)) return false
+            if (expected.activeThreadId != thread.id && !storage.selectNoticeThread(thread, insertAt, ::current)) return false
         } catch (_: Exception) {
             return false
         }
@@ -650,7 +652,7 @@ class AssistantStore(
             activeThreadId = thread.id,
             selectedTurnId = null,
             isAttachSheetOpen = false,
-            noticePage = AssistantNoticePage(page.turns, anchor, thread.turns.size),
+            noticePage = window,
         )
         return true
     }
@@ -1369,23 +1371,48 @@ object AssistantAgentOpenHandler {
         fun live() = broker.ownerSession.value === session && current()
         if (!live()) return false
         val match = notice.matchEntire(verified.uri) ?: return apply(store, verified)
-        val expected = store.currentScreenState() ?: return false
         val (conversation, message) = match.destructured
-        if (verified.payload != null || !expected.canOpenNotice(conversation)) return false
-        val page = try {
+        if (verified.payload != null || !load(store, conversation, message, broker, session, current)) return false
+        verified.reply(true, """{"view":"assistant"}""", null)
+        return true
+    }
+
+    // spec/app/assistant/chats.md, "Older or newer messages are read around a message of the conversation showing"
+    internal suspend fun page(
+        store: AssistantStore,
+        edge: String,
+        broker: BinderBrokerProbe,
+        session: ResidentSession,
+        current: () -> Boolean,
+    ): Boolean {
+        val state = store.currentScreenState() ?: return false
+        val window = state.noticePage ?: return false
+        if (edge != window.earlier && edge != window.later) return false
+        val conversation = state.activeThread?.conversationId ?: return false
+        return load(store, conversation, edge, broker, session, current)
+    }
+
+    private suspend fun load(
+        store: AssistantStore,
+        conversation: String,
+        message: String,
+        broker: BinderBrokerProbe,
+        session: ResidentSession,
+        current: () -> Boolean,
+    ): Boolean {
+        val expected = store.currentScreenState() ?: return false
+        fun same() = broker.ownerSession.value === session && store.uiState.value === expected
+        if (!same() || !current() || !expected.canOpenNotice(conversation)) return false
+        val loaded = try {
             withContext(Dispatchers.Default) {
-                readPage(broker.forSession(session), conversation, message)
+                readPage(broker.forSession(session), conversation, message, expected, ::same)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             null
         } ?: return false
-        val anchor = if (message.isEmpty()) page.turns.lastIndex else page.turns.indexOfFirst { it.id == "resident-${page.id}-$message" }
-        if (message.isNotEmpty() && anchor < 0) return false
-        if (!live() || !store.showNotice(expected, page, anchor)) return false
-        verified.reply(true, """{"view":"assistant"}""", null)
-        return true
+        return same() && current() && store.showNotice(expected, loaded.thread, loaded.window)
     }
 
     // spec/app/assistant/reply.md, "Read again from history, a reply the owner stopped here before any text settled keeps no bubble, any other stopped or dropped one only says it did not finish, and text that settled before a Stop stays"
@@ -1411,22 +1438,14 @@ object AssistantAgentOpenHandler {
         }
     }
 
-    private suspend fun readPage(broker: BinderBrokerProbe, conversation: String, message: String): AssistantThread? {
-        suspend fun get(path: String): JSONObject? {
-            val frame = BrokerRequestFrame(UUID.randomUUID().toString(), "GET", path)
-            val result = broker.request(frame)?.takeIf { it.isSuccess } ?: return null
-            return JSONObject(result.bodyJson)
-        }
-        val path = AlphaBinderContract.PATH_CONVERSATIONS
-        val list = get(path)?.getJSONArray("conversations") ?: return null
-        val chat = (0 until list.length()).mapNotNull { list.optJSONObject(it) }.singleOrNull {
-            it.opt("id") == conversation
-        } ?: return null
-        val around = if (message.isEmpty()) "" else "?around=$message"
-        val rows = get("$path/$conversation/messages$around")?.getJSONArray("messages") ?: return null
-        val thread = "thread-${UUID.randomUUID()}"
+    private class Loaded(val thread: AssistantThread, val window: AssistantNoticePage)
+    private val cursor = Regex("[A-Za-z0-9_-]{1,128}")
+    private const val RADIUS = 100
+
+    private fun decodeTurns(rows: org.json.JSONArray, thread: String): List<AssistantTurn>? {
+        if (rows.length() > 2 * RADIUS + 1) return null
         val seen = HashSet<String>()
-        val turns = (0 until rows.length()).map { index ->
+        return (0 until rows.length()).map { index ->
             val item = rows.getJSONObject(index)
             val id = item.opt("id") as? String ?: return null
             if (id.isBlank() || !seen.add(id)) return null
@@ -1439,8 +1458,76 @@ object AssistantAgentOpenHandler {
             val shown = if (author == TurnAuthor.USER) text else historyReply(item, text) ?: return null
             AssistantTurn("resident-$thread-$id", author, shown, "")
         }
+    }
+
+    private suspend fun readPage(
+        broker: BinderBrokerProbe,
+        conversation: String,
+        message: String,
+        expected: AssistantUiState,
+        current: () -> Boolean,
+    ): Loaded? {
+        suspend fun get(path: String): JSONObject? {
+            if (!current()) return null
+            val frame = BrokerRequestFrame(UUID.randomUUID().toString(), "GET", path)
+            val result = broker.request(frame)?.takeIf { it.isSuccess } ?: return null
+            return JSONObject(result.bodyJson)
+        }
+        val path = AlphaBinderContract.PATH_CONVERSATIONS
+        val list = get(path)?.getJSONArray("conversations") ?: return null
+        val chat = (0 until list.length()).mapNotNull { list.optJSONObject(it) }.singleOrNull {
+            it.opt("id") == conversation
+        } ?: return null
+        val address = "$path/$conversation/messages"
+        val body = get(if (message.isEmpty()) address else "$address?around=$message") ?: return null
+        val rows = body.getJSONArray("messages")
+        val thread = "thread-${UUID.randomUUID()}"
+        val turns = decodeTurns(rows, thread) ?: return null
+        val anchor = if (message.isEmpty()) turns.lastIndex else turns.indexOfFirst { it.id == "resident-$thread-$message" }
+        if (message.isNotEmpty() && anchor < 0) return null
+
+        suspend fun probe(query: String) = try {
+            get("$address?$query")?.optJSONArray("messages")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        fun outside(id: String?) = !id.isNullOrBlank() && turns.none { it.id == "resident-$thread-$id" }
+        val first = rows.optJSONObject(0)
+        val earlier = (first?.opt("id") as? String)?.takeIf { id ->
+            if (!cursor.matches(id) || id == message) return@takeIf false
+            val confirmed = body.opt("hasEarlier") as? Boolean
+            if (confirmed != null) return@takeIf confirmed
+            if (message.isEmpty()) return@takeIf body.opt("hasMore") == true
+            val at = first.opt("timestamp")
+            if (anchor < RADIUS || (at !is Int && at !is Long) || (at as Number).toLong() !in 0..9_999_999_999_999_999L) return@takeIf false
+            val edge = probe("before=$at&beforeId=$id&limit=1")
+            val prior = edge?.optJSONObject(0)?.opt("id") as? String
+            edge?.length() == 1 && outside(prior)
+        }
+        var latestKnown = message.isEmpty() || turns.lastIndex - anchor < RADIUS
+        val later = (rows.optJSONObject(turns.lastIndex)?.opt("id") as? String)?.takeIf { id ->
+            if (!cursor.matches(id) || id == message) return@takeIf false
+            val confirmed = body.opt("hasLater") as? Boolean
+            if (confirmed != null) {
+                latestKnown = !confirmed
+                return@takeIf confirmed
+            }
+            if (latestKnown) return@takeIf false
+            val edge = probe("around=$id") ?: return@takeIf false
+            val pivot = (0 until edge.length()).singleOrNull { edge.optJSONObject(it)?.opt("id") == id }
+            latestKnown = pivot == edge.length() - 1
+            pivot != null && outside(edge.optJSONObject(pivot + 1)?.opt("id") as? String)
+        }
+        val known = expected.threads.singleOrNull { it.conversationId == conversation }
+        val saved = if (known == null && !latestKnown) {
+            decodeTurns(get(address)?.getJSONArray("messages") ?: return null, thread) ?: return null
+        } else turns
         val title = (chat.opt("title") as? String)?.trim().orEmpty().ifBlank { "Ask Alpha" }
-        return AssistantThread(thread, title.take(80), "", turns, conversation)
+        val header = known ?: AssistantThread(thread, title.take(80), "", saved, conversation)
+        val prior = expected.noticePage?.takeIf { later != null && known?.id == expected.activeThreadId }
+        return Loaded(header, AssistantNoticePage(turns, anchor, prior?.localSize ?: header.turns.size, earlier, later))
     }
 
     fun apply(store: AssistantStore, verified: VerifiedAgentOpen): Boolean {
