@@ -13,6 +13,7 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
@@ -88,16 +89,22 @@ class AndroidClockAlertScheduler(context: Context, private val ownerScope: Strin
             return
         }
 
-        val showIntent = PendingIntent.getActivity(
+        scheduleExactOrFallback(manager, alarm.nextTriggerEpochMs, alarmShortcut(alarm.id), pending)
+    }
+
+    // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
+    internal fun alarmShortcut(alarmId: String): PendingIntent? {
+        val id = wireId(alarmId)
+        return PendingIntent.getActivity(
             appContext,
-            requestCodeFor("show:${wireId(alarm.id)}"),
+            requestCodeFor("show:$id"),
             Intent(appContext, ClockActivity::class.java).apply {
-                putExtra(ClockAlertContract.EXTRA_ALERT_ID, wireId(alarm.id))
+                data = Uri.fromParts("alpha-clock", id, "show")
+                putExtra(ClockAlertContract.EXTRA_ALERT_ID, id)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        scheduleExactOrFallback(manager, alarm.nextTriggerEpochMs, showIntent, pending)
     }
 
     override fun cancelAlarm(alarmId: String) {

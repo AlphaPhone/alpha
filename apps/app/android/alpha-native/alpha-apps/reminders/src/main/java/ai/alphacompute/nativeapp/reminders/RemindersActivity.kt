@@ -65,10 +65,11 @@ internal class RemindersTask(application: Application) : AndroidViewModel(applic
     inner class Storage(val source: AlertSession?, scheduleOnCreate: Boolean = true) {
         val scope = CoroutineScope(viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[Job]))
         private val database = AlphaRemindersDatabase(getApplication<Application>(), source?.ownerScope)
+        private val persistence = SqliteRemindersPersistence(database)
         val store = RemindersStore(
-            persistence = SqliteRemindersPersistence(database),
+            persistence = persistence,
             agentClient = RemindersAgentClient(source?.resident?.let(probe::forSession) ?: DeviceAlertProbe),
-            alarmScheduler = AndroidReminderAlarmScheduler(getApplication<Application>(), source?.ownerScope),
+            alarmScheduler = AndroidReminderAlarmScheduler(getApplication<Application>(), source?.ownerScope, persistence::loadItem),
             ownerScope = source?.ownerScope,
             scheduleOnCreate = scheduleOnCreate,
             epoch = source?.resident?.epoch,
