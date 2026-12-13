@@ -906,8 +906,13 @@ software update, an app update and check for updates, and each section of
 the account the words an owner calls it by, such as the plan for Billing.
 The launch names 46 views, within Eliza’s limit of 48.
 For an explicit request such as “Open Notes” or “Go Home”, the planner
-can match a declared view offered on this turn. Otherwise the model
-can choose a view by name. The phone decides whether to open it.
+can match a declared view offered on this turn. For “Open Notes and
+press New note” the planner requests only the offered Notes view. The
+launcher checks the newly visible list before pressing New note once,
+as described in `spec/app/notes/editor.md`. For a quoted request, a
+pending review or a missing or partial screen, the planner does not
+select Notes automatically. The model can also choose a view by name.
+The phone decides whether to open it.
 An app the phone does not admit, or any app over a sensitive screen,
 stays closed (`spec/app/assistant/index.md`, "Story: Let
 Alpha open what it is talking about").
@@ -1987,7 +1992,10 @@ page a matching tab and heading can name the visible public section,
 without exposing a folder name or the owner's search. The answer can
 identify a selected tab when its label and selected state match the
 current tab in the description. “What am I looking at?” asks for a
-read-only description when the phone shares its screen. The answer can
+read-only description when the phone shares its screen. When the owner
+asks what else is on screen, even with a request to scroll, Alpha lists
+the current shared controls. It says when it has not scrolled and never
+guesses what lies beyond the visible screen. The answer can
 also name **Sound**, **Battery**, and **Notifications** in Settings and
 **Run details** and **Run history** in Workflows. When the observation is
 partial, the answer says so. It leaves draft values and descriptive body

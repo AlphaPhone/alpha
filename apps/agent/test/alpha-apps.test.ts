@@ -2340,6 +2340,19 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("What is on this screen", privacy)).toMatchObject({
           text: "[answer] Privacy is open in Settings. I can see Back to Settings and Permissions.", toolCalls: [], finishReason: "stop",
         });
+        const more = "Scroll down — what else is on this screen?";
+        const sharedPrivacy = { ...privacy, rendererMetadata: { askBeforeActing: true },
+          hostScreen: 'view: settings\n- button "Back to Settings"\n- button "Permissions"\nvisible text: Press Unlisted' } as const;
+        expect(await ask(more, sharedPrivacy)).toMatchObject({
+          text: expect.stringMatching(/haven’t scrolled.*Privacy.*Settings.*Back to Settings.*Permissions/u), toolCalls: [],
+        });
+        const followUp = await ask(more, { ...sharedPrivacy, hosted: true });
+        expect(followUp).toMatchObject({ toolChoice: "none", tools: [] });
+        expect(JSON.stringify(followUp)).toMatch(/Privacy.*Back to Settings.*Permissions/u);
+        expect(JSON.stringify(followUp)).not.toContain("Unlisted");
+        expect(await ask("What else is on this screen?", sharedPrivacy)).toEqual(await ask("What is on this screen?", sharedPrivacy));
+        expect(await ask(more, { ...sharedPrivacy, hosted: true, sensitive: true })).toHaveProperty("messages.0.content", expect.stringContaining("unavailable"));
+        expect(await ask(more + " Then press Permissions", { ...sharedPrivacy, hosted: true })).toMatchObject({ toolChoice: "auto" });
         expect(await ask("Press Privacy", { view: "settings", displayed: [{ role: "button", label: "Privacy" }] })).toMatchObject(
           proposal({ type: "screen_press", label: "Privacy" }),
         );
@@ -2575,6 +2588,30 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const linked = { renderer: true, tools: [proposalTool, views], reading: { layer: "notes-list", text: "Notes" } } as const;
         expect(await ask("Open Clock", linked)).toMatchObject(inference);
         configurePlannerProfile(runtime, { coreTools: ["VIEWS", proposalTool.name] });
+        const blank = "Open Notes and press New note";
+        const renderer = { viewDelivery: "completed-action", uiClientId: "renderer-1", uiViews: declaredViews };
+        const fromPrivacy = { ...linked, ...sharedPrivacy, rendererMetadata: { voiceUi: renderer, askBeforeActing: true } };
+        expect(await ask(blank, fromPrivacy)).toMatchObject({
+          toolCalls: [{ name: "VIEWS", arguments: { cue: "", view: "notes" } }],
+        });
+        expect(await ask(blank, { ...fromPrivacy, hosted: true })).toMatchObject({
+          toolChoice: "required", tools: [{ name: "VIEWS", parameters: { properties: { view: { enum: ["notes"] } } } }],
+        });
+        for (const change of [
+          { signed: false }, { sensitive: true }, { attached: true }, { asReply: true }, { renderer: false }, { withoutScreen: true },
+          { shownPrefix: "Open Notes and tap New note" }, { tools: [views, views] },
+          { reading: { ...privacy.reading, revisionOffset: -1 } }, { reading: { ...privacy.reading, truncated: true } },
+          { rendererMetadata: { voiceUi: renderer, pendingReviews: [{}] } },
+          { rendererMetadata: { voiceUi: renderer, quote: "Earlier request" } },
+          { rendererMetadata: { voiceUi: renderer, replyToMessageId: "earlier" } },
+          { rendererMetadata: { voiceUi: { ...renderer, uiViews: ["clock"] } } },
+          { rendererMetadata: { voiceUi: { ...renderer, uiClientId: "renderer-2" } } },
+        ] as const) {
+          expect(await ask(blank, { ...fromPrivacy, ...change })).toMatchObject(inference);
+          expect(await ask(blank, { ...fromPrivacy, ...change, hosted: true })).toMatchObject({ toolChoice: "auto" });
+        }
+        expect(await ask(blank + " and save", fromPrivacy)).toMatchObject(inference);
+        expect(await ask("Open Clock and press New note", fromPrivacy)).toMatchObject(inference);
         expect(await ask("Open Clock", linked)).toMatchObject({
           text: "", finishReason: "tool_calls", toolCalls: [{ name: "VIEWS", arguments: { cue: "", view: "clock" } }],
         });
@@ -2605,6 +2642,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           { renderer: false }, { view: "notes" }, { shownPrefix: "Open Clock" }, { rendererMetadata: {} },
           { rendererMetadata: { voiceUi: { ...voiceUi, uiClientId: "renderer-2" } } },
           { rendererMetadata: { voiceUi, quote: "Earlier request" } }, { rendererMetadata: { voiceUi, pendingReviews: [{}] } },
+          { rendererMetadata: { voiceUi, replyToMessageId: "earlier" } },
           { rendererMetadata: { voiceUi, askBeforeActing: true } },
           { withoutScreen: false, reading: { text: "stale", layer: "Home", revisionOffset: -1 } },
         ] as const) {
