@@ -91,7 +91,7 @@ internal data class DriveAccessPrompt(
 
 internal fun driveAccessPrompt(state: DriveState?, connecting: Boolean): DriveAccessPrompt? = when {
     state == null && connecting -> DriveAccessPrompt("Connecting to Alpha…", true)
-    state == null -> DriveAccessPrompt("Couldn’t reach Alpha.", false, "Try again", retryOnly = true)
+    state == null -> DriveAccessPrompt("Alpha isn’t ready", false, "Account settings")
     state.account != null -> null
     state.busy -> DriveAccessPrompt("Checking Drive access…", true)
     state.accounts.isNotEmpty() -> null
