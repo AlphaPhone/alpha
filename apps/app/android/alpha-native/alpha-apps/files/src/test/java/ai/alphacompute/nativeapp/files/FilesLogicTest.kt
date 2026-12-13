@@ -407,6 +407,7 @@ class FilesLogicTest {
             true
         },
         scanDocument = scan,
+        reviewDelete = { openDeleteDialog(it) },
         newFolder = { if (uiState.value.atHome) openNewFolderFromHome() else setNewFolderDialogOpen(true) },
     )
 
