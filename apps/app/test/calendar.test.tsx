@@ -1988,6 +1988,55 @@ describe("on a phone", () => {
     expect(cache.snapshot().candidates.some((item) => item.accountEmail === email)).toBe(false);
   });
 
+  // spec/app/calendar/index.md, "A changed owner clears the agent's rows, closes the open event and the Calendars sheet, and takes that owner's hidden calendars"
+  it("checks the account on a same-screen return before refreshing Google once", async () => {
+    const { alpha, runtime, world } = await onBrowserCalendar();
+    const before = await runtime.runPromise(View.use((view) => view.get()));
+    await seen(false);
+    await until(alpha, runtime, View, (s) => !s.front);
+    const reads = world.calendar.feedReads ?? 0;
+    await seen(true);
+    await until(alpha, runtime, View, (s) => s.front && s.google.ticket !== before.google.ticket && s.google.status === "Loaded");
+    expect(world.calendar.feedReads).toBe(reads + 1);
+    await seen(false);
+    await until(alpha, runtime, View, (s) => !s.front);
+    world.signedIn = false;
+    await seen(true);
+    await until(alpha, runtime, View, (s) => s.front && s.owner === 0 && s.googleRows === 0 && !s.connected);
+    expect(world.calendar.feedReads).toBe(reads + 1);
+    expect(shown.listedCalendars()).toHaveLength(0);
+  });
+
+  // spec/app/calendar/index.md, "A changed owner clears the agent's rows, closes the open event and the Calendars sheet, and takes that owner's hidden calendars"
+  it("retires a visible owner's calendar on an account switch without leaving Calendar", async () => {
+    const world = morning(true);
+    const { alpha, runtime } = await mountCalendar(world, only("view:Calendar", "settings/account"), (s) => s.googleRows === 2);
+    const previous = (await runtime.runPromise(View.use((view) => view.get()))).owner;
+    const original = account.id;
+    onTestFinished(() => void Object.assign(account, { id: original }));
+    await tap("Standup");
+    await until(alpha, runtime, View, (s) => s.open !== 0);
+    const shelf = accountRuntime(alpha);
+    const change = (userId: string) => shelf.runPromise(Effect.flatMap(AccountShelf, (stored) => stored.update((current) => ({
+      ...current,
+      identity: { id: 2, userId, credentialId: "new-credential", organizationId: account.organization_id,
+        email: "new@alpha.test", phone: "", name: "New owner", endsAt: world.now + hour },
+    }))));
+    world.calendar.holdCalendars = true;
+    Object.assign(account, { id: "new-owner" });
+    await drawn(() => change(account.id));
+    await until(alpha, runtime, View, (s) => s.front && s.owner !== previous && s.owner > 0 && s.open === 0 && s.googleRows === 0 && !s.connected);
+    expect(shown.listedCalendars()).toHaveLength(0);
+    await vi.waitFor(() => expect(world.calendar.heldCalendars).toHaveLength(1));
+    await drawn(() => change(account.id));
+    world.calendar.holdCalendars = false;
+    await drawn(() => world.calendar.heldCalendars.splice(0).forEach((release) => release()));
+    await until(alpha, runtime, View, (s) => s.front && s.owner !== previous && s.connected && s.google.status === "Loaded");
+    world.signedIn = false;
+    await drawn(() => shelf.runPromise(Effect.flatMap(AccountShelf, (stored) => stored.update((current) => ({ ...current, identity: undefined })))));
+    await until(alpha, runtime, View, (s) => s.front && s.owner === 0 && !s.connected && s.googleRows === 0);
+  });
+
   it(`Signing out while the agent is listing calendars never publishes the previous owner's calendar names (spec/app/calendar/index.md, "Google's rows are only ever an owner's who is signed in and connected")`, async () => {
     const world = morning(true);
     world.calendar.summary = "Previous owner's private calendar";

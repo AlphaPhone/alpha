@@ -24,6 +24,7 @@ import { RemindersShelf } from "../reminders/shelf.vibe"
 import { type Job, Time, answer, contained, due, following, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import type { DeletionMeta } from "./deletions.vibe"
 import type { LinkCache } from "./link.vibe"
+import { followOwner } from "./owner.vibe"
 import { datedReminders } from "./reminders.ts"
 import { type Person, type Read, androidWindowOf, occurrenceOf, onDay, repeatText } from "./shown.ts"
 import { type Requests, Shown } from "./stores.vibe"
@@ -298,13 +299,20 @@ const accessOnReturn = started(effect {
 }, "refreshing Calendar access on return")
 
 // spec/app/calendar/index.md, "Calendar says when it comes in front and when it leaves; coming in front reads again"; spec/app/calendar/index.md, "The event's place opens in Maps, and coming back from Maps or Android Calendar reads the event again"; spec/app/calendar/index.md, "When the date changes, a calendar on today moves to the new today, and any other day stays the same date"
-const fronted = started(effect {
+const fronted = started(Effect.scoped(effect {
+  const checkOwner = try followOwner()
+  let initial = true
   const view = try View.Machine
   const shell = try Shell.Machine
   const device = try Device
   let seenFront = false
   let left = false
   try Stream.runForEach(calendarInFront, effect (front) => {
+    if (front && !initial) {
+      try contained(checkOwner(), "checking the owner before Calendar returns")
+      if (!Shell.showing(try shell.get(), "Calendar") || !(try device.showing())) return
+    }
+    initial = false
     const dated = try today()
     if (front && View.canDayBegins(try view.get(), dated.day)) try contained(view.send(dated), "telling Calendar the date changed")
     try contained(view.send({ type: "frontChanged", front, now: untimed }), "telling Calendar it came in front")
@@ -318,7 +326,7 @@ const fronted = started(effect {
       }
     }
   })
-}, "following when Calendar is in front")
+}), "following when Calendar is in front")
 
 // spec/app/calendar/index.md, "Leaving Calendar closes its search, its sheets and its dialogs"
 const covering = following(Layers, (layers) => pageInert(layers), View.Machine, (covered): Event => ({ type: "coverChanged", covered }))
