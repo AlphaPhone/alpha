@@ -1415,6 +1415,14 @@ public final class AlphaHeadlessDeviceActionClientTest {
     }
 
     // spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit"
+    private static JSONObject calendarTerminal(String user, String id) throws Exception {
+        var data = new JSONObject().put("proposalId", id).put("state", "pending").put("executed", false)
+            .put("approvalRequired", false).put("directRequest", true).put("awaitingDeviceExecution", true);
+        var action = new JSONObject().put("action", "PROPOSE_DEVICE_ACTION").put("data", data);
+        return new JSONObject().put("userMessageId", user).put("messageId", "answer").put("fullText", "Checking")
+            .put("actionResults", new JSONArray().put(action));
+    }
+
     @Test public void aRoutedCalendarRequestRequiresTheSameTerminalIdsAcceptedByItsClient() throws Exception {
         var session = new ai.alphacompute.alphaphone.AlphaAgentService.Session(7L, "a".repeat(64));
         String key = "00000000-1234-4abc-9000-000000000001";
@@ -1424,7 +1432,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
         for (String client : List.of("ai.alphacompute.native.assistant", "ai.alphacompute.os.overlay")) {
             var routed = call.addressedTo(session, client, true, () -> true);
             assertNotNull(routed.destination());
-            var body = new JSONObject().put("userMessageId", "user").put("messageId", "answer").put("fullText", "Checking");
+            var body = calendarTerminal("user", "edit");
             assertEquals(routed, routed.confirmedBy(200, body));
             assertNull(routed.confirmedBy(202, body));
             body.put("conversationId", "chat-a").put("clientMessageId", key).put("requestId", key);
@@ -1455,6 +1463,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
             "client-direct", "client-opened", "client-no-match", "client-reviewed", "client-ask", "client-request-review", "client-not-visible",
             "client-no-direct", "client-paused", "client-retire-claim", "client-ask-claim", "client-owner-changed", "client-no-answer",
             "client-sheet-direct", "client-sheet-hidden", "client-sheet-missing", "client-sheet-claim",
+            "client-mixed", "client-sheet-duplicate", "client-with-review", "client-with-proposal",
             "wrong-session", "wrong-package")) {
             String id = "edit-" + scenario;
             JSONObject op = new JSONObject().put("type", "calendar_edit_local")
@@ -1472,7 +1481,8 @@ public final class AlphaHeadlessDeviceActionClientTest {
             boolean visible = !Set.of("client-not-visible", "client-sheet-hidden", "client-sheet-missing").contains(scenario);
             var sheetVisible = new AtomicBoolean(visible);
             boolean directAllowed = !scenario.equals("client-no-direct");
-            boolean automatic = clientTurn && !reviewed && !ask && !reviewPrompt && visible && directAllowed;
+            boolean mixed = Set.of("client-mixed", "client-sheet-duplicate", "client-with-review", "client-with-proposal").contains(scenario);
+            boolean automatic = clientTurn && !reviewed && !ask && !reviewPrompt && visible && directAllowed && !mixed;
             var session = new ai.alphacompute.alphaphone.AlphaAgentService.Session(
                 scenario.equals("wrong-session") ? 8L : 7L, "a".repeat(64));
             String caller = sheet ? "ai.alphacompute.os.overlay" :
@@ -1526,6 +1536,18 @@ public final class AlphaHeadlessDeviceActionClientTest {
             var authority = reviewed ? AlphaFilesReply.Authority.REVIEW : scenario.equals("conflict")
                 ? AlphaFilesReply.Authority.CONFLICT : AlphaFilesReply.Authority.DIRECT;
             var reply = new AlphaFilesReply(scenario.equals("terminal") ? "another" : "owner-message", Map.of(id, authority));
+            if (mixed || scenario.equals("client-direct") || scenario.equals("client-sheet-direct")) {
+                var terminal = calendarTerminal("owner-message", id);
+                var results = terminal.getJSONArray("actionResults");
+                switch (scenario) {
+                    case "client-mixed" -> results.put(new JSONObject().put("action", "VIEWS"));
+                    case "client-sheet-duplicate" -> results.put(results.getJSONObject(0));
+                    case "client-with-review" -> terminal.put("review", new JSONObject());
+                    case "client-with-proposal" -> terminal.put("proposal", new JSONObject());
+                }
+                offered = offered.confirmedBy(200, terminal);
+                reply = AlphaFilesReply.from(terminal);
+            }
             var turn = new AlphaHeadlessDeviceActionClient.FilesTurn(reply, AlphaFilesReply.Mode.TYPED, live::get,
                 () -> sheet ? !visible : visible, null, ignored -> {}, !reviewPrompt, offered);
             var claimed = new AtomicBoolean();
@@ -1615,6 +1637,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
             }, turn);
             var expected = switch (scenario) {
                 case "match", "reviewed", "paused-for-calendar", "wrong-session", "wrong-package",
+                    "client-mixed", "client-sheet-duplicate", "client-with-review", "client-with-proposal",
                     "client-sheet-direct", "client-sheet-hidden", "client-sheet-missing",
                     "client-direct", "client-opened", "client-no-match", "client-reviewed", "client-ask", "client-request-review", "client-not-visible",
                     "client-no-direct", "client-paused", "client-owner-changed", "client-no-answer" -> AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED;
