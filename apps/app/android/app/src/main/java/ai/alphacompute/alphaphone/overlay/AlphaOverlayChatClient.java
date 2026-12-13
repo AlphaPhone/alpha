@@ -452,7 +452,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private final AtomicReference<Object> controlStateRead = new AtomicReference<>();
     private static final class SpeechOrder {
         boolean readAloud;
-        String requestId;
+        SpokenTurn turn;
+        volatile String requestId;
         volatile boolean queued;
     }
     private final AtomicReference<SpeechOrder> speechOrder = new AtomicReference<>(new SpeechOrder());
@@ -1512,7 +1513,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     /** Reads an individual assistant message aloud via local TTS regardless of prior Talk mute state. */
     boolean readMessageAloud(String text) {
-        return speakText(text, true, this::canReadAloud);
+        return speakText(text, true, this::canReadAloud, null);
     }
 
     private boolean canReadAloud() {
@@ -1701,11 +1702,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         var order = speechOrder.get();
         String speech = latestSpeechRequest.get();
         if (speech == null || closed.get() || !speaking.get()) return;
-        var turn = spokenTurn.get();
         onVoiceThread(() -> {
             if (closed.get() || !speech.equals(order.requestId) || !speech.equals(latestSpeechRequest.get())
                 || !speechOrder.compareAndSet(order, new SpeechOrder())) return;
-            if (turn != null && turn == spokenTurn.get()) turn.interrupted = true;
+            if (order.turn != null) order.turn.interrupted = true;
             VoiceRoute route = lastVoiceRoute;
             if (openMicrophone && voiceCapture == null && !voicePaused.get() && (route == null || route.current())) {
                 if (route == null) route = nativeVoiceRoute(VoiceScope.SHEET, listener::onVoiceTranscript);
@@ -4390,10 +4390,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     private void speakTurnReply(String text, BooleanSupplier current) {
-        speakText(text, false, () -> {
-            var turn = spokenTurn.get();
-            return turn != null && !turn.interrupted && current.getAsBoolean();
-        });
+        var turn = spokenTurn.get();
+        if (turn != null) speakText(text, false,
+            () -> turn == spokenTurn.get() && !turn.interrupted && current.getAsBoolean(), turn);
     }
 
     private void speechRequestEnded(String requestId) {
@@ -4407,15 +4406,17 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     boolean speakText(String text) {
-        return speakText(text, false, () -> true);
+        return speakText(text, false, () -> true, null);
     }
 
     // spec/app/voice/index.md, "Story: Hold a spoken conversation"
-    private boolean speakText(String text, boolean readAloud, BooleanSupplier current) {
+    private boolean speakText(String text, boolean readAloud, BooleanSupplier current, SpokenTurn turn) {
         var previous = speechOrder.get();
         if (closed.get() || (!readAloud && speakerMuted.get()) || text == null || text.isBlank() || !current.getAsBoolean()) return false;
         var order = new SpeechOrder();
         order.readAloud = readAloud;
+        order.turn = turn;
+        if (turn != null && previous.turn == turn) order.requestId = previous.requestId;
         order.queued = true;
         if (!speechOrder.compareAndSet(previous, order)) return false;
         if (Looper.myLooper() == voiceHandler.getLooper()) return startSpeech(text, order);
