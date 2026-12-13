@@ -27,27 +27,46 @@ function fixture(id: string) {
   return clausesOf(found.fixture);
 }
 
-// spec/app/phone/index.md, "Story: See my recent calls"; spec/app/messages/index.md, "Story: Read a conversation"; spec/app/messages/index.md, "Story: Start a new message"; spec/app/files/index.md, "Story: Browse my storage"
-it("checks today's seeded conversation and both volumes against the current QA matrix", () => {
+// spec/app/phone/index.md, "Story: See my recent calls"
+it("keeps today's outgoing call in Recents even just after midnight", () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
     vi.setSystemTime(new Date(2026, 11, 1, 0, 0, 10));
     const world = seededWorld();
     const outgoing = world.telephony.calls.find((call) => call.number === shaw.number && call.type === "outgoing");
     expect(outgoing).toMatchObject({ date: new Date(2026, 11, 1).getTime(), seconds: 10 });
-    const thread = fixture("messages.open-thread-shaw");
-    const empty = fixture("messages.new-to-number");
-    const files = fixture("notes-files.show-documents");
-    expect(unmetOnPhone(world, [...thread, ...empty, ...files])).toEqual([]);
-    world.telephony.texts = world.telephony.texts.filter((text) => text.address !== shaw.number);
-    world.telephony.texts.push({ id: 100, address: "+1 (415) 961-1510", box: "inbox", thread: 7, body: "Old", read: true, date: world.now });
-    world.files.stored.splice(world.files.stored.findIndex((row) => row.path === "song.mp3"), 1);
-    expect(unmetOnPhone(world, thread)).toEqual([thread[0]]);
-    expect(unmetOnPhone(world, empty)).toEqual([empty[0]]);
-    expect(unmetOnPhone(world, files)).toEqual(["an SD card holds song.mp3"]);
   } finally {
     vi.useRealTimers();
   }
+});
+
+// spec/app/messages/index.md, "Story: Read a conversation"
+it("requires the seeded conversation to still exist before opening its thread", () => {
+  const world = seededWorld();
+  const thread = fixture("messages.open-thread-shaw");
+  expect(unmetOnPhone(world, thread)).toEqual([]);
+  world.telephony.texts = world.telephony.texts.filter((text) => text.address !== shaw.number);
+  expect(unmetOnPhone(world, thread)).toEqual([thread[0]]);
+});
+
+// spec/app/messages/index.md, "Story: Start a new message"
+it("checks for a previous conversation even when the phone number is formatted", () => {
+  const world = seededWorld();
+  const empty = fixture("messages.new-to-number");
+  expect(unmetOnPhone(world, empty)).toEqual([]);
+  world.telephony.texts.push({ id: 100, address: "+1 (415) 961-1510", box: "inbox", thread: 7, body: "Old", read: true, date: world.now });
+  expect(unmetOnPhone(world, empty)).toEqual([empty[0]]);
+});
+
+// spec/app/files/index.md, "Story: Browse my storage"
+it("requires both internal and removable storage to match the files fixture", () => {
+  const world = seededWorld();
+  const files = fixture("notes-files.show-documents");
+  expect(unmetOnPhone(world, files)).toEqual([]);
+  const song = world.files.stored.findIndex((row) => row.path === "song.mp3");
+  expect(song).toBeGreaterThanOrEqual(0);
+  world.files.stored.splice(song, 1);
+  expect(unmetOnPhone(world, files)).toEqual(["an SD card holds song.mp3"]);
 });
 
 // spec/app/browser/address.md, "Story: Watch a page load"
