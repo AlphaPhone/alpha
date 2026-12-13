@@ -5,6 +5,8 @@ import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import java.io.File
 import java.nio.file.Files
+import java.time.Instant
+import java.time.ZoneId
 import java.time.ZoneOffset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -19,6 +21,74 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ClockAgentSyncTest {
+    // spec/app/clock/alarms.md, "An alarm waiting to ring moves to its wall time in the phone's new time zone"
+    @Test
+    fun repeatedAgentReadsCannotPutTheOldZoneBackEvenAfterRestart() = runTest {
+        val old = Instant.parse("2026-07-01T07:00:00Z").toEpochMilli()
+        val moved = Instant.parse("2026-07-01T14:00:00Z").toEpochMilli()
+        val pacific = ZoneId.of("America/Los_Angeles")
+        for (alreadyAbroad in listOf(false, true)) {
+            var now = old - 7_200_000L
+            var zone: ZoneId = if (alreadyAbroad) pacific else ZoneOffset.UTC
+            var fields = """"revision":1,"fireAtMs":$old"""
+            val probe = FakeClockBrokerProbe { frame ->
+                val alarm = """{"id":"wake","hour":7,"minute":0,$fields}"""
+                BrokerResponseFrame(frame.callId, 200, """{"version":1,"alarms":[$alarm],"timers":[],"world":[]}""")
+            }
+            val disk = InMemoryClockPersistence()
+            val scheduler = TrackingScheduler()
+            fun open() = ClockStore(
+                disk, scheduler, wallClockMs = { now }, zoneProvider = { zone }, agentClient = ClockAgentClient(probe),
+            )
+            val active = open()
+            assertTrue(active.syncWithAgent())
+            assertEquals(if (alreadyAbroad) moved else old, disk.loadAlarms().single().nextTriggerEpochMs)
+            zone = pacific
+            assertTrue(active.syncWithAgent())
+            assertEquals(moved, disk.loadAlarms().single().nextTriggerEpochMs)
+            now = old + 60_000L
+            val reopened = open()
+            assertTrue(reopened.syncWithAgent())
+            assertEquals(moved, scheduler.scheduledAlarms.getValue("wake").nextTriggerEpochMs)
+            fields = """"revision":2,"fireAtMs":$old"""
+            assertTrue(reopened.syncWithAgent())
+            assertEquals(old, disk.loadAlarms().single().nextTriggerEpochMs)
+            fields = """"revision":3,"phase":"snoozed","snoozeUntilMs":${now + 120_000}"""
+            assertTrue(reopened.syncWithAgent())
+            assertEquals(now + 120_000L, disk.loadAlarms().single().nextTriggerEpochMs)
+            assertTrue(probe.requests.all { it.method == "GET" })
+        }
+    }
+
+    // spec/app/clock/alarms.md, "An alarm waiting to ring moves to its wall time in the phone's new time zone"
+    @Test
+    fun unchangedForeignDeadlineCannotSilenceTheLocalRingOrReviveAMissedOneShot() = runTest {
+        var now = Instant.parse("2026-07-01T06:00:00Z").toEpochMilli()
+        val local = now + 3_600_000L
+        val foreign = local + 7 * 3_600_000L
+        val alarm = """{"id":"wake","hour":7,"minute":0,"revision":3,"fireAtMs":$foreign}"""
+        val probe = FakeClockBrokerProbe { frame ->
+            BrokerResponseFrame(frame.callId, 200, """{"version":3,"alarms":[$alarm],"timers":[],"world":[]}""")
+        }
+        val disk = InMemoryClockPersistence()
+        fun open() = ClockStore(
+            disk, wallClockMs = { now }, zoneProvider = { ZoneOffset.UTC }, agentClient = ClockAgentClient(probe),
+        )
+        val store = open()
+        assertTrue(store.syncWithAgent())
+        now = local
+        val scheduled = disk.loadAlarms().single()
+        assertEquals(local, scheduled.nextTriggerEpochMs)
+        disk.upsertAlarm(scheduled.copy(isRinging = true))
+        assertTrue(store.syncWithAgent())
+        assertEquals(local, store.uiState.value.ringingAlert?.occurrenceMs)
+        now += ClockStore.MAX_RINGING_AGE_MS
+        store.tick()
+        assertTrue(open().syncWithAgent())
+        assertTrue(disk.loadAlarms().single().missed)
+        assertFalse(disk.loadAlarms().single().enabled)
+    }
+
     @Test
     fun accountItemsRemainReachableWithoutMixingOrModifyingMatchingDeviceIds() {
         val device = InMemoryClockPersistence()

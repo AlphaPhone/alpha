@@ -1,6 +1,7 @@
 package ai.alphacompute.os.overlay
 
 import ai.alphacompute.os.overlay.model.OverlayVoiceUiPhase
+import ai.alphacompute.os.overlay.ui.assist.AssistSheetInlineSearchBar
 import ai.alphacompute.os.overlay.ui.assist.OgVoiceDockRow
 import android.view.View
 import androidx.activity.ComponentActivity
@@ -29,6 +30,41 @@ import org.robolectric.annotation.Config
 class VoiceDockAccessibilityTest {
     private fun SemanticsNode.walk(): List<SemanticsNode> = listOf(this) + children.flatMap { it.walk() }
     private fun SemanticsNode.label() = config.getOrNull(SemanticsProperties.ContentDescription)?.singleOrNull()
+
+    // spec/app/assistant/dock.md, "The composer sits on the bottom of the canvas frame, which ends at the keyboard while it covers the composer, and is never lifted again"
+    @Test
+    fun inlineSearchKeepsItsNameAfterTypingAndGivesEachMatchControlRoom() {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val screen = ComposeView(controller.get())
+            controller.get().setContentView(screen)
+            screen.setContent {
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                    AssistSheetInlineSearchBar("", 0, 0, {}, {}, {}, {})
+                    AssistSheetInlineSearchBar("Orchid", 2, 1, {}, {}, {}, {})
+                }
+            }
+            for (width in listOf(320, 280)) {
+                screen.measure(
+                    View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(180, View.MeasureSpec.EXACTLY),
+                )
+                screen.layout(0, 0, width, 180)
+                val nodes = (screen.getChildAt(0) as ViewRootForTest).semanticsOwner.rootSemanticsNode.walk()
+                val labels = listOf("Search messages", "Previous match", "Next match", "Close search")
+                val editors = nodes.filter { it.label() == "Search messages" }
+                assertEquals(2, editors.size)
+                editors.forEach { assertTrue(it.config.getOrNull(SemanticsActions.SetText) != null) }
+                val bounds = labels.flatMap { name -> nodes.filter { it.label() == name }.map { it.touchBoundsInRoot } }
+                assertEquals(8, bounds.size)
+                bounds.forEachIndexed { i, box ->
+                    assertTrue("$width ${labels[i / 2]} $box", box.width >= 48 && box.height >= 48)
+                    assertTrue(bounds.take(i).none { it.overlaps(box) })
+                }
+                val count = nodes.single { it.config.getOrNull(SemanticsProperties.LiveRegion) == LiveRegionMode.Polite }
+                assertEquals("2 of 2", count.config[SemanticsProperties.Text].single().text)
+            }
+        }
+    }
 
     @Test
     fun compactDockSeparatesControlsAndOnlyOffersInterruptionWhileSpeaking() {

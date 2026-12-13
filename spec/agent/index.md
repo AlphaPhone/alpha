@@ -57,6 +57,39 @@ pure def lawResidentRecoveryRespectsStop(readable: bool, unlockedOwner: bool, st
   (not(readable) or not(unlockedOwner) or stopped) implies not(residentMayRecover(readable, unlockedOwner, stopped))
 ```
 
+### Core checks the local launch before reporting it ready
+
+Core opens the local channel only after a successful health reply for
+the current launch. It requires the boolean `ready: true`, runtime `ok`,
+agent state `running` and an integer epoch equal to this launch's number.
+A quoted flag, quoted epoch or fractional epoch counts as a failed probe,
+including after startup. It cannot clear earlier failures or restore the
+restart budget.
+
+```quint
+type LocalHealth = { status: int, ready: bool, runtimeOk: bool, running: bool, epoch: int }
+type LocalReply = InvalidHealth | TypedHealth(LocalHealth)
+
+pure def localLaunchReady(reply: LocalReply, launch: int): bool =
+  match reply {
+    | InvalidHealth => false
+    | TypedHealth(body) => body.status >= 200 and body.status < 300 and
+        body.ready and body.runtimeOk and body.running and body.epoch == launch
+  }
+
+pure def lawLocalLaunchRejectsMalformed(launch: int): bool =
+  not(localLaunchReady(InvalidHealth, launch))
+pure def lawLocalLaunchRejectsStale(returned: int, launch: int): bool =
+  returned != launch implies not(localLaunchReady(TypedHealth({
+    status: 200, ready: true, runtimeOk: true, running: true, epoch: returned
+  }), launch))
+pure def lawLocalLaunchRejectsUnready(launch: int, ready: bool, ok: bool, running: bool): bool =
+  localLaunchReady(TypedHealth({ status: 200, ready: ready, runtimeOk: ok, running: running, epoch: launch }), launch)
+    implies (ready and ok and running)
+pure def lawLocalLaunchAcceptsReady(launch: int): bool =
+  localLaunchReady(TypedHealth({ status: 200, ready: true, runtimeOk: true, running: true, epoch: launch }), launch)
+```
+
 ### Settings verifies the current resident session
 
 Settings checks Core's signature before binding to the agent or platform

@@ -686,7 +686,7 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
               hint={addressHint(state)}
               secure={showsTheLock(state, native)}
               private={privateTab}
-              privateScreenAddress={currentRetained !== undefined && retainedLayer === "browser-page"}
+              privateScreenAddress={thinSearch || (currentRetained !== undefined && retainedLayer === "browser-page")}
               tabs={tabs.open.length}
               onEdit={browser.can({ type: "cover", layer: "Address" }) ? edit : undefined}
               thinEdit={blankEdit ? { layer: "browser-address", ref: bindBlankEdit }

@@ -968,7 +968,11 @@ the Back offer. Camera can switch between Photo and Video when it has a live
 preview and confirms the mode. On an idle native Video preview with a light,
 Camera can offer Light off and Light on and confirms the same preview's
 light write. Browser can fill a blank tab's address and open a new tab
-through its own controls. On a current normal secure loaded
+through its own controls. On an uncovered normal blank launcher tab,
+**Edit address** opens the empty **Address** editor even when the bar
+shows a hint. Filling that field, pressing **Clear address** and then
+**Cancel editing** leaves the same tab blank without navigating.
+On a current normal secure loaded
 tab, Edit address opens the local Address draft. Clear address empties the
 current draft in place on a blank or loaded tab. Cancel editing returns to
 the same tab and page, if any. The screen offer withholds original and draft
@@ -1287,8 +1291,8 @@ Minimizing Ask Alpha leaves no visible or touchable dock over Assistant.
 It ends the screen visit. Opening the same conversation again on that
 host shows the last reply above the keyboard and asks for a fresh visit
 before using any controls. Changing the resident clears the conversation.
-Asking which panel is open names **Chat**, **Threads**, **Runtime status**
-or **Voice input** and lists only the controls offered on that visit.
+Asking which panel is open names **Chat**, **Threads**, **Runtime status**,
+**Actions**, **Search chat** or **Voice input** and lists only the controls offered on that visit.
 The phone keeps conversation titles, message text and runtime details
 out of the answer. It never treats a combined question and command as
 a request to perform the command.
@@ -1301,6 +1305,16 @@ to be drawn. Earlier conversations stay intact. **Press Runtime status**
 opens its actual status sheet and **Press Close runtime status** returns
 to the same conversation. Each receipt waits for the destination to be
 drawn.
+**Press Attach in the Assistant app** opens Actions. While it covers
+chat, only **Search chat** is offered, once the sheet is fully open.
+**Press Search chat in the Assistant app** opens the conversation's
+inline search. **Fill Search messages in the Assistant app with** and
+a single line changes only that local search. Confirmation waits for
+the same visit and conversation to draw the new query. Editing or
+closing search retires its previous controls. **Press Close search in
+the Assistant app** returns to chat with the same draft and attachments.
+These commands leave Ask Alpha's own controls alone. Neither the query
+nor the matches, counts or attachment pickers go to the agent.
 Only the voice input visit that started recognition can receive its
 callbacks or submit a final result.
 If Android refuses recognition before the Assistant process has made a

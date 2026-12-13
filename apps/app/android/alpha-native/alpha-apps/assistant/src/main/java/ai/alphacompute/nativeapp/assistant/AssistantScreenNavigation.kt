@@ -7,6 +7,8 @@ import kotlinx.coroutines.flow.first
 
 internal enum class AssistantPanel(val layer: String) {
     CHAT("assistant-chat"),
+    ATTACH("assistant-attach"),
+    SEARCH("assistant-search"),
     THREADS("assistant-threads"),
     RUNTIME("assistant-runtime"),
     VOICE_FALLBACK("assistant-voice-fallback"),
@@ -15,6 +17,13 @@ internal enum class AssistantPanel(val layer: String) {
 internal sealed interface AssistantScreenControl {
     val label: String
     val from: AssistantPanel
+}
+
+internal class AssistantSearch(val query: String)
+
+internal data object AssistantSearchControl : AssistantScreenControl {
+    override val label = "Search messages"
+    override val from = AssistantPanel.SEARCH
 }
 
 internal data object AssistantComposerControl : AssistantScreenControl {
@@ -37,6 +46,9 @@ internal enum class AssistantNavigationControl(
     override val from: AssistantPanel,
     val to: AssistantPanel,
 ) : AssistantScreenControl {
+    OPEN_ATTACH("Attach", AssistantPanel.CHAT, AssistantPanel.ATTACH),
+    OPEN_SEARCH("Search chat", AssistantPanel.ATTACH, AssistantPanel.SEARCH),
+    CLOSE_SEARCH("Close search", AssistantPanel.SEARCH, AssistantPanel.CHAT),
     OPEN_THREADS("Threads", AssistantPanel.CHAT, AssistantPanel.THREADS),
     CLOSE_THREADS("Close threads", AssistantPanel.THREADS, AssistantPanel.CHAT),
     OPEN_RUNTIME("Runtime status", AssistantPanel.CHAT, AssistantPanel.RUNTIME),
@@ -49,6 +61,7 @@ class AssistantNavigationFrame internal constructor(
     internal val state: AssistantUiState,
     internal val panel: AssistantPanel,
     internal val controls: Set<AssistantScreenControl>,
+    internal val search: AssistantSearch?,
 )
 
 internal class AssistantScreenNavigation(
@@ -63,6 +76,8 @@ internal class AssistantScreenNavigation(
     private data class Presentation(val visit: Any, val frame: AssistantNavigationFrame?)
     private val rendered = MutableStateFlow(Presentation(Any(), null))
     private var drawnState: AssistantUiState? = null
+    private var drawnSearch: AssistantSearch? = null
+    private var changeSearch: (AssistantSearch) -> Unit = {}
     private var shownPanel: () -> AssistantPanel? = { null }
     private var press: suspend (AssistantNavigationControl) -> Boolean = { false }
     var drawerWidth = 0
@@ -76,9 +91,13 @@ internal class AssistantScreenNavigation(
     fun committed(
         state: AssistantUiState,
         panel: () -> AssistantPanel?,
+        search: AssistantSearch? = null,
+        onSearchChange: (AssistantSearch) -> Unit = {},
         onPress: suspend (AssistantNavigationControl) -> Boolean,
     ) {
         drawnState = state
+        drawnSearch = search
+        changeSearch = onSearchChange
         shownPanel = panel
         press = onPress
         current()
@@ -102,13 +121,18 @@ internal class AssistantScreenNavigation(
     fun current(): AssistantNavigationFrame? {
         val state = drawnState?.takeIf { it === currentState() }
         val panel = if (state == null) null else shownPanel()?.takeUnless {
-            (state.isVoiceSheetOpen != (it == AssistantPanel.VOICE_FALLBACK)) ||
+            (state.isAttachSheetOpen != (it == AssistantPanel.ATTACH)) ||
+                (it != AssistantPanel.ATTACH && placements.containsKey(AssistantNavigationControl.OPEN_SEARCH)) ||
+                (it == AssistantPanel.SEARCH && drawnSearch == null) ||
+                (it == AssistantPanel.CHAT && (drawnSearch != null || placements.containsKey(AssistantSearchControl))) ||
+                (state.isVoiceSheetOpen != (it == AssistantPanel.VOICE_FALLBACK)) ||
                 (it == AssistantPanel.VOICE_FALLBACK && !state.canFillVoicePrompt) ||
                 (it != AssistantPanel.VOICE_FALLBACK && placements.keys.any { control -> control.from == AssistantPanel.VOICE_FALLBACK }) ||
                 (it != AssistantPanel.RUNTIME && placements.containsKey(AssistantNavigationControl.CLOSE_RUNTIME))
         }
         val controls = placements.filter { (control, drawn) ->
             control.from == panel && when (control) {
+                AssistantNavigationControl.OPEN_ATTACH -> state?.canOpenAttachments == true
                 AssistantNavigationControl.CLOSE_VOICE_INPUT -> state?.canCloseEmptyVoiceInput == true
                 AssistantNewThreadControl -> state?.canStartEmptyThread == true && canStartThread()
                 else -> true
@@ -117,8 +141,8 @@ internal class AssistantScreenNavigation(
         val (visit, before) = rendered.value
         val frame = when {
             state == null || panel == null || controls.isEmpty() -> null
-            before != null && before.state === state && before.panel == panel && before.controls == controls -> before
-            else -> AssistantNavigationFrame(visit, state, panel, controls)
+            before != null && before.state === state && before.panel == panel && before.controls == controls && before.search === drawnSearch -> before
+            else -> AssistantNavigationFrame(visit, state, panel, controls, drawnSearch)
         }
         onRendered(frame)
         if (before !== frame) rendered.value = Presentation(visit, frame)
@@ -131,7 +155,10 @@ internal class AssistantScreenNavigation(
                 is AssistantNavigationControl -> ScreenControl.Button(control.label) {
                     if (current() !== frame) return@Button false
                     if (!press(control)) return@Button false
-                    confirm(frame) { it.matches(frame, control.to) }
+                    val target = if (control.to == AssistantPanel.CHAT && frame.search != null &&
+                        control != AssistantNavigationControl.CLOSE_SEARCH
+                    ) AssistantPanel.SEARCH else control.to
+                    confirm(frame) { it.matches(frame, target) }
                 }
                 AssistantNewThreadControl -> ScreenControl.Button(control.label) {
                     if (current() !== frame) return@Button false
@@ -146,6 +173,15 @@ internal class AssistantScreenNavigation(
                     if (destination?.panel == AssistantPanel.CHAT && AssistantComposerControl in destination.controls &&
                         destination.state.showsNewThread(frame.state, created)
                     ) true else null
+                }
+                AssistantSearchControl -> ScreenControl.Field(control.label) { value ->
+                    if (current() !== frame || value.isBlank()) return@Field false
+                    val written = AssistantSearch(value)
+                    changeSearch(written)
+                    confirm(frame) {
+                        it != null && it.search === written && AssistantSearchControl in it.controls &&
+                            it.matches(frame, AssistantPanel.SEARCH)
+                    }
                 }
                 AssistantComposerControl -> ScreenControl.Field(control.label, multiline = true) { value ->
                     if (current() !== frame || value.isBlank()) return@Field false
@@ -188,6 +224,7 @@ internal class AssistantScreenNavigation(
         target: AssistantPanel,
         draft: String = source.state.composerText,
     ): Boolean = this != null && panel == target && state.activeThreadId == source.state.activeThreadId &&
+        state.noticePage == source.state.noticePage && state.editorVisit == source.state.editorVisit &&
         state.composerText == draft && state.attachedScreenshots == source.state.attachedScreenshots &&
         (source.panel != AssistantPanel.VOICE_FALLBACK || state.voiceVisit == source.state.voiceVisit)
 }

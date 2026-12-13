@@ -2316,6 +2316,18 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNull(paused.measured(AlphaNativeScreen.Operation.parse(seek.put("value", "1.23"))));
         assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(position), 7));
         assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(play, position, nativeAction("photos", "photos-viewer", "button", "Pause")), 7));
+        var video = "photos-video-viewer";
+        var closeVideo = nativeAction("photos", video, "button", "Close video");
+        var clip = AlphaNativeScreen.Offer.parse(photos, List.of(closeVideo,
+            nativeAction("photos", video, "button", "Play"), nativeAction("photos", video, "field", "Video position")), 8);
+        assertNotNull(clip);
+        assertTrue(clip.summary().startsWith("Video viewer"));
+        assertNull(clip.measured(AlphaNativeScreen.Operation.parse(seek.put("value", "1.23"))));
+        assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(closeVideo, nativeAction("photos", video, "button", "Photo info")), 8));
+        assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(closeVideo, nativeAction("photos", video, "button", "Share")), 8));
+        var info = AlphaNativeScreen.Offer.parse(photos, List.of(nativeAction("photos", "photos-video-info", "button", "Close video info")), 8);
+        assertNotNull(info);
+        assertTrue(info.summary().startsWith("Video info"));
         position.getExtras().putString("value", "1.2");
         assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(play, position), 8));
     }
@@ -2540,6 +2552,28 @@ public final class AlphaFloatingOverlayControllerTest {
         }
         assertNull(AlphaNativeScreen.Offer.parse(assistant, List.of(
             nativeAction("assistant", fallback, "field", "Message Alpha")), 1));
+    }
+
+    @Test public void usesOnlyTheDrawnStandaloneSearchAndKeepsSheetCommandsSeparate() {
+        var assistant = new ComponentName("ai.alphacompute.native.assistant", "ai.alphacompute.nativeapp.assistant.AssistantActivity");
+        for (var entry : Map.of("Attach", "assistant-chat", "Search chat", "assistant-attach", "Close search", "assistant-search").entrySet()) {
+            var label = entry.getKey();
+            var press = AlphaNativeScreen.AssistantCommand.parse("Press " + label + " in the Assistant app");
+            var offer = AlphaNativeScreen.Offer.parse(assistant, List.of(nativeAction("assistant", entry.getValue(), "button", label)), 1);
+            assertEquals(offer.layer(), press.layer());
+            assertTrue(offer.actions().containsKey(press.control()));
+            assertNull(AlphaNativeScreen.AssistantCommand.parse("Press " + label));
+        }
+        var field = nativeAction("assistant", "assistant-search", "field", "Search messages");
+        var fill = (AlphaNativeScreen.AssistantFill) AlphaNativeScreen.AssistantCommand.parse(
+            "Please fill Search messages in the Assistant app with  private");
+        var search = AlphaNativeScreen.Offer.parse(assistant, List.of(field), 1);
+        assertEquals(" private", fill.value());
+        assertEquals(search.layer(), fill.layer());
+        assertTrue(search.actions().containsKey(fill.control()));
+        assertEquals("The Assistant app is showing Search chat. Visible controls include Search messages.", search.localAssistantSummary());
+        assertNull(AlphaNativeScreen.Offer.parse(assistant, List.of(nativeAction("assistant", "assistant-chat", "field", "Search messages")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(assistant, List.of(nativeAction("assistant", "assistant-attach", "field", "Message Alpha")), 1));
     }
 
     @Test public void admitsAssistantNewOnlyAsTheExactDrawnDrawerButton() {
@@ -3001,7 +3035,8 @@ public final class AlphaFloatingOverlayControllerTest {
             EditText composer = root.findViewById(R.id.alpha_overlay_input);
             View send = root.findViewById(R.id.alpha_overlay_send);
             LinearLayout messages = getField(overlay, "messagesList");
-            for (String command : List.of("Fill Message Alpha", "Fill Voice prompt", "Please fill Message Alpha", "please FILL Voice prompt")) {
+            for (String command : List.of("Fill Message Alpha", "Fill Voice prompt", "Please fill Message Alpha", "please FILL Voice prompt",
+                    "Please fill Search messages")) {
                 int before = messages.getChildCount();
                 composer.setText("  " + command + " in the Assistant app with private fixture ");
                 assertTrue(send.performClick());

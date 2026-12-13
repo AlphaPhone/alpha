@@ -147,6 +147,17 @@ public final class AppFunctionsBridgeTest {
         backend.enabledOverrides.put("org.mozilla.firefox/tab", false);
         AppFunctionsBridge.DiscoveryOutcome disabled = bridge.discover("");
         check(disabled.ok && disabled.functions.isEmpty(), "confirmed disabled actions produce an empty read");
+        for (int i = 1; i <= 32; i++) {
+            String id = "tab" + i;
+            backend.docs.add(Map.of("packageName", "org.mozilla.firefox", "functionId", id));
+            backend.enabledOverrides.put("org.mozilla.firefox/" + id, i == 32);
+        }
+        AppFunctionsBridge.DiscoveryOutcome truncated = bridge.discover("");
+        check(!truncated.ok && truncated.functions.isEmpty(), "unchecked actions cannot confirm an empty search");
+        backend.enabledOverrides.put("org.mozilla.firefox/tab", true);
+        AppFunctionsBridge.DiscoveryOutcome partial = bridge.discover("");
+        check(partial.ok && partial.functions.size() == 1 && "tab".equals(partial.functions.get(0).functionId),
+            "only a confirmed action can be offered from a limited search");
     }
 
     @Test

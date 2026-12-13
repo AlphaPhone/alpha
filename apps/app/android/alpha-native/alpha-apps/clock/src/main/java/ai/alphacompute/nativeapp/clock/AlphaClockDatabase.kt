@@ -308,8 +308,8 @@ class SqliteClockPersistence private constructor(
             )
             dbHelper.writableDatabase.delete(
                 ClockDbSchema.TABLE_SYNC_META,
-                "${ClockDbSchema.COL_META_KEY} IN (?, ?)",
-                arrayOf(snoozeKey(alarmId), alarmSoundKey(alarmId)),
+                "${ClockDbSchema.COL_META_KEY} IN (?, ?, ?)",
+                arrayOf(snoozeKey(alarmId), alarmSoundKey(alarmId), alarmScheduleKey(alarmId)),
             )
         }
     }
