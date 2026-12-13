@@ -6084,6 +6084,9 @@ describe("Browser hit-test", () => {
     await actThin("Search events");
     await fillThin({ label: "Search events", value: "zzzz", layer: "calendar-search", role: "searchbox" });
     await expect.element(page.getByText("No matching events", { exact: true })).toBeVisible();
+    await actThin("Reset event search");
+    await expect.element(page.getByRole("searchbox", { name: "Search events", exact: true })).toHaveValue("");
+    await expect.element(page.getByRole("region", { name: "Search results" }).getByRole("button", { name: /Afternoon design review/ })).toBeVisible();
     await actThin("Close search");
     expect(calendar.calendar.phoneEvents).toHaveLength(1);
     await calendarView.close();

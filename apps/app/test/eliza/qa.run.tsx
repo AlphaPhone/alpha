@@ -570,7 +570,8 @@ async function expectedReading(chat: Chat, one: Planned, reviewWaits: boolean) {
   const { description, place } = captured;
   if (one.id === "screen.see-calendar-search") {
     const enabled = description.controls.filter(({ disabled }) => !disabled);
-    expect(enabled.filter(({ label }) => label === "Search events").map(({ role }) => role).sort()).toEqual(["button", "field"]);
+    expect(enabled.filter(({ label }) => label === "Search events" || label === "Reset event search")
+      .map(({ role, label }) => [role, label])).toEqual([["button", "Reset event search"], ["field", "Search events"]]);
     expect(enabled.some(({ label, role }) => label === "Close search" && role === "button")).toBe(true);
   }
   if (one.id === "screen.see-drive" && !description.controls.some((control) => control.label === "Search in Drive" && control.disabled)) {

@@ -543,6 +543,17 @@ function timelineEventControl(
   };
 }
 
+function bindSearchReset(button: HTMLButtonElement | null) {
+  if (!button) return undefined;
+  return thinScreenDestination(button, () => {
+    const layer = button.closest("[data-alpha-thin-layer='calendar-search']");
+    const input = layer?.querySelector<HTMLInputElement>("[role='search'] input");
+    if (!layer || !input) return undefined;
+    return (arrived) => arrived === layer && !input.isConnected
+      && layer.querySelector<HTMLInputElement>("[role='search'] input")?.value === "";
+  });
+}
+
 function bindDrawnDay(element: HTMLButtonElement | null, { current, target, label }: {
   readonly current: string;
   readonly target: string;
@@ -670,7 +681,10 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
             </CalendarHeaderAction>
           ) : null}
           {!month && s.wide && (searching || view.can({ type: "openSearch" })) ? (
-            <CalendarHeaderAction aria-label="Search events" data-alpha-thin-control={searching ? undefined : "calendar-search"} onClick={() => { setSearchRound(searchRound + 1); if (!searching) void view.send({ type: "openSearch" }); }}><Search aria-hidden /></CalendarHeaderAction>
+            <CalendarHeaderAction aria-label={searching ? "Reset event search" : "Search events"} data-alpha-thin-control="calendar-search"
+              ref={searching ? bindSearchReset : undefined} onClick={() => { setSearchRound(searchRound + 1); if (!searching) void view.send({ type: "openSearch" }); }}>
+              <Search aria-hidden />
+            </CalendarHeaderAction>
           ) : null}
           {!month && !s.wide && (s.owner > 0 || allows(s.access)) && (s.overlay === "CalendarsSheet" || view.can({ type: "openCalendars" })) ? (
             <CalendarHeaderAction key={calendarsKey} aria-label="Calendars" {...calendarsControl}><Layers aria-hidden /></CalendarHeaderAction>
