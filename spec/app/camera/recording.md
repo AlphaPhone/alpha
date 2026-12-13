@@ -108,6 +108,12 @@ pure def chunk(f: Film, piece: int, now: int): Film =
 If the recorder is still opening, the stop waits for the phone to confirm it
 started. Back stays in Camera until the recording has settled.
 
+On Android, pausing Camera or losing access also requests a stop. If
+the phone still has not answered the opening request ten seconds after
+Stop, treat the start as failed. A late start cannot resume capture.
+Retire the old recorder before binding a replacement. Once a stop
+has reached the recorder, it has ten seconds to finish.
+
 ```quint
 pure def canStop(f: Film): bool = f.stage == Opening or f.stage == Running
 
@@ -157,6 +163,13 @@ pure def ended(f: Film, ok: bool, video: int): Film =
 ```
 
 ### A recording the limit cut is saved only once the phone confirmed what it kept
+
+Both Android destinations ask the recorder for the five-minute and
+104,857,600-byte limits. After a limit or an interrupted camera source,
+check the file size, video track and positive duration before confirming
+success. A check still unanswered after ten seconds fails. If another
+app provided a write-only destination, leave its contents alone and
+report that Camera could not confirm the recording.
 
 ```quint
 pure def canVerified(f: Film): bool = f.stage == Checking

@@ -1414,6 +1414,30 @@ test('the Assistant journey types Runtime consistently and still requires an exa
   expect(liveDraft(draft(close.prompt, false), close.prompt, close.prompt)).toBeUndefined();
   const fill = liveStep("assistant-draft", 3);
   expect(liveDraft(draft(fill.prompt.replace("Morning", "morning")), fill.prompt, fill.prompt)).toBeUndefined();
+  const manual = (text: string, send: boolean, extra = "", field = "Voice prompt", focused = false) =>
+    liveUi("ai.alphacompute.native.assistant", liveNode(text, 'enabled="true" focused="' + focused + '" content-desc="' + field + '"', "EditText")
+      + liveNode("", 'content-desc="Close voice input" enabled="true" clickable="true"', "Button")
+      + liveNode("Send message", 'enabled="' + send + '" clickable="true"', "Button") + extra);
+  const search = liveStep("assistant-search", 3);
+  const searching = (query: string, draft: string, focused = false) => liveUi(assistant,
+    liveNode(query, 'enabled="true" focused="' + focused + '" content-desc="Search messages"', "EditText")
+    + liveNode(draft, 'enabled="true" focused="false" content-desc="Message Alpha"', "EditText")
+    + liveNode("Close search") + liveNode("Talk"));
+  expect(search.after(searching("Orchid", ""))).toBe(true);
+  expect(search.after(searching("", "Orchid"))).toBe(false);
+  expect(search.after(searching("Orchid", "", true))).toBe(false);
+  const emptyVoice = liveStep("assistant-voice-close", 0);
+  const namedVoice = liveStep("assistant-voice-draft", 1);
+  const afterVoice = liveStep("assistant-voice-draft", 2);
+  expect(emptyVoice.after(manual("", false))).toBe(true);
+  expect(emptyVoice.after(manual("", true))).toBe(false);
+  expect(emptyVoice.after(manual("", false, "", "Voice prompt", true))).toBe(false);
+  expect(emptyVoice.after(manual("", false, liveNode("Stop listening")))).toBe(false);
+  expect(namedVoice.after(manual("Orchid", true))).toBe(true);
+  expect(namedVoice.after(manual("Orchid", false))).toBe(false);
+  expect(namedVoice.after(manual("Orchid", true, "", "Message Alpha"))).toBe(false);
+  expect(afterVoice.after(manual("", false))).toBe(false);
+  expect(afterVoice.reply.test("The Assistant app is showing Voice input. Visible controls include Close voice input, Voice prompt.")).toBe(false);
   const reply = stableReply(close);
   const done = liveAnswer(liveNode(close.prompt) + liveNode("Done."));
   expect(reply.observe(done, idleSheet)).toBeUndefined();
@@ -1649,4 +1673,18 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(readAddress.test("Edit address\nVisible controls include Clear address, Cancel editing, Address.")).toBe(true);
   expect(readAddress.test("Edit address\nVisible controls include Clear address, Cancel editing.")).toBe(false);
   expect(readAddress.test("Edit address\nVisible controls include Address, Clear address, Cancel editing. orchid.invalid")).toBe(false);
+  const library = (...visible: string[]) => liveUi("ai.alphacompute.native.browser",
+    ["Back to page", "Bookmarks", "History", "Downloads", ...visible].map((text) => liveNode(text)).join(""));
+  const bookmarks = liveStep("browser-library", 2);
+  const history = liveStep("browser-library", 4);
+  expect(bookmarks.after(library("No bookmarks"))).toBe(true);
+  expect(history.after(library("No bookmarks"))).toBe(false);
+  expect(history.after(library("No history", "Clear history"))).toBe(true);
+  for (const other of ["No bookmarks", "Retry", "Reset browser data", "Remove from history", "Remove bookmark"]) {
+    const covered = library("No history", "Clear history", other);
+    expect(bookmarks.after(covered)).toBe(false);
+    expect(history.after(covered)).toBe(false);
+  }
+  expect(history.reply.test("History\nVisible controls include Back to page, Bookmarks, History, Clear history.")).toBe(false);
+  expect(history.reply.test("Bookmarks\nVisible controls include Back to page, Bookmarks, History.")).toBe(false);
 });

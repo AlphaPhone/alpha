@@ -146,6 +146,7 @@ fun CameraScreen(
     onCancelExternalCapture: () -> Unit,
     onDismissStatus: () -> Unit,
     onClearFocus: () -> Unit,
+    onAgentDecision: ((Boolean) -> Unit)? = null,
 ) {
     if (!uiState.hasCameraPermission) {
         CameraPermissionScreen(
@@ -303,6 +304,28 @@ fun CameraScreen(
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                             )
+                        }
+                    }
+                }
+            }
+
+            // spec/app/camera/index.md, "The owner is shown the request only over a live viewfinder, and approves or declines it"
+            if (onAgentDecision != null) {
+                key(onAgentDecision) {
+                    Surface(
+                        modifier = Modifier.align(Alignment.TopCenter).padding(12.dp),
+                        color = CameraPanel,
+                        shape = RoundedCornerShape(16.dp),
+                    ) {
+                        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                            val lens = if (uiState.lens == CameraLens.FRONT) "front" else "back"
+                            Text("Let Alpha take a photo with the $lens camera?", color = CameraForeground)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                TextButton(onClick = { onAgentDecision(false) }) {
+                                    Text("Decline", color = CameraForeground)
+                                }
+                                Button(onClick = { onAgentDecision(true) }) { Text("Take photo") }
+                            }
                         }
                     }
                 }
@@ -516,7 +539,7 @@ private fun CameraTopChromeBar(
                             .background(CameraRecordShutter),
                     )
                     Text(
-                        text = CameraFormatters.formatRecordingDuration(uiState.recordingElapsedSec),
+                        text = uiState.recordingTimeLeft?.let { "${uiState.recordingLabel}\n$it" } ?: uiState.recordingLabel,
                         color = CameraForeground,
                         style = TextStyle(
                             fontSize = 14.sp,
@@ -761,7 +784,8 @@ private fun CameraOgControlDeck(
             ShutterButton(
                 mode = uiState.mode,
                 isRecording = uiState.isRecordingVideo,
-                isCapturing = uiState.isCapturingPhoto || uiState.isSavingPdf,
+                isCapturing = uiState.isCapturingPhoto || uiState.isSavingPdf ||
+                    (uiState.isRecordingVideo && !uiState.canStopVideo),
                 countdownActive = uiState.countdownRemainingSec != null,
                 onClick = onTriggerShutter,
             )

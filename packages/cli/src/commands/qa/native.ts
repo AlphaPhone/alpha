@@ -1288,7 +1288,8 @@ export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }
 async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion }: LiveJourney, ctx: CliContext): Promise<NativeOutcome> {
   const { adb } = phone;
   const stage = (step: LiveStep) => step.shownPrompt ?? (step.privateDraft || step.review ? "the draft request" : step.prompt);
-  let recordTyping = !(app in unlinked) && app !== "HUD";
+  const manualVoice = id.startsWith("live-assistant-voice-");
+  let recordTyping = !(app in unlinked) && app !== "HUD" && !manualVoice;
   const privateValues = new Set<string>();
   const keyboardFrame = async () => visibleKeyboardFrame(await adb.shell("dumpsys window displays"));
   const gestures = async () => (await adb.shell("cmd overlay lookup --user current android android:integer/config_navBarInteractionMode")).trim() === "2";
@@ -1297,6 +1298,12 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
   const typingScreenshots: string[] = [];
   for (const [index, instruction] of steps.entries()) {
     if (!await gestures()) return fail("Select gesture navigation on the disposable emulator before recording the live journey.");
+    if (manualVoice) {
+      const access = await adb.shell("dumpsys package " + nativePackage(app) + " | grep 'android.permission.RECORD_AUDIO: granted='");
+      if (!/^android\.permission\.RECORD_AUDIO: granted=false(?:, [^\n]*)?$/u.test(access.trim())) {
+        return setup("Start with microphone access denied for the standalone Assistant on the disposable emulator.");
+      }
+    }
     if (!await inFront(adb, app) || (await adb.shell("cmd role get-role-holders --user 0 android.app.role.ASSISTANT")).trim() !== ALPHA_PACKAGE) {
       return fail("Keep " + app + " in front with Alpha Core assigned as assistant.");
     }
@@ -1430,6 +1437,13 @@ const restingReminders: Matches = (ui) => emptyReminders(ui) && ui.has("New list
   && ui.field.text === "" && ui.field.attrs.includes('focused="false"');
 const blankBrowser: Matches = ({ has, field }) => field?.text === "" && field.description === "Search Google or type a URL"
   && has("Menu") && !has("Back to page") && !has("Close menu");
+const singleBlankTab: Matches = (ui) => blankBrowser(ui) && ui.has("Edit address") && ui.has("Tabs, 1 open")
+  && !ui.has("No bookmarks") && !ui.has("No history");
+const emptyLibrary = (section: "Bookmarks" | "History"): Matches => ({ has }) =>
+  ["Back to page", "Bookmarks", "History", "Downloads"].every(has)
+  && has("No bookmarks") === (section === "Bookmarks") && has("No history") === (section === "History")
+  && has("Clear history") === (section === "History")
+  && !["Close menu", "Retry", "Review replacement", "Reset browser data", "Remove bookmark", "Remove from history"].some(has);
 const addressDraft = (value: string): Matches => ({ has, field }) => field?.text === value && (field.description === "Address" || has("Address"))
   && has("Cancel editing") && has("Clear address") === (value !== "") && !has("Back to page");
 const reminderOverview: Matches = ({ field, has, labels, deviceAlerts }) => field?.text === "" && deviceAlerts && has("New reminder")
@@ -1489,6 +1503,21 @@ function draftJourney(open: keyof typeof draftEditors, initial: Matches, form: r
 
 const assistantChat: Matches = ({ has, field }) => has("Threads") && has("Runtime status") && has("Talk")
   && !has("Close threads") && !has("Close runtime status") && (field?.text === "" || field?.text === "Message Alpha");
+const assistantActions: Matches = ({ has }) => has("Actions") && has("Search chat");
+const assistantSearch = (query: string): Matches => ({ has, fields }) =>
+  has("Close search") && has("Talk") && !has("Send") && fields.length === 2
+  && fields.every(({ attrs }) => attrs.includes('enabled="true"') && attrs.includes('focused="false"'))
+  && fields.some(({ description, text }) => description === "Search messages" && text === query)
+  && fields.some(({ description, text }) => description === "Message Alpha" && text === "");
+const manualPrompt = (text: string): Matches => ({ has, field, buttonEnabled }) =>
+  field?.description === "Voice prompt" && field.text === text && field.attrs.includes('enabled="true"')
+  && field.attrs.includes('focused="false"')
+  && buttonEnabled("Close voice input") === true && buttonEnabled("Send message") === (text !== "")
+  && !["Stop listening", "Send voice turn", "Talk", "Send"].some(has);
+const emptyPrompt: LiveStep = {
+  prompt: "Which panel is open", after: manualPrompt(""),
+  reply: /^The Assistant app is showing Voice input\. Visible controls include (?:Voice prompt, Close voice input|Close voice input, Voice prompt)\.$/u,
+};
 const threads: Matches = ({ has }) => has("Close threads") && has("New") && has("No conversations yet");
 const runtimeStatus: Matches = ({ has, labels }) => has("Close runtime status") && labels.some((label) => label.startsWith("Control bridge:"));
 const settingsHub: Matches = ({ has, fields }) => fields.length === 0 && has("Alpha OS") && has("Resident Agent")
@@ -1696,6 +1725,36 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
+    id: "live-assistant-voice-close", app: "Assistant", criterion: "Ask Alpha identifies an empty manual voice prompt and closes it without recording",
+    initial: emptyPrompt.after,
+    steps: [emptyPrompt, { prompt: "Press Close voice input", reply: /^Done\.$/u, after: assistantChat }],
+  },
+  {
+    id: "live-assistant-voice-draft", app: "Assistant", criterion: "Ask Alpha fills the manual voice prompt and withholds its text, Close and Send from the follow-up",
+    initial: emptyPrompt.after,
+    steps: [
+      { ...emptyPrompt, prompt: "What panel is visible right now" },
+      { prompt: "Fill Voice prompt in the Assistant app with Orchid", privateDraft: "Orchid",
+        reply: /^Filled Voice prompt in the Assistant app\.$/u, after: manualPrompt("Orchid") },
+      { prompt: "What controls are visible", after: manualPrompt("Orchid"),
+        reply: /^The Assistant app is showing Voice input\. Visible controls include Voice prompt\.$/u },
+    ],
+  },
+  {
+    id: "live-assistant-search", app: "Assistant", criterion: "Ask Alpha opens Actions, searches only the app's chat and returns with the composer unchanged",
+    initial: assistantChat,
+    steps: [
+      { prompt: "Press Attach in the Assistant app", reply: /^Done\.$/u, after: assistantActions },
+      { prompt: "Which panel is open", reply: /^The Assistant app is showing Actions\. Visible controls include Search chat\.$/u, after: assistantActions },
+      { prompt: "Press Search chat in the Assistant app", reply: /^Done\.$/u, after: assistantSearch("") },
+      { prompt: "Please fill Search messages in the Assistant app with Orchid", privateDraft: "Orchid",
+        reply: /^Filled Search messages in the Assistant app\.$/u, after: assistantSearch("Orchid") },
+      { prompt: "What controls are visible", after: assistantSearch("Orchid"),
+        reply: /^The Assistant app is showing Search chat\. Visible controls include (?:Search messages, Close search|Close search, Search messages)\.$/u },
+      { prompt: "Press Close search in the Assistant app", reply: /^Done\.$/u, after: assistantChat },
+    ],
+  },
+  {
     id: "live-assistant-threads", app: "Assistant", criterion: "Ask Alpha opens and identifies Threads, then returns to the empty composer",
     initial: assistantChat,
     steps: [
@@ -1728,7 +1787,7 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   {
     id: "live-browser-address", app: "Browser", criterion: "Ask Alpha reads the Browser controls, fills and clears a local address draft and returns to the same empty tab without navigating",
-    initial: (ui) => blankBrowser(ui) && ui.has("Edit address") && ui.has("Tabs, 1 open"),
+    initial: singleBlankTab,
     steps: [
       { prompt: "What controls are visible", after: blankBrowser,
         reply: /^Browser home\s+Visible controls include (?=.*Edit address)(?=.*Search Google or type a URL)/u },
@@ -1743,12 +1802,18 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
-    id: "live-browser-library", app: "Browser", criterion: "Ask Alpha opens the browser menu and enters the empty Library",
-    initial: blankBrowser,
+    id: "live-browser-library", app: "Browser", criterion: "Ask Alpha reads Bookmarks and History, omits owner-only actions and returns to the blank tab",
+    initial: singleBlankTab,
     steps: [
       { prompt: "Press Menu", reply: /^Done\.$/, after: ({ has }) => has("Close menu") && has("Library") },
-      { prompt: "Press Library", reply: /^Done\.$/, after: ({ has }) =>
-        has("Back to page") && has("Bookmarks") && has("History") && has("Downloads") && has("No bookmarks") && !has("Close menu") },
+      { prompt: "Press Library", reply: /^Done\.$/, after: emptyLibrary("Bookmarks") },
+      { prompt: "What controls are visible", after: emptyLibrary("Bookmarks"),
+        reply: /^Bookmarks\s+Visible controls include Back to page, Bookmarks, History\.$/u },
+      { prompt: "Press History", reply: /^Done\.$/, after: emptyLibrary("History") },
+      { prompt: "What controls are available", after: emptyLibrary("History"),
+        reply: /^History\s+Visible controls include Back to page, Bookmarks, History\.$/u },
+      { prompt: "Press Bookmarks", reply: /^Done\.$/, after: emptyLibrary("Bookmarks") },
+      { prompt: "Press Back to page", reply: /^Done\.$/, after: singleBlankTab },
     ],
   },
   {

@@ -120,6 +120,12 @@ Contacts are grouped from A to Z by the first letter without accents, with
 other names together at the end. Names use local alphabetical order
 within each section. Section headings appear from 20 contacts.
 
+In the separate Android app, the name opens the contact. Each shortcut
+has its own touch target of at least 48 dp, separate from the name and
+the letter index. Call and Message open the dialler or a draft with the
+number filled in. Picking a contact hides these shortcuts. On narrow
+screens the list can omit photos to leave room for names.
+
 ### Contacts reads the list each time it comes to the front
 
 ```quint

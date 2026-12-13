@@ -251,6 +251,9 @@ final class AlphaNativeScreen {
     }
 
     private static final String ASSISTANT_CHAT = "assistant-chat";
+    private static final String ASSISTANT_ATTACH = "assistant-attach";
+    private static final String ASSISTANT_SEARCH = "assistant-search";
+    private static final String ASSISTANT_SCOPE = " in the Assistant app";
     private static final String ASSISTANT_THREADS = "assistant-threads";
     private static final String ASSISTANT_RUNTIME = "assistant-runtime";
     private static final String ASSISTANT_VOICE_FALLBACK = "assistant-voice-fallback";
@@ -260,6 +263,7 @@ final class AlphaNativeScreen {
 
     private enum AssistantDraftField {
         COMPOSER(ASSISTANT_CHAT, "Message Alpha"),
+        SEARCH(ASSISTANT_SEARCH, "Search messages"),
         VOICE_PROMPT(ASSISTANT_VOICE_FALLBACK, "Voice prompt");
 
         final String layer;
@@ -269,13 +273,18 @@ final class AlphaNativeScreen {
         AssistantDraftField(String layer, String label) {
             this.layer = layer;
             control = new Control("field", label);
-            target = label + " in the Assistant app";
+            target = label + ASSISTANT_SCOPE;
         }
     }
 
     sealed interface AssistantCommand {
         String layer();
         Control control();
+
+        default boolean appOnly() {
+            return this instanceof AssistantFill || this == AssistantNavigation.ATTACH ||
+                this == AssistantNavigation.SEARCH || this == AssistantNavigation.CLOSE_SEARCH;
+        }
 
         static AssistantCommand parse(String request) {
             for (AssistantDraftField field : AssistantDraftField.values()) {
@@ -287,7 +296,9 @@ final class AlphaNativeScreen {
                 || ASSISTANT_PANEL_QUERY.matcher(command).matches()
                 || "What controls are on the Assistant app?".equalsIgnoreCase(command)) return AssistantNavigation.READ;
             for (AssistantNavigation navigation : AssistantNavigation.values()) {
-                if (navigation.control != null && ("Press " + navigation.control.label()).equalsIgnoreCase(command)) return navigation;
+                if (navigation.control == null) continue;
+                String scope = navigation.appOnly() ? ASSISTANT_SCOPE : "";
+                if (("Press " + navigation.control.label() + scope).equalsIgnoreCase(command)) return navigation;
             }
             return null;
         }
@@ -302,6 +313,9 @@ final class AlphaNativeScreen {
 
     private enum AssistantNavigation implements AssistantCommand {
         READ("", null),
+        ATTACH(ASSISTANT_CHAT, "Attach"),
+        SEARCH(ASSISTANT_ATTACH, "Search chat"),
+        CLOSE_SEARCH(ASSISTANT_SEARCH, "Close search"),
         THREADS(ASSISTANT_CHAT, "Threads"),
         CLOSE_THREADS(ASSISTANT_THREADS, "Close threads"),
         NEW_THREAD(ASSISTANT_THREADS, "New"),
@@ -401,7 +415,10 @@ final class AlphaNativeScreen {
             "launcher-home-menu", Set.of(new Control("button", "Apps list")),
             "launcher-apps", Set.of(new Control("field", "Search apps")))),
         new App(NATIVE_ASSISTANT, "Assistant", Map.of(
-            ASSISTANT_CHAT, Set.of(AssistantNavigation.THREADS.control(), AssistantNavigation.RUNTIME.control(), AssistantDraftField.COMPOSER.control),
+            ASSISTANT_CHAT, Set.of(AssistantNavigation.THREADS.control(), AssistantNavigation.RUNTIME.control(),
+                AssistantNavigation.ATTACH.control(), AssistantDraftField.COMPOSER.control),
+            ASSISTANT_ATTACH, Set.of(AssistantNavigation.SEARCH.control()),
+            ASSISTANT_SEARCH, Set.of(AssistantDraftField.SEARCH.control, AssistantNavigation.CLOSE_SEARCH.control()),
             AssistantNavigation.CLOSE_THREADS.layer(), Set.of(AssistantNavigation.CLOSE_THREADS.control(), AssistantNavigation.NEW_THREAD.control()),
             AssistantNavigation.CLOSE_RUNTIME.layer(), Set.of(AssistantNavigation.CLOSE_RUNTIME.control()),
             ASSISTANT_VOICE_FALLBACK, Set.of(AssistantNavigation.CLOSE_VOICE_INPUT.control(), AssistantDraftField.VOICE_PROMPT.control))),
@@ -765,6 +782,8 @@ final class AlphaNativeScreen {
         String localAssistantSummary() {
             String panel = switch (layer) {
                 case ASSISTANT_CHAT -> "Chat";
+                case ASSISTANT_ATTACH -> "Actions";
+                case ASSISTANT_SEARCH -> "Search chat";
                 case ASSISTANT_THREADS -> "Threads";
                 case ASSISTANT_RUNTIME -> "Runtime status";
                 case ASSISTANT_VOICE_FALLBACK -> "Voice input";

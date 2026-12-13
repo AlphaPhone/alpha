@@ -254,6 +254,8 @@ When the phone turns during ordinary browsing, the same unlocked task
 keeps its place, filter, sort, layout and any unfinished folder name in
 memory. Files checks the storage root and access again before showing
 them. A changed root or changed access drops the old place and drafts.
+With access limited to selected photos or videos, Files cannot confirm
+that the selection is unchanged. It starts fresh on each access check.
 The new screen reads the rows again and issues fresh controls. No file
 selection, pending confirmation or preview travels with the place.
 
