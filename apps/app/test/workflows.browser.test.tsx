@@ -97,7 +97,7 @@ it('Choose the date range in a launcher Calendar step (spec/app/workflows/builde
     await deviceReceipts(alpha, review).toHaveLength(count + 1);
     expect(review.receipts.at(-1)).toMatchObject({ outcome, operationId: id, ...(outcome === "failed" ? { code: NOT_DISPATCHED } : {}) });
     if (outcome === "applied") await expect.element(trigger).toHaveTextContent(choice);
-    if ((await alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).assistant !== "Bar") await alpha.back();
+    if ((await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.get()))).assistant !== "Bar") await alpha.back();
     await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
   };
   const requests = world.calendar.asked;
