@@ -22,6 +22,7 @@ public final class AlphaClockWidgetProvider extends AppWidgetProvider {
 
     private static final String KEY_ACTIVE_SUMMARY = "clock_active_summary";
     private static final String KEY_ACTIVE_DETAIL = "clock_active_detail";
+    private static final String TIMERS_UNAVAILABLE = "Timers unavailable";
 
     @Override public void onUpdate(Context context, AppWidgetManager manager, int[] appWidgetIds) {
         var views = buildViews(context);
@@ -58,6 +59,16 @@ public final class AlphaClockWidgetProvider extends AppWidgetProvider {
         AlphaWidgetTheme.writeBoundedPref(editor, KEY_ACTIVE_DETAIL, detail, AlphaWidgetTheme.MAX_DETAIL_CHARS);
         editor.apply();
         refreshAll(context);
+    }
+
+    public static void showUnavailable(Context context) {
+        updateSummary(context, TIMERS_UNAVAILABLE, null);
+    }
+
+    public static void retireTimer(Context context) {
+        SharedPreferences cache = context.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
+        String summary = cache.getString(KEY_ACTIVE_SUMMARY, null);
+        updateSummary(context, TIMERS_UNAVAILABLE.equals(summary) ? TIMERS_UNAVAILABLE : null, null);
     }
 
     /** Re-renders all placed instances of {@link AlphaClockWidgetProvider}. */

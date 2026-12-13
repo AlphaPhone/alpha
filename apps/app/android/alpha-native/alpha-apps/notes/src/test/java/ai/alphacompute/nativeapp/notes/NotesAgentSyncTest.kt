@@ -292,6 +292,119 @@ class NotesAgentSyncTest {
         assertNull(NotesJsonCodec.encodeUpdateNoteBody(converted, snapshot, setOf(NoteField.ITEMS)))
     }
 
+    // spec/app/notes/editor.md, "A new note keeps its creation number until it is saved"
+    @Test
+    fun aDeferredDeleteWaitsForTheExactCreateAndSurvivesOnlyAfterConfirmation() = runTest {
+        val row = noteRow("saved-1", "Short lived", "")
+        val sent = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        var state = stateOf(0, "")
+        val probe = FakeNotesBrokerProbe { frame ->
+            val body = when {
+                frame.method == "GET" -> """{"success":true,"data":$state}"""
+                frame.bodyJson.orEmpty().contains("create-note") -> {
+                    sent.complete(Unit)
+                    finish.await()
+                    state = stateOf(1, row)
+                    committed(state, row)
+                }
+                else -> {
+                    assertTrue(frame.bodyJson.orEmpty().contains(""""expectedRevision":1"""))
+                    state = stateOf(2, "", row)
+                    committed(state, row)
+                }
+            }
+            BrokerResponseFrame(frame.callId, 200, body)
+        }
+        val disk = InMemoryNotesPersistence()
+        val store = buildStore(probe, disk)
+        val id = store.createNote(initialTitle = "Short lived", openInEditor = false)
+        val saving = async { store.pushUpsert(id) }
+        sent.await()
+        store.deleteNote(id)
+        assertTrue(store.waitingToDelete(id))
+        assertEquals(id, disk.loadAll().single().id)
+        finish.complete(Unit)
+        assertTrue(saving.await())
+        assertTrue(disk.loadAll().isEmpty())
+        val reopened = buildStore(probe, disk)
+        assertTrue(reopened.syncWithAgent())
+        assertEquals("saved-1", reopened.uiState.value.trashedNotes.single().note.id)
+        assertTrue(reopened.syncWithAgent())
+        assertEquals(1, probe.requests.count { it.bodyJson.orEmpty().contains("delete-note") })
+    }
+
+    // spec/app/notes/editor.md, "More over a saved note stays offered while an edit waits to be saved or a save is on its way, and its Share and Delete wait for the save to land, as v119's did"
+    @Test
+    fun aFailedReplayedOrRetiredCreationDoesNotAuthorizeAnotherDelete() = runTest {
+        for (mode in listOf("lost", "replayed", "retired", "changed")) {
+            val row = noteRow("saved-1", "Mine", "")
+            val sent = CompletableDeferred<Unit>()
+            val finish = CompletableDeferred<Unit>()
+            val probe = FakeNotesBrokerProbe { frame ->
+                if (frame.method == "GET") {
+                    BrokerResponseFrame(frame.callId, 200, """{"success":true,"data":${stateOf(0, "")}}""")
+                } else {
+                    sent.complete(Unit)
+                    finish.await()
+                    val answer = committed(stateOf(1, row), row)
+                    when (mode) {
+                        "lost" -> null
+                        "replayed" -> BrokerResponseFrame(frame.callId, 200, answer.replace("Saved", "Already saved Mine"))
+                        else -> BrokerResponseFrame(frame.callId, 200, answer)
+                    }
+                }
+            }
+            val disk = InMemoryNotesPersistence()
+            val events = mutableListOf<NotesSyncEvent>()
+            val store = buildStore(probe, disk, events)
+            val id = store.createNote(initialTitle = "Mine")
+            val saving = async { store.pushUpsert(id) }
+            sent.await()
+            store.deleteNote(id)
+            if (mode == "retired") store.forgetDeferredDelete()
+            if (mode == "changed") store.updateNoteTitle(id, "My new edit")
+            finish.complete(Unit)
+            saving.await()
+            assertFalse(store.waitingToDelete(id))
+            assertFalse(events.any { it is NotesSyncEvent.Delete })
+            assertEquals(if (mode == "changed") "My new edit" else "Mine", disk.loadAll().single().title)
+            assertEquals(1, probe.requests.count { it.method == "POST" })
+        }
+    }
+
+    // spec/app/notes/trash.md, "Only the owner deletes a note, from the editor, and only when nothing else is being done; deleting moves it to Recently deleted"
+    @Test
+    fun reviewedDeletionNeverAdoptsAChangedRevisionAfterConflictOrRestart() = runTest {
+        for (restart in listOf(false, true)) {
+            var revision = 3
+            val probe = FakeNotesBrokerProbe { frame ->
+                if (frame.method == "GET") {
+                    val row = noteRow("same", if (revision == 3) "Shown" else "Newer edit", "")
+                    BrokerResponseFrame(frame.callId, 200, """{"success":true,"data":${stateOf(revision, row)}}""")
+                } else {
+                    revision = 4
+                    BrokerResponseFrame(frame.callId, 409, "{}")
+                }
+            }
+            val disk = InMemoryNotesPersistence()
+            val store = buildStore(probe, disk)
+            assertTrue(store.syncWithAgent())
+            store.deleteNote("same")
+            val current = if (restart) {
+                revision = 4
+                buildStore(probe, disk).also { it.syncWithAgent() }
+            } else {
+                assertFalse(store.pushDelete("same"))
+                store
+            }
+            assertEquals("Newer edit", current.uiState.value.notes.single().title)
+            assertTrue(current.syncWithAgent())
+            assertEquals(if (restart) 0 else 1, probe.requests.count { it.method == "POST" })
+            assertEquals("Newer edit", disk.loadAll().single().title)
+        }
+    }
+
     @Test
     fun aDelayedCreateCannotResurrectALocallyDeletedNote() = runTest {
         val row = noteRow("saved-1", "Short lived", "")
@@ -531,7 +644,7 @@ class NotesAgentSyncTest {
     }
 
     @Test
-    fun clearingSyncedNoteAndClosingEditorDeletesRemotelyAndFastUndoSkipsStaleDelete() = runTest {
+    fun clearingSyncedNoteIsAnEditAndOnlyExplicitDeleteMovesItToTrashWhileFastUndoSkipsStaleDelete() = runTest {
         var revision = 2
         val remoteNotes = linkedMapOf(
             "synced-clear" to ("Temp" to "Body"),
@@ -546,6 +659,13 @@ class NotesAgentSyncTest {
             when {
                 frame.method == "GET" && frame.path == NotesApiRoutes.STATE ->
                     BrokerResponseFrame(frame.callId, 200, """{"success":true,"data":${snapJson()}}""")
+                frame.method == "POST" && frame.path == NotesApiRoutes.INTERACT && body.contains("\"update-note\"") -> {
+                    assertTrue(body.contains("\"id\":\"synced-clear\""))
+                    assertTrue(body.contains("\"content\":\"Untitled\""))
+                    remoteNotes["synced-clear"] = "Untitled" to ""
+                    revision += 1
+                    BrokerResponseFrame(frame.callId, 200, committed(snapJson(), noteRow("synced-clear", "Untitled", "")))
+                }
                 frame.method == "POST" && frame.path == NotesApiRoutes.INTERACT && body.contains("\"delete-note\"") -> {
                     deleteRequests += 1
                     val id = Regex("\"id\":\"([^\"]+)\"").find(body)!!.groupValues[1]
@@ -565,6 +685,13 @@ class NotesAgentSyncTest {
         store.updateNoteTitle("synced-clear", "")
         store.updateNoteBody("synced-clear", "")
         store.closeEditor()
+        assertTrue(events.none { it is NotesSyncEvent.Delete })
+        assertEquals(NotesSyncEvent.Upsert("synced-clear", immediate = true), events.last())
+        assertTrue(store.pushUpsert("synced-clear"))
+        assertEquals(0, deleteRequests)
+        assertEquals("Untitled" to "", remoteNotes["synced-clear"])
+        assertTrue(store.uiState.value.trashedNotes.isEmpty())
+        store.deleteNote("synced-clear")
         val delEvent = events.last() as NotesSyncEvent.Delete
         assertEquals("synced-clear", delEvent.noteId)
         assertTrue(store.pushDelete(delEvent.noteId))
