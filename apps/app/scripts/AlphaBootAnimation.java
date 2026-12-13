@@ -93,6 +93,7 @@ public final class AlphaBootAnimation {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length != 3) throw new IllegalArgumentException("Usage: AlphaBootAnimation MARK.svg FONT.ttf OUTPUT.zip");
         var mark = emblem(Path.of(args[0]));
         var font = Font.createFont(Font.TRUETYPE_FONT, Path.of(args[1]).toFile()).deriveFont(76f);
         if (font.canDisplayUpTo("Alpha Phone") != -1) throw new IOException("Missing Alpha Phone glyph");

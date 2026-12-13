@@ -13,7 +13,7 @@ import { pixelPolicyImageLimit } from "./pixel-image-policy.ts";
 import { completedPublication, pixelObjectPrefix, pixelOtaAttemptKey, stableOsHosts, stableOsManifest as releaseManifestUrl } from "./pixel-stable.ts";
 import { pixelReleaseMapping, pixelReleaseMappingSha256, pixelSigningSources, type PixelReleaseMapping, type PixelSigningSources } from "./pixel-release-mapping.ts";
 import { nativeDependencies, stageNativeDependencies, verifyNativeDependencies } from "./pixel-native-dependencies.ts";
-import { readSingleApkSignerSha256, stagePixelNativeSuite, verifyPixelNativeApks } from "./pixel-native-suite.ts";
+import { readSingleApkSignerSha256, stagePixelNativeSuite, verifyPixelBootAnimation, verifyPixelNativeApks } from "./pixel-native-suite.ts";
 
 const releaseBucket = "alpha-aosp-lab-20261024-private-apks";
 const qualificationBucket = "alpha-aosp-lab-20261024-pixel-qualification";
@@ -738,7 +738,10 @@ async function build(
   const mapping = pixelReleaseMapping(targetFiles, guest.signingSources);
   if (dependencies) verifyNativeDependencies(targetFiles, dependencies, mapping, environment());
   await verifyPixelInputPackages(targetFiles, productOut);
-  if (nativeStage) verifyPixelNativeApks(guest.root, targetFiles, nativeStage.suiteChecksums, effectiveLauncherSha256, environment());
+  if (nativeStage) {
+    verifyPixelBootAnimation(guest.root, targetFiles, nativeStage.bootAnimationSha256, environment());
+    verifyPixelNativeApks(guest.root, targetFiles, nativeStage.suiteChecksums, effectiveLauncherSha256, environment());
+  }
   const installedSymbols = path.join(productOut, "symbols/recovery/root/system/bin/update_engine_sideload");
   const moduleSymbols = existsSync(installedSymbols) ? [installedSymbols] : globSync(
     path.join(aospRoot, "out/soong/.intermediates/system/update_engine/update_engine_sideload/android_recovery_arm64*/unstripped/update_engine_sideload"),

@@ -80,6 +80,7 @@ export interface PixelNativeSuiteStageResult {
   readonly provisionOobePatch: "applied" | "already-applied" | "skipped";
   readonly provisionPrivappPatch: "applied" | "already-applied" | "skipped";
   readonly wallpaperSha256: string;
+  readonly bootAnimationSha256: string;
   readonly suiteChecksums: string;
   readonly suiteManifestFile: string;
   readonly suiteManifestSha256: string;
@@ -576,6 +577,15 @@ function readThinSuiteApps(repoRoot: string): { readonly active: readonly ThinSu
 export function verifyHeadlessRuntime(root: string, apk: string, abi: "arm64-v8a" | "x86_64"): void {
   const verifier = path.join(root, "apps/app/aosp/native-suite/verify_archived_apks.py");
   execFileSync("python3", [verifier, "--core-only", apk, abi], { stdio: ["ignore", "ignore", "pipe"] });
+}
+
+/** Check the two installed boot sequences against this build's native suite before upload. */
+export function verifyPixelBootAnimation(repoRoot: string, archive: string, digest: string, env: NodeJS.ProcessEnv): void {
+  if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error("Missing staged Pixel boot animation digest");
+  execFileSync("python3", [
+    "-I", "-B", path.join(repoRoot, "apps/app/aosp/native-suite/verify_archived_apks.py"),
+    "--boot-animation", archive, digest,
+  ], { env, stdio: ["ignore", "ignore", "pipe"] });
 }
 
 /** Check each presigned app in place against the independently admitted release checksums. */
@@ -1370,6 +1380,7 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
     skippedThinIds: skippedIds,
     ...patches,
     wallpaperSha256: wallpaper.sha256,
+    bootAnimationSha256,
     suiteChecksums: readFileSync(path.join(options.suiteApksDir, "SHA256SUMS.txt"), "utf8"),
     suiteManifestFile: manifestFile,
     suiteManifestSha256: sha256File(manifestFile),

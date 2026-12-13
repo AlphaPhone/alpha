@@ -25,7 +25,8 @@ and truthful permission text are not relabeled as Alpha-owned services.
 The native Pixel suite stage runs `apps/app/scripts/AlphaBootAnimation.java` with the Android build JDK.
 It draws `packages/design-system/brand/mark.svg` and the bundled Denton display font into a stored ZIP,
 checks the archive, and records its SHA-256 in the suite manifest. The product makefile installs the same
-archive for light and dark boots. Confirm both target files match this digest before device qualification.
+archive for light and dark boots. The native Pixel release checks both copies in the target files against
+this digest before upload. It rejects missing or mismatched files and conflicting animation overrides.
 
 Five explicit overlay packages use unique Alpha identities and a declared priority above
 the retained factory overlays. This avoids the duplicate package names used by factory
