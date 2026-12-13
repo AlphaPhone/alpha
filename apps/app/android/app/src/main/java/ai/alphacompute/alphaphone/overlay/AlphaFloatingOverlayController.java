@@ -758,7 +758,7 @@ public final class AlphaFloatingOverlayController implements
     private LinearLayout leaseBar;
     private LinearLayout leaseActions;
     private TextView leasePromptText;
-    private ScrollView messagesScroll;
+    private TranscriptScroll messagesScroll;
     private LinearLayout messagesList;
     private EditText inputField;
     private ImageButton sendButton;
@@ -2770,7 +2770,6 @@ public final class AlphaFloatingOverlayController implements
             }
             if (activeAssistantEntry == null || activeAssistantEntry.hasReplyText) return;
             renderAssistantProgress(activeAssistantEntry, cleanLabel, safeSteps);
-            scrollToLatestMessage();
         });
     }
 
@@ -2797,7 +2796,6 @@ public final class AlphaFloatingOverlayController implements
                     activeAssistantBubble.setText(formatAssistantMarkdown(accumulatedText, true));
                 }
             }
-            scrollToLatestMessage();
         });
     }
 
@@ -2838,7 +2836,6 @@ public final class AlphaFloatingOverlayController implements
             updateComposerActionButton();
             updateSheetComposerMode();
             updatePillAppearance();
-            scrollToLatestMessage();
         });
     }
 
@@ -2880,7 +2877,6 @@ public final class AlphaFloatingOverlayController implements
             updateComposerActionButton();
             updateSheetComposerMode();
             updatePillAppearance();
-            scrollToLatestMessage();
         });
     }
 
@@ -4967,27 +4963,7 @@ public final class AlphaFloatingOverlayController implements
         card.addView(historyPanel, historyLp);
         sheetHistoryPanel = historyPanel;
 
-        ScrollView scroll = new ScrollView(hostContext) {
-            @Override public boolean onInterceptTouchEvent(MotionEvent ev) {
-                if (ev != null && getParent() != null) {
-                    int action = ev.getActionMasked();
-                    if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
-                        getParent().requestDisallowInterceptTouchEvent(true);
-                    }
-                }
-                return super.onInterceptTouchEvent(ev);
-            }
-
-            @Override public boolean onTouchEvent(MotionEvent ev) {
-                if (ev != null && getParent() != null) {
-                    int action = ev.getActionMasked();
-                    if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
-                        getParent().requestDisallowInterceptTouchEvent(true);
-                    }
-                }
-                return super.onTouchEvent(ev);
-            }
-        };
+        TranscriptScroll scroll = new TranscriptScroll(hostContext);
         scroll.setId(R.id.alpha_overlay_messages);
         scroll.setContentDescription("Ask Alpha messages");
         scroll.setFillViewport(true);
@@ -6098,6 +6074,7 @@ public final class AlphaFloatingOverlayController implements
         messageEntries.clear();
         if (messagesList != null) {
             messagesList.removeAllViews();
+            scrollToLatestMessage();
         }
     }
 
@@ -8624,7 +8601,6 @@ public final class AlphaFloatingOverlayController implements
             entry.actionsBar.setVisibility(View.VISIBLE);
         }
         updateMessageReadAloudUi();
-        scrollToLatestMessage();
     }
 
     private void closeExpandedMessageActions() {
@@ -8837,26 +8813,50 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
-    private void scrollToLatestMessage() {
-        ScrollView scroll = messagesScroll;
-        if (scroll == null) return;
-        scroll.post(() -> {
-            if (messagesScroll != scroll) return;
-            LinearLayout review = screenReviewRow;
-            LinearLayout list = messagesList;
-            boolean reviewIsLatest = review != null
-                && list != null
-                && review.getParent() == list
-                && list.getChildCount() > 0
-                && list.indexOfChild(review) == list.getChildCount() - 1;
-            if (reviewIsLatest && scroll.getHeight() > 0) {
-                int maxScroll = Math.max(0, list.getHeight() - scroll.getHeight());
-                int cardTopTarget = Math.max(0, review.getTop() - dp(8));
-                scroll.scrollTo(0, Math.min(maxScroll, cardTopTarget));
-                return;
+    // spec/app/assistant/chats.md, "The conversation keeps its newest message in view until the owner scrolls up from it"
+    private final class TranscriptScroll extends ScrollView {
+        private int previousEnd;
+        private int drawnY;
+        private int readingY = -1;
+
+        TranscriptScroll(Context context) {
+            super(context);
+        }
+
+        void followLatest() {
+            readingY = -1;
+            drawnY = getScrollY();
+            requestLayout();
+        }
+
+        @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            int prior = getScrollY();
+            if (prior != drawnY) readingY = previousEnd - prior < dp(80) ? -1 : prior;
+            super.onLayout(changed, left, top, right, bottom);
+            if (messagesScroll != this || getHeight() == 0) return;
+            previousEnd = Math.max(0, messagesList.getHeight() - getHeight());
+            if (!isSheetSearchOpen() && sheetHistoryPanel.getVisibility() != VISIBLE && expandedActionsMessageId.isEmpty()) {
+                int target = readingY < 0 ? previousEnd : readingY;
+                if (readingY < 0 && screenReviewRow != null && screenReviewRow.getParent() == messagesList
+                    && messagesList.indexOfChild(screenReviewRow) == messagesList.getChildCount() - 1) {
+                    target = Math.max(0, screenReviewRow.getTop() - dp(8));
+                }
+                scrollTo(0, Math.min(target, previousEnd));
             }
-            scroll.fullScroll(View.FOCUS_DOWN);
-        });
+            drawnY = getScrollY();
+        }
+
+        @Override public boolean dispatchTouchEvent(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (getParent() != null && (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE)) {
+                getParent().requestDisallowInterceptTouchEvent(true);
+            }
+            return super.dispatchTouchEvent(event);
+        }
+    }
+
+    private void scrollToLatestMessage() {
+        if (messagesScroll != null) messagesScroll.followLatest();
     }
 
     private boolean sheetWantsKeyboard;
