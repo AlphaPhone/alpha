@@ -1,3 +1,4 @@
+// spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all"
 import type { DeviceOperation } from "@elizaos/agent";
 import { CONTROL_ACTION_NAME } from "./control.ts";
 import { asRecord } from "./types.ts";

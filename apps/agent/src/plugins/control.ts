@@ -1723,6 +1723,16 @@ const controlReadiness = "External app control requires an owner-approved Phone 
 
 const accessibilityOff = "External app control: unavailable because Alpha's accessibility service is off; the owner can turn it on in Android Settings > Accessibility > Alpha.";
 
+const externalControlTopic = /\b(?:accessibility|phone use|external app|third[- ]party|other app|app control)\b/iu;
+
+function needsExternalControlNote(state: ControlCoordinatorState, message: Parameters<AgentAction["handler"]>[1]): boolean {
+  if (turnControlPackage(message) !== undefined) return true;
+  if (state.foreground.packageName !== "" && state.foreground.targetKind === "AllowedApp") return true;
+  if (state.lease.status === "LeaseActive") return true;
+  const text = typeof message.content.text === "string" ? message.content.text : "";
+  return externalControlTopic.test(text);
+}
+
 function turnControlPackage(message: Parameters<AgentAction["handler"]>[1]): string | undefined {
   if (readTurnContext(message).observation?.sensitive === true) return undefined;
   const metadata = asRecord(message.content.metadata);
@@ -1913,7 +1923,11 @@ export function controlActions(
       };
     },
   };
-  turnNotes.set(action, () => coordinator.snapshot(now()).tier === "TierNone" ? accessibilityOff : controlReadiness);
+  turnNotes.set(action, (_runtime, message) => {
+    const state = coordinator.snapshot(now());
+    if (!needsExternalControlNote(state, message)) return undefined;
+    return state.tier === "TierNone" ? accessibilityOff : controlReadiness;
+  });
   return [action];
 }
 

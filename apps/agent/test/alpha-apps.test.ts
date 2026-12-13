@@ -2086,6 +2086,9 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     });
     expect(accessibilityOff).toMatchObject({ success: false, data: { code: "CONTROL_TIER_UNAVAILABLE" } });
     expect(accessibilityOff?.text).toContain("Settings > Accessibility");
+    expect(turnNotes.get(action)?.(runtime, emptyMessage("Set a 5 minute timer"))).toBeUndefined();
+    expect(turnNotes.get(action)?.(runtime, emptyMessage("How does Phone Use work?"))).toContain("Settings > Accessibility");
+    expect(turnNotes.get(action)?.(runtime, sharedFirefox)).toContain("Settings > Accessibility");
 
     const beforeTier = await callRoute(routes, "POST", "/api/alpha/control/lease", {
       body: { packageName: "org.mozilla.firefox", maxOps: 3, durationMs: 60_000 },
@@ -2707,11 +2710,19 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_SOCKET: sock },
         });
         controller.bindRuntime(runtime);
+        expect(planner).toBeUndefined();
+        const loopbackController = new AlphaLocalLlmController({
+          stateDirectory: dir, launchBackend: "none",
+          environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_URL: "http://127.0.0.1:18080" },
+        });
+        loopbackController.bindRuntime(runtime);
+        expect(planner).toBeDefined();
         let next = 0;
         const ask = async (
           text: string,
           options: {
             readonly hosted?: boolean;
+            readonly cloudProvider?: boolean;
             readonly hostScreen?: string;
             readonly history?: readonly { role: string; content: string }[];
             readonly retryCue?: string;
@@ -2795,7 +2806,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
                 ],
               };
               await planner.handler(runtime, {
-                phase: "pre_model", requestedModelType: "TEXT_LARGE", resolvedModelKey: "TEXT_LARGE", provider: "eliza-cloud",
+                phase: "pre_model", requestedModelType: "TEXT_LARGE", resolvedModelKey: "TEXT_LARGE",
+                provider: options.cloudProvider ? "eliza-cloud" : "alpha-local-llm",
                 roomId: options.otherRoom ? stringToUuid("different-room") : roomId, params,
               });
               return params;
@@ -3169,6 +3181,11 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const contactSystem = "You are Alpha. " + "x".repeat(400) + "\n\nContact references beginning __ELIZA_CONTACT_ must stay opaque.";
         const keptContactSystem = await ask(cityQuestion, { ...picker, system: contactSystem, maxTokens: 4096 });
         expect((keptContactSystem as { system?: string }).system).toBe(contactSystem);
+        const cloudSystem = "You are Alpha. " + "x".repeat(4000);
+        const cloudRead = await ask(cityQuestion, { ...picker, cloudProvider: true, system: cloudSystem, maxTokens: 4096 });
+        expect(cloudRead).toMatchObject({ toolChoice: "auto", tools: [proposalTool], system: cloudSystem, maxTokens: 4096 });
+        const cloudCommand = await ask(typeCity, { ...city, hosted: true, cloudProvider: true, system: cloudSystem, maxTokens: 4096 });
+        expect(cloudCommand).toMatchObject({ toolChoice: "auto", tools: [proposalTool], system: cloudSystem, maxTokens: 4096 });
         const homeWithSheet = {
           view: "home", hosted: true, renderer: true,
           displayed: [{ role: "button", label: "Phone, 4 waiting", disabled: true },

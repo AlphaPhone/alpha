@@ -26,9 +26,7 @@ import {
 } from "./local-compactor.ts";
 import {
   completeExactScreenTool,
-  createExactScreenTurnTracker,
   type ExactScreenCall,
-  exactScreenOwnerFacts,
   exactScreenTool,
   liveDeviceTurn,
   localScreenRead,
@@ -487,7 +485,6 @@ export class AlphaLocalLlmController {
   private readonly socketPath: string | undefined;
   private readonly loopbackUrl: string | undefined;
   private readonly exactScreenCalls = new WeakMap<DeviceTurn, ExactScreenCall>();
-  private readonly exactScreenTurns = createExactScreenTurnTracker();
   private selection = 0;
   private currentMode: LocalAiMode;
   private selectedRevision = 0;
@@ -549,19 +546,21 @@ export class AlphaLocalLlmController {
     return this.socketPath !== undefined || this.loopbackUrl !== undefined;
   }
 
-  /** Binds the resident runtime so LLM mode switches hot-update {@code ELIZA_BRAIN_PROVIDER} without restarting Node. */
+  /** Binds the resident runtime so LLM mode switches hot-update ELIZA_BRAIN_PROVIDER without restarting Node. */
   bindRuntime(runtime: unknown): void {
     this.boundRuntime = runtime as RegisterableRuntime | undefined;
-    this.boundRuntime?.registerPipelineHook?.({
-      id: "alpha-screen-controls",
-      phase: "pre_model",
-      mutatesPrimary: true,
-      handler: async (agent, context) => {
-        if (context.phase !== "pre_model" || context.requestedModelType !== "TEXT_LARGE"
-          || (context.provider === localTextProvider && this.socketPath !== undefined)) return;
-        await planScreenTurn(agent, asRecord(context.params), context.roomId);
-      },
-    });
+    if (this.loopbackUrl !== undefined) {
+      this.boundRuntime?.registerPipelineHook?.({
+        id: "alpha-screen-controls",
+        phase: "pre_model",
+        mutatesPrimary: true,
+        handler: async (agent, context) => {
+          if (context.phase !== "pre_model" || context.requestedModelType !== "TEXT_LARGE"
+            || context.provider !== localTextProvider) return;
+          await planScreenTurn(agent, asRecord(context.params), context.roomId);
+        },
+      });
+    }
     this.syncBrainProvider();
   }
 
@@ -726,13 +725,12 @@ export class AlphaLocalLlmController {
     const allowedToolNames = new Set(tools.map((tool) => tool.function.name));
 
     const rawResult = this.socketPath !== undefined
-      ? exactScreenOwnerFacts(params, this.exactScreenTurns)
-        ?? await completeExactScreenTool(params, runtime, this.exactScreenCalls)
-        ?? await localScreenRead(params, runtime, this.exactScreenTurns, (prompt) =>
+      ? await completeExactScreenTool(params, runtime, this.exactScreenCalls)
+        ?? await localScreenRead(params, runtime, (prompt) =>
           this.generateOverUds(runtime, [{ role: "user", content: prompt }], [], new Set(), {
             signal: params.signal, maxTokens: Math.min(params.maxTokens ?? SCREEN_SELECTION_TOKENS, SCREEN_SELECTION_TOKENS), temperature: 0,
           }, "screen-facts"))
-        ?? await exactScreenTool(params, availableTools, runtime, this.exactScreenCalls, this.exactScreenTurns)
+        ?? await exactScreenTool(params, availableTools, runtime, this.exactScreenCalls)
         ?? await this.generateOverUds(runtime, messages, tools, allowedToolNames, params)
       : this.loopbackUrl !== undefined
         ? await this.generateOverLoopbackHttp(messages, tools, allowedToolNames, params)

@@ -122,6 +122,7 @@ describe("Build the pack only from the pinned eliza", () => {
     const { actions, plugins } = policy()
     const host = hostFile()
     expect(host.privacy).toEqual({ secretSwap: true, piiSwap: true })
+    expect(host.retention).toEqual({ days: 7, maxRowsPerRoom: 500, intervalMinutes: 60 })
     expect({ plugins: [...built.plugins].sort(), productPlugin: built.productPlugin, localInference: built.localInference, worker: /^[a-f0-9]{64}$/.test(built.workflowWorkerSha256 ?? "") })
       .toEqual({ plugins: [...packedPlugins].sort(), productPlugin: productPluginName, localInference: true, worker: true })
     const listedRoutes = listed()
