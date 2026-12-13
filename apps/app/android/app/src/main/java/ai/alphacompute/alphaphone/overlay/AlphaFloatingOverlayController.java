@@ -6561,6 +6561,18 @@ public final class AlphaFloatingOverlayController implements
             activeTurnDraft != null || chatClient.isVoiceActivityActive();
     }
 
+    static AlphaHeadlessDeviceActionClient idleControls() {
+        var controller = instance;
+        if (controller == null || Looper.myLooper() != Looper.getMainLooper() || controller.resetBusy()
+            || (controller.mode != Mode.PILL && controller.mode != Mode.HIDDEN)
+            || (controller.resetTicket != null && SystemClock.elapsedRealtime() < controller.resetTicket.expires())
+            || controller.approvingLease || controller.pendingLease != null || controller.pendingScreenReview != null
+            || controller.pendingStandaloneReview != null
+            || !controller.queuedStandaloneReviews.isEmpty()
+            || controller.setupHidden || controller.isDeviceLocked()) return null;
+        return controller.deviceActionClient();
+    }
+
     Bundle resetFromSettings(boolean confirm, String token) {
         if (Looper.myLooper() != Looper.getMainLooper() || !BuildConfig.ALPHA_CORE_HEADLESS) {
             return AlphaOverlayReset.result("unavailable");

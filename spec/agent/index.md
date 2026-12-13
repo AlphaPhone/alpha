@@ -1940,7 +1940,14 @@ A phone turn may prepare and decide its current Drive offer, using a
 request of at most 1,024 bytes. A page cannot request an offer or
 approve one. The host must carry exactly this inventory.
 
+Only the native channel may post an owner-confirmed change to the
+registered phone actions. The route accepts a single request of at most
+1,024 bytes. It is absent from the page table. The host still checks the
+current enrollment and the permissions the owner reviewed.
+
 ```quint
+pure val nativeActionUpgrade = "/api/client-devices/upgrade"
+pure val nativeActionUpgradeLimit = 1024
 pure val nativeDriveReview = "/api/alpha-runtime/drive-review"
 pure val nativeDriveReviewLimit = 1024
 pure val nativeRoutes: List[Route] = List(
@@ -1957,6 +1964,7 @@ pure val nativeRoutes: List[Route] = List(
   { method: Post, path: nativeControlInterrupt, stream: false },
   { method: Post, path: nativeControlNamed, stream: false },
   { method: Post, path: nativeDriveReview, stream: false },
+  { method: Post, path: nativeActionUpgrade, stream: false },
   { method: Post, path: nativeMessagesReviewPrepare, stream: false },
   { method: Post, path: nativeMessagesReview, stream: false },
 )
