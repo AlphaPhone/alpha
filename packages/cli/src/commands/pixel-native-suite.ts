@@ -57,6 +57,7 @@ export interface PixelNativeSuiteStageOptions {
   readonly repoRoot: string;
   readonly stagedDir: string;
   readonly suiteApksDir: string;
+  readonly purpose?: "release" | "qualification";
   readonly aospRoot?: string;
   readonly aapt: string;
   readonly apksigner: string;
@@ -406,13 +407,21 @@ export function readSingleApkSignerSha256(apkFile: string, apksignerPath: string
   return digest;
 }
 
-function requestedSuiteVersion(suiteDir: string): string | undefined {
-  const file = path.join(suiteDir, "build-manifest.json");
-  if (!existsSync(file)) return undefined;
-  const code = readJsonRecord(file, "suite build manifest").requestedVersionCode;
-  if (code === undefined || code === "") return undefined;
+function suiteVersion(options: PixelNativeSuiteStageOptions): string | undefined {
+  const file = path.join(options.suiteApksDir, "build-manifest.json");
+  const release = options.purpose === "release";
+  if (!existsSync(file)) {
+    if (release) throw new Error("Missing suite build manifest for Pixel release");
+    return undefined;
+  }
+  const { requestedVersionCode, resolvedVersion } = readJsonRecord(file, "suite build manifest");
+  const code = release ? resolvedVersion : requestedVersionCode;
+  if (!release && (code === undefined || code === "")) return undefined;
   if (typeof code !== "string" || !/^[1-9][0-9]{0,9}$/.test(code) || Number(code) > 2_100_000_000) {
-    throw new Error("Invalid requestedVersionCode in suite build manifest");
+    throw new Error(release ? "Invalid resolvedVersion in suite build manifest" : "Invalid requestedVersionCode in suite build manifest");
+  }
+  if (release && requestedVersionCode !== "" && requestedVersionCode !== code) {
+    throw new Error("Requested and resolved suite versions disagree");
   }
   return code;
 }
@@ -1290,7 +1299,7 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
       throw new Error(`Suite APK ${name} signer ${cert} does not match release-signer.json ${signerSha256}`);
     }
   }
-  const requested = requestedSuiteVersion(options.suiteApksDir);
+  const requested = suiteVersion(options);
   verifySuiteIdentity(headlessCoreApk, CORE_PACKAGE, requested, options.aapt);
   for (const { entry, filename } of nativeSources) {
     verifySuiteIdentity(path.join(options.suiteApksDir, filename), entry.applicationId, requested, options.aapt);

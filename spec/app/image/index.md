@@ -129,6 +129,12 @@ job checks the build against the original suite before starting. Publication
 checks that both jobs agree on the staged manifest and the admitted checksum
 list. A missing, relocated, repeated or changed app stops the release.
 
+Before replacing the launcher for a release, staging checks the package
+identity and resolved version code of Core and every native app against
+the admitted suite. A defaulted version still has a resolved code. A
+separately requested code must agree with it. Missing or inconsistent
+release metadata leaves the original launcher in place.
+
 ```quint
 pure def suiteMemberIntact(copies: int, correctPath: bool, matchesUnsigned: bool, matchesSigned: bool): bool =
   copies == 1 and correctPath and matchesUnsigned and matchesSigned
