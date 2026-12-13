@@ -677,7 +677,7 @@ lemma recordingEnded_ensures(s: Camera, ok: bool, video: int, now: int, by_: app
     assert !app__camera__recording_recording(ended) && !ended.stage.Running?
       && app__camera__recording_alwaysWithinLimits(ended) && app__camera__recording_alwaysSavedIsWhole(ended) by {
       reveal inv, canRecordingEnded, alwaysRecordingHoldsThePreview,
-        app__camera__recording_canEnded, app__camera__recording_ended,
+        app__camera__recording_canEnded, app__camera__recording_ended, app__camera__recording_needsCheck,
         app__camera__recording_recording, app__camera__recording_opening,
         app__camera__recording_alwaysWithinLimits, app__camera__recording_alwaysSavedIsWhole;
     }

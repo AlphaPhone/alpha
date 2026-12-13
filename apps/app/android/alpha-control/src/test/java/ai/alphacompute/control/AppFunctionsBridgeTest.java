@@ -49,8 +49,8 @@ public final class AppFunctionsBridgeTest {
         }
 
         @Override
-        public Boolean checkFunctionEnabled(String targetPackage, String functionId) {
-            return enabledOverrides.get(targetPackage + "/" + functionId);
+        public CompletableFuture<Boolean> checkFunctionEnabledAsync(String targetPackage, String functionId) {
+            return CompletableFuture.completedFuture(enabledOverrides.get(targetPackage + "/" + functionId));
         }
 
         @Override
@@ -147,6 +147,17 @@ public final class AppFunctionsBridgeTest {
         backend.enabledOverrides.put("org.mozilla.firefox/tab", false);
         AppFunctionsBridge.DiscoveryOutcome disabled = bridge.discover("");
         check(disabled.ok && disabled.functions.isEmpty(), "confirmed disabled actions produce an empty read");
+        for (int i = 1; i <= 32; i++) {
+            String id = "tab" + i;
+            backend.docs.add(Map.of("packageName", "org.mozilla.firefox", "functionId", id));
+            backend.enabledOverrides.put("org.mozilla.firefox/" + id, i == 32);
+        }
+        AppFunctionsBridge.DiscoveryOutcome truncated = bridge.discover("");
+        check(!truncated.ok && truncated.functions.isEmpty(), "unchecked actions cannot confirm an empty search");
+        backend.enabledOverrides.put("org.mozilla.firefox/tab", true);
+        AppFunctionsBridge.DiscoveryOutcome partial = bridge.discover("");
+        check(partial.ok && partial.functions.size() == 1 && "tab".equals(partial.functions.get(0).functionId),
+            "only a confirmed action can be offered from a limited search");
     }
 
     @Test
@@ -185,6 +196,45 @@ public final class AppFunctionsBridgeTest {
             CompletableFuture.completedFuture(ready), 0L, session -> closes.incrementAndGet()
         );
         check(owned == ready && closes.get() == 1, "an on-time session remains owned by the caller");
+    }
+
+    @Test
+    public void executionRequiresFreshConfirmationEvenAfterDiscovery() {
+        FakeBackend backend = new FakeBackend();
+        String pkg = "org.mozilla.firefox";
+        String fn = "browser.openTab";
+        backend.docs.add(Map.of("packageName", pkg, "functionId", fn));
+        backend.enabledOverrides.put(pkg + "/" + fn, true);
+        AppFunctionsBridge bridge = new AppFunctionsBridge(backend, 250L);
+        check(bridge.discover(pkg).functions.size() == 1, "discovery confirmed the action");
+        backend.enabledOverrides.clear();
+        check("APP_FUNCTIONS_FAILED".equals(bridge.execute(pkg, fn, new JSONObject()).refusalCode),
+            "an unknown live status cannot authorize a previously discovered action");
+        check(backend.lastExecutedPackage == null, "no dispatch without fresh confirmation");
+    }
+
+    @Test
+    public void timedOutOrInterruptedChecksNeverDispatchOnLateConfirmation() {
+        CompletableFuture<Boolean> late = new CompletableFuture<>();
+        FakeBackend backend = new FakeBackend() {
+            @Override
+            public CompletableFuture<Boolean> checkFunctionEnabledAsync(String pkg, String id) {
+                return late;
+            }
+        };
+        AppFunctionsBridge bridge = new AppFunctionsBridge(backend, 250L);
+        check("APP_FUNCTIONS_FAILED".equals(bridge.execute("org.mozilla.firefox", "tab", new JSONObject()).refusalCode),
+            "confirmation must arrive before the deadline");
+        Thread.currentThread().interrupt();
+        try {
+            check("APP_FUNCTION_CANCELLED".equals(bridge.execute("org.mozilla.firefox", "tab", new JSONObject()).refusalCode),
+                "a stopped worker cannot dispatch");
+            check(Thread.currentThread().isInterrupted(), "preserve interrupt status");
+        } finally {
+            Thread.interrupted();
+        }
+        late.complete(true);
+        check(backend.lastExecutedPackage == null, "no late dispatch");
     }
 
     @Test
@@ -286,6 +336,7 @@ public final class AppFunctionsBridgeTest {
 
         FakeBackend backend = new FakeBackend();
         backend.apiLevel = 36;
+        backend.enabledOverrides.put("org.mozilla.firefox/browser.openTab", true);
         backend.nextOutcome = AppFunctionsBridge.ExecutionOutcome.success(
             new JSONObject(Map.of("ok", true, "tabId", "t-99"))
         );

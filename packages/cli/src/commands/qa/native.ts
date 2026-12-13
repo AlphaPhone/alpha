@@ -1122,7 +1122,7 @@ function readFolders(prompt: string, ready: Matches) {
 }
 
 const pausedTestClip = (elapsed?: string): Matches => ({ has, labels }) => has("AlphaSeekLab5594.mp4")
-  && has("Play") && !has("Pause") && has("Close photo") && has("Video position") && has("0:12")
+  && has("Play") && !has("Pause") && has("Close video") && has("Video position") && has("0:12")
   && labels.filter((label) => /^0:\d\d$/u.test(label)).length === 2 && (elapsed === undefined || has(elapsed));
 const contactLabels = ["Name", "Phone", "Second phone (optional)", "Email", "Company", "Job title", "Address", "Notes"] as const;
 
@@ -1503,6 +1503,12 @@ function draftJourney(open: keyof typeof draftEditors, initial: Matches, form: r
 
 const assistantChat: Matches = ({ has, field }) => has("Threads") && has("Runtime status") && has("Talk")
   && !has("Close threads") && !has("Close runtime status") && (field?.text === "" || field?.text === "Message Alpha");
+const assistantActions: Matches = ({ has }) => has("Actions") && has("Search chat");
+const assistantSearch = (query: string): Matches => ({ has, fields }) =>
+  has("Close search") && has("Talk") && !has("Send") && fields.length === 2
+  && fields.every(({ attrs }) => attrs.includes('enabled="true"') && attrs.includes('focused="false"'))
+  && fields.some(({ description, text }) => description === "Search messages" && text === query)
+  && fields.some(({ description, text }) => description === "Message Alpha" && text === "");
 const manualPrompt = (text: string): Matches => ({ has, field, buttonEnabled }) =>
   field?.description === "Voice prompt" && field.text === text && field.attrs.includes('enabled="true"')
   && field.attrs.includes('focused="false"')
@@ -1732,6 +1738,20 @@ export const liveJourneys: readonly LiveJourney[] = [
         reply: /^Filled Voice prompt in the Assistant app\.$/u, after: manualPrompt("Orchid") },
       { prompt: "What controls are visible", after: manualPrompt("Orchid"),
         reply: /^The Assistant app is showing Voice input\. Visible controls include Voice prompt\.$/u },
+    ],
+  },
+  {
+    id: "live-assistant-search", app: "Assistant", criterion: "Ask Alpha opens Actions, searches only the app's chat and returns with the composer unchanged",
+    initial: assistantChat,
+    steps: [
+      { prompt: "Press Attach in the Assistant app", reply: /^Done\.$/u, after: assistantActions },
+      { prompt: "Which panel is open", reply: /^The Assistant app is showing Actions\. Visible controls include Search chat\.$/u, after: assistantActions },
+      { prompt: "Press Search chat in the Assistant app", reply: /^Done\.$/u, after: assistantSearch("") },
+      { prompt: "Please fill Search messages in the Assistant app with Orchid", privateDraft: "Orchid",
+        reply: /^Filled Search messages in the Assistant app\.$/u, after: assistantSearch("Orchid") },
+      { prompt: "What controls are visible", after: assistantSearch("Orchid"),
+        reply: /^The Assistant app is showing Search chat\. Visible controls include (?:Search messages, Close search|Close search, Search messages)\.$/u },
+      { prompt: "Press Close search in the Assistant app", reply: /^Done\.$/u, after: assistantChat },
     ],
   },
   {
@@ -1992,11 +2012,11 @@ export const liveJourneys: readonly LiveJourney[] = [
     criterion: "Ask Alpha names the controls without the filename, seeks the same paused clip twice and closes the viewer",
     steps: [
       { prompt: "What controls are visible", after: pausedTestClip(),
-        reply: /^Photo viewer\s+Visible controls include (?=.*Video position)(?=.*Play)(?![\s\S]*(?:AlphaSeekLab|0:\d\d|content:\/\/|Pause))/iu },
+        reply: /^Video viewer\s+Visible controls include (?=.*Close video)(?=.*Video position)(?=.*Play)(?![\s\S]*(?:AlphaSeekLab|0:\d\d|content:\/\/|Pause))/iu },
       { prompt: "Fill Video position with 8.2", after: pausedTestClip("0:08"), reply: /^Done\.$/u },
       { prompt: "Fill Video position with 1.2", after: pausedTestClip("0:01"), reply: /^Done\.$/u },
-      { prompt: "Press Close photo", reply: /^Done\.$/u,
-        after: ({ has }) => has("Library") && has("AlphaSeekLab5594.mp4") && !has("Video position") && !has("Close photo") },
+      { prompt: "Press Close video", reply: /^Done\.$/u,
+        after: ({ has }) => has("Library") && has("AlphaSeekLab5594.mp4") && !has("Video position") && !has("Close video") },
     ],
   },
   {

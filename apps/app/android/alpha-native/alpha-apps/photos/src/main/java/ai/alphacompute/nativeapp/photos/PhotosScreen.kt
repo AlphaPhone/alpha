@@ -5,7 +5,6 @@ import ai.alphacompute.nativeapp.common.screen.showsItem
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.graphics.Bitmap
 import android.media.MediaPlayer
-import android.net.Uri
 import android.widget.VideoView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -71,7 +70,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -124,6 +122,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -260,7 +259,8 @@ fun PhotosScreen(
         key(activeViewer) {
             PhotoViewerScreen(
                 item = activeViewer,
-                allVisible = uiState.visibleItems,
+                libraryItem = uiState.libraryViewerItem === activeViewer,
+                allVisible = if (uiState.libraryViewerItem === activeViewer) uiState.visibleItems else emptyList(),
                 thumbnailCache = thumbnailCache,
                 isInfoOpen = uiState.isInfoSheetOpen,
                 exif = uiState.activeExif,
@@ -1129,6 +1129,7 @@ private fun AlbumTile(
 @Composable
 private fun PhotoViewerScreen(
     item: PhotoItem,
+    libraryItem: Boolean,
     allVisible: List<PhotoItem>,
     thumbnailCache: PhotoThumbnailCache,
     isInfoOpen: Boolean,
@@ -1316,10 +1317,10 @@ private fun PhotoViewerScreen(
                         .padding(horizontal = 6.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onClose, modifier = if (chromeVisible) Modifier.photoButton(PHOTOS_CLOSE_VIEWER_LABEL) else Modifier) {
+                    IconButton(onClick = onClose, modifier = if (chromeVisible) Modifier.photoButton(item.closeLabel) else Modifier) {
                         Icon(
                             imageVector = Icons.Rounded.ChevronLeft,
-                            contentDescription = PHOTOS_CLOSE_VIEWER_LABEL,
+                            contentDescription = item.closeLabel,
                             tint = ViewerForeground,
                             modifier = Modifier.size(28.dp),
                         )
@@ -1350,21 +1351,21 @@ private fun PhotoViewerScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    IconButton(
+                    if (libraryItem) IconButton(
                         onClick = onOpenInfo,
                         enabled = decoded,
-                        modifier = if (chromeVisible && decoded) Modifier.photoButton(PHOTOS_INFO_LABEL) else Modifier,
+                        modifier = if (chromeVisible && decoded) Modifier.photoButton(item.infoLabel) else Modifier,
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Info,
-                            contentDescription = PHOTOS_INFO_LABEL,
+                            contentDescription = item.infoLabel,
                             tint = ViewerForeground,
                             modifier = Modifier.size(22.dp),
                         )
                     }
                 }
 
-                if (decoded) Row(
+                if (libraryItem && decoded) Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
@@ -1606,7 +1607,7 @@ private fun NativeVideoPlayer(
                         positionMs = durationMs
                     }
                     videoViewRef = this
-                    setVideoURI(Uri.parse(uriString))
+                    setVideoURI(uriString.toUri())
                 }
             },
             modifier = Modifier
@@ -1752,8 +1753,8 @@ private fun PhotoInfoSheetContent(
                 color = ViewerForeground,
                 modifier = Modifier.weight(1f),
             )
-            IconButton(onClick = onClose, modifier = Modifier.photoButton(PHOTOS_CLOSE_INFO_LABEL)) {
-                Icon(Icons.Rounded.Close, contentDescription = PHOTOS_CLOSE_INFO_LABEL)
+            IconButton(onClick = onClose, modifier = Modifier.photoButton(item.closeInfoLabel)) {
+                Icon(Icons.Rounded.Close, contentDescription = item.closeInfoLabel)
             }
         }
         HorizontalDivider(color = ViewerDividerDark)

@@ -17,6 +17,8 @@ import android.os.StatFs
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
+import androidx.core.graphics.createBitmap
+import androidx.core.net.toUri
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -170,7 +172,7 @@ object AndroidFilesRepository {
     fun shareableUri(context: Context, entry: FileEntry): Uri? {
         val rawUri = entry.uriString?.takeIf { it.isNotBlank() }
         if (rawUri != null && rawUri.startsWith("content://", ignoreCase = true)) {
-            return runCatching { Uri.parse(rawUri) }.getOrNull()
+            return runCatching { rawUri.toUri() }.getOrNull()
         }
         val filePath = entry.path?.takeIf { it.isNotBlank() } ?: return null
         val file = File(filePath)
@@ -280,7 +282,7 @@ object AndroidFilesRepository {
                     val safeIndex = requestedPage.coerceIn(0, count - 1)
                     renderer.openPage(safeIndex).use { page ->
                         val (renderW, renderH) = pdfPreviewSize(page.width, page.height, maxWidthPx)
-                        val bitmap = Bitmap.createBitmap(renderW, renderH, Bitmap.Config.ARGB_8888)
+                        val bitmap = createBitmap(renderW, renderH)
                         bitmap.eraseColor(Color.WHITE)
                         page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                         PdfRenderedPage(bitmap = bitmap, pageIndex = safeIndex, pageCount = count)
@@ -330,7 +332,7 @@ object AndroidFilesRepository {
                 val values = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, cleanName)
                 }
-                context.contentResolver.update(Uri.parse(uriStr), values, null, null) > 0
+                context.contentResolver.update(uriStr.toUri(), values, null, null) > 0
             }.getOrDefault(false)
             if (ok) {
                 val mime = FilesOrganizer.inferMimeType(cleanName, entry.mimeType)
@@ -616,7 +618,7 @@ object AndroidFilesRepository {
 
     private fun openInputStream(context: Context, entry: FileEntry) =
         entry.uriString?.takeIf { it.startsWith("content://", ignoreCase = true) }?.let { raw ->
-            runCatching { context.contentResolver.openInputStream(Uri.parse(raw)) }.getOrNull()
+            runCatching { context.contentResolver.openInputStream(raw.toUri()) }.getOrNull()
         } ?: entry.path?.let { path ->
             val file = File(path)
             if (file.isFile && file.canRead()) runCatching { file.inputStream() }.getOrNull() else null
@@ -624,7 +626,7 @@ object AndroidFilesRepository {
 
     private fun openReadOnlyPfd(context: Context, entry: FileEntry): ParcelFileDescriptor? =
         entry.uriString?.takeIf { it.startsWith("content://", ignoreCase = true) }?.let { raw ->
-            runCatching { context.contentResolver.openFileDescriptor(Uri.parse(raw), "r") }.getOrNull()
+            runCatching { context.contentResolver.openFileDescriptor(raw.toUri(), "r") }.getOrNull()
         } ?: entry.path?.let { path ->
             val file = File(path)
             if (file.isFile && file.canRead()) {

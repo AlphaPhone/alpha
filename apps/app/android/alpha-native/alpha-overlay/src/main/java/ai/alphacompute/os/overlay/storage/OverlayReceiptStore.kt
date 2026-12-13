@@ -7,6 +7,7 @@ import ai.alphacompute.os.overlay.model.AntiSlopPolicy
 import ai.alphacompute.os.overlay.model.AssistToolReceipt
 import ai.alphacompute.os.overlay.model.AssistTurn
 import ai.alphacompute.os.overlay.model.ControlLadderTier
+import androidx.core.content.edit
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -24,11 +25,11 @@ class SharedPreferencesOverlayStore(
     override fun getString(key: String): String? = preferences.getString(key, null)
 
     override fun putString(key: String, value: String) {
-        preferences.edit().putString(key, value).apply()
+        preferences.edit { this.putString(key, value) }
     }
 
     override fun remove(key: String) {
-        preferences.edit().remove(key).apply()
+        preferences.edit { this.remove(key) }
     }
 }
 

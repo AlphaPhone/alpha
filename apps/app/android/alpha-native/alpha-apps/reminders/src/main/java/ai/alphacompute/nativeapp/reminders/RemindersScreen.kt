@@ -12,7 +12,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,10 +32,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -1412,8 +1415,8 @@ private fun OgToggleChip(
     label: String,
     selected: Boolean,
     palette: OgRemindersPalette,
-    containerColor: Color = palette.secondary,
     modifier: Modifier = Modifier,
+    containerColor: Color = palette.secondary,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -1421,14 +1424,17 @@ private fun OgToggleChip(
         color = if (selected) palette.alphaBlue else containerColor,
         modifier = modifier
             .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick),
+            .selectable(selected = selected, role = Role.Button, onClick = onClick),
     ) {
         Text(
             text = label,
             color = if (selected) palette.onAlphaBlue else palette.foreground,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+            modifier = Modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .wrapContentSize()
+                .padding(horizontal = 14.dp, vertical = 7.dp),
         )
     }
 }
@@ -1467,9 +1473,9 @@ private fun OgReminderRow(
     ) {
         Box(
             modifier = Modifier
-                .size(44.dp)
+                .size(48.dp)
                 .clip(CircleShape)
-                .clickable(role = Role.Checkbox, onClick = onToggleComplete)
+                .toggleable(value = item.completed, role = Role.Checkbox) { onToggleComplete() }
                 .semantics {
                     contentDescription = if (item.completed) "Reopen ${item.title}" else "Complete ${item.title}"
                 },
@@ -1627,7 +1633,8 @@ private fun OgReminderRow(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable(role = Role.Checkbox) { onToggleSubtask(sub.id) }
+                                .toggleable(value = sub.done, role = Role.Checkbox) { onToggleSubtask(sub.id) }
+                                .defaultMinSize(minHeight = 48.dp)
                                 .padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1887,7 +1894,8 @@ private fun ReminderEditorFullPage(
                     .weight(1f)
                     .onGloballyPositioned(onViewportPlaced)
                     .verticalScroll(rememberScrollState())
-                    .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = DockClearanceBottom),
+                    .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = DockClearanceBottom)
+                    .selectableGroup(),
             ) {
                 OgListGroup(palette = palette) {
                     val choices = if (subPage == ReminderEditorPage.LIST) {
@@ -2345,7 +2353,7 @@ private fun OgSwitchRow(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 58.dp)
             .onRemindersControlPlaced(title, onControlPlaced)
-            .clickable(role = Role.Switch) { onCheckedChange(!checked) }
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
             .padding(start = 18.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2364,20 +2372,12 @@ private fun OgSwitchRow(
                 )
             }
         }
-        OgPillSwitch(
-            checked = checked,
-            palette = palette,
-            onCheckedChange = onCheckedChange,
-        )
+        OgPillSwitch(checked = checked, palette = palette)
     }
 }
 
 @Composable
-private fun OgPillSwitch(
-    checked: Boolean,
-    palette: OgRemindersPalette,
-    onCheckedChange: (Boolean) -> Unit,
-) {
+private fun OgPillSwitch(checked: Boolean, palette: OgRemindersPalette) {
     val trackColor by animateColorAsState(
         targetValue = if (checked) palette.alphaBlue else palette.accentSurface,
         label = "ogSwitchTrack",
@@ -2391,11 +2391,6 @@ private fun OgPillSwitch(
             .size(width = 52.dp, height = 32.dp)
             .clip(CircleShape)
             .background(trackColor)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                role = Role.Switch,
-            ) { onCheckedChange(!checked) }
             .padding(3.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -2463,7 +2458,7 @@ private fun ChoiceOptionRow(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 58.dp)
-            .clickable(role = Role.RadioButton, onClick = onClick)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2476,7 +2471,7 @@ private fun ChoiceOptionRow(
         if (selected) {
             Icon(
                 imageVector = Icons.Rounded.Check,
-                contentDescription = "Selected",
+                contentDescription = null,
                 tint = palette.alphaBlue,
                 modifier = Modifier.size(20.dp),
             )
@@ -2602,6 +2597,7 @@ private fun OgListEditorDialog(
                         fontWeight = FontWeight.Medium,
                     )
                     FlowRow(
+                        modifier = Modifier.selectableGroup(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -2619,7 +2615,9 @@ private fun OgListEditorDialog(
                                             Modifier
                                         },
                                     )
-                                    .clickable(role = Role.RadioButton) { onUpdate { it.copy(color = swatch) } }
+                                    .selectable(selected = selected, role = Role.RadioButton) {
+                                        onUpdate { it.copy(color = swatch) }
+                                    }
                                     .semantics { contentDescription = listColorLabel(swatch) },
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -2641,7 +2639,10 @@ private fun OgListEditorDialog(
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        modifier = Modifier.selectableGroup(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         for (rowIndex in OG_LIST_ICONS.indices step 4) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -2655,7 +2656,9 @@ private fun OgListEditorDialog(
                                             .weight(1f)
                                             .height(44.dp)
                                             .clip(CircleShape)
-                                            .clickable(role = Role.RadioButton) { onUpdate { it.copy(icon = choice) } }
+                                            .selectable(selected = selected, role = Role.RadioButton) {
+                                                onUpdate { it.copy(icon = choice) }
+                                            }
                                             .semantics { contentDescription = listIconLabel(choice) },
                                         shape = CircleShape,
                                         color = if (selected) palette.alphaBlue else palette.secondary,

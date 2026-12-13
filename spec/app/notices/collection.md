@@ -195,7 +195,14 @@ shares no title, route or message body with Settings. A missing or
 ambiguous decision withholds the digest. Changing the preference clears
 the displayed results and invalidates any lookup still in flight.
 Verification codes, including grouped digits, and private device-linking
-addresses stay out of message previews and suggestions.
+addresses stay out of message previews and suggestions. A code can mix
+letters and digits, even when the verification label and the code appear
+on different lines. An ordinary tracking reference or discount code
+alone does not identify a verification request. Standalone Signal, Slack
+and Telegram apply the same protection before offering screen controls
+for an open conversation or sharing its context. A matching participant
+name or message prevents the phone from sending a reply suggestion
+request to the agent.
 
 Settings edits the latest exclusions, including any saved in another
 window. Only the named app changes. A switch can change its app's

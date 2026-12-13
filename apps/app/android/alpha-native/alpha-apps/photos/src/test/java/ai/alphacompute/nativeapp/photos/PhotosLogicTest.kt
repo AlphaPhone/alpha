@@ -200,6 +200,48 @@ class PhotosLogicTest {
         assertFalse(store.uiState.value.isInfoSheetOpen)
     }
 
+    // spec/app/photos/viewer.md, "Back from a Camera capture returns to Camera"
+    @Test
+    fun externalPreviewNeverInheritsLibraryActionsEvenForAnIdenticalUri() {
+        val store = PhotosStore()
+        val first = sampleItems.first()
+        store.setPermissionState(PhotosPermissionState.FULL)
+        store.replaceItems(sampleItems)
+        store.openExternalViewItem(first)
+        assertSame(first, store.uiState.value.activeViewerItem)
+        assertNull(store.uiState.value.libraryViewerItem)
+        assertNull(store.stepViewer(1))
+        store.setInfoSheetOpen(true)
+        assertFalse(store.uiState.value.isInfoSheetOpen)
+        assertFalse(store.uiState.value.isLoadingExif)
+        assertSame(first, store.uiState.value.externalViewItem)
+        store.closeViewer()
+        store.openViewer(first.uriString)
+        assertSame(first, store.uiState.value.libraryViewerItem)
+        store.setInfoSheetOpen(true)
+        assertTrue(store.uiState.value.isInfoSheetOpen)
+    }
+
+    // spec/app/photos/viewer.md, "Story: Share what I am looking at"
+    @Test
+    fun refreshSuspendsLibraryActionsUntilTheSameRevisionReturns() {
+        val store = PhotosStore()
+        val first = sampleItems.first()
+        store.setPermissionState(PhotosPermissionState.FULL)
+        store.replaceItems(sampleItems)
+        store.openViewer(first.uriString)
+        store.beginLibraryRead()
+        assertNull(store.uiState.value.libraryViewerItem)
+        assertNull(store.stepViewer(1))
+        store.setInfoSheetOpen(true)
+        assertFalse(store.uiState.value.isInfoSheetOpen)
+        store.replaceItems(sampleItems)
+        assertSame(first, store.uiState.value.libraryViewerItem)
+        store.beginLibraryRead()
+        store.replaceItems(listOf(first.copy(modifiedVersion = first.modifiedVersion + 1)))
+        assertNull(store.uiState.value.activeViewerItem)
+    }
+
     @Test
     fun pendingAgentHandoffCannotOverrideLaterNavigationEvenAfterReturningToLibrary() {
         val store = PhotosStore()
@@ -431,16 +473,17 @@ class PhotosLogicTest {
         store.replaceItems(sampleItems)
         val image = sampleItems.first()
         val clip = sampleItems.single { it.kind == MediaKind.VIDEO }
-        val close = PhotoTarget.Button(PHOTOS_CLOSE_VIEWER_LABEL)
+        val imageClose = PhotoTarget.Button(PHOTOS_CLOSE_VIEWER_LABEL)
         fun frame(vararg targets: PhotoTarget) = PhotosScreenFrame(
             store.uiState.value, targets.associateWith { PhotoMount() },
         )
         store.openViewer(image.uriString)
-        assertFalse(frame(close).opened(image))
-        assertFalse(frame(close, PhotoTarget.Item(1, image.uriString)).opened(image))
-        assertFalse(frame(close, PhotoTarget.Decoded(image.copy(modifiedVersion = 9))).opened(image))
-        assertTrue(frame(close, PhotoTarget.Decoded(image)).opened(image))
+        assertFalse(frame(imageClose).opened(image))
+        assertFalse(frame(imageClose, PhotoTarget.Item(1, image.uriString)).opened(image))
+        assertFalse(frame(imageClose, PhotoTarget.Decoded(image.copy(modifiedVersion = 9))).opened(image))
+        assertTrue(frame(imageClose, PhotoTarget.Decoded(image)).opened(image))
         store.openViewer(clip.uriString)
+        val close = PhotoTarget.Button("Close video")
         var playing = false
         fun player() = VideoSeeks(clip.uriString, 4_000, { if (playing) null else 0 }, {}, {})
         val ready = player()
@@ -449,6 +492,7 @@ class PhotosLogicTest {
         assertFalse(frame(close, play).opened(clip))
         assertFalse(frame(close, PhotoTarget.Decoded(clip), play).opened(clip))
         assertFalse(frame(close, decoded, PhotoTarget.Playback(player(), "Play")).opened(clip))
+        assertFalse(frame(imageClose, decoded, play).opened(clip))
         val paused = frame(close, decoded, play)
         assertTrue(paused.opened(clip))
         playing = true
@@ -494,15 +538,15 @@ class PhotosLogicTest {
             val targets = mutableListOf<PhotoTarget>()
             fun button(label: String) { targets.add(PhotoTarget.Button(label)) }
             when {
-                state.isInfoSheetOpen -> button(PHOTOS_CLOSE_INFO_LABEL)
+                state.isInfoSheetOpen -> button(requireNotNull(state.activeViewerItem).closeInfoLabel)
                 state.activeViewerUri != null -> if (drawViewer) {
-                    button(PHOTOS_CLOSE_VIEWER_LABEL)
-                    button(PHOTOS_INFO_LABEL)
+                    val item = requireNotNull(state.activeViewerItem)
+                    button(item.closeLabel)
+                    button(item.infoLabel)
                     button(PHOTOS_NEXT_LABEL)
                     button(PHOTOS_PREVIOUS_LABEL)
                     button(PHOTOS_SHARE_LABEL)
                     button(PHOTOS_DELETE_LABEL)
-                    val item = requireNotNull(state.activeViewerItem)
                     if (drawDecoded && item.kind == MediaKind.VIDEO) {
                         targets.add(PhotoTarget.Decoded(item, player))
                         if (!playing && drawPosition) player.target(shownMs)?.let { targets.add(it) }
@@ -594,6 +638,14 @@ class PhotosLogicTest {
         assertEquals("photos-info", offer().layer)
         assertEquals(true, press(PHOTOS_CLOSE_INFO_LABEL))
         assertEquals(true, press(PHOTOS_NEXT_LABEL))
+        assertEquals(2L, store.uiState.value.activeViewerItem?.id)
+        assertEquals("photos-video-viewer", offer().layer)
+        assertTrue(offer().targets.any { it.label == "Close video" })
+        assertFalse(offer().targets.any { it.label == "Close photo" || it.label == "Photo info" })
+        assertEquals(true, press("Video info"))
+        assertEquals("photos-video-info", offer().layer)
+        assertEquals("Close video info", offer().targets.single().label)
+        assertEquals(true, press("Close video info"))
         assertEquals(2L, store.uiState.value.activeViewerItem?.id)
         assertFalse(playing)
         assertEquals(true, press("Mute"))

@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.database.sqlite.transaction
 
 enum class SavedPlaceSlot(val label: String) {
     HOME("Home"),
@@ -152,8 +153,7 @@ class SqliteSavedPlacesPersistence(
 
     override fun upsert(place: SavedPlaceEntry) {
         val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             if (place.slot == SavedPlaceSlot.HOME || place.slot == SavedPlaceSlot.WORK) {
                 db.delete(
                     MapsDbSchema.TABLE_SAVED_PLACES,
@@ -179,9 +179,6 @@ class SqliteSavedPlacesPersistence(
                 values,
                 SQLiteDatabase.CONFLICT_REPLACE,
             )
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 

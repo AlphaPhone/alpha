@@ -288,6 +288,8 @@ the visible **New list** heading without reading the draft or other lists.
 change to the name, color or icon invalidates that approval, as does
 reopening the editor. Closing returns to the overview without a write.
 Only the owner saves, edits an existing list or uses a list menu.
+Screen readers identify the selected list color and icon by name in
+separate groups.
 
 In the standalone Reminders app, Ask Alpha can press the current list
 editor's close button while no save is underway. This dismisses the
@@ -366,6 +368,13 @@ and the choice of list stay with the owner. **Back** from
 one of those pages returns to the same draft. **Back** from the form or
 a list waits for the owner's review because it can discard edits. The
 owner uses Reminders to add, save, complete or delete an item.
+
+In standalone Reminders, screen readers announce each Date or Time row
+and its pill as one labelled switch with its current value. They announce
+which presets are selected and the checked state of each reminder and
+subtask. Pressing a checkbox toggles only its own item without opening
+the editor. In Priority, Repeat, Alert and List, each choice keeps its name
+when selected and reports its selection independently of the check mark.
 
 ### Creating, updating and moving a reminder validates its list, due time and recurrence and sends one write at a time
 
