@@ -878,11 +878,13 @@ type ScreenTarget = { readonly turn: DeviceTurn; readonly tool: Record<string, u
 
 async function screenTarget(
   runtime: IAgentRuntime, request: string, tools: readonly unknown[], provider: "local" | "hosted", signal?: AbortSignal, roomId?: string,
-): Promise<ScreenTarget | UnavailableControl | { readonly type: "home-edit"; readonly instructions: string } | undefined> {
+): Promise<ScreenTarget | UnavailableControl | { readonly type: "instructions"; readonly instructions: string } | undefined> {
   const blankNote = /^open (notes) and (?:press|tap|click) (?:the )?new note(?: button)?[.!]?$/iu.exec(request)?.[1];
   // The updates view checks for an offer. Only the owner can accept an installation.
   const openUpdates = /^(?:please )?check (?:for (?:alpha )?updates?|(?:if|whether) (?:there(?: is|['’]s) an update|an update is available))(?: for alpha)?[.!?]?$/iu.test(request)
-    || /^(?:please )?(?:install (?:the )?(?:alpha )?update|update alpha)(?: now)?[.!]?$/iu.test(request);
+    || /^(?:please )?(?:install (?:the )?(?:alpha )?update|update alpha)(?: now)?[.!]?$/iu.test(request)
+    || /^(?:am i|is (?:my )?alpha) up[ -]to[ -]date[.!?]?$/iu.test(request);
+  const systemCheck = /^(?:please )?check for (?:android(?: system)?|system|os) updates?[.!?]?$/iu.test(request);
   const filesDestination = /^(?:open|show(?: me)?) (?:my |the )?(downloads|all files|documents|trash)[.!]?$/iu.exec(request)?.[1]?.toLowerCase();
   const filesView = filesDestination === "trash" ? "files-trash" : filesDestination === "all files" ? "all-files" : filesDestination;
   const opening = openUpdates ? "updates" : filesView ?? blankNote ?? /^(?:open|show) (?:my )?([\p{L}\p{N} ]{1,80})[.!]?$/iu.exec(request)?.[1]
@@ -891,8 +893,8 @@ async function screenTarget(
   const sms = /^send ([\p{L}][\p{L}'’-]*(?: [\p{L}][\p{L}'’-]*){0,3}) a text "([^"\r\n]{1,1600})"$/iu.exec(request);
   const homeEdit = /^(?:put|add|move|remove) (?:my |the )?([\p{L}\p{N} ]{1,100}) (?:on|to|from) (?:my |the )?home(?: screen)?[.!]?$/iu.exec(request)?.[1];
   if (homeEdit && /\b(?:and|then|instead|unless|without)\b/iu.test(homeEdit)) return undefined;
-  if (!opening && !homeEdit && !recipient && !sms && !exactScreenRequest(request)) return undefined;
-  const name = opening ? "VIEWS" : recipient ? "INBOX_COMPOSE_EMAIL" : PROPOSE_DEVICE_ACTION;
+  if (!opening && !systemCheck && !homeEdit && !recipient && !sms && !exactScreenRequest(request)) return undefined;
+  const name = opening || systemCheck ? "VIEWS" : recipient ? "INBOX_COMPOSE_EMAIL" : PROPOSE_DEVICE_ACTION;
   const [tool, ...duplicates] = tools.map(asRecord).filter((item) => item.name === name);
   if (!tool || duplicates.length) return undefined;
   const message = await liveTurnMessage(runtime, signal);
@@ -902,6 +904,16 @@ async function screenTarget(
   const { observation, screen, voiceUi, browserPage, reviewedEmail, useSelectedVoiceNoteTranscript } = readTurnContext(turn.message);
   if (observation?.sensitive === true && /^fill /iu.test(request) && /^fill /iu.test(turn.ownerText)) return withheldFill;
   if (observation?.sensitive !== false) return undefined;
+  if (systemCheck) {
+    if (message.content.source !== "device" || turn.ownerText !== request || turn.message.content.text !== request
+      || message.content.text !== request || message.agentId !== runtime.agentId || message.entityId !== turn.message.entityId
+      || browserPage || reviewedEmail || useSelectedVoiceNoteTranscript || message.content.metadata?.quote !== undefined
+      || message.content.metadata?.pendingReviews !== undefined || message.content.metadata?.replyToMessageId !== undefined) return undefined;
+    return {
+      type: "instructions",
+      instructions: "I can’t check Android updates from chat. In Settings, look for Android System Update if available. The Alpha app check is separate.",
+    };
+  }
   if (homeEdit) {
     if (!screen || turn.ownerText !== request || turn.message.content.text !== request) return undefined;
     const launcher = screen.view === "launcher" && !screen.truncated
@@ -912,7 +924,7 @@ async function screenTarget(
     const tile = /\bhome screen[.!]?$/iu.test(request) || /\btiles?\b/u.test(target)
       || screen.controls.some(({ role, label }) => role === "button" && label.toLowerCase() === target)
       || serviceOf(runtime, viewHostServiceKey)?.declaredNames?.().includes(target);
-    return tile ? { type: "home-edit", instructions: homeTileInstructions(request, launcher) } : undefined;
+    return tile ? { type: "instructions", instructions: homeTileInstructions(request, launcher) } : undefined;
   }
   const schema = asRecord(tool.parameters);
   const properties = asRecord(schema.properties);
@@ -1082,7 +1094,7 @@ async function planScreenTurn(runtime: IAgentRuntime, params: Record<string, unk
   const target = await screenTarget(runtime, question, params.tools, "hosted", signal, roomId);
   if (!target) return;
   if ("type" in target) {
-    const content = target.type === "home-edit"
+    const content = target.type === "instructions"
       ? `Give only these instructions. No action was taken. ${target.instructions}` : unavailableControlPrompt(target);
     params.messages = [{ role: "user", content }];
     params.tools = [];
@@ -1739,7 +1751,7 @@ async function exactScreenTool(
   const request = ownerPrefix(params.messages?.at(-1));
   const target = await screenTarget(runtime, request, tools.map((tool) => tool.function), "local", params.signal);
   if (!target) return undefined;
-  if ("type" in target) return target.type === "home-edit"
+  if ("type" in target) return target.type === "instructions"
     ? { text: "[answer] " + target.instructions, finishReason: "stop", toolCalls: [] }
     : { text: "[answer] That control isn’t available to Ask Alpha on this screen.", finishReason: "stop", toolCalls: [] };
   const id = `${EXACT_SCREEN_CALL}${randomUUID().replaceAll("-", "")}`;

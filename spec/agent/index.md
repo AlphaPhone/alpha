@@ -269,7 +269,10 @@ nothing. On Home or in Settings, a standalone request to check for Alpha
 updates selects only the offered updates view on the current owner's
 launcher. A standalone request to install the Alpha update opens that
 same view for the owner to decide. It cannot accept an offer, approve
-automatic updates or restart the phone. A previous check cannot establish
+automatic updates or restart the phone. Asking whether Alpha is up to
+date checks the channel again. An Android system update request gives
+directions to Android Settings without using the Alpha app channel.
+A previous check cannot establish
 when an update was installed. The last finding never answers a request
 to check again. A
 question about eligibility, installation instructions or an Android system
