@@ -1578,6 +1578,13 @@ const assistantSearch = (query: string): Matches => ({ has, fields }) =>
   && fields.every(({ attrs }) => attrs.includes('enabled="true"') && attrs.includes('focused="false"'))
   && fields.some(({ description, text }) => description === "Search messages" && text === query)
   && fields.some(({ description, text }) => description === "Message Alpha" && text === "");
+const assistantMatch = (index: 1 | 2): Matches => (ui) => assistantSearch("Orchid")(ui)
+  && ui.has("Previous match") && ui.has("Next match") && ui.has(index + " of 2") && !ui.has((3 - index) + " of 2");
+const matchControls = ["Search messages", "Previous match", "Next match", "Close search"];
+const matchControl = "(?:" + matchControls.join("|") + ")";
+const readMatches = new RegExp("^The Assistant app is showing Search chat\\. Visible controls include "
+  + matchControls.map((label) => "(?=.*" + label + ")").join("")
+  + matchControl + "(?:, " + matchControl + "){3}\\.$", "u");
 const manualPrompt = (text: string): Matches => ({ has, field, buttonEnabled }) =>
   field?.description === "Voice prompt" && field.text === text && field.attrs.includes('enabled="true"')
   && field.attrs.includes('focused="false"')
@@ -1639,6 +1646,10 @@ const droppedPin: Matches = ({ has }) => has("Dropped Pin") && has("Rename") && 
   && has("Save") && !has("Rename place");
 const placeName = (value: string): Matches => ({ has, field }) => has("Rename place") && has("Cancel") && has("Apply")
   && field?.description === "Place name" && field.text === value;
+const inboxPage = (loaded: boolean): Matches => ({ has, field }) => field?.description === "Search messages" && !field.text
+  && has("Start chat") && has("AlphaPage201") && has("AlphaPage0") === loaded && has("Load earlier conversations") !== loaded;
+const threadPage = (loaded: boolean): Matches => ({ has, field }) => field?.description === "Text message" && !field.text
+  && has("Back") && has("AlphaPage2") && has("AlphaPage1") === loaded && has("Load earlier messages") !== loaded;
 
 const unlinked: Record<UnlinkedApp, Matches> = {
   Signal: ({ has, fields }) => fields.length === 0 && has("Create new account") && has("Link existing account") && has("Transfer or restore"),
@@ -1881,6 +1892,20 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "What controls are visible", after: assistantSearch("Orchid"),
         reply: /^The Assistant app is showing Search chat\. Visible controls include (?:Search messages, Close search|Close search, Search messages)\.$/u },
       { prompt: "Press Close search in the Assistant app", reply: /^Done\.$/u, after: assistantChat },
+    ],
+  },
+  {
+    id: "live-assistant-matches", app: "Assistant",
+    criterion: "Ask Alpha moves between two local Assistant search results and closes search without changing the draft",
+    initial: (ui) => assistantSearch("")(ui) && ui.has("Orchid first") && ui.has("Orchid second"),
+    steps: [
+      { prompt: "Fill Search messages in the Assistant app with Orchid", privateDraft: "Orchid",
+        reply: /^Filled Search messages in the Assistant app\.$/u, after: assistantMatch(1) },
+      { prompt: "Which panel is open", after: assistantMatch(1), reply: readMatches },
+      { prompt: "Press Next match in the Assistant app", reply: /^Done\.$/u, after: assistantMatch(2) },
+      { prompt: "Press Previous match in the Assistant app", reply: /^Done\.$/u, after: assistantMatch(1) },
+      { prompt: "Press Close search in the Assistant app", reply: /^Done\.$/u, after: (ui) =>
+        assistantChat(ui) && !ui.has("Close search") && ui.has("Orchid first") && ui.has("Orchid second") },
     ],
   },
   {
@@ -2182,6 +2207,24 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   draftJourney("New contact", ({ has }) => has("No contacts yet") && has("New contact") && !has("Save"),
     ["Cancel", "New contact", "Save", "Mobile"], (ui) => contactFields(ui).length > 0, "Name", "Kelly"),
+  {
+    id: "live-messages-inbox", app: "Messages", initial: inboxPage(false),
+    criterion: "Ask Alpha loads the older test conversation while keeping the latest conversation and empty search visible",
+    steps: [
+      { prompt: "What controls are visible", after: inboxPage(false),
+        reply: /^Messages\s+Visible controls include Search messages, Start chat, Load earlier conversations, Open conversation in position 1\.$/u },
+      { prompt: "Press Load earlier conversations", reply: /^Done\.$/u, after: inboxPage(true) },
+    ],
+  },
+  {
+    id: "live-messages-history", app: "Messages", initial: threadPage(false),
+    criterion: "Ask Alpha reveals the first message in an already-read test conversation and leaves its reply empty",
+    steps: [
+      { prompt: "What controls are visible", after: threadPage(false),
+        reply: /^Conversation\s+Visible controls include Back, Load earlier messages, Text message, Attach\.$/u },
+      { prompt: "Press Load earlier messages", reply: /^Done\.$/u, after: threadPage(true) },
+    ],
+  },
   draftJourney("Start chat", ({ has }) => has("Messages access off") && has("Start chat") && !has("New conversation"),
     ["New conversation", "Cancel", "Continue"], 3, "Recipient", "Alex"),
   {

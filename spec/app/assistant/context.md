@@ -1373,7 +1373,13 @@ visible while the owner scrolls through the media options above it.
 inline search. **Fill Search messages in the Assistant app with** and
 a single line changes only that local search. Confirmation waits for
 the same visit and conversation to draw the new query. Editing or
-closing search retires its previous controls. **Press Close search in
+closing search retires its previous controls. When a match is available
+and both arrows are visible, **Press Next match in the Assistant app**
+and **Press Previous match in the Assistant app** move between matches,
+wrapping at either end. The phone confirms the move only after that
+match is drawn in the same conversation and search visit. These controls
+stay local and never move a search on the Ask Alpha sheet.
+**Press Close search in
 the Assistant app** returns to chat with the same draft and attachments.
 These commands leave Ask Alpha's own controls alone. Neither the query
 nor the matches, counts or attachment pickers go to the agent.

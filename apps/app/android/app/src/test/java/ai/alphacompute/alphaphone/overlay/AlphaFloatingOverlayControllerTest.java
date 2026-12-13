@@ -3023,6 +3023,7 @@ public final class AlphaFloatingOverlayControllerTest {
             nativeAction("assistant", fallback, "field", "Message Alpha")), 1));
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test public void usesOnlyTheDrawnStandaloneSearchAndKeepsSheetCommandsSeparate() {
         var assistant = new ComponentName("ai.alphacompute.native.assistant", "ai.alphacompute.nativeapp.assistant.AssistantActivity");
         for (var entry : Map.of("Attach", "assistant-chat", "Search chat", "assistant-attach", "Close search", "assistant-search").entrySet()) {
@@ -3043,6 +3044,35 @@ public final class AlphaFloatingOverlayControllerTest {
         assertEquals("The Assistant app is showing Search chat. Visible controls include Search messages.", search.localAssistantSummary());
         assertNull(AlphaNativeScreen.Offer.parse(assistant, List.of(nativeAction("assistant", "assistant-chat", "field", "Search messages")), 1));
         assertNull(AlphaNativeScreen.Offer.parse(assistant, List.of(nativeAction("assistant", "assistant-attach", "field", "Message Alpha")), 1));
+        var previous = nativeAction("assistant", "assistant-search", "button", "Previous match");
+        var next = nativeAction("assistant", "assistant-search", "button", "Next match");
+        var close = nativeAction("assistant", "assistant-search", "button", "Close search");
+        var controls = List.of(field, previous, next, close);
+        var matches = AlphaNativeScreen.Offer.parse(assistant, controls, 2);
+        assertEquals("The Assistant app is showing Search chat. Visible controls include Search messages, Previous match, Next match, Close search.",
+            matches.localAssistantSummary());
+        for (String label : List.of("Previous match", "Next match")) {
+            String scoped = "Press " + label + " in the Assistant app";
+            var move = AlphaNativeScreen.AssistantCommand.parse(scoped);
+            assertTrue(move.appOnly());
+            assertEquals(matches.layer(), move.layer());
+            assertTrue(matches.actions().containsKey(move.control()));
+            assertFalse(search.actions().containsKey(move.control()));
+            assertNull(AlphaNativeScreen.AssistantCommand.parse("Press " + label));
+            assertNull(AlphaNativeScreen.AssistantCommand.parse(scoped + " and send"));
+            assertNull(AlphaNativeScreen.Offer.parse(assistant, List.of(nativeAction("assistant", "assistant-chat", "button", label)), 2));
+        }
+        for (var missing : controls) {
+            var incomplete = new ArrayList<>(controls);
+            incomplete.remove(missing);
+            assertNull(AlphaNativeScreen.Offer.parse(assistant, incomplete, 2));
+        }
+        assertNotNull(AlphaNativeScreen.Offer.parse(assistant, List.of(field, close), 3));
+        for (String key : List.of("query", "text", "count", "turnId")) {
+            next.getExtras().putString(key, "private");
+            assertNull(AlphaNativeScreen.Offer.parse(assistant, controls, 3));
+            next.getExtras().remove(key);
+        }
     }
 
     @Test public void admitsAssistantNewOnlyAsTheExactDrawnDrawerButton() {
@@ -3819,6 +3849,9 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertTrue(firstMatch != overlay.sheetSearchCurrentIndex());
                 submit.accept("Press Previous match");
                 assertEquals(firstMatch, overlay.sheetSearchCurrentIndex());
+                submit.accept("Press Next match in the Assistant app");
+                assertEquals(firstMatch, overlay.sheetSearchCurrentIndex());
+                assertEquals("Message Alpha", search.getText().toString());
                 submit.accept("Press Close search" + onSheet);
                 shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1));
                 assertFalse(overlay.isSheetSearchOpen());
