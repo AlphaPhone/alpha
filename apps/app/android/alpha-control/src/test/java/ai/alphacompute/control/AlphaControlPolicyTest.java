@@ -11,6 +11,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONObject;
 import org.junit.Test;
 
@@ -39,7 +40,7 @@ public final class AlphaControlPolicyTest {
     @Test
     public void ambientReportsKeepTheTargetWithoutPublishingContentOrBlockingLeasedReads() throws Exception {
         var wire = new ArrayList<String>();
-        var leasedRead = new AtomicBoolean();
+        var leasedRead = new AtomicReference<AlphaUiControlExecutor.ObservationAccess>();
         var sharing = new AtomicBoolean();
         var executor = new AlphaUiControlExecutor(null, (method, path, body) -> {
             check("POST".equals(method) && "/api/alpha-control/observe".equals(path), "observation route");
@@ -47,8 +48,8 @@ public final class AlphaControlPolicyTest {
             sharing.set(false);
             return CompletableFuture.completedFuture(new AlphaUiControlExecutor.TransportResponse(
                 200, "{\"snapshotId\":9}".getBytes(StandardCharsets.UTF_8)));
-        }, null, (includeNonInteractive, maxNodes, readback, share) -> {
-            leasedRead.set(share.getAsBoolean());
+        }, null, (includeNonInteractive, maxNodes, readback, access) -> {
+            leasedRead.set(access);
             return 10;
         }, () -> true, 0L);
         var node = new AlphaAccessibilityService.SerializedNode("secret-id", "Button", null, "secret-text",
@@ -62,17 +63,37 @@ public final class AlphaControlPolicyTest {
         check(screen.packageName.equals(sent.getString("packageName")) && "Browser".equals(sent.getString("activityName"))
             && "ScreenClear".equals(sent.getString("protection")) && sent.getInt("windowCount") == 2, "safety state");
         check(!sent.has("webUri") && sent.getJSONArray("nodes").length() == 0 && !wire.get(0).contains("secret"), "no content");
+        var background = executor.executeOperation(new JSONObject().put("type", "ui_read_tree").put("displayId", 3), 9, screen.packageName);
+        check("refused".equals(background.outcome) && leasedRead.get() == null, "the phone cannot stand in for a virtual display");
         var outcome = executor.executeOperation(new JSONObject().put("type", "ui_read_tree"), 9, screen.packageName);
-        check("done".equals(outcome.outcome) && leasedRead.get(), "explicit leased read still uses the fresh target");
+        var access = leasedRead.get();
+        check("done".equals(outcome.outcome) && access.current().getAsBoolean(), "explicit leased read still uses the fresh target");
+        var other = new AlphaAccessibilityService.CapturedObservation(8, "other", "Other", screen.webUri,
+            AlphaControlPolicy.ScreenProtection.ScreenClear, 2, 4, List.of(node));
+        var replaced = new AlphaAccessibilityService.CapturedObservation(9, screen.packageName, "Other", screen.webUri,
+            AlphaControlPolicy.ScreenProtection.ScreenClear, 2, 5, List.of(node));
+        check(executor.postLeasedTree(null, other, access, () -> true) == 0, "changed app refused");
+        check(executor.postLeasedTree(null, replaced, access, () -> true) == 0, "changed window refused");
+        check(executor.postLeasedTree(null, screen, access, () -> false) == 0 && wire.size() == 1,
+            "no content sent after leaving the window");
         check(executor.postObservation(null, screen, null, full, null, () -> false, null) == 0 && wire.size() == 1,
             "revocation during capture cancels the post");
-        check(executor.postObservation(null, screen, null, full, null, () -> true, null) == 9, "permitted screen");
+        check(executor.postLeasedTree(null, screen, access, () -> true) == 9, "permitted screen");
         var allowed = new JSONObject(wire.get(1));
         check(screen.webUri.equals(allowed.getString("webUri"))
             && node.text.equals(allowed.getJSONArray("nodes").getJSONObject(0).getString("text")), "permitted details");
         sharing.set(true);
         check(executor.postObservation(null, screen, null, full, null, sharing::get, null) == 0 && wire.size() == 3,
             "revocation during transmission rejects the late acknowledgment");
+        check(executor.postLeasedTree(null, screen, access, () -> true) == 0 && wire.size() == 3,
+            "a different acknowledgment retires the queued read even when the window is unchanged");
+        executor.executeOperation(new JSONObject().put("type", "ui_read_tree"), 9, screen.packageName);
+        var protectedView = new AlphaAccessibilityService.CapturedObservation(10, screen.packageName, "Browser", screen.webUri,
+            AlphaControlPolicy.ScreenProtection.SensitiveView, 2, 4, List.of(node));
+        check(executor.postLeasedTree(null, protectedView, leasedRead.get(), () -> false) == 0 && wire.size() == 4,
+            "protection reconciled without a successful read");
+        check("SensitiveView".equals(new JSONObject(wire.get(3)).getString("protection")) && !wire.get(3).contains("secret"),
+            "only protection information is sent");
     }
 
     @Test
@@ -381,7 +402,7 @@ public final class AlphaControlPolicyTest {
             ),
             (op, snapId, expectedPkg) -> new AlphaUiControlExecutor.StepOutcome("done", null, null),
             (includeNonInteractive, maxNodes, readback, share) -> {
-                check(!share.getAsBoolean(), "startup without a sharing decision sends only safety state");
+                check(!share.current().getAsBoolean(), "startup without a sharing decision sends only safety state");
                 if (startupObserved.getCount() == 0) withdrawn.countDown();
                 startupObserved.countDown();
                 return 1;
@@ -591,7 +612,7 @@ public final class AlphaControlPolicyTest {
             }
             return CompletableFuture.completedFuture(ok);
         }, null, (includeNonInteractive, maxNodes, readback, share) -> {
-            check(!share.getAsBoolean(), "a new service without consent publishes only the target");
+            check(!share.current().getAsBoolean(), "a new service without consent publishes only the target");
             if (first.getCount() > 0) first.countDown();
             else reconnect.countDown();
             return 1;
@@ -638,7 +659,7 @@ public final class AlphaControlPolicyTest {
             },
             null,
             (includeNonInteractive, maxNodes, readback, share) -> {
-                check(!share.getAsBoolean(), "reconnect cannot assume screen access");
+                check(!share.current().getAsBoolean(), "reconnect cannot assume screen access");
                 connectedPush.countDown();
                 return 1;
             },
