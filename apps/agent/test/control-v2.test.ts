@@ -80,6 +80,43 @@ const observeFirefox = (coordinator: AlphaControlCoordinator, nodes: readonly Ob
 };
 
 describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a third-party app within an owner-approved lease\")", () => {
+  // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation"
+  it("retires app actions on refresh and admits enabled actions only for the leased app", async () => {
+    const { coordinator, clock } = await startLeasedFirefoxSession(10_000);
+    const other = "com.other.browser";
+    const fn = { packageName: FIREFOX, functionId: "browser.openTab", enabled: true };
+    const refresh = () => {
+      const dispatched = coordinator.dispatch({ type: "app_functions_discover", packageName: FIREFOX }, clock.now);
+      if (!dispatched.ok) throw new Error(dispatched.code);
+      expect(coordinator.readState().appFunctions).toEqual([]);
+      return dispatched.pending.opId;
+    };
+    const complete = (packageName: string, functions: readonly unknown[]) => {
+      const receipt = coordinator.recordReceipt({
+        opId: refresh(), outcome: "done", result: { packageName, functions },
+      }, clock.now);
+      if (!receipt.ok) throw new Error(receipt.code);
+      return receipt.receipt;
+    };
+    expect(complete(FIREFOX, [fn]).outcome).toBe("done");
+    expect(coordinator.readState().appFunctions).toMatchObject([{ functionId: fn.functionId }]);
+    expect(coordinator.recordReceipt({
+      opId: refresh(), outcome: "refused", refusalCode: "APP_FUNCTIONS_DENIED",
+    }, clock.now).ok).toBe(true);
+    expect(coordinator.readState().appFunctions).toEqual([]);
+    for (const refused of [
+      complete(other, [{ ...fn, packageName: other }]),
+      complete(FIREFOX, [{ ...fn, packageName: other }]),
+      complete(FIREFOX, [{ ...fn, enabled: false }]),
+    ]) {
+      expect(refused).toMatchObject({ outcome: "refused", refusalCode: "APP_FUNCTIONS_FAILED" });
+      expect(refused.result).toBeUndefined();
+    }
+    expect(coordinator.scopedAppFunctionsFor(other)).toEqual([]);
+    expect(coordinator.scopedAppFunctionsFor(FIREFOX)).toEqual([]);
+    expect(complete(FIREFOX, []).outcome).toBe("done");
+  });
+
   // spec/app/control/index.md, "The control state tracks the active capability tier, latest observation, dual-mode bounded lease, single in-flight operation, reconciliation flag, takeover pause, and kill-switch"
   it("tells the agent only the foreground app's AppFunctions, within its context budget", async () => {
     const coordinator = new AlphaControlCoordinator();
