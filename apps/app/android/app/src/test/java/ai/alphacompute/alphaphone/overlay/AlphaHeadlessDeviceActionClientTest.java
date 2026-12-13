@@ -1662,7 +1662,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
                 ? AlphaFilesReply.Authority.CONFLICT : AlphaFilesReply.Authority.DIRECT;
             var reply = new AlphaFilesReply(scenario.equals("terminal") ? "another" : "owner-message", Map.of(id, authority));
             var turn = new AlphaHeadlessDeviceActionClient.FilesTurn(reply, AlphaFilesReply.Mode.TYPED, live::get,
-                () -> true, null, ignored -> {}, true, offered);
+                () -> true, null, ignored -> {}, true, offered, null);
             var claimed = new AtomicBoolean();
             JSONObject context = contextJson();
             if (scenario.equals("changed-owner")) context.put("subjectUserId", "replacement");
