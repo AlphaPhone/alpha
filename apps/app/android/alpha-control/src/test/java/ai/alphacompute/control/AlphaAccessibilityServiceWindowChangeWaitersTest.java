@@ -23,6 +23,29 @@ public final class AlphaAccessibilityServiceWindowChangeWaitersTest {
         Assert.assertFalse(AlphaAccessibilityService.visibleOwnerCalendar(pkg, activity, false, () -> { throw new SecurityException(); }));
     }
 
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    @Test
+    public void aKeyboardEventDoesNotNameTheCalendarActivityOrAuthorizeAnotherApp() {
+        String pkg = "ai.alphacompute.native.calendar";
+        String ime = "com.android.inputmethod.latin";
+        var live = AlphaAccessibilityService.resolveLiveForegroundTarget(null, pkg, ime, "android.inputmethodservice.SoftInputWindow");
+        Assert.assertEquals(pkg, live.packageName);
+        Assert.assertEquals("", live.activityName);
+        Assert.assertTrue(AlphaAccessibilityService.calendarEventCompatible(ime, "android.inputmethodservice.SoftInputWindow", ime + "/.Service"));
+        Assert.assertFalse(AlphaAccessibilityService.calendarEventCompatible("", "", ime + "/.Service"));
+        Assert.assertTrue(AlphaAccessibilityService.calendarEventCompatible(pkg, "", null));
+        Assert.assertFalse(AlphaAccessibilityService.calendarEventCompatible(ime, "", null));
+        Assert.assertFalse(AlphaAccessibilityService.calendarEventCompatible(ime, "", ime + ".other/.Service"));
+        Assert.assertFalse(AlphaAccessibilityService.calendarEventCompatible("other.app", "", ime + "/.Service"));
+        Assert.assertFalse(AlphaAccessibilityService.calendarEventCompatible(ime, "", ime + "/"));
+        Assert.assertFalse(AlphaAccessibilityService.calendarEventCompatible(pkg, "UnrelatedActivity", ime + "/.Service"));
+        Assert.assertFalse(AlphaAccessibilityService.calendarEventCompatible("com.android.systemui", "", ime + "/.Service"));
+        Assert.assertFalse(AlphaAccessibilityService.calendarEventCompatible("com.android.settings", "", ime + "/.Service"));
+        Assert.assertFalse(AlphaAccessibilityService.visibleOwnerCalendar(ime, "", false, () -> true));
+        Assert.assertFalse(AlphaAccessibilityService.visibleOwnerCalendar(live.packageName, live.activityName, true, () -> true));
+        Assert.assertFalse(AlphaAccessibilityService.visibleOwnerCalendar(live.packageName, live.activityName, false, () -> false));
+    }
+
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     public void screenshotCannotSurviveAnExcursionBetweenTheTwoObservationsOfTheSameWindow() {

@@ -833,8 +833,8 @@ public final class AlphaFloatingOverlayController implements
     /** Retains only the presentation token across an unavailable window. */
     private Object followingPresentation;
     private AppMode foregroundAppMode = AppMode.STANDARD;
-    private String foregroundPackage = "";
-    private String foregroundActivity = "";
+    private volatile String foregroundPackage = "";
+    private volatile String foregroundActivity = "";
     private AlphaDockLayoutPolicy.PersistedPosition customPosition = AlphaDockLayoutPolicy.PersistedPosition.DEFAULT;
     private AlphaDockLayoutPolicy.ResolvedPlacement activePlacement = AlphaDockLayoutPolicy.resolvePlacement(
         AppMode.STANDARD,
@@ -1602,7 +1602,7 @@ public final class AlphaFloatingOverlayController implements
         String underlay = service == null ? null : service.currentForegroundPackage();
         BooleanSupplier sheet = service == null ? () -> AlphaAccessibilityService.live() == null
             : captureBrokerCalendarSheet(() -> service.clearAskSheetWindow(underlay));
-        return calendarReadVisit(() -> mode != Mode.SHEET && sheet.getAsBoolean(), service, underlay);
+        return calendarReadVisit(() -> mode != Mode.SHEET && sheet.getAsBoolean(), service, underlay, null);
     }
 
     @Override public AlphaHeadlessDeviceActionClient.CalendarReadSource captureCalendarRead() {
@@ -1610,9 +1610,11 @@ public final class AlphaFloatingOverlayController implements
         if (presentation == null || mode != Mode.SHEET) return null;
         var service = AlphaAccessibilityService.live();
         String underlay = service == null ? null : service.currentForegroundPackage();
-        var visit = calendarReadVisit(() -> visibleCalendarSheet(presentation), service, underlay);
+        var calendar = residentCalendarSurface(foregroundPackage, foregroundActivity);
+        var visit = calendarReadVisit(() -> visibleCalendarSheet(presentation), service, underlay, calendar);
         if (visit == null || service == null) return visit;
-        var window = sameCalendarWindow(() -> service.clearResidentCalendarWindow(underlay));
+        var window = sameCalendarWindow(() -> service.clearResidentCalendarWindow(underlay,
+            calendar == null ? underlay : calendar.packageName(), calendar == null ? service.currentForegroundActivity() : calendar.activity()));
         BooleanSupplier available = () -> visit.availability().getAsBoolean() && window.getAsBoolean();
         try {
             if (available.getAsBoolean()) return new AlphaHeadlessDeviceActionClient.CalendarReadSource(visit.current(), available);
@@ -1635,8 +1637,20 @@ public final class AlphaFloatingOverlayController implements
         return false;
     }
 
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    record CalendarSurface(String packageName, String activity) {
+        boolean signedAndCurrent(Context context, String currentPackage, String currentActivity) {
+            return packageName.equals(currentPackage) && activity.equals(currentActivity)
+                && AlphaHeadlessViewOpenHandler.isAvailabilitySurface(context, packageName, activity);
+        }
+    }
+
+    static CalendarSurface residentCalendarSurface(String packageName, String activity) {
+        return "ai.alphacompute.native.calendar".equals(packageName) ? new CalendarSurface(packageName, activity) : null;
+    }
+
     private AlphaHeadlessDeviceActionClient.CalendarReadSource calendarReadVisit(
-        BooleanSupplier visible, AlphaAccessibilityService service, String underlay
+        BooleanSupplier visible, AlphaAccessibilityService service, String underlay, CalendarSurface calendar
     ) {
         long visit = brokerForegroundVisit.get();
         String activity = service == null ? null : service.currentForegroundActivity();
@@ -1650,7 +1664,8 @@ public final class AlphaFloatingOverlayController implements
             () -> service != null && foregroundConfirmed && underlay.equals(service.currentForegroundPackage()) &&
                 java.util.Objects.equals(activity, service.currentForegroundActivity()) &&
                 !AlphaAccessibilityService.isRecentsOrSystemUiActivity(underlay, activity) &&
-                AlphaHeadlessViewOpenHandler.isAvailabilitySurface(appContext, underlay, activity));
+                (calendar == null ? AlphaHeadlessViewOpenHandler.isAvailabilitySurface(appContext, underlay, activity)
+                    : calendar.signedAndCurrent(appContext, foregroundPackage, foregroundActivity)));
     }
 
     // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
@@ -2337,8 +2352,11 @@ public final class AlphaFloatingOverlayController implements
             }
             if (mode == Mode.SHEET && (changed || blockedTarget || shouldHide || keyguardHidden)) {
                 boolean visible = hasPackage && !shouldHide && !keyguardHidden && !recentsOrSysUi;
-                boolean repeated = visible && blockedTarget && !changed && !cleanAct.isEmpty()
-                    && cleanAct.equals(previousActivity);
+                // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+                boolean unnamedAssistant = cleanAct.isEmpty() && assistantHidden && sheetOverAssistant
+                    && coreAssistVisit != null && coreAssistVisit.localAssistant();
+                boolean repeated = visible && blockedTarget && !changed && !previousActivity.isEmpty()
+                    && (cleanAct.equals(previousActivity) || unnamedAssistant);
                 changeUnderlyingScreen(effectivePkg, blockedTarget, visible && !assistantHidden, repeated);
             }
             if (recentsOrSysUi) {

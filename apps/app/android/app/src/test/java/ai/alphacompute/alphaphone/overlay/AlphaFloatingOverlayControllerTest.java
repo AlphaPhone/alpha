@@ -846,8 +846,16 @@ public final class AlphaFloatingOverlayControllerTest {
             var pkg = "ai.alphacompute.native.calendar";
             signApp(host, host.getPackageName());
             if (!AlphaIpcContract.CORE_PACKAGE.equals(host.getPackageName())) signApp(host, AlphaIpcContract.CORE_PACKAGE);
+            var selected = AlphaFloatingOverlayController.residentCalendarSurface(pkg, "");
+            assertNotNull(selected);
+            assertNull(AlphaFloatingOverlayController.residentCalendarSurface("com.android.inputmethod.latin", ""));
+            assertNull(AlphaFloatingOverlayController.residentCalendarSurface("ai.alphacompute.calendar", "CalendarActivity"));
+            assertFalse(selected.signedAndCurrent(host, pkg, ""));
             assertFalse(ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.isAvailabilitySurface(host, pkg, "CalendarActivity"));
             signApp(host, pkg);
+            assertTrue(selected.signedAndCurrent(host, pkg, ""));
+            assertFalse(selected.signedAndCurrent(host, pkg, "OtherActivity"));
+            assertFalse(selected.signedAndCurrent(host, "other.app", ""));
             assertTrue(ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.isAvailabilitySurface(host, pkg, "CalendarActivity"));
         }
     }
@@ -919,7 +927,11 @@ public final class AlphaFloatingOverlayControllerTest {
         }
 
         AlphaNativeScreen.ControlInstance repeat() {
-            overlay.onForegroundWindowChanged(app.getPackageName(), app.getClassName(), false, true);
+            return window(app.getClassName());
+        }
+
+        AlphaNativeScreen.ControlInstance window(String activity) {
+            overlay.onForegroundWindowChanged(app.getPackageName(), activity, false, true);
             shadowOf(Looper.getMainLooper()).idle();
             assertNull(getField(overlay, "capturedScreen"));
             assertNull(getField(overlay, "pendingScreenRefresh"));
@@ -1050,6 +1062,59 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertFalse(task.visit.hasAdmittedOwnedApp());
                 assertFalse(task.screen.foregroundAvailable());
                 assertEquals("Press Threads", task.field.getText().toString());
+                task.overlay.chatClientForTest().close();
+            }
+        }
+    }
+
+    @Test public void anImeWithoutAnActivityNameRetainsOnlyTheAlreadyVerifiedAssistantInstance() throws Exception {
+        var assistant = new ComponentName("ai.alphacompute.native.assistant", "ai.alphacompute.nativeapp.assistant.AssistantActivity");
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            for (boolean namedFirst : List.of(false, true)) {
+                var task = new ComposingControls(activity.get(), false, assistant);
+                task.field.setText("");
+                var initial = namedFirst ? task.repeat() : task.window("");
+                assertNotNull(initial);
+                task.field.setText("Press Threads");
+                assertSame(initial, task.window(""));
+                assertSame(initial, task.repeat());
+                assertTrue(task.visit.localAssistant());
+                assertTrue(initial.accepts(assistant, task.id));
+                assertFalse(initial.accepts(assistant, activityId()));
+                var generic = new ArrayList<AlphaNativeScreen.Description>();
+                task.visit.describe(generic::add);
+                assertEquals(1, generic.size());
+                assertNull(generic.get(0));
+                task.visibility.onInvisible(task.id);
+                task.visible.add(task.id);
+                assertNull(task.window(""));
+                assertFalse(task.visit.localAssistant());
+                assertFalse(task.visit.hasAdmittedOwnedApp());
+                assertFalse(initial.accepts(assistant, task.id));
+                assertEquals("Press Threads", task.field.getText().toString());
+                task.overlay.chatClientForTest().close();
+            }
+        }
+    }
+
+    @Test public void anUnnamedWindowCannotSupplyAnAssistantIdentityOrTransferItFromAnotherActivity() throws Exception {
+        var assistant = new ComponentName("ai.alphacompute.native.assistant", "ai.alphacompute.nativeapp.assistant.AssistantActivity");
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var other = new ComposingControls(activity.get(), false);
+            assertNull(other.window(""));
+            assertFalse(other.visit.hasAdmittedOwnedApp());
+            other.overlay.chatClientForTest().close();
+            for (String loss : List.of("unnamed", "role", "another", "changed")) {
+                var task = new ComposingControls(activity.get(), false, assistant);
+                switch (loss) {
+                    case "unnamed" -> setField(task.overlay, "foregroundActivity", "");
+                    case "role" -> task.permitted.set(false);
+                    case "another" -> task.visibility.onVisible(visibleActivity());
+                    case "changed" -> assertNull(task.window("other.Activity"));
+                }
+                assertNull(task.window(""));
+                assertFalse(task.visit.localAssistant());
+                assertFalse(task.visit.hasAdmittedOwnedApp());
                 task.overlay.chatClientForTest().close();
             }
         }
