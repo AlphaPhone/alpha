@@ -60,14 +60,20 @@ internal class NotesTask : ViewModel() {
         val noteId: String,
         val publishesDetails: Boolean,
         val pendingAudio: PendingVoiceSave?,
+        val blank: NoteEntry?,
     )
 
     private var bookmark: Bookmark? = null
     var preferAccount: Boolean? = null
 
-    fun rememberEditor(editor: NotesEditor?, session: ResidentSession?, pendingAudio: PendingVoiceSave? = null) {
+    fun rememberEditor(
+        editor: NotesEditor?,
+        session: ResidentSession?,
+        pendingAudio: PendingVoiceSave? = null,
+        blank: NoteEntry? = null,
+    ) {
         if (session == null && editor == null && bookmark?.owner != null) return
-        bookmark = editor?.let { Bookmark(session?.ownerScope, session?.epoch, it.noteId, it.visit.publishesDetails, pendingAudio) }
+        bookmark = editor?.let { Bookmark(session?.ownerScope, session?.epoch, it.noteId, it.visit.publishesDetails, pendingAudio, blank) }
     }
 
     fun restoreEditor(store: NotesStore, session: ResidentSession?) {
@@ -75,6 +81,7 @@ internal class NotesTask : ViewModel() {
         if (session == null && pending.owner != null) return
         bookmark = null
         if (pending.owner != session?.ownerScope || pending.epoch != session?.epoch) return
+        pending.blank?.takeIf { it.id == pending.noteId }?.let(store::resumeBlank)
         store.reopenEditor(pending.noteId, pending.publishesDetails)
         pending.pendingAudio?.let(store::restoreVoiceSave)
     }
@@ -180,7 +187,9 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             voiceTranscriber = probe?.let { BinderNotesVoiceTranscriber(probe = it) } ?: NoOpNotesVoiceTranscriber,
             agentClient = probe?.let { NotesAgentClient(probe = it) },
             eraseDeviceClip = voiceRecorder::eraseDeleted,
-            onSyncEvent = if (probe == null) null else ::handleSyncEvent,
+            onSyncEvent = if (probe == null) null else { event ->
+                if (session === activeSession && session === transport.ownerSession.value) handleSyncEvent(event)
+            },
         )
         activeSession = session
         task.restoreEditor(store, session)
@@ -189,6 +198,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     }
 
     private fun closeStorage() {
+        store.forgetDeferredDelete()
         stopActiveRecordingIfAny()
         pendingRecordVisit = null
         sessionScope.cancel()
@@ -326,7 +336,12 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 onCoverControlPlaced = ::coverControlPlaced,
                 onUpdateTitle = store::updateNoteTitle,
                 onUpdateBody = store::updateNoteBody,
-                onTogglePin = store::togglePin,
+                onTogglePin = { id ->
+                    if (currentStore() && uiState.editingNoteId == id && uiState.editingNote == store.uiState.value.editingNote) {
+                        store.togglePin(id)
+                    }
+                },
+                onPrepareShare = { note -> if (currentStore()) store.prepareShare(note) else null },
                 onSetTint = store::setNoteTint,
                 onToggleChecklistItem = store::toggleChecklistItem,
                 onAddChecklistItem = { noteId -> store.addChecklistItem(noteId) },
@@ -401,6 +416,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
+        store.forgetDeferredDelete()
         if (store.uiState.value.listMode == NotesListMode.TRASH) store.showListMode(NotesListMode.LIST)
         stopActiveRecordingIfAny()
         if (activeSession != null) flushPendingUpserts()
@@ -422,7 +438,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         if (isChangingConfigurations) {
             task.preferAccount = preferAccount
             if (activeSession == null || activeSession === transport.ownerSession.value) {
-                task.rememberEditor(store.uiState.value.editor, activeSession, store.pendingVoiceSave())
+                task.rememberEditor(store.uiState.value.editor, activeSession, store.pendingVoiceSave(), store.blankForRotation())
             } else {
                 task.forgetEditor()
             }
@@ -621,7 +637,9 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         voicePlayer.stop()
         store.updateVoicePlayback(VoicePlaybackUiState())
         store.deleteNote(noteId)
-        if (store.uiState.value.notes.any { it.id == noteId }) {
+        if (store.waitingToDelete(noteId)) {
+            Toast.makeText(this, "Waiting for this note to finish saving.", Toast.LENGTH_SHORT).show()
+        } else if (store.uiState.value.notes.any { it.id == noteId }) {
             Toast.makeText(this, "Notes couldn’t move this note to Recently deleted.", Toast.LENGTH_LONG).show()
         }
     }
