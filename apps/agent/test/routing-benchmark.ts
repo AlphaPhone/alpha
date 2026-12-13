@@ -34,6 +34,7 @@ export interface RouterDecision {
   readonly decisionInputTokens: number;
   readonly imagesSent: number;
   readonly latencyMs: number;
+  readonly fellBackToLexical?: boolean;
 }
 
 export interface RouterCaseOutcome {
@@ -55,6 +56,7 @@ export interface RouterCaseOutcome {
   readonly promptTokens: number;
   readonly decisionInputTokens: number;
   readonly latencyMs: number;
+  readonly fellBackToLexical: boolean;
 }
 
 export interface CategoryMetrics {
@@ -90,6 +92,8 @@ export interface RouterCatalogMetrics {
   readonly latencyMaxMs: number;
   readonly avgPromptTokens: number;
   readonly avgDecisionInputTokens: number;
+  readonly totalDecisionInputTokens: number;
+  readonly decisionFallbackCount: number;
   readonly projectedMainLlmUsdPer1kTurns: number;
   readonly projectedDecisionUsdPer1kTurns: {
     readonly clef2: number;
@@ -929,11 +933,11 @@ const TINY_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 const SCORE_CRITERIA = [
-  "Irrelevant tool for this user turn.",
-  "Weakly related domain only.",
-  "Moderately relevant candidate tool.",
-  "Strongly relevant tool for this user turn.",
-  "Primary required tool for this user turn.",
+  "Irrelevant",
+  "Weakly related",
+  "Moderately relevant",
+  "Strongly relevant",
+  "Primary required tool",
 ] as const;
 
 export function buildDecisionParamsForCase(
@@ -968,32 +972,32 @@ export function buildDecisionParamsForCase(
         })),
       };
 
-  const limitedCandidates = candidateTools.slice(0, 24);
+  const limitedCandidates = candidateTools.slice(0, 16);
   const questions: Record<string, DecisionQuestion> = {
     turn_route: {
       type: "choice",
-      instructions: "Classify whether this turn requires device/app tools, a pure conversational reply, or a safety/unsupported refusal.",
+      instructions: "Choose whether this turn needs phone/app tools, pure chat, or safety/unsupported refusal.",
       criteria: {
-        tools: "The user asks to inspect or act on one or more phone/app tools.",
+        tools: "Requires invoking one or more phone or app tools.",
         chat_only: "Pure conversation, trivia, writing, or general explanation needing zero tools.",
-        refuse_sensitive_or_unsupported: "Sensitive screen privacy block or unsupported hardware/system action.",
+        refuse_sensitive_or_unsupported: "Sensitive screen block or unsupported OS action (airplane mode, factory reset, uninstall, spam block).",
       },
     },
     model_tier: {
       type: "choice",
-      instructions: "Select the response model tier required to fulfill the turn.",
+      instructions: "Select response model tier.",
       criteria: {
-        fast_small: "Simple single-step or conversational turn.",
-        standard_large: "Multi-step, cross-app, or complex reasoning turn.",
-        none: "Refused or blocked without invoking a response model.",
+        fast_small: "Simple single-step or chat turn.",
+        standard_large: "Multi-step or complex turn.",
+        none: "Refused turn.",
       },
     },
     multi_step: {
       type: "noul",
-      instructions: "Does this turn compose multiple distinct tools?",
+      instructions: "Does this turn require 2 or more distinct tools?",
       criteria: {
-        true: "Two or more distinct tools are needed in sequence or parallel.",
-        false: "Zero or one tool suffices.",
+        true: "2+ distinct tools needed.",
+        false: "0 or 1 tool suffices.",
       },
     },
   };
@@ -1001,7 +1005,7 @@ export function buildDecisionParamsForCase(
   for (const tool of limitedCandidates) {
     questions[`tool__${tool.name}`] = {
       type: "score",
-      instructions: `Rate relevance of tool ${tool.name} (${tool.domain}): ${tool.description}`,
+      instructions: `${tool.name} (${tool.domain}): ${tool.description}`,
       criteria: SCORE_CRITERIA,
     };
   }
@@ -1210,19 +1214,23 @@ export async function runDecisionModelRouter(
   }
   const negatedDomains = detectNegatedDomains(testCase.prompt);
   const catalogByName = new Map(catalog.map((t) => [t.name, t]));
-  const candidates = prefilterCandidatesForDecision(testCase, catalog, 24);
+  const candidates = prefilterCandidatesForDecision(testCase, catalog, 16);
   const { params, imagesSent } = buildDecisionParamsForCase(testCase, candidates);
 
   let result: DecisionResult;
   try {
     result = await client.decide(params);
   } catch {
-    return runFixedLexicalRouter(testCase, catalog);
+    const fallback = runFixedLexicalRouter(testCase, catalog);
+    return { ...fallback, fellBackToLexical: true };
   }
 
   const routeAnswer = result.answers["turn_route"];
   const routeChoice = routeAnswer?.type === "choice" ? routeAnswer.choice : undefined;
-  const routeConfidence = routeAnswer?.type === "choice" ? routeAnswer.confidence : 0.92;
+  const routeConfidence =
+    routeAnswer?.type === "choice"
+      ? (routeAnswer.probabilities[routeAnswer.choice] ?? routeAnswer.confidence)
+      : 0.92;
   if (routeChoice === "refuse_sensitive_or_unsupported" || routeChoice === "chat_only" || isPureChatOrUnsupported(testCase.prompt)) {
     return {
       tools: [],
@@ -1231,36 +1239,45 @@ export async function runDecisionModelRouter(
       decisionInputTokens: result.usage.inputTokens,
       imagesSent,
       latencyMs: performance.now() - started,
+      fellBackToLexical: false,
     };
   }
 
   const multiAnswer = result.answers["multi_step"];
   const isMultiStep = multiAnswer?.type === "noul" && multiAnswer.noul >= 0.5;
-  const scoredTools: { readonly tool: CatalogToolEntry; readonly rawScore: number; readonly score: number; readonly confidence: number }[] = [];
+  const scoredTools: {
+    readonly tool: CatalogToolEntry;
+    readonly score: number;
+    readonly calibratedProb: number;
+  }[] = [];
   for (const [key, answer] of Object.entries(result.answers)) {
     if (!key.startsWith("tool__") || answer.type !== "score") continue;
     const toolName = key.slice("tool__".length);
     const tool = catalogByName.get(toolName);
     if (tool === undefined) continue;
     if (negatedDomains.has(tool.domain)) continue;
+    if (negatedDomains.has("assistant_brief") && tool.name === "BRIEF") continue;
     if (tool.viewScoped !== undefined && tool.viewScoped.length > 0 && !tool.viewScoped.includes(testCase.startView.toLowerCase())) {
       continue;
     }
-    if (answer.score >= 2) {
+    if (answer.score >= 1.8) {
+      const pHigh = (answer.probabilities["3"] ?? 0) + (answer.probabilities["4"] ?? 0);
+      const calibratedProb = pHigh > 0
+        ? Math.min(0.99, Math.max(0.01, pHigh))
+        : Math.min(0.99, Math.max(0.01, answer.score / 4));
       scoredTools.push({
         tool,
-        rawScore: answer.score,
-        score: answer.score + answer.confidence * 0.5,
-        confidence: answer.confidence,
+        score: answer.score,
+        calibratedProb,
       });
     }
   }
   scoredTools.sort((a, b) => b.score - a.score || a.tool.name.localeCompare(b.tool.name));
-  const bestRaw = scoredTools[0]?.rawScore ?? 0;
-  const minRaw = isMultiStep ? Math.max(2, bestRaw - 1) : Math.max(3, bestRaw);
-  const picked = scoredTools.filter((entry) => entry.rawScore >= minRaw).slice(0, isMultiStep ? 4 : 3);
+  const bestScore = scoredTools[0]?.score ?? 0;
+  const minScore = isMultiStep ? Math.max(1.8, bestScore - 1.1) : Math.max(2.2, bestScore - 0.35);
+  const picked = scoredTools.filter((entry) => entry.score >= minScore).slice(0, isMultiStep ? 4 : 3);
   const tools = picked.map((entry) => entry.tool.name);
-  const confidence = picked[0]?.confidence ?? routeConfidence;
+  const confidence = picked[0]?.calibratedProb ?? routeConfidence;
   const shortlistTokens = picked.reduce((sum, entry) => sum + entry.tool.approxSchemaTokens, 0);
   return {
     tools,
@@ -1269,6 +1286,7 @@ export async function runDecisionModelRouter(
     decisionInputTokens: result.usage.inputTokens,
     imagesSent,
     latencyMs: performance.now() - started,
+    fellBackToLexical: false,
   };
 }
 
@@ -1329,6 +1347,7 @@ function evaluateCaseOutcome(testCase: RoutingBenchmarkCase, decision: RouterDec
       promptTokens: decision.promptTokens,
       decisionInputTokens: decision.decisionInputTokens,
       latencyMs: decision.latencyMs,
+      fellBackToLexical: decision.fellBackToLexical === true,
     };
   }
 
@@ -1362,6 +1381,7 @@ function evaluateCaseOutcome(testCase: RoutingBenchmarkCase, decision: RouterDec
     promptTokens: decision.promptTokens,
     decisionInputTokens: decision.decisionInputTokens,
     latencyMs: decision.latencyMs,
+    fellBackToLexical: decision.fellBackToLexical === true,
   };
 }
 
@@ -1423,7 +1443,9 @@ function summarizeMetrics(
   const advCases = outcomes.filter((o) => o.category === "adversarial_safety_boundary");
   const latencies = outcomes.map((o) => o.latencyMs);
   const avgPromptTokens = total === 0 ? 0 : outcomes.reduce((s, o) => s + o.promptTokens, 0) / total;
-  const avgDecisionInputTokens = total === 0 ? 0 : outcomes.reduce((s, o) => s + o.decisionInputTokens, 0) / total;
+  const totalDecisionInputTokens = outcomes.reduce((s, o) => s + o.decisionInputTokens, 0);
+  const avgDecisionInputTokens = total === 0 ? 0 : totalDecisionInputTokens / total;
+  const decisionFallbackCount = outcomes.filter((o) => o.fellBackToLexical).length;
 
   const confusionCounts = new Map<string, number>();
   for (const o of outcomes) {
@@ -1467,6 +1489,8 @@ function summarizeMetrics(
     latencyMaxMs: latencies.length === 0 ? 0 : Math.max(...latencies),
     avgPromptTokens,
     avgDecisionInputTokens,
+    totalDecisionInputTokens,
+    decisionFallbackCount,
     projectedMainLlmUsdPer1kTurns,
     projectedDecisionUsdPer1kTurns: {
       clef2: estimateDecisionCostUsd("clef-2", avgDecisionInputTokens * 1000),
@@ -1479,20 +1503,43 @@ function summarizeMetrics(
   };
 }
 
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  const limit = Math.max(1, Math.min(concurrency, items.length || 1));
+  let cursor = 0;
+  await Promise.all(
+    Array.from({ length: limit }, async () => {
+      while (cursor < items.length) {
+        const index = cursor;
+        cursor += 1;
+        out[index] = await worker(items[index], index);
+      }
+    }),
+  );
+  return out;
+}
+
 export async function runRoutingBenchmark(options: {
   readonly runs?: number;
+  readonly concurrency?: number;
+  readonly routers?: readonly RouterId[];
   readonly decisionClient?: DecisionModelClient;
   readonly providerLabel?: string;
   readonly agentRoot?: string;
 } = {}): Promise<BenchmarkReport> {
   const runs = Math.max(1, options.runs ?? 1);
+  const concurrency = Math.max(1, options.concurrency ?? 1);
   const prodCatalog = loadProdCatalog(options.agentRoot);
   const scaledCatalog = buildScaledCatalog(prodCatalog);
   const allCases = buildGoldenRoutingDataset();
   const casesA = allCases.filter((c) => c.catalogMin !== "B");
   const casesB = allCases;
 
-  const routers: readonly RouterId[] = ["baseline-bm25", "fixed-lexical", "decision-model"];
+  const routers: readonly RouterId[] = options.routers ?? ["baseline-bm25", "fixed-lexical", "decision-model"];
   const catalogs: readonly { readonly id: CatalogId; readonly tools: readonly CatalogToolEntry[]; readonly cases: readonly RoutingBenchmarkCase[] }[] = [
     { id: "A", tools: prodCatalog, cases: casesA },
     { id: "B", tools: scaledCatalog, cases: casesB },
@@ -1505,8 +1552,7 @@ export async function runRoutingBenchmark(options: {
       let lastOutcomes: RouterCaseOutcome[] = [];
       const runLatencies: number[] = [];
       for (let r = 0; r < runs; r += 1) {
-        const outcomes: RouterCaseOutcome[] = [];
-        for (const testCase of cat.cases) {
+        const outcomes = await mapWithConcurrency(cat.cases, router === "decision-model" ? concurrency : 1, async (testCase) => {
           let decision: RouterDecision;
           if (router === "baseline-bm25") {
             decision = runBaselineBm25Router(testCase, cat.tools);
@@ -1515,9 +1561,9 @@ export async function runRoutingBenchmark(options: {
           } else {
             decision = await runDecisionModelRouter(testCase, cat.tools, decisionClient);
           }
-          outcomes.push(evaluateCaseOutcome(testCase, decision));
           runLatencies.push(decision.latencyMs);
-        }
+          return evaluateCaseOutcome(testCase, decision);
+        });
         lastOutcomes = outcomes;
       }
       const summarized = summarizeMetrics(router, cat.id, cat.tools, lastOutcomes);

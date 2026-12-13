@@ -408,7 +408,7 @@ export function resolveDecisionModelConfig(
 
   const cfAccount = (environment.CLOUDFLARE_ACCOUNT_ID ?? "").trim();
   const cfToken = (environment.CLOUDFLARE_API_TOKEN ?? "").trim();
-  const cfBaseUrl = (environment.CLOUDFLARE_AI_GATEWAY_URL ?? "").trim() || undefined;
+  const cfBaseUrl = (environment.CLOUDFLARE_AI_GATEWAY_URL ?? environment.CLOUDFLARE_API_BASE_URL ?? "").trim() || undefined;
 
   const jevKey = (environment.TYPESAFE_API_KEY ?? environment.JEV_API_KEY ?? "").trim();
   const jevBaseUrl = (environment.TYPESAFE_API_BASE_URL ?? "").trim() || undefined;
