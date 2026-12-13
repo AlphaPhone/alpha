@@ -1366,7 +1366,7 @@ private fun SignalChatsListScreen(
                 item(key = "sig-proposal-${proposal.id}") {
                     PendingProposalCard(
                         heading = proposal.displayActionHeading,
-                        recipientLabel = proposal.chatTitle,
+                        recipientLabel = signalPersonLabel(proposal.chatTitle),
                         messageText = proposal.text,
                         busy = uiState.proposalBusy,
                         onEdit = onEditProposal.takeIf { proposal.canEditDraft && uiState.chatsById[proposal.chatId]?.canWrite == true },
@@ -1389,10 +1389,12 @@ private fun SignalChatsListScreen(
                 items(uiState.searchResults, key = { "hit-${it.chatId}-${it.messageId}" }) { hit ->
                     val matchedChat = chatsById[hit.chatId]
                     val lookupNumber = if (matchedChat?.isGroup == true) null else matchedChat?.number
-                    val avatarBitmap = rememberSignalContactPhoto(lookupNumber, contactPhotoLoader)
+                    val avatarBitmap = rememberSignalThumbnail(matchedChat?.thumbnail)
+                        ?: rememberSignalContactPhoto(lookupNumber, contactPhotoLoader)
                     ChatListRow(
-                        title = hit.chatTitle,
-                        preview = "${hit.senderName}: ${hit.text}",
+                        title = if (matchedChat != null) rememberSignalName(matchedChat, contactPhotoLoader)
+                            else signalPersonLabel(hit.chatTitle),
+                        preview = "${signalPersonLabel(hit.senderName)}: ${hit.text}",
                         timeLabel = ChatTimeFormatter.formatListTimestamp(hit.timestamp),
                         unreadCount = 0,
                         avatarBitmap = avatarBitmap,
@@ -1462,12 +1464,13 @@ private fun SignalChatsListScreen(
             }
 
             items(visible, key = { it.id }) { chat ->
-                val avatarBitmap = rememberSignalContactPhoto(
-                    phoneNumber = if (chat.isGroup) null else chat.number,
-                    photoLoader = contactPhotoLoader,
-                )
+                val avatarBitmap = rememberSignalThumbnail(chat.thumbnail)
+                    ?: rememberSignalContactPhoto(
+                        phoneNumber = if (chat.isGroup) null else chat.number,
+                        photoLoader = contactPhotoLoader,
+                    )
                 ChatListRow(
-                    title = chat.title,
+                    title = rememberSignalName(chat, contactPhotoLoader),
                     preview = chat.lastMessage.orEmpty(),
                     timeLabel = ChatTimeFormatter.formatListTimestamp(chat.lastMessageAt),
                     unreadCount = chat.unreadCount,
@@ -1562,6 +1565,26 @@ private fun SignalNewChatDialog(
 }
 
 @Composable
+private fun rememberSignalThumbnail(photo: SignalThumbnail?): ImageBitmap? {
+    if (photo == null) return null
+    return androidx.compose.runtime.key(photo) {
+        val result by produceState<ImageBitmap?>(initialValue = null, photo) {
+            value = withContext(previewDispatcher) {
+                runCatching {
+                    val data = java.util.Base64.getDecoder().decode(photo.encoded)
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+                    if (bounds.outWidth == 64 && bounds.outHeight == 64 && bounds.outMimeType == "image/jpeg") {
+                        BitmapFactory.decodeByteArray(data, 0, data.size)?.asImageBitmap()
+                    } else null
+                }.getOrNull()
+            }
+        }
+        result
+    }
+}
+
+@Composable
 private fun rememberSignalContactPhoto(
     phoneNumber: String?,
     photoLoader: AlphaContactPhotoLoader?,
@@ -1647,10 +1670,11 @@ private fun SignalConversationScreen(
         onRunInChatSearch(edit)
     }
 
+    val displayTitle = rememberSignalName(chat, contactPhotoLoader)
     val headerSubtitle = when {
         chat.typing -> "Typing…"
         chat.isGroup -> if (chat.memberCount > 0) "${chat.memberCount} members" else "Group"
-        !chat.number.isNullOrBlank() -> chat.number
+        !chat.number.isNullOrBlank() && chat.number != displayTitle -> chat.number
         else -> null
     }
 
@@ -1682,19 +1706,24 @@ private fun SignalConversationScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            ContactPhotoAvatar(
-                                name = chat.title,
-                                phoneNumber = if (chat.isGroup) null else chat.number,
-                                size = 34.dp,
-                                photoLoader = contactPhotoLoader,
-                            )
+                            val synced = rememberSignalThumbnail(chat.thumbnail)
+                            if (synced != null) {
+                                Image(synced, contentDescription = null, modifier = Modifier.size(34.dp).clip(CircleShape))
+                            } else {
+                                ContactPhotoAvatar(
+                                    name = displayTitle,
+                                    phoneNumber = if (chat.isGroup) null else chat.number,
+                                    size = 34.dp,
+                                    photoLoader = contactPhotoLoader,
+                                )
+                            }
                             Column {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     Text(
-                                        text = chat.title,
+                                        text = displayTitle,
                                         style = MaterialTheme.typography.titleMedium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -1815,7 +1844,7 @@ private fun SignalConversationScreen(
                         onClear = onCancelEdit,
                     )
                 } ?: uiState.replyingToMessage?.let { replying ->
-                    val replySender = if (replying.isOutbound) "You" else replying.senderName.ifBlank { chat.title }
+                    val replySender = if (replying.isOutbound) "You" else signalPersonLabel(replying.senderName, if (chat.isGroup) "Signal contact" else displayTitle)
                     SignalComposerContextBanner(
                         title = "Replying to $replySender",
                         detail = replying.previewLabel,
@@ -1929,7 +1958,7 @@ private fun SignalConversationScreen(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("Message request from ${chat.title}", style = MaterialTheme.typography.titleSmall)
+                            Text("Message request from ${displayTitle}", style = MaterialTheme.typography.titleSmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     onClick = { onRespondRequest("accept") },
@@ -1957,7 +1986,7 @@ private fun SignalConversationScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "Safety number with ${chat.title} changed.",
+                                text = "Safety number with ${displayTitle} changed.",
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.weight(1f),
                             )
@@ -1972,7 +2001,7 @@ private fun SignalConversationScreen(
                 item(key = "sig-conv-proposal-${proposal.id}") {
                     PendingProposalCard(
                         heading = proposal.displayActionHeading,
-                        recipientLabel = proposal.chatTitle,
+                        recipientLabel = signalPersonLabel(proposal.chatTitle),
                         messageText = proposal.text,
                         busy = uiState.proposalBusy,
                         onEdit = onEditProposal.takeIf { proposal.canEditDraft && uiState.chatsById[proposal.chatId]?.canWrite == true },
@@ -2000,7 +2029,7 @@ private fun SignalConversationScreen(
                             ChatMessageBubble(
                                 body = hit.text,
                                 fromMe = isMe,
-                                senderName = if (isMe) null else hit.senderName,
+                                senderName = if (isMe) null else signalPersonLabel(hit.senderName),
                                 timeLabel = ChatTimeFormatter.formatBubbleTime(hit.timestamp),
                             )
                         }
@@ -2050,7 +2079,7 @@ private fun SignalConversationScreen(
                         uiState.messages.firstOrNull { it.id == refId }?.let { ref ->
                             SignalQuote(
                                 id = ref.id,
-                                author = if (ref.isOutbound) "You" else ref.senderName.ifBlank { chat.title },
+                                author = if (ref.isOutbound) "You" else signalPersonLabel(ref.senderName, if (chat.isGroup) "Signal contact" else displayTitle),
                                 text = ref.previewLabel,
                             )
                         }
@@ -2058,7 +2087,7 @@ private fun SignalConversationScreen(
                     SignalMessageBubble(
                         message = msg,
                         quote = resolvedQuote,
-                        senderName = if (!msg.isOutbound && chat.isGroup) msg.senderName else null,
+                        senderName = if (!msg.isOutbound && chat.isGroup) signalPersonLabel(msg.senderName) else null,
                         timeLabel = ChatTimeFormatter.formatBubbleTime(msg.timestamp),
                         groupedWithPrev = groupedPrev,
                         groupedWithNext = groupedNext,

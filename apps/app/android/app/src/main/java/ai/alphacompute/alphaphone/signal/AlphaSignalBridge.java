@@ -26,6 +26,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.UnaryOperator;
 import java.util.function.Supplier;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -125,6 +126,23 @@ public final class AlphaSignalBridge {
                 return false;
             }
         }
+    }
+
+    public static UnaryOperator<byte[]> prepareNativeChatList(BooleanSupplier launch) {
+        AlphaSignalBridge bridge = sharedInstance;
+        if (bridge == null || bridge.current != launch || !bridge.active || !launch.getAsBoolean()
+            || !(bridge.backend instanceof SignalClientEngine.LibSignalClientEngine engine)) return null;
+        UnaryOperator<byte[]> decorate;
+        try {
+            decorate = engine.prepareNativeChatList();
+        } catch (IllegalStateException retired) {
+            return null;
+        }
+        return bytes -> {
+            if (sharedInstance != bridge || !bridge.active || !launch.getAsBoolean()) return bytes;
+            byte[] result = decorate.apply(bytes);
+            return sharedInstance == bridge && bridge.active && launch.getAsBoolean() ? result : bytes;
+        };
     }
 
     public static SignalDeviceSync.Request prepareSync(BooleanSupplier launch) {
@@ -461,12 +479,24 @@ public final class AlphaSignalBridge {
         Map<String, String> query = parseQueryParams(rawQuery);
         if (!active || accepted != listenerSession || !current.getAsBoolean()) return retired();
         Reply result = dispatch(method, rawPath, query, payload);
+        if (result.status() == 200 && !"/disconnect".equals(rawPath) && !"/status".equals(rawPath)
+            && !rawPath.startsWith("/attachments/") && backend instanceof SignalClientEngine.LibSignalClientEngine engine) {
+            try {
+                result = Reply.ok(engine.clientReply(result.body()));
+            } catch (Exception unavailable) {
+                return retired();
+            }
+        }
         return active && accepted == listenerSession && current.getAsBoolean() ? result : retired();
     }
 
     /** Reject a stale local launch without reporting the Signal account as revoked to the event poller. */
     private static Reply retired() {
         return Reply.fail(409, "Conflict", "SESSION_RETIRED", "Signal session retired");
+    }
+
+    private String resolveClientChat(String id) throws SignalClientEngine.BridgeException {
+        return backend instanceof SignalClientEngine.LibSignalClientEngine engine ? engine.resolveClientChat(id) : id;
     }
 
     private Reply dispatch(String method, String path, Map<String, String> query, byte[] body) {
@@ -506,7 +536,7 @@ public final class AlphaSignalBridge {
                 if (encodedChatId.isEmpty() || encodedChatId.contains("/")) {
                     return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "Missing chatId in path");
                 }
-                String chatId = decodePathSegment(encodedChatId).trim();
+                String chatId = resolveClientChat(decodePathSegment(encodedChatId).trim());
                 if (chatId.isEmpty()) {
                     return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "chatId must not be blank");
                 }
@@ -533,7 +563,7 @@ public final class AlphaSignalBridge {
                 if (req == null) {
                     return Reply.fail(400, "Bad Request", "MALFORMED_JSON", "JSON object body required");
                 }
-                String chatId = firstNonBlank(req.optString("chatId", ""), req.optString("to", ""), req.optString("recipientAci", ""));
+                String chatId = resolveClientChat(firstNonBlank(req.optString("chatId", ""), req.optString("to", ""), req.optString("recipientAci", "")));
                 String text = firstNonBlank(req.optString("text", ""), req.optString("body", ""));
                 if (chatId.isEmpty() || containsControlChar(chatId)) {
                     return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "chatId is required");
@@ -551,7 +581,7 @@ public final class AlphaSignalBridge {
                 if (req == null) {
                     return Reply.fail(400, "Bad Request", "MALFORMED_JSON", "JSON object body required");
                 }
-                String chatId = firstNonBlank(req.optString("chatId", ""), req.optString("to", ""), req.optString("recipientAci", ""));
+                String chatId = resolveClientChat(firstNonBlank(req.optString("chatId", ""), req.optString("to", ""), req.optString("recipientAci", "")));
                 if (chatId.isEmpty() || containsControlChar(chatId)) {
                     return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "chatId is required");
                 }
@@ -579,7 +609,7 @@ public final class AlphaSignalBridge {
                 }
                 JSONObject req = parseRequiredJson(body);
                 if (req == null) return Reply.fail(400, "Bad Request", "MALFORMED_JSON", "JSON object body required");
-                String chatId = firstNonBlank(req.optString("chatId", ""), req.optString("chat", ""));
+                String chatId = resolveClientChat(firstNonBlank(req.optString("chatId", ""), req.optString("chat", "")));
                 long replyTo = req.optLong("replyTo", req.optLong("targetTimestamp", 0L));
                 String text = firstNonBlank(req.optString("text", ""), req.optString("body", ""));
                 if (chatId.isEmpty() || containsControlChar(chatId) || replyTo <= 0L) {
@@ -596,7 +626,7 @@ public final class AlphaSignalBridge {
                 }
                 JSONObject req = parseRequiredJson(body);
                 if (req == null) return Reply.fail(400, "Bad Request", "MALFORMED_JSON", "JSON object body required");
-                String chatId = firstNonBlank(req.optString("chatId", ""), req.optString("chat", ""));
+                String chatId = resolveClientChat(firstNonBlank(req.optString("chatId", ""), req.optString("chat", "")));
                 long targetTs = req.optLong("message", req.optLong("targetTimestamp", 0L));
                 String emoji = req.optString("emoji", "").trim();
                 boolean remove = req.optBoolean("remove", emoji.isEmpty());
@@ -611,7 +641,7 @@ public final class AlphaSignalBridge {
                 }
                 JSONObject req = parseRequiredJson(body);
                 if (req == null) return Reply.fail(400, "Bad Request", "MALFORMED_JSON", "JSON object body required");
-                String chatId = firstNonBlank(req.optString("chatId", ""), req.optString("chat", ""));
+                String chatId = resolveClientChat(firstNonBlank(req.optString("chatId", ""), req.optString("chat", "")));
                 long targetTs = req.optLong("message", req.optLong("targetTimestamp", 0L));
                 String text = firstNonBlank(req.optString("text", ""), req.optString("body", ""));
                 if (chatId.isEmpty() || containsControlChar(chatId) || targetTs <= 0L) {
@@ -628,7 +658,7 @@ public final class AlphaSignalBridge {
                 }
                 JSONObject req = parseRequiredJson(body);
                 if (req == null) return Reply.fail(400, "Bad Request", "MALFORMED_JSON", "JSON object body required");
-                String chatId = firstNonBlank(req.optString("chatId", ""), req.optString("chat", ""));
+                String chatId = resolveClientChat(firstNonBlank(req.optString("chatId", ""), req.optString("chat", "")));
                 long targetTs = req.optLong("message", req.optLong("targetTimestamp", 0L));
                 boolean forEveryone = req.optBoolean("forEveryone", false);
                 if (chatId.isEmpty() || containsControlChar(chatId) || targetTs <= 0L) {
@@ -642,7 +672,7 @@ public final class AlphaSignalBridge {
                 }
                 JSONObject req = parseRequiredJson(body);
                 if (req == null) return Reply.fail(400, "Bad Request", "MALFORMED_JSON", "JSON object body required");
-                String chatId = firstNonBlank(req.optString("chatId", ""), req.optString("chat", ""));
+                String chatId = resolveClientChat(firstNonBlank(req.optString("chatId", ""), req.optString("chat", "")));
                 long upTo = req.optLong("upTo", req.optLong("timestamp", 0L));
                 if (chatId.isEmpty() || containsControlChar(chatId)) {
                     return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "chatId is required");
@@ -655,7 +685,7 @@ public final class AlphaSignalBridge {
                 }
                 JSONObject req = parseRequiredJson(body);
                 if (req == null) return Reply.fail(400, "Bad Request", "MALFORMED_JSON", "JSON object body required");
-                String chatId = firstNonBlank(req.optString("chatId", ""), req.optString("chat", ""));
+                String chatId = resolveClientChat(firstNonBlank(req.optString("chatId", ""), req.optString("chat", "")));
                 boolean typing = req.optBoolean("typing", false);
                 if (chatId.isEmpty() || containsControlChar(chatId)) {
                     return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "chatId is required");
@@ -674,7 +704,7 @@ public final class AlphaSignalBridge {
                         return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected POST");
                     }
                     String encoded = path.substring("/safety-number/".length(), path.length() - "/verify".length());
-                    String chatId = decodePathSegment(encoded).trim();
+                    String chatId = resolveClientChat(decodePathSegment(encoded).trim());
                     if (chatId.isEmpty() || encoded.contains("/")) {
                         return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "Missing chatId");
                     }
@@ -684,7 +714,7 @@ public final class AlphaSignalBridge {
                     return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected GET");
                 }
                 String encoded = path.substring("/safety-number/".length());
-                String chatId = decodePathSegment(encoded).trim();
+                String chatId = resolveClientChat(decodePathSegment(encoded).trim());
                 if (chatId.isEmpty() || encoded.contains("/")) {
                     return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "Missing chatId");
                 }
@@ -759,11 +789,11 @@ public final class AlphaSignalBridge {
             if (path.startsWith("/groups/")) {
                 String rest = path.substring("/groups/".length());
                 if ("join".equals(rest)) {
-                    return Reply.fail(404, "Not Found", "NOT_FOUND", "Unknown endpoint: " + path);
+                    return Reply.fail(404, "Not Found", "NOT_FOUND", "Unknown endpoint");
                 }
                 int firstSlash = rest.indexOf('/');
                 if (firstSlash > 0) {
-                    String groupId = decodePathSegment(rest.substring(0, firstSlash)).trim();
+                    String groupId = resolveClientChat(decodePathSegment(rest.substring(0, firstSlash)).trim());
                     if (groupId.isEmpty()) {
                         return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "Missing groupId");
                     }
@@ -793,7 +823,7 @@ public final class AlphaSignalBridge {
                             return Reply.ok(backend.updateGroup(groupId, null, null, null, List.of(aci), null, null, null));
                         }
                     }
-                    return Reply.fail(404, "Not Found", "NOT_FOUND", "Unknown endpoint: " + path);
+                    return Reply.fail(404, "Not Found", "NOT_FOUND", "Unknown endpoint");
                 }
                 if (!"PATCH".equals(method) && !"PUT".equals(method) && !"POST".equals(method)) {
                     return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected PATCH");
@@ -801,7 +831,7 @@ public final class AlphaSignalBridge {
                 if (rest.isEmpty()) {
                     return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "Missing groupId");
                 }
-                String groupId = decodePathSegment(rest).trim();
+                String groupId = resolveClientChat(decodePathSegment(rest).trim());
                 JSONObject req = parseOptionalJson(body);
                 return Reply.ok(backend.updateGroup(
                     groupId,
@@ -854,13 +884,13 @@ public final class AlphaSignalBridge {
                 }
                 return executeRateLimitedSync();
             }
-            return Reply.fail(404, "Not Found", "NOT_FOUND", "Unknown endpoint: " + path);
+            return Reply.fail(404, "Not Found", "NOT_FOUND", "Unknown endpoint");
         } catch (SignalClientEngine.BridgeException bridgeError) {
             return Reply.fail(bridgeError.statusCode, bridgeError.reasonPhrase, bridgeError.code, bridgeError.getMessage());
         } catch (JSONException malformed) {
             return Reply.fail(400, "Bad Request", "MALFORMED_JSON", "Invalid JSON payload");
         } catch (RuntimeException failed) {
-            Log.e(TAG, "Unhandled Signal bridge error on " + method + " " + path, failed);
+            Log.e(TAG, "Unhandled Signal bridge error on " + method);
             return Reply.fail(500, "Internal Server Error", "INTERNAL_ERROR", "Signal bridge error");
         }
     }
@@ -872,7 +902,7 @@ public final class AlphaSignalBridge {
         int slash = rest.indexOf('/');
         if (slash < 0) {
             if ("DELETE".equals(method)) {
-                String chatId = decodePathSegment(rest).trim();
+                String chatId = resolveClientChat(decodePathSegment(rest).trim());
                 if (chatId.isEmpty()) {
                     return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "Missing chatId");
                 }
@@ -885,7 +915,7 @@ public final class AlphaSignalBridge {
         if (encodedChatId.isEmpty() || action.contains("/")) {
             return null;
         }
-        String chatId = decodePathSegment(encodedChatId).trim();
+        String chatId = resolveClientChat(decodePathSegment(encodedChatId).trim());
         if (chatId.isEmpty()) {
             return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "chatId must not be blank");
         }

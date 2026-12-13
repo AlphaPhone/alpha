@@ -30,6 +30,60 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SignalAppTest {
+    @Test
+    fun unnamedPeopleUseOnlyAnExactUnambiguousContactAndKeepTheOriginalRoutingIdentity() {
+        val id = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb"
+        val phone = "+14155550101"
+        val unknown = SignalChat("aci:$id", "direct", id, aci = id)
+        assertEquals("Signal contact", unknown.safeLabel())
+        assertNull(unknown.nameLookupNumber())
+        val numbered = unknown.copy(number = phone)
+        assertEquals(phone, numbered.safeLabel())
+        assertEquals(phone, numbered.nameLookupNumber())
+        assertEquals(phone, numbered.copy(title = "ACI:$id").safeLabel())
+        assertEquals("aci:$id", numbered.id)
+        assertEquals(id, numbered.title)
+        assertEquals("Mina", numbered.copy(title = "Mina").safeLabel())
+        assertNull(numbered.copy(title = "Mina").nameLookupNumber())
+        assertNull(numbered.copy(number = "5550101").nameLookupNumber())
+        assertNull(numbered.copy(type = "group").nameLookupNumber())
+        assertNull(numbered.copy(type = "note-to-self").nameLookupNumber())
+        assertEquals("Note to Self", numbered.copy(type = "note-to-self").safeLabel())
+        val row = SignalNameCandidate(11L, phone, "Mina")
+        assertEquals("Mina", exactSignalName(phone, listOf(row, row)))
+        assertNull(exactSignalName(phone, listOf(row, row.copy(contactId = 12L))))
+        assertNull(exactSignalName(phone, listOf(row, row.copy(name = "Someone else"))))
+        assertNull(exactSignalName(phone, listOf(row.copy(number = "+44155550101"))))
+        assertNull(exactSignalName(phone, listOf(row.copy(name = id))))
+        assertNull(exactSignalName(phone, emptyList()))
+    }
+
+    @Test
+    fun chatImagesStayOutOfDiagnosticsAndUnnamedGroupsKeepTheirInternalRoute() = runTest {
+        val image = "/9j/AAAA"
+        val fake = FakeSignalProbe()
+        fake.intercept = { frame ->
+            if (frame.path.substringBefore('?') == "/api/signal/account/chats") BrokerResponseFrame(
+                frame.callId, 200,
+                """{"chats":[{"chat":"group:fixture","title":"group:fixture","kind":"GroupV2","nativeContactThumbnail":"$image"},
+                    {"chat":"group:team","title":"Book club","kind":"GroupV2","nativeContactThumbnail":"invalid"}]}""",
+            ) else null
+        }
+        val client = BinderResidentAgentClient(fake, "signal")
+        client.connect()
+        val result = SignalApiClient(client).listChats()
+        check(result is SignalApiResult.Ok)
+        val chats = result.value.chats
+        assertEquals("group:fixture", chats.first().id)
+        assertEquals("Signal Group", chats.first().title)
+        assertEquals(image, chats.first().thumbnail?.encoded)
+        assertFalse(chats.toString().contains(image))
+        assertEquals("Book club", chats.last().title)
+        assertNull(chats.last().thumbnail)
+        assertNull(SignalThumbnail.fromList("/9j/" + "A".repeat(4096)))
+        client.disconnect()
+    }
+
     private val digits60 = "272118869461206461925804777114775942157899894487988143090366"
     private val scannable = "CAISIgogdvBHyjr9sTpq6uGmCcW20y7xDJ4gpGvL1qMFTlq+R7IaIgogFKYOs2vlJVXEtpbLzd72ElJGPRDrq6bsn/AeQ0j6wQA="
 

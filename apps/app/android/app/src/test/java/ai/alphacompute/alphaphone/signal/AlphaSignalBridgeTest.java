@@ -303,6 +303,46 @@ public final class AlphaSignalBridgeTest {
     }
 
     @Test
+    public void groupHandlesRouteThroughTheSameLocalGroupWithoutExposingItsPrivateId() throws Exception {
+        fakeBackend.completeFakeLink("fixture-owner", "+14155550199");
+        var engine = new SignalClientEngine.LibSignalClientEngine(store, new SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient());
+        bridge = new AlphaSignalBridge(engine);
+        String key = "group:" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[32]);
+        store.upsertGroup(key, "Book club", List.of(), List.of(), 0, false, null);
+        store.recordMessage(key, "group", null, null, null, "sample", "member", "Reader", "inbound",
+            "Synthetic fixture", 1_733_600_001_000L, false);
+        var session = bridge.startSession();
+        String host = "127.0.0.1:" + session.port();
+        String auth = "Bearer " + session.bearerToken();
+        RawReply page = sendRaw(session.port(), buildHttp("GET", "/chats", host, auth, null, null));
+        assertEquals(200, page.status);
+        assertFalse(page.body.contains(key));
+        JSONObject group = new JSONObject(page.body).getJSONArray("chats").getJSONObject(0);
+        String handle = group.getString("id");
+        assertTrue(SignalGroupRoutes.handle(handle));
+        assertEquals("Book club", group.getString("title"));
+        assertEquals(key, engine.resolveClientChat(handle));
+        assertThrows(SignalClientEngine.BridgeException.class, () -> engine.resolveClientChat(key));
+        String path = "/chats/" + URLEncoder.encode(handle, StandardCharsets.UTF_8) + "/messages";
+        RawReply history = sendRaw(session.port(), buildHttp("GET", path, host, auth, null, null));
+        assertEquals(200, history.status);
+        assertFalse(history.body.contains(key));
+        assertTrue(history.body.contains("Synthetic fixture"));
+        assertEquals(handle, new JSONObject(history.body).getString("chatId"));
+        assertEquals("direct", engine.resolveClientChat("direct"));
+        assertEquals(key, store.findChat(key).id());
+        var reply = new JSONObject().put("chatId", key).put("text", "Synthetic fixture");
+        var mapped = engine.clientReply(reply);
+        assertEquals(key, reply.getString("chatId"));
+        assertEquals(handle, mapped.getString("chatId"));
+        assertEquals("Synthetic fixture", mapped.getString("text"));
+        var next = new SignalEncryptedStore.AccountState(
+            "other-fixture", null, null, 4, "Fixture", "other", null, 234, 234, "YWJj", null, 1L);
+        store.saveAccount(next);
+        assertThrows(SignalClientEngine.BridgeException.class, () -> engine.resolveClientChat(handle));
+    }
+
+    @Test
     public void refusesRelinkAndUnverifiedSafetyNumbersThroughTheProductionBridge() throws Exception {
         fakeBackend.completeFakeLink("owner-aci", "+14155550199");
         store.recordMessage("alice", "direct", "Alice", null, "alice", "m-1", "alice",

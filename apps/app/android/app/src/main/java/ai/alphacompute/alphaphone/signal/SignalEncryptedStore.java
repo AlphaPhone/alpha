@@ -118,13 +118,28 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         List<String> adminIds,
         boolean adminOnly,
         String description,
-        int inboxPosition
+        int inboxPosition,
+        boolean hasInboxPosition
     ) {
         public ChatRecord {
+            if ("group".equals(type) && (title == null || title.isBlank() || title.equals(id) ||
+                (id != null && id.startsWith("group:") && title.equals(id.substring(6))))) title = "Signal Group";
             safetyState = safetyWireState(safetyState).toLowerCase(Locale.ROOT);
             memberIds = memberIds == null ? List.of() : List.copyOf(memberIds);
             adminIds = adminIds == null ? List.of() : List.copyOf(adminIds);
+            hasInboxPosition = inboxPosition > 0 || (inboxPosition == 0 && hasInboxPosition && "direct".equals(type));
             inboxPosition = Math.max(0, inboxPosition);
+        }
+
+        public ChatRecord(
+            String id, String type, String title, String number, String aci, String lastMessage,
+            long lastMessageAt, int unreadCount, boolean pinned, boolean muted, boolean archived, boolean blocked,
+            int disappearingSeconds, String safetyState, List<String> memberIds, List<String> adminIds,
+            boolean adminOnly, String description, int inboxPosition
+        ) {
+            this(id, type, title, number, aci, lastMessage, lastMessageAt, unreadCount, pinned, muted, archived,
+                blocked, disappearingSeconds, safetyState, memberIds, adminIds, adminOnly, description, inboxPosition,
+                inboxPosition > 0);
         }
 
         public ChatRecord(
@@ -476,6 +491,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     private final Map<String, String> kyberUsedBaseKeys = new LinkedHashMap<>();
     private final Map<String, String> senderKeys = new LinkedHashMap<>();
     private final Map<String, ChatRecord> chats = new LinkedHashMap<>();
+    private final Map<String, SignalThumbnail> thumbnails = new LinkedHashMap<>();
+    private static final int MAX_THUMBNAILS = 128;
     private final Map<String, List<MessageRecord>> messagesByChat = new LinkedHashMap<>();
     private final Map<String, AttachmentRecord> attachmentsById = new LinkedHashMap<>();
     private final List<JSONObject> liveEvents = new ArrayList<>();
@@ -614,10 +631,13 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         synchronized (lock) {
             requireCurrent();
             AccountState prior = account;
+            var previousImages = new LinkedHashMap<>(thumbnails);
+            if (!matchesLinkedDevice(next)) thumbnails.clear();
             account = next;
             try {
                 persistLocked();
             } catch (RuntimeException failed) {
+                thumbnails.putAll(previousImages);
                 account = prior;
                 throw failed;
             }
@@ -856,7 +876,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     prior != null ? prior.adminIds() : List.of(),
                     prior != null && prior.adminOnly(),
                     prior != null ? prior.description() : null,
-                    prior != null ? prior.inboxPosition() : 0
+                    prior != null ? prior.inboxPosition() : 0,
+                    prior != null && prior.hasInboxPosition()
                 )
             );
             persistLocked();
@@ -1017,7 +1038,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     null, prior.lastMessageAt(), 0,
                     prior.pinned(), prior.muted(), prior.archived(), prior.blocked(),
                     prior.disappearingSeconds(), prior.safetyState(), prior.memberIds(),
-                    prior.adminIds(), prior.adminOnly(), prior.description(), prior.inboxPosition()
+                    prior.adminIds(), prior.adminOnly(), prior.description(), prior.inboxPosition(), prior.hasInboxPosition()
                 ));
             }
             persistLocked();
@@ -1039,6 +1060,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     }
                 }
             }
+            thumbnails.remove(key);
             boolean existed = chats.remove(key) != null || removed != null;
             if (existed) {
                 persistLocked();
@@ -1120,7 +1142,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     /**
      * Upserts a bounded batch of contacts received from a {@code SyncMessage.Contacts} stream in a single
      * atomic encrypted-store write, enriching existing direct chats and inserting only contacts the primary
-     * lists in its inbox (a positive inbox position or archived), while preserving message history and
+     * lists in its inbox (an explicit inbox position or archived), while preserving message history and
      * conversation flags.
      */
     int upsertSyncedContacts(AccountState expected, List<SignalProtoWire.ContactDetails> contacts, int maxContacts) {
@@ -1129,6 +1151,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             if (!matchesLinkedDevice(expected)) return 0;
             String cleanSelfAci = normalizeBareAci(expected.aci());
             Map<String, ChatRecord> originals = new LinkedHashMap<>();
+            Map<String, SignalThumbnail> images = new LinkedHashMap<>();
             for (int index = 0; index < Math.min(maxContacts, contacts.size()); index++) {
                 SignalProtoWire.ContactDetails contact = contacts.get(index);
                 if (contact == null) continue;
@@ -1150,7 +1173,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     }
                 }
                 if (originals.containsKey(chatId) || (prior != null && !"direct".equals(prior.type()))) continue;
-                if (prior == null && contact.inboxPosition() <= 0 && !contact.archived()) continue;
+                if (prior == null && !contact.hasInboxPosition() && !contact.archived()) continue;
                 if (prior != null && cleanAci != null && prior.aci() != null && !prior.aci().isBlank()
                     && !cleanAci.equalsIgnoreCase(prior.aci())) continue;
 
@@ -1175,7 +1198,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     : (prior != null ? prior.disappearingSeconds() : 0);
                 boolean finalBlocked = contact.blocked() || (prior != null && prior.blocked());
                 boolean finalArchived = contact.archived() || (prior != null && prior.archived());
-                int finalInboxPosition = contact.inboxPosition() > 0
+                int finalInboxPosition = contact.hasInboxPosition()
                     ? contact.inboxPosition()
                     : (prior != null ? prior.inboxPosition() : 0);
 
@@ -1198,20 +1221,31 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     prior != null ? prior.adminIds() : List.of(),
                     prior != null && prior.adminOnly(),
                     prior != null ? prior.description() : null,
-                    finalInboxPosition
+                    finalInboxPosition,
+                    contact.hasInboxPosition() || (prior != null && prior.hasInboxPosition())
                 );
                 originals.put(chatId, prior);
                 chats.put(chatId, next);
+                images.put(chatId, contact.thumbnail());
             }
-            return commitSyncedChats(originals, "contacts_synced");
+            return commitSyncedChats(originals, images, "contacts_synced");
         }
     }
 
-    private int commitSyncedChats(Map<String, ChatRecord> originals, String event) {
+    private int commitSyncedChats(Map<String, ChatRecord> originals, Map<String, SignalThumbnail> images, String event) {
         if (originals.isEmpty()) return 0;
+        var previousImages = new LinkedHashMap<>(thumbnails);
+        for (var entry : images.entrySet()) {
+            thumbnails.remove(entry.getKey());
+            if (entry.getValue() != null && thumbnails.size() < MAX_THUMBNAILS) {
+                thumbnails.put(entry.getKey(), entry.getValue());
+            }
+        }
         try {
             persistLocked();
         } catch (RuntimeException failed) {
+            thumbnails.clear();
+            thumbnails.putAll(previousImages);
             originals.forEach((id, previous) -> {
                 if (previous == null) chats.remove(id);
                 else chats.put(id, previous);
@@ -1231,6 +1265,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         synchronized (lock) {
             if (!matchesLinkedDevice(expected)) return 0;
             Map<String, ChatRecord> originals = new LinkedHashMap<>();
+            Map<String, SignalThumbnail> images = new LinkedHashMap<>();
             for (int i = 0; i < Math.min(groups.size(), maxGroups); i++) {
                 SignalProtoWire.GroupDetails group = groups.get(i);
                 if (group == null || group.id() == null || group.id().length != GROUP_MASTER_KEY_BYTES) continue;
@@ -1286,8 +1321,9 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 );
                 originals.put(chatId, prior);
                 chats.put(chatId, next);
+                images.put(chatId, group.thumbnail());
             }
-            return commitSyncedChats(originals, "groups_synced");
+            return commitSyncedChats(originals, images, "groups_synced");
         }
     }
 
@@ -1656,7 +1692,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             admins != null ? admins : prior.adminIds(),
             adminOnly != null ? adminOnly : prior.adminOnly(),
             description != null ? description : prior.description(),
-            prior.inboxPosition()
+            prior.inboxPosition(), prior.hasInboxPosition()
         );
     }
 
@@ -1697,6 +1733,62 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         return "[File]";
     }
 
+    /** Resolve only an exact, current local group. Never manufacture a group for an unknown handle. */
+    String resolveGroupHandle(String handle) {
+        synchronized (lock) {
+            requireCurrent();
+            if (account == null || !account.isLinked() || !SignalGroupRoutes.handle(handle)) return null;
+            String resolved = null;
+            for (ChatRecord chat : chats.values()) {
+                if (!"group".equals(chat.type()) || !SignalGroupRoutes.internal(chat.id())) continue;
+                if (handle.equals(SignalGroupRoutes.publicId(account, chat.id()))) {
+                    if (resolved != null) return null;
+                    resolved = chat.id();
+                }
+            }
+            return resolved;
+        }
+    }
+
+    /** For the signed Signal app's final Binder reply only. The runtime and chat JSON stay image-free. */
+    byte[] nativeChatList(AccountState expected, byte[] original) {
+        if (original == null || original.length == 0 || original.length > 256 * 1024) return original;
+        try {
+            JSONObject reply = new JSONObject(new String(original, java.nio.charset.StandardCharsets.UTF_8));
+            JSONArray rows = reply.optJSONArray("chats");
+            if (rows == null || rows.length() > 200 || !reply.optBoolean("ok", true)) return original;
+            int budget = 32 * 1024;
+            boolean changed = false;
+            synchronized (lock) {
+                if (!matchesLinkedDevice(expected)) return original;
+                for (int i = 0; i < rows.length(); i++) {
+                    JSONObject row = rows.optJSONObject(i);
+                    if (row == null) continue;
+                    if (row.remove("nativeContactThumbnail") != null) changed = true;
+                    String id = row.optString("chat", row.optString("id", ""));
+                    if (!id.equals(row.optString("id", id))) continue;
+                    String key = SignalGroupRoutes.handle(id) ? resolveGroupHandle(id) : id;
+                    if (key == null) continue;
+                    if (!chats.containsKey(key) && id.startsWith("aci:")) key = normalizeBareAci(id);
+                    SignalThumbnail picture = thumbnails.get(key);
+                    ChatRecord stored = chats.get(key);
+                    if (picture == null || stored == null || picture.encoded.length() > budget) continue;
+                    String kind = row.optString("kind", row.optString("type", "direct"));
+                    boolean group = "group".equalsIgnoreCase(kind) || "GroupV2".equalsIgnoreCase(kind);
+                    if (group != "group".equals(stored.type())) continue;
+                    String aci = normalizeBareAci(optNullableString(row, "aci"));
+                    if (aci != null && !aci.equalsIgnoreCase(stored.aci())) continue;
+                    row.put("nativeContactThumbnail", picture.encoded);
+                    budget -= picture.encoded.length();
+                    changed = true;
+                }
+                return changed ? reply.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8) : original;
+            }
+        } catch (JSONException | RuntimeException invalid) {
+            return original;
+        }
+    }
+
     /** Returns chats sorted by most recent message descending, then inbox position, then title, capped at {@code limit}. */
     public List<ChatRecord> listChats(int limit) {
         synchronized (lock) {
@@ -1705,8 +1797,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             sorted.sort((a, b) -> {
                 int tsCmp = Long.compare(b.lastMessageAt(), a.lastMessageAt());
                 if (tsCmp != 0) return tsCmp;
-                int posA = a.inboxPosition() > 0 ? a.inboxPosition() : Integer.MAX_VALUE;
-                int posB = b.inboxPosition() > 0 ? b.inboxPosition() : Integer.MAX_VALUE;
+                int posA = a.hasInboxPosition() ? a.inboxPosition() : Integer.MAX_VALUE;
+                int posB = b.hasInboxPosition() ? b.inboxPosition() : Integer.MAX_VALUE;
                 int posCmp = Integer.compare(posA, posB);
                 if (posCmp != 0) return posCmp;
                 String titleA = a.title() == null ? "" : a.title();
@@ -1892,6 +1984,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             kyberUsedBaseKeys.clear();
             senderKeys.clear();
             chats.clear();
+            thumbnails.clear();
             messagesByChat.clear();
             attachmentsById.clear();
             liveEvents.clear();
@@ -2368,7 +2461,12 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             root.put("senderKeys", new JSONObject(senderKeys));
             JSONArray chatsArr = new JSONArray();
             for (ChatRecord chat : chats.values()) {
-                chatsArr.put(chat.toJson());
+                // Older stores used zero for missing. Persist the distinction privately, leaving broker JSON alone.
+                JSONObject stored = chat.toJson();
+                if (chat.inboxPosition() == 0 && chat.hasInboxPosition()) stored.put("explicitInboxZero", true);
+                SignalThumbnail image = thumbnails.get(chat.id());
+                if (image != null) stored.put("contactThumbnail", image.encoded);
+                chatsArr.put(stored);
             }
             root.put("chats", chatsArr);
             JSONObject msgRoot = new JSONObject();
@@ -2523,6 +2621,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             if (obj == null) continue;
             String id = obj.optString("id", "");
             if (id.isEmpty()) continue;
+            SignalThumbnail image = SignalThumbnail.stored(obj.optString("contactThumbnail", null));
+            if (image != null && thumbnails.size() < MAX_THUMBNAILS) thumbnails.put(id, image);
             chats.put(
                 id,
                 new ChatRecord(
@@ -2544,7 +2644,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     readStringList(obj.optJSONArray("admins")),
                     obj.optBoolean("adminOnly", false),
                     optNullableString(obj, "description"),
-                    Math.max(0, obj.optInt("inboxPosition", 0))
+                    obj.optInt("inboxPosition", 0),
+                    obj.optBoolean("explicitInboxZero", false)
                 )
             );
         }

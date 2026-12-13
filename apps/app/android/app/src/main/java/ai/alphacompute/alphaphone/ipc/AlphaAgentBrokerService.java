@@ -40,6 +40,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
+import java.util.function.UnaryOperator;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -693,7 +694,7 @@ public final class AlphaAgentBrokerService extends Service {
             if (handle.ended) return;
             FailCode failure;
             try {
-                failure = dispatch(handle, method, path, inlineBody, headersJson, unary, stream, request, started);
+                failure = dispatch(handle, callingPkg, method, path, inlineBody, headersJson, unary, stream, request, started);
             } catch (PfdStreams.PayloadTooLargeException tooLarge) {
                 failure = FailCode.TOO_LARGE;
             } catch (IOException | RuntimeException broken) {
@@ -713,8 +714,14 @@ public final class AlphaAgentBrokerService extends Service {
         }
     }
 
+    static boolean nativeSignalList(String caller, String method, String path) {
+        String list = "/api/signal/account/chats";
+        return SIGNAL_PACKAGE.equals(caller) && "GET".equals(method) && path != null &&
+            (path.equals(list) || path.startsWith(list + "?"));
+    }
+
     private FailCode dispatch(
-        ActiveHandle handle, String method, String path, byte[] inlineBody, String headersJson,
+        ActiveHandle handle, String callingPkg, String method, String path, byte[] inlineBody, String headersJson,
         IAlphaRequestCallback unary, IAlphaStreamCallback stream,
         SignalDeviceSync.Request request, long started
     ) throws IOException {
@@ -756,8 +763,10 @@ public final class AlphaAgentBrokerService extends Service {
             ? brokerTurn.turnPrompt()
             : (turn.clientId() != null ? AlphaHeadlessViewOpenHandler.extractTurnPrompt(body) : null);
         boolean recordRooms = bridge != null && isConversationsCollectionRoute(method, path);
+        UnaryOperator<byte[]> nativeList = unary != null && nativeSignalList(callingPkg, method, path)
+            ? AlphaAgentService.prepareSignalChatList(handle.session) : null;
         AgentChannel.Listener listener = unary != null
-            ? requestListener(handle, unary, turn.clientId(), turnPrompt, signalWipe, brokerTurn, recordRooms)
+            ? requestListener(handle, unary, turn.clientId(), turnPrompt, signalWipe, brokerTurn, recordRooms, nativeList)
             : streamListener(handle, stream, turn.clientId(), turnPrompt, brokerTurn);
         // spec/app/account/provider.md, "The agent answers with the owner's key, with Cloud while the plan allows, or not at all"
         return handle.dispatch(() -> AlphaAgentService.dispatchChecked(handle.channel.policy(), handle.session.epoch(),
@@ -814,7 +823,8 @@ public final class AlphaAgentBrokerService extends Service {
 
     private AgentChannel.Listener requestListener(ActiveHandle handle, IAlphaRequestCallback cb, String clientId,
                                                   String turnPrompt, BooleanSupplier signalWipe,
-                                                  AlphaBrokerTurnBridge.PreparedTurn brokerTurn, boolean recordRooms) {
+                                                  AlphaBrokerTurnBridge.PreparedTurn brokerTurn, boolean recordRooms,
+                                                  UnaryOperator<byte[]> nativeList) {
         return new AgentChannel.Listener() {
             @Override public void head(String id, long index, int status, Map<String, String> headers) {}
             @Override public void chunk(String id, long index, byte[] data) {}
@@ -829,7 +839,10 @@ public final class AlphaAgentBrokerService extends Service {
                 try {
                     ioWorkers.execute(() -> {
                         if (handle.ended) return;
-                        try (PfdStreams.Payload packed = PfdStreams.pack(replyBody, AlphaIpcContract.MAX_PFD_BODY_BYTES)) {
+                        // Never replace replyBody. Only the app callback receives local images.
+                        byte[] appBody = nativeList != null && outcome.status() == 200 && handle.current()
+                            ? nativeList.apply(replyBody) : replyBody;
+                        try (PfdStreams.Payload packed = PfdStreams.pack(appBody, AlphaIpcContract.MAX_PFD_BODY_BYTES)) {
                             if (!handle.finish(false)) return;
                             if (!handle.current()) {
                                 notifyRequestError(cb, id, AlphaIpcContract.FAIL_NOT_READY, "Resident changed");

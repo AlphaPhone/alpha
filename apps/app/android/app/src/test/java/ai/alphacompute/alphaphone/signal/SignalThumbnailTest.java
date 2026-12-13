@@ -1,0 +1,130 @@
+package ai.alphacompute.alphaphone.signal;
+
+import static org.junit.Assert.*;
+
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.List;
+import java.util.UUID;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 35, manifest = Config.NONE)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+public class SignalThumbnailTest {
+    @Rule public TemporaryFolder temp = new TemporaryFolder();
+
+    private static void varint(ByteArrayOutputStream out, int value) {
+        while (value > 127) {
+            out.write(128 | (value & 127));
+            value >>>= 7;
+        }
+        out.write(value);
+    }
+
+    private static void field(ByteArrayOutputStream out, int field, byte[] bytes) {
+        out.write((field << 3) | 2);
+        varint(out, bytes.length);
+        out.write(bytes, 0, bytes.length);
+    }
+
+    private static byte[] record(boolean group, byte[] avatar) {
+        var details = new ByteArrayOutputStream();
+        if (group) {
+            field(details, 1, new byte[32]);
+            field(details, 2, "Book club".getBytes(StandardCharsets.UTF_8));
+            details.write(5 << 3);
+            details.write(1);
+        } else {
+            field(details, 13, java.nio.ByteBuffer.allocate(16).putLong(42L).putLong(7L).array());
+        }
+        details.write(10 << 3);
+        details.write(group ? 1 : 0);
+        var meta = new ByteArrayOutputStream();
+        meta.write(2 << 3);
+        varint(meta, avatar.length);
+        field(details, group ? 4 : 3, meta.toByteArray());
+        var framed = new ByteArrayOutputStream();
+        varint(framed, details.size());
+        framed.write(details.toByteArray(), 0, details.size());
+        framed.write(avatar, 0, avatar.length);
+        return framed.toByteArray();
+    }
+
+    private static byte[] picture(int width) {
+        Bitmap image = Bitmap.createBitmap(width, 96, Bitmap.Config.ARGB_8888);
+        image.eraseColor(0xff00aa22);
+        var bytes = new ByteArrayOutputStream();
+        assertTrue(image.compress(Bitmap.CompressFormat.JPEG, 90, bytes));
+        image.recycle();
+        return bytes.toByteArray();
+    }
+
+    @Test public void inlineContactAndGroupImagesSurviveEncryptedReadbackOnlyForTheLinkedNativeList() throws Exception {
+        var file = temp.getRoot().toPath().resolve("signal.enc");
+        var cipher = SignalEncryptedStore.aesGcmCipher(new byte[32]);
+        var store = new SignalEncryptedStore(file, cipher);
+        var account = new SignalEncryptedStore.AccountState(
+            UUID.randomUUID().toString(), null, null, 2, "Fixture", "test", null, 123, 123, "YWJj", null, 1L);
+        store.saveAccount(account);
+        byte[] image = picture(128);
+        var contacts = SignalProtoWire.decodeContactDetailsStream(record(false, image), 2);
+        var groups = SignalProtoWire.decodeGroupDetailsStream(record(true, image), 2);
+        assertEquals(1, store.upsertSyncedContacts(account, contacts, 2));
+        assertEquals(1, store.upsertSyncedGroups(account, groups, 2));
+        store = new SignalEncryptedStore(file, cipher);
+        var group = store.listChats(2).get(1);
+        assertEquals("Book club", group.title());
+        assertFalse(group.toJson().has("contactThumbnail"));
+        assertFalse(group.toJson().has("nativeContactThumbnail"));
+        String id = new UUID(42L, 7L).toString();
+        JSONObject contact = new JSONObject().put("chat", "aci:" + id).put("aci", "aci:" + id);
+        JSONArray rows = new JSONArray().put(contact).put(group.toJson()).put(new JSONObject().put("id", "missing"));
+        byte[] reply = new JSONObject().put("chats", rows).toString().getBytes(StandardCharsets.UTF_8);
+        byte[] decorated = store.nativeChatList(account, reply);
+        JSONArray shown = new JSONObject(new String(decorated, StandardCharsets.UTF_8)).getJSONArray("chats");
+        for (int i = 0; i < 2; ++i) {
+            byte[] jpeg = Base64.getDecoder().decode(shown.getJSONObject(i).getString("nativeContactThumbnail"));
+            Bitmap decoded = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
+            assertEquals(64, decoded.getWidth());
+            assertEquals(64, decoded.getHeight());
+            decoded.recycle();
+        }
+        assertFalse(shown.getJSONObject(2).has("nativeContactThumbnail"));
+        assertFalse(new String(reply, StandardCharsets.UTF_8).contains("Thumbnail"));
+        assertNull(store.findChat(id).lastMessage());
+        var next = new SignalEncryptedStore.AccountState(
+            UUID.randomUUID().toString(), null, null, 3, "Fixture", "other", null, 234, 234, "YWJj", null, 1L);
+        store.saveAccount(next);
+        assertArrayEquals(reply, store.nativeChatList(account, reply));
+        assertArrayEquals(reply, store.nativeChatList(next, reply));
+        assertEquals(0, store.upsertSyncedContacts(account, contacts, 2));
+    }
+
+    @Test public void invalidAndOversizedInlinePicturesDoNotDropTheNextRecord() throws Exception {
+        byte[] valid = record(false, picture(96));
+        for (byte[] bad : List.of(new byte[10], new byte[SignalThumbnail.MAX_SOURCE_BYTES + 1], picture(2049))) {
+            var stream = new ByteArrayOutputStream();
+            stream.write(record(false, bad));
+            stream.write(valid);
+            var parsed = SignalProtoWire.decodeContactDetailsStream(stream.toByteArray(), 3);
+            assertEquals(2, parsed.size());
+            assertNull(parsed.get(0).thumbnail());
+            assertNotNull(parsed.get(1).thumbnail());
+        }
+        var unnamed = new SignalEncryptedStore.ChatRecord("group:fixture", "group", "group:fixture", null, null, null, 0, 0);
+        assertEquals("Signal Group", unnamed.title());
+        assertEquals("group:fixture", unnamed.id());
+    }
+}

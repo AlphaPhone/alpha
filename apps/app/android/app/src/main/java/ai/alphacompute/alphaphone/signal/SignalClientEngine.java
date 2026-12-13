@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
+import java.util.function.UnaryOperator;
 import kotlin.Pair;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -1403,6 +1404,26 @@ public final class SignalClientEngine {
             }
             String result = out.toString().trim();
             return result.isEmpty() ? null : result;
+        }
+
+        String resolveClientChat(String id) throws BridgeException {
+            if (!SignalGroupRoutes.internal(id) && !SignalGroupRoutes.handle(id)) return id;
+            if (SignalGroupRoutes.handle(id) && !unlinking && !scheduler.isShutdown()) {
+                String target = store.resolveGroupHandle(id);
+                if (target != null) return target;
+            }
+            throw new BridgeException(404, "Not Found", "NOT_FOUND", "Refresh Signal to reopen this group");
+        }
+
+        JSONObject clientReply(JSONObject reply) throws JSONException {
+            return SignalGroupRoutes.forClient(store.account(), reply);
+        }
+
+        UnaryOperator<byte[]> prepareNativeChatList() {
+            var account = store.account();
+            var gate = deviceSync;
+            return bytes -> unlinking || scheduler.isShutdown() || gate != deviceSync
+                ? bytes : store.nativeChatList(account, bytes);
         }
 
         @Override public JSONObject listChats(int limit) throws JSONException {

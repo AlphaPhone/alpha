@@ -1004,7 +1004,7 @@ class SignalStore(
             ?: SignalChat(
                 id = chatId,
                 type = if (chatId.startsWith("group:") || chatId.startsWith("grp:")) "group" else "direct",
-                title = fallbackTitle?.takeIf { it.isNotBlank() } ?: chatId,
+                title = signalTitle(chatId, fallbackTitle),
             )
         val visit = ++chatVisit
         pendingExport = null

@@ -198,6 +198,63 @@ public class SignalServiceProtoFieldsTest {
         assertEquals(4, aciFallback.deviceId());
     }
 
+    // Signal Android DeviceContactsReaderTest preserves an explicit zero on field 10.
+    @Test
+    public void contactSyncDistinguishesZeroFromMissingAndKeepsZeroAfterReload() throws Exception {
+        UUID first = UUID.fromString("ffffffff-1111-4222-8333-bbbbbbbbbbbb");
+        UUID second = UUID.fromString("aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb");
+        UUID missing = UUID.fromString("cccccccc-1111-4222-8333-bbbbbbbbbbbb");
+        UUID wrongWire = UUID.fromString("dddddddd-1111-4222-8333-bbbbbbbbbbbb");
+        ByteArrayOutputStream stream = new ByteArrayOutputStream();
+        for (UUID id : List.of(missing, second, first, wrongWire)) {
+            ByteArrayOutputStream entry = new ByteArrayOutputStream();
+            writeBytes(entry, 13, uuidBytes(id));
+            if (id.equals(first)) writeVarint(entry, 10, 0L);
+            if (id.equals(second)) writeVarint(entry, 10, 1L);
+            if (id.equals(wrongWire)) writeString(entry, 10, "0");
+            writeRawVarint(stream, entry.size());
+            stream.write(entry.toByteArray());
+        }
+        var contacts = SignalProtoWire.decodeContactDetailsStream(stream.toByteArray(), 4);
+        assertEquals(4, contacts.size());
+        assertFalse(contacts.get(0).hasInboxPosition());
+        assertEquals(1, contacts.get(1).inboxPosition());
+        assertTrue(contacts.get(2).hasInboxPosition());
+        assertEquals(0, contacts.get(2).inboxPosition());
+        assertFalse(contacts.get(3).hasInboxPosition());
+        var legacy = new SignalEncryptedStore.ChatRecord(
+            missing.toString(), "direct", "Fixture", null, missing.toString(), null, 0L, 0);
+        assertFalse(legacy.hasInboxPosition());
+
+        Path tempDir = Files.createTempDirectory("signal-position");
+        try {
+            Path file = tempDir.resolve("store.enc");
+            var cipher = SignalEncryptedStore.aesGcmCipher(new byte[32]);
+            var store = new SignalEncryptedStore(file, cipher);
+            var account = new SignalEncryptedStore.AccountState(
+                "eeeeeeee-1111-4222-8333-ffffffffffff", null, null, 2, "Fixture",
+                "fixture", null, 1001, 1002, "YWJj", null, 1L);
+            store.saveAccount(account);
+            assertEquals(2, store.upsertSyncedContacts(account, contacts, 4));
+            assertNull(store.findChat(missing.toString()));
+            assertNull(store.findChat(wrongWire.toString()));
+            assertEquals(first.toString(), store.listChats(2).get(0).id());
+            assertNull(store.findChat(first.toString()).lastMessage());
+            // A subsequent contact-only update must not erase the known position.
+            assertEquals(1, store.upsertSyncedContacts(account, List.of(
+                new SignalProtoWire.ContactDetails(first.toString(), null, null, 0, false)), 1));
+            var reopened = new SignalEncryptedStore(file, cipher);
+            assertEquals(2, reopened.listChats(10).size());
+            assertEquals(first.toString(), reopened.listChats(2).get(0).id());
+            assertTrue(reopened.findChat(first.toString()).hasInboxPosition());
+            assertEquals(0, reopened.findChat(first.toString()).inboxPosition());
+            assertEquals(1, reopened.findChat(second.toString()).inboxPosition());
+            assertFalse(reopened.findChat(first.toString()).toJson().has("explicitInboxZero"));
+        } finally {
+            deleteRecursively(tempDir);
+        }
+    }
+
     @Test
     public void decodeSyncContactsBlobAndIngestBoundedContactDetailsStream() throws Exception {
         UUID selfUuid = UUID.fromString("eeeeeeee-1111-4222-8333-ffffffffffff");
