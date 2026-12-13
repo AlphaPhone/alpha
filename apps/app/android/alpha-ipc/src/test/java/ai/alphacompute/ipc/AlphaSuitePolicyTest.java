@@ -4601,6 +4601,20 @@ public final class AlphaSuitePolicyTest {
 
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/auth/me"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/alpha/local-llm/status"));
+        String settings = "ai.alphacompute.os.settings";
+        String pii = "/api/alpha/privacy/local-pii";
+        byte[] choice = "{\"enabled\":false}".getBytes(StandardCharsets.UTF_8);
+        assertTrue(policy.isAgentUnaryRequestAllowed(settings, "GET", pii, null, false));
+        assertTrue(policy.isAgentUnaryRequestAllowed(settings, "POST", pii, choice, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(settings, "POST", pii, new byte[1025], false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(settings, "POST", pii, null, true));
+        assertFalse(policy.isAgentUnaryRequestAllowed(settings, "GET", pii, choice, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(settings, "DELETE", pii, null, false));
+        assertFalse(policy.isAgentRouteAllowed(settings, pii + "/other"));
+        assertFalse(policy.isAgentRouteAllowed(settings, pii + "?enabled=true"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.settings", pii));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/alpha/privacy/local-pii-other"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.notes", "/api/alpha/privacy/local-pii"));
         assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/approvals"));
         assertTrue(policy.isCloudRouteAllowed("ai.alphacompute.os.settings", "/api/v1/billing/limits"));
         assertTrue(policy.isCloudRouteAllowed("ai.alphacompute.os.settings", "/api/v1/subscriptions/plans"));

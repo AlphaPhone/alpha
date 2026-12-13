@@ -31,6 +31,7 @@ import { executeMedia } from "../src/assistant/media-executors.ts";
 import assistant from "../src/assistant/index.tsx";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import home from "../src/home/index.tsx";
+import { Agent } from "../src/platform/index.vibe";
 import { reportOf } from "../src/settings/about.vibe";
 import { systemOperation } from "../src/settings/agent.vibe";
 import type { Place } from "../src/areas.ts";
@@ -1574,31 +1575,103 @@ describe("Settings", () => {
     expect(diagnostics.app.versionCode).toBe(1383);
   });
 
-  it('Enable or disable local PII redaction and load or unload its model from Settings › Privacy (spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model")', async () => {
-    localStorage.setItem("alpha.localPiiRedaction", "false");
+  const ownerPiiPreference = "alpha.localPiiRedaction." + encodeURIComponent(JSON.stringify(["org-1", "user-1"]));
+
+  it('keeps an owner change made during the startup read (spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model")', async () => {
     const world = { ...scene(), phone: true };
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    world.settings.localPii.beforeRead = () => { entered.resolve(); return release.promise; };
+    const { alpha, machines } = await settingsOpen(world);
+    try {
+      await press("Privacy");
+      await entered.promise;
+      await tap("Local PII redaction");
+      await until(alpha, machines, LocalPii.Machine, (s) => !s.enabled && s.modelStatus === "PiiUnloaded");
+    } finally {
+      delete world.settings.localPii.beforeRead;
+      release.resolve();
+    }
+    await vi.waitFor(() => expect(world.settings.localPii.toggles).toEqual([false]));
+    expect(world.settings.localPii.enabled).toBe(false);
+  });
+
+  it('replays only the latest unconfirmed owner choice on a new resident (spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model")', async () => {
+    const world = { ...scene(), phone: true };
+    const { alpha, machines } = await settingsOpen(world);
+    const stop = () => alpha.runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.stop()));
+    const start = () => alpha.runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.start()));
+    await press("Privacy");
+    await until(alpha, machines, LocalPii.Machine, (s) => s.modelStatus === "PiiLoaded");
+    await stop();
+    await until(alpha, machines, LocalPii.Machine, (s) => !s.available);
+    await tap("Local PII redaction");
+    await until(alpha, machines, LocalPii.Machine, (s) => !s.enabled && !s.available);
+    await vi.waitFor(() => expect(localStorage.getItem(ownerPiiPreference)).toBe("false"));
+    world.settings.localPii.available = false;
+    await start();
+    await until(alpha, machines, LocalPii.Machine, (s) => !s.enabled && s.modelStatus === "PiiUnconfirmed");
+    await tap("Local PII redaction");
+    await until(alpha, machines, LocalPii.Machine, (s) => s.enabled && s.modelStatus === "PiiUnconfirmed");
+    await stop();
+    await until(alpha, machines, LocalPii.Machine, (s) => !s.available);
+    world.settings.localPii.enabled = false;
+    world.settings.localPii.available = true;
+    await start();
+    await until(alpha, machines, LocalPii.Machine, (s) => s.enabled && s.modelStatus === "PiiLoaded");
+    expect(world.settings.localPii.toggles).toEqual([true, false, true, true]);
+  });
+
+  it('keeps an unconfirmed privacy change visible until the agent confirms it (spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model")', async () => {
+    localStorage.setItem(ownerPiiPreference, "true");
+    const world = { ...scene(), phone: true };
+    world.settings.localPii.enabled = false;
+    world.settings.localPii.available = false;
+    const { alpha, machines } = await settingsOpen(world);
+    await press("Privacy");
+    await until(alpha, machines, Pages.Machine, (s) => s.page === "Privacy");
+    await until(alpha, machines, LocalPii.Machine, (s) => !s.enabled && s.modelStatus === "PiiUnconfirmed" && s.unloadCount === 0);
+    expect(titled("Local PII redaction")?.textContent).toContain("Change unconfirmed");
+    await tap("Local PII redaction");
+    await until(alpha, machines, LocalPii.Machine, (s) => s.enabled && s.modelStatus === "PiiUnconfirmed" && s.loadCount === 0);
+    world.settings.localPii.available = true;
+    await tap("Local PII redaction");
+    await until(alpha, machines, LocalPii.Machine, (s) => !s.enabled && s.modelStatus === "PiiUnloaded" && s.unloadCount === 1);
+    expect(world.settings.localPii.toggles).toEqual([false, true, false]);
+  });
+
+  it('Enable or disable local PII redaction and load or unload its model from Settings › Privacy (spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model")', async () => {
+    localStorage.setItem(ownerPiiPreference, "true");
+    const world = { ...scene(), phone: true };
+    world.settings.localPii.enabled = false;
+    const otherOwner = "alpha.localPiiRedaction." + encodeURIComponent(JSON.stringify(["org-2", "user-1"]));
+    localStorage.setItem(otherOwner, "true");
+    localStorage.setItem(otherOwner + ".pending", "true");
     const { alpha, machines } = await settingsOpen(world);
     await press("Privacy");
     await until(alpha, machines, Pages.Machine, (s) => s.page === "Privacy");
     await until(alpha, machines, LocalPii.Machine, (s) => s.available && !s.enabled && s.modelStatus === "PiiUnloaded");
-    expect(world.settings.localPii.toggles).toEqual([]);
-    expect(titled("Local PII redaction")?.textContent).toContain("Model unloaded");
+    expect(world.settings.localPii.toggles).toEqual([false]);
+    expect(localStorage.getItem(ownerPiiPreference)).toBe("false");
+    expect(titled("Local PII redaction")?.textContent).toContain("Local scanning off");
+    expect(localStorage.getItem(otherOwner)).toBe("true");
+    expect(localStorage.getItem(otherOwner + ".pending")).toBe("true");
 
     await tap("Local PII redaction");
     await until(alpha, machines, LocalPii.Machine, (s) => s.enabled && s.modelStatus === "PiiLoaded" && s.loadCount === 1);
-    expect(world.settings.localPii.toggles).toEqual([true]);
-    expect(localStorage.getItem("alpha.localPiiRedaction")).toBe("true");
-    expect(titled("Local PII redaction")?.textContent).toContain("Model loaded");
+    expect(world.settings.localPii.toggles).toEqual([false, true]);
+    expect(localStorage.getItem(ownerPiiPreference)).toBe("true");
+    expect(titled("Local PII redaction")?.textContent).toContain("Local protection ready");
 
     await tap("Local PII redaction");
-    await until(alpha, machines, LocalPii.Machine, (s) => !s.enabled && s.modelStatus === "PiiUnloaded" && s.unloadCount === 1);
-    expect(world.settings.localPii.toggles).toEqual([true, false]);
-    expect(localStorage.getItem("alpha.localPiiRedaction")).toBe("false");
-    expect(titled("Local PII redaction")?.textContent).toContain("Model unloaded");
+    await until(alpha, machines, LocalPii.Machine, (s) => !s.enabled && s.modelStatus === "PiiUnloaded" && s.unloadCount === 2);
+    expect(world.settings.localPii.toggles).toEqual([false, true, false]);
+    expect(localStorage.getItem(ownerPiiPreference)).toBe("false");
+    expect(titled("Local PII redaction")?.textContent).toContain("Local scanning off");
 
     await tap("Local PII redaction");
     await until(alpha, machines, LocalPii.Machine, (s) => s.enabled && s.modelStatus === "PiiLoaded" && s.loadCount === 2);
-    expect(world.settings.localPii.toggles).toEqual([true, false, true]);
-    expect(titled("Local PII redaction")?.textContent).toContain("Model loaded");
+    expect(world.settings.localPii.toggles).toEqual([false, true, false, true]);
+    expect(titled("Local PII redaction")?.textContent).toContain("Local protection ready");
   });
 });

@@ -1719,7 +1719,7 @@ public final class AlphaOgOverlayDockTest {
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
         Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
         ShadowSettings.setCanDrawOverlays(true);
-        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        AlphaFloatingOverlayController controller = new AlphaFloatingOverlayController(app, null);
         try {
             controller.resetCustomPosition();
             controller.attachFallbackService(app);
@@ -1744,6 +1744,18 @@ public final class AlphaOgOverlayDockTest {
             int imeViewportH = 1100;
             int imeInsetPx = Math.max(300, fullViewportH - imeViewportH);
             int navInsetPx = 64;
+            ViewGroup transcript = sheetRoot.findViewById(R.id.alpha_overlay_messages);
+            ViewGroup list = (ViewGroup) transcript.getChildAt(0);
+            Runnable layoutFullViewport = () -> {
+                for (View view = list; view != null; view = view.getParent() instanceof View parent ? parent : null) {
+                    view.forceLayout();
+                }
+                sheetRoot.measure(
+                    View.MeasureSpec.makeMeasureSpec(fullViewportW, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(fullViewportH, View.MeasureSpec.EXACTLY)
+                );
+                sheetRoot.layout(0, 0, fullViewportW, fullViewportH);
+            };
 
             sheetRoot.measure(
                 View.MeasureSpec.makeMeasureSpec(fullViewportW, View.MeasureSpec.EXACTLY),
@@ -1769,11 +1781,7 @@ public final class AlphaOgOverlayDockTest {
             assertEquals(imeInsetPx, (int) ReflectionHelpers.getField(controller, "imeBottomInsetPx"));
             assertEquals(imeViewportH, controller.currentSheetHeightPx());
             sheetRoot.dispatchApplyWindowInsets(imeClosedInsets);
-            sheetRoot.measure(
-                View.MeasureSpec.makeMeasureSpec(fullViewportW, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(fullViewportH, View.MeasureSpec.EXACTLY)
-            );
-            sheetRoot.layout(0, 0, fullViewportW, fullViewportH);
+            layoutFullViewport.run();
             drainFrame();
 
             float density = app.getResources().getDisplayMetrics().density;
@@ -1790,29 +1798,28 @@ public final class AlphaOgOverlayDockTest {
             assertEquals(layoutUpdatesBeforeImeClose, controller.debugSheetLayoutParamsUpdateCount());
 
             EditText editor = sheetRoot.findViewById(R.id.alpha_overlay_input);
-            ViewGroup transcript = sheetRoot.findViewById(R.id.alpha_overlay_messages);
-            View list = transcript.getChildAt(0);
-            for (int turn = 0; turn < 14; turn++) {
+            for (int turn = 0; turn < 32; turn++) {
                 controller.beginAssistantTurnForTest();
                 controller.onAssistantDone("Done.", false);
                 drainFrame();
+                layoutFullViewport.run();
+                if (list.getHeight() > transcript.getHeight()) break;
             }
             controller.beginAssistantTurnForTest();
             String reply = "Clock controls";
             controller.onAssistantDelta(reply);
             drainFrame();
+            layoutFullViewport.run();
             int priorHeight = transcript.getHeight();
-            assertTrue(list.getHeight() > priorHeight);
+            assertTrue("rows=" + list.getChildCount() + ", list=" + list.getHeight()
+                + ", first=" + list.getChildAt(0).getHeight() + ", padding=" + list.getPaddingBottom()
+                + ", viewport=" + priorHeight, priorHeight > 0 && list.getHeight() > priorHeight);
             assertFalse(transcript.canScrollVertically(1));
             editor.requestFocus();
             editor.setText("Press World");
             editor.setSelection(2, 5);
             sheetRoot.dispatchApplyWindowInsets(imeOpenInsets);
-            sheetRoot.measure(
-                View.MeasureSpec.makeMeasureSpec(fullViewportW, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(fullViewportH, View.MeasureSpec.EXACTLY)
-            );
-            sheetRoot.layout(0, 0, fullViewportW, fullViewportH);
+            layoutFullViewport.run();
             assertTrue(transcript.getHeight() > 0 && transcript.getHeight() < priorHeight);
             assertTrue(transcript.getScrollY() > 0);
             assertFalse(transcript.canScrollVertically(1));
@@ -1824,6 +1831,7 @@ public final class AlphaOgOverlayDockTest {
             transcript.scrollTo(0, reading);
             controller.onAssistantDone(reply + " include New alarm", false);
             drainFrame();
+            layoutFullViewport.run();
             assertTrue(list.getHeight() > transcript.getHeight());
             assertEquals(reading, transcript.getScrollY());
             sheetRoot.dispatchApplyWindowInsets(imeClosedInsets);

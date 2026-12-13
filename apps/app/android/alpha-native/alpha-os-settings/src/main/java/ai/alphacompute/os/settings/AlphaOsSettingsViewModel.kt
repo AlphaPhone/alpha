@@ -1,6 +1,8 @@
 package ai.alphacompute.os.settings
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.NotificationDigestPolicy
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeipc.AlphaOsClient
 import ai.alphacompute.nativeipc.AlphaOsUiState
 import ai.alphacompute.nativeipc.AndroidSettingsPreferenceStore
@@ -19,6 +21,7 @@ import ai.alphacompute.os.settings.bridge.AndroidSettingsPlatformBridge
 import ai.alphacompute.os.settings.byok.AlphaByokKeyStore
 import ai.alphacompute.os.settings.byok.ProviderKeysController
 import ai.alphacompute.os.settings.byok.ProviderKeysUiState
+import ai.alphacompute.os.settings.device.LocalPiiVisit
 import ai.alphacompute.os.settings.notifications.BridgeCrossAppNotificationsAdapter
 import ai.alphacompute.os.settings.notifications.CrossAppNotificationsController
 import ai.alphacompute.os.settings.oobe.AlphaOobeContract
@@ -47,6 +50,7 @@ import android.os.Build
 import android.os.PersistableBundle
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -211,6 +215,13 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     fun setExecutionMode(mode: PhoneUseExecutionMode) = client.setExecutionMode(mode)
 
     fun setAccessibilityEnabled(enabled: Boolean) = client.setAccessibilityEnabled(enabled)
+
+    internal fun localPiiVisit(scope: CoroutineScope, owner: ResidentSession?, current: () -> Boolean) =
+        LocalPiiVisit(
+            scope, owner,
+            current = { owner === residentSession.value && current() && AlphaCrossAppIntents.isUnlocked(appContext) },
+            request = { session, method, path, body -> platformBridge.agentRequest(session, method, path, body) },
+        )
 
     fun setSeeScreenEnabled(enabled: Boolean) {
         _seeScreenEnabled.value = AlphaThemeProvider.persistSeeScreenEnabled(

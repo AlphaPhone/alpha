@@ -502,8 +502,7 @@ public final class AlphaLocalAgentRunner {
         failLocked(epoch, "owner", "Resident owner unavailable");
         return;
       }
-      Path stateDir = ensurePrivateDir(appContext.getFilesDir().toPath().resolve("local-state")
-        .resolve(owner.localDirectory()));
+      Path stateDir = ensurePrivateDir(owner.localStateDirectory(appContext));
       Path tmpDir = ensurePrivateDir(stateDir.resolve("tmp"));
       Path ipcDir = ensurePrivateDir(appContext.getFilesDir().toPath().resolve("ipc"));
       Path socketPath = ipcDir.resolve(SOCKET_NAME);

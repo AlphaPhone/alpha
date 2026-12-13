@@ -21,9 +21,11 @@ import ai.alphacompute.ipc.IAlphaRequestCallback;
 import ai.alphacompute.localllm.AlphaLocalModelManager;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentConfig;
+import ai.eliza.os.agent.AgentDirectories;
 import ai.eliza.os.agent.AgentService;
 import ai.eliza.os.agent.HealthPolicy;
 import ai.eliza.os.agent.inference.InferenceHost;
+import ai.eliza.os.agent.inference.InferencePolicy;
 import ai.eliza.voice.LocalInferenceHost;
 import ai.eliza.voice.VoiceAssets;
 import ai.eliza.plugins.securestore.nativeonly.NativeSecureStore;
@@ -1425,8 +1427,10 @@ public final class AlphaAgentServiceLocalHandoffTest {
         static CountDownLatch starting;
         static CountDownLatch release;
         static volatile AtomicBoolean running;
+        static volatile File storage;
 
         @Implementation protected static InferenceHost start(Context context, String socket, VoiceAssets.Bundle bundle, File models) {
+            storage = models;
             InferenceHost host = new InferenceHost(socket, "", models, null, 0L);
             running = ReflectionHelpers.getField(host, "running");
             running.set(true);
@@ -1438,6 +1442,65 @@ public final class AlphaAgentServiceLocalHandoffTest {
             }
             return host;
         }
+    }
+
+    // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+    @Test
+    @Config(shadows = {TestVoiceAssets.class, DelayedSpeech.class}, instrumentedPackages = "ai.eliza.voice")
+    public void residentSpeechFollowsTheRunnerAndOwnerEvenWhenNoModelsAreInstalled() throws Exception {
+        DelayedSpeech.starting = new CountDownLatch(0);
+        DelayedSpeech.release = new CountDownLatch(0);
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        signIn(store, "alice", "first");
+        var first = AlphaAgentCredentials.owner(app);
+        var cloud = AlphaAgentService.ensureSpeechHost(app, first, false, () -> true);
+        assertTrue(cloud != null && cloud.startsWith("alpha-talk-"));
+        var files = app.getFilesDir().toPath();
+        Path state = new AgentDirectories(files, directory -> {}).state("alice", "first");
+        var cloudModels = state.resolve("local-inference/models");
+        assertEquals(cloudModels.toFile(), DelayedSpeech.storage);
+        assertFalse(Files.exists(cloudModels));
+        var cloudRunning = DelayedSpeech.running;
+
+        var voice = Map.of("ALPHA_VOICE_MODE", "cloud");
+        var local = AlphaAgentService.localProcessEnvironment(app, voice, first, () -> true).get("ALPHA_LOCAL_SPEECH_SOCKET");
+        assertTrue(local != null && !local.equals(cloud));
+        assertFalse(cloudRunning.get());
+        var localModels = files.resolve("local-state").resolve(first.localDirectory()).resolve("local-inference/models");
+        assertEquals(localModels.toFile(), DelayedSpeech.storage);
+        assertTrue(InferencePolicy.confined(DelayedSpeech.storage, Set.of(localModels.resolve("detector.gguf").toString())));
+        assertFalse(InferencePolicy.confined(DelayedSpeech.storage, Set.of(cloudModels.resolve("detector.gguf").toString())));
+        assertEquals(local, AlphaAgentService.ensureSpeechHost(app, first, true, () -> true));
+        var localRunning = DelayedSpeech.running;
+        store.signOut();
+        signIn(store, "alice", "first");
+        var returned = AlphaAgentCredentials.owner(app);
+        assertNotEquals(first.generation(), returned.generation());
+        var next = AlphaAgentService.ensureSpeechHost(app, returned, true, () -> true);
+        assertTrue(next != null && !next.equals(local));
+        assertFalse(localRunning.get());
+        assertNull(AlphaAgentService.ensureSpeechHost(app, first, true, () -> true));
+        assertEquals(next, AlphaAgentService.ensureSpeechHost(app, returned, true, () -> true));
+        store.signOut();
+    }
+
+    @Test
+    @Config(shadows = {TestVoiceAssets.class, DelayedSpeech.class}, instrumentedPackages = "ai.eliza.voice")
+    public void adoptedDeviceModelsCannotRedirectTheHostToAnotherOwner() throws Exception {
+        DelayedSpeech.starting = new CountDownLatch(0);
+        DelayedSpeech.release = new CountDownLatch(0);
+        var files = app.getFilesDir().toPath();
+        Path state = Files.createDirectories(files.resolve("local-state/device"));
+        var device = AlphaAgentCredentials.owner(app);
+        assertEquals("device", device.localDirectory());
+        assertTrue(AlphaAgentService.ensureSpeechHost(app, device, true, () -> true) != null);
+        assertEquals(state.resolve("local-inference/models").toFile(), DelayedSpeech.storage);
+        var previous = DelayedSpeech.running;
+        Path other = Files.createDirectories(files.resolve("local-state/another/local-inference"));
+        Files.createSymbolicLink(state.resolve("local-inference"), other);
+        assertNull(AlphaAgentService.ensureSpeechHost(app, device, true, () -> true));
+        assertFalse(previous.get());
+        assertFalse(AlphaAgentService.localSpeechHostReady());
     }
 
     @Test

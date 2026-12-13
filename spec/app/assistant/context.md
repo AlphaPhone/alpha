@@ -498,6 +498,8 @@ pure def lawAPageBrowserWithheldIsNeverSent(peer: Peer): bool = not(sendsPage(tr
 > test" just work, while nothing private is read and nothing that sends,
 > calls or deletes happens without my approval: a review card's yes, or my
 > own words clearly choosing the answer to a question the screen asks me.
+> When I change apps, I want the controls to follow the screen in front.
+> A screenshot I ask for belongs only to the window and chat I chose.
 
 ### A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card
 
@@ -1119,6 +1121,15 @@ view. The hidden screen worker opens when a live request needs it after the
 engine is ready. A request retired during startup cannot reach that worker.
 Closing the sheet or turning See screen off ends that permission.
 
+A native app that offers its own screen controls reports its view to Core
+only while Android names that activity as the top resumed activity and
+the view is still current. Losing that position withdraws the report,
+even if the app stays visible. Returning starts a new visit. A late update
+from the previous visit cannot publish or clear the new visit's report.
+If the owner opens an editor and returns to the list while the editor
+report is on its way, the app must report the list again. A view report
+never grants permission to read the screen or work its controls.
+
 An idle sheet can stay open while the owner changes apps. A change
 withdraws the old controls immediately. Android can identify the new
 signed activity before the previous window leaves. An ordinary, fresh
@@ -1477,6 +1488,27 @@ pure def lawOnlyTheCurrentSoleActivityIsAdmitted(visit: AssistVisit, currentVisi
 pure def lawLeavingTheForegroundEndsTheVisit(currentVisit: bool, soleActivity: bool): bool =
   observeActivity(observeActivity(VisibleActivity, true, false), currentVisit, soleActivity) == RetiredVisit
 
+type ContextUpdate = KeepContext | WithdrawContext | ReportView
+pure val topVisitValues = Set(0, 1, 2)
+pure val reportingVisitValues = Set(1, 2)
+
+pure def contextUpdate(topVisit: int, reportingVisit: int, ready: bool, unchanged: bool, replacing: bool): ContextUpdate =
+  if (topVisit <= 0) WithdrawContext
+  else if (reportingVisit != topVisit) KeepContext
+  else if (not(ready)) WithdrawContext
+  else if (unchanged and not(replacing)) KeepContext
+  else ReportView
+
+pure def lawLosingTopWithdrawsTheReport(reportingVisit: int, ready: bool, unchanged: bool, replacing: bool): bool =
+  contextUpdate(0, reportingVisit, ready, unchanged, replacing) == WithdrawContext
+
+pure def lawAnOldVisitCannotChangeTheNewReport(topVisit: int, reportingVisit: int, ready: bool, unchanged: bool, replacing: bool): bool =
+  (topVisit > 0 and reportingVisit != topVisit) implies
+    contextUpdate(topVisit, reportingVisit, ready, unchanged, replacing) == KeepContext
+
+pure def lawReturningDuringAWriteRestoresTheCurrentView(topVisit: int, ready: bool): bool =
+  (contextUpdate(topVisit, topVisit, ready, true, true) == ReportView) iff (topVisit > 0 and ready)
+
 type DraftTarget = { visit: int, revision: int, field: str, text: str }
 pure val liveValues = Set(
   { visit: 1, revision: 1, field: "Title", text: "Dinner" },
@@ -1525,8 +1557,11 @@ pure def lawAWithheldViewIsStatedSensitive(sensitive: bool): bool = statesSensit
 
 The overlay never adds an Alpha app's picture or identifies that app from its
 screenshot context on its own. The owner can choose Screen in the composer to
-attach a picture. Android must observe the same clear, unblocked app before
-and after taking it. If either observation is missing, the target changes or
+attach a picture. Android must observe the same clear, unblocked app window
+before and after taking it. The request must still belong to the same
+window visit, open sheet, owner, chat and turn when the picture reaches
+the draft. Switching away and back or turning See screen off and on cannot
+revive a request. If either observation is missing, permission ends or
 capture returns no usable picture, no picture is attached. A successful
 choice adds just that picture from this source, without the app's name.
 Other attachments already chosen stay in the draft.
@@ -1543,6 +1578,21 @@ pure def lawAnOwnedScreenAddsNothingImplicitly(before: bool, captured: bool, aft
 
 pure def lawAnOwnedScreenChoiceSendsOnlyItsCapturedPicture(before: bool, captured: bool, after: bool): bool =
   (ownedScreenPart(ComposerScreen, before, captured, after) == ChosenPictureWithoutAppName) == (before and captured and after)
+
+type CaptureVisit = { request: int, window: int, sheet: int, owner: int, chat: int, turn: int }
+pure val firstCapture: CaptureVisit = { request: 1, window: 1, sheet: 1, owner: 1, chat: 1, turn: 1 }
+pure val chosenVisitValues = Set(firstCapture)
+pure val draftVisitValues = Set(firstCapture, { ...firstCapture, request: 2 }, { ...firstCapture, window: 2 },
+  { ...firstCapture, sheet: 2 }, { ...firstCapture, owner: 2 }, { ...firstCapture, chat: 2 }, { ...firstCapture, turn: 2 })
+
+pure def attachScreenPart(chosenVisit: CaptureVisit, draftVisit: CaptureVisit, stillAllowed: bool, part: OwnedScreenPart): OwnedScreenPart =
+  if (stillAllowed and chosenVisit == draftVisit) part else NoOwnedScreen
+
+pure def lawOnlyTheChoosingDraftKeepsAPermittedPicture(chosenVisit: CaptureVisit, draftVisit: CaptureVisit, stillAllowed: bool, part: OwnedScreenPart): bool =
+  (attachScreenPart(chosenVisit, draftVisit, stillAllowed, part) == ChosenPictureWithoutAppName) iff
+    (part == ChosenPictureWithoutAppName and stillAllowed and chosenVisit.request == draftVisit.request
+      and chosenVisit.window == draftVisit.window and chosenVisit.sheet == draftVisit.sheet
+      and chosenVisit.owner == draftVisit.owner and chosenVisit.chat == draftVisit.chat and chosenVisit.turn == draftVisit.turn)
 ```
 
 ### A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front

@@ -59,9 +59,10 @@ object AlphaBinderContract {
 
     const val PATH_CONVERSATIONS = "/api/conversations"
     const val PATH_CHAT = "/api/chat"
+    const val PATH_LOCAL_PII = "/api/alpha/privacy/local-pii"
 
     internal fun requiresInteractiveScreen(path: String): Boolean =
-        path == PATH_CHAT || path == PATH_CONVERSATIONS || path.startsWith("$PATH_CONVERSATIONS/")
+        path == PATH_LOCAL_PII || path == PATH_CHAT || path == PATH_CONVERSATIONS || path.startsWith("$PATH_CONVERSATIONS/")
     const val PATH_CONTROL_STATE = "/api/alpha/control/state"
     const val PATH_NOTIFICATIONS_STATUS = "/api/alpha/notifications/status"
     const val PATH_NOTES_ASK = "/api/notes/ask"

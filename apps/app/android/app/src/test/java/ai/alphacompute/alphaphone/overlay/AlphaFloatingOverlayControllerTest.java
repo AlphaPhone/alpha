@@ -524,6 +524,70 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Config(sdk = {33, 35})
+    @Test public void screenshotRequiresTheSameServingOwnerAndWindowUntilItReachesTheDraft() throws Exception {
+        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16));
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        shadowOf(app.getSystemService(android.os.UserManager.class)).setUserForeground(true);
+        var owner = new ai.alphacompute.alphaphone.AlphaAgentService.Session(5, "owner");
+        var serving = new AtomicReference<>(owner);
+        var overlay = new AlphaFloatingOverlayController(app, serving::get);
+        var handler = shadowOf(Looper.getMainLooper());
+        var client = overlay.chatClientForTest();
+        ExecutorService worker = getField(client, "worker");
+        var source = new AlphaAccessibilityService.CapturedObservation(1, "ai.alphacompute.native.notes", "", null,
+            ai.alphacompute.control.AlphaControlPolicy.ScreenProtection.ScreenClear, 1, 31, List.of());
+        setField(client, "screenObservation", (java.util.function.Supplier<AlphaAccessibilityService.CapturedObservation>) () -> source);
+        org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true);
+        try {
+            overlay.onForegroundWindowChanged(source.packageName, "Notes", false, false);
+            overlay.attachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            overlay.expandFromAssist(null, AlphaFloatingOverlayController.PillAction.OPEN, null);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            overlay.setSeeScreenEnabledForTest(true);
+            EditText field = getField(overlay, "inputField");
+            field.setText("keep this");
+            View attach = getField(overlay, "attachButton");
+            View screen = getField(overlay, "attachScreenshotTile");
+            for (String change : List.of("offline", "stopped", "owner", "restarted", "window", "unchanged")) {
+                serving.set(change.equals("offline") ? null : owner);
+                var captured = new AtomicBoolean();
+                setField(client, "screenJpeg", (AlphaOverlayChatClient.ScreenJpeg) (pkg, id) -> {
+                    captured.set(true);
+                    switch (change) {
+                        case "stopped" -> serving.set(null);
+                        case "owner" -> serving.set(new ai.alphacompute.alphaphone.AlphaAgentService.Session(5, "other"));
+                        case "restarted" -> serving.set(new ai.alphacompute.alphaphone.AlphaAgentService.Session(6, "owner"));
+                        case "window" -> AlphaAccessibilityService.finishScreenshotWindow(getField(overlay, "screenshotRequest"));
+                    }
+                    return new byte[] {(byte) 0xFF, (byte) 0xD8, 1, 2, (byte) 0xFF, (byte) 0xD9};
+                });
+                overlay.setCapturedScreenForTest(AlphaOverlayChatClient.snapshotFromUnpreparedObservation(source, "Notes", true, ""));
+                assertTrue(attach.performClick());
+                handler.idleFor(java.time.Duration.ofMillis(300));
+                assertTrue(screen.performClick());
+                handler.idleFor(java.time.Duration.ofMillis(300));
+                worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                handler.idleFor(java.time.Duration.ofMillis(32));
+                assertEquals(change, !change.equals("offline"), captured.get());
+                assertNull(getField(overlay, "screenshotRequest"));
+                assertEquals(change, change.equals("unchanged") ? 1 : 0, overlay.pendingAttachmentCount());
+                assertEquals(change, "keep this", field.getText().toString());
+                assertTrue(change, overlay.isRootVisible());
+            }
+        } finally {
+            overlay.detachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false);
+            client.close();
+            ShadowChoreographer.reset();
+        }
+    }
+
     @Test public void delayedRehostRejectsChangedOwnerEpochConversationAndScreenOff() {
         org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);

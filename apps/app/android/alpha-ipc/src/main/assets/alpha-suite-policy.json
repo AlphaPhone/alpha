@@ -448,7 +448,8 @@
         "/api/health",
         "/api/status",
         "/api/auth/me",
-        "/api/alpha/local-llm"
+        "/api/alpha/local-llm",
+        "/api/alpha/privacy/local-pii"
       ],
       "allowedCloudRoutePrefixes": [
         "/api/v1/user",

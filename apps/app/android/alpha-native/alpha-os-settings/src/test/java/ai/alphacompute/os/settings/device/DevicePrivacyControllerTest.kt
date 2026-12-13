@@ -1,6 +1,10 @@
 package ai.alphacompute.os.settings.device
 
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
+import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
 import android.telephony.TelephonyManager
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -9,6 +13,120 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DevicePrivacyControllerTest {
+
+    private fun owner() = requireNotNull(ResidentSession.read(
+        """{"state":"running","epoch":2,"ownerScope":"${"a".repeat(64)}"}""",
+    ))
+
+    // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+    @Test fun localPiiOnlyShowsConfirmedChoicesAndRechecksUncertainWritesWithoutReplayingThem() = runTest {
+        val owner = owner()
+        val sent = mutableListOf<Pair<String, String?>>()
+        val off = SettingsBrokerReply(200, """{"enabled":false,"loaded":false,"available":true}""")
+        val on = SettingsBrokerReply(200, """{"enabled":true,"loaded":true,"available":true}""")
+        val inactive = SettingsBrokerReply(200, """{"enabled":true,"loaded":false,"available":false}""")
+        var reply = off
+        val visit = LocalPiiVisit(this, owner, { true }) { session, method, path, body ->
+            assertTrue(owner === session)
+            assertEquals("/api/alpha/privacy/local-pii", path)
+            sent.add(method to body)
+            reply
+        }
+        visit.resume()
+        testScheduler.runCurrent()
+        val first = visit.row as LocalPiiRow.Status
+        assertFalse(first.enabled)
+        reply = on
+        visit.setEnabled(first, false)
+        visit.setEnabled(first, true)
+        visit.setEnabled(first, true)
+        assertTrue(visit.row is LocalPiiRow.Pending)
+        testScheduler.runCurrent()
+        val enabled = visit.row as LocalPiiRow.Status
+        assertTrue(enabled.enabled && enabled.loaded && enabled.available)
+        visit.setEnabled(first, true)
+        reply = off
+        visit.setEnabled(enabled, false)
+        testScheduler.runCurrent()
+        assertFalse((visit.row as LocalPiiRow.Status).enabled)
+        assertEquals(listOf("GET" to null, "POST" to """{"enabled":true}""", "POST" to """{"enabled":false}"""), sent)
+
+        for (bad in listOf(
+            inactive.copy(status = 503), inactive, off,
+            on.copy(body = """{"enabled":true,"loaded":false,"available":true}"""),
+            on.copy(body = """{"enabled":true,"loaded":true,"available":false}"""),
+            on.copy(body = """{"enabled":true,"loaded":true,"available":true,"error":"private"}"""),
+            on.copy(errorCode = "unavailable", errorMessage = "private"),
+        )) {
+            reply = bad
+            visit.setEnabled(visit.row as LocalPiiRow.Status, true)
+            testScheduler.runCurrent()
+            assertTrue((visit.row as LocalPiiRow.Unconfirmed).writing)
+            reply = off
+            visit.refresh(visit.row)
+            testScheduler.runCurrent()
+            assertEquals("GET" to null, sent.last())
+            assertFalse((visit.row as LocalPiiRow.Status).enabled)
+        }
+        for (invalid in listOf("{}", """{"enabled":"true","loaded":true,"available":true}""",
+            """{"enabled":false,"loaded":true,"available":true}""", """{"enabled":true,"loaded":false}""")) {
+            reply = on.copy(body = invalid)
+            visit.refresh(visit.row)
+            testScheduler.runCurrent()
+            assertFalse((visit.row as LocalPiiRow.Unconfirmed).writing)
+        }
+        reply = inactive
+        visit.refresh(visit.row)
+        testScheduler.runCurrent()
+        val unavailable = visit.row as LocalPiiRow.Status
+        assertTrue(unavailable.enabled && !unavailable.loaded && !unavailable.available)
+        visit.pause()
+    }
+
+    // spec/app/settings/localPii.md, "Toggling local PII redaction loads the model when enabled and unloads it when disabled"
+    @Test fun localPiiRetiresAnOwnerAndAnInterruptedVisitWithoutCarryingTheChoiceForward() = runTest {
+        val original = owner()
+        var current = original
+        val off = SettingsBrokerReply(200, """{"enabled":false,"loaded":false,"available":true}""")
+        val on = SettingsBrokerReply(200, """{"enabled":true,"loaded":true,"available":true}""")
+        val writes = mutableListOf<String?>()
+        val answer = CompletableDeferred<SettingsBrokerReply>()
+        val visit = LocalPiiVisit(this, original, { original === current }) { _, method, _, body ->
+            if (method == "GET") off else {
+                writes.add(body)
+                answer.await()
+            }
+        }
+        visit.resume()
+        testScheduler.runCurrent()
+        val first = visit.row as LocalPiiRow.Status
+        visit.setEnabled(first, true)
+        visit.pause()
+        testScheduler.runCurrent()
+        assertTrue(writes.isEmpty())
+        visit.resume()
+        testScheduler.runCurrent()
+        visit.setEnabled(first, true)
+        testScheduler.runCurrent()
+        assertTrue(writes.isEmpty())
+        visit.setEnabled(visit.row as LocalPiiRow.Status, true)
+        testScheduler.runCurrent()
+        current = owner()
+        answer.complete(on)
+        testScheduler.runCurrent()
+        assertTrue(visit.row === LocalPiiRow.Offline)
+        assertEquals(listOf("""{"enabled":true}"""), writes)
+        val offline = LocalPiiVisit(this, null, { true }) { _, _, _, _ -> error("No owner") }
+        offline.resume()
+        testScheduler.runCurrent()
+        assertTrue(offline.row === LocalPiiRow.Offline)
+        val timedOut = LocalPiiVisit(this, current, { true }) { _, _, _, _ ->
+            CompletableDeferred<SettingsBrokerReply>().await()
+        }
+        timedOut.resume()
+        testScheduler.advanceUntilIdle()
+        assertFalse((timedOut.row as LocalPiiRow.Unconfirmed).writing)
+    }
 
     private class FakeDevicePrivacyAdapter(
         var snapshot: DevicePrivacySnapshot = DevicePrivacySnapshot(),

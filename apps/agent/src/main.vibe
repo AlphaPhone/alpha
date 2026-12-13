@@ -94,7 +94,7 @@ schema View { id: string; label: string; path: string; aliases?: string[] }
 schema Model { backend: "cloud"; cloudBaseUrl: string; smallModel: string; largeModel: string; imageModel: string }
 schema Host {
   schema: 1; service: string; hostContextRevision: 1; notification: { channel: string; title: string; text: string; failure: Notice }; routes: RouteLine[]; nativeRoutes: RouteLine[]; model: Model
-  embeddings: "none" | "local"; persistMemory: boolean; callerRole: "owner" | "user"; views: View[]; privacy: { secretSwap: boolean; piiSwap: boolean; localPiiRedaction?: boolean }
+  embeddings: "none" | "local"; persistMemory: boolean; callerRole: "owner" | "user"; views: View[]; privacy: { secretSwap: boolean; piiSwap: boolean }
   google: { gmailChanges: boolean; calendarEdits: boolean; driveChanges: boolean }
 }
 
@@ -391,7 +391,11 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
         const named = JSON.stringify(localSpeechModule)
         factory = `(context) => { const engine = speechEngine(context); return engine === undefined
           ? Effect.succeed({ name: ${named}, plugin: { name: ${named}, description: "On-device speech unavailable" } })
-          : host${index}(engine)(context) }`
+          : host${index}(engine)({
+              ...context, launch: {
+                ...context.launch, privacy: { ...context.launch.privacy, localPiiRedaction: false }
+              }
+            }) }`
       }
       if (name === product.name) {
         const privateRoutes = includesSpeech ? "nativeSpeechScope(context), nativeRuntimeScope(context), ...browserNoteRoutes(context)" : "nativeRuntimeScope(context)"
@@ -603,7 +607,7 @@ effect function build(name: string) {
     model: { backend: "cloud", cloudBaseUrl: where.cloud, smallModel: cloudModel, largeModel: cloudModel, imageModel: cloudModel },
     embeddings: localEmbeddings ? "local" : "none", persistMemory, callerRole: "owner",
     views: launchViews.map(({ id, label, path, aliases }) => aliases.length === 0 ? { id, label, path } : { id, label, path, aliases: [...aliases] }),
-    privacy: { secretSwap, piiSwap: personalDetailSwap, localPiiRedaction: false },
+    privacy: { secretSwap, piiSwap: personalDetailSwap },
     google: { gmailChanges, calendarEdits, driveChanges },
   }
   try fs.writeFileString(`${at.host}/host.json`, `${JSON.stringify(host, null, 2)}\n`)

@@ -39,7 +39,7 @@ export interface SettingsScene {
   readonly volumeAsks: Array<{ stream: string; volume: number }>;
   recovery?: RecoveryScene;
   listener?: ListenerScene;
-  readonly localPii: { readonly toggles: boolean[]; available: boolean; loaded: boolean };
+  readonly localPii: { beforeRead?: () => Promise<void>; readonly toggles: boolean[]; enabled: boolean; available: boolean; loaded: boolean };
   textAsk?: { ticket: number; canReturn: boolean; returned: number[] };
   roles: AndroidRoleStatus[];
   launcher: boolean;
@@ -124,7 +124,7 @@ export function settingsScene(): SettingsScene {
       { stream: "notification", current: 5, max: 7 }, { stream: "system", current: 5, max: 7 }, { stream: "voiceCall", current: 4, max: 7 },
     ],
     alarmMinimum: 0, ringerMode: "normal", notificationPolicyAccess: true, volumeAsks: [],
-    localPii: { toggles: [], available: true, loaded: false },
+    localPii: { toggles: [], enabled: true, available: true, loaded: false },
     roles: [
       { role: "home", androidRole: "android.app.role.HOME", held: false, holders: ["com.android.launcher3"], available: true },
       { role: "assistant", androidRole: "android.app.role.ASSISTANT", held: false, holders: [], available: true },
@@ -161,22 +161,24 @@ export function localPiiRoutes(scene: SettingsScene): Route[] {
     (request, url) => {
       if (url.pathname !== "/api/alpha/privacy/local-pii") return undefined;
       if (request.method === "GET") {
-        return Response.json({
-          enabled: scene.localPii.toggles.at(-1) ?? true,
+        const response = Response.json({
+          enabled: scene.localPii.enabled,
           loaded: scene.localPii.loaded,
           available: scene.localPii.available,
         });
+        return scene.localPii.beforeRead?.().then(() => response) ?? response;
       }
       if (request.method === "POST") {
         return request.json().then((raw) => {
           const body = raw as { enabled?: unknown };
           if (typeof body.enabled !== "boolean") return Response.json({ error: "INVALID_ENABLED" }, { status: 400 });
           scene.localPii.toggles.push(body.enabled);
+          scene.localPii.enabled = body.enabled;
           const loaded = body.enabled && scene.localPii.available;
           scene.localPii.loaded = loaded;
           return Response.json(
             { enabled: body.enabled, loaded, available: scene.localPii.available },
-            { status: body.enabled && !loaded ? 503 : 200 },
+            { status: scene.localPii.available ? 200 : 503 },
           );
         });
       }
