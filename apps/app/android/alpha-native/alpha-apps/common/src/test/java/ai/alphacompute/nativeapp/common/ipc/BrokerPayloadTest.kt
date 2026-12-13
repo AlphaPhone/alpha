@@ -84,6 +84,8 @@ class BrokerPayloadTest {
             override fun lifecycleCommand(command: String): String = error("Unexpected lifecycle command")
             override fun abort(id: String): Boolean = error("Unexpected abort")
             override fun retireChatTurn(callId: String, leavePage: Boolean): Unit = error("Unexpected chat during connection retry")
+            override fun pullCalendarCompletion(callId: String, requestJson: String, cb: IAlphaRequestCallback): Unit =
+                error("Unexpected calendar completion during connection retry")
             override fun request(id: String, method: String, path: String, bytes: ByteArray?, fd: ParcelFileDescriptor?,
                 headers: String?, cb: IAlphaRequestCallback) = error("Unexpected request")
             override fun requestStream(id: String, method: String, path: String, bytes: ByteArray?, fd: ParcelFileDescriptor?,
