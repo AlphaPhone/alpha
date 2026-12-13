@@ -707,6 +707,11 @@ public final class AlphaAgentService extends AgentService {
                                     long epoch, BooleanSupplier currentLaunch) {
     BooleanSupplier current = () -> currentLaunch.getAsBoolean() && !owner.equals(stoppedOwner) && isUnlockedForegroundUser(app)
       && owner.equals(AlphaAgentCredentials.owner(app));
+    variables.remove(AlphaLocalPiiChoice.STARTUP);
+    if (BuildConfig.ALPHA_CORE_HEADLESS && current.getAsBoolean()) {
+      var visit = AlphaAgentCredentials.preferenceVisit(app);
+      if (visit != null && owner.scope().equals(visit.scope())) AlphaLocalPiiChoice.launch(app, variables, owner.scope());
+    }
     boolean injected = AlphaSignalBridge.injectEnvironment(app, variables, owner.scope(), current);
     SignalLaunch launch = injected ? new SignalLaunch(new Session(epoch, owner.scope()), current) : null;
     signalLaunch.updateAndGet(previous -> current.getAsBoolean() ? launch : previous);

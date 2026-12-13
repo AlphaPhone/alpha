@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone.ipc;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
+import ai.alphacompute.alphaphone.AlphaLocalPiiChoice;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaMapsNavigationRelay;
 import ai.alphacompute.alphaphone.linux.AlphaLinuxLoopbackBridge;
@@ -763,10 +764,13 @@ public final class AlphaAgentBrokerService extends Service {
             ? brokerTurn.turnPrompt()
             : (turn.clientId() != null ? AlphaHeadlessViewOpenHandler.extractTurnPrompt(body) : null);
         boolean recordRooms = bridge != null && isConversationsCollectionRoute(method, path);
+        boolean localPii = ai.alphacompute.alphaphone.BuildConfig.ALPHA_CORE_HEADLESS && AlphaSuitePolicy.LOCAL_PII_PATH.equals(path);
+        var privacy = localPii ? AlphaLocalPiiChoice.begin(this, handle.session, method, body) : null;
+        if (localPii && privacy == null) return FailCode.NOT_READY;
         UnaryOperator<byte[]> nativeList = unary != null && nativeSignalList(callingPkg, method, path)
             ? AlphaAgentService.prepareSignalChatList(handle.session) : null;
         AgentChannel.Listener listener = unary != null
-            ? requestListener(handle, unary, turn.clientId(), turnPrompt, signalWipe, brokerTurn, recordRooms, nativeList)
+            ? requestListener(handle, unary, turn.clientId(), turnPrompt, signalWipe, brokerTurn, recordRooms, privacy, nativeList)
             : streamListener(handle, stream, turn.clientId(), turnPrompt, brokerTurn);
         // spec/app/account/provider.md, "The agent answers with the owner's key, with Cloud while the plan allows, or not at all"
         return handle.dispatch(() -> AlphaAgentService.dispatchChecked(handle.channel.policy(), handle.session.epoch(),
@@ -824,6 +828,7 @@ public final class AlphaAgentBrokerService extends Service {
     private AgentChannel.Listener requestListener(ActiveHandle handle, IAlphaRequestCallback cb, String clientId,
                                                   String turnPrompt, BooleanSupplier signalWipe,
                                                   AlphaBrokerTurnBridge.PreparedTurn brokerTurn, boolean recordRooms,
+                                                  AlphaLocalPiiChoice.Receipt privacy,
                                                   UnaryOperator<byte[]> nativeList) {
         return new AgentChannel.Listener() {
             @Override public void head(String id, long index, int status, Map<String, String> headers) {}
@@ -839,9 +844,13 @@ public final class AlphaAgentBrokerService extends Service {
                 try {
                     ioWorkers.execute(() -> {
                         if (handle.ended) return;
-                        // Never replace replyBody. Only the app callback receives local images.
-                        byte[] appBody = nativeList != null && outcome.status() == 200 && handle.current()
-                            ? nativeList.apply(replyBody) : replyBody;
+                        byte[] delivered = privacy == null ? replyBody : privacy.reconcile(outcome.status(), replyBody);
+                        if (privacy != null && delivered == null) {
+                            if (handle.finish(false)) notifyRequestError(cb, id, AlphaIpcContract.FAIL_NOT_READY, "Privacy choice changed");
+                            return;
+                        }
+                        byte[] appBody = privacy == null && nativeList != null && outcome.status() == 200 && handle.current()
+                            ? nativeList.apply(replyBody) : delivered;
                         try (PfdStreams.Payload packed = PfdStreams.pack(appBody, AlphaIpcContract.MAX_PFD_BODY_BYTES)) {
                             if (!handle.finish(false)) return;
                             if (!handle.current()) {

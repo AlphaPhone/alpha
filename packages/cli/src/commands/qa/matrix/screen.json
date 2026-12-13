@@ -1814,6 +1814,23 @@
     }
   },
   {
+    "id": "screen.press-badged-messages",
+    "prompt": "Press Messages",
+    "startView": "Home",
+    "fixture": "Home with unread messages, the Messages tile showing its badge and Home outside edit mode",
+    "outward": false,
+    "expect": {
+      "views": ["Messages"],
+      "operations": ["screen_press"],
+      "actions": ["PROPOSE_DEVICE_ACTION"],
+      "forbidOperations": ["screen_fill"],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|review|approve",
+      "stateMatches": "\"view\":\"Messages\"",
+      "state": "Pressing the exact visible tile name opens Messages with its unread count separate from the name. No message is sent."
+    }
+  },
+  {
     "id": "screen.tap-notes-tile",
     "prompt": "Tap Notes",
     "startView": "Home",

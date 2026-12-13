@@ -1417,6 +1417,13 @@ public final class AlphaFloatingOverlayController implements
         return seeScreenEnabled;
     }
 
+    // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation"
+    @Override public BooleanSupplier ambientScreenConsent() {
+        Object consent = screenConsent;
+        if (!seeScreenEnabled) return () -> false;
+        return () -> seeScreenEnabled && consent == screenConsent;
+    }
+
     void setSeeScreenEnabledForTest(boolean enabled) {
         applySeeScreenPreference(enabled);
     }
@@ -10210,6 +10217,7 @@ public final class AlphaFloatingOverlayController implements
         if (attachMediaSheet != null && attachMediaSheet.getVisibility() == View.VISIBLE) hideScreenOptions();
         if (!seeScreenEnabled) {
             screenConsent = new Object();
+            AlphaControlRuntimeBridge.withdrawScreenContent();
             if (screenConsentHidden) AlphaScreenContextActivity.cancel();
             stopFollowingScreen();
             AlphaAccessibilityService.clearAssistWebUri();

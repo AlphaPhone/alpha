@@ -508,6 +508,56 @@ public final class AlphaAgentServiceLocalHandoffTest {
         org.junit.Assert.assertArrayEquals(new byte[] { 11, 22, 33 }, Files.readAllBytes(history));
     }
 
+    // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+    @Test
+    public void offlinePrivacyChoiceRefusesReplaysAndDoesNotFollowAnotherOwner() {
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        signIn(store, "alice", "first");
+        var owner = AlphaAgentCredentials.owner(app);
+        AlphaAgentService.stopForOwner(app);
+        var original = AlphaLocalPiiChoice.offline(app, false, null);
+        assertTrue(original != null && !original.getBoolean("pending"));
+        var request = new android.os.Bundle();
+        request.putString("token", original.getString("token"));
+        assertNull(AlphaLocalPiiChoice.offline(app, true, request));
+        request.putBoolean("enabled", false);
+        var saved = AlphaLocalPiiChoice.offline(app, true, request);
+        assertTrue(saved != null && saved.getBoolean("pending") && !saved.getBoolean("enabled"));
+        assertNull(AlphaLocalPiiChoice.offline(app, true, request));
+        request.putString("token", saved.getString("token"));
+        request.putBoolean("enabled", true);
+        setUserForeground(false);
+        assertNull(AlphaLocalPiiChoice.offline(app, true, request));
+        setUserForeground(true);
+        var env = new java.util.HashMap<String, String>();
+        AlphaLocalPiiChoice.launch(app, env, owner.scope());
+        assertEquals("false", env.get(AlphaLocalPiiChoice.STARTUP));
+        store.signOut();
+        signIn(store, "bob", "second");
+        assertNull(AlphaLocalPiiChoice.offline(app, true, request));
+        AlphaLocalPiiChoice.launch(app, env, AlphaAgentCredentials.owner(app).scope());
+        assertFalse(env.containsKey(AlphaLocalPiiChoice.STARTUP));
+        store.signOut();
+    }
+
+    // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+    @Test
+    public void pendingPrivacyChangesSupersedeOlderReceiptsAndStaySelectedAfterRunnerChanges() {
+        var prefs = app.getSharedPreferences("alpha-local-pii", Context.MODE_PRIVATE);
+        String scope = "a".repeat(64);
+        var old = AlphaLocalPiiChoice.Choice.read(prefs, scope).save(prefs, scope, true, true);
+        var next = old.save(prefs, scope, false, true);
+        assertNull(old.save(prefs, scope, true, false));
+        assertEquals(next, AlphaLocalPiiChoice.Choice.read(prefs, scope));
+        var confirmed = next.save(prefs, scope, false, false);
+        assertFalse(confirmed.pending());
+        var env = new java.util.HashMap<String, String>();
+        AlphaLocalPiiChoice.launch(app, env, scope);
+        assertEquals("false", env.get(AlphaLocalPiiChoice.STARTUP));
+        AlphaLocalPiiChoice.launch(app, env, "b".repeat(64));
+        assertFalse(env.containsKey(AlphaLocalPiiChoice.STARTUP));
+    }
+
     @Test
     public void typedDriveConsentRejectsStaleCredentialsMalformedChoicesAndOtherAndroidUsers() throws Exception {
         var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);

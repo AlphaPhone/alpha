@@ -2725,6 +2725,8 @@ public final class AlphaFloatingOverlayControllerTest {
             setField(session, "coreAssistVisit", visit);
             setField(overlay, "coreAssistVisit", visit);
             setField(visit, "admittedOwnedApp", true);
+            var ambient = overlay.ambientScreenConsent();
+            assertTrue(ambient.getAsBoolean());
             var previous = overlay.currentAssistConsent(visit);
             assertTrue(previous.getAsBoolean());
             setField(overlay, "screenConsentHidden", true);
@@ -2732,7 +2734,12 @@ public final class AlphaFloatingOverlayControllerTest {
             assertFalse(previous.getAsBoolean());
             assertFalse(visit.hasAdmittedOwnedApp());
             var disabled = overlay.currentAssistConsent(visit);
+            var withheld = overlay.ambientScreenConsent();
+            assertFalse(ambient.getAsBoolean());
             overlay.setSeeScreenEnabledForTest(true);
+            assertFalse(ambient.getAsBoolean());
+            assertFalse(withheld.getAsBoolean());
+            assertTrue(overlay.ambientScreenConsent().getAsBoolean());
             assertFalse(previous.getAsBoolean());
             assertFalse(disabled.getAsBoolean());
             var resumed = overlay.currentAssistConsent(visit);

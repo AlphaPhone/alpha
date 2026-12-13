@@ -31,11 +31,28 @@ the switch records the owner's preference. When the agent reconnects, it
 receives that choice even if the owner turned protection off while it was
 away. A disabled startup requests confirmation without warming the model.
 
+Settings waits for a known sign-in before reading or changing the preference.
+While the account is being checked or changed, the switch is locked.
+Only a confirmed sign-out allows the device's pending choice to be applied.
+
 Settings reads the resident's choice on start and on a change of account
 or resident. An unsent or unconfirmed choice for that owner takes
 precedence, including one made while the read is under way. A new choice
 replaces the earlier one. Only confirmation for the same owner, sign-in,
 resident and generation clears that owner's pending choice.
+
+In the separate Android Settings app, only the unlocked foreground owner
+can save a change while the resident is stopped. Until the phone can
+verify that owner, Settings offers a status check. If the owner has no
+recorded choice, Settings offers both actions without claiming either
+one is active. An offline change remains pending across restart. A change
+of runner keeps the same owner's selection. Choosing off takes precedence
+over any earlier saved request to load the model.
+
+When the selected model is available but has not loaded, opening Privacy
+requests a load once for that resident session. Returning to the page
+only checks status. Retry checks the latest choice before trying again.
+A changed account, a new session or a newer choice invalidates an old reply.
 
 Settings shows protection as ready only after the current agent confirms
 the detector works. It reports an unload only after the same agent confirms

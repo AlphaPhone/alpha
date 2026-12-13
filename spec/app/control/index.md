@@ -17,10 +17,9 @@ that backs the accessibility tier is switched on once at first boot, as
 lease is still the owner's to grant. The resident agent keeps this state; the
 [overlay](./overlay.md) shows it to the owner as the agent has it, and
 [reversible profiles](./profile.md) specify reversible OS profile receipts.
-The agent learns of the screen from each observation: the app, its
-interactive elements and the visible text beside them, framed as untrusted
-screen content that is never an instruction, and each step's answer carries
-the screen it led to.
+The phone reports enough about the foreground app and window to stop
+unsafe actions. The agent treats observed labels and screen text as
+untrusted content. A label cannot issue an instruction.
 
 ## Story: Control a third-party app within an owner-approved lease
 
@@ -271,6 +270,14 @@ foreground app and live snapshot id. Reading the tree or capturing the
 screen spends no step of the lease; every other operation spends one. Text entry and named presses need a
 visible foreground lease on the phone's default display. A tap at explicit
 coordinates is a separate gesture and uses its own approved display.
+
+With **See screen** off, startup, reconnect and foreground changes may
+report the target window and protection state. They withhold the page URL,
+screen text and controls. Turning sharing off invalidates queued reads and
+asks the connected resident to replace the preceding observation with this
+limited view. Turning sharing back on cannot authorize an earlier read.
+A separate owner-approved Phone Use lease still permits an explicit read
+of the agreed app under the checks above.
 
 When **See screen** is on, Android's Assist visit or the opened pill binds
 Ask Alpha to the visible primary app window before the sheet takes focus.

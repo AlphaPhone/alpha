@@ -35,6 +35,46 @@ public final class AlphaControlPolicyTest {
         check(!AlphaControlPolicy.isBlockedTarget("com.android.dialer", ".DialtactsActivity"), "ordinary dialer");
     }
 
+    // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation"
+    @Test
+    public void ambientReportsKeepTheTargetWithoutPublishingContentOrBlockingLeasedReads() throws Exception {
+        var wire = new ArrayList<String>();
+        var leasedRead = new AtomicBoolean();
+        var sharing = new AtomicBoolean();
+        var executor = new AlphaUiControlExecutor(null, (method, path, body) -> {
+            check("POST".equals(method) && "/api/alpha-control/observe".equals(path), "observation route");
+            wire.add(new String(body, StandardCharsets.UTF_8));
+            sharing.set(false);
+            return CompletableFuture.completedFuture(new AlphaUiControlExecutor.TransportResponse(
+                200, "{\"snapshotId\":9}".getBytes(StandardCharsets.UTF_8)));
+        }, null, (includeNonInteractive, maxNodes, readback, share) -> {
+            leasedRead.set(share.getAsBoolean());
+            return 10;
+        }, () -> true, 0L);
+        var node = new AlphaAccessibilityService.SerializedNode("secret-id", "Button", null, "secret-text",
+            null, null, new android.graphics.Rect(), true, false, false, false);
+        var screen = new AlphaAccessibilityService.CapturedObservation(7, "org.mozilla.firefox", "Browser",
+            "https://secret.invalid/", AlphaControlPolicy.ScreenProtection.ScreenClear, 2, 4, List.of(node));
+        var target = AlphaUiControlExecutor.ObservationBody.TARGET;
+        var full = AlphaUiControlExecutor.ObservationBody.SCREEN;
+        check(executor.postObservation(null, screen, null, target, null, () -> true, null) == 9, "target acknowledged");
+        var sent = new JSONObject(wire.get(0));
+        check(screen.packageName.equals(sent.getString("packageName")) && "Browser".equals(sent.getString("activityName"))
+            && "ScreenClear".equals(sent.getString("protection")) && sent.getInt("windowCount") == 2, "safety state");
+        check(!sent.has("webUri") && sent.getJSONArray("nodes").length() == 0 && !wire.get(0).contains("secret"), "no content");
+        var outcome = executor.executeOperation(new JSONObject().put("type", "ui_read_tree"), 9, screen.packageName);
+        check("done".equals(outcome.outcome) && leasedRead.get(), "explicit leased read still uses the fresh target");
+        check(executor.postObservation(null, screen, null, full, null, () -> false, null) == 0 && wire.size() == 1,
+            "revocation during capture cancels the post");
+        check(executor.postObservation(null, screen, null, full, null, () -> true, null) == 9, "permitted screen");
+        var allowed = new JSONObject(wire.get(1));
+        check(screen.webUri.equals(allowed.getString("webUri"))
+            && node.text.equals(allowed.getJSONArray("nodes").getJSONObject(0).getString("text")), "permitted details");
+        sharing.set(true);
+        check(executor.postObservation(null, screen, null, full, null, sharing::get, null) == 0 && wire.size() == 3,
+            "revocation during transmission rejects the late acknowledgment");
+    }
+
     @Test
     public void captureCannotFollowAnAppSwitchOrWindowReplacement() {
         var clear = new AlphaAccessibilityService.CapturedObservation(3, "reader", "Book", null,
@@ -333,13 +373,16 @@ public final class AlphaControlPolicyTest {
     @Test
     public void testStartupPushPostActuationSnapshotAndDedicatedInterruptWorker() throws Exception {
         CountDownLatch startupObserved = new CountDownLatch(1);
+        CountDownLatch withdrawn = new CountDownLatch(1);
         AlphaUiControlExecutor startupExecutor = new AlphaUiControlExecutor(
             null,
             (method, path, body) -> CompletableFuture.completedFuture(
                 new AlphaUiControlExecutor.TransportResponse(200, "{\"op\":null}".getBytes(StandardCharsets.UTF_8))
             ),
             (op, snapId, expectedPkg) -> new AlphaUiControlExecutor.StepOutcome("done", null, null),
-            (includeNonInteractive, maxNodes, readback) -> {
+            (includeNonInteractive, maxNodes, readback, share) -> {
+                check(!share.getAsBoolean(), "startup without a sharing decision sends only safety state");
+                if (startupObserved.getCount() == 0) withdrawn.countDown();
                 startupObserved.countDown();
                 return 1;
             },
@@ -349,6 +392,8 @@ public final class AlphaControlPolicyTest {
         try {
             startupExecutor.start();
             check(startupObserved.await(2, TimeUnit.SECONDS), "start() must immediately push an observation when accessibility is already live");
+            startupExecutor.withdrawScreenContent();
+            check(withdrawn.await(2, TimeUnit.SECONDS), "withdrawal replaces a previous screen without waiting for a new event");
         } finally {
             startupExecutor.stop();
         }
@@ -375,7 +420,7 @@ public final class AlphaControlPolicyTest {
             null,
             clickTransport,
             (op, snapId, expectedPkg) -> new AlphaUiControlExecutor.StepOutcome("done", null, null),
-            (includeNonInteractive, maxNodes, readback) -> {
+            (includeNonInteractive, maxNodes, readback, share) -> {
                 pushCount.incrementAndGet();
                 readbacks.add(readback);
                 return nextSnap.incrementAndGet();
@@ -408,7 +453,7 @@ public final class AlphaControlPolicyTest {
                 return CompletableFuture.completedFuture(new AlphaUiControlExecutor.TransportResponse(200, "{}".getBytes(StandardCharsets.UTF_8)));
             },
             (op, snapId, expectedPkg) -> new AlphaUiControlExecutor.StepOutcome("refused", "NODE_CLICK_FAILED", null),
-            (includeNonInteractive, maxNodes, readback) -> {
+            (includeNonInteractive, maxNodes, readback, share) -> {
                 refusedPushCount.incrementAndGet();
                 return 99;
             },
@@ -456,7 +501,7 @@ public final class AlphaControlPolicyTest {
                     default -> new AlphaUiControlExecutor.StepOutcome("done", null, null, 11);
                 };
             },
-            (includeNonInteractive, maxNodes, readback) -> {
+            (includeNonInteractive, maxNodes, readback, share) -> {
                 throw new AssertionError("a named target must not fall back to an unrelated screen observation");
             },
             () -> true,
@@ -513,7 +558,7 @@ public final class AlphaControlPolicyTest {
                 return CompletableFuture.completedFuture(new AlphaUiControlExecutor.TransportResponse(200, "{}".getBytes(StandardCharsets.UTF_8)));
             },
             null,
-            (includeNonInteractive, maxNodes, readback) -> 0,
+            (includeNonInteractive, maxNodes, readback, share) -> 0,
             () -> true,
             0L
         );
@@ -553,7 +598,8 @@ public final class AlphaControlPolicyTest {
                 );
             },
             null,
-            (includeNonInteractive, maxNodes, readback) -> {
+            (includeNonInteractive, maxNodes, readback, share) -> {
+                check(!share.getAsBoolean(), "reconnect cannot assume screen access");
                 connectedPush.countDown();
                 return 1;
             },
