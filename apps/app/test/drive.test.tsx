@@ -7,6 +7,7 @@
 import { DRIVE_MIME_TYPES, driveCacheKey } from "@elizaos/plugin-drive-client";
 import { Effect } from "effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
+import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Session from "../gen/app__account__session.ts";
 import { Machine as Drive } from "../gen/app__drive.effect.vibe";
@@ -97,7 +98,11 @@ async function openDriveWorld(configure?: (w: Scene) => void) {
     tile.click();
   });
   await until(alpha, alpha.runtime, Shell, (sh) => sh.trail.at(-1) === "Drive");
-  const rt = driveArea.runtime(alpha);
+  const runtime = driveArea.runtime(alpha);
+  const rt: typeof runtime = {
+    ...runtime,
+    runPromise: async (effect, options) => await act(() => runtime.runPromise(effect, options)),
+  };
   await until(alpha, rt, Drive, (d) => d.account > 0 || (world.drive.accounts?.length ?? 0) === 0);
   if ((world.drive.accounts?.length ?? 0) > 0 && !world.drive.offline) {
     await until(alpha, rt, Drive, (d) => d.listing.status === "Loaded");
@@ -783,15 +788,15 @@ describe("Alpha Phone Google Drive app", () => {
     const sheet = store.fileNumber("sheet-budget");
     const read = () => rt.runPromise(Effect.flatMap(Drive, (m) => m.get()));
     const pin = (itemId: number, targetKind: "GoogleDoc" | "GoogleSheet") =>
-      rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "toggleOfflinePin", itemId, targetKind }, From.owner)));
-    await Promise.all([pin(doc, "GoogleDoc"), pin(sheet, "GoogleSheet")]);
+      Effect.flatMap(Drive, (m) => m.send({ type: "toggleOfflinePin", itemId, targetKind }, From.owner));
+    await rt.runPromise(Effect.all([pin(doc, "GoogleDoc"), pin(sheet, "GoogleSheet")], { concurrency: 2 }));
     await afterDraw(() => expect(new Set(store.snapshot().offlineFileIds)).toEqual(new Set(["doc-q4", "sheet-budget"])));
     const pinned = await read();
     expect(new Set(pinned.offlinePinned)).toEqual(new Set([doc, sheet]));
     const settings = store.snapshot();
     await rt.runPromise(clearDriveCache(settings, pinned.pinVisit));
     expect((await read()).offlinePinned).toEqual([]);
-    await pin(sheet, "GoogleSheet");
+    await rt.runPromise(pin(sheet, "GoogleSheet"));
     await afterDraw(() => expect(store.snapshot().offlineFileIds).toEqual(["sheet-budget"]));
     await rt.runPromise(clearDriveCache(settings, pinned.pinVisit));
     expect((await read()).offlinePinned).toEqual([sheet]);

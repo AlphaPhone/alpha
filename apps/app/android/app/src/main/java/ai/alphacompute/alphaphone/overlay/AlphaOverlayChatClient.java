@@ -452,6 +452,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private final AtomicReference<Object> controlStateRead = new AtomicReference<>();
     private static final class SpeechOrder {
         boolean readAloud;
+        String requestId;
         volatile boolean queued;
     }
     private final AtomicReference<SpeechOrder> speechOrder = new AtomicReference<>(new SpeechOrder());
@@ -1697,17 +1698,21 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     private void interruptSpeech(boolean openMicrophone) {
-        if (closed.get() || !speaking.get()) return;
+        var order = speechOrder.get();
+        String speech = latestSpeechRequest.get();
+        if (speech == null || closed.get() || !speaking.get()) return;
         var turn = spokenTurn.get();
-        if (turn != null) turn.interrupted = true;
-        VoiceRoute route = lastVoiceRoute;
-        if (!openMicrophone || voiceCapture != null || voicePaused.get() || (route != null && !route.current())) {
-            stopSpeakingOnly();
-            return;
-        }
-        speechOrder.set(new SpeechOrder());
-        if (route == null) route = nativeVoiceRoute(VoiceScope.SHEET, listener::onVoiceTranscript);
-        startVoiceCapture(new VoiceCapture(route, ""));
+        onVoiceThread(() -> {
+            if (closed.get() || !speech.equals(order.requestId) || !speech.equals(latestSpeechRequest.get())
+                || !speechOrder.compareAndSet(order, new SpeechOrder())) return;
+            if (turn != null && turn == spokenTurn.get()) turn.interrupted = true;
+            VoiceRoute route = lastVoiceRoute;
+            if (openMicrophone && voiceCapture == null && !voicePaused.get() && (route == null || route.current())) {
+                if (route == null) route = nativeVoiceRoute(VoiceScope.SHEET, listener::onVoiceTranscript);
+                startVoiceCapture(new VoiceCapture(route, ""));
+            }
+            if (latestSpeechRequest.compareAndSet(speech, null)) stopSpeech(speech);
+        });
     }
 
     /** Toggles speaker mute for spoken replies; stops active playback immediately when muting. */
@@ -3974,8 +3979,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             acquireAfterPlayback(capture, dispatcher);
             return;
         }
+        if (!latestSpeechRequest.compareAndSet(speech, null) && latestSpeechRequest.get() != null) {
+            finishVoiceCapture(capture, "Voice unavailable", null);
+            return;
+        }
         capture.waitingForPlayback = true;
-        latestSpeechRequest.compareAndSet(speech, null);
         Consumer<Boolean> stopped = ok -> onVoiceThread(() -> {
             if (!currentVoiceCapture(capture) || !capture.waitingForPlayback) return;
             capture.waitingForPlayback = false;
@@ -4435,6 +4443,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             stopSpeech(latestSpeechRequest.getAndSet(null));
             if (!canStartSpeech(order)) return false;
             requestId = "overlay-tts-" + UUID.randomUUID();
+            order.requestId = requestId;
             latestSpeechRequest.set(requestId);
             speakerRequest.set(requestId);
             setSpeakingState(true);

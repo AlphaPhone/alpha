@@ -720,13 +720,18 @@ it('Leaves search and starts a new draft (spec/app/inbox/index.md, "Story: See m
 });
 
 it('Opens Drive navigation and searches the suggested files (spec/app/drive/index.md, "Story: Browse my Google Drive")', async () => {
-  const { action, phone, page } = await preview("drive");
+  const { action, phone, page, scenario } = await preview("drive");
   await action("openDrawer").click();
   await phone.getByRole("navigation", { name: "Drive navigation" }).waitFor();
   await page.reload();
   await action("openSearch").click();
   await phone.getByRole("searchbox", { name: "Search in Drive" }).fill("Budget");
   await phone.locator('[data-proto-id="drive-search-results"]').getByText("Q4 Budget & Forecast", { exact: true }).waitFor();
+  await page.reload();
+  await scenario("offline");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Drive");
+  await phone.getByRole("button", { name: "View Offline files" }).waitFor();
+  expect(await action("openSearch").isDisabled()).toBe(true);
 });
 
 it.each(accountBuilds)('Limits Signal read marks to the filtered %s list (spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread")', async (build) => {

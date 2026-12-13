@@ -6,6 +6,7 @@ import ai.alphacompute.nativeipc.SettingsPreferenceStore
 import ai.alphacompute.nativeui.theme.AlphaThemeContract
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.AlphaThemeSync
+import ai.alphacompute.os.settings.screens.overlaySummary
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -177,6 +178,44 @@ class AlphaThemeProviderTest {
             seeScreenEnabled = AlphaThemeProvider.resolvePersistedSeeScreenEnabled(prefs),
         )
         assertArrayEquals(arrayOf<Any?>("ink-dark", 0), row)
+    }
+
+    // spec/app/settings/index.md, "A row opens only an admitted page that hangs from the page showing, at its top"
+    @Test
+    fun onlyConfirmedSystemOverlaysCountForTheSelectedTheme() {
+        var supported = false
+        var allEnabled = false
+        val backend = object : AlphaThemeOverlayController.OverlayBackend {
+            override fun isSupported() = supported
+            override fun setEnabledExclusiveInCategory(overlayPackage: String): Boolean = error("Reading status applied an overlay")
+            override fun isOverlayEnabled(overlayPackage: String): Boolean {
+                check(supported)
+                return when {
+                    allEnabled -> true
+                    overlayPackage.endsWith(".systemui") -> error("Unavailable")
+                    else -> !overlayPackage.endsWith(".launcher3")
+                }
+            }
+        }
+        val controller = AlphaThemeOverlayController(backend)
+        val local = controller.selectTheme(AlphaThemeMode.InkDark, localOnly = true)
+        assertEquals(AlphaThemeMode.InkDark, local.activeThemeMode)
+        assertEquals(0, local.activeSystemOverlayCount)
+        assertTrue(local.rroTargets.isEmpty())
+        assertTrue(local.overlaySummary().contains("Alpha apps only"))
+        supported = true
+        val partial = controller.currentState()
+        assertEquals(2, partial.activeSystemOverlayCount)
+        assertEquals(setOf("framework", "settings"), partial.rroTargets.filter { it.activeOnSystem }.map { it.targetKey }.toSet())
+        assertTrue(partial.overlaySummary().contains("SystemUI, Launcher3"))
+        allEnabled = true
+        val active = controller.currentState()
+        assertEquals(4, active.activeSystemOverlayCount)
+        assertTrue(active.overlaySummary().contains("confirmed all four"))
+        val dynamic = controller.selectTheme(AlphaThemeMode.MaterialYou)
+        assertEquals(0, dynamic.activeSystemOverlayCount)
+        assertTrue(dynamic.rroTargets.isEmpty())
+        assertTrue(dynamic.overlaySummary().contains("unchanged"))
     }
 
     @Test

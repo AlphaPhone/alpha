@@ -14,7 +14,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -183,7 +186,12 @@ internal class UpdateRefreshVisit(
             val visit = foreground() ?: return@Button false
             if (drawn !== state || !canRefresh()) return@Button false
             val request = refresh() ?: return@Button false
-            val result = request.await() ?: return@Button null
+            val result = try {
+                request.await()
+            } catch (_: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                return@Button null
+            } ?: return@Button null
             fun confirmed(): Boolean? = if (foreground() !== visit || !visible() || covered() || live() !== result) {
                 null
             } else drawn === result
