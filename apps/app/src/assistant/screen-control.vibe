@@ -1,6 +1,6 @@
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
 import { NOT_DISPATCHED, chooseScreenControl, screenControlRun, type DeviceOperation, type ScreenControl, type ScreenDescription } from "@elizaos/agent"
-import { fillNamedChoice } from "@repo/ui"
+import { closedChoice } from "@repo/ui"
 import { Machine as Conversation, type Showing } from "../../gen/app__assistant.effect.vibe"
 import { describesAnswer, describesScreen, screenStepAllowed, statesSensitive, type ScreenView } from "../../gen/app__assistant__context.effect.vibe"
 import { Machine as Shell } from "../../gen/app__shell.effect.vibe"
@@ -48,6 +48,7 @@ export type ConfirmedPress = (setting: string, press: () => boolean) => Promise<
 interface ExposedControl {
   readonly control: ScreenControl
   readonly controlVisit: object | undefined
+  readonly choiceOwner?: object
 }
 
 interface DomScreenPlace {
@@ -106,9 +107,24 @@ export function nativePressTarget(offer: NativeScreenOffer, words: string): Scre
   return control
 }
 
-function requestedControl(seen: SeenScreen, words: string): SeenControl | undefined {
+interface OfferedControl extends SeenControl {
+  readonly choice?: ReturnType<typeof closedChoice>
+}
+
+function controlsForPress(seen: SeenScreen, press: string | undefined): readonly OfferedControl[] {
+  if (press === undefined || seen.partial) return seen.controls
+  const requested = normalLabel(press)
+  const [field, duplicate] = seen.controls.filter(({ control, sharedLabel }) => requested === normalLabel(control.label)
+    || sharedLabel !== undefined && requested === normalLabel(sharedLabel))
+  if (field === undefined || duplicate !== undefined || !field.near || field.control.disabled || field.control.role !== "field") return seen.controls
+  const choice = closedChoice(field.element)
+  if (choice === undefined) return seen.controls
+  const { value, ...control } = field.control
+  return seen.controls.map((one) => one === field ? { ...one, choice, control: { ...control, role: "button" as const } } : one)
+}
+
+function requestedControl(seen: SeenScreen, words: string, press: string | undefined): SeenControl | undefined {
   if (seen.partial) return undefined
-  const press = explicitPress.exec(words.trim())?.[1]
   const fill = press === undefined ? explicitFill.exec(words.trim())?.[1] : undefined
   if (press === undefined && fill === undefined) return undefined
   const requested = normalLabel(press ?? fill ?? "")
@@ -414,8 +430,10 @@ export function screenShown(view: string, revision: number, sensitive: boolean, 
   if (page === undefined || !told || sensitive || (view !== "wallet" && screenWithheld(view))) return undefined
   const looked = seeScreen(page)
   if (looked === undefined || !describesScreen(told, sensitive, shownAs(view, looked.layer), { takes: told, declaresLocation: false, declaresPage: false })) return undefined
-  const seen = forAssistant(looked, reviewWaits)
-  const requested = ownerWords === undefined ? undefined : requestedControl(seen, ownerWords)
+  const offered = forAssistant(looked, reviewWaits)
+  const press = ownerWords === undefined ? undefined : explicitPress.exec(ownerWords.trim())?.[1]
+  const seen = { ...offered, controls: controlsForPress(offered, press) }
+  const requested = ownerWords === undefined ? undefined : requestedControl(seen, ownerWords, press)
   const description = describeScreen(seen, view, revision, view === "home" && requested?.control.role === "field" ? undefined : requested)
   const { root, layer, tab, heading } = seen
   if (root === undefined) return { description, place: undefined }
@@ -423,10 +441,10 @@ export function screenShown(view: string, revision: number, sensitive: boolean, 
   if (layer !== undefined && open === undefined) return { description, place: undefined }
   const described = new Set(description.controls)
   const exposed = new Map<HTMLElement, ExposedControl>()
-  for (const { element, control } of seen.controls) {
+  for (const { element, control, choice } of seen.controls) {
     if (control.disabled || !described.has(control)) continue
     const controlVisit = screenControlVisit(element)
-    if (controlVisit !== false) exposed.set(element, { control, controlVisit })
+    if (controlVisit !== false) exposed.set(element, { control, controlVisit, choiceOwner: choice?.owner })
   }
   return { description, place: { kind: "dom", root, layer, tab, heading, exposed, layerVisit: open,
     homeAddVisit: view === "home" && layer !== undefined ? homeAddVisitOf(root) : undefined } }
@@ -475,7 +493,7 @@ export function nativeScreenShown(offer: NativeScreenOffer, view: string, revisi
 
 interface Named {
   readonly seen: SeenScreen
-  readonly target: SeenControl
+  readonly target: OfferedControl
 }
 
 function named(operation: ScreenOperation, visit: ScreenVisit | undefined): Named | undefined {
@@ -488,7 +506,8 @@ function named(operation: ScreenOperation, visit: ScreenVisit | undefined): Name
   const atHome = home !== null || homeAdd
   if (atHome !== (visit.view === "home") || (atHome && (operation.type !== "screen_press" || visit.homeLabel === undefined))) return undefined
   if (!sameScreenPlace(seen, place) || (atHome && seen.layer !== undefined && !homeAdd)) return undefined
-  const choice = chooseScreenControl(seen.controls.map((one) => ({ label: one.control.label, role: one.control.role, one })), operation.label, operation.type === "screen_fill")
+  const controls = controlsForPress(seen, operation.type === "screen_press" ? operation.label : undefined)
+  const choice = chooseScreenControl(controls.map((one) => ({ label: one.control.label, role: one.control.role, one })), operation.label, operation.type === "screen_fill")
   if (choice.kind !== "one" || choice.control.label !== operation.label) return undefined
   const { one: target, label, role } = choice.control
   const exposed = place.exposed.get(target.element)
@@ -498,9 +517,9 @@ function named(operation: ScreenOperation, visit: ScreenVisit | undefined): Name
   const insideHome = homeAdd ? (target.element.hasAttribute("data-home-add-row") || closesHomeAdd) && place.root.contains(target.element)
     : home?.contains(target.element) === true
   return !target.control.disabled && exposed?.control.label === label && exposed.control.role === role
-    && exposed.controlVisit === controlVisit
+    && exposed.controlVisit === controlVisit && exposed.choiceOwner === target.choice?.owner
     && !screenObserveOnly(target.element) && (!atHome || (label === visit.homeLabel && insideHome))
-    ? { seen, target: { ...target, control: answering(target.control, exposed.control.answers === true) } } : undefined
+    ? { seen: { ...seen, controls }, target: { ...target, control: answering(target.control, exposed.control.answers === true) } } : undefined
 }
 
 function nativeNamed(operation: ScreenOperation, place: NativeScreenPlace): ScreenControl | undefined {
@@ -629,13 +648,6 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
       }
       return undefined
     }
-    const choice = fillNamedChoice(target.element, operation.value)
-    if (choice !== undefined) {
-      if (choice.kind === "refused") return refused
-      try sleep(Duration.millis(settleMillis))
-      const selected = Effect.try(choice.selected) catch () => false
-      return selected && named(operation, visit)?.target.element === target.element ? { kind: "applied" } as const : undefined
-    }
     if (!fillElement(target.element, operation.value)) return refused
   } else if (setting !== null) {
     if (confirmPress === undefined) return refused
@@ -652,7 +664,15 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
       !after.context.sensitive && after.turn.send.id === turn.send.id && !after.turn.stopping
     return confirmed && stillFront ? { kind: "applied" } as const : refused
   } else {
-    const { receipt } = try Effect.sync(() => ({ receipt: pressWithScreenReceipt(target.element) }))
+    const { receipt } = try Effect.sync(() => {
+      const { choice } = target
+      if (choice === undefined) return { receipt: pressWithScreenReceipt(target.element) }
+      pressElement(target.element)
+      return { receipt: Promise.resolve({
+        destination: "same-view" as const,
+        confirmed: () => choice.opened(seeScreen(target.element.ownerDocument)?.root),
+      }) }
+    })
     if (receipt !== undefined) {
       const confirmed = tryPromise(() => receipt) catch () => undefined
       if (confirmed === false) return refused

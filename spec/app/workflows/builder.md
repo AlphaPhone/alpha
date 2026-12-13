@@ -28,8 +28,8 @@ while sources load or a prior run-day selection or day count remains.
 Switching steps cannot discard existing input, request calendar access
 or start loading calendars. Once the owner has
 loaded calendars on a phone that supports dates relative to a run,
-Ask Alpha can fill **Date range** with
-**Fixed dates** or **From the run day**. The same editor shows **From**
+Ask Alpha can press **Date range** to inspect the choices or fill it
+with **Fixed dates** or **From the run day**. The same editor shows **From**
 and **Until** or **Days**. Choosing a range mode reads no events and
 neither adds the step nor saves or runs the workflow.
 

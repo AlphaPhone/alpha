@@ -116,7 +116,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                 store.openNewFolderFromHome()
                 refreshActiveListing()
             } else {
-                store.setNewFolderDialogOpen(true)
+                store.openNewFolderDialog()
             }
         },
     )
@@ -238,8 +238,6 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                         onOpenExternal = { entry -> openWithSystemViewer(entry) },
                         onShare = { entry -> shareEntry(entry) },
                         onRequestRename = store::openRenameDialog,
-                        onConfirmRename = { entry, newName -> performRename(entry, newName) },
-                        onDismissRename = store::closeRenameDialog,
                         onRequestDelete = { entry -> lifecycleScope.launch { reviewDelete(entry) } },
                         onMarkTrash = { marks -> store.markTrash(uiState, marks) },
                         onReviewErase = { open -> store.reviewErase(uiState, open) },
@@ -249,9 +247,9 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                         onConfirmDelete = { entry -> performDelete(entry) },
                         onDismissDelete = ::dismissDelete,
                         onOpenNewFolder = handlers.newFolder,
-                        onFolderNameChange = store::updateFolderName,
-                        onConfirmNewFolder = { name -> performCreateFolder(name) },
-                        onDismissNewFolder = { store.setNewFolderDialogOpen(false) },
+                        onDraftNameChange = store::updateDraftName,
+                        onConfirmName = ::confirmName,
+                        onDismissName = { store.dismissNameDraft(it) },
                         onScanDocument = { launchDocumentScanner() },
                         onOpenSafPicker = { launchSafPicker() },
                         onRequestAllFilesAccess = { launchAllFilesAccessSettings() },
@@ -667,6 +665,15 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         }.getOrDefault(false)
     }
 
+    private fun confirmName(draft: FilesNameDraft) {
+        if (!store.dismissNameDraft(draft)) return
+        val name = draft.name.trim()
+        when (draft) {
+            is RenameDraft -> performRename(draft.entry, name)
+            is NewFolderDraft -> performCreateFolder(name)
+        }
+    }
+
     private fun performRename(entry: FileEntry, newName: String) {
         lifecycleScope.launch {
             val result = AndroidFilesRepository.renameEntry(applicationContext, entry, newName)
@@ -675,7 +682,6 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                 refreshHomeOverview()
                 refreshActiveListing()
             }.onFailure { err ->
-                store.closeRenameDialog()
                 store.setStatusMessage(err.message ?: "Rename failed")
             }
         }
@@ -770,7 +776,6 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     }
 
     private fun performCreateFolder(name: String) {
-        store.setNewFolderDialogOpen(false)
         val parent = store.uiState.value.currentDirectoryPath
         lifecycleScope.launch {
             val result = AndroidFilesRepository.createFolder(parent, name)

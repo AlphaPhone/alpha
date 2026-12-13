@@ -162,8 +162,30 @@ data class FilesHomeOverview(
 
 enum class FilesMenu { LIBRARY, PREVIEW }
 
-class NewFolderDraft(val name: String = "") {
+// spec/app/files/index.md, "Story: Change my files"
+sealed class FilesNameDraft(val name: String, internal val title: String, internal val fieldLabel: String) {
     internal val group = FilesControlGroup()
+    internal abstract fun edited(name: String): FilesNameDraft
+}
+
+class NewFolderDraft(name: String = "") : FilesNameDraft(name, FILES_NEW_FOLDER_LABEL, FILES_FOLDER_NAME_LABEL) {
+    override fun edited(name: String) = NewFolderDraft(name)
+}
+
+internal class RenameListing(state: FilesUiState) {
+    private val home = state.atHome
+    private val section = state.section
+    private val directory = state.currentDirectoryPath
+    private val rows = if (home) state.recentFiles else state.entries
+
+    fun matches(state: FilesUiState) = state.atHome == home && state.section == section &&
+        state.currentDirectoryPath == directory && state.listing == FilesListing.READY &&
+        rows === (if (home) state.recentFiles else state.entries)
+}
+
+internal class RenameDraft(val entry: FileEntry, val listing: RenameListing?, name: String = entry.name) :
+    FilesNameDraft(name, FILES_RENAME_LABEL, FILES_NAME_LABEL) {
+    override fun edited(name: String) = RenameDraft(entry, listing, name)
 }
 
 enum class FilesListing { READY, LOADING, UNAVAILABLE }
@@ -180,9 +202,8 @@ data class FilesUiState(
     val sortField: FileSortField = FileSortField.DATE,
     val sortDirection: SortDirection = SortDirection.DESC,
     val selectedInfoEntry: FileEntry? = null,
-    val renameTarget: FileEntry? = null,
+    val nameDraft: FilesNameDraft? = null,
     val deleteTarget: FileEntry? = null,
-    val newFolderDraft: NewFolderDraft? = null,
     val previewState: QuickPreviewState? = null,
     val isOpenDocumentMode: Boolean = false,
     val listing: FilesListing = FilesListing.READY,
@@ -212,11 +233,11 @@ data class FilesUiState(
     val showsFilter: Boolean
         get() = filterOpen || searchQuery.isNotEmpty()
 
-    val isNewFolderDialogOpen: Boolean
-        get() = newFolderDraft != null
+    val newFolderDraft: NewFolderDraft?
+        get() = nameDraft as? NewFolderDraft
 
     val hasOwnerDialog: Boolean
-        get() = renameTarget != null || deleteTarget != null || isNewFolderDialogOpen || reviewingErase
+        get() = nameDraft != null || deleteTarget != null || reviewingErase
 
     val visibleEntries: List<FileEntry>
         get() = FilesOrganizer.filterAndSort(
@@ -451,7 +472,7 @@ internal fun FilesUiState.browsingPlace(): FilesUiState? {
         kindFilter = kindFilter,
         sortField = sortField,
         sortDirection = sortDirection,
-        newFolderDraft = newFolderDraft?.let { NewFolderDraft(it.name) },
+        nameDraft = newFolderDraft?.let { NewFolderDraft(it.name) },
         hasAllFilesAccess = hasAllFilesAccess,
         mediaSections = mediaSections,
         isHomeScreen = isHomeScreen,
@@ -568,7 +589,7 @@ class FilesStore(
                 kindFilter = null,
                 menu = null,
                 selectedInfoEntry = null,
-                newFolderDraft = NewFolderDraft(),
+                nameDraft = NewFolderDraft(),
             )
         }
     }
@@ -652,8 +673,7 @@ class FilesStore(
         if (gone && current.previewState != null) closePreview()
         _uiState.value = if (gone) {
             uiState.value.home().copy(
-                newFolderDraft = null,
-                renameTarget = null,
+                nameDraft = null,
                 deleteTarget = null,
                 statusMessage = "Folder no longer exists",
             )
@@ -662,7 +682,7 @@ class FilesStore(
                 entries = emptyList(),
                 listing = FilesListing.UNAVAILABLE,
                 selectedInfoEntry = null,
-                renameTarget = null,
+                nameDraft = current.newFolderDraft,
                 deleteTarget = null,
             )
         }
@@ -733,11 +753,18 @@ class FilesStore(
     }
 
     fun openRenameDialog(entry: FileEntry) {
-        _uiState.update { it.copy(selectedInfoEntry = null, menu = null, renameTarget = entry) }
+        _uiState.update { state ->
+            val listed = state.previewState == null && !state.isOpenDocumentMode && state.hasAllFilesAccess &&
+                state.selectedInfoEntry === entry && entry.canWrite && state.listing == FilesListing.READY &&
+                state.section != FilesSection.TRASH && (if (state.atHome) state.recentFiles else state.visibleEntries).any { it === entry }
+            val draft = RenameDraft(entry, if (listed) RenameListing(state) else null)
+            state.copy(selectedInfoEntry = null, menu = null, nameDraft = draft)
+        }
     }
 
-    fun closeRenameDialog() {
-        _uiState.update { it.copy(renameTarget = null) }
+    fun dismissNameDraft(draft: FilesNameDraft): Boolean {
+        val state = uiState.value
+        return state.nameDraft === draft && _uiState.compareAndSet(state, state.copy(nameDraft = null))
     }
 
     fun openDeleteDialog(entry: FileEntry) {
@@ -748,15 +775,15 @@ class FilesStore(
         _uiState.update { it.copy(deleteTarget = null) }
     }
 
-    fun updateFolderName(name: String) {
+    fun updateDraftName(name: String) {
         _uiState.update { state ->
-            if (state.newFolderDraft == null || state.newFolderDraft.name == name) state
-            else state.copy(newFolderDraft = NewFolderDraft(name))
+            val draft = state.nameDraft
+            if (draft == null || draft.name == name) state else state.copy(nameDraft = draft.edited(name))
         }
     }
 
-    fun setNewFolderDialogOpen(open: Boolean) {
-        _uiState.update { it.copy(newFolderDraft = if (open) it.newFolderDraft ?: NewFolderDraft() else null, menu = null) }
+    fun openNewFolderDialog() {
+        _uiState.update { it.copy(nameDraft = it.nameDraft ?: NewFolderDraft(), menu = null) }
     }
 
     // spec/app/files/preview.md, "Story: Look at a file"
@@ -825,7 +852,6 @@ class FilesStore(
         _uiState.update { state ->
             state.copy(
                 entries = state.entries.map { if (it.id == oldId) updated else it },
-                renameTarget = null,
                 selectedInfoEntry = if (state.selectedInfoEntry?.id == oldId) updated else state.selectedInfoEntry,
                 statusMessage = null,
             )

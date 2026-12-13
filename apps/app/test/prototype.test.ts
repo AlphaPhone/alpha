@@ -255,6 +255,46 @@ it('Reviews an ordinal on the native List page and changes the unsaved reminder 
   expect(await list.innerText()).toContain("Work");
 });
 
+it('Opens and fills a launcher alarm chooser through Ask Alpha (spec/app/clock/alarms.md, "Story: Manage my alarms")', async () => {
+  const { phone, page, submit } = await preview("index");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Clock");
+  await phone.getByRole("tab", { name: "Alarms" }).click();
+  await phone.getByRole("button", { name: "Add alarm", exact: true }).click();
+  const sound = phone.getByRole("combobox", { name: "Alarm sound" });
+  await sound.scrollIntoViewIfNeeded();
+  await submit("Press Alarm sound");
+  await phone.getByRole("option", { name: "Chime" }).waitFor();
+  await submit("Press Chime");
+  await sound.waitFor();
+  expect(await sound.innerText()).toContain("Chime");
+  await submit("Fill Alarm sound with Pulse");
+  expect(await sound.innerText()).toContain("Pulse");
+  await phone.getByRole("button", { name: "Cancel", exact: true }).click();
+  await phone.getByRole("button", { name: "Add alarm", exact: true }).waitFor();
+});
+
+it('Reviews the draft name and cancels without renaming the selected folder (spec/app/files/index.md, "Story: Change my files")', async () => {
+  const { phone, page, submit, ask } = await preview("index");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Files");
+  await phone.locator('[data-proto-id="fl-storage-internal"]').click();
+  await phone.getByRole("button", { name: "Files options" }).click();
+  await phone.locator('[data-proto-id="fl-tool-select"]').click();
+  await phone.locator('[data-act="fl-toggle-select"]').first().click();
+  await phone.getByRole("button", { name: "Rename", exact: true }).click();
+  const name = phone.getByRole("textbox", { name: "Name", exact: true });
+  const original = await name.inputValue();
+  expect((await ask("What controls are visible")).trim()).toMatch(/^Rename\s+Name \(field\), Cancel$/);
+  await submit("Fill Name with Orchard");
+  const approve = phone.getByRole("button", { name: "Approve", exact: true });
+  await approve.click();
+  expect(await name.inputValue()).toBe("Orchard");
+  await submit("Press Cancel");
+  await approve.click();
+  await name.waitFor({ state: "hidden" });
+  await phone.getByText(original, { exact: true }).first().waitFor();
+});
+
 it('Lets Ask Alpha return from a nested native Files folder to storage (spec/app/files/index.md, "Story: Browse my storage")', async () => {
   const { phone, page, submit } = await preview("index");
   await page.locator('[data-proto-id="proto-build"]').click();

@@ -1111,9 +1111,13 @@ P.confirmFilesHandoff = (label, page) => {
   }
 };
 
-function nativeFilesReady(F) {
+function nativeFilesAvailable(F) {
   return P.nativeSuite && F.permission === "granted" && F.storageState === "ready" && !F.scanner &&
-    !F.trashSelecting && !F.trashItemCardId && !F.renameDialog && !F.newFolderDialog && !F.destPicker && !F.conflictDialog;
+    !F.trashSelecting && !F.trashItemCardId && !F.destPicker && !F.conflictDialog;
+}
+
+function nativeFilesReady(F) {
+  return nativeFilesAvailable(F) && !F.renameDialog && !F.newFolderDialog;
 }
 
 function canBrowseStorage(F) {
@@ -1708,13 +1712,17 @@ function renderFiles(S, ctx) {
     }
   }
 
+  const nameDraft = F.renameDialog || F.newFolderDialog;
+  const naming = nameDraft?.visit && nativeFilesAvailable(F) && !F.preview && !F.detailsId && !F.toolsOpen;
+  const cancelName = naming ? { ...ui.native("Cancel", true), "data-native-visit": nameDraft.visit } : {};
+  const nameField = label => naming ? `data-native-title="${F.renameDialog ? "Rename" : "New folder"}" data-native-control="${label}" data-native-visit="${nameDraft.visit}" maxlength="255"` : "";
   if (F.renameDialog) {
     subOverlay += ui.dialog({
       id: "files-rename-dialog",
       title: "Rename",
       scrimAct: "fl-rename-cancel",
-      body: `<input type="text" class="field" value="${esc(F.renameDialog.draft)}" data-input="fl-rename-input" data-enter="fl-rename-save" data-proto-id="fl-rename-input" aria-label="New name" />`,
-      actions: `${ui.button({ label: "Cancel", variant: "secondary", act: "fl-rename-cancel", id: "fl-ren-cancel" })}
+      body: `<input type="text" class="field" value="${esc(F.renameDialog.draft)}" data-input="fl-rename-input" data-enter="fl-rename-save" data-proto-id="fl-rename-input" aria-label="${P.nativeSuite ? "Name" : "New name"}" ${nameField("Name")} />`,
+      actions: `${ui.button({ label: "Cancel", variant: "secondary", act: "fl-rename-cancel", id: "fl-ren-cancel", attrs: cancelName })}
                 ${ui.button({ label: "Rename", variant: "primary", act: "fl-rename-save", id: "fl-ren-save" })}`,
     });
   }
@@ -1724,8 +1732,8 @@ function renderFiles(S, ctx) {
       id: "files-newfolder-dialog",
       title: "New folder",
       scrimAct: "fl-nf-cancel",
-      body: `<input type="text" class="field" placeholder="Folder name" value="${esc(F.newFolderDialog.draft)}" data-input="fl-nf-input" data-enter="fl-nf-save" data-proto-id="fl-nf-input" aria-label="Folder name" />`,
-      actions: `${ui.button({ label: "Cancel", variant: "secondary", act: "fl-nf-cancel", id: "fl-nf-cancel" })}
+      body: `<input type="text" class="field" placeholder="Folder name" value="${esc(F.newFolderDialog.draft)}" data-input="fl-nf-input" data-enter="fl-nf-save" data-proto-id="fl-nf-input" aria-label="Folder name" ${nameField("Folder name")} />`,
+      actions: `${ui.button({ label: "Cancel", variant: "secondary", act: "fl-nf-cancel", id: "fl-nf-cancel", attrs: cancelName })}
                 ${ui.button({ label: "Create", variant: "primary", act: "fl-nf-save", id: "fl-nf-save" })}`,
     });
   }
@@ -2558,9 +2566,12 @@ P.registerDomain("camera-photos-files", {
     "fl-close-details": (S) => { S.files.detailsId = null; },
     "fl-sel-rename": (S) => {
       const it = S.files.items.find((x) => x.id === S.files.selectedIds[0]);
-      if (it) S.files.renameDialog = { id: it.id, draft: it.name };
+      if (it) S.files.renameDialog = { id: it.id, draft: it.name, visit: S.files.preview ? null : ++mediaVisit };
     },
-    "fl-rename-cancel": (S) => { S.files.renameDialog = null; },
+    "fl-rename-cancel": (S) => {
+      S.files.renameDialog = null;
+      if (P.nativeSuite) { S.files.selecting = false; S.files.selectedIds = []; }
+    },
     "fl-rename-save": (S, _el, ctx) => {
       const d = S.files.renameDialog;
       if (!d || !d.draft.trim()) return;
@@ -2571,7 +2582,7 @@ P.registerDomain("camera-photos-files", {
       S.files.selectedIds = [];
       ctx.showToast("Renamed");
     },
-    "fl-new-folder-open": (S) => { S.files.toolsOpen = false; S.files.newFolderDialog = { draft: "", inPicker: false }; },
+    "fl-new-folder-open": (S) => { S.files.toolsOpen = false; S.files.newFolderDialog = { draft: "", inPicker: false, visit: ++mediaVisit }; },
     "fl-nf-cancel": (S) => { S.files.newFolderDialog = null; },
     "fl-nf-save": (S, _el, ctx) => {
       const d = S.files.newFolderDialog;

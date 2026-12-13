@@ -18,8 +18,11 @@ const TIMER_PRESETS = [
   { label: "15m", sec: 900 },
   { label: "30m", sec: 1800 },
 ];
-const SNOOZE_OPTIONS = [1, 5, 9, 10, 15, 20, 30, 45, 60];
-const NATIVE_SNOOZE_MINUTES = [5, 10, 15, 20, 30];
+const SNOOZE_OPTIONS = P.nativeSuite ? [5, 10, 15, 20, 30] : [1, 5, 9, 10, 15, 20, 30, 45, 60];
+const alarmChoices = new Map([
+  ["snoozeMin", { id: "clk-ed-snooze", title: "Snooze duration", options: SNOOZE_OPTIONS.map(id => ({ id, label: `${id}m` })) }],
+]);
+if (!P.nativeSuite) alarmChoices.set("sound", { id: "clk-ed-sound", title: "Alarm sound", options: ALARM_SOUNDS });
 const ALARM_DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const WORLD_CATALOG = [
   { id: "nyc", city: "New York", region: "United States", offsetHrs: 3, abbr: "EST", dayDelta: "Today" },
@@ -468,20 +471,36 @@ function renderStopwatchTab(clk) {
   </div>`;
 }
 
-function renderSnoozePicker(ed) {
+function renderAlarmChoice(ed, field) {
+  const { id, title, options } = alarmChoices.get(field);
+  const selected = options.find(option => option.id === ed[field]);
+  return ui.listRow({
+    id, title, trailing: `${esc(selected.label)} ${ui.icon("chevronDown", "ico-sm")}`, act: "clk-ed-choice-open",
+    attrs: {
+      "data-field": field, "aria-haspopup": "dialog",
+      ...(P.nativeSuite ? ui.native(title) : {
+        role: "combobox", "aria-label": title, "aria-expanded": String(ed.picker === field),
+        "data-screen-choice": id + "-picker", "data-change": "clk-ed-choice", value: selected.label,
+        "data-story": 'spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"', "data-quint": "screenStepAllowed",
+      }),
+    },
+  });
+}
+
+function renderAlarmPicker(ed) {
+  const { id, title, options } = alarmChoices.get(ed.picker);
   return ui.sheet({
-    id: "clk-ed-snooze-picker",
-    title: "Snooze duration",
-    closeAct: "clk-ed-snooze-close",
-    scrimAct: "clk-ed-snooze-close",
-    closeAttrs: { ...ui.native("Close snooze duration"), "data-native-title": "Snooze duration" },
-    body: `<div class="screen-scroll no-dock-pad" data-proto-id="clk-ed-snooze-options">
-      ${NATIVE_SNOOZE_MINUTES.map(minutes => {
-        const label = `${minutes}m`;
-        const selected = ed.snoozeMin === minutes;
+    id: id + "-picker", title,
+    closeAct: "clk-ed-choice-close", scrimAct: "clk-ed-choice-close",
+    closeAttrs: P.nativeSuite ? { ...ui.native("Close snooze duration"), "data-native-title": title } : {},
+    body: `<div class="screen-scroll no-dock-pad" data-proto-id="${id}-options"${P.nativeSuite ? "" : ` role="listbox" aria-label="${title} options" data-choice-options`}>
+      ${options.map(option => {
+        const selected = ed[ed.picker] === option.id;
         return ui.listRow({
-          title: label, selected, act: "clk-ed-snooze-pick",
-          attrs: { ...ui.native(label), "data-minutes": minutes, "aria-pressed": String(selected) },
+          id: `${id}-${option.id}`, title: esc(option.label), selected, act: "clk-ed-choice-pick",
+          attrs: P.nativeSuite
+            ? { ...ui.native(option.label), value: option.label, "aria-pressed": String(selected) }
+            : { role: "option", value: option.label, "aria-selected": String(selected), "data-choice-return": id },
           trailing: selected ? ui.icon("check", "ico-sm") : "",
         });
       }).join("")}
@@ -489,13 +508,11 @@ function renderSnoozePicker(ed) {
   });
 }
 
-function finishSnooze(ed, minutes) {
-  if (!ed?.snoozeOpen) return;
-  if (minutes !== undefined) {
-    if (!NATIVE_SNOOZE_MINUTES.includes(minutes)) return;
-    ed.snoozeMin = minutes;
-  }
-  delete ed.snoozeOpen;
+function chooseAlarmOption(ed, field, label) {
+  const matches = alarmChoices.get(field)?.options.filter(option => option.label.toLowerCase() === label.trim().toLowerCase());
+  if (!ed || matches?.length !== 1) return;
+  ed[field] = matches[0].id;
+  delete ed.picker;
 }
 
 function renderAlarmEditorSheet(clk) {
@@ -546,27 +563,19 @@ function renderAlarmEditorSheet(clk) {
       </div>
 
       <div class="prod-row-between">
-        <div class="prod-field-group" style="flex:1">
+        ${P.nativeSuite ? `<div class="prod-field-group" style="flex:1">
           <label class="prod-field-label" for="clk-ed-sound">Sound</label>
           <select id="clk-ed-sound" class="field" data-change="clk-alarm-ed" data-field="sound" data-proto-id="clk-ed-sound">
-            ${P.nativeSuite && ed.sound === "silent" ? '<option value="silent" selected>Silent</option>' : ""}
+            ${ed.sound === "silent" ? '<option value="silent" selected>Silent</option>' : ""}
             ${ALARM_SOUNDS.map((s) => `<option value="${s.id}"${ed.sound === s.id ? " selected" : ""}>${esc(s.label)}</option>`).join("")}
           </select>
-        </div>
+        </div>` : renderAlarmChoice(ed, "sound")}
         ${P.nativeSuite
           ? ed.sound === "silent" ? "" : ui.iconBtn({ icon: "volumeX", ariaLabel: "Mute alarm sound", act: "clk-ed-mute", attrs: ui.native("Mute alarm sound"), id: "clk-ed-mute" })
           : ui.button({ label: "Preview", size: "sm", variant: "secondary", icon: "volume", act: "toast-msg", attrs: { "data-text": `Playing ${ed.sound} sound` }, id: "clk-ed-preview" })}
       </div>
 
-      ${P.nativeSuite ? ui.listRow({
-        title: "Snooze duration", trailing: `${ed.snoozeMin}m ${ui.icon("chevronDown", "ico-sm")}`,
-        act: "clk-ed-snooze-open", attrs: { ...ui.native("Snooze duration"), "aria-haspopup": "dialog" }, id: "clk-ed-snooze",
-      }) : `<div class="prod-field-group">
-        <label class="prod-field-label" for="clk-ed-snooze">Snooze</label>
-        <select id="clk-ed-snooze" class="field" data-change="clk-alarm-ed" data-field="snoozeMin" data-proto-id="clk-ed-snooze">
-          ${SNOOZE_OPTIONS.map((m) => `<option value="${m}"${Number(ed.snoozeMin) === m ? " selected" : ""}>${m} minutes</option>`).join("")}
-        </select>
-      </div>`}
+      ${renderAlarmChoice(ed, "snoozeMin")}
 
       <div class="prod-row-between">
         <span style="font-weight:var(--weight-medium)">Vibrate</span>
@@ -579,7 +588,7 @@ function renderAlarmEditorSheet(clk) {
       ui.button({ label: "Save", act: "clk-alarm-ed-save", id: "clk-ed-save" }),
     ].join(""),
   });
-  return ed.snoozeOpen ? `<div inert>${editor}</div>${renderSnoozePicker(ed)}` : editor;
+  return ed.picker ? `<div inert>${editor}</div>${renderAlarmPicker(ed)}` : editor;
 }
 
 const timerUnits = [
@@ -796,7 +805,7 @@ function changeAlarm(clk, alarm, changes) {
 
 function currentAlarmDraft(clk, ctx) {
   const draft = clk.alarmEditor;
-  if (!draft || draft.snoozeOpen) return false;
+  if (!draft || draft.picker) return false;
   if (!draft.id || clk.alarms.includes(draft.original)) return true;
   ctx.showToast("Clock couldn't change this alarm. Check the saved alarm and try again.");
   return false;
@@ -1400,9 +1409,12 @@ P.registerDomain("clock-reminders", {
       ed.days = el.dataset.days ? el.dataset.days.split(",").map(Number) : [];
     },
     "clk-ed-mute": (S) => { if (S.clk.alarmEditor) S.clk.alarmEditor.sound = "silent"; },
-    "clk-ed-snooze-open": (S) => { if (S.clk.alarmEditor) S.clk.alarmEditor.snoozeOpen = true; },
-    "clk-ed-snooze-close": (S) => finishSnooze(S.clk.alarmEditor),
-    "clk-ed-snooze-pick": (S, el) => finishSnooze(S.clk.alarmEditor, Number(el.dataset.minutes)),
+    "clk-ed-choice-open": (S, el) => {
+      const ed = S.clk.alarmEditor;
+      if (ed && !ed.picker && alarmChoices.has(el.dataset.field)) ed.picker = el.dataset.field;
+    },
+    "clk-ed-choice-close": (S) => { delete S.clk.alarmEditor?.picker; },
+    "clk-ed-choice-pick": (S, el) => chooseAlarmOption(S.clk.alarmEditor, S.clk.alarmEditor?.picker, el.value),
     "clk-ed-vibrate": (S) => { if (S.clk.alarmEditor) S.clk.alarmEditor.vibrate = !S.clk.alarmEditor.vibrate; },
     "clk-alarm-ed-save": (S, _el, ctx) => {
       if (!currentAlarmDraft(S.clk, ctx)) return;
@@ -1743,7 +1755,11 @@ P.registerDomain("clock-reminders", {
   },
 
   changes: {
-    "clk-alarm-ed": (S, el) => { if (S.clk.alarmEditor) S.clk.alarmEditor[el.dataset.field] = el.value; },
+    "clk-alarm-ed": (S, el) => { if (S.clk.alarmEditor) S.clk.alarmEditor.sound = el.value; },
+    "clk-ed-choice": (S, el) => {
+      const ed = S.clk.alarmEditor;
+      if (ed && !ed.picker) chooseAlarmOption(ed, el.dataset.field, el.value);
+    },
     "rem-ed": (S, el) => { if (S.rem.editor) S.rem.editor[el.dataset.field] = el.value; },
   },
 
@@ -1819,7 +1835,7 @@ P.registerDomain("clock-reminders", {
     if (S.clk.alarms.some((a) => a.status === "Ringing") || S.clk.timers.some((t) => t.status === "Ringing")) return true;
     if (S.rem.dueAlertId) { S.rem.dueAlertId = null; return true; }
     if (S.view === "Clock") {
-      if (S.clk.alarmEditor?.snoozeOpen) { finishSnooze(S.clk.alarmEditor); return true; }
+      if (S.clk.alarmEditor?.picker) { delete S.clk.alarmEditor.picker; return true; }
       if (S.clk.alarmEditor) { S.clk.alarmEditor = null; return true; }
       if (S.clk.addCityOpen) { S.clk.addCityOpen = false; return true; }
       if (S.clk.newTimerPage) {
