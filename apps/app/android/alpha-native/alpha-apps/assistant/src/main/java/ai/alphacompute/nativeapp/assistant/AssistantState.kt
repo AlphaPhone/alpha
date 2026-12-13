@@ -11,6 +11,9 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.forSession
+import ai.alphacompute.nativeapp.common.ipc.CalendarCompletion
+import ai.alphacompute.nativeapp.common.ipc.CalendarOrigin
+import ai.alphacompute.nativeapp.common.ipc.CalendarSubmission
 import ai.alphacompute.nativeapp.common.ipc.ConversationRoute
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
@@ -49,7 +52,20 @@ data class AssistantTurn(
     val receipts: List<ToolCallReceipt> = emptyList(),
     val attachments: List<AssistantScreenshotAttachment> = emptyList(),
     val quotedText: String? = null,
-)
+    val clientMessageId: String? = null,
+    val calendarOrigin: CalendarOrigin? = null,
+    val serverMessageId: String? = null,
+) {
+    internal val calendarText: Boolean get() = id.removePrefix("f-").startsWith("calendar-")
+
+    internal fun replyContent() = if (calendarText) ParsedAssistantReply(text, text, text, emptyList())
+        else AssistantRichTextParser.parse(text)
+
+    internal fun forked() = copy(
+        id = (if (calendarText) "f-calendar-" else "f-") + UUID.randomUUID(),
+        clientMessageId = null, calendarOrigin = null, serverMessageId = null,
+    )
+}
 
 data class AssistantThread(
     val id: String,
@@ -60,7 +76,11 @@ data class AssistantThread(
     val originalThreadId: String? = null,
 )
 
-data class AssistantVoiceInput(val mode: VoiceCaptureMode, val transcript: String = "")
+data class AssistantVoiceInput(val mode: VoiceCaptureMode, val transcript: String = "", internal val inputVisit: Any? = null)
+
+// spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit"
+private fun inputVisit(previous: String, prior: Any?, text: String, visit: Any?) =
+    visit?.takeIf { text.isNotBlank() && (previous.isBlank() || prior === it) }
 
 /** A voice session this app hands to Ask Alpha: the words heard so far, and whether its reply is still to be spoken here first. */
 data class AssistantVoiceHandoff(
@@ -105,7 +125,22 @@ data class AssistantUiState(
     internal val editorVisit: Long = 0,
     internal val recoveredBlank: Boolean = false,
     internal val unclaimedVoiceDraft: Boolean = false,
+    internal val confirmedRequest: String? = null,
+    internal val composerVisit: Any? = null,
 ) {
+    internal fun directInput(visit: Any?, explicit: String?, voice: Boolean): Boolean {
+        if (visit == null || replyingToTurn != null || editingTurn != null || recalledTurnId != null ||
+            attachedScreenshots.isNotEmpty() || isAttachSheetOpen || isRuntimeSheetOpen || noticePage != null
+        ) return false
+        if (explicit == null) return !voice && !isVoiceSheetOpen && !unclaimedVoiceDraft && visit === composerVisit
+        if (!voice || !isVoiceSheetOpen || explicit != voiceTranscript || composerText.isNotEmpty()) return false
+        return (voiceMode == VoiceCaptureMode.IDLE && voicePhase == VoiceUiPhase.TRANSCRIBING && !isVoiceMicMuted) ||
+            (canFillVoicePrompt && voiceInput?.inputVisit === visit)
+    }
+
+    internal val canReceiveCalendar: Boolean
+        get() = !isSending && !isVoiceSheetOpen && readingAloudTurnId == null && noticePage == null && attachmentRead == null
+
     internal val failedTurn: AssistantTurn?
         get() = failedTurnId?.let { id -> activeThread?.turns?.lastOrNull()?.takeIf { it.id == id && it.author == TurnAuthor.USER } }
 
@@ -345,6 +380,7 @@ class AssistantStore(
     private var incomingShare: IncomingShare? = null
     internal val waitingForShare get() = incomingShare != null
     private var released = false
+    internal val noticeRead = MutableStateFlow<Any?>(null)
     private var activeSession = transport.ownerSession.value
     private var waitingDraft: PlainDraft? = null
     private var nextAttachmentRead = 0L
@@ -432,6 +468,7 @@ class AssistantStore(
         discardShare()
         transport.retireChatTurn()
         activeSession = session
+        noticeRead.value = null
         activeSend = null
         handedOffReply = null
         voiceAutoSubmitCallback = null
@@ -466,9 +503,16 @@ class AssistantStore(
         }
     }
 
-    fun updateComposer(text: String) {
+    fun updateComposer(text: String) = editComposer(text, null)
+
+    internal fun editComposer(text: String, visit: Any?) {
         retireWaitingDraft()
-        _uiState.update { it.copy(composerText = text, unclaimedVoiceDraft = false, recalledTurnId = null, selectedTurnId = null) }
+        _uiState.update {
+            it.copy(
+                composerText = text, unclaimedVoiceDraft = false, recalledTurnId = null, selectedTurnId = null,
+                composerVisit = inputVisit(it.composerText, it.composerVisit, text, visit),
+            )
+        }
     }
 
     // spec/app/assistant/composer.md, "Text another area hands to Ask Alpha goes only into an empty composer, as a draft the owner sends"
@@ -513,7 +557,7 @@ class AssistantStore(
         val clean = draft.trim()
         if (clean.isEmpty()) return
         _uiState.update {
-            if (it.canChangeThread) it.copy(composerText = clean, selectedTurnId = null)
+            if (it.canChangeThread) it.copy(composerText = clean, composerVisit = null, selectedTurnId = null)
             else it.copy(attachmentNotice = "Finish the current message before starting another.")
         }
     }
@@ -583,6 +627,7 @@ class AssistantStore(
             state.copy(
                 attachedScreenshots = combined,
                 composerText = nextText,
+                composerVisit = state.composerVisit.takeIf { draftText.isNullOrBlank() },
                 attachmentNotice = notice,
                 selectedTurnId = null,
             )
@@ -645,6 +690,7 @@ class AssistantStore(
                 editingTurn = turn,
                 replyingToTurn = null,
                 composerText = turn.text,
+                composerVisit = null,
                 attachedScreenshots = turn.attachments,
                 selectedTurnId = null,
             )
@@ -666,7 +712,7 @@ class AssistantStore(
         epochClock += 1L
         val newThreadId = "thread-${UUID.randomUUID()}"
         val forkedTurns = currentState.visibleTurns.take(index + 1).map { source ->
-            source.copy(id = "f-${UUID.randomUUID()}")
+            source.forked()
         }
         val titleSource = forkedTurns.firstOrNull { it.author == TurnAuthor.USER }?.text
             ?: active.title
@@ -849,6 +895,7 @@ class AssistantStore(
                 noticePage = null,
                 activeThreadId = newId,
                 composerText = "",
+                composerVisit = null,
                 attachedScreenshots = emptyList(),
                 attachmentNotice = null,
                 selectedTurnId = null,
@@ -1043,11 +1090,19 @@ class AssistantStore(
         }
     }
 
-    fun updateVoiceTranscript(visit: Long, transcript: String, expectedManualVoice: AssistantUiState? = null): Boolean {
+    fun updateVoiceTranscript(
+        visit: Long, transcript: String, expectedManualVoice: AssistantUiState? = null, ownerVisit: Any? = null,
+    ): Boolean {
         fun AssistantUiState.acceptsTranscript() = voiceVisit == visit && voiceInput != null &&
             (expectedManualVoice == null || this === expectedManualVoice && canFillVoicePrompt)
         val before = _uiState.getAndUpdate { state ->
-            if (state.acceptsTranscript()) state.copy(voiceInput = state.voiceInput?.copy(transcript = transcript)) else state
+            val input = state.voiceInput
+            if (input == null || !state.acceptsTranscript()) state else state.copy(
+                voiceInput = input.copy(
+                    transcript = transcript,
+                    inputVisit = inputVisit(input.transcript, input.inputVisit, transcript, ownerVisit),
+                ),
+            )
         }
         return before.acceptsTranscript()
     }
@@ -1088,6 +1143,7 @@ class AssistantStore(
             state,
             state.copy(
                 composerText = failed.text,
+                composerVisit = null,
                 attachedScreenshots = failed.attachments,
                 replyingToTurn = state.failedQuote,
                 recalledTurnId = failed.id,
@@ -1101,6 +1157,7 @@ class AssistantStore(
     suspend fun submitPrompt(
         explicitPrompt: String? = null,
         fromVoice: Boolean = false,
+        ownerVisit: () -> Any? = { null },
     ) {
         val currentState = currentScreenState() ?: return
         if (currentState.isSending || currentState.attachmentRead != null) return
@@ -1176,8 +1233,10 @@ class AssistantStore(
                 it.attachments == pendingScreenshots
         }
         val baseTurns = when {
-            forkNotice -> currentState.visibleTurns.take(editIndex).map { it.copy(id = "f-${UUID.randomUUID()}") }
-            editIndex >= 0 -> currentThread.turns.take(editIndex)
+            forkNotice -> currentState.visibleTurns.take(editIndex).map { it.forked() }
+            editIndex >= 0 -> currentThread.turns.take(editIndex).map {
+                it.copy(clientMessageId = null, calendarOrigin = null, serverMessageId = null)
+            }
             recalled != null -> currentThread.turns.dropLast(1)
             else -> currentThread.turns
         }
@@ -1193,16 +1252,21 @@ class AssistantStore(
         val userSeq = baseTurns.size
         val assistantSeq = userSeq + 1
         val updatedTitle = if (baseTurns.isEmpty()) prompt.take(32) else currentThread.title
-        val userTurn = recalled ?: AssistantTurn(
+        val durable = sendingPersistence as? SqliteAssistantPersistence
+        val request = if (durable != null && sendingSession != null) UUID.randomUUID().toString() else null
+        val userTurn = recalled?.copy(clientMessageId = request) ?: AssistantTurn(
             id = "u-${UUID.randomUUID()}",
             author = TurnAuthor.USER,
             text = prompt,
             timestampLabel = "Now",
             attachments = pendingScreenshots,
             quotedText = activeQuote,
+            clientMessageId = request,
         )
-        val nextTurns = if (recalled == null) baseTurns + userTurn else currentThread.turns
-        if (recalled == null) {
+        val nextTurns = baseTurns + userTurn
+        if (recalled != null) {
+            if (request != null) persistence.appendTurn(threadId, userTurn, userSeq)
+        } else {
             epochClock += 1L
             persistence.saveThreadHeader(
                 currentThread.copy(title = updatedTitle, updatedLabel = "Now", conversationId = residentId),
@@ -1231,6 +1295,7 @@ class AssistantStore(
             state.copy(
                 threads = updatedThreads,
                 composerText = if (explicitPrompt == null) "" else state.composerText,
+                composerVisit = if (explicitPrompt == null) null else state.composerVisit,
                 unclaimedVoiceDraft = explicitPrompt != null && state.unclaimedVoiceDraft,
                 attachedScreenshots = if (explicitPrompt == null) {
                     emptyList()
@@ -1260,6 +1325,13 @@ class AssistantStore(
                 prompt = quotedPrompt,
                 threadId = threadId,
                 images = pendingScreenshots.map { it.toWireImage() },
+                calendarRequest = { conversation ->
+                    if (isCurrent() && sendingSession != null) runCatching {
+                        durable?.storedRequest(sendingSession, threadId, conversation, userTurn)?.let {
+                            CalendarSubmission(it, currentState.directInput(ownerVisit(), explicitPrompt, fromVoice))
+                        }
+                    }.getOrNull() else null
+                },
                 admitDestination = admit@{ id ->
                     if (!isCurrent()) return@admit false
                     val state = _uiState.value
@@ -1312,12 +1384,18 @@ class AssistantStore(
 
         if (!isCurrent()) return
         epochClock += 1L
+        val origin = reply.calendarOrigin?.takeIf {
+            sendingSession != null && it.matches(sendingSession) && it.requestId == request &&
+                it.conversationId == reply.conversationId && it.conversationId == _uiState.value.activeThread?.conversationId
+        }
         val assistantTurn = AssistantTurn(
             id = "a-${UUID.randomUUID()}",
             author = TurnAuthor.ASSISTANT,
             text = reply.text,
             timestampLabel = "Now",
             receipts = reply.receipts,
+            calendarOrigin = origin,
+            serverMessageId = reply.messageId.takeIf { origin != null },
         )
         persistence.saveThreadHeader(
             currentThread.copy(title = updatedTitle, updatedLabel = "Now", conversationId = reply.conversationId ?: residentId),
@@ -1341,6 +1419,7 @@ class AssistantStore(
             }
             state.copy(
                 threads = updatedThreads,
+                confirmedRequest = origin?.requestId,
                 isSending = false,
                 voicePhase = when {
                     !state.isVoiceSheetOpen -> VoiceUiPhase.IDLE
@@ -1366,6 +1445,52 @@ class AssistantStore(
             }
         } else if (keepVoiceOpen && voiceStillHere) {
             settleVoiceReply()
+        }
+    }
+
+    // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
+    internal suspend fun receiveCalendar(
+        session: ResidentSession,
+        current: () -> Boolean,
+        pull: suspend (CalendarOrigin, () -> Boolean, suspend (CalendarCompletion) -> Boolean) -> Unit,
+    ) {
+        val saved = persistence as? SqliteAssistantPersistence ?: return
+        val initial = currentScreenState()?.activeThread ?: return
+        fun live(): Boolean {
+            val state = currentScreenState() ?: return false
+            return noticeRead.value == null && current() && activeSession === session && persistence === saved && state.canReceiveCalendar &&
+                state.activeThreadId == initial.id && state.activeThread?.conversationId == initial.conversationId && incomingShare == null
+        }
+        if (!live()) return
+        val origins = initial.turns.indices.reversed().asSequence().mapNotNull { i ->
+            val answer = initial.turns[i]
+            val user = initial.turns.getOrNull(i - 1)
+            answer.calendarOrigin?.takeIf {
+                it.matches(session) && it.conversationId == initial.conversationId &&
+                    answer.author == TurnAuthor.ASSISTANT && answer.serverMessageId != null &&
+                    user?.author == TurnAuthor.USER && user.clientMessageId == it.requestId
+            }
+        }.take(12)
+        for (origin in origins) {
+            if (!live()) return
+            pull(origin, ::live) save@{ result ->
+                if (!live() || result.origin != origin) return@save false
+                val state = uiState.value
+                val thread = state.activeThread ?: return@save false
+                val index = thread.turns.indexOfFirst { it.calendarOrigin == origin }
+                if (index < 1 || thread.turns[index].serverMessageId == result.messageId) return@save false
+                val turn = AssistantTurn(
+                    id = "calendar-${result.messageId}", author = TurnAuthor.ASSISTANT, text = result.text,
+                    timestampLabel = "Now", serverMessageId = result.messageId,
+                )
+                fun unchanged() = live() && uiState.value.activeThread === thread
+                if (!saved.commitCalendar(session, thread, index, turn, ::unchanged) || !unchanged()) return@save false
+                if (thread.turns.getOrNull(index + 1)?.id != turn.id) {
+                    val turns = thread.turns.toMutableList().apply { add(index + 1, turn) }
+                    _uiState.update { it.copy(threads = it.threads.map { old -> if (old === thread) old.copy(turns = turns) else old }) }
+                }
+                true
+            }
         }
     }
 
@@ -1609,16 +1734,21 @@ object AssistantAgentOpenHandler {
         val expected = store.currentScreenState() ?: return false
         fun same() = broker.ownerSession.value === session && store.uiState.value === expected
         if (!same() || !current() || !expected.canOpenNotice(conversation)) return false
-        val loaded = try {
-            withContext(Dispatchers.Default) {
-                readPage(broker.forSession(session), conversation, message, expected, ::same)
-            }
+        val ticket = Any()
+        store.noticeRead.value = ticket
+        fun live() = store.noticeRead.value === ticket && same()
+        return try {
+            val loaded = withContext(Dispatchers.Default) {
+                readPage(broker.forSession(session), conversation, message, expected, ::live)
+            } ?: return false
+            live() && current() && store.showNotice(expected, loaded.thread, loaded.window)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            null
-        } ?: return false
-        return same() && current() && store.showNotice(expected, loaded.thread, loaded.window)
+            false
+        } finally {
+            store.noticeRead.compareAndSet(ticket, null)
+        }
     }
 
     // spec/app/assistant/reply.md, "Read again from history, a reply the owner stopped here before any text settled keeps no bubble, any other stopped or dropped one only says it did not finish, and text that settled before a Stop stays"

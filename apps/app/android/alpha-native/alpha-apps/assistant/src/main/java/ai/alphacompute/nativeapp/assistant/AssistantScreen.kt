@@ -320,7 +320,7 @@ internal fun AssistantScreen(
     LaunchedEffect(
         searchOpen,
         page,
-        activeTurns.size,
+        activeTurns.lastOrNull()?.id,
         uiState.isSending,
         uiState.lastError,
         uiState.activeThreadId,
@@ -905,13 +905,14 @@ private fun AssistantTurnBlock(
     onActionComplete: () -> Unit,
 ) {
     val context = LocalContext.current
-    val parsed = remember(turn.text) { AssistantRichTextParser.parse(turn.text, streaming = false) }
+    val parsed = remember(turn.text, turn.calendarText) { turn.replyContent() }
     val codeBg = MaterialTheme.colorScheme.surfaceContainerHigh
     val codeFg = MaterialTheme.colorScheme.onSurface
     val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
     val linkColor = MaterialTheme.colorScheme.primary
-    val formattedText = remember(parsed.displayMarkdown, codeBg, codeFg, mutedColor, linkColor) {
-        AssistantRichTextParser.buildMarkdownAnnotatedString(
+    val formattedText = remember(parsed.displayMarkdown, turn.calendarText, codeBg, codeFg, mutedColor, linkColor) {
+        if (turn.calendarText) androidx.compose.ui.text.AnnotatedString(turn.text)
+        else AssistantRichTextParser.buildMarkdownAnnotatedString(
             markdown = parsed.displayMarkdown,
             codeBgColor = codeBg,
             codeTextColor = codeFg,
