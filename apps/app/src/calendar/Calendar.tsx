@@ -1556,9 +1556,11 @@ function dayChips(begin: number, end: number, wholeDays: boolean, today: number)
   return [0, ...Array.from({ length: 21 }, (_, at) => firstChip + at).filter((at) => at !== 0)].map((at) => {
     const target = today + at;
     const date = dateOf(target);
-    const nextBegin = wholeDays ? dayStart(target) : shiftDays(begin, target - startDay).ms;
+    const moved = wholeDays ? undefined : shiftDays(begin, target - startDay);
+    const nextBegin = moved?.ms ?? dayStart(target);
+    const valid = moved !== undefined && wallTimeSavable(moved.kind) && civilDay(moved.ms) === target;
     const nextEnd = wholeDays ? dayStart(target + Math.max(0, inclusiveEndDay - startDay) + 1) : nextBegin + end - begin;
-    return { key: target, top: at === 0 ? "Today" : shortDay.format(date), date: date.getDate(), label: dayName(target, today), chosen: target === startDay, nextBegin, nextEnd };
+    return { key: target, top: at === 0 ? "Today" : shortDay.format(date), date: date.getDate(), label: dayName(target, today), chosen: target === startDay, nextBegin, nextEnd, valid };
   });
 }
 
@@ -1620,9 +1622,10 @@ type TimingDraft = {
   readonly day: number;
   readonly ready: string;
   readonly fields: Pick<Fields, "begin" | "end">;
+  readonly targetDay?: number;
 };
 
-function bindTimingStep(button: HTMLButtonElement | null, { runtime, day, ready, fields }: TimingDraft, edit: TimingEdit) {
+function bindTimingStep(button: HTMLButtonElement | null, { runtime, day, ready, fields, targetDay }: TimingDraft, edit: TimingEdit) {
   if (!button) return undefined;
   const readEditor = () => runtime.runSync(Effect.flatMap(EditorMachine, (machine) => machine.get()));
   return thinScreenDestination(button, () => {
@@ -1632,6 +1635,10 @@ function bindTimingStep(button: HTMLButtonElement | null, { runtime, day, ready,
     if (!form || !drawn || form.getAttribute("data-alpha-thin-ready") !== ready || !drawn(fields)
       || editorReady(before) !== ready || before.day !== day || before.allDay || before.extras || before.unreadable
       || before.banner !== "NoBanner" || !Editor.enabled(before, edit)) return undefined;
+    if (targetDay !== undefined) {
+      const moved = shiftDays(fields.begin, targetDay - civilDay(fields.begin));
+      if (!wallTimeSavable(moved.kind) || moved.ms !== edit.start || civilDay(moved.ms) !== targetDay) return undefined;
+    }
     const expected = editorReady(Editor.setTiming(before, edit.start, edit.end));
     return (arrived) => {
       if (arrived !== form || form.getAttribute("data-alpha-thin-ready") !== expected || !drawn({ begin: edit.start, end: edit.end })) return false;
@@ -1639,7 +1646,7 @@ function bindTimingStep(button: HTMLButtonElement | null, { runtime, day, ready,
       return editorReady(after) === expected && after.day === before.day && after.kept
         && after.start === edit.start && after.end === edit.end;
     };
-  }, JSON.stringify([ready, fields.begin, fields.end]));
+  }, JSON.stringify([ready, fields.begin, fields.end, edit.start, edit.end, targetDay]));
 }
 
 function timingStep(edit: TimingEdit, press: () => void, draft?: TimingDraft): CalendarTimingStep {
@@ -1881,9 +1888,14 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
     const changesEnd = dateValue(edit.end) !== dateValue(fields.end) || timeValue(edit.end) !== timeValue(fields.end);
     return timingStep(edit, () => retime(edit.start, edit.end), changesEnd ? timingDraft : undefined);
   };
-  const chips = chipDays.map(({ nextBegin, nextEnd, ...chip }) => ({
-    ...chip, onPick: !locked && canEdit && editor.can(timing(nextBegin, nextEnd)) ? () => moveStartTo(chip.key) : undefined,
-  }));
+  // spec/app/calendar/writing.md, "The duration is at least one minute, and an end at or before the start is refused"
+  const chips = chipDays.map(({ nextBegin, nextEnd, valid, ...chip }) => {
+    const edit = timing(nextBegin, nextEnd);
+    if (locked || !canEdit || !editor.can(edit)) return chip;
+    const draft = valid && !chip.chosen && timingDraft ? { ...timingDraft, targetDay: chip.key } : undefined;
+    const { press, thin } = timingStep(edit, () => moveStartTo(chip.key), draft);
+    return { ...chip, onPick: press, thin };
+  });
   const extrasEdit = (next: Fields, fallback: Editor.Event = plain): Editor.Event => {
     const extras = next.people.trim() !== "" || next.video === true || next.alert !== undefined;
     return extras === e.extras ? fallback : { type: "setExtras", extras };

@@ -2225,7 +2225,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly sensitive?: boolean;
             readonly maxTokens?: number;
             readonly view?: "home" | "launcher" | "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows" | "clock"
-              | "reminders" | "messages" | "drive";
+              | "reminders" | "messages" | "drive" | "calendar";
             readonly reading?: { readonly layer: string; readonly text: string; readonly tab?: string; readonly revisionOffset?: number; readonly truncated?: boolean };
             readonly readingSource?: "device" | "telegram";
             readonly withoutReadback?: boolean;
@@ -2808,6 +2808,17 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(await ask(typeCity, { ...city, ...invalid, hosted: true })).toMatchObject({ toolChoice: "auto" });
         }
         expect(await ask("Press Send", { hosted: true, displayed: [{ role: "button", label: "Send" }] })).toMatchObject({ toolChoice: "auto" });
+        const draftDays = {
+          view: "calendar", reading: { layer: "calendar-new-event", text: "New event" },
+          displayed: [{ role: "toggle", label: "Fri 27" }, { role: "field", label: "Calendar date" }],
+        } as const;
+        expect(await ask("Press Fri 27", draftDays)).toMatchObject(proposal({ type: "screen_press", label: "Fri 27" }));
+        expect(await ask("Press Fri 27", { ...draftDays, hosted: true })).toMatchObject({
+          toolChoice: "required", tools: [{ name: proposalTool.name, parameters: { properties: {
+            operation: { anyOf: [{ properties: { type: { enum: ["screen_press"] }, label: { enum: ["Fri 27"] } } }] },
+          } } }],
+        });
+        await expectUnavailable("Press Thu 26", draftDays);
         const dates = { hosted: true, displayed: [{ role: "button", label: "Choose date" }] } as const;
         const absent = await ask("Press Today", dates);
         expect(absent).toMatchObject({ toolChoice: "none", tools: [], messages: [{}] });
