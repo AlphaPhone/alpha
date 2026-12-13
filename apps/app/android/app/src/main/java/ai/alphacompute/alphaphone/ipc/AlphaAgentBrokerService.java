@@ -764,9 +764,12 @@ public final class AlphaAgentBrokerService extends Service {
             ? requestListener(handle, unary, turn.clientId(), turnPrompt, signalWipe, brokerTurn, recordRooms, privacy)
             : streamListener(handle, stream, turn.clientId(), turnPrompt, brokerTurn);
         // spec/app/account/provider.md, "The agent answers with the owner's key, with Cloud while the plan allows, or not at all"
-        return handle.dispatch(() -> AlphaAgentService.dispatchChecked(handle.channel.policy(), handle.session.epoch(),
-            method, path, FailCode.NOT_READY, () -> handle.channel.ask(handle.owner, handle.id, method, path,
-                stream != null, outgoingBody, outgoingHeaders, listener)));
+        return handle.dispatch(() -> {
+            if (privacy != null && privacy.superseded()) return FailCode.NOT_READY;
+            return AlphaAgentService.dispatchChecked(handle.channel.policy(), handle.session.epoch(),
+                method, path, FailCode.NOT_READY, () -> handle.channel.ask(handle.owner, handle.id, method, path,
+                    stream != null, outgoingBody, outgoingHeaders, listener));
+        });
     }
 
     private FailCode dispatchSignalSync(ActiveHandle handle, IAlphaRequestCallback callback,

@@ -77,7 +77,7 @@ public final class AlphaLocalPiiChoice {
             var current = Choice.read(prefs, scope);
             if (choose) {
                 if (args == null || !current.token(visit).equals(args.getString("token"))
-                    || !(args.get("enabled") instanceof Boolean enabled)) return null;
+                    || !(args.get("enabled") instanceof Boolean enabled) || !visit.equals(offlineVisit(app))) return null;
                 current = current.save(prefs, scope, enabled, true);
                 if (current == null) return null;
             }
@@ -101,30 +101,36 @@ public final class AlphaLocalPiiChoice {
     public static final class Receipt {
         private final Context app;
         private final AlphaAgentService.Session session;
+        private final SharedPreferences prefs;
         private final Choice expected;
         private final AlphaAgentCredentials.PreferenceVisit visit;
 
-        private Receipt(Context app, AlphaAgentService.Session session, Choice expected, AlphaAgentCredentials.PreferenceVisit visit) {
+        private Receipt(Context app, AlphaAgentService.Session session, SharedPreferences prefs, Choice expected,
+                        AlphaAgentCredentials.PreferenceVisit visit) {
+            this.prefs = prefs;
             this.visit = visit;
             this.app = app;
             this.session = session;
             this.expected = expected;
         }
 
+        public boolean superseded() {
+            return !expected.revision().equals(prefs.getString(session.ownerScope(), ""));
+        }
+
         public byte[] reconcile(long status, byte[] data) {
             if (status != 200) return data;
-            if (data == null || data.length > 1024 || !visit.equals(AlphaAgentCredentials.preferenceVisit(app))
-                || !session.equals(AlphaAgentService.servingSession(app))) return null;
+            if (data == null || data.length > 1024) return null;
             try {
                 var body = new JSONObject(new String(data, StandardCharsets.UTF_8));
                 if (body.length() != 3 || !(body.opt("enabled") instanceof Boolean on)
                     || !(body.opt("loaded") instanceof Boolean loaded)
                     || !(body.opt("available") instanceof Boolean available) || loaded && (!available || !on)) return null;
-                var prefs = store(app);
                 synchronized (LOCK) {
                     String scope = session.ownerScope();
                     var current = Choice.read(prefs, scope);
-                    if (!expected.revision().equals(current.revision())) return null;
+                    if (!expected.revision().equals(current.revision()) || !visit.equals(AlphaAgentCredentials.preferenceVisit(app))
+                        || !session.equals(AlphaAgentService.servingSession(app))) return null;
                     if (!current.revision().isEmpty() && current.enabled() != on) {
                         return new JSONObject().put("enabled", expected.enabled()).put("loaded", false)
                             .put("available", false).toString().getBytes(StandardCharsets.UTF_8);
@@ -141,20 +147,21 @@ public final class AlphaLocalPiiChoice {
 
     public static Receipt begin(Context app, AlphaAgentService.Session session, String method, byte[] body) {
         var visit = AlphaAgentCredentials.preferenceVisit(app);
-        if (visit == null || !session.ownerScope().equals(visit.scope()) || !session.equals(AlphaAgentService.servingSession(app))) return null;
+        if (visit == null || !session.ownerScope().equals(visit.scope())) return null;
         String scope = session.ownerScope();
         var prefs = store(app);
         synchronized (LOCK) {
             var choice = Choice.read(prefs, scope);
+            if (!visit.equals(AlphaAgentCredentials.preferenceVisit(app)) || !session.equals(AlphaAgentService.servingSession(app))) return null;
             if ("POST".equals(method)) {
-                if (body == null) return null;
+                if (body == null || !AlphaIpcContract.isInteractiveAndUnlocked(app)) return null;
                 String text = new String(body, StandardCharsets.UTF_8);
                 boolean enabled = "{\"enabled\":true}".equals(text);
                 if (!enabled && !"{\"enabled\":false}".equals(text)) return null;
                 choice = choice.save(prefs, scope, enabled, true);
                 if (choice == null) return null;
             }
-            return new Receipt(app, session, choice, visit);
+            return new Receipt(app, session, prefs, choice, visit);
         }
     }
 

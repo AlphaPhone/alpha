@@ -617,7 +617,9 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     const badgedMessages = clauses.includes(checkedFixtures.badgedMessages) ? await vi.waitFor(() => {
       const tile = document.querySelector('[data-home-tile="view:Messages"]:not([aria-keyshortcuts])');
       const target = seeScreen(document)?.controls.find(({ element }) => element === tile)?.control;
-      expect(target).toEqual({ role: "button", label: "Messages", value: expect.stringMatching(/^[1-9]\d* unread$/u) });
+      const value = target?.value;
+      expect(value).toMatch(/^[1-9]\d* unread$/u);
+      expect(target).toEqual({ role: "button", label: "Messages", value });
       return target;
     }, { timeout: 15_000 }) : undefined;
     if (clauses.includes(checkedFixtures.tiles)) {
