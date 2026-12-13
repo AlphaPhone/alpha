@@ -75,14 +75,14 @@ internal object CalendarAgentEdit {
         }
         val clock = edit.changeTime() ?: LocalTime.of(base.startHour, base.startMinute)
         val wall = date.atTime(clock)
-        val start = wall.atZone(zone)
-        if (start.toLocalDateTime() != wall) return null
+        val offset = zone.rules.getValidOffsets(wall).singleOrNull() ?: return null
         val length = edit.changeDurationMinutes()?.times(60_000L) ?: (event.endEpochMs - event.startEpochMs)
-        val from = start.toInstant().toEpochMilli()
+        val from = wall.toInstant(offset).toEpochMilli()
         val until = from + length
         if (length <= 0 || !CalendarDateMath.supportsEpoch(from) || !CalendarDateMath.supportsEpoch(until)) return null
         if (edit.changeTime() == null && edit.changeDate() == null && from != event.startEpochMs) return null
         val end = Instant.ofEpochMilli(until).atZone(zone)
+        if (zone.rules.getValidOffsets(end.toLocalDateTime()).size != 1) return null
         val result = draft.copy(
             startDate = date, startHour = clock.hour, startMinute = clock.minute,
             endDate = end.toLocalDate(), endHour = end.hour, endMinute = end.minute,
@@ -149,7 +149,8 @@ internal object CalendarAgentEdit {
             currentCoroutineContext().ensureActive()
             val live = store.uiState.value
             if (confirmed != true || live.draft !== draft || !eligible(row, draft, live) ||
-                !store.canReadCalendar(live) || live.syncStatus.incomplete || live.syncStatus.deviceIncomplete
+                !store.canReadCalendar(live) || live.syncStatus.incomplete || live.syncStatus.deviceIncomplete ||
+                matches(live.events, edit, today, zone).singleOrNull() != row
             ) return refuse()
             return answer("opened", found, draft)
         } catch (cancelled: CancellationException) {
