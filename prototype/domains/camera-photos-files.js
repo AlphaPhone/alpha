@@ -754,9 +754,11 @@ function renderPhotos(S, ctx) {
     bodyHtml = ui.emptyState({
       icon: "alertCircle",
       title: "Couldn't load",
-      detail: "Unable to read the photo library right now.",
+      detail: isTrash ? "Unable to read Recently deleted right now." : "Unable to read the photo library right now.",
       id: "photos-load-error",
-      action: ui.button({ label: "Try again", variant: "primary", size: "sm", act: "ph-retry-load", id: "ph-retry-btn", attrs: { "data-story": photosBrowseStory, "data-quint": "retry" } }),
+      action: ui.button({ label: "Try again", variant: "primary", size: "sm", act: "ph-retry-load",
+        id: isTrash ? "ph-trash-retry-btn" : "ph-retry-btn",
+        attrs: { "data-story": isTrash ? 'spec/app/photos/trash.md, "Story: See what I deleted"' : photosBrowseStory, "data-quint": "retry" } }),
     });
   } else if (Ph.activeAlbumId) {
     bodyHtml = renderPhotosGrid(Ph, currentItems, isTrash);
@@ -1907,6 +1909,12 @@ P.registerDomain("camera-photos-files", {
     "photos-ask": (S) => showPhotosAccess(S, "unasked"),
     "photos-error": (S) => {
       showPhotosAccess(S, "full");
+      S.photos.loadState = "error";
+    },
+    "photos-trash-error": (S) => {
+      showPhotosAccess(S, "full");
+      S.photos.tab = "Albums";
+      S.photos.activeAlbumId = "trash";
       S.photos.loadState = "error";
     },
     "photos-denied": (S) => showPhotosAccess(S, "denied"),

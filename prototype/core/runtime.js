@@ -111,6 +111,7 @@ const SCENARIOS = [
   ] : []),
   ["photos-ask", "Photos / Before the first request"],
   ["photos-error", "Photos / Read failed"],
+  ["photos-trash-error", "Photos / Recently deleted read failed"],
   ["photos-denied", "Photos / Access denied"],
   ["photos-limited", "Photos / No selected items"],
   ["photos-locked", "Photos / Locked"],

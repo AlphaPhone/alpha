@@ -385,9 +385,12 @@ it('Lets Ask Alpha return from a nested native Files folder to storage (spec/app
   expect(await phone.locator("[data-screen-reply]").last().innerText()).toContain("Pressed “Browse storage”");
 });
 
-it('Distinguishes limited, denied and locked Photos from an empty library (spec/app/photos/index.md, "Story: Give Photos access"; spec/app/photos/index.md, "Story: Browse the library")', async () => {
+it('Distinguishes limited, denied and locked Photos from an empty library (spec/app/photos/index.md, "Story: Give Photos access"; spec/app/photos/index.md, "Story: Browse the library"; spec/app/photos/trash.md, "Story: See what I deleted")', async () => {
   const { action, phone, scenario, page } = await preview("index");
   await page.locator('[data-proto-id="proto-build"]').click();
+  const access = 'spec/app/photos/index.md, "Story: Give Photos access"';
+  const control = (name: string, quint: string, story = access) =>
+    phone.getByRole("button", { name, exact: true }).and(action(quint)).and(phone.locator(`[data-story='${story}']`));
   await scenario("photos-locked");
   await phone.getByText("Unlock to continue", { exact: true }).waitFor();
   expect(await action("askAccess").count()).toBe(0);
@@ -396,19 +399,25 @@ it('Distinguishes limited, denied and locked Photos from an empty library (spec/
   await phone.getByText("Photos access needed").waitFor();
   expect(await phone.getByText("No photos", { exact: true }).count()).toBe(0);
   expect(await action("askAccess").count()).toBe(0);
-  await action("openSettings").click();
+  await control("Open settings", "openSettings").click();
   await phone.locator('[data-proto-id="view-settings-top"]').waitFor();
   await scenario("photos-limited");
   await phone.getByText("Only selected items are visible").waitFor();
-  await action("pickItems").click();
+  await control("Choose items or allow all", "pickItems").click();
   await phone.locator('[data-act="ph-open-viewer"]').first().waitFor();
   expect(await action("pickItems").count()).toBe(1);
   expect(await action("openSettings").count()).toBe(1);
+  await control("Allow all photos", "openSettings").click();
+  await phone.locator('[data-proto-id="view-settings-top"]').waitFor();
   await scenario("photos-error");
-  await action("retry").click();
+  await control("Try again", "retry", 'spec/app/photos/index.md, "Story: Browse the library"').click();
   await phone.getByText("No photos", { exact: true }).waitFor();
+  await scenario("photos-trash-error");
+  await control("Try again", "retry", 'spec/app/photos/trash.md, "Story: See what I deleted"').click();
+  await phone.getByText("Trash empty", { exact: true }).waitFor();
+  expect(await action("retry").count()).toBe(0);
   await scenario("photos-ask");
-  await action("askAccess").click();
+  await control("Allow access", "askAccess").click();
   await phone.locator('[data-act="ph-open-viewer"]').first().waitFor();
   expect(await action("askAccess").count()).toBe(0);
   await phone.locator('[data-act="ph-set-tab"][data-tab="Albums"]').click();
