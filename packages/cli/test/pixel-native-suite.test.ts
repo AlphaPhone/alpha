@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -167,6 +167,7 @@ function makeFakeTools(binDir: string, options: { readonly signer?: string; read
     "aapt",
     [
       "#!/bin/sh",
+      'if [ "$1 $2" = "dump badging" ]; then exec unzip -p "$3" AndroidManifest.xml; fi',
       'cat <<\'EOF\'',
       'N: android=http://schemas.android.com/apk/res/android',
       '  E: manifest',
@@ -282,18 +283,24 @@ function makeBasePixelStage(stagedDir: string): void {
   );
 }
 
-function makeSignedSuiteDir(suiteDir: string): ReadonlyMap<string, string> {
+const coreId = "ai.alphacompute.alphaphone";
+const badging = (id: string, code: number) => `package: name='${id}' versionCode='${code}' versionName='1.0'\n`;
+
+function makeSignedSuiteDir(
+  suiteDir: string,
+  manifest = (id: string) => badging(id, id === coreId ? 121 : 1),
+): ReadonlyMap<string, string> {
   const checksumLines: string[] = [];
   const digests = new Map<string, string>();
   const coreSha = makeZipApk(path.join(suiteDir, HEADLESS_CORE_APK_NAME), {
-    "AndroidManifest.xml": "headless-core",
+    "AndroidManifest.xml": manifest(coreId),
     ...coreEntries,
   });
   digests.set(HEADLESS_CORE_APK_NAME, coreSha);
   checksumLines.push(`${coreSha}  ${HEADLESS_CORE_APK_NAME}`);
 
   for (const entry of PIXEL_NATIVE_SUITE_ENTRIES) {
-    const sha = makeZipApk(path.join(suiteDir, entry.signedAsset), { "AndroidManifest.xml": entry.applicationId });
+    const sha = makeZipApk(path.join(suiteDir, entry.signedAsset), { "AndroidManifest.xml": manifest(entry.applicationId) });
     digests.set(entry.signedAsset, sha);
     checksumLines.push(`${sha}  ${entry.signedAsset}`);
   }
@@ -309,7 +316,7 @@ function makeSignedSuiteDir(suiteDir: string): ReadonlyMap<string, string> {
 
 function prepareStageFixture(
   prefix: string,
-  toolOptions: { readonly signer?: string; readonly includeHome?: boolean } = {},
+  toolOptions: { readonly signer?: string; readonly includeHome?: boolean; readonly manifest?: (id: string) => string } = {},
 ) {
   const root = makeTemp(prefix);
   const stagedDir = path.join(root, "vendor-alphaphone");
@@ -319,7 +326,7 @@ function prepareStageFixture(
   mkdirSync(suiteDir, { recursive: true });
   mkdirSync(binDir, { recursive: true });
   makeBasePixelStage(stagedDir);
-  const digests = makeSignedSuiteDir(suiteDir);
+  const digests = makeSignedSuiteDir(suiteDir, toolOptions.manifest);
   const tools = makeFakeTools(binDir, toolOptions);
   return { stagedDir, suiteDir, digests, tools };
 }
@@ -482,7 +489,7 @@ describe("pixel-native-suite", () => {
     delete wrong["lib/arm64-v8a/libelizainference.so"];
     wrong["lib/x86_64/libelizainference.so"] = libraryBytes("lib/x86_64/libelizainference.so");
     rmSync(file);
-    const hash = makeZipApk(file, wrong);
+    const hash = makeZipApk(file, { "AndroidManifest.xml": badging(coreId, 121), ...wrong });
     const sums = path.join(suiteDir, "SHA256SUMS.txt");
     writeFileSync(sums, readFileSync(sums, "utf8").replace(digests.get(HEADLESS_CORE_APK_NAME)!, hash));
     expect(() => stagePixelNativeSuite({ repoRoot, stagedDir, suiteApksDir: suiteDir, ...tools })).toThrow(/libelizainference.so/);
@@ -491,6 +498,7 @@ describe("pixel-native-suite", () => {
 
   it("stages verified Headless Core, Launcher3, and all 21 pure-native APKs with zero thin APKs onto Pixel 10a", () => {
     const { stagedDir, suiteDir, digests, tools } = prepareStageFixture("alpha-native-stage-");
+    writeFileSync(path.join(suiteDir, "build-manifest.json"), JSON.stringify({ requestedVersionCode: "", resolvedVersion: "42" }));
     const enrolledProduct = readFileSync(path.join(stagedDir, "alpha_stallion_phone.mk"), "utf8");
 
     const result = stagePixelNativeSuite({
@@ -829,6 +837,42 @@ describe("pixel-native-suite", () => {
     mkdirSync(path.dirname(corruptFile), { recursive: true });
     writeFileSync(corruptFile, "not-a-valid-png");
     expect(() => stageDefaultWallpaper(corruptRoot, outDir)).toThrow(/Invalid PNG header/);
+  });
+
+  // spec/app/image/index.md, "Story: Stage Alpha into an image"
+  it.each([
+    ["ai.alphacompute.native.browser", "ai.alphacompute.native.clock", 42, /package/i],
+    ["ai.alphacompute.native.browser", "ai.alphacompute.native.browser", 41, /versionCode/],
+    [coreId, "ai.alphacompute.native.clock", 42, /package/i],
+    [coreId, coreId, 41, /versionCode/],
+  ] as const)("refuses a signed %s slot carrying %s v%i before changing the stage", (slot, actual, code, reason) => {
+    const { stagedDir, suiteDir, tools } = prepareStageFixture("alpha-native-identity-", {
+      manifest: (id) => id === slot ? badging(actual, code) : badging(id, 42),
+    });
+    writeFileSync(path.join(suiteDir, "build-manifest.json"), JSON.stringify({ requestedVersionCode: "42" }));
+    expect(() => stagePixelNativeSuite({ repoRoot, stagedDir, suiteApksDir: suiteDir, ...tools })).toThrow(reason);
+    expect(readFileSync(path.join(stagedDir, "Launcher.apk"), "utf8")).toBe("monolith-apk");
+    expect(existsSync(path.join(stagedDir, "alpha-next-suite"))).toBe(false);
+  });
+
+  // spec/app/image/index.md, "Story: Stage Alpha into an image"
+  it("validates the requested version on the resolved native filename and keeps the original digest", () => {
+    const { stagedDir, suiteDir, tools, digests } = prepareStageFixture("alpha-native-version-", {
+      manifest: (id) => badging(id, 42),
+    });
+    const source = "alpha-native-browser-release.apk";
+    const alias = "AlphaBrowser.apk";
+    renameSync(path.join(suiteDir, source), path.join(suiteDir, alias));
+    const sums = path.join(suiteDir, "SHA256SUMS.txt");
+    writeFileSync(sums, readFileSync(sums, "utf8").replace(source, alias));
+    const manifest = path.join(suiteDir, "build-manifest.json");
+    const stage = () => stagePixelNativeSuite({ repoRoot, stagedDir, suiteApksDir: suiteDir, ...tools });
+    for (const requestedVersionCode of ["0", "2100000001"]) {
+      writeFileSync(manifest, JSON.stringify({ requestedVersionCode }));
+      expect(stage).toThrow(/Invalid requestedVersionCode/);
+    }
+    writeFileSync(manifest, JSON.stringify({ requestedVersionCode: "42" }));
+    expect(stage().suiteChecksums).toContain(`${digests.get(source)}  ${alias}`);
   });
 
   it("refuses a Headless Core APK that declares CATEGORY_HOME", () => {
