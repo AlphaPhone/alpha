@@ -264,13 +264,12 @@ final class AlphaNativeScreen {
 
         final String layer;
         final Control control;
-        final Pattern request;
+        final String target;
 
         AssistantDraftField(String layer, String label) {
             this.layer = layer;
             control = new Control("field", label);
-            request = Pattern.compile("\\s*Fill " + Pattern.quote(label) + " in the Assistant app with(?: (.*))?",
-                Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+            target = label + " in the Assistant app";
         }
     }
 
@@ -280,8 +279,8 @@ final class AlphaNativeScreen {
 
         static AssistantCommand parse(String request) {
             for (AssistantDraftField field : AssistantDraftField.values()) {
-                var fill = field.request.matcher(request);
-                if (fill.matches()) return new AssistantFill(field, fill.group(1) == null ? "" : fill.group(1));
+                String literal = AlphaIpcContract.localDraft(request, field.target);
+                if (literal != null) return new AssistantFill(field, literal);
             }
             String command = request.trim();
             if (AlphaIpcContract.isExplicitScreenRead(command)
@@ -351,6 +350,15 @@ final class AlphaNativeScreen {
         new Control("button", "Ask Alpha"), new Control("button", "New tab"));
 
     record BrowserCommand(Control control, String value) {
+        static boolean targetsDraft(String request) {
+            for (var controls : BROWSER.layers().values()) {
+                for (Control control : controls) {
+                    if ("field".equals(control.role()) && AlphaIpcContract.localDraft(request, control.label()) != null) return true;
+                }
+            }
+            return false;
+        }
+
         static boolean readsControls(String request, boolean sharedPage) {
             return AlphaIpcContract.isExplicitScreenRead(request)
                 && (!sharedPage || request.trim().toLowerCase(Locale.ROOT).startsWith("what controls "));
@@ -546,7 +554,7 @@ final class AlphaNativeScreen {
             "inbox-menu", withButtons(Set.of(), "Refresh mail", "Unread only", "Show all mail"),
             "inbox-message", withButtons(Set.of(), "Back", "Reply", "Reply all", "Forward", "Restore to Inbox"),
             INBOX_COMPOSE, Set.of(INBOX_CLOSE, new Control("field", "To"), new Control("field", "Cc"),
-                new Control("field", "Subject"), new Control("field", "Write your message")))),
+                new Control("field", "Subject"), new Control("field", "Message")))),
         new App(NATIVE_WORKFLOWS, "Workflows", Map.of(
             WORKFLOWS_LIST, withButtons(Set.of(), "Filter workflows", "Add to Workflows"),
             WORKFLOWS_FILTERS, withButtons(Set.of(CLEAR_SEARCH, new Control("field", "Search routines")), "Close filters", "Refresh workflows", "Done"),

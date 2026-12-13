@@ -181,6 +181,8 @@ data class AssistantUiState(
         get() = (AssistantScreenshotCodec.MAX_ATTACHMENTS - attachedScreenshots.size).coerceAtLeast(0)
 }
 
+internal const val ASSISTANT_SHARE_WAIT_MS = 3_000L
+
 object AssistantShareIntentParser {
     fun extractDraft(
         action: String?,
@@ -318,17 +320,26 @@ class AssistantStore(
     val uiState: StateFlow<AssistantUiState>
 
     // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
-    private class DisconnectDraft(
-        val owner: String,
-        val visit: String,
+    internal class PlainDraft(
+        val session: ResidentSession?,
         val localId: String,
         val conversation: String?,
         val text: String,
+        val editorVisit: Long,
     )
 
+    private class IncomingShare(
+        val payload: AssistantSharePayload,
+        val startedAtMs: Long,
+        var destination: AssistantUiState,
+        var session: ResidentSession?,
+    )
+
+    private var incomingShare: IncomingShare? = null
+    internal val waitingForShare get() = incomingShare != null
+    private var released = false
     private var activeSession = transport.ownerSession.value
-    private var connectedBefore = activeSession != null
-    private var waitingDraft: DisconnectDraft? = null
+    private var waitingDraft: PlainDraft? = null
     private var nextAttachmentRead = 0L
     private var epochClock = System.currentTimeMillis() / 1_000L
     private var voiceAutoSubmitCallback: ((Long, String) -> Unit)? = null
@@ -370,7 +381,7 @@ class AssistantStore(
     }
 
     internal fun currentScreenState(): AssistantUiState? =
-        uiState.value.takeIf { activeSession === transport.ownerSession.value }
+        uiState.value.takeIf { !released && activeSession === transport.ownerSession.value }
 
     internal fun currentEditor(shown: AssistantUiState): Boolean {
         val current = currentScreenState() ?: return false
@@ -379,28 +390,46 @@ class AssistantStore(
 
     internal fun retireWaitingDraft() {
         waitingDraft = null
+        discardShare()
     }
 
-    private fun plainDraft(previous: AssistantUiState): DisconnectDraft? {
-        val bound = activeSession ?: return null
-        val visit = bound.assistantDraftVisit ?: return null
-        if (previous.composerText.isBlank() || !previous.copy(composerText = "").canStartEmptyThread) return null
-        return DisconnectDraft(
-            bound.ownerScope, visit, previous.activeThreadId, previous.activeThread?.conversationId, previous.composerText,
+    private fun plainDraft(previous: AssistantUiState): PlainDraft? {
+        if (previous.composerText.isBlank() || previous.recalledTurnId != null ||
+            !previous.copy(composerText = "").canStartEmptyThread
+        ) return null
+        return PlainDraft(
+            activeSession, previous.activeThreadId, previous.activeThread?.conversationId, previous.composerText, previous.editorVisit,
+        )
+    }
+
+    internal fun rotationDraft(): PlainDraft? = currentScreenState()?.let(::plainDraft)
+
+    internal fun restoreRotationDraft(draft: PlainDraft) {
+        val state = currentScreenState() ?: return
+        if (activeSession !== draft.session || !state.canStartEmptyThread ||
+            state.activeThreadId != draft.localId || state.activeThread?.conversationId != draft.conversation
+        ) return
+        _uiState.value = state.copy(
+            composerText = draft.text,
+            editorVisit = draft.editorVisit + 1,
+            recoveredBlank = state.threads.isEmpty(),
         )
     }
 
     internal fun replaceOwner(
         next: AssistantPersistence,
         session: ResidentSession? = transport.ownerSession.value,
-        keepDraft: Boolean = false,
         visible: Boolean = true,
     ) {
         val previous = _uiState.value
-        val reconnect = if (activeSession != null) plainDraft(previous) else waitingDraft?.takeIf { previous.canStartEmptyThread }
+        val reconnect = if (activeSession != null) {
+            plainDraft(previous)?.takeIf { it.session?.assistantDraftVisit != null }
+        } else waitingDraft?.takeIf { previous.canStartEmptyThread }
         waitingDraft = reconnect?.takeIf { visible && session == null }
-        val initial = keepDraft && !connectedBefore
-        if (session != null) connectedBefore = true
+        val share = incomingShare?.takeIf {
+            activeSession == null && session != null && it.session == null && it.destination === previous
+        }
+        discardShare()
         retireReadReply()
         activeSession = session
         activeSend = null
@@ -409,9 +438,6 @@ class AssistantStore(
         _uiState.value = AssistantUiState(
             editorVisit = previous.editorVisit + 1,
             voiceVisit = previous.voiceVisit + 1,
-            composerText = if (initial) previous.composerText else "",
-            attachedScreenshots = if (initial) previous.attachedScreenshots else emptyList(),
-            attachmentRead = if (initial) previous.attachmentRead else null,
         )
         voiceBridge.endCapture()
         stopSpeech()
@@ -420,7 +446,8 @@ class AssistantStore(
         val selected = selectedThreadId(loaded)
         val restored = reconnect?.takeIf {
             visible && session != null && session === transport.ownerSession.value &&
-                session.ownerScope == it.owner && session.assistantDraftVisit == it.visit &&
+                it.session != null && session.ownerScope == it.session.ownerScope &&
+                session.assistantDraftVisit == it.session.assistantDraftVisit &&
                 selected == it.localId && loaded.firstOrNull { thread -> thread.id == selected }?.conversationId == it.conversation
         }
         _uiState.update {
@@ -428,14 +455,57 @@ class AssistantStore(
                 threads = loaded,
                 activeThreadId = selected,
                 recoveredBlank = restored != null && loaded.isEmpty(),
-                composerText = restored?.text ?: it.composerText,
+                composerText = restored?.text.orEmpty(),
             )
+        }
+        val current = currentScreenState()
+        if (share != null && current != null && current.canStartEmptyThread) {
+            share.session = session
+            share.destination = current
+            incomingShare = share
         }
     }
 
     fun updateComposer(text: String) {
         retireWaitingDraft()
         _uiState.update { it.copy(composerText = text, recalledTurnId = null, selectedTurnId = null) }
+    }
+
+    // spec/app/assistant/composer.md, "Text another area hands to Ask Alpha goes only into an empty composer, as a draft the owner sends"
+    internal fun stageShare(payload: AssistantSharePayload, nowMs: Long, coldStart: Boolean): Boolean {
+        val state = currentScreenState()
+        if (state == null || (activeSession == null && (!coldStart || state.activeThread != null))) {
+            setAttachmentNotice("Reconnect to Alpha, then share again.")
+            return false
+        }
+        if (!state.canStartEmptyThread || state.isAttachSheetOpen) {
+            setAttachmentNotice("Finish the current message before starting another.")
+            return false
+        }
+        incomingShare = IncomingShare(payload, nowMs, state, activeSession)
+        return true
+    }
+
+    internal fun discardShare() {
+        incomingShare = null
+    }
+
+    internal fun expireShare(nowMs: Long) {
+        val share = incomingShare ?: return
+        if (nowMs - share.startedAtMs in 0L until ASSISTANT_SHARE_WAIT_MS) return
+        discardShare()
+        if (share.destination === currentScreenState()) setAttachmentNotice("Reconnect to Alpha, then share again.")
+    }
+
+    internal fun takeShare(nowMs: Long, unlocked: Boolean): AssistantSharePayload? {
+        if (!unlocked) discardShare()
+        expireShare(nowMs)
+        val share = incomingShare ?: return null
+        val session = activeSession ?: return null
+        discardShare()
+        if (share.session !== session || share.destination !== currentScreenState() || !share.destination.canStartEmptyThread) return null
+        applySharedDraft(share.payload.draftText)
+        return share.payload
     }
 
     fun applySharedDraft(draft: String) {
@@ -461,7 +531,7 @@ class AssistantStore(
 
     // spec/app/assistant/attachments.md, "Story: Choose files to attach"
     internal fun beginAttachmentRead(): Long? {
-        val state = _uiState.value
+        val state = currentScreenState() ?: return null
         if (state.attachmentRead != null || state.isSending || state.isVoiceSheetOpen || state.remainingAttachmentSlots == 0) return null
         val ticket = ++nextAttachmentRead
         _uiState.value = state.copy(attachmentRead = ticket, attachmentNotice = null)
@@ -1004,7 +1074,7 @@ class AssistantStore(
         explicitPrompt: String? = null,
         fromVoice: Boolean = false,
     ) {
-        val currentState = _uiState.value
+        val currentState = currentScreenState() ?: return
         if (currentState.isSending || currentState.attachmentRead != null) return
         val sendingPersistence = persistence
         val sendingSession = activeSession
@@ -1435,7 +1505,10 @@ class AssistantStore(
     }
 
     fun release() {
-        _uiState.update { it.copy(voiceInput = null) }
+        released = true
+        activeSend = null
+        retireWaitingDraft()
+        _uiState.update { AssistantUiState(editorVisit = it.editorVisit + 1, voiceVisit = it.voiceVisit + 1) }
         voiceAutoSubmitCallback = null
         handedOffReply = null
         playback = Playback.Idle

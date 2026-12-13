@@ -144,6 +144,11 @@ public final class AlphaIpcContract {
             + "|What controls are (?:visible|available))(?: right now)?[?.!]?"
     );
 
+    private static final Pattern SCREEN_FOLLOW_UP = Pattern.compile(
+        "(?i)(?:please )?(scroll (?:down|up)(?: *[-–—,.] *| (?:and|then) ))?"
+            + "what else (?:is (?:visible )?on|can you see on) (?:(?:this|the|my) )?screen\\??"
+    );
+
     private AlphaIpcContract() {}
 
     public static boolean isInteractiveAndUnlocked(Context context) {
@@ -161,8 +166,40 @@ public final class AlphaIpcContract {
         }
     }
 
+    /** A local fill's exact literal, empty for a missing or invalid separator, null for a different request. */
+    public static String localDraft(String request, String field) {
+        String command = request.stripLeading();
+        String polite = "Please ";
+        int start = command.regionMatches(true, 0, polite, 0, polite.length()) ? polite.length() : 0;
+        String prefix = "Fill " + field + " with";
+        if (!command.regionMatches(true, start, prefix, 0, prefix.length())) return null;
+        int end = start + prefix.length();
+        if (end == command.length()) return "";
+        int separator = command.codePointAt(end);
+        if (separator == ' ') return command.substring(end + 1);
+        return Character.isLetter(separator) ? null : "";
+    }
+
+    public enum ScreenRead {
+        NONE, CURRENT, WITH_SCROLL_REQUEST;
+
+        public String reply(String outcome) {
+            return this == WITH_SCROLL_REQUEST ? "I haven’t scrolled. " + outcome : outcome;
+        }
+    }
+
+    public static ScreenRead screenRead(String request) {
+        if (request == null) return ScreenRead.NONE;
+        String command = request.trim();
+        if (EXPLICIT_SCREEN_READ.matcher(command).matches()) return ScreenRead.CURRENT;
+        if (command.length() > 160) return ScreenRead.NONE;
+        var followUp = SCREEN_FOLLOW_UP.matcher(command);
+        if (!followUp.matches()) return ScreenRead.NONE;
+        return followUp.group(1) == null ? ScreenRead.CURRENT : ScreenRead.WITH_SCROLL_REQUEST;
+    }
+
     public static boolean isExplicitScreenRead(String request) {
-        return request != null && EXPLICIT_SCREEN_READ.matcher(request.trim()).matches();
+        return screenRead(request) != ScreenRead.NONE;
     }
 
     /** Whether {@code key} is one of the writable shared cross-app preference keys. */

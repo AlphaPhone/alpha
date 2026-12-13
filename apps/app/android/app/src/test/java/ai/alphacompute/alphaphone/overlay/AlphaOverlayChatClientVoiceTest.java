@@ -689,24 +689,30 @@ public final class AlphaOverlayChatClientVoiceTest {
             "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
         assertScreenReadReply("What controls are on this screen?", visible, false,
             "Turn on See screen to describe the active app screen.");
+        String followUp = "Scroll down — what else is on this screen?";
+        assertScreenReadReply(followUp, visible, false, "I haven’t scrolled. Turn on See screen to describe the active app screen.");
+        assertScreenReadReply(followUp, hidden, true, "I haven’t scrolled. I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
 
         assertScreenReadReply("Describe the screen", visible, true,
             "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
 
         var browser = new AlphaOverlayChatClient.ScreenSnapshot("ai.alphacompute.browser", "Browser", null, false, true, "", 0);
-        for (boolean currentOffer : new boolean[]{true, false}) {
-            RecordingListener listener = new RecordingListener();
-            try (var client = new AlphaOverlayChatClient(app, listener)) {
-                var screenAccess = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
-                    turn -> { throw new AssertionError("A description cannot start a screen action"); }, () -> null);
-                client.sendPrompt("Describe the screen", browser, true, false,
-                    (current, reply) -> reply.accept(new AlphaNativeScreen.Description(new JSONObject(),
-                        "Find in page is open in Browser.", () -> current.getAsBoolean() && currentOffer)),
-                    screenAccess, () -> false, null);
-                assertTrue(listener.assistantSettled.await(5, TimeUnit.SECONDS));
-                assertEquals(List.of(currentOffer ? "Find in page is open in Browser."
-                    : "I couldn’t see the active app screen. Reopen Ask Alpha and try again."), listener.assistantReplies);
-                assertTrue(listener.assistantErrors.isEmpty());
+        for (String question : List.of("Describe the screen", "What else is on this screen?", followUp)) {
+            for (boolean currentOffer : new boolean[]{true, false}) {
+                RecordingListener listener = new RecordingListener();
+                try (var client = new AlphaOverlayChatClient(app, listener)) {
+                    var screenAccess = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
+                        turn -> { throw new AssertionError("A description cannot start a screen action"); }, () -> null);
+                    client.sendPrompt(question, browser, true, false,
+                        (current, reply) -> reply.accept(new AlphaNativeScreen.Description(new JSONObject(),
+                            "Find in page is open in Browser.", () -> current.getAsBoolean() && currentOffer)),
+                        screenAccess, () -> false, null);
+                    assertTrue(listener.assistantSettled.await(5, TimeUnit.SECONDS));
+                    String reply = currentOffer ? "Find in page is open in Browser."
+                        : "I couldn’t see the active app screen. Reopen Ask Alpha and try again.";
+                    assertEquals(List.of(question.equals(followUp) ? "I haven’t scrolled. " + reply : reply), listener.assistantReplies);
+                    assertTrue(listener.assistantErrors.isEmpty());
+                }
             }
         }
 
@@ -3469,7 +3475,7 @@ public final class AlphaOverlayChatClientVoiceTest {
     @Test
     public void localRecognitionKeepsOnlyAnOwnedFinalAfterConfirmedClose() throws Exception {
         for (String test : List.of("auto", "manual", "cancel", "stale", "replaced", "failed-close", "fallback", "barge", "resume",
-            "empty-then-speech", "empty-on-finish")) {
+            "empty-then-speech", "empty-on-finish", "released-locally", "wrong-close-id", "zero-duration", "bad-duration")) {
             var channel = voiceChannel();
             assertTrue(channel.open(1, "fixture-token", Path.of("/tmp/voice-fixture.sock")));
             var session = new AtomicReference<>(new ai.alphacompute.alphaphone.AlphaAgentService.Session(1L, "fixture"));
@@ -3569,7 +3575,14 @@ public final class AlphaOverlayChatClientVoiceTest {
                 assertTrue(listener.transcripts.isEmpty());
                 assertEquals(1, java.util.Collections.frequency(events, "stopLiveCapture"));
                 assertEquals(Set.of("cancel", "stale", "replaced", "barge").contains(test), discard.get());
-                finish.get().accept(new JSONObject().put("captureId", id).put("serverClosed", !test.equals("failed-close")));
+                boolean closed = !Set.of("failed-close", "released-locally", "wrong-close-id", "zero-duration", "bad-duration").contains(test);
+                var stopped = new JSONObject().put("captureId", test.equals("wrong-close-id") ? "other" : id)
+                    .put("serverClosed", closed);
+                if (test.equals("released-locally") || test.equals("wrong-close-id")) stopped.put("durationMs", 6500L);
+                if (test.equals("zero-duration")) stopped.put("durationMs", 0);
+                if (test.equals("bad-duration")) stopped.put("durationMs", "6500");
+                finish.get().accept(stopped);
+                assertEquals(test, closed || test.equals("released-locally"), client.recorderReleased());
                 client.handleSpeechEvent("liveCaptureTranscript", answer, 8);
                 boolean sent = Set.of("manual", "auto", "resume", "empty-then-speech").contains(test);
                 assertEquals(test, sent ? List.of("final words") : List.of(), listener.transcripts);

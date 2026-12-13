@@ -7,6 +7,7 @@ import type {
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { type StopwatchCommand, clockDeletions, clockRecordReplaced, nextDueDate, stopwatchCommanded } from "../../gen/agent.ts";
 import { type Stopwatch, initial as resetStopwatch, validStopwatch } from "../../gen/app__clock__stopwatch.ts";
 import { type CivilDate, type Repeat, validDate } from "../../gen/app__reminders__recurrence.ts";
@@ -19,6 +20,7 @@ export const DEFAULT_LIST_ID = "default";
 export const DEFAULT_SNOOZE_MINUTES = 10;
 const MAX_ALARMS = 64;
 const MAX_TIMERS = 16;
+export const MAX_TIMER_DURATION_MS = 86_400_000;
 const MAX_WORLD_CITIES = 24;
 const VALID_SOUNDS = new Set<ClockSound>(["radar", "chime", "pulse", "gentle", "classic"]);
 const VALID_ALARM_PHASES = new Set<ClockAlarmPhase>(["idle", "ringing", "snoozed"]);
@@ -73,6 +75,29 @@ export function advanceDueDate(dueDate: string, recurrence: ReminderRecurrence):
   const parsed = parseCivilDate(dueDate);
   if (recurrence === "none" || parsed === undefined) return null;
   return formatCivilDate(nextDueDate(parsed, new Date(Date.UTC(parsed.year, parsed.month - 1, parsed.day)).getUTCDay(), repeats[recurrence]));
+}
+
+type NewAlarm = {
+  readonly id?: string;
+  readonly hour: number;
+  readonly minute: number;
+  readonly daysMask?: number;
+  readonly label?: string;
+  readonly sound?: ClockSound;
+  readonly vibrate?: boolean;
+  readonly enabled?: boolean;
+  readonly snoozeMinutes?: number;
+  readonly timeZone: string;
+};
+
+type ClockSync = Partial<ClockSnapshot> & { readonly worldBaseVersion?: number };
+
+export class ClockWorldConflictError extends Error {
+  readonly code = "clock_world_conflict";
+}
+
+export class ClockIdConflictError extends Error {
+  readonly code = "clock_id_conflict";
 }
 
 /** Error raised when a bounded Alpha store collection is at capacity. */
@@ -230,24 +255,22 @@ function finiteOrNull(value: unknown): number | null {
 function parseAlarmRecord(value: unknown): ClockAlarmRecord | undefined {
   if (!isPlainRecord(value)) return undefined;
   if (typeof value.id !== "string" || value.id.trim() === "") return undefined;
-  if (typeof value.hour !== "number" || !Number.isFinite(value.hour)) return undefined;
-  if (typeof value.minute !== "number" || !Number.isFinite(value.minute)) return undefined;
-  if (typeof value.revision !== "number" || !Number.isFinite(value.revision)) return undefined;
-  if (typeof value.updatedAtMs !== "number" || !Number.isFinite(value.updatedAtMs)) return undefined;
+  if (!isWholeNumber(value.hour) || value.hour > 23 || !isWholeNumber(value.minute) || value.minute > 59) return undefined;
+  if (!isWholeNumber(value.revision) || !isWholeNumber(value.updatedAtMs)) return undefined;
+  const { daysMask = 0, vibrate = true, enabled = true, snoozeMinutes = DEFAULT_SNOOZE_MINUTES, missed = false,
+    fireAtMs = null, snoozeUntilMs = null } = value;
+  const phase = normalizeAlarmPhase(value.phase);
+  if (!isWholeNumber(daysMask) || daysMask > 127 || !isWholeNumber(snoozeMinutes) || snoozeMinutes < 1 || snoozeMinutes > 60) return undefined;
+  if (typeof vibrate !== "boolean" || typeof enabled !== "boolean" || typeof missed !== "boolean") return undefined;
+  if ((value.phase !== undefined && phase !== value.phase) || (!enabled && phase !== "idle")) return undefined;
+  if ((fireAtMs !== null && !isWholeNumber(fireAtMs)) || (snoozeUntilMs !== null && !isWholeNumber(snoozeUntilMs))) return undefined;
+  if (phase === "snoozed" && (snoozeUntilMs === null || snoozeUntilMs === 0)) return undefined;
   return {
     id: value.id.trim(),
-    hour: clampInt(value.hour, 0, 23),
-    minute: clampInt(value.minute, 0, 59),
-    daysMask: typeof value.daysMask === "number" && Number.isFinite(value.daysMask) ? clampInt(value.daysMask, 0, 127) : 0,
+    hour: value.hour, minute: value.minute, daysMask,
     label: typeof value.label === "string" ? value.label.trim().slice(0, 200) : "",
     sound: normalizeSound(value.sound),
-    vibrate: typeof value.vibrate === "boolean" ? value.vibrate : true,
-    enabled: typeof value.enabled === "boolean" ? value.enabled : true,
-    snoozeMinutes: typeof value.snoozeMinutes === "number" && Number.isFinite(value.snoozeMinutes) ? clampInt(value.snoozeMinutes, 1, 60) : 9,
-    phase: normalizeAlarmPhase(value.phase),
-    fireAtMs: finiteOrNull(value.fireAtMs),
-    snoozeUntilMs: finiteOrNull(value.snoozeUntilMs),
-    missed: typeof value.missed === "boolean" ? value.missed : false,
+    vibrate, enabled, snoozeMinutes, phase, fireAtMs, snoozeUntilMs, missed,
     revision: value.revision,
     updatedAtMs: value.updatedAtMs,
   };
@@ -256,21 +279,25 @@ function parseAlarmRecord(value: unknown): ClockAlarmRecord | undefined {
 function parseTimerRecord(value: unknown): ClockTimerRecord | undefined {
   if (!isPlainRecord(value)) return undefined;
   if (typeof value.id !== "string" || value.id.trim() === "") return undefined;
-  if (typeof value.durationMs !== "number" || !Number.isFinite(value.durationMs)) return undefined;
-  if (typeof value.revision !== "number" || !Number.isFinite(value.revision)) return undefined;
-  if (typeof value.updatedAtMs !== "number" || !Number.isFinite(value.updatedAtMs)) return undefined;
-  const durationMs = clampInt(value.durationMs, 1000, 86_400_000);
+  const { durationMs, revision, updatedAtMs, startedAtMs, endAtMs, ringStartedAtMs } = value;
+  if (!isWholeNumber(durationMs) || durationMs < 1000 || durationMs > MAX_TIMER_DURATION_MS) return undefined;
+  const status = normalizeTimerStatus(value.status);
+  if (value.status !== undefined && status !== value.status) return undefined;
+  const remainingMs = value.remainingMs === undefined && status === "ready" ? durationMs : value.remainingMs;
+  if (!isWholeNumber(revision) || !isWholeNumber(updatedAtMs) || !isWholeNumber(remainingMs)) return undefined;
+  if (status === "ready" && remainingMs !== durationMs) return undefined;
+  if ((status === "ringing") !== (remainingMs === 0)) return undefined;
+  if (status === "paused" && !Number.isSafeInteger(updatedAtMs + remainingMs)) return undefined;
+  if (status === "running" && (!isWholeNumber(startedAtMs) || !isWholeNumber(endAtMs) || endAtMs <= startedAtMs)) return undefined;
+  if (status === "ringing" && !isWholeNumber(ringStartedAtMs)) return undefined;
   return {
     id: value.id.trim(),
     label: typeof value.label === "string" ? value.label.trim().slice(0, 200) : "",
-    durationMs,
-    remainingMs: typeof value.remainingMs === "number" && Number.isFinite(value.remainingMs) ? clampInt(value.remainingMs, 0, 86_400_000) : durationMs,
-    status: normalizeTimerStatus(value.status),
-    startedAtMs: finiteOrNull(value.startedAtMs),
-    endAtMs: finiteOrNull(value.endAtMs),
-    ringStartedAtMs: finiteOrNull(value.ringStartedAtMs),
-    revision: value.revision,
-    updatedAtMs: value.updatedAtMs,
+    durationMs, remainingMs, status,
+    startedAtMs: status === "running" ? finiteOrNull(startedAtMs) : null,
+    endAtMs: status === "running" ? finiteOrNull(endAtMs) : null,
+    ringStartedAtMs: status === "ringing" ? finiteOrNull(ringStartedAtMs) : null,
+    revision, updatedAtMs,
   };
 }
 
@@ -403,8 +430,36 @@ function loadSnapshot<T>(file: string | undefined, decode: (raw: unknown) => T |
   return snapshot;
 }
 
+function mergeClockRows<T extends ClockTimerRecord | ClockAlarmRecord>(
+  kept: readonly T[], incoming: readonly unknown[], read: (entry: unknown) => T | undefined, deleted: ReadonlySet<string>,
+): T[] {
+  const rows = new Map<string, T>();
+  for (const row of kept) if (!deleted.has(row.id)) rows.set(row.id, row);
+  for (const entry of incoming) {
+    const row = read(entry);
+    if (row === undefined || deleted.has(row.id)) continue;
+    const current = rows.get(row.id);
+    if (current === undefined || clockRecordReplaced(row, current)) rows.set(row.id, row);
+  }
+  return [...rows.values()];
+}
+
 function decodeClock(raw: unknown): ClockSnapshot | undefined {
-  return isPlainRecord(raw) && Array.isArray(raw.alarms) ? raw as unknown as ClockSnapshot : undefined;
+  if (!isPlainRecord(raw) || !isWholeNumber(raw.version) || !isWholeNumber(raw.updatedAtMs) ||
+      !Array.isArray(raw.alarms) || !Array.isArray(raw.timers)) return undefined;
+  const deleted = (ids: unknown): string[] => Array.isArray(ids)
+    ? ids.flatMap((id) => typeof id === "string" && id.trim() ? [id.trim()] : []) : [];
+  const deletedAlarmIds = deleted(raw.deletedAlarmIds);
+  const deletedTimerIds = deleted(raw.deletedTimerIds);
+  const alarms = mergeClockRows([], raw.alarms, parseAlarmRecord, new Set(deletedAlarmIds));
+  const timers = mergeClockRows([], raw.timers, parseTimerRecord, new Set(deletedTimerIds));
+  const stopwatch = parseStopwatchRecord(raw.stopwatch);
+  const world = Array.isArray(raw.world) ? raw.world.flatMap((item, index) => parseWorldCityRecord(item, index) ?? []) : [];
+  return {
+    version: raw.version, updatedAtMs: raw.updatedAtMs, alarms, timers, world,
+    deletedAlarmIds: clockDeletions([], deletedAlarmIds), deletedTimerIds: clockDeletions([], deletedTimerIds),
+    ...(stopwatch === undefined ? {} : { stopwatch }),
+  };
 }
 
 function decodeReminders(raw: unknown, nowMs: number): RemindersSnapshot | undefined {
@@ -443,30 +498,27 @@ function appendTombstone(existing: readonly string[], id: string): string[] {
   return remembered(existing.filter((entry) => entry !== id), [id]);
 }
 
-function hasInvalidClockEntryField(entry: Record<string, unknown>, numericFields: readonly string[]): boolean {
-  for (const field of numericFields) {
-    const value = entry[field];
-    if (value !== undefined && (typeof value !== "number" || !Number.isFinite(value))) return true;
-  }
-  return false;
+function emptyClockEntry(entry: unknown): boolean {
+  return entry === null || (isPlainRecord(entry) && Object.keys(entry).length === 0);
 }
 
 /** Validate and normalize a `PUT /api/alpha/clock` body; returns undefined when malformed. */
-export function parseClockSyncPayload(raw: unknown): Partial<ClockSnapshot> | undefined {
+export function parseClockSyncPayload(raw: unknown): ClockSync | undefined {
   if (!isPlainRecord(raw)) return undefined;
   let version: number | undefined;
   if (raw.version !== undefined) {
-    if (typeof raw.version !== "number" || !Number.isFinite(raw.version)) return undefined;
-    version = Math.trunc(raw.version);
+    if (!isWholeNumber(raw.version) || raw.version >= Number.MAX_SAFE_INTEGER) return undefined;
+    version = raw.version;
   }
   let alarms: ClockAlarmRecord[] | undefined;
   if (raw.alarms !== undefined) {
     if (!Array.isArray(raw.alarms)) return undefined;
     alarms = [];
     for (const entry of raw.alarms) {
-      if (isPlainRecord(entry) && hasInvalidClockEntryField(entry, ["hour", "minute", "revision", "updatedAtMs"])) return undefined;
+      if (emptyClockEntry(entry)) continue;
       const parsed = parseAlarmRecord(entry);
-      if (parsed !== undefined) alarms.push(parsed);
+      if (parsed === undefined) return undefined;
+      alarms.push(parsed);
     }
   }
   let timers: ClockTimerRecord[] | undefined;
@@ -474,18 +526,28 @@ export function parseClockSyncPayload(raw: unknown): Partial<ClockSnapshot> | un
     if (!Array.isArray(raw.timers)) return undefined;
     timers = [];
     for (const entry of raw.timers) {
-      if (isPlainRecord(entry) && hasInvalidClockEntryField(entry, ["durationMs", "revision", "updatedAtMs"])) return undefined;
+      if (emptyClockEntry(entry)) continue;
       const parsed = parseTimerRecord(entry);
-      if (parsed !== undefined) timers.push(parsed);
+      if (parsed === undefined) return undefined;
+      timers.push(parsed);
     }
   }
+  const { worldBaseVersion } = raw;
+  if (worldBaseVersion !== undefined && (!isWholeNumber(worldBaseVersion) || raw.world === undefined)) return undefined;
   let world: WorldCityRecord[] | undefined;
   if (raw.world !== undefined) {
-    if (!Array.isArray(raw.world)) return undefined;
+    if (!Array.isArray(raw.world) || raw.world.length > MAX_WORLD_CITIES) return undefined;
     world = [];
     for (const entry of raw.world) {
       const parsed = parseWorldCityRecord(entry, world.length);
-      if (parsed !== undefined) world.push(parsed);
+      if (parsed === undefined) {
+        if (worldBaseVersion !== undefined) return undefined;
+        world = undefined;
+        break;
+      }
+      if (world.some((other) => other.id === parsed.id || (other.city.toLowerCase() === parsed.city.toLowerCase() &&
+        other.timeZone.toLowerCase() === parsed.timeZone.toLowerCase()))) return undefined;
+      world.push(parsed);
     }
   }
   let deletedAlarmIds: string[] | undefined;
@@ -499,7 +561,7 @@ export function parseClockSyncPayload(raw: unknown): Partial<ClockSnapshot> | un
     deletedTimerIds = raw.deletedTimerIds as string[];
   }
   const stopwatch = raw.stopwatch === undefined ? undefined : parseStopwatchRecord(raw.stopwatch);
-  return { version, alarms, timers, world, deletedAlarmIds, deletedTimerIds, ...(stopwatch === undefined ? {} : { stopwatch }) };
+  return { version, alarms, timers, world, worldBaseVersion, deletedAlarmIds, deletedTimerIds, ...(stopwatch === undefined ? {} : { stopwatch }) };
 }
 
 /** Persistent store for Alpha Clock and Reminders inside the resident agent's state directory. */
@@ -526,27 +588,30 @@ export class AlphaAppsStore {
   }
 
   private saveClock(next: ClockSnapshot): ClockSnapshot {
-    this.clock = next;
     if (this.clockFile !== undefined) writeAtomic(this.clockFile, next);
+    this.clock = next;
     return next;
   }
 
   private saveReminders(next: RemindersSnapshot): RemindersSnapshot {
-    this.reminders = next;
     if (this.remindersFile !== undefined) writeAtomic(this.remindersFile, next);
+    this.reminders = next;
     return next;
   }
 
   /** Current Clock snapshot with live timer countdowns evaluated at `now()`. */
   getClock(): ClockSnapshot {
-    const nowMs = this.now();
+    return this.clockAt(this.now());
+  }
+
+  private clockAt(nowMs: number): ClockSnapshot {
     let changed = false;
     const timers = this.clock.timers.map((timer) => {
       if (timer.status !== "running" || timer.endAtMs === null) return timer;
-      const remaining = Math.max(0, timer.endAtMs - nowMs);
+      const remaining = Math.max(0, Math.min(timer.remainingMs, timer.endAtMs - nowMs));
       if (remaining === 0) {
         changed = true;
-        return { ...timer, status: "ringing" as const, remainingMs: 0, endAtMs: null, ringStartedAtMs: nowMs, revision: timer.revision + 1, updatedAtMs: nowMs };
+        return { ...timer, status: "ringing" as const, remainingMs: 0, startedAtMs: null, endAtMs: null, ringStartedAtMs: nowMs, revision: timer.revision + 1, updatedAtMs: nowMs };
       }
       return { ...timer, remainingMs: remaining };
     });
@@ -555,33 +620,24 @@ export class AlphaAppsStore {
   }
 
   /** Merge an incoming Clock snapshot using per-entity revision / updatedAt LWW and tombstones. */
-  syncClock(incoming: Partial<ClockSnapshot>): ClockSnapshot {
+  syncClock(incoming: ClockSync): ClockSnapshot {
+    const cityConflict = incoming.worldBaseVersion === undefined
+      ? incoming.world !== undefined && !isDeepStrictEqual(incoming.world, this.clock.world)
+      : incoming.worldBaseVersion !== this.clock.version;
+    if (cityConflict) {
+      throw new ClockWorldConflictError("The city list may have changed. Refresh Clock and try again.");
+    }
     const nowMs = this.now();
-    const incomingDeletedAlarms = (incoming.deletedAlarmIds ?? []).filter((id): id is string => typeof id === "string" && id.trim() !== "");
-    const incomingDeletedTimers = (incoming.deletedTimerIds ?? []).filter((id): id is string => typeof id === "string" && id.trim() !== "");
+    const incomingDeletedAlarms = (incoming.deletedAlarmIds ?? []).map((id) => id.trim()).filter(Boolean);
+    const incomingDeletedTimers = (incoming.deletedTimerIds ?? []).map((id) => id.trim()).filter(Boolean);
     const deletedAlarmIds = clockDeletions([...this.clock.deletedAlarmIds], incomingDeletedAlarms);
     const deletedTimerIds = clockDeletions([...this.clock.deletedTimerIds], incomingDeletedTimers);
     const deletedAlarms = new Set([...this.clock.deletedAlarmIds, ...incomingDeletedAlarms]);
     const deletedTimers = new Set([...this.clock.deletedTimerIds, ...incomingDeletedTimers]);
-    const alarmsById = new Map<string, ClockAlarmRecord>();
-    for (const alarm of this.clock.alarms) if (!deletedAlarms.has(alarm.id)) alarmsById.set(alarm.id, alarm);
-    for (const entry of incoming.alarms ?? []) {
-      const alarm = parseAlarmRecord(entry);
-      if (alarm === undefined || deletedAlarms.has(alarm.id)) continue;
-      const current = alarmsById.get(alarm.id);
-      if (current === undefined || clockRecordReplaced(alarm, current)) {
-        alarmsById.set(alarm.id, alarm);
-      }
-    }
-    const timersById = new Map<string, ClockTimerRecord>();
-    for (const timer of this.clock.timers) if (!deletedTimers.has(timer.id)) timersById.set(timer.id, timer);
-    for (const entry of incoming.timers ?? []) {
-      const timer = parseTimerRecord(entry);
-      if (timer === undefined || deletedTimers.has(timer.id)) continue;
-      const current = timersById.get(timer.id);
-      if (current === undefined || clockRecordReplaced(timer, current)) {
-        timersById.set(timer.id, timer);
-      }
+    const alarms = mergeClockRows(this.clock.alarms, incoming.alarms ?? [], parseAlarmRecord, deletedAlarms);
+    const timers = mergeClockRows(this.clock.timers, incoming.timers ?? [], parseTimerRecord, deletedTimers);
+    if (alarms.length > MAX_ALARMS || timers.length > MAX_TIMERS) {
+      throw new AlphaStoreCapacityError("The combined Clock exceeds its alarm or timer limit.");
     }
     const world = incoming.world !== undefined
       ? incoming.world.reduce<WorldCityRecord[]>((acc, entry) => {
@@ -600,8 +656,7 @@ export class AlphaAppsStore {
     return this.saveClock({
       version: Math.max(this.clock.version, incomingVersion) + 1,
       updatedAtMs: nowMs,
-      alarms: [...alarmsById.values()].slice(0, MAX_ALARMS),
-      timers: [...timersById.values()].slice(0, MAX_TIMERS),
+      alarms, timers,
       world,
       deletedAlarmIds,
       deletedTimerIds,
@@ -609,47 +664,44 @@ export class AlphaAppsStore {
     });
   }
 
-  createAlarm(input: {
-    readonly id?: string;
-    readonly hour: number;
-    readonly minute: number;
-    readonly daysMask?: number;
-    readonly label?: string;
-    readonly sound?: ClockSound;
-    readonly vibrate?: boolean;
-    readonly enabled?: boolean;
-    readonly snoozeMinutes?: number;
-    readonly timeZone: string;
-  }): ClockAlarmRecord {
-    const nowMs = this.now();
-    const hour = clampInt(input.hour, 0, 23);
-    const minute = clampInt(input.minute, 0, 59);
-    const daysMask = clampInt(input.daysMask ?? 0, 0, 127);
-    const enabled = input.enabled ?? true;
-    const alarmId = input.id?.trim() || `alarm-${randomUUID().slice(0, 8)}`;
-    const replacing = this.clock.alarms.some((entry) => entry.id === alarmId);
-    if (!replacing && this.clock.alarms.length >= MAX_ALARMS) {
+  createAlarm(input: NewAlarm): ClockAlarmRecord {
+    return this.createAlarms([input])[0];
+  }
+
+  createAlarms(inputs: readonly NewAlarm[]): readonly ClockAlarmRecord[] {
+    if (inputs.length === 0) return [];
+    if (this.clock.alarms.length + inputs.length > MAX_ALARMS) {
       throw new AlphaStoreCapacityError(`Maximum number of alarms reached (${MAX_ALARMS}).`);
     }
-    const alarm: ClockAlarmRecord = {
-      id: alarmId,
-      hour, minute, daysMask,
-      label: (input.label ?? "").trim().slice(0, 200),
-      sound: normalizeSound(input.sound),
-      vibrate: input.vibrate ?? true,
-      enabled,
-      snoozeMinutes: clampInt(input.snoozeMinutes ?? DEFAULT_SNOOZE_MINUTES, 1, 60),
-      phase: "idle",
-      fireAtMs: enabled ? computeNextAlarmFireAtMs(hour, minute, daysMask, nowMs, input.timeZone) : null,
-      snoozeUntilMs: null,
-      missed: false,
-      revision: 1,
-      updatedAtMs: nowMs,
-    };
-    const alarms = [...this.clock.alarms.filter((entry) => entry.id !== alarm.id), alarm];
-    const deletedAlarmIds = this.clock.deletedAlarmIds.filter((id) => id !== alarm.id);
-    this.saveClock({ ...this.clock, version: this.clock.version + 1, updatedAtMs: nowMs, alarms, deletedAlarmIds });
-    return alarm;
+    const ids = new Set([...this.clock.deletedAlarmIds, ...this.clock.alarms.map((entry) => entry.id)]);
+    const nowMs = this.now();
+    const created = inputs.map((input): ClockAlarmRecord => {
+      const hour = clampInt(input.hour, 0, 23);
+      const minute = clampInt(input.minute, 0, 59);
+      const daysMask = clampInt(input.daysMask ?? 0, 0, 127);
+      const enabled = input.enabled ?? true;
+      const alarmId = input.id?.trim() || `alarm-${randomUUID().slice(0, 8)}`;
+      if (ids.has(alarmId)) throw new ClockIdConflictError("This alarm id has already been used.");
+      ids.add(alarmId);
+      return {
+        id: alarmId,
+        hour, minute, daysMask,
+        label: (input.label ?? "").trim().slice(0, 200),
+        sound: normalizeSound(input.sound),
+        vibrate: input.vibrate ?? true,
+        enabled,
+        snoozeMinutes: clampInt(input.snoozeMinutes ?? DEFAULT_SNOOZE_MINUTES, 1, 60),
+        phase: "idle",
+        fireAtMs: enabled ? computeNextAlarmFireAtMs(hour, minute, daysMask, nowMs, input.timeZone) : null,
+        snoozeUntilMs: null,
+        missed: false,
+        revision: 1,
+        updatedAtMs: nowMs,
+      };
+    });
+    const alarms = [...this.clock.alarms, ...created];
+    this.saveClock({ ...this.clock, version: this.clock.version + 1, updatedAtMs: nowMs, alarms });
+    return created;
   }
 
   private replaceAlarm(id: string, updated: ClockAlarmRecord, nowMs: number): ClockAlarmRecord {
@@ -694,7 +746,7 @@ export class AlphaAppsStore {
     const minute = patch.minute === undefined ? existing.minute : clampInt(patch.minute, 0, 59);
     const daysMask = patch.daysMask === undefined ? existing.daysMask : clampInt(patch.daysMask, 0, 127);
     const enabled = patch.enabled ?? existing.enabled;
-    const phase = !enabled ? "idle" : patch.phase === undefined ? existing.phase : normalizeAlarmPhase(patch.phase, existing.phase);
+    const phase = enabled ? normalizeAlarmPhase(patch.phase) : "idle";
     const fireAtMs = !enabled
       ? null
       : patch.fireAtMs !== undefined
@@ -711,7 +763,7 @@ export class AlphaAppsStore {
       phase,
       fireAtMs,
       snoozeUntilMs: phase === "snoozed" ? (patch.snoozeUntilMs ?? existing.snoozeUntilMs) : null,
-      missed: patch.missed ?? (enabled ? existing.missed : false),
+      missed: patch.missed ?? false,
       revision: existing.revision + 1,
       updatedAtMs: nowMs,
     };
@@ -763,9 +815,13 @@ export class AlphaAppsStore {
    */
   createTimer(input: { readonly id?: string; readonly label?: string; readonly durationMs: number; readonly startImmediately?: boolean }): ClockTimerRecord | undefined {
     const nowMs = this.now();
-    const durationMs = clampInt(input.durationMs, 1000, 86_400_000);
+    const { durationMs } = input;
+    if (!isWholeNumber(durationMs) || durationMs < 1000 || durationMs > MAX_TIMER_DURATION_MS || !Number.isSafeInteger(nowMs + durationMs)) return undefined;
     const startNow = input.startImmediately ?? true;
     const timerId = input.id?.trim() || `timer-${randomUUID().slice(0, 8)}`;
+    if (this.clock.deletedTimerIds.includes(timerId) || this.clock.timers.some((entry) => entry.id === timerId)) {
+      throw new ClockIdConflictError("This timer id has already been used.");
+    }
     const timer: ClockTimerRecord = {
       id: timerId,
       label: (input.label ?? "").trim().slice(0, 200),
@@ -778,13 +834,13 @@ export class AlphaAppsStore {
       revision: 1,
       updatedAtMs: nowMs,
     };
-    const others = this.clock.timers.filter((entry) => entry.id !== timer.id);
+    const others = this.clock.timers;
     const finished = others.filter((entry) => entry.status === "ready").sort((a, b) => a.updatedAtMs - b.updatedAtMs);
     const pruned = new Set(finished.slice(0, Math.max(0, others.length + 1 - MAX_TIMERS)).map((entry) => entry.id));
     const kept = others.filter((entry) => !pruned.has(entry.id));
     if (kept.length + 1 > MAX_TIMERS) return undefined;
     const timers = [...kept, timer];
-    const deletedTimerIds = [...pruned].reduce((ids, id) => appendTombstone(ids, id), this.clock.deletedTimerIds.filter((id) => id !== timer.id));
+    const deletedTimerIds = [...pruned].reduce((ids, id) => appendTombstone(ids, id), [...this.clock.deletedTimerIds]);
     this.saveClock({ ...this.clock, version: this.clock.version + 1, updatedAtMs: nowMs, timers, deletedTimerIds });
     return timer;
   }
@@ -793,52 +849,51 @@ export class AlphaAppsStore {
     readonly action?: "start" | "pause" | "resume" | "reset" | "dismiss" | "add_time";
     readonly addMs?: number;
     readonly label?: string;
-    readonly status?: ClockTimerStatus;
-    readonly remainingMs?: number;
   }): ClockTimerRecord | undefined {
-    const currentSnapshot = this.getClock();
-    const existing = currentSnapshot.timers.find((entry) => entry.id === id);
-    if (existing === undefined) return undefined;
     const nowMs = this.now();
+    const existing = this.clockAt(nowMs).timers.find((entry) => entry.id === id);
+    if (existing === undefined) return undefined;
     let next: ClockTimerRecord = { ...existing, label: patch.label === undefined ? existing.label : patch.label.trim().slice(0, 200) };
+    if (patch.addMs !== undefined && patch.action !== "add_time") return undefined;
     switch (patch.action) {
       case "start":
       case "resume": {
-        const remaining = next.remainingMs > 0 ? next.remainingMs : next.durationMs;
-        next = { ...next, status: "running", remainingMs: remaining, startedAtMs: nowMs, endAtMs: nowMs + remaining, ringStartedAtMs: null };
+        if (next.status !== (patch.action === "start" ? "ready" : "paused")) return undefined;
+        const endAtMs = nowMs + next.remainingMs;
+        if (!Number.isSafeInteger(endAtMs)) return undefined;
+        next = { ...next, status: "running", startedAtMs: nowMs, endAtMs, ringStartedAtMs: null };
         break;
       }
       case "pause": {
-        const remaining = next.endAtMs !== null ? Math.max(0, next.endAtMs - nowMs) : next.remainingMs;
-        next = { ...next, status: "paused", remainingMs: remaining, startedAtMs: null, endAtMs: null, ringStartedAtMs: null };
+        if (next.status !== "running" || next.endAtMs === null || next.endAtMs <= nowMs) return undefined;
+        const remainingMs = Math.min(next.remainingMs, next.endAtMs - nowMs);
+        next = { ...next, status: "paused", remainingMs, startedAtMs: null, endAtMs: null, ringStartedAtMs: null };
         break;
       }
       case "reset":
       case "dismiss":
+        if (next.status === "ready" || (patch.action === "dismiss" && next.status !== "ringing")) return undefined;
         next = { ...next, status: "ready", remainingMs: next.durationMs, startedAtMs: null, endAtMs: null, ringStartedAtMs: null };
         break;
       case "add_time": {
-        const delta = clampInt(patch.addMs ?? 60_000, 1000, 86_400_000);
-        const added = Math.min(86_400_000, next.remainingMs + delta);
-        if (next.status === "running" || next.status === "ringing") {
-          next = { ...next, status: "running", durationMs: Math.max(next.durationMs, added), remainingMs: added, startedAtMs: nowMs, endAtMs: nowMs + added, ringStartedAtMs: null };
+        const delta = patch.addMs;
+        if (next.status === "ready" || !isWholeNumber(delta) || delta === 0) return undefined;
+        const remainingMs = next.remainingMs + delta;
+        if (!Number.isSafeInteger(nowMs + remainingMs)) return undefined;
+        if (next.status === "paused") {
+          next = { ...next, remainingMs };
         } else {
-          next = { ...next, durationMs: Math.max(next.durationMs, added), remainingMs: added };
+          const endAtMs = (next.endAtMs ?? nowMs) + delta;
+          if (!Number.isSafeInteger(endAtMs)) return undefined;
+          next = { ...next, status: "running", remainingMs, startedAtMs: next.startedAtMs ?? nowMs, endAtMs, ringStartedAtMs: null };
         }
         break;
       }
-      case undefined: {
-        if (patch.status !== undefined) {
-          const status = normalizeTimerStatus(patch.status, next.status);
-          const remaining = patch.remainingMs === undefined ? next.remainingMs : clampInt(patch.remainingMs, 0, 86_400_000);
-          next = {
-            ...next, status, remainingMs: remaining,
-            startedAtMs: status === "running" ? nowMs : null,
-            endAtMs: status === "running" ? nowMs + remaining : null,
-            ringStartedAtMs: status === "ringing" ? nowMs : null,
-          };
-        }
-      }
+      case undefined:
+        if (patch.label === undefined) return undefined;
+        break;
+      default:
+        return undefined;
     }
     const updated: ClockTimerRecord = { ...next, revision: existing.revision + 1, updatedAtMs: nowMs };
     const timers = this.clock.timers.map((entry) => (entry.id === id ? updated : entry));

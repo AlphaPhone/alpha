@@ -16,7 +16,7 @@ internal const val INBOX_NEW = "New email"
 internal const val INBOX_CLEAR_UNREAD = "Clear unread filter"
 internal const val INBOX_LOAD_MORE = "Load older messages"
 internal const val INBOX_CLOSE_COMPOSE = "Close compose"
-internal const val INBOX_BODY = "Write your message"
+internal const val INBOX_BODY = "Message"
 
 internal enum class InboxGroup { MAIN, MENU, REVIEW }
 
