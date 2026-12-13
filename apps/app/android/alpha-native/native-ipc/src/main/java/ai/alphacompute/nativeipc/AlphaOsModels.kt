@@ -312,7 +312,29 @@ data class ThemesAndNavState(
     val activeSystemOverlayCount: Int = 0,
     val persistedPrefsName: String = SettingsPreferenceStore.PREFS_NAME,
     val rroTargets: List<RroTargetStatus> = emptyList(),
-)
+    val failedTheme: AlphaThemeMode? = null,
+    val overlayReadFailed: Boolean = false,
+    val customSystemThemeRemains: Boolean = false,
+) {
+    val appearanceNotice: String?
+        get() = when {
+            failedTheme != null -> "Couldn’t apply ${failedTheme.displayName}. Try again."
+            customSystemThemeRemains -> "Material You is set for Alpha apps. Android still uses a custom theme."
+            overlayReadFailed -> "Couldn’t check the system theme."
+            !activeThemeMode.isCuratedPack -> null
+            !osOverlaysSupported || activeSystemOverlayCount == 0 -> "${activeThemeMode.displayName} is set for Alpha apps only."
+            activeSystemOverlayCount != 4 -> "Only part of Android uses ${activeThemeMode.displayName}."
+            else -> null
+        }
+
+    internal fun confirmsTheme(mode: AlphaThemeMode, localOnly: Boolean): Boolean =
+        activeThemeMode == mode && failedTheme == null && when {
+            localOnly -> !osOverlaysSupported
+            overlayReadFailed || customSystemThemeRemains -> false
+            mode.isCuratedPack -> osOverlaysSupported && activeSystemOverlayCount == 4
+            else -> true
+        }
+}
 
 /** AVF Linux Terminal (`com.android.virtualization.terminal` + `pvmfw`) and 8 GB RAM guard state. */
 data class AvfTerminalState(

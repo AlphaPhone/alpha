@@ -328,7 +328,6 @@ class AlphaOsClient(
             val liveSettings = activeProfileManager.currentValues()
             val hasWritePerms = ReversibleProfileManager.hasLiveOsWritePermissions(ctx)
 
-            val refreshedThemes = activeThemeController.currentState()
             val refreshedAvf = probeAvfState()
 
             _state.update { current ->
@@ -349,7 +348,6 @@ class AlphaOsClient(
                         currentSettingValues = liveSettings,
                     ),
                     notifications = notificationEngine.currentState(),
-                    themes = refreshedThemes,
                     avfTerminal = refreshedAvf,
                 )
             }
@@ -637,14 +635,28 @@ class AlphaOsClient(
 
     // ---- Themes & Navigation ----
 
+    private val appearanceRevision = java.util.concurrent.atomic.AtomicLong()
+
+    fun refreshAppearance() {
+        val revision = appearanceRevision.incrementAndGet()
+        scope.launch(ioDispatcher) {
+            val observed = activeThemeController.currentState()
+            _state.update { current ->
+                if (revision == appearanceRevision.get()) current.copy(themes = observed) else current
+            }
+        }
+    }
+
     fun selectThemeMode(mode: AlphaThemeMode, localOnly: Boolean = false): Boolean {
         val updated = activeThemeController.selectTheme(mode, localOnly)
+        appearanceRevision.incrementAndGet()
         _state.update { it.copy(themes = updated) }
-        return updated.activeThemeMode == mode && (!localOnly || !updated.osOverlaysSupported)
+        return updated.confirmsTheme(mode, localOnly)
     }
 
     fun selectNavPolicyMode(mode: NavPolicyMode) {
         val updated = activeThemeController.selectNavMode(mode)
+        appearanceRevision.incrementAndGet()
         _state.update { it.copy(themes = updated) }
     }
 
