@@ -2640,8 +2640,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     private String unavailableAppScreen(CoreScreenAccess screen) {
         if (screen == null || !screen.current().getAsBoolean() || !listener.isSeeScreenEnabled()
-            || !AlphaIpcContract.isInteractiveAndUnlocked(appContext) || isActiveContextSensitive()
-            || AlphaAgentService.servingSession(appContext) == null) return SCREEN_UNAVAILABLE;
+            || !AlphaIpcContract.isInteractiveAndUnlocked(appContext) || isActiveContextSensitive()) return SCREEN_UNAVAILABLE;
         var access = screen.access().get();
         return screen.current().getAsBoolean() ? screenAccessReply(access) : SCREEN_UNAVAILABLE;
     }
