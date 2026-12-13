@@ -99,6 +99,8 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -690,10 +692,12 @@ private fun FloatingSearchBar(
                             onSubmit()
                         },
                     ),
-                    modifier = Modifier.fillMaxWidth().onGloballyPositioned {
-                        placement.field = it
-                        reportPlacement(mount, true)
-                    },
+                    modifier = Modifier.fillMaxWidth()
+                        .semantics { contentDescription = MAPS_SEARCH_LABEL }
+                        .onGloballyPositioned {
+                            placement.field = it
+                            reportPlacement(mount, true)
+                        },
                 )
             }
 

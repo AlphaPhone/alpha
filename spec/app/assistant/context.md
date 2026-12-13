@@ -1060,6 +1060,9 @@ group must still be in view and the control itself must be fully visible.
 Core can describe public selections such as the active Recents filter
 while keeping personal row contents and field values private.
 
+In native Files and Maps, **Search files** and **Search** keep their
+accessible names while empty, filled and cleared. The owner and Ask Alpha
+can identify the editable field even when the placeholder disappears.
 Maps can edit Search, zoom, change map style,
 open a visible result by position and close results, directions, saved
 places or place details. The offer omits queries, places and coordinates.
