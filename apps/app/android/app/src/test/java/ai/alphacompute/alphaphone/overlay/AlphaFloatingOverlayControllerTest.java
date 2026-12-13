@@ -3028,6 +3028,7 @@ public final class AlphaFloatingOverlayControllerTest {
     }
 
     // spec/app/assistant/dock.md, "Story: Type without losing the composer"
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
     @Test public void landscapeEditorsStayInlineAndReapplyTextSizeWithoutReplacingTheDraft() {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
             Activity host = activity.get();
@@ -3041,7 +3042,8 @@ public final class AlphaFloatingOverlayControllerTest {
             int inline = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
             assertEquals(inline | EditorInfo.IME_ACTION_SEND, composer.getImeOptions() & (inline | EditorInfo.IME_MASK_ACTION));
             assertEquals(inline | EditorInfo.IME_ACTION_SEARCH, search.getImeOptions() & (inline | EditorInfo.IME_MASK_ACTION));
-            composer.setText("Unsent text");
+            String question = "Which panel is open and which fields are on it";
+            composer.setText(question);
             composer.setSelection(1, 4);
             float original = composer.getTextSize();
             float searchSize = search.getTextSize();
@@ -3051,7 +3053,11 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(original, composer.getTextSize(), 0.01f);
             assertEquals(searchSize, search.getTextSize(), 0.01f);
             assertSame(composer, root.findViewById(R.id.alpha_overlay_input));
-            assertEquals("Unsent text", composer.getText().toString());
+            assertEquals(question, composer.getText().toString());
+            int width = Math.round(composer.getPaint().measureText(question) * 0.75f);
+            composer.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            assertTrue(composer.getLineCount() > 1);
             assertEquals(1, composer.getSelectionStart());
             assertEquals(4, composer.getSelectionEnd());
         }
@@ -3078,6 +3084,8 @@ public final class AlphaFloatingOverlayControllerTest {
             View header = getField(overlay, "sheetHeaderRow");
             View footer = getField(overlay, "sheetFooterContainer");
             View bar = getField(overlay, "composerBar");
+            EditText composer = root.findViewById(R.id.alpha_overlay_input);
+            assertEquals(1, composer.getMaxLines());
             card.measure(View.MeasureSpec.makeMeasureSpec(Math.round(900 * density), View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
             assertTrue(status + card.getPaddingTop() + header.getMeasuredHeight() + footer.getMeasuredHeight() <= height);
@@ -3091,6 +3099,7 @@ public final class AlphaFloatingOverlayControllerTest {
             callInstanceMethod(overlay, "syncSheetFullContainerLayout", bounds);
             assertEquals(Math.round(8 * density), card.getPaddingTop());
             assertEquals(Math.round(56 * density), bar.getMinimumHeight());
+            assertEquals(4, composer.getMaxLines());
         }
     }
 
