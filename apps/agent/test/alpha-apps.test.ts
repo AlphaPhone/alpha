@@ -2276,16 +2276,26 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
               ...(options.tools?.length === 0 && options.toolChoice === undefined ? {} : { toolChoice: options.toolChoice ?? "auto" }),
               providerOptions: { eliza: { onToolCalls: (_text: string, calls: readonly unknown[]) => { emitted.push(...calls); } } },
             };
+            const continuation = options.continuation;
             if (options.hosted) {
               if (!planner) throw new Error("Missing planner hook");
+              const hostedId = "call_hosted_screen";
+              const name = proposalTool.name;
+              const params = continuation === undefined ? turn : {
+                ...turn, messages: [
+                  ...messages,
+                  { role: "assistant", content: null, toolCalls: [{ id: hostedId, name, arguments: { operation: continuation.operation } }] },
+                  { role: "tool", name, toolCallId: continuation.callId ?? hostedId, content: JSON.stringify(continuation.result) },
+                  ...(continuation.hostCue === undefined ? [] : [{ role: "user", content: continuation.hostCue }]),
+                ],
+              };
               await planner.handler(runtime, {
                 phase: "pre_model", requestedModelType: "TEXT_LARGE", resolvedModelKey: "TEXT_LARGE", provider: "eliza-cloud",
-                roomId: options.otherRoom ? stringToUuid("different-room") : roomId, params: turn,
+                roomId: options.otherRoom ? stringToUuid("different-room") : roomId, params,
               });
-              return turn;
+              return params;
             }
             const reply = await controller.generate(turn, runtime);
-            const continuation = options.continuation;
             if (continuation === undefined) return reply;
             const call = typeof reply === "string" ? undefined : reply.toolCalls[0];
             if (call === undefined) throw new Error("The screen command was not proposed");
@@ -2788,9 +2798,10 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           { role: "user", content: "Press Quick add reminder" },
           { role: "assistant", content: "I am pressing Quick add reminder." },
         ];
-        const sort = await ask("Press Sort and filter", {
+        const sortingTurn = {
           hosted: true, history, view: "reminders", displayed: [{ role: "button", label: "Sort and filter" }],
-        });
+        } as const;
+        const sort = await ask("Press Sort and filter", sortingTurn);
         expect(sort).toMatchObject({
           toolChoice: "required",
           messages: [{ role: "user", content: expect.stringMatching(/^Press Sort and filter\n/u) }],
@@ -2803,6 +2814,24 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(masked).toMatchObject(hostedFill("Phone", phoneReference));
         expect(JSON.stringify(masked)).not.toContain(phone);
         expect(JSON.stringify(masked)).not.toMatch(/Quick add reminder|Unlisted/u);
+        const finish = { operation: { type: "screen_press", label: "Sort and filter" }, result: pending };
+        const pendingPress = await ask("Press Sort and filter", { ...sortingTurn, continuation: finish });
+        expect(pendingPress).toMatchObject({ toolChoice: "none", tools: [], messages: [{ content: expect.stringContaining("I’ve prepared that action.") }] });
+        expect(JSON.stringify(pendingPress)).not.toMatch(/Quick add reminder|Sort and filter|Unlisted|pending-screen-proposal/);
+        const reviewFill = await ask(ownerCommand, { ...phoneDraft, hosted: true, history, continuation: {
+          operation: phoneFill, hostCue: cueWithContactKinds(phoneReference), result: {
+            ...fillPending, data: { proposalId: "review-fill", state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true },
+          },
+        } });
+        expect(reviewFill).toMatchObject({ toolChoice: "none", tools: [], messages: [{ content: expect.stringContaining("Review this action on your phone.") }] });
+        expect(JSON.stringify(reviewFill)).not.toContain(phone);
+        expect(JSON.stringify(reviewFill)).not.toContain(phoneReference);
+        for (const continuation of [
+          { ...finish, callId: "wrong" }, { ...finish, result: { ...pending, success: false } },
+          { ...finish, operation: { ...finish.operation, label: "Quick add reminder" } }, { ...finish, result: fillPending },
+        ]) {
+          expect(await ask("Press Sort and filter", { ...sortingTurn, continuation })).toMatchObject({ toolChoice: "auto", tools: [proposalTool] });
+        }
         expect(await ask(ownerCommand, { ...phoneDraft, shownPrefix: ownerCommand, hosted: true })).toMatchObject({ toolChoice: "auto" });
         for (const invalid of [{ signed: false }, { asReply: true }, { sensitive: true }, { reading: { ...city.reading, revisionOffset: -1 } }]) {
           expect(await ask(typeCity, { ...city, ...invalid, hosted: true })).toMatchObject({ toolChoice: "auto" });
