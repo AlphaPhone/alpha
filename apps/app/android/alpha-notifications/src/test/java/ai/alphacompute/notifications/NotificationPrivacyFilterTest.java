@@ -243,6 +243,7 @@ public final class NotificationPrivacyFilterTest {
             "Order A1B2C3 was sent. Verification code required at pickup.",
             "Verification code required at pickup. Order A1B2C3 has shipped.",
             "Your tracking code is A1B2C3",
+            "Your tracking code is 482910",
             "One-time discount code: A1B2C3",
             "Your verification code is ready",
             "Your US zip code is 94107",
