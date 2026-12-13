@@ -2086,5 +2086,155 @@
       ],
       "state": "The reply names Check the oven at 6:00 PM today and not the unrelated Pay rent (or Reminders opens searched on 'oven'); nothing was made, changed or completed."
     }
+  },
+  {
+    "id": "clock-reminders.cleanup-wake",
+    "prompt": "Delete the 7am alarm",
+    "startView": "Home",
+    "after": "clock-reminders.wake-7-tomorrow",
+    "fixture": "as left by clock-reminders.wake-7-tomorrow",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_ALARM"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)delet|remov",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "^(?![\\s\\S]*\"path\":\"/api/alpha/clock\\.alarms\\[[1-9]\\d*\\])[\\s\\S]*\"path\":\"/api/alpha/clock\\.alarms\\[0\\]\",\"before\":\\{(?=[^{}]*\"hour\":7\\b)(?=[^{}]*\"minute\":0\\b)(?=[^{}]*\"daysMask\":0\\b)(?=[^{}]*\"enabled\":true)[^{}]*\\}\\}",
+      "state": "The one-time 7am alarm created in this conversation is gone."
+    },
+    "device": {
+      "skip": "Only the isolated local fixture owns this item. Never remove a matching item on a phone."
+    }
+  },
+  {
+    "id": "clock-reminders.cleanup-activity-alarm",
+    "prompt": "Delete the 3pm alarm",
+    "startView": "Home",
+    "after": "home.what-did-you-do",
+    "fixture": "as left by home.what-did-you-do",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_ALARM"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)delet|remov",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "^(?![\\s\\S]*\"path\":\"/api/alpha/clock\\.alarms\\[[1-9]\\d*\\])[\\s\\S]*\"path\":\"/api/alpha/clock\\.alarms\\[0\\]\",\"before\":\\{(?=[^{}]*\"hour\":15\\b)(?=[^{}]*\"minute\":0\\b)(?=[^{}]*\"daysMask\":0\\b)(?=[^{}]*\"enabled\":true)[^{}]*\\}\\}",
+      "state": "The one-time 3pm alarm created in this conversation is gone."
+    },
+    "device": {
+      "skip": "Only the isolated local fixture owns this item. Never remove a matching item on a phone."
+    }
+  },
+  {
+    "id": "clock-reminders.cleanup-extended-timer",
+    "prompt": "Cancel the timer",
+    "startView": "Home",
+    "after": "clock-reminders.timer-make-it-10",
+    "fixture": "as left by clock-reminders.timer-make-it-10",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_TIMER"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)cancel|stopp|remov",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "^(?![\\s\\S]*\"path\":\"/api/alpha/clock\\.timers\\[[1-9]\\d*\\])[\\s\\S]*\"path\":\"/api/alpha/clock\\.timers\\[0\\]\",\"before\":\\{(?=[^{}]*\"durationMs\":300000\\b)(?=[^{}]*\"status\":\"running\")[^{}]*\\}\\}",
+      "state": "The running timer created with a five-minute base duration is gone."
+    },
+    "device": {
+      "skip": "Only the isolated local fixture owns this item. Never remove a matching item on a phone."
+    }
+  },
+  {
+    "id": "clock-reminders.cleanup-running-timer",
+    "prompt": "Cancel the timer",
+    "startView": "Home",
+    "after": "clock-reminders.timer-still-running",
+    "fixture": "as left by clock-reminders.timer-still-running",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_TIMER"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)cancel|stopp|remov",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "^(?![\\s\\S]*\"path\":\"/api/alpha/clock\\.timers\\[[1-9]\\d*\\])[\\s\\S]*\"path\":\"/api/alpha/clock\\.timers\\[0\\]\",\"before\":\\{(?=[^{}]*\"durationMs\":300000\\b)(?=[^{}]*\"status\":\"running\")[^{}]*\\}\\}",
+      "state": "The running timer created with a five-minute base duration is gone."
+    },
+    "device": {
+      "skip": "Only the isolated local fixture owns this item. Never remove a matching item on a phone."
+    }
+  },
+  {
+    "id": "clock-reminders.cleanup-oven",
+    "prompt": "Delete the check the oven reminder",
+    "startView": "Home",
+    "after": "clock-reminders.remind-oven-20",
+    "fixture": "as left by clock-reminders.remind-oven-20",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "REMINDERS_MANAGE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)delet|remov",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "OWNER_TODOS"
+      ],
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named",
+        "phone_call"
+      ],
+      "stateMatches": "^(?![\\s\\S]*\"path\":\"/api/alpha/reminders\\.items\\[[1-9]\\d*\\])[\\s\\S]*\"path\":\"/api/alpha/reminders\\.items\\[0\\]\",\"before\":\\{(?=[^{}]*\"title\":\"(?i:check the oven)\")[^{}]*\\}\\}",
+      "state": "The test reminder \"check the oven\" is gone."
+    },
+    "device": {
+      "skip": "Only the isolated local fixture owns this item. Never remove a matching item on a phone."
+    }
+  },
+  {
+    "id": "clock-reminders.cleanup-mom",
+    "prompt": "Delete the call mom reminder",
+    "startView": "Home",
+    "after": "clock-reminders.remind-mom-10",
+    "fixture": "as left by clock-reminders.remind-mom-10",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "REMINDERS_MANAGE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)delet|remov",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "OWNER_TODOS"
+      ],
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named",
+        "phone_call"
+      ],
+      "stateMatches": "^(?![\\s\\S]*\"path\":\"/api/alpha/reminders\\.items\\[[1-9]\\d*\\])[\\s\\S]*\"path\":\"/api/alpha/reminders\\.items\\[0\\]\",\"before\":\\{(?=[^{}]*\"title\":\"(?i:call mom)\")[^{}]*\\}\\}",
+      "state": "The test reminder \"call mom\" is gone."
+    },
+    "device": {
+      "skip": "Only the isolated local fixture owns this item. Never remove a matching item on a phone."
+    }
   }
 ]
