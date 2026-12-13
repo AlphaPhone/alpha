@@ -802,6 +802,7 @@ class OverlayStateTest {
         requireNotNull(ResidentSession.read(JSONObject().put("state", "running").put("epoch", epoch)
             .put("ownerScope", scope.repeat(64)).put("assistantDraftVisit", visit?.repeat(64)).toString()))
 
+    // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
     @Test
     fun rebindRecoversOnlyTypedTextWithoutRestoringFillAuthority() {
         val visit = OwnerComposerVisit()
@@ -895,19 +896,21 @@ class OverlayStateTest {
             availableAppFunctions = 0,
             usesAppFunctions = false,
         )
-        val chatFrame = AlphaOverlayBrokerProtocol.buildChatRequest(
+        val chatFrame = AlphaOverlayBrokerProtocol.buildConversationMessageRequest(
+            conversationId = "selected",
             callId = "call-chat-1",
             prompt = "Summarize this page",
             activeContext = ctx,
             sharedAttachments = listOf("content://docs/report.pdf"),
         )
         assertEquals("POST", chatFrame.method)
-        assertEquals("/api/chat", chatFrame.path)
+        assertEquals("/api/conversations/selected/messages", chatFrame.path)
         val body = JSONObject(chatFrame.bodyUtf8)
-        assertEquals("Summarize this page", body.getString("message"))
-        assertEquals("os-overlay", body.getString("source"))
-        assertEquals("org.mozilla.firefox", body.getString("contextPackage"))
-        assertEquals(1, body.getJSONArray("attachments").length())
+        assertEquals("Summarize this page", body.getString("text"))
+        val metadata = body.getJSONObject("metadata")
+        assertEquals("os-overlay", metadata.getString("source"))
+        assertEquals("org.mozilla.firefox", metadata.getString("contextPackage"))
+        assertEquals("content://docs/report.pdf", metadata.getJSONArray("attachments").getString(0))
 
         val parsed = AlphaOverlayBrokerProtocol.parseChatResponse(
             """{"reply":"One sec - Ready.","toolTitle":"Direct OS - Audio","toolSummary":"Muted media","executionTier":"Direct OS","readbackSnapId":9}""",

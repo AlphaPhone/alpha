@@ -51,7 +51,6 @@ object AlphaOverlayBrokerProtocol {
 
     /** Resident agent HTTP-over-Binder endpoints for conversations, chat, control, and notifications. */
     const val PATH_CONVERSATIONS: String = "/api/conversations"
-    const val PATH_CHAT: String = "/api/chat"
     const val PATH_CONTROL_STATE: String = "/api/alpha/control/state"
     const val PATH_CONTROL_LEASE: String = "/api/alpha/control/lease"
     const val PATH_CONTROL_STOP: String = "/api/alpha/control/stop"
@@ -146,7 +145,7 @@ object AlphaOverlayBrokerProtocol {
         data class Failed(val status: Int, val message: String) : BrokerNotificationsFeedOutcome
     }
 
-    /** Parsed `/api/chat` live reply from the resident agent. */
+    /** Parsed conversation reply from the resident agent. */
     data class BrokerChatReply(
         val text: String,
         val receipts: List<AssistToolReceipt>,
@@ -159,7 +158,7 @@ object AlphaOverlayBrokerProtocol {
         OPEN_SETTINGS_AI,
     }
 
-    /** Honest outcome for a live `/api/chat` request over `IAlphaAgentBroker`. */
+    /** Honest outcome for a conversation request over `IAlphaAgentBroker`. */
     sealed interface BrokerChatOutcome {
         data class Success(val reply: BrokerChatReply) : BrokerChatOutcome
         data class Unavailable(val reason: String) : BrokerChatOutcome
@@ -293,60 +292,6 @@ object AlphaOverlayBrokerProtocol {
     internal fun conversationId(entry: JSONObject?): String? =
         (entry?.opt("id") as? String)?.takeIf(AlphaIpcContract::isConversationId)
 
-    /** Builds a `POST /api/chat` Binder frame for Ask Alpha (legacy fallback + unified image fields). */
-    fun buildChatRequest(
-        callId: String,
-        prompt: String,
-        activeContext: ActiveAppContext? = null,
-        sharedAttachments: List<String> = emptyList(),
-        images: List<OverlayImageAttachment> = emptyList(),
-        askBeforeActing: Boolean = false,
-    ): BrokerRequestFrame {
-        val root = JSONObject()
-            .put("message", prompt.trim())
-            .put("source", "os-overlay")
-        if (askBeforeActing) {
-            root.put("metadata", JSONObject().put("askBeforeActing", true))
-        }
-        if (activeContext != null) {
-            if (activeContext.packageName.isNotBlank()) {
-                root.put("contextPackage", activeContext.packageName)
-            }
-            if (activeContext.appName.isNotBlank()) {
-                root.put("contextLabel", activeContext.appName)
-            }
-            if (!activeContext.webUri.isNullOrBlank()) {
-                root.put("webUri", activeContext.webUri)
-            }
-        }
-        val cleanAttachments = sharedAttachments.map { it.trim() }.filter { it.isNotEmpty() }
-        if (cleanAttachments.isNotEmpty()) {
-            val array = JSONArray()
-            cleanAttachments.forEach { array.put(it) }
-            root.put("attachments", array)
-        }
-        val validImages = images.filter { it.data.isNotBlank() && it.mimeType.isNotBlank() && it.name.isNotBlank() }
-        if (validImages.isNotEmpty()) {
-            val imageArray = JSONArray()
-            for (img in validImages) {
-                imageArray.put(
-                    JSONObject()
-                        .put("data", img.data)
-                        .put("mimeType", img.mimeType)
-                        .put("name", img.name),
-                )
-            }
-            root.put("images", imageArray)
-        }
-        return BrokerRequestFrame(
-            callId = callId,
-            method = "POST",
-            path = PATH_CHAT,
-            inlineBody = root.toString().toByteArray(StandardCharsets.UTF_8),
-            headersJson = chatHeadersJson(),
-        )
-    }
-
     /** Converts internal `IAlphaAgentBroker` error codes/messages into clean user-facing copy. */
     fun formatBrokerErrorMessage(
         errorCode: String?,
@@ -381,7 +326,7 @@ object AlphaOverlayBrokerProtocol {
         }
     }
 
-    /** Parses a live `/api/conversations/{id}/messages` or `/api/chat` JSON payload safely. */
+    /** Parses a live `/api/conversations/{id}/messages` JSON payload safely. */
     fun parseChatResponse(rawJson: String, nextSnapId: Int = 1): BrokerChatReply? =
         (decodeChatOutcome(rawJson, 200, nextSnapId) as? BrokerChatOutcome.Success)?.reply
 
