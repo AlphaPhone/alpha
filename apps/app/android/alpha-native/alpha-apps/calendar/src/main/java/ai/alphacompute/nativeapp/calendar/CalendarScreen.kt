@@ -51,11 +51,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Notes
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CalendarToday
-import androidx.compose.material.icons.outlined.ChevronLeft
-import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
@@ -83,7 +83,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -96,6 +95,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -108,6 +108,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.Instant
@@ -899,7 +900,7 @@ private fun OgCalendarMonthPanel(
                 modifier = Modifier.size(36.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.ChevronLeft,
+                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
                     contentDescription = PREV_PERIOD_LABEL,
                     tint = palette.secondary,
                     modifier = Modifier.size(20.dp),
@@ -916,7 +917,7 @@ private fun OgCalendarMonthPanel(
                 modifier = Modifier.size(36.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.ChevronRight,
+                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                     contentDescription = NEXT_PERIOD_LABEL,
                     tint = palette.secondary,
                     modifier = Modifier.size(20.dp),
@@ -1017,6 +1018,15 @@ private fun OgCalendarMonthPanel(
     }
 }
 
+internal fun weekSwipeDate(selected: LocalDate, dragPx: Float, direction: LayoutDirection): LocalDate? {
+    val towardStart = if (direction == LayoutDirection.Rtl) dragPx else -dragPx
+    return when {
+        towardStart > 60f -> selected.plusWeeks(1)
+        towardStart < -60f -> selected.minusWeeks(1)
+        else -> null
+    }
+}
+
 @Composable
 private fun OgCalendarWeekStrip(
     palette: OgCalendarPalette,
@@ -1028,24 +1038,20 @@ private fun OgCalendarWeekStrip(
     onShiftWeek: (Int) -> Unit,
 ) {
     val weekDays = remember(selectedDate) { CalendarDateMath.buildWeekDays(selectedDate) }
-    var dragAccumulated by remember { mutableFloatStateOf(0f) }
+    val direction = LocalLayoutDirection.current
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .pointerInput(selectedDate) {
+            .pointerInput(selectedDate, direction) {
+                var dragAccumulated = 0f
                 detectHorizontalDragGestures(
                     onDragStart = { dragAccumulated = 0f },
                     onHorizontalDrag = { _, dragAmount ->
                         dragAccumulated += dragAmount
                     },
                     onDragEnd = {
-                        if (dragAccumulated < -60f) {
-                            onShiftWeek(1)
-                        } else if (dragAccumulated > 60f) {
-                            onShiftWeek(-1)
-                        }
-                        dragAccumulated = 0f
+                        weekSwipeDate(selectedDate, dragAccumulated, direction)?.let(onSelectDate)
                     },
                 )
             }
@@ -1681,7 +1687,7 @@ private fun CalendarEventPage(
                     modifier = Modifier.size(44.dp).onGloballyPositioned(onDetailPlaced),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.ChevronLeft,
+                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
                         contentDescription = CLOSE_EVENT_LABEL,
                         tint = palette.foreground,
                         modifier = Modifier.size(28.dp),
@@ -1916,7 +1922,7 @@ private fun CalendarFormPage(
                     modifier = Modifier.size(44.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.ChevronLeft,
+                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
                         contentDescription = CANCEL_EVENT_DRAFT_LABEL,
                         tint = palette.foreground,
                         modifier = Modifier.size(28.dp),

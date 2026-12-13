@@ -180,7 +180,7 @@ loader.
 
 ```sh
 pnpm cli qa run [--area A | --only ID]   # the QA matrix over the real agent and model, with a fake phone on this machine
-pnpm cli qa device [--area A | --only ID] # the same cases on the real phone, typed into Ask Alpha; every card is declined
+pnpm cli qa device [--area A | --only ID] # type cases into Ask Alpha on a dedicated test phone
 pnpm cli qa tasks                        # walk the launcher that opens each app in its own task on the phone
 pnpm cli qa lint                         # check the matrix against the operations, actions and keys a run can see
 pnpm cli qa coverage                     # each line of the owner's QA list, its cases and their latest local and device results
@@ -189,9 +189,19 @@ pnpm cli qa surface                      # hold the matrix against surface.json,
 
 The matrix is `packages/cli/src/commands/qa/matrix/*.json`, one file per area. A case names a prompt,
 the view it starts on, the case it follows (`after`) and what must hold: views, operations, actions,
-the card, the reply and the state. A chain that creates something ends in the case that deletes it,
-so a run leaves the phone as it found it. `qa device` never approves a card, so on the phone a chain
-stops at its first reviewed step. `packages/cli/src/commands/qa/surface.json` lists every button,
+the card, the reply and the state. Use `qa run` for a simulated phone. Each conversation starts
+with fresh fixtures. Some cases require a live provider and are skipped locally.
+
+`qa device` can change real data, including in prerequisite turns. Choose a dedicated test phone
+and test accounts. Check the selected cases and their prerequisites before running them. The runner
+does not approve review cards. It stops for a pending review or a nonempty composer, and only
+clears its own unchanged withheld prompt. It attempts to restore selected phone settings. A
+creation may have no matching delete, and a later delete may require an owner's approval.
+Review `attempts`, `sideEffects` and `settings` in `report.json` after each run. A missing turn record
+leaves its effects unknown. When reusing `--out` for the same device, `results` retains the latest
+score for each selected case. The attempt and effect lists cover the latest run.
+
+`packages/cli/src/commands/qa/surface.json` lists every button,
 field, flow, state, question and CRUD operation of each area, with the cases and journeys that walk
 it. `qa surface` prints what has no case, the CRUD operations no case covers and the creates no
 delete follows, and fails on a name that points at nothing or a case that no capability claims.

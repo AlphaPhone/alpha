@@ -22,6 +22,8 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -154,7 +157,7 @@ private const val DOT_SEP = " \u00b7 "
 private const val BREADCRUMB_CHEVRON = "\u203a"
 
 @Immutable
-private data class FilesPalette(
+internal data class FilesPalette(
     val isDark: Boolean,
     val background: Color,
     val foreground: Color,
@@ -171,7 +174,7 @@ private data class FilesPalette(
 )
 
 @Composable
-private fun rememberFilesPalette(): FilesPalette {
+internal fun rememberFilesPalette(): FilesPalette {
     val isDark = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
     val scheme = MaterialTheme.colorScheme
     return remember(isDark, scheme) {
@@ -1834,7 +1837,7 @@ private fun FilesEmptyState(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RenderFilesDialogs(
+internal fun RenderFilesDialogs(
     palette: FilesPalette,
     uiState: FilesUiState,
     onCloseInfo: () -> Unit,
@@ -2497,8 +2500,9 @@ private fun QuickPreviewScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FilesCardDialog(
+internal fun FilesCardDialog(
     palette: FilesPalette,
     title: String,
     message: String? = null,
@@ -2517,7 +2521,7 @@ private fun FilesCardDialog(
             color = palette.popover,
             border = BorderStroke(1.dp, palette.border),
             shadowElevation = 16.dp,
-            modifier = Modifier.fileTarget(
+            modifier = Modifier.imePadding().fileTarget(
                 if (draft != null) title else confirmLabel,
                 draft?.group ?: FilesControlGroup.OWNER,
             ).fillMaxWidth(),
@@ -2525,6 +2529,7 @@ private fun FilesCardDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(24.dp),
             ) {
                 Text(
@@ -2550,14 +2555,16 @@ private fun FilesCardDialog(
                     content()
                 }
                 Spacer(modifier = Modifier.height(20.dp))
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     TextButton(
                         onClick = onDismiss,
-                        modifier = (draft?.let { Modifier.fileTarget(cancelLabel, it.group) } ?: Modifier).height(44.dp),
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = (draft?.let { Modifier.fileTarget(cancelLabel, it.group) } ?: Modifier)
+                            .heightIn(min = 48.dp),
                     ) {
                         Text(
                             text = cancelLabel,
@@ -2565,11 +2572,10 @@ private fun FilesCardDialog(
                             fontSize = 15.sp,
                         )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = onConfirm,
                         enabled = confirmEnabled,
-                        shape = CircleShape,
+                        shape = RoundedCornerShape(24.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (destructive) palette.destructive else AlphaBlueFill,
                             contentColor = AlphaBlueOnFill,
@@ -2577,7 +2583,7 @@ private fun FilesCardDialog(
                             disabledContentColor = AlphaBlueOnFill.copy(alpha = 0.7f),
                         ),
                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
-                        modifier = Modifier.height(44.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Text(
                             text = confirmLabel,

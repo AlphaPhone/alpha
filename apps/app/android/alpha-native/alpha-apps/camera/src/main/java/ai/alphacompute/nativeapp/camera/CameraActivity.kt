@@ -387,6 +387,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         failPendingAgentCapture(AlphaAgentOpenContract.FAIL_NOT_READY)
         visit = null
         isActivityResumed = false
+        cameraController.orientation.observe(false)
         latestMediaJob?.cancel()
         if (!store.uiState.value.launchMode.isSecure) {
             store.updateLatestMedia(null)
@@ -550,6 +551,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
             this,
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
+        cameraController.orientation.observe(isActivityResumed && hasCamera)
         if (!hasCamera || (!hasAudio && store.uiState.value.hasAudioPermission)) cameraController.interruptVideoRecording()
         store.updatePermissions(
             hasCamera = hasCamera,

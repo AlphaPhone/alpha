@@ -25,6 +25,8 @@ export interface PageTab extends PageControl {
  * conversation or dialog with an Approve, Decline, Not now or Choose control. A sheet or alert without one is not a card.
  */
 export interface PageCard {
+  readonly proposal: string;
+  readonly messageId: string;
   readonly kind: "review" | "email-review";
   readonly label: string;
   readonly text: string;
@@ -45,6 +47,7 @@ export interface PageState {
   readonly matchedDraft?: string;
   readonly draftFocused?: boolean;
   readonly withheld?: boolean;
+  readonly draftContext: boolean;
   readonly detent: string;
   readonly field: (PageControl & { readonly value: string; readonly focused: boolean }) | undefined;
   readonly submit: PageControl | undefined;
@@ -72,10 +75,6 @@ export interface PageState {
 export interface Page {
   /** The page as it is now; the turn is the one `prompt` began after the messages `known`. */
   readonly look: (prompt: string, known: readonly string[], draft?: QaCase["draft"]) => Promise<PageState>;
-  /** Selects everything in the focused Ask Alpha field, so that one Delete empties it. */
-  readonly selectField: () => Promise<void>;
-  /** Types `text` into the focused field as the keyboard would commit it. */
-  readonly insertText: (text: string) => Promise<void>;
   /** The smallest control outside Ask Alpha whose text holds `words`, ignoring case. */
   readonly locate: (words: string) => Promise<PageControl | undefined>;
   /** The value of `expression` evaluated in the page, awaited when it is a promise. */
@@ -89,7 +88,17 @@ export interface Page {
   readonly close: () => Promise<void>;
 }
 
-const LOOK = String.raw`(prompt, known, draft) => {
+type PromptAction = "insert" | "clear" | "submit" | {
+  readonly messageId: string;
+  readonly card: PageCard;
+  readonly control: CardControl;
+};
+
+export async function actOnPrompt(page: Pick<Page, "evaluate">, prompt: string, known: readonly string[], action: PromptAction): Promise<boolean> {
+  return (await page.evaluate(`(${LOOK})(${JSON.stringify(prompt)}, ${JSON.stringify(known)}, null, ${JSON.stringify(action)})`)) === true;
+}
+
+const LOOK = String.raw`(prompt, known, draft, action) => {
   const seen = (el) => {
     if (!el || el.closest("[inert],[hidden]")) return false;
     const r = el.getBoundingClientRect();
@@ -102,6 +111,7 @@ const LOOK = String.raw`(prompt, known, draft) => {
   const field = [...document.querySelectorAll('section[aria-label="Ask Alpha"] textarea[data-alpha-composer]')].find((el) => seen(el) && !el.disabled && !el.closest("[data-alpha-messages-composer]"));
   const submit = field && [...field.parentElement.querySelectorAll(':scope > button[aria-label="Send"]')].find((el) => seen(el) && !el.disabled
     && !["data-alpha-review-send", "data-alpha-bar-send", "data-alpha-draft-send"].some((attribute) => el.hasAttribute(attribute)));
+  const draftContext = Boolean(sheet?.querySelector('[role="group"][aria-label="Attached"],button[aria-label="Remove quote"],button[aria-label="Stop editing"]'));
   const privacy = field?.parentElement?.parentElement?.querySelector(':scope > [data-alpha-unavailable="sensitive"]');
   const withheld = Boolean(privacy && !privacy.closest('[hidden],[inert],[aria-hidden="true"]')
     && [...field.parentElement.querySelectorAll(':scope > button[aria-label="Send"]:disabled')].some(seen) && !submit);
@@ -110,7 +120,7 @@ const LOOK = String.raw`(prompt, known, draft) => {
   const rows = log ? [...log.querySelectorAll("[data-alpha-message-id]")] : [];
   const plain = (said) => said.trim().replace(/\s+/g, " ");
   const mine = rows.findLast((row) => row.querySelector('[aria-label="You"]') && plain(row.innerText) === plain(prompt) && !known.includes(row.dataset.alphaMessageId));
-  const after = (el) => !log || !log.contains(el) || (mine !== undefined && Boolean(mine.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
+  const after = (el) => !prompt || typeof action === "string" || !log || !log.contains(el) || (mine !== undefined && Boolean(mine.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
   const reviews = '[data-alpha-review],[data-alpha-email-review]';
   const decides = /^(approve|decline|not now|choose)\b/i;
   const declines = /^(decline|not now|cancel|dismiss|discard|close|no thanks)\b/i;
@@ -118,13 +128,49 @@ const LOOK = String.raw`(prompt, known, draft) => {
   const asks = (el) => el.matches(reviews) || buttons(el).some((button) => decides.test(name(button))) || [...el.querySelectorAll('[role="group"][aria-label]')].some((group) => seen(group) && decides.test(group.getAttribute("aria-label")));
   const candidates = [...document.querySelectorAll(reviews + ',[role="dialog"],[role="alertdialog"]'), ...rows.filter((row) => !row.querySelector('[aria-label="You"]'))]
     .filter((el) => seen(el) && !(field && el.contains(field)) && !(sheet && el.contains(sheet)) && after(el) && asks(el));
-  const cards = candidates.filter((el) => !candidates.some((other) => other !== el && el.contains(other))).map((el) => ({
+  const surfaces = [...new Set(candidates)].filter((el) => !candidates.some((other) => other !== el && el.contains(other)) && buttons(el).length > 0);
+  const cards = surfaces.map((el) => ({
+    proposal: el.getAttribute("data-alpha-review") || el.getAttribute("data-alpha-review-version") || "",
+    messageId: el.closest("[data-alpha-message-id]")?.dataset.alphaMessageId || "",
     kind: el.hasAttribute("data-alpha-email-review") ? "email-review" : "review",
     label: el.getAttribute("aria-label") || el.innerText.trim().split("\n")[0].trim(),
     text: el.innerText.trim().slice(0, 800),
     controls: buttons(el).map((button) => ({ ...control(button), sends: button.hasAttribute("data-alpha-review-send") || !declines.test(name(button)),
-      chooses: !button.hasAttribute("data-alpha-review-send") && Boolean(button.closest('[role="group"][aria-label^="Choose"]')) })),
-  })).filter((card) => card.controls.length > 0);
+      chooses: !button.hasAttribute("data-alpha-review-send") && Boolean(log?.contains(button) && button.closest('[role="group"][aria-label="Choose a phone number"]')) })),
+  }));
+  const busy = Boolean(document.querySelector('button[aria-label="Stop reply"]'));
+  const messageIds = rows.map((row) => row.dataset.alphaMessageId);
+  if (action) {
+    if (!document.hasFocus() || busy || draftContext) return false;
+    const activate = (button) => {
+      if (!button || button.closest('[aria-disabled="true"],[aria-hidden="true"],[data-alpha-review-send]')) return false;
+      const box = button.getBoundingClientRect();
+      if (!button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))) return false;
+      button.click();
+      return true;
+    };
+    if (typeof action === "string") {
+      if (!field || field.readOnly || !prompt || cards.length || JSON.stringify(messageIds) !== JSON.stringify(known)) return false;
+      if (action === "insert") return field === document.activeElement && field.value === "" && document.execCommand("insertText", false, prompt);
+      if (field.value !== prompt) return false;
+      if (action === "submit") return !withheld && activate(submit);
+      if (!withheld || field !== document.activeElement) return false;
+      field.select();
+      return field === document.activeElement && field.value === prompt && document.execCommand("delete");
+    }
+    if (!mine || !action.messageId || mine.dataset.alphaMessageId !== action.messageId ||
+        mine !== rows.findLast((row) => row.querySelector('[aria-label="You"]'))) return false;
+    if (!action.card.messageId && !action.card.proposal) return false;
+    const matching = cards.filter((card) => card.messageId === action.card.messageId && card.proposal === action.card.proposal &&
+      card.kind === action.card.kind && card.label === action.card.label && card.text === action.card.text);
+    if (matching.length !== 1) return false;
+    const card = matching[0];
+    const buttonsNow = card.controls.filter((c) => c.label === action.control.label && c.chooses === action.control.chooses && c.sends === action.control.sends);
+    if (buttonsNow.length !== 1 || (!buttonsNow[0].chooses && buttonsNow[0].sends)) return false;
+    const root = surfaces[cards.indexOf(card)];
+    const button = buttons(root)[card.controls.indexOf(buttonsNow[0])];
+    return activate(button);
+  }
   const outside = (el) => seen(el) && !(sheet && sheet.contains(el));
   const all = (selector) => [...document.querySelectorAll(selector)].filter(outside);
   const inputs = draft && !withheld ? all(draft.selector).filter((input) => !input.closest('[aria-hidden="true"]')) : [];
@@ -157,13 +203,12 @@ const LOOK = String.raw`(prompt, known, draft) => {
     ...marked,
   ])].filter((one) => one && one !== view).slice(0, 40);
   return {
-    view, shown, citySearch, withheld, matched, draftFocused: matched && document.activeElement === input,
+    view, shown, citySearch, withheld, draftContext, matched, draftFocused: matched && document.activeElement === input,
     detent: sheet ? sheet.dataset.alphaDetent || "" : "",
     field: field ? { ...control(field), value: field.value, focused: document.activeElement === field } : null,
     submit: submit ? control(submit) : null,
     opener: opener ? control(opener) : null,
-    busy: Boolean(document.querySelector('button[aria-label="Stop reply"]')),
-    messageIds: rows.map((row) => row.dataset.alphaMessageId),
+    busy, messageIds,
     turn: mine ? { messageId: mine.dataset.alphaMessageId, replies: rows.slice(rows.indexOf(mine) + 1).filter((row) => !row.querySelector('[aria-label="You"]')).map((row) => row.innerText.trim()) } : null,
     cards,
     minimize: (() => { const button = first('button[aria-label="Minimize chat"]'); return button ? control(button) : null; })(),
@@ -208,8 +253,10 @@ function controlOf(value: unknown): PageControl | undefined {
 }
 
 function cardOf(value: unknown): PageCard {
-  const { kind, label, text: body, controls } = record(value);
+  const { kind, label, text: body, controls, proposal, messageId } = record(value);
   return {
+    proposal: text(proposal),
+    messageId: text(messageId),
     kind: kind === "email-review" ? kind : "review",
     label: text(label),
     text: text(body),
@@ -229,6 +276,7 @@ function stateOf(value: unknown, draft?: QaCase["draft"]): PageState {
     shown: texts(seen.shown),
     ...(draft && seen.matched === true ? { matchedDraft: draft.label, draftFocused: seen.draftFocused === true } : {}),
     ...(typeof seen.citySearch === "string" ? { citySearch: seen.citySearch } : {}),
+    draftContext: seen.draftContext === true,
     withheld: seen.withheld === true,
     detent: text(seen.detent),
     field: field ? { ...field, value: text(record(seen.field).value), focused: record(seen.field).focused === true } : undefined,
@@ -258,16 +306,27 @@ function isAlphaPage(url: string): boolean {
 }
 
 /** Opens Alpha's page on the phone through the debugging socket its WebView offers on a userdebug build. */
-export async function openPage(adb: Adb): Promise<Page> {
+export async function openPage(adb: Pick<Adb, "host" | "shell" | "serial">): Promise<Page> {
   const pid = (await adb.shell(`pidof ${ALPHA_PACKAGE}`)).trim().split(/\s+/)[0] ?? "";
   if (!/^\d+$/.test(pid)) throw new Error(`${ALPHA_PACKAGE} is not running on ${adb.serial}.`);
   const port = count(Number((await adb.host(["forward", "tcp:0", `localabstract:webview_devtools_remote_${pid}`])).trim()));
   if (port === 0) throw new Error("adb did not forward the WebView debugging socket; it needs a userdebug build or a debuggable app.");
-  const targets: unknown = await (await fetch(`http://127.0.0.1:${String(port)}/json`)).json();
+  const release = () => adb.host(["forward", "--remove", `tcp:${String(port)}`]).catch(() => undefined);
+  try {
+    return await connectPage(port, release);
+  } catch (error) {
+    await release();
+    throw error;
+  }
+}
+
+async function connectPage(port: number, release: () => Promise<unknown>): Promise<Page> {
+  const targets: unknown = await (await fetch(`http://127.0.0.1:${String(port)}/json`, { signal: AbortSignal.timeout(5000) })).json();
   const address = list(targets).map(record).filter((target) => target.type === "page" && isAlphaPage(text(target.url))).map((target) => text(target.webSocketDebuggerUrl)).find((url) => url !== "");
   if (address === undefined) throw new Error("Alpha's WebView lists no page to inspect.");
   const socket = new WebSocket(address);
   await new Promise<void>((resolve, reject) => {
+    socket.addEventListener("close", () => reject(new Error("The WebView closed before opening.")), { once: true });
     socket.addEventListener("open", () => resolve(), { once: true });
     socket.addEventListener("error", () => reject(new Error("The WebView debugging socket refused the connection.")), { once: true });
   });
@@ -307,12 +366,6 @@ export async function openPage(adb: Adb): Promise<Page> {
   };
   return {
     look: async (prompt, known, draft) => stateOf(await evaluate(`(${LOOK})(${JSON.stringify(prompt)}, ${JSON.stringify(known)}, ${JSON.stringify(draft ?? null)})`), draft),
-    selectField: async () => {
-      await evaluate(`document.querySelector('section[aria-label="Ask Alpha"] textarea[data-alpha-composer]')?.select()`);
-    },
-    insertText: async (typed) => {
-      await call("Input.insertText", { text: typed });
-    },
     locate: async (words) => controlOf(await evaluate(`(${LOCATE})(${JSON.stringify(words)})`)),
     evaluate,
     bind: async (name, onCall) => {
@@ -332,7 +385,7 @@ export async function openPage(adb: Adb): Promise<Page> {
     },
     close: async () => {
       socket.close();
-      await adb.host(["forward", "--remove", `tcp:${String(port)}`]).catch(() => undefined);
+      await release();
     },
   };
 }

@@ -70,6 +70,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -314,10 +316,31 @@ fun CountBadgePill(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+fun Modifier.chatMessageActions(show: (() -> Unit)?): Modifier {
+    if (show == null) return this
+    val haptic = LocalHapticFeedback.current
+    return semantics {
+        onClick(label = "Show message actions") {
+            show()
+            true
+        }
+    }.combinedClickable(
+        onClick = {},
+        onLongClickLabel = "Show message actions",
+        onLongClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            show()
+        },
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
 fun ChatMessageBubble(
     body: String,
     fromMe: Boolean,
     timeLabel: String,
+    onOpen: () -> Unit,
     modifier: Modifier = Modifier,
     senderName: String? = null,
     metaSuffix: String? = null,
@@ -345,7 +368,15 @@ fun ChatMessageBubble(
     }
 
     Column(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().combinedClickable(
+            onClickLabel = "Return to conversation",
+            onClick = onOpen,
+            onLongClickLabel = "Copy message",
+            onLongClick = if (body.isBlank()) null else ({
+                ChatClipboardHelper.copyText(context, "Message", body)
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            }),
+        ),
         horizontalAlignment = if (fromMe) Alignment.End else Alignment.Start,
     ) {
         if (!fromMe && !senderName.isNullOrBlank() && !groupedWithPrev) {
@@ -371,14 +402,7 @@ fun ChatMessageBubble(
             border = null,
             modifier = Modifier
                 .widthIn(max = 304.dp)
-                .clip(shape)
-                .combinedClickable(
-                    onClick = {},
-                    onLongClick = {
-                        ChatClipboardHelper.copyText(context, "Message", body)
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    },
-                ),
+                .clip(shape),
         ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                 if (body.isNotBlank() || footerContent == null) {

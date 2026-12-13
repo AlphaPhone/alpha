@@ -141,6 +141,8 @@ class ChatKitTest {
             "Verification code 482 910",
             "Your verification code is A1B2C3",
             "Verification code 48-29-10",
+            "Use promo code 2026 for 20% off. Code 482-910",
+            "Verification code: 482910. Your tracking code is 2026.",
             "sgnl://link\u200Bdevice?uuid=example",
             "Your recovery phrase is private",
             "Use OTP １２３４５６",
@@ -194,6 +196,11 @@ class ChatKitTest {
         assertEquals(2, sentTurns.size)
         assertEquals("out", sentTurns[0].stringOrNull("direction"))
         assertEquals("in", sentTurns[1].stringOrNull("direction"))
+
+        for (message in listOf("Use promo code 2026 for 20% off", "Your tracking code is 482910")) {
+            val reply = client.requestReplyDraft("Alex", listOf(ReplyDraftTurn("in", 1700000001000L, message)))
+            assertEquals(ReplyDraftResult.Drafted("Sounds good, see you at 7."), reply)
+        }
 
         val err = client.get("/api/fail")
         assertTrue(err is AgentHttpResult.HttpError)

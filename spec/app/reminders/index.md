@@ -290,6 +290,8 @@ reopening the editor. Closing returns to the overview without a write.
 Only the owner saves, edits an existing list or uses a list menu.
 Screen readers identify the selected list color and icon by name in
 separate groups.
+With large type, list dialogs keep their action labels readable and
+allow scrolling to both choices when deleting a list with reminders.
 
 In the standalone Reminders app, Ask Alpha can press the current list
 editor's close button while no save is underway. This dismisses the
@@ -375,6 +377,8 @@ which presets are selected and the checked state of each reminder and
 subtask. Pressing a checkbox toggles only its own item without opening
 the editor. In Priority, Repeat, Alert and List, each choice keeps its name
 when selected and reports its selection independently of the check mark.
+A long list name leaves its field label visible. Back and forward arrows
+follow the reading direction, and Save and Delete fit the owner's text size.
 
 ### Creating, updating and moving a reminder validates its list, due time and recurrence and sends one write at a time
 

@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.camera
 
+import ai.alphacompute.nativeapp.common.ui.ChatAttachmentImages
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ContentResolver
@@ -9,13 +10,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
 import android.os.Process
 import android.provider.MediaStore
 import android.util.Size
+import android.view.Display
+import android.view.OrientationEventListener
+import android.view.Surface
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
@@ -24,6 +28,7 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.core.TorchState
+import androidx.camera.core.UseCase
 import androidx.camera.core.ZoomState
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -175,10 +180,49 @@ internal class CameraRecording(
     }
 }
 
+// spec/app/camera/index.md, "A photo is taken in Photo mode over a ready preview, one shutter at a time"
+internal class CaptureOrientation(private val context: Context) {
+    private var listener: OrientationEventListener? = null
+    private var rotation: Int? = null
+
+    fun observe(enabled: Boolean) {
+        if (!enabled) {
+            val previous = listener
+            listener = null
+            rotation = null
+            previous?.disable()
+            return
+        }
+        if (listener != null) return
+        val next = object : OrientationEventListener(context) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (listener === this && orientation in 0..359) {
+                    rotation = UseCase.snapToSurfaceRotation(orientation)
+                }
+            }
+        }
+        if (next.canDetectOrientation()) {
+            listener = next
+            next.enable()
+        }
+    }
+
+    private fun target(display: Display?): Int = rotation ?: display?.rotation ?: Surface.ROTATION_0
+
+    fun atShutter(capture: ImageCapture, display: Display?) {
+        capture.targetRotation = target(display)
+    }
+
+    fun atStart(capture: VideoCapture<*>, display: Display?) {
+        capture.targetRotation = target(display)
+    }
+}
+
 class CameraXController(
     private val context: Context,
     private val scope: CoroutineScope,
 ) {
+    internal val orientation = CaptureOrientation(context)
     private val mainExecutor: Executor = ContextCompat.getMainExecutor(context)
     private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "AlphaCameraQrAnalysis").apply { isDaemon = true }
@@ -407,6 +451,7 @@ class CameraXController(
             onError("Camera is not ready for document scanning")
             return
         }
+        orientation.atShutter(capture, activePreviewView?.display)
         destinationFile.parentFile?.mkdirs()
         val options = ImageCapture.OutputFileOptions.Builder(destinationFile).build()
         capture.takePicture(
@@ -446,6 +491,7 @@ class CameraXController(
             return
         }
 
+        orientation.atShutter(capture, activePreviewView?.display)
         if (externalOutputUri != null) {
             val stream = runCatching { context.contentResolver.openOutputStream(externalOutputUri) }.getOrNull()
             if (stream == null) {
@@ -567,6 +613,7 @@ class CameraXController(
         )
         activeRecording = attempt
         try {
+            orientation.atStart(capture, activePreviewView?.display)
             val destination = externalPfd
             val pending = if (destination != null) {
                 val fdOptions = FileDescriptorOutputOptions.Builder(destination).apply {
@@ -647,6 +694,7 @@ class CameraXController(
     }
 
     fun release() {
+        orientation.observe(false)
         clearZoomObserver()
         activeRecording?.retire()
         runCatching { unbindOwnedUseCases() }
@@ -680,22 +728,19 @@ class CameraXController(
         FlashMode.ON -> ImageCapture.FLASH_MODE_ON
         FlashMode.OFF -> ImageCapture.FLASH_MODE_OFF
     }
+}
 
-    private fun decodeSmallThumbnail(context: Context, uri: Uri): Bitmap? {
-        val resolver = context.contentResolver
-        runCatching { resolver.loadThumbnail(uri, Size(512, 512), null) }.getOrNull()?.let { return it }
-        return runCatching {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
-            val options = BitmapFactory.Options().apply {
-                inSampleSize = 1
-                while (maxDim / inSampleSize > 512) inSampleSize *= 2
-            }
-            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
-        }.getOrNull()
-    }
+// spec/app/camera/index.md, "A photo is taken in Photo mode over a ready preview, one shutter at a time"
+internal fun decodeSmallThumbnail(context: Context, uri: Uri): Bitmap? {
+    val resolver = context.contentResolver
+    runCatching { resolver.loadThumbnail(uri, Size(512, 512), null) }.getOrNull()?.let { return it }
+    return runCatching {
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
+            val (width, height) = ChatAttachmentImages.targetDimensions(info.size.width, info.size.height, 512)
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.setTargetSize(width, height)
+        }
+    }.getOrNull()
 }
 
 data class LoadedLatestThumbnail(

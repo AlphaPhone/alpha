@@ -248,7 +248,9 @@ Access granted, here or in Settings while Alpha was away, starts the
 preview. Access taken away retires it at once. A photo the owner is taking
 is dropped without a banner. The agent's request fails because access was
 denied or, if its shutter already fired, is uncertain and keeps no photo. A
-recording under way is stopped and finished first.
+recording under way is interrupted and checked before reporting a save.
+This includes a recording still opening when access was lost, even if
+access comes back before the phone answers.
 
 ```quint
 pure def retiring(now: int, out: List[Effect], c: Camera): Done =
@@ -256,8 +258,9 @@ pure def retiring(now: int, out: List[Effect], c: Camera): Done =
     ...c, shot: 0, shotFor: 0, focus: 0, writing: 0, confirmed: 0, torch: extinguished(c.torch),
     agent: if (c.agent.stage == G::Shooting) G::lost(c.agent, Phone) else c.agent,
   }
-  if (c.film.stage == F::Running) emit(out.append(StopRecording), { ...released, film: F::stop(c.film, now) })
-  else if (recording(c)) emit(out, released)
+  if (recording(c)) emit(
+    if (c.film.stage == F::Running) out.append(StopRecording) else out,
+    { ...released, film: F::interrupted(c.film, now) })
   else if (c.phase == Ready) emit(out.append(StopPreview({ ticket: c.preview })), { ...released, phase: Off, preview: c.preview + 1 })
   else emit(out, { ...released, phase: Off, preview: c.preview + 1 })
 
@@ -676,6 +679,14 @@ pure def sometimesZoomed(s: Camera): bool = ready(s) and s.zoom > oneTime and s.
 
 ### A photo is taken in Photo mode over a ready preview, one shutter at a time
 
+In standalone Camera, both lenses use the phone's orientation when the
+shutter fires, after any countdown, even when the controls stay in portrait.
+A photo requested by another app or by Alpha follows the same rule. An
+inline thumbnail returned to the caller shows the photo upright.
+Camera reads orientation only while resumed with camera access. When the
+phone lies flat it keeps the last clear reading from this visit, falling
+back to the display rotation until it has one.
+
 ```quint
 pure def canShutter(s: Camera, by: Actor): bool = by == Owner and ready(s) and s.mode == Photo and free(s)
 
@@ -761,7 +772,7 @@ pure def canRecordingStarted(s: Camera, by: Actor): bool = by == Phone and F::ca
 
 pure def recordingStarted(s: Camera, ok: bool, now: int, by: Actor): Done =
   val begun = F::started(s.film, ok, now)
-  val held = if (begun.stage == F::Running and not(holds(s))) F::stop(begun, now) else begun
+  val held = if (begun.stage == F::Running and not(holds(s))) F::interrupted(begun, now) else begun
   filming(held, now, s)
 
 pure def canTick(s: Camera, now: int, by: Actor): bool = by == Phone and F::canTick(s.film, now)
