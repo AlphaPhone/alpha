@@ -1865,6 +1865,11 @@ public final class AlphaHeadlessViewOpenHandlerTest {
     }
 
     @Test public void telegramSavedMessagesPromptUpgradesPreparedTelegramViewAndRejectsSpoofingOrUnrelatedPrompts() throws Exception {
+        String prompt = "Open my Saved Messages chat in Telegram";
+        assertTrue(AlphaHeadlessViewOpenHandler.isTelegramSavedMessagesOpenPrompt(prompt));
+        assertTrue(AlphaHeadlessViewOpenHandler.isTelegramSavedMessagesOpenPrompt("open my Telegram Saved Messages chat"));
+        assertFalse(AlphaHeadlessViewOpenHandler.isTelegramSavedMessagesOpenPrompt(prompt + " and send hello"));
+        assertFalse(AlphaHeadlessViewOpenHandler.isTelegramSavedMessagesOpenPrompt("Search for my Saved Messages chat in Telegram"));
         assertTrue(AlphaHeadlessViewOpenHandler.isTelegramSavedMessagesOpenPrompt("open my Telegram Saved Messages"));
         assertTrue(AlphaHeadlessViewOpenHandler.isTelegramSavedMessagesOpenPrompt("Please show my saved messages in Telegram!"));
         assertTrue(AlphaHeadlessViewOpenHandler.isTelegramSavedMessagesOpenPrompt("Can you go to saved messages on Telegram?"));
@@ -1910,7 +1915,7 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             telegramTurn,
             clientId,
             "turn-tg-saved",
-            "open my Telegram Saved Messages"
+            prompt
         );
         assertNotNull(savedView);
         assertTrue(savedView.isTelegramSavedMessages());
@@ -1958,7 +1963,7 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         assertEquals(List.of("alpha://telegram/"), plainExec.agentOpenUris);
 
         AlphaHeadlessViewOpenHandler.SseViewScanner scanner =
-            new AlphaHeadlessViewOpenHandler.SseViewScanner(clientId, "open my Telegram Saved Messages");
+            new AlphaHeadlessViewOpenHandler.SseViewScanner(clientId, prompt);
         String sseEvent = "data: " + new JSONObject().put("type", "done").put("actionResults", telegramTurn) + "\n\n";
         AlphaHeadlessViewOpenHandler.PreparedView scanned =
             scanner.acceptChunk(sseEvent.getBytes(StandardCharsets.UTF_8));
