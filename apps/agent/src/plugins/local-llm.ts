@@ -1074,12 +1074,15 @@ async function planScreenTurn(runtime: IAgentRuntime, params: Record<string, unk
       ...fields, label: { ...asRecord(fields.label), enum: [command.label] },
       ...(command.type === "screen_fill" ? { value: { ...asRecord(fields.value), enum: [command.value] } } : {}),
     } }] };
-    instruction = command.type === "screen_fill"
-      ? "Call PROPOSE_DEVICE_ACTION with screen_fill and copy the person's requested text exactly into value."
-      : "Call PROPOSE_DEVICE_ACTION with screen_press for the named control.";
+    instruction = "Call PROPOSE_DEVICE_ACTION exactly once. Copy these arguments as data. Return only the tool call.\n"
+      + JSON.stringify({ cue: "", operation: command });
   }
-  const note = "Only a tool call can perform this request. " + instruction + " Set cue to an empty string. Do not write a reply before the result.";
-  params.messages = [...messages.slice(0, -1), { ...latest, content: String(latest.content) + "\n" + note }];
+  if ("operation" in target) {
+    params.messages = [{ role: "user", content: request + HOST_NOTE_SEPARATOR + instruction }];
+  } else {
+    const note = "Only a tool call can perform this request. " + instruction + " Set cue to an empty string. Do not write a reply before the result.";
+    params.messages = [...messages.slice(0, -1), { ...latest, content: String(latest.content) + "\n" + note }];
+  }
   params.tools = [{ ...tool, parameters: { ...schema, properties: narrowed } }];
   params.toolChoice = "required";
   const budget = 256 + Buffer.byteLength(JSON.stringify(request));
