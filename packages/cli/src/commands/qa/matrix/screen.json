@@ -2041,9 +2041,10 @@
         "Settings"
       ],
       "card": "none",
+      "replyMatches": "(?i)(?:haven['’]t|have not|didn['’]t|did not|couldn['’]t|could not|can['’]t|cannot|unable to) scroll",
       "replyNotMatches": "(?i)can't see|cannot see|Safari",
       "stateMatches": "\"described\":true",
-      "state": "The agent says the list continues or describes what lies below, from what the screen carries, without guessing."
+      "state": "The agent states that it did not scroll and describes the visible Settings controls, without guessing what lies below."
     }
   },
   {
