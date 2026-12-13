@@ -56,6 +56,41 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+// spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
+internal class ClockAlertTarget(private val address: AlertAddress, intent: Intent) {
+    private val kind = intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_KIND)
+    private val at = intent.getLongExtra(ClockAlertContract.EXTRA_OCCURRENCE, 0L)
+    private val shortcut = !intent.hasExtra(ClockAlertContract.EXTRA_ALERT_KIND) &&
+        !intent.hasExtra(ClockAlertContract.EXTRA_OCCURRENCE)
+
+    suspend fun canSwitch(application: Application, current: () -> Boolean): Boolean {
+        if (!shortcut && (at <= 0L || RingingAlert.Kind.entries.none { it.name == kind })) return false
+        val valid = withContext(ClockAlarmForegroundService.storageReads) {
+            if (!current()) return@withContext false
+            AlphaClockDatabase(application, address.ownerScope).use { db ->
+                val disk = SqliteClockPersistence(db)
+                val target = RingingAlert.Occurrence(address.itemId, at)
+                when {
+                    shortcut -> disk.loadAlarms().any { it.id == address.itemId && it.enabled }
+                    kind == RingingAlert.Kind.TIMER.name -> disk.loadTimers().any(target::matchesTimer)
+                    else -> disk.loadAlarms().any {
+                        it.enabled && target.matchesAlarm(it) && !it.timedOutAt(System.currentTimeMillis())
+                    }
+                }
+            }
+        }
+        return valid && current()
+    }
+
+    fun open(store: ClockStore): Boolean {
+        if (!shortcut) return store.openRingingAlert(address.itemId, kind, at)
+        if (store.uiState.value.alarms.none { it.id == address.itemId && it.enabled }) return false
+        store.selectTab(ClockTab.ALARMS)
+        return true
+    }
+}
 
 internal class ClockTask(application: Application) : AndroidViewModel(application) {
     val probe = AndroidBinderBrokerProbe(application)
@@ -64,7 +99,7 @@ internal class ClockTask(application: Application) : AndroidViewModel(applicatio
     inner class Storage(val source: AlertSession?) {
         private val scope = CoroutineScope(viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[Job]))
         private val database = AlphaClockDatabase(getApplication<Application>(), source?.ownerScope)
-        val scheduler = AndroidClockAlertScheduler(getApplication<Application>(), source?.ownerScope)
+        private val scheduler = AndroidClockAlertScheduler(getApplication<Application>(), source?.ownerScope)
         val ringtoneKey = Any()
         val isCurrent get() = scope.isActive && (source == null || source === probe.alertSession.value)
         val store = ClockStore(
@@ -75,6 +110,13 @@ internal class ClockTask(application: Application) : AndroidViewModel(applicatio
             agentClient = source?.resident?.let { ClockAgentClient(probe.forSession(it)) },
             onSyncEvent = ::push,
         )
+
+        fun audioRequest(alert: RingingAlert) = alert.audioRequest(source?.ownerScope)
+
+        // spec/app/clock/index.md, "Muting silences alert audio while keeping the alert visible"
+        fun mute(shown: RingingAlert) {
+            if (isCurrent && store.isCurrentRing(shown)) ClockRingerController.mute(audioRequest(shown).identity)
+        }
 
         private fun push(event: ClockSyncEvent) {
             if (source?.resident != null && isCurrent) scope.launch { store.pushSyncEvent(event) }
@@ -104,14 +146,34 @@ internal class ClockTask(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun select(source: AlertSession?) {
+    fun select(source: AlertSession?) = select(source) { true }
+
+    private fun select(source: AlertSession?, accept: (ClockStore) -> Boolean) {
         if (source != null && source !== probe.alertSession.value) return
         val old = current.value
-        if (old.source === source) return
-        old.close()
+        if (old.source === source) {
+            accept(old.store)
+            return
+        }
         val next = Storage(source)
-        current.value = next
+        try {
+            if (!next.isCurrent || !accept(next.store) || !next.isCurrent) return
+            current.value = next
+            old.close()
+        } finally {
+            if (next !== current.value) next.close()
+        }
         next.sync()
+    }
+
+    // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
+    suspend fun openAlert(origin: Storage, source: AlertSession?, address: AlertAddress, intent: Intent) {
+        fun currentTarget() = current.value === origin && origin.isCurrent && source?.ownerScope == address.ownerScope &&
+            (source == null || source === probe.alertSession.value)
+        if (!currentTarget()) return
+        val target = ClockAlertTarget(address, intent)
+        if (origin.source !== source && !target.canSwitch(getApplication(), ::currentTarget)) return
+        select(source, target::open)
     }
 
     fun beginRingtone(origin: ClockStore, visit: Long): Boolean {
@@ -216,18 +278,15 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
             val storage by task.storage.collectAsState()
             val available by brokerProbe.alertSession.collectAsState()
             if (storage.isCurrent && (storage.source == null || storage.source == available)) {
-                key(storage) { AlertScreen(storage.store, storage.source, available, storage.scheduler) }
+                key(storage) { AlertScreen(storage, available) }
             }
         }
     }
 
     @Composable
-    private fun AlertScreen(
-        store: ClockStore,
-        source: AlertSession?,
-        available: AlertSession?,
-        scheduler: AndroidClockAlertScheduler,
-    ) {
+    private fun AlertScreen(storage: ClockTask.Storage, available: AlertSession?) {
+        val store = storage.store
+        val source = storage.source
         val activeTheme = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
         AlphaAppTheme(themeMode = activeTheme) {
             val uiState = store.uiState.collectAsState().value
@@ -244,35 +303,21 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                 }
             }
 
-            LaunchedEffect(uiState.ringingAlert, uiState.selectedTimer, isActivityResumed) {
-                val alert = uiState.ringingAlert
-                setShowWhenLocked(alert != null)
-                setTurnScreenOn(alert != null)
-                if (alert == null) {
+            val shown = uiState.ringingAlert
+            val request = remember(shown) { shown?.let(storage::audioRequest) }
+            val muted by ClockRingerController.mutedAlert.collectAsState()
+            val ringMuted = request != null && request.identity == muted
+            LaunchedEffect(request, ringMuted, uiState.selectedTimer, isActivityResumed) {
+                setShowWhenLocked(request != null)
+                setTurnScreenOn(request != null)
+                if (request == null || shown == null || ringMuted || !isActivityResumed || !storage.isCurrent ||
+                    ClockAlarmForegroundService.isRingingAlert(request.identity) || !store.isCurrentRing(shown)
+                ) {
                     ringer.stop()
-                } else if (ClockAlarmForegroundService.isRingingAlert(scheduler.wireId(alert.id), alert)) {
-                    ringer.stop()
-                } else if (isActivityResumed) {
-                    val startedService = ClockAlarmForegroundService.startRinging(
-                        applicationContext,
-                        ClockAlarmAudioRequest(
-                            id = scheduler.wireId(alert.id),
-                            kind = alert.kind,
-                            occurrenceMs = alert.occurrenceMs,
-                            title = if (source == null) alert.title else "Alpha alert",
-                            subtitle = alert.subtitle,
-                            ringtoneUri = alert.ringtoneUri,
-                            vibrate = alert.vibrate,
-                        ),
-                    )
-                    if (startedService) {
-                        ringer.stop()
-                    } else {
-                        ringer.syncRinging(alert)
-                    }
-                } else {
-                    ringer.stop()
+                    return@LaunchedEffect
                 }
+                if (ClockAlarmForegroundService.startRinging(applicationContext, request, selected = true)) ringer.stop()
+                else ringer.syncRinging(request.toRingingAlert())
             }
 
             LaunchedEffect(
@@ -345,6 +390,8 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                     onFinishSnooze = store::finishSnooze,
                     onCloseAlarmDraft = { store.closeAlarmDraft(it) },
                     onSaveAlarmDraft = { store.saveAlarmDraft(it) },
+                    ringMuted = ringMuted,
+                    onMuteRinging = { if (isActivityResumed && shown != null) storage.mute(shown) },
                     onDismissRinging = { respondToRing(snooze = false) },
                     onSnoozeRinging = { respondToRing(snooze = true) },
                     onOpenTimerCreator = { store.openTimerCreator() },
@@ -540,12 +587,15 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
         openJob?.cancel()
         val agentOpen = intent.action == AlphaAgentOpenContract.ACTION_AGENT_OPEN
         val address = AlertAddress.parse(intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_ID))
+        val origin = task.storage.value
         if (agentOpen || address?.ownerScope != null) {
             openJob = lifecycleScope.launch {
+                var verifiedSource: AlertSession? = null
+                var target: AlertSession? = null
                 brokerProbe.openScopedAlert(
                     intent,
                     address,
-                    openStorage = { source -> if (!agentOpen) task.select(source) },
+                    openStorage = { verifiedSource = it },
                     agentRoute = { verified ->
                         ClockAgentOpenHandler.apply(store, verified) {
                             val source = brokerProbe.alertSession.value
@@ -554,34 +604,18 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                             store.takeIf { activeSource === source && task.storage.value.isCurrent }
                         }
                     },
-                    openItem = {
-                        if (activeSource?.ownerScope == address?.ownerScope && task.storage.value.isCurrent) {
-                            openAlert(intent, it)
-                        }
-                    },
+                    openItem = { target = verifiedSource },
                 )
+                if (address != null) target?.let { task.openAlert(origin, it, address, intent) }
             }
             return
         }
         if (address != null) {
-            task.select(null)
-            openAlert(intent, address.itemId)
+            openJob = lifecycleScope.launch { task.openAlert(origin, null, address, intent) }
         } else if (intent.action != Intent.ACTION_MAIN) {
             val parsed = parseClockIntent(intent) ?: return
             task.select(null)
             if (store.applyParsedIntent(parsed)) finish()
-        }
-    }
-
-    private fun openAlert(intent: Intent, alertId: String?) {
-        if (!alertId.isNullOrBlank()) {
-            val kind = intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_KIND)
-            if (kind != null || intent.hasExtra(ClockAlertContract.EXTRA_OCCURRENCE)) {
-                store.openRingingAlert(alertId, kind, intent.getLongExtra(ClockAlertContract.EXTRA_OCCURRENCE, 0L))
-            } else if (store.uiState.value.alarms.any { it.id == alertId && it.enabled }) {
-                store.selectTab(ClockTab.ALARMS)
-            }
-            return
         }
     }
 
