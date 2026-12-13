@@ -126,6 +126,17 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
         refreshRemote()
     }
 
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    private val availabilityPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { Unit }
+
+    private fun requestAvailabilityRead(permission: String) {
+        try {
+            availabilityPermission.launch(permission)
+        } catch (_: RuntimeException) {
+            android.widget.Toast.makeText(this, "Calendar access is unavailable.", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
@@ -498,6 +509,11 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
             val initial = store.uiState.value
             agentOpen = lifecycleScope.launch {
                 try {
+                    val visit = if (verified.uri == AlphaCalendarAvailability.URI) {
+                        withTimeoutOrNull(CalendarStore.COLD_OPEN_BROKER_WAIT_MS) {
+                            foregroundVisit.first { it != null }
+                        }
+                    } else null
                     val session = withTimeoutOrNull(CalendarStore.COLD_OPEN_BROKER_WAIT_MS) {
                         snapshotFlow { isActivityResumed }.first { it }
                         task.agentProbe.ownerSession.first { it != null }
@@ -511,11 +527,12 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                     task.setSession(session)
                     if (verified.uri == AlphaCalendarAvailability.URI) {
                         val window = AlphaCalendarAvailability.parse(verified.payload)
-                        val visit = withTimeoutOrNull(CalendarStore.COLD_OPEN_BROKER_WAIT_MS) {
-                            foregroundVisit.first { it != null }
-                        }
                         val zone = ZoneId.systemDefault()
+                        fun canRead() = checkSelfPermission(Manifest.permission.READ_CALENDAR) ==
+                            android.content.pm.PackageManager.PERMISSION_GRANTED
+                        val readable = canRead()
                         fun current() = visit != null && foregroundVisit.value === visit && isActivityResumed &&
+                            !isFinishing && !isDestroyed && readable == canRead() &&
                             task.isCurrent() && task.agentProbe.ownerSession.value === session &&
                             verified.admissionCurrent(30_000L) && AlphaCrossAppIntents.isUnlocked(this@CalendarActivity) &&
                             store.uiState.value.navigationRevision == initial.navigationRevision &&
@@ -526,7 +543,10 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
                             return@launch
                         }
-                        val review = AvailabilityReview(window, CalendarAvailabilitySource(this@CalendarActivity), ::current)
+                        val review = AvailabilityReview(
+                            window, CalendarAvailabilitySource(this@CalendarActivity), ::current,
+                            requestRead = if (readable) null else ::requestAvailabilityRead,
+                        )
                         availability = review
                         contextPublisher.clear()
                         currentScreen()
@@ -536,7 +556,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                         }
                         try {
                             val answer = review.awaitAnswer()
-                            if (availability === review && current() && window.checkedAnswer(answer) != null) {
+                            if (readable && availability === review && current() && window.checkedAnswer(answer) != null) {
                                 verified.reply(true, answer)
                             } else {
                                 verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)

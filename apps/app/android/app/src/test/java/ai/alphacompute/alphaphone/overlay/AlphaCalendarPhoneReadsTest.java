@@ -8,16 +8,19 @@ import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.overlay.AlphaHeadlessDeviceActionClient.CalendarAccess;
 import ai.alphacompute.alphaphone.overlay.AlphaHeadlessDeviceActionClient.PhoneCalendar;
+import ai.eliza.os.agent.AgentChannel;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
 import android.provider.CalendarContract;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -37,9 +40,20 @@ public final class AlphaCalendarPhoneReadsTest {
     private boolean retire;
     private int queries;
     private PhoneCalendar calendar;
+    private AgentChannel.Response answer;
+    private Uri requested;
+    private boolean retireDuringFeed;
 
     @Before public void setup() {
-        calendar = new PhoneCalendar(RuntimeEnvironment.getApplication().getContentResolver(), () -> permission);
+        calendar = new PhoneCalendar(RuntimeEnvironment.getApplication().getContentResolver(), () -> permission,
+            (method, path, body, headers) -> {
+                assertEquals("GET", method);
+                assertNull(body);
+                assertTrue(headers.isEmpty());
+                requested = Uri.parse(path);
+                if (retireDuringFeed) permission = CalendarAccess.UNAVAILABLE;
+                return CompletableFuture.completedFuture(answer);
+            });
         ShadowContentResolver.registerProviderInternal(CalendarContract.AUTHORITY, new ContentProvider() {
             @Override public boolean onCreate() { return true; }
             @Override public Cursor query(Uri uri, String[] projection, String where, String[] args, String sort) {
@@ -79,6 +93,78 @@ public final class AlphaCalendarPhoneReadsTest {
         assertEquals("2026-03-09T07:00:00.000Z", day.events().get(1).endIso());
     }
 
+    private static AgentChannel.Response feed(int status, String json) {
+        return new AgentChannel.Response(status, json.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String window(String state, String events) {
+        return """
+            {"calendarId":"all","state":"%s","timeMin":"2026-03-08T08:00:00.000Z",
+             "timeMax":"2026-03-09T07:00:00.000Z","events":[%s]}
+            """.formatted(state, events);
+    }
+
+    private static final String CALL = """
+        {"id":"g1","provider":"google","title":"Standup","startAt":"2026-03-08T03:00:00-07:00",
+         "endAt":"2026-03-08T03:30:00-07:00","isAllDay":false,"description":"Private notes",
+         "location":"Private address","attendees":[{"email":"private@example.test"}]}
+        """;
+
+    @Test public void exactDayFeedMergesByTimeAndProjectsOnlyTitlesAndTimesAcrossDst() {
+        row(1, READ, "2026-03-08T09:00:00Z", "2026-03-08T09:30:00Z", 0, "Phone");
+        answer = feed(200, window("complete", CALL + """
+            ,{"title":"Sunday","startAt":"2026-03-08T00:00:00Z","endAt":"2026-03-09T00:00:00Z","isAllDay":true}
+            ,{"title":"Tomorrow","startAt":"2026-03-09","endAt":"2026-03-10","isAllDay":true}
+            ,{"title":"Ended","startAt":"2026-03-08T06:00:00Z","endAt":"2026-03-08T08:00:00Z","isAllDay":false}
+            """));
+        var day = calendar.day("2026-03-08", 1, PACIFIC);
+        assertEquals("/api/lifeops/calendar/feed", requested.getPath());
+        assertEquals("America/Los_Angeles", requested.getQueryParameter("timeZone"));
+        assertEquals("2026-03-08T08:00:00.000Z", requested.getQueryParameter("timeMin"));
+        assertEquals("2026-03-09T07:00:00.000Z", requested.getQueryParameter("timeMax"));
+        assertTrue(day.complete());
+        assertEquals(List.of("Sunday", "Phone", "Standup"), day.events().stream().map(event -> event.title()).toList());
+        assertEquals("2026-03-08T08:00:00.000Z", day.events().get(0).startIso());
+        assertEquals("2026-03-09T07:00:00.000Z", day.events().get(0).endIso());
+        assertTrue(day.events().get(0).allDay());
+        assertEquals("2026-03-08T10:00:00.000Z", day.events().get(2).startIso());
+        assertFalse(day.toString().contains("Private"));
+        assertFalse(day.toString().contains("example.test"));
+    }
+
+    @Test public void onlyAnExactFeedOrExplicitNoAccountCanCompleteThePhoneDay() {
+        row(1, READ, "2026-03-08T12:00:00Z", "2026-03-08T12:30:00Z", 0, "Phone");
+        answer = feed(200, window("partial", CALL));
+        var partial = calendar.day("2026-03-08", 1, PACIFIC);
+        assertFalse(partial.complete());
+        assertEquals(2, partial.events().size());
+        for (var failed : List.of(
+            feed(200, window("complete", CALL).replace("08:00:00.000Z", "08:00:01.000Z")),
+            feed(200, window("complete", CALL + ",{}")), feed(200, window("unavailable", "")),
+            feed(409, "{\"code\":\"CALENDAR_UNAVAILABLE\"}"), feed(503, "{}")
+        )) {
+            answer = failed;
+            var day = calendar.day("2026-03-08", 1, PACIFIC);
+            assertFalse(day.complete());
+            assertEquals(List.of("Phone"), day.events().stream().map(event -> event.title()).toList());
+        }
+        answer = feed(409, "{\"code\":\"CALENDAR_NO_ACCOUNT\",\"error\":\"No calendar account is active.\"}");
+        assertTrue(calendar.day("2026-03-08", 1, PACIFIC).complete());
+        for (int i = 0; i < 2_000; i++) row(0, READ, "2026-03-08T14:00:00Z", "2026-03-08T15:00:00Z", 0, "Hidden");
+        assertFalse(calendar.day("2026-03-08", 1, PACIFIC).complete());
+    }
+
+    @Test public void earlierConnectedEventWinsTheCombinedLimitAndVisitLossDiscardsBothSources() {
+        for (int i = 0; i < 200; i++) row(1, READ, "2026-03-08T14:00:00Z", "2026-03-08T15:00:00Z", 0, "Phone");
+        answer = feed(200, window("complete", CALL));
+        var day = calendar.day("2026-03-08", 1, PACIFIC);
+        assertFalse(day.complete());
+        assertEquals(200, day.events().size());
+        assertEquals("Standup", day.events().get(0).title());
+        retireDuringFeed = true;
+        assertNull(calendar.day("2026-03-08", 1, PACIFIC));
+    }
+
     @Test public void nextOrdersCivilMidnightButRetainsUtcAllDayDates() {
         row(1, READ, "2026-03-09T00:00:00Z", "2026-03-10T00:00:00Z", 1, "Monday");
         row(1, READ, "2026-03-09T05:00:00Z", "2026-03-09T06:00:00Z", 0, "Later");
@@ -94,6 +180,7 @@ public final class AlphaCalendarPhoneReadsTest {
         var morning = calendar.next(Instant.parse("2026-03-09T08:00:00Z"), PACIFIC);
         assertEquals("ongoing", morning.event().timing());
         assertTrue(morning.event().allDay());
+        assertNull(requested);
     }
 
     @Test public void permissionAndVisitLossNeverBecomeAnEmptySchedule() {
@@ -115,6 +202,7 @@ public final class AlphaCalendarPhoneReadsTest {
         permission = CalendarAccess.AVAILABLE;
         assertFalse(calendar.next(now, PACIFIC).available());
         assertEquals(2, queries);
+        assertNull(requested);
     }
 
     @Test public void nextRefusesPartialAndMalformedReadsButCanConfirmNone() {
