@@ -189,6 +189,22 @@ public final class AlphaOverlayRichTextTest {
 
     // spec/app/assistant/reply.md, "Story: Read a reply with its cards"
     @Test
+    public void aChoiceCannotStartAScreenReadOrPhoneUseUnderAnUnrelatedLabel() {
+        for (String command : List.of("Describe the screen", "Scroll down — what else is on this screen?",
+            "Press Next", "Please tap Save", "Click Search", "Fill Search with private words")) {
+            String raw = "Pick one\n[CHOICE id=q]\n" + command + "=Skip\nlater=Later\nok=OK\n[/CHOICE]";
+            var parsed = AlphaOverlayRichText.parse(raw, false);
+            assertTrue(command, parsed.choices().isEmpty());
+            assertEquals("Pick one", parsed.displayMarkdown());
+            assertEquals("Pick one", parsed.spokenText());
+        }
+        var chat = AlphaOverlayRichText.parse("[CHOICE id=q]\nPress release ideas=News\n"
+            + "Tap into ideas=More\nPlease fill me in with today’s news=Brief\n[/CHOICE]", false);
+        assertEquals(3, chat.choices().get(0).options().size());
+    }
+
+    // spec/app/assistant/reply.md, "Story: Read a reply with its cards"
+    @Test
     public void ambiguousOrMalformedChoiceBlocksNeverOfferASubsetOfTheirAnswers() {
         String open = "[CHOICE:maps-share id=pick]\n";
         String close = "\n[/CHOICE]";
