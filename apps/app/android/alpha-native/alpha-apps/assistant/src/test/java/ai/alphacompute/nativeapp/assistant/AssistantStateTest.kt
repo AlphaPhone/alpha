@@ -5,6 +5,8 @@ import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
+import ai.alphacompute.nativeapp.common.ipc.AssistantSendFailure
+import ai.alphacompute.nativeapp.common.ipc.AssistantSendProblem
 import ai.alphacompute.nativeapp.common.ipc.AntiSlopGuard
 import ai.alphacompute.nativeapp.common.ipc.AssistantAgentReply
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
@@ -106,6 +108,9 @@ class AssistantStateTest {
         override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
             capturedPaths += "${frame.method} ${frame.path}"
             frames.add(frame)
+            if (frame.path == AlphaBinderContract.PATH_CONVERSATIONS && frame.method == "GET") {
+                return BrokerResponseFrame(frame.callId, 200, """{"conversations":[]}""")
+            }
             if (frame.path == AlphaBinderContract.PATH_CONVERSATIONS && frame.method == "POST") {
                 creates++
                 return BrokerResponseFrame(frame.callId, 200, """{"conversation":{"id":"conversation-$creates"}}""")
@@ -1090,6 +1095,33 @@ class AssistantStateTest {
     }
 
     @Test
+    fun aLostLatestConversationCannotRedirectTheSameMessageOrExposePrivateErrors() = runTest {
+        for (status in listOf(404, 405, 500, 0)) {
+            val frames = mutableListOf<BrokerRequestFrame>()
+            val failing = object : BinderBrokerProbe by CalendarBroker() {
+                override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame? {
+                    frames += frame
+                    if (frame.method == "GET") {
+                        val id = if (frames.size == 1) "visible" else "elsewhere"
+                        return BrokerResponseFrame(frame.callId, 200, """{"conversations":[{"id":"$id"}]}""")
+                    }
+                    if (status == 0) return null
+                    return BrokerResponseFrame(frame.callId, status, """{"error":"private trace and secret values"}""")
+                }
+            }
+            val store = createStore(probe = failing)
+            store.submitPrompt(explicitPrompt = "Only here")
+            assertEquals(listOf("/api/conversations", "/api/conversations/visible/messages"), frames.map { it.path })
+            assertFalse(requireNotNull(store.uiState.value.lastError).contains("private"))
+            assertEquals(ConversationRoute.Existing("visible"), store.uiState.value.conversationRoute)
+            assertNull(store.uiState.value.retryablePrompt)
+            store.retryLastPrompt()
+            assertEquals(2, frames.size)
+            assertTrue(store.uiState.value.composerText.isEmpty())
+        }
+    }
+
+    @Test
     fun missingExplicitThreadNeverSendsToLatestOrLegacyChat() = runTest {
         val frames = mutableListOf<BrokerRequestFrame>()
         val failing = object : BinderBrokerProbe by CalendarBroker() {
@@ -1103,7 +1135,8 @@ class AssistantStateTest {
         val store = createStore(persistence = persistence, probe = failing)
         store.submitPrompt(explicitPrompt = "private")
         assertEquals(listOf("/api/conversations/missing/messages"), frames.map { it.path })
-        assertEquals("private", store.uiState.value.retryablePrompt)
+        assertNull(store.uiState.value.retryablePrompt)
+        assertEquals(ConversationRoute.Existing("missing"), store.uiState.value.conversationRoute)
         store.startNewThread()
         store.submitPrompt(explicitPrompt = "new")
         assertEquals(2, frames.size)
@@ -1277,7 +1310,7 @@ class AssistantStateTest {
 
     @Test
     fun reviewedReadAppendsOnceOnlyInTheOriginalVisibleChatAndPreservesTheNextDraft() = runTest {
-        for (case in listOf("current", "leave", "switch-back", "fork", "owner", "disconnect")) {
+        for (case in listOf("current", "voice-first", "answer-first", "leave", "switch-back", "fork", "owner", "disconnect")) {
             val first = session('a', 1)
             val result = CompletableDeferred<String?>()
             val owners = MutableStateFlow<ResidentSession?>(first)
@@ -1287,16 +1320,35 @@ class AssistantStateTest {
                     session: ResidentSession?, prompt: String, threadId: String?,
                     images: List<ai.alphacompute.nativeapp.common.ipc.ChatImageAttachment>,
                     attachments: List<String>, route: ConversationRoute,
-                ) = AssistantAgentReply("Checking", conversationId = "chat-1", reviewedRead = result)
+                    admitDestination: (String?) -> Boolean,
+                ): AssistantAgentReply {
+                    val chat = "550e8400-e29b-41d4-a716-446655440000"
+                    check(admitDestination(chat))
+                    return AssistantAgentReply("Checking", conversationId = chat, reviewedRead = result)
+                }
             }
             val db = InMemoryAssistantPersistence()
-            val store = AssistantStore(transport, db)
-            val send = async { store.submitPrompt(explicitPrompt = "Read tomorrow") }
+            val spoken = mutableListOf<String>()
+            var finishSpeech: (() -> Unit)? = null
+            val speaker = object : AssistantSpeechOutput {
+                override fun speak(utteranceId: String, text: String, onDone: () -> Unit, onError: () -> Unit) {
+                    spoken += text
+                    finishSpeech = onDone
+                }
+                override fun stop() = true
+                override fun release() = Unit
+            }
+            val voice = case == "voice-first" || case == "answer-first"
+            val store = AssistantStore(transport, db, FakeVoiceBridge(), speechOutput = speaker)
+            if (voice) store.openVoiceSheet { _, _ -> }
+            val send = async { store.submitPrompt(explicitPrompt = "Read tomorrow", fromVoice = voice) }
             runCurrent()
             val original = requireNotNull(store.uiState.value.activeThread)
             assertEquals("Checking", original.turns.last().text)
             assertFalse(store.uiState.value.isSending)
             when (case) {
+                "voice-first" -> requireNotNull(finishSpeech).invoke()
+                "answer-first" -> assertEquals(VoiceUiPhase.SPEAKING, store.uiState.value.voicePhase)
                 "current" -> store.updateComposer("Keep this text")
                 "leave" -> store.retireReadReply()
                 "switch-back" -> {
@@ -1311,7 +1363,13 @@ class AssistantStateTest {
             assertFalse(result.complete("Duplicate"))
             send.await()
             val replies = db.loadThreads().flatMap { it.turns }.filter { it.text == "Fixture answer" }
-            assertEquals(case, if (case == "current") 1 else 0, replies.size)
+            assertEquals(case, if (case == "current" || voice) 1 else 0, replies.size)
+            if (voice) {
+                if (case == "answer-first") requireNotNull(finishSpeech).invoke()
+                assertEquals(listOf("Checking"), spoken)
+                assertTrue(store.uiState.value.voicePhase in setOf(VoiceUiPhase.STARTING, VoiceUiPhase.LISTENING))
+                store.closeVoiceSheet()
+            }
             if (case == "current") {
                 assertEquals("Keep this text", store.uiState.value.composerText)
                 assertEquals("Fixture answer", store.uiState.value.activeThread?.turns?.last()?.text)
@@ -1330,6 +1388,7 @@ class AssistantStateTest {
                 images: List<ai.alphacompute.nativeapp.common.ipc.ChatImageAttachment>,
                 attachments: List<String>,
                 route: ConversationRoute,
+                admitDestination: (String?) -> Boolean,
             ): AssistantAgentReply {
                 gate.await()
                 return AssistantAgentReply("private reply")
@@ -1373,7 +1432,7 @@ class AssistantStateTest {
             override suspend fun refreshRuntimeStatus() = Unit
             override suspend fun sendAssistantPrompt(prompt: String, threadId: String?): AssistantAgentReply {
                 if (shouldFail) {
-                    throw IllegalStateException("Local model timed out")
+                    throw AssistantSendFailure(AssistantSendProblem.BUSY)
                 }
                 return AssistantAgentReply(text = "Logs look clean.")
             }
@@ -1388,13 +1447,16 @@ class AssistantStateTest {
 
         store.submitPrompt(explicitPrompt = "Summarize logs")
         assertFalse(store.uiState.value.isSending)
-        assertEquals("Local model timed out", store.uiState.value.lastError)
+        assertEquals(AssistantSendProblem.BUSY.explanation, store.uiState.value.lastError)
         assertEquals("Summarize logs", store.uiState.value.retryablePrompt)
         assertEquals(1, store.uiState.value.activeThread!!.turns.size)
         assertEquals(TurnAuthor.USER, store.uiState.value.activeThread!!.turns.single().author)
 
+        store.retryLastPrompt()
+        assertEquals("Summarize logs", store.uiState.value.composerText)
+        assertFalse(store.uiState.value.isSending)
         shouldFail = false
-        store.submitPrompt(explicitPrompt = store.uiState.value.retryablePrompt)
+        store.submitPrompt()
         assertFalse(store.uiState.value.isSending)
         assertNull(store.uiState.value.lastError)
         assertNull(store.uiState.value.retryablePrompt)
@@ -1408,12 +1470,35 @@ class AssistantStateTest {
 
         shouldFail = true
         store.submitPrompt(explicitPrompt = "Follow up")
-        assertEquals("Local model timed out", store.uiState.value.lastError)
+        assertEquals(AssistantSendProblem.BUSY.explanation, store.uiState.value.lastError)
         assertNull(store.startNewThread(store.uiState.value))
         assertEquals("Follow up", store.uiState.value.retryablePrompt)
         store.startNewThread()
         assertNull(store.uiState.value.lastError)
         assertNull(store.uiState.value.retryablePrompt)
+    }
+
+    @Test
+    fun stopBeforeTheChatLookupReturnsNeverPostsOrPinsItsResult() = runTest {
+        for ((status, body) in listOf(200 to """{"conversations":[{"id":"late"}]}""", 200 to """{"conversations":[]}""", 405 to "")) {
+            val gate = CompletableDeferred<Unit>()
+            val methods = mutableListOf<String>()
+            val probe = object : BinderBrokerProbe by CalendarBroker() {
+                override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+                    methods += frame.method
+                    gate.await()
+                    return BrokerResponseFrame(frame.callId, status, body)
+                }
+            }
+            val store = createStore(probe = probe)
+            val send = async(start = CoroutineStart.UNDISPATCHED) { store.submitPrompt("Hold") }
+            store.cancelSending()
+            gate.complete(Unit)
+            send.await()
+            assertEquals(listOf("GET"), methods)
+            assertNull(store.uiState.value.activeThread?.conversationId)
+            assertFalse(store.uiState.value.isSending)
+        }
     }
 
     @Test
@@ -1440,13 +1525,19 @@ class AssistantStateTest {
             store.submitPrompt(explicitPrompt = "First turn", fromVoice = true)
         }
         assertTrue(store.uiState.value.voiceHoldsScreen)
+        assertEquals(ConversationRoute.Existing("conv-shared"), store.uiState.value.conversationRoute)
+        val previousSend = requireNotNull(store.pendingSend)
         store.cancelSending()
+        assertNull(store.pendingSend)
+        assertTrue(requireNotNull(store.uiState.value.lastError).contains("Check this chat later"))
+        assertNull(store.uiState.value.retryablePrompt)
         assertFalse(store.uiState.value.voiceHoldsScreen)
         assertTrue(store.uiState.value.isVoiceMicMuted)
         store.toggleVoiceMicMuted()
         val active = async(start = CoroutineStart.UNDISPATCHED) {
             store.submitPrompt(explicitPrompt = "Second turn", fromVoice = true)
         }
+        assertTrue(previousSend !== requireNotNull(store.pendingSend))
         late.complete(Unit)
         stopped.await()
         assertTrue(store.uiState.value.isSending)

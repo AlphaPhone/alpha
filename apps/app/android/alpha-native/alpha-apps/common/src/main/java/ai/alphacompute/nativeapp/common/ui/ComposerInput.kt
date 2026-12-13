@@ -16,8 +16,8 @@ internal fun TextFieldValue.displaying(text: String): TextFieldValue =
 class ComposerInput internal constructor(val value: TextFieldValue, val change: (TextFieldValue) -> Unit)
 
 @Composable
-fun rememberComposerInput(text: String, onChange: (String) -> Unit): ComposerInput {
-    var edited by remember { mutableStateOf(TextFieldValue()) }
+fun rememberComposerInput(text: String, onChange: (String) -> Unit, visit: Any?): ComposerInput {
+    var edited by remember(visit) { mutableStateOf(TextFieldValue()) }
     val visible = edited.displaying(text)
     SideEffect { edited = visible }
     return ComposerInput(visible) { next ->
