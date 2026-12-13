@@ -1111,12 +1111,12 @@ const lowerAlarm = (duration: string, vibrate: boolean, silent = false): Matches
   && (silent ? has("Silent") && has("Select sound") : has("Default alarm") && has("Mute alarm sound"));
 const snoozePicker: Matches = ({ has, selected, fields }) => has("Close snooze duration") && !has("Cancel")
   && !has("Vibrate") && fields.length === 0 && ["5m", "10m", "15m", "20m", "30m"].every((label) => selected(label) === (label === "10m"));
-const folderList: Matches = ({ has, fields, visibleRows }) => fields.length === 0 && has("AlphaRows5594")
+const folderList: Matches = ({ has, fields, visibleRows }) => fields.length === 0 && has("AlphaRows5594") && has("Internal storage")
   && has("Parent folder") && has("Files options") && !has("Empty folder")
   && visibleRows.every((position, index) => position >= 1 && position <= 65 && position - index === visibleRows[0]);
 function offeredFolders(ui: LiveWindow): readonly number[] {
   const maxControls = 16;
-  const browseControls = 2;
+  const browseControls = 3;
   return ui.visibleRows.slice(0, maxControls - browseControls);
 }
 const firstFolders: Matches = (ui) => folderList(ui) && ui.overlapsFolder && ui.visibleRows[0] === 1;
@@ -1131,7 +1131,7 @@ function readFolders(prompt: string, ready: Matches) {
       prompt,
       after: (ui) => ready(ui) && ui.visibleRows.join() === before.visibleRows.join(),
       reply: new RegExp("^Files\\s+Visible controls include "
-        + "(?:Files options, Parent folder|Parent folder, Files options), " + folders + "\\.$", "u"),
+        + "(?:Files options, Parent folder|Parent folder, Files options), Internal storage, " + folders + "\\.$", "u"),
     };
   };
 }
@@ -1771,6 +1771,21 @@ export const liveJourneys: readonly LiveJourney[] = [
         after: ({ has }) => has("Row 61") && has("Parent folder") && has("Empty folder") && !has("Row 62") },
       { prompt: "Press Parent folder", reply: /^Done\.$/u,
         after: ({ has }) => has("AlphaRows5594") && has("Parent folder") && !has("Empty folder") && (has("Row 01") || has("Row 61")) },
+    ],
+  },
+  {
+    id: "live-files-breadcrumbs", app: "Files",
+    criterion: "Ask Alpha opens a visible ancestor by position and returns to Internal storage without naming either private folder",
+    initial: firstFolders,
+    steps: [
+      { prompt: "Press Open folder in position 1", reply: /^Done\.$/u,
+        after: ({ has }) => has("Internal storage") && has("AlphaRows5594") && has("Row 01") && has("Empty folder") },
+      { prompt: "What controls are visible",
+        reply: /^Files\s+Visible controls include Files options, Parent folder, Internal storage, Open breadcrumb in position 2\.$/u,
+        after: ({ has }) => has("Row 01") && has("Empty folder") },
+      { prompt: "Press Open breadcrumb in position 2", reply: /^Done\.$/u, after: firstFolders },
+      { prompt: "Press Internal storage", reply: /^Done\.$/u,
+        after: ({ has, fields }) => has("All files") && has("Internal storage") && has("Files options") && !has("Row 01") && !fields.length },
     ],
   },
   {

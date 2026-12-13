@@ -908,7 +908,15 @@ Confirming a rename is consequential. In native Files the **Search files**
 button opens a field of the same name. **Filter files** in Files tools
 reaches that field too. Only the open field accepts a fill. **Clear
 filter** empties it, and **Close filter** returns to the listing. These
-controls share no query or result names. The thin Files tools menu can
+controls share no query or result names. In a native folder the visible
+**Internal storage** breadcrumb returns to the root. **Open breadcrumb in
+position N** opens the corresponding ancestor, counting the root as one.
+Only fully visible buttons in the settled trail are offered. The current
+folder has no button. The offer omits folder names and paths. Changing
+the listing or scrolling the button out of view retires it. A press
+clears the filter and succeeds once that ancestor's listing is drawn
+in the same visit.
+The thin Files tools menu can
 open Filter files for the folder or category it shows. The resulting
 form offers the Filter field, Apply filter and Close filter controls. Its offer follows
 the same listing and draft, and carries no query, folder or result names.

@@ -446,7 +446,7 @@ class FilesLogicTest {
 
     private fun FilesStore.screenHandlers(scan: () -> Boolean = { false }) = FilesScreenHandlers(
         selectSection = ::selectSection,
-        openAll = { navigateToDirectory(uiState.value.rootPath) },
+        openDirectory = ::navigateToDirectory,
         openFolder = { navigateToDirectory(requireNotNull(it.path)) },
         browseStorage = ::browseStorage,
         navigateBack = { if (!navigateUp()) returnToHome() },
@@ -534,7 +534,9 @@ class FilesLogicTest {
         val store = FilesStore()
         val handlers = store.screenHandlers()
         val firstFolder = "Open folder in position 1"
+        val ancestor = "Open breadcrumb in position 2"
         val labels = setOf(
+            ancestor, FILES_INTERNAL_LABEL,
             firstFolder, FILES_NEW_FOLDER_LABEL, FILES_FOLDER_NAME_LABEL, FILES_CANCEL_LABEL,
             FILES_SEARCH_LABEL, FILES_CLOSE_FILTER_LABEL, FILES_CLEAR_FILTER_LABEL, FILES_OPTIONS_LABEL,
             FILES_FILTER_LABEL, FILES_PREVIEW_LABEL, FILES_CLOSE_PREVIEW_LABEL, FILES_PREV_PAGE_LABEL,
@@ -599,6 +601,23 @@ class FilesLogicTest {
         assertEquals(true, act(firstFolder))
         assertEquals(projects, store.uiState.value.currentDirectoryPath)
         assertFalse(store.uiState.value.showsFilter)
+        val trail = setOf(FILES_INTERNAL_LABEL, ancestor, "Open breadcrumb in position 3")
+        val drawn = frame(trail)
+        val breadcrumbs = requireNotNull(actions.offer(caller, drawn)).targets
+        assertEquals(listOf(FILES_INTERNAL_LABEL, ancestor), breadcrumbs.map { it.label })
+        assertEquals(false, actions.perform(caller, frame(trail - ancestor), breadcrumbs.last().id, ScreenInput.Press))
+        assertEquals(projects, store.uiState.value.currentDirectoryPath)
+        assertEquals(true, act(FILES_OPTIONS_LABEL))
+        assertEquals(true, act(FILES_FILTER_LABEL))
+        assertEquals(true, act(FILES_SEARCH_LABEL, ScreenInput.Fill("Projects")))
+        assertEquals(true, act(ancestor))
+        assertEquals(documents, store.uiState.value.currentDirectoryPath)
+        assertFalse(store.uiState.value.showsFilter)
+        assertNull(actions.offer(caller, frame(setOf(ancestor))))
+        assertEquals(true, act(FILES_INTERNAL_LABEL))
+        assertEquals(store.uiState.value.rootPath, store.uiState.value.currentDirectoryPath)
+        assertNull(actions.offer(caller, frame(trail)))
+        store.navigateToDirectory(projects)
         assertEquals(true, act(FILES_UP_FOLDER_LABEL))
         assertEquals(true, act(FILES_OPTIONS_LABEL))
         assertEquals(true, act(FILES_NEW_FOLDER_LABEL))

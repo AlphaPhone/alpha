@@ -1564,7 +1564,9 @@ function renderFiles(S, ctx) {
       ${loc.kind === "Folder" ? `<nav class="mw-breadcrumbs" aria-label="Folder path" data-proto-id="files-breadcrumbs">
         ${loc.path.map((seg, i) => `
           ${i > 0 ? `<span aria-hidden="true">›</span>` : ""}
-          <button type="button" class="mw-crumb-btn${i === loc.path.length - 1 ? " current" : ""}" data-act="fl-open-crumb" data-idx="${i}" data-proto-id="fl-crumb-${i}">${esc(seg)}</button>
+          ${i === loc.path.length - 1
+            ? `<span class="mw-crumb-btn current" aria-current="page" data-proto-id="fl-crumb-${i}">${esc(seg)}</span>`
+            : `<button type="button" class="mw-crumb-btn" data-act="fl-open-crumb" data-idx="${i}" data-proto-id="fl-crumb-${i}"${main ? ` data-native-control="${i === 0 ? "Internal storage" : "Open breadcrumb in position " + (i + 1)}"` : ""}>${esc(seg)}</button>`}
         `).join("")}
       </nav>` : ""}
 
@@ -2455,7 +2457,8 @@ P.registerDomain("camera-photos-files", {
     },
     "fl-open-crumb": (S, el) => {
       const idx = Number(el.dataset.idx);
-      if (S.files.location.kind === "Folder") {
+      if (S.files.location.kind === "Folder" && Number.isInteger(idx) && idx >= 0 && idx < S.files.location.path.length - 1) {
+        if (P.nativeSuite) clearFilesFilter(S.files);
         S.files.location = { kind: "Folder", path: S.files.location.path.slice(0, idx + 1) };
       }
     },

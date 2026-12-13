@@ -1085,10 +1085,11 @@ private fun FilesBreadcrumbTrail(
     breadcrumbs: List<BreadcrumbItem>,
     onSelectBreadcrumb: (String) -> Unit,
 ) {
+    val scroll = rememberScrollState()
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
+            .horizontalScroll(scroll)
             .padding(horizontal = 20.dp, vertical = 2.dp)
             .padding(bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1109,6 +1110,7 @@ private fun FilesBreadcrumbTrail(
                     color = palette.muted,
                     fontSize = 13.sp,
                     modifier = Modifier
+                        .fileTarget(breadcrumbLabel(index)) { !scroll.isScrollInProgress }
                         .clip(RoundedCornerShape(6.dp))
                         .clickable { onSelectBreadcrumb(crumb.path) }
                         .padding(horizontal = 2.dp, vertical = 6.dp),

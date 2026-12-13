@@ -2562,14 +2562,24 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNull(AlphaNativeScreen.Offer.parse(files, List.of(nativeAction("files", "files-delete", "button", "Delete")), 7));
         for (String layer : List.of("files-library", "files-filter")) {
             var row = nativeAction("files", layer, "button", "Open folder in position 61");
-            assertNotNull(AlphaNativeScreen.Offer.parse(files, List.of(row), 8));
+            var storage = nativeAction("files", layer, "button", "Internal storage");
+            var crumb = nativeAction("files", layer, "button", "Open breadcrumb in position 2");
+            assertNotNull(AlphaNativeScreen.Offer.parse(files, List.of(row, storage, crumb), 8));
+            crumb.getExtras().putString("path", "private");
+            assertNull(AlphaNativeScreen.Offer.parse(files, List.of(crumb), 8));
+            assertNull(AlphaNativeScreen.Offer.parse(files, List.of(
+                nativeAction("files", layer, "button", "Open breadcrumb in position 1")), 8));
             row.getExtras().putString("path", "private");
             assertNull(AlphaNativeScreen.Offer.parse(files, List.of(row), 8));
             for (String invalid : List.of("0", "01", "1000000000", "private")) {
                 assertNull(AlphaNativeScreen.Offer.parse(files, List.of(
                     nativeAction("files", layer, "button", "Open folder in position " + invalid)), 8));
+                assertNull(AlphaNativeScreen.Offer.parse(files, List.of(
+                    nativeAction("files", layer, "button", "Open breadcrumb in position " + invalid)), 8));
             }
         }
+        assertNull(AlphaNativeScreen.Offer.parse(files, List.of(
+            nativeAction("files", "files-home", "button", "Open breadcrumb in position 2")), 8));
         var draft = "files-folder-draft";
         var field = nativeAction("files", draft, "field", "Folder name");
         var cancel = nativeAction("files", draft, "button", "Cancel");

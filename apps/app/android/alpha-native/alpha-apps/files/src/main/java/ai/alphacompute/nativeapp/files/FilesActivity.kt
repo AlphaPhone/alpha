@@ -84,8 +84,8 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
             store.selectSection(section)
             refreshActiveListing()
         },
-        openAll = {
-            store.navigateToDirectory(store.uiState.value.rootPath)
+        openDirectory = { path ->
+            store.navigateToDirectory(path)
             refreshActiveListing()
         },
         openFolder = ::handleEntryClick,
@@ -217,12 +217,9 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                         previewBitmap = bitmap,
                         thumbnailLoader = thumbnailLoader,
                         onSelectSection = handlers.selectSection,
-                        onOpenAllFiles = handlers.openAll,
+                        onOpenAllFiles = { handlers.openDirectory(uiState.rootPath) },
                         onBrowseStorage = { handlers.browseStorage(it) },
-                        onNavigateBreadcrumb = { path ->
-                            store.navigateToDirectory(path)
-                            refreshActiveListing()
-                        },
+                        onNavigateBreadcrumb = handlers.openDirectory,
                         onNavigateUp = handlers.navigateBack,
                         onOpenFilter = store::openFilter,
                         onCloseFilter = store::closeFilter,

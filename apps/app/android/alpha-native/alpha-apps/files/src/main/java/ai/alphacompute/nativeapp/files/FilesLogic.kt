@@ -350,7 +350,7 @@ object FilesOrganizer {
     fun buildBreadcrumbs(rootPath: String, currentPath: String): List<BreadcrumbItem> {
         val cleanRoot = normalizePath(rootPath)
         val cleanCurrent = normalizePath(currentPath)
-        val crumbs = mutableListOf(BreadcrumbItem(label = "Internal storage", path = cleanRoot))
+        val crumbs = mutableListOf(BreadcrumbItem(label = FILES_INTERNAL_LABEL, path = cleanRoot))
         if (cleanCurrent == cleanRoot || !cleanCurrent.startsWith("$cleanRoot/")) {
             return crumbs
         }

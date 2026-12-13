@@ -38,6 +38,9 @@ internal const val FILES_CANCEL_LABEL = "Cancel"
 private const val FILES_CONTROL_LIMIT = 16
 internal const val FOLDER_PREFIX = "Open folder in position "
 
+internal fun breadcrumbLabel(index: Int): String =
+    if (index == 0) FILES_INTERNAL_LABEL else "Open breadcrumb in position ${index + 1}"
+
 internal fun FileEntry.folderLabel(index: Int): String? =
     if (isDirectory && path != null && index + 1 in screenRowPositions) "$FOLDER_PREFIX${index + 1}" else null
 
@@ -91,7 +94,7 @@ internal suspend fun FilesStore.confirmFilesFrame(
 
 internal class FilesScreenHandlers(
     val selectSection: (FilesSection) -> Unit,
-    val openAll: () -> Unit,
+    val openDirectory: (String) -> Unit,
     val openFolder: (FileEntry) -> Unit,
     val browseStorage: (FilesUiState) -> Boolean,
     val navigateBack: () -> Unit,
@@ -287,7 +290,7 @@ internal fun FilesStore.filesScreenSurface(
             if (state.atHome) {
                 menu(FILES_TOOLS_LABEL, FilesMenu.LIBRARY)
                 for (label in listOf(FILES_ALL_LABEL, FILES_INTERNAL_LABEL)) {
-                    change(label, handlers.openAll) { listingMatches(it.state, FilesSection.BROWSE, state.rootPath) }
+                    change(label, { handlers.openDirectory(state.rootPath) }) { listingMatches(it.state, FilesSection.BROWSE, state.rootPath) }
                 }
                 for (section in FilesSection.entries) {
                     change(section.label, { handlers.selectSection(section) }) {
@@ -309,6 +312,16 @@ internal fun FilesStore.filesScreenSurface(
                     listingMatches(it.state, state.section, state.currentDirectoryPath)
                 }
                 if (state.section == FilesSection.BROWSE) {
+                    val trail = state.breadcrumbs
+                    for (index in 0 until trail.lastIndex) {
+                        if (controls.size >= FILES_CONTROL_LIMIT) break
+                        val ancestor = trail[index]
+                        if (ancestor.label == "." || ancestor.label == "..") break
+                        change(breadcrumbLabel(index), { handlers.openDirectory(ancestor.path) }) {
+                            listingMatches(it.state, FilesSection.BROWSE, ancestor.path) &&
+                                it.state.listing == FilesListing.READY && !it.state.showsFilter
+                        }
+                    }
                     val entries = state.visibleEntries
                     val folders = frame.visible.mapNotNull { label ->
                         val position = label.substringAfter(FOLDER_PREFIX, "").toIntOrNull() ?: return@mapNotNull null
