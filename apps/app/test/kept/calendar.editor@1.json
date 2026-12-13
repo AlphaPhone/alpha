@@ -1,10 +1,10 @@
 {
   "key": "alpha/app/calendar/editor@1",
   "spec": "spec/app/calendar/editor.md",
-  "shape": "60ef3ae2be2af0ac",
+  "shape": "9a795f2aa90bf59d",
   "sealed": {
-    "shape": "60ef3ae2be2af0ac",
-    "state": "24a3d75fa31fff5e"
+    "shape": "9a795f2aa90bf59d",
+    "state": "2dcd2c8eed8ac8c0"
   },
   "state": {
     "issuedDraft": 3,
@@ -40,6 +40,9 @@
     "writing": 0,
     "filed": false,
     "unknownCreate": true,
+    "creationOrigin": {
+      "tag": "NoCreationForm"
+    },
     "separate": false,
     "receipts": {
       "status": "Loaded",
@@ -145,6 +148,9 @@
         "writing": 0,
         "filed": false,
         "unknownCreate": true,
+        "creationOrigin": {
+          "tag": "NoCreationForm"
+        },
         "separate": false,
         "receipts": {
           "status": "Loaded",
@@ -269,6 +275,9 @@
         "writing": 0,
         "filed": false,
         "unknownCreate": true,
+        "creationOrigin": {
+          "tag": "NoCreationForm"
+        },
         "separate": false,
         "receipts": {
           "status": "Loaded",
@@ -278,6 +287,69 @@
           4294967337
         ],
         "unreadable": false
+      }
+    },
+    {
+      "from": "98f69416a2",
+      "until": "68c1671266",
+      "state": {
+        "issuedDraft": 3,
+        "draftId": 3,
+        "parked": [],
+        "owner": 1,
+        "form": "EditEvent",
+        "shown": false,
+        "target": 4294967337,
+        "day": 20000,
+        "revision": 3,
+        "titled": true,
+        "allDay": false,
+        "start": 0,
+        "end": 1,
+        "repeats": false,
+        "scope": "Unchosen",
+        "extras": false,
+        "draft": {
+          "sync": "Edited",
+          "edits": 2,
+          "carried": 0,
+          "base": 3
+        },
+        "kept": true,
+        "banner": "Available",
+        "confirming": "NoConfirm",
+        "write": {
+          "id": 2,
+          "outcome": "Unknown"
+        },
+        "kind": "Create",
+        "writing": 0,
+        "filed": false,
+        "unknownCreate": true,
+        "separate": false,
+        "receipts": {
+          "status": "Loaded",
+          "ticket": 1
+        },
+        "latched": [
+          4294967337
+        ],
+        "unreadable": false
+      },
+      "beside": {
+        "alpha.calendar.owners": [
+          "user-1"
+        ],
+        "alpha.calendar.form.1": {
+          "draftId": 3,
+          "title": "Planning",
+          "place": "Workshop",
+          "notes": "Check dates",
+          "begin": 1728036000000,
+          "end": 1728039600000,
+          "allDay": false,
+          "people": ""
+        }
       }
     }
   ],

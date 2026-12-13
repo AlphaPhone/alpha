@@ -1,12 +1,16 @@
 package ai.alphacompute.nativeapp.files
 
+import android.graphics.Bitmap
+import android.net.Uri
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.colorspace.ColorSpace
 import androidx.compose.ui.graphics.colorspace.ColorSpaces
+import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -16,6 +20,12 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 class FilesThumbnailLoaderTest {
 
@@ -78,10 +88,36 @@ class FilesThumbnailLoaderTest {
 
         assertEquals(4, FilesThumbnailPolicy.computeSampleSize(1200, 900, 128))
         assertEquals(1, FilesThumbnailPolicy.computeSampleSize(100, 100, 128))
+        assertEquals(4, FilesThumbnailPolicy.computeSampleSize(1024, 64, 128))
+        assertEquals(1 shl 22, FilesThumbnailPolicy.computeSampleSize(1, Int.MAX_VALUE, 320))
 
         val (pdfW, pdfH) = FilesThumbnailPolicy.computePdfRenderSize(612, 792, 320)
         assertTrue(pdfW in 1..320)
         assertEquals(320, pdfH)
+    }
+
+    // spec/app/files/index.md, "Without access Files reads nothing, and shows no volumes, no counts, no items, no selection, no results, no confirmation and no Move to sheet"
+    @Test
+    fun clearedLoadCannotRestoreOldPixelsOrRemoveItsReplacement() = runTest {
+        val before = CompletableDeferred<ImageBitmap?>()
+        val after = CompletableDeferred<ImageBitmap?>()
+        var calls = 0
+        val loader = FilesThumbnailLoader { _, _ -> if (++calls == 1) before.await() else after.await() }
+        val item = entry("same", "same.png", "image/png")
+        fun load() = async(start = CoroutineStart.UNDISPATCHED) { loader.load(item, 128) }
+        val first = load()
+        val waiting = load()
+        loader.clear()
+        val replacement = load()
+        before.complete(FakeImageBitmap())
+        assertNull(first.await())
+        assertNull(waiting.await())
+        assertNull(loader.peek(item, 128))
+        val current = FakeImageBitmap()
+        after.complete(current)
+        assertSame(current, replacement.await())
+        assertSame(current, loader.peek(item, 128))
+        assertEquals(2, calls)
     }
 
     @Test
@@ -147,5 +183,37 @@ class FilesThumbnailLoaderTest {
         assertSame(bitmapC, loader.load(entryC, 128))
         assertSame(bitmapA, loader.peek(entryA, 128))
         assertNull(loader.peek(entryB, 128))
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class FilesThumbnailDecoderTest {
+    @Test
+    fun decodesARealPanoramaWithoutSubstitutingItsPathForAnUnavailableUri() = runTest {
+        val context = RuntimeEnvironment.getApplication()
+        val file = File.createTempFile("panorama", ".png", context.cacheDir)
+        try {
+            val image = Bitmap.createBitmap(1024, 64, Bitmap.Config.ARGB_8888)
+            try {
+                file.outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            } finally {
+                image.recycle()
+            }
+            val item = FileEntry("local", file.name, file.absolutePath, null, false, file.length(), file.lastModified(), "image/png")
+            val loader = FilesThumbnailLoader(context)
+            val thumbnail = requireNotNull(loader.load(item, FilesThumbnailPolicy.LIST_THUMBNAIL_PX))
+            assertEquals(256, thumbnail.width)
+            assertEquals(16, thumbnail.height)
+            val uri = Uri.parse("content://unavailable.alpha/path")
+            shadowOf(context.contentResolver).registerInputStreamSupplier(uri) {
+                throw SecurityException("Read access was revoked")
+            }
+            val unavailable = item.copy(id = "remote", uriString = uri.toString())
+            assertNull(loader.load(unavailable, FilesThumbnailPolicy.LIST_THUMBNAIL_PX))
+        } finally {
+            file.delete()
+        }
     }
 }

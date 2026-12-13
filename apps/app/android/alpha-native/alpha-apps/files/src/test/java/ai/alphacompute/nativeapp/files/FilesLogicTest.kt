@@ -23,6 +23,50 @@ import org.junit.Test
 
 class FilesLogicTest {
     @Test
+    fun recreationCarriesThePlaceAndFilterButRereadsRowsAndRetiresOldControls() {
+        val old = FilesUiState(
+            hasAllFilesAccess = true, section = FilesSection.BROWSE, isHomeScreen = false,
+            currentDirectoryPath = "/storage/emulated/0/Projects", entries = sampleEntries,
+            searchQuery = "Orchid", filterOpen = true, recentFiles = sampleEntries,
+            selectedInfoEntry = sampleEntries.first(), deleteTarget = sampleEntries.first(),
+            menu = FilesMenu.LIBRARY, statusMessage = "Private",
+        )
+        val place = requireNotNull(old.browsingPlace())
+        assertEquals(old.currentDirectoryPath, place.currentDirectoryPath)
+        assertEquals(old.section, place.section)
+        assertEquals("Orchid", place.searchQuery)
+        assertTrue(place.showsFilter && place.isLoading)
+        assertTrue(place.entries.isEmpty() && place.recentFiles.isEmpty())
+        assertNull(place.selectedInfoEntry)
+        assertNull(place.deleteTarget)
+        assertNull(place.statusMessage)
+        assertNull(place.menu)
+        val store = FilesStore(place)
+        assertFalse(store.setPermissions(true, emptySet(), reselected = false))
+        assertEquals("Orchid", store.uiState.value.searchQuery)
+        assertTrue(store.setPermissions(false, emptySet(), reselected = false))
+        assertNull(store.uiState.value.browsingPlace())
+        assertEquals("", store.uiState.value.searchQuery)
+        assertNull(store.finishListing(place, Result.success(sampleEntries)))
+        assertTrue(store.uiState.value.entries.isEmpty())
+        assertNull(old.copy(isOpenDocumentMode = true).browsingPlace())
+    }
+
+    @Test
+    fun recreationGivesTheFolderNameAFreshVisitAndDropsItIfAccessChanges() {
+        val store = FilesStore(FilesUiState(hasAllFilesAccess = true))
+        store.openNewFolderFromHome()
+        store.updateFolderName("Orchid")
+        val old = store.uiState.value
+        val place = requireNotNull(old.browsingPlace())
+        assertEquals("Orchid", place.newFolderDraft?.name)
+        assertTrue(place.newFolderDraft?.group !== old.newFolderDraft?.group)
+        val next = FilesStore(place)
+        assertTrue(next.setPermissions(false, setOf(FilesSection.IMAGES), reselected = true))
+        assertNull(next.uiState.value.newFolderDraft)
+    }
+
+    @Test
     fun selectedMediaIsScopedAndReplacingTheSelectionRetiresOldContent() = runTest {
         var cleared = false
         val store = FilesStore(FilesUiState(hasAllFilesAccess = true)) { cleared = true }

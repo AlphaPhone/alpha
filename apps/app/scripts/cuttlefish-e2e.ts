@@ -200,6 +200,7 @@ const APP_DIR = resolve(SCRIPT_DIR, "..");
 const SUITE_REGISTRY_PATH = join(APP_DIR, "android/suite/apps.json");
 
 const CORE_PACKAGE = "ai.alphacompute.alphaphone";
+const NAVIGATION_MODE = "cmd overlay lookup --user current android android:integer/config_navBarInteractionMode";
 const CONTROL_BRIDGE_PACKAGE = "ai.alphacompute.controlbridge";
 const CONTROL_BRIDGE_SERVICE = "ai.alphacompute.control.AlphaControlBridgeService";
 const ACCESSIBILITY_COMPONENT = "ai.alphacompute.alphaphone/ai.alphacompute.control.AlphaAccessibilityService";
@@ -1125,6 +1126,7 @@ export function checkNativeFirstBoot(serial: string, shell: (command: string) =>
   }
   const home = parseResolvedActivityComponent(read("cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME"));
   checks.launcher = home?.startsWith(`${NATIVE_ROLES.HOME}/`) === true;
+  checks.gestureNavigation = read(NAVIGATION_MODE) === "2";
   const secure = (key: string) => read(`settings --user 0 get secure ${key}`);
   const resource = (key: string) => read(`cmd overlay lookup --user 0 android android:string/config_default${key}`);
   const autofill = `${CORE_PACKAGE}/ai.eliza.plugins.passwords.ElizaPasswordAutofillService`;
@@ -1248,7 +1250,7 @@ function runStage1OsInventory(
     failures.push(`AlphaControlBridge not preinstalled properly (path=${bridgePath})`);
   }
 
-  const navigationMode = adb.shellSafe("cmd overlay lookup --user current android android:integer/config_navBarInteractionMode").trim();
+  const navigationMode = adb.shellSafe(NAVIGATION_MODE).trim();
   if (Number(navigationMode) !== 2) {
     failures.push(`Effective Android navigation mode is ${navigationMode || "unreadable"} (expected gestures)`);
   }
@@ -2019,7 +2021,7 @@ function observeSendTarget(adb: AdbClient, button: UiNode | undefined) {
   const method = adb.shellSafe("dumpsys input_method --user $(am get-current-user) | grep -E '^[[:space:]]*(mCurImeId=|Keyboard (theme|width|height) = )'");
   const activeIme = /^\s*mCurImeId=(\S+)$/m.exec(method)?.[1] ?? null;
   const keyboard = parseKeyboardDiagnostics(method);
-  const navigation = adb.shell("cmd overlay lookup --user current android android:integer/config_navBarInteractionMode").trim();
+  const navigation = adb.shell(NAVIGATION_MODE).trim();
   const density = Number((adb.shell("wm density").match(/(?:Physical|Override) density:\s*\d+/g)?.at(-1) ?? "").split(":")[1]?.trim());
   const keyboardHeightDp = frame && density > 0 ? (frame[3] - frame[1]) * 160 / density : null;
   const lookup = "cmd overlay lookup --user current com.android.inputmethod.latin com.android.inputmethod.latin:";

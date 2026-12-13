@@ -16,6 +16,75 @@ import org.junit.Test
 
 class PhotosLogicTest {
     @Test
+    fun rotatingTheViewerWaitsForTheMatchingRevisionWithoutKeepingTheListing() {
+        val item = sampleItems.first()
+        val old = PhotosStore()
+        old.setPermissionState(PhotosPermissionState.FULL)
+        old.replaceItems(sampleItems)
+        old.updateSearch("Orchid")
+        old.openViewer(item.uriString)
+        old.setInfoSheetOpen(true)
+        val place = requireNotNull(old.place())
+        fun resumed() = PhotosStore().apply {
+            setPermissionState(PhotosPermissionState.FULL)
+            returnTo(place)
+            assertTrue(uiState.value.items.isEmpty())
+            assertNull(uiState.value.activeViewerItem)
+            assertEquals("Orchid", uiState.value.searchQuery)
+            assertFalse(uiState.value.isInfoSheetOpen)
+        }
+        val copy = item.copy()
+        val same = resumed()
+        same.replaceItems(listOf(copy))
+        assertSame(copy, same.uiState.value.activeViewerItem)
+        val changed = resumed()
+        changed.replaceItems(listOf(item.copy(modifiedVersion = item.modifiedVersion + 1)))
+        assertNull(changed.uiState.value.activeViewerUri)
+        val moved = resumed()
+        moved.selectTab(PhotosTab.ALBUMS)
+        moved.replaceItems(sampleItems)
+        assertNull(moved.uiState.value.activeViewerUri)
+        val limited = resumed()
+        limited.setPermissionState(PhotosPermissionState.PARTIAL)
+        limited.replaceItems(sampleItems)
+        assertEquals("", limited.uiState.value.searchQuery)
+        assertNull(limited.uiState.value.activeViewerUri)
+        assertNull(limited.place())
+        old.closeViewer()
+        assertNull(old.place()?.viewer)
+    }
+
+    @Test
+    fun anOpenWaitsForTheViewerAndDoesNotReportAFileCount() {
+        val store = PhotosStore()
+        store.setPermissionState(PhotosPermissionState.FULL)
+        store.replaceItems(sampleItems)
+        store.selectTab(PhotosTab.ALBUMS)
+        store.updateSearch("Hidden")
+        val replies = mutableListOf<String?>()
+        fun route(path: String) = VerifiedAgentOpen("alpha://photos/$path", "p", 1, "nonce", null) { _, _, json, _ ->
+            replies += json
+        }
+        val newest = route("newest")
+        var result: String? = null
+        assertTrue(PhotosAgentOpenHandler.apply(store, newest) { item, json ->
+            assertSame(store.uiState.value.items.first(), item)
+            result = json
+        })
+        assertEquals(PhotosTab.ALL, store.uiState.value.selectedTab)
+        assertEquals("", store.uiState.value.searchQuery)
+        assertTrue(replies.isEmpty())
+        newest.reply(true, result, null)
+        assertEquals(listOf("""{"view":"photos","tab":"all"}"""), replies)
+        for (bad in listOf("newest?kind=unknown", "newest?q=other")) {
+            assertFalse(PhotosAgentOpenHandler.apply(store, route(bad)))
+        }
+        val original = sampleItems.first()
+        store.replaceItems(listOf(original, original.copy(uriString = "content://other/item")))
+        assertFalse(PhotosAgentOpenHandler.apply(store, route("item/" + original.id)))
+    }
+
+    @Test
     fun reusedUriCannotKeepThePreviousImageOrExifVisible() {
         val store = PhotosStore()
         store.setPermissionState(PhotosPermissionState.FULL)
@@ -354,6 +423,43 @@ class PhotosLogicTest {
         assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, refusedErr)
     }
 
+    // spec/app/photos/viewer.md, "Story: Look at a photo or video"
+    @Test
+    fun openingRequiresTheOriginalRevisionOrTheSameDecodedPausedPlayer() {
+        val store = PhotosStore()
+        store.setPermissionState(PhotosPermissionState.FULL)
+        store.replaceItems(sampleItems)
+        val image = sampleItems.first()
+        val clip = sampleItems.single { it.kind == MediaKind.VIDEO }
+        val close = PhotoTarget.Button(PHOTOS_CLOSE_VIEWER_LABEL)
+        fun frame(vararg targets: PhotoTarget) = PhotosScreenFrame(
+            store.uiState.value, targets.associateWith { PhotoMount() },
+        )
+        store.openViewer(image.uriString)
+        assertFalse(frame(close).opened(image))
+        assertFalse(frame(close, PhotoTarget.Item(1, image.uriString)).opened(image))
+        assertFalse(frame(close, PhotoTarget.Decoded(image.copy(modifiedVersion = 9))).opened(image))
+        assertTrue(frame(close, PhotoTarget.Decoded(image)).opened(image))
+        store.openViewer(clip.uriString)
+        var playing = false
+        fun player() = VideoSeeks(clip.uriString, 4_000, { if (playing) null else 0 }, {}, {})
+        val ready = player()
+        val decoded = PhotoTarget.Decoded(clip, ready)
+        val play = PhotoTarget.Playback(ready, "Play")
+        assertFalse(frame(close, play).opened(clip))
+        assertFalse(frame(close, PhotoTarget.Decoded(clip), play).opened(clip))
+        assertFalse(frame(close, decoded, PhotoTarget.Playback(player(), "Play")).opened(clip))
+        val paused = frame(close, decoded, play)
+        assertTrue(paused.opened(clip))
+        playing = true
+        assertFalse(paused.opened(clip))
+        playing = false
+        ready.seek(0)
+        assertFalse(paused.opened(clip))
+        ready.completed()
+        assertTrue(paused.opened(clip))
+    }
+
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     fun screenActionsSupportGallerySearchTabsAndAskAlphaInViewer() = runTest {
@@ -366,8 +472,10 @@ class PhotosLogicTest {
         var drawField = true
         var position = 1
         var drawViewer = true
+        var drawDecoded = true
         var drawPosition = true
-        var playing = true
+        var playing = false
+        var muted = false
         var completed = false
         val video = sampleItems.single { it.kind == MediaKind.VIDEO }
         var measuredMs = 300
@@ -394,16 +502,28 @@ class PhotosLogicTest {
                     button(PHOTOS_PREVIOUS_LABEL)
                     button(PHOTOS_SHARE_LABEL)
                     button(PHOTOS_DELETE_LABEL)
-                    if (state.activeViewerItem?.kind == MediaKind.VIDEO) {
+                    val item = requireNotNull(state.activeViewerItem)
+                    if (drawDecoded && item.kind == MediaKind.VIDEO) {
+                        targets.add(PhotoTarget.Decoded(item, player))
                         if (!playing && drawPosition) player.target(shownMs)?.let { targets.add(it) }
-                        val label = if (playing) "Pause" else "Play"
-                        button(label)
-                        mounts.getOrPut(PhotoTarget.Button(label)) {
+                        val toggle = PhotoTarget.Playback(player, if (playing) "Pause" else "Play")
+                        val sound = PhotoTarget.Playback(player, if (muted) "Unmute" else "Mute")
+                        targets.add(toggle)
+                        targets.add(sound)
+                        mounts.getOrPut(toggle) {
                             PhotoMount {
                                 playing = !playing
                                 !completed
                             }
                         }
+                        mounts.getOrPut(sound) {
+                            PhotoMount {
+                                muted = !muted
+                                true
+                            }
+                        }
+                    } else if (drawDecoded) {
+                        targets.add(PhotoTarget.Decoded(item))
                     }
                 }
                 state.toolsOpen -> button(if (state.showSearchField) "Hide search" else "Search")
@@ -459,6 +579,11 @@ class PhotosLogicTest {
         assertEquals("camera", store.uiState.value.selectedAlbumId)
         assertEquals(true, press(PHOTOS_BACK_ALBUM_LABEL))
         assertEquals(true, press("Library"))
+        drawDecoded = false
+        assertNull(press("Open item in position 1"))
+        assertFalse(offer().targets.any { it.label == PHOTOS_INFO_LABEL })
+        assertEquals(true, press(PHOTOS_CLOSE_VIEWER_LABEL))
+        drawDecoded = true
         assertEquals(true, press("Open item in position 1"))
         assertEquals(1L, store.uiState.value.activeViewerItem?.id)
         assertFalse(offer().targets.any {
@@ -470,6 +595,12 @@ class PhotosLogicTest {
         assertEquals(true, press(PHOTOS_CLOSE_INFO_LABEL))
         assertEquals(true, press(PHOTOS_NEXT_LABEL))
         assertEquals(2L, store.uiState.value.activeViewerItem?.id)
+        assertFalse(playing)
+        assertEquals(true, press("Mute"))
+        assertFalse(playing)
+        assertTrue(muted)
+        assertEquals(true, press("Play"))
+        assertTrue(muted)
         completed = true
         assertEquals(false, press("Pause"))
         completed = false
@@ -593,7 +724,7 @@ class PhotosLogicTest {
         open("all", library)
         store.beginLibraryRead()
         store.replaceItems(emptyList())
-        open("library", """{"view":"photos","tab":"all","count":0}""")
+        open("library", library)
         store.setPermissionState(PhotosPermissionState.LOCKED)
         open("videos")
         assertEquals(PhotosTab.ALL, store.uiState.value.selectedTab)

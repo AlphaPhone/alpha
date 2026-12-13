@@ -1,7 +1,7 @@
 package ai.alphacompute.nativeapp.clock
 
 import ai.alphacompute.nativeapp.common.ipc.AlertAddress
-import ai.alphacompute.nativeapp.common.ipc.dispatchAlert
+import ai.alphacompute.nativeapp.common.ipc.dispatchAlertWithAgent
 import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -21,6 +21,8 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import java.time.ZoneId
 import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 object ClockAlertContract {
     const val ACTION_ALARM_FIRE = "ai.alphacompute.native.clock.ACTION_ALARM_FIRE"
@@ -411,12 +413,12 @@ class ClockAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent == null) return
         val action = intent.action ?: return
-        dispatchAlert(context, intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_ID), action) { owner, id ->
+        dispatchAlertWithAgent(context, intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_ID), action) { owner, id, _ ->
             handle(context.applicationContext, intent, action, owner, id)
         }
     }
 
-    private fun handle(context: Context, intent: Intent, action: String, owner: String?, itemId: String?) {
+    private suspend fun handle(context: Context, intent: Intent, action: String, owner: String?, itemId: String?) {
         val db = AlphaClockDatabase(context, owner)
         val persistence = SqliteClockPersistence(db)
         val scheduler = AndroidClockAlertScheduler(context, owner)
@@ -486,13 +488,11 @@ class ClockAlarmReceiver : BroadcastReceiver() {
                 -> {
                     val kind = intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_KIND) ?: return
                     val occurrence = intent.getLongExtra(ClockAlertContract.EXTRA_OCCURRENCE, 0L)
-                    val store = ClockStore(persistence, scheduler, advanceTimersOnOpen = false)
                     val snooze = action == ClockAlertContract.ACTION_NOTIFICATION_SNOOZE
-                    if (!applyControl(store, id, kind, occurrence, snooze)) return
-                    val address = scheduler.wireId(id)
-                    ClockAlarmForegroundService.stopRinging(context, address)
-                    ClockRingerController.stopAlertInProcess(address, context)
-                    AndroidClockAlertScheduler.cancelNotification(context, address)
+                    if (runCatching { db.writableDatabase }.isFailure) return
+                    withContext(Dispatchers.Main.immediate) {
+                        commitControl(persistence, scheduler, id, kind, occurrence, snooze)
+                    }
                 }
             }
         } finally {
@@ -550,10 +550,30 @@ class ClockAlarmReceiver : BroadcastReceiver() {
             return timer.status == TimerStatus.RUNNING && timer.endEpochMs in 1L..now
         }
 
-        internal fun applyControl(store: ClockStore, id: String, kind: String, occurrence: Long, snooze: Boolean): Boolean {
+        internal fun commitControl(
+            persistence: SqliteClockPersistence, scheduler: ClockAlertScheduler,
+            id: String, kind: String, occurrence: Long, snooze: Boolean,
+        ): Boolean {
+            val target = RingingAlert.Kind.entries.firstOrNull { it.name == kind } ?: return false
+            val store = persistence.commitNotification(id, target) {
+                applyControl(it, id, kind, occurrence, snooze, publish = false)
+            } ?: return false
+            store.publishNotificationEdit()
+            if (target == RingingAlert.Kind.TIMER) {
+                scheduler.cancelTimer(id)
+            } else {
+                scheduler.cancelAlarm(id)
+                store.uiState.value.alarms.singleOrNull { it.id == id && it.enabled }?.let(scheduler::scheduleAlarm)
+            }
+            return true
+        }
+
+        internal fun applyControl(
+            store: ClockStore, id: String, kind: String, occurrence: Long, snooze: Boolean, publish: Boolean = true,
+        ): Boolean {
             if (occurrence <= 0L) return false
             val state = store.uiState.value
-            return when (kind) {
+            val accepted = when (kind) {
                 RingingAlert.Kind.TIMER.name -> !snooze && state.timers.any {
                     it.id == id && it.status == TimerStatus.RINGING && it.endEpochMs == occurrence
                 } && store.dismissTimer(id)
@@ -562,6 +582,11 @@ class ClockAlarmReceiver : BroadcastReceiver() {
                 } && if (snooze) store.snoozeAlarm(id) else store.dismissAlarm(id)
                 else -> false
             }
+            if (accepted) {
+                store.noteNotificationEdit()
+                if (publish) store.publishNotificationEdit()
+            }
+            return accepted
         }
 
         internal fun restoreAlarm(

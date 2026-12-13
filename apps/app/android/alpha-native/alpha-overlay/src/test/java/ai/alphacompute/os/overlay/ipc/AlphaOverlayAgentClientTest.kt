@@ -237,7 +237,7 @@ class AlphaOverlayAgentClientTest {
     }
 
     @Test
-    fun brokerProtocolHeadersOnlyCarryChannelPermittedClientId() {
+    fun brokerProtocolRequestsCutOffEvidenceOnlyOnMessages() {
         val listFrame = AlphaOverlayBrokerProtocol.buildConversationListRequest("call-list")
         val stopFrame = AlphaOverlayBrokerProtocol.buildControlStopRequest("call-stop")
         val msgFrame = AlphaOverlayBrokerProtocol.buildConversationMessageRequest(
@@ -245,7 +245,14 @@ class AlphaOverlayAgentClientTest {
             conversationId = "conv-1",
             prompt = "Hello",
         )
-        for (frame in listOf(listFrame, stopFrame, msgFrame)) {
+        val createFrame = AlphaOverlayBrokerProtocol.buildConversationCreateRequest("call-create")
+        for (frame in listOf(listFrame, stopFrame, msgFrame, createFrame)) {
+            val headers = org.json.JSONObject(frame.headersJson)
+            if (frame === msgFrame) {
+                assertEquals("applied", headers.getString("x-eliza-device-cut-off-effect"))
+            } else {
+                assertFalse(headers.has("x-eliza-device-cut-off-effect"))
+            }
             assertTrue(frame.headersJson.contains("\"x-elizaos-client-id\":\"alpha-overlay\""))
             assertFalse(frame.headersJson.contains("content-type", ignoreCase = true))
             assertFalse(frame.headersJson.contains("x-alpha-client", ignoreCase = true))
@@ -269,8 +276,11 @@ class AlphaOverlayAgentClientTest {
         )
         val client = AlphaOverlayAgentClient(appContext = null, binderTransport = transport)
         assertTrue(client.bind())
-        client.restoreConversation(null, "selected", false)
+        client.restoreConversation(null, "invalid/room", false)
         assertTrue(client.sendChat("private") is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable)
+        assertTrue(paths.isEmpty())
+        client.restoreConversation(null, "selected", false)
+        assertUnconfirmed(client.sendChat("private"), 404)
         assertEquals(listOf("POST /api/conversations/selected/messages"), paths)
         client.resetConversation()
         assertTrue(client.sendChat("new prompt") is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable)
@@ -322,7 +332,8 @@ class AlphaOverlayAgentClientTest {
         assertTrue(capturedTurnBodies[0].contains("\"askBeforeActing\":true"))
         assertFalse(capturedTurnBodies[1].contains("askBeforeActing"))
 
-        val chatWithAsk = AlphaOverlayBrokerProtocol.buildChatRequest(
+        val chatWithAsk = AlphaOverlayBrokerProtocol.buildConversationMessageRequest(
+            conversationId = "selected",
             callId = "call-chat-ask",
             prompt = "Delete note",
             askBeforeActing = true,
@@ -390,9 +401,9 @@ class AlphaOverlayAgentClientTest {
     }
 
     @Test
-    fun lostForegroundStopsConversationAndLegacyPostsEvenAfterRetryOrRefresh() = runBlocking {
+    fun lostForegroundStopsConversationAndLegacyPostsEvenAfterRefusal() = runBlocking {
         val page = requireNotNull(AlphaOverlayBrokerProtocol.extractAssistContext("https://page.example/", "browser"))
-        for (scenario in listOf("lookup", "retry", "legacy", "legacy retry", "refresh", "fallback", "sensitive")) {
+        for (scenario in listOf("lookup", "retry", "legacy", "legacy retry", "sensitive")) {
             val paths = CopyOnWriteArrayList<String>()
             val current = AtomicBoolean(true)
             val lookups = AtomicInteger(0)
@@ -403,17 +414,12 @@ class AlphaOverlayAgentClientTest {
                         val id = lookups.incrementAndGet()
                         if (scenario == "lookup" || scenario == "legacy") current.set(false)
                         if (scenario.startsWith("legacy")) respond(AlphaOverlayAgentClient.BinderHttpResponse(405, ""))
-                        else respond(AlphaOverlayAgentClient.BinderHttpResponse(200, """{"id":"chat-$id"}"""))
+                        else respond(AlphaOverlayAgentClient.BinderHttpResponse(200, """{"conversations":[{"id":"chat-$id"}]}"""))
                     } else {
                         paths.add(frame.path)
                         assertTrue(frame.bodyUtf8.contains("page.example"))
                         current.set(false)
-                        val status = when (scenario) {
-                            "refresh" -> 404
-                            "fallback" -> 405
-                            else -> 503
-                        }
-                        respond(AlphaOverlayAgentClient.BinderHttpResponse(status, "", "NOT_READY"))
+                        respond(notReady)
                     }
                     true
                 },
@@ -424,124 +430,191 @@ class AlphaOverlayAgentClientTest {
                 null, "Explain", page.copy(isSensitive = scenario == "sensitive"), emptyList(), emptyList(), 1,
                 contextCurrent = { current.get() },
             )
+            if (scenario.startsWith("legacy")) {
+                assertTrue(result is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable)
+                assertTrue(paths.isEmpty())
+                assertEquals(1, lookups.get())
+                client.unbind()
+                continue
+            }
             assertTrue(scenario, result is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed)
             assertEquals(scenario, 412, (result as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed).status)
             val expected = when (scenario) {
-                "lookup", "legacy", "sensitive" -> emptyList()
-                "legacy retry" -> listOf("/api/chat")
+                "lookup", "sensitive" -> emptyList()
                 else -> listOf("/api/conversations/chat-1/messages")
             }
             assertEquals(scenario, expected, paths)
-            if (scenario == "refresh") assertEquals(2, lookups.get())
+            assertEquals(1, lookups.get())
             client.unbind()
         }
     }
 
-    @Test
-    fun transientFailuresRetryOnceSilentlyAndSucceed() = runBlocking {
-        val cases = listOf(
-            AlphaOverlayAgentClient.BinderHttpResponse(
-                status = 200,
-                bodyUtf8 = """{"text":"","failureKind":"provider_issue","planAction":"retry"}""",
-            ),
-            AlphaOverlayAgentClient.BinderHttpResponse(
-                status = 500,
-                bodyUtf8 = """{"code":"ECONNRESET","message":"socket hang up"}""",
-            ),
-            AlphaOverlayAgentClient.BinderHttpResponse(
-                status = 500,
-                bodyUtf8 = """{"code":"CloudNetwork","message":"fetch failed"}""",
-            ),
-            AlphaOverlayAgentClient.BinderHttpResponse(
-                status = 200,
-                bodyUtf8 = """{"text":"","failureKind":"timeout"}""",
-            ),
-            AlphaOverlayAgentClient.BinderHttpResponse(
-                status = 503,
-                bodyUtf8 = "",
-                errorCode = "NOT_READY",
-                errorMessage = "NOT_READY",
-            ),
-        )
+    private val notReady = AlphaOverlayAgentClient.BinderHttpResponse(500, "", "NotReady", "NOT_READY")
 
-        for ((index, firstFailure) in cases.withIndex()) {
-            val broker = FakeBinder(alive = true)
-            val messageAttempts = AtomicInteger(0)
+    private fun assertUnconfirmed(outcome: AlphaOverlayBrokerProtocol.BrokerChatOutcome, status: Int) {
+        assertEquals(
+            AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed(
+                status, AlphaOverlayBrokerProtocol.UNCONFIRMED_CHAT_MESSAGE, canRetry = false,
+            ),
+            outcome,
+        )
+    }
+
+    // spec/app/assistant/index.md, "Every message asked is posted exactly once, under a new ticket, whoever gave the text, with the screen showing and never a sensitive one"
+    @Test
+    fun onlyExplicitPreDispatchRefusalAllowsOneRetryOnTheSameRoute() = runBlocking {
+        for (pinned in listOf(false, true)) for (refusedAgain in listOf(false, true)) {
+            val frames = CopyOnWriteArrayList<AlphaOverlayBrokerProtocol.BrokerRequestFrame>()
             val transport = FakeTransport(
-                onBind = { conn, _ ->
-                    conn.onServiceConnected(null, broker)
-                    true
-                },
-                onRequest = { _, frame, onResponse ->
-                    if (frame.path == AlphaOverlayBrokerProtocol.PATH_CONVERSATIONS) {
-                        onResponse(
-                            AlphaOverlayAgentClient.BinderHttpResponse(
-                                status = 200,
-                                bodyUtf8 = """{"conversations":[{"id":"conv-retry-$index"}]}""",
-                            ),
-                        )
-                    } else if (messageAttempts.incrementAndGet() == 1) {
-                        onResponse(firstFailure)
-                    } else {
-                        onResponse(
-                            AlphaOverlayAgentClient.BinderHttpResponse(
-                                status = 200,
-                                bodyUtf8 = """{"fullText":"Recovered-$index"}""",
-                            ),
-                        )
-                    }
+                onBind = { conn, _ -> conn.onServiceConnected(null, FakeBinder()); true },
+                onRequest = { _, frame, respond ->
+                    frames.add(frame)
+                    respond(when {
+                        frame.method == "GET" -> AlphaOverlayAgentClient.BinderHttpResponse(200, """{"conversations":[{"id":"one"}]}""")
+                        frames.count { it.method == "POST" } == 1 || refusedAgain -> notReady
+                        else -> AlphaOverlayAgentClient.BinderHttpResponse(200, """{"text":"Recovered"}""")
+                    })
                     true
                 },
             )
-            val client = AlphaOverlayAgentClient(
-                appContext = null,
-                binderTransport = transport,
-                transientRetryBackoffMs = 5L,
-            )
+            val client = AlphaOverlayAgentClient(null, transport, transientRetryBackoffMs = 0L)
             assertTrue(client.bind())
-            val outcome = client.sendChat(prompt = "Check alarm $index", timeoutMs = 1_000L)
-            assertTrue("case $index", outcome is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success)
-            assertEquals("Recovered-$index", (outcome as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success).reply.text)
-            assertEquals("case $index", 2, messageAttempts.get())
+            if (pinned) client.restoreConversation(null, "one", false)
+            val outcome = client.sendChat("Check alarm", timeoutMs = 1_000L)
+            val target = "/api/conversations/one/messages"
+            val lookup = if (pinned) emptyList() else listOf("/api/conversations")
+            assertEquals(lookup + listOf(target, target), frames.map { it.path })
+            val (first, retry) = frames.takeLast(2)
+            assertEquals(first.bodyUtf8, retry.bodyUtf8)
+            assertTrue(first.callId != retry.callId)
+            if (refusedAgain) {
+                val failed = outcome as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed
+                assertTrue(failed.canRetry)
+                assertEquals("Alpha is starting up.", failed.message)
+            } else {
+                assertEquals("Recovered", (outcome as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success).reply.text)
+            }
         }
     }
 
     @Test
-    fun consecutiveTransientFailuresStopAfterSingleRetry() = runBlocking {
-        val broker = FakeBinder(alive = true)
-        val messageAttempts = AtomicInteger(0)
-        val transport = FakeTransport(
-            onBind = { conn, _ ->
-                conn.onServiceConnected(null, broker)
-                true
-            },
-            onRequest = { _, frame, onResponse ->
-                if (frame.path == AlphaOverlayBrokerProtocol.PATH_CONVERSATIONS) {
-                    onResponse(
-                        AlphaOverlayAgentClient.BinderHttpResponse(
-                            status = 200,
-                            bodyUtf8 = """{"conversations":[{"id":"conv-double"}]}""",
-                        ),
-                    )
-                } else {
-                    messageAttempts.incrementAndGet()
-                    onResponse(AlphaOverlayAgentClient.BinderHttpResponse(status = 200, bodyUtf8 = """{"text":"","failureKind":"provider_issue","planAction":"retry"}"""))
-                }
-                true
-            },
-        )
-        val client = AlphaOverlayAgentClient(
-            appContext = null,
-            binderTransport = transport,
-            transientRetryBackoffMs = 5L,
-        )
-        assertTrue(client.bind())
-        val outcome = client.sendChat(prompt = "Hello", timeoutMs = 1_000L)
-        assertTrue(outcome is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed)
-        val failed = outcome as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed
-        assertEquals(2, messageAttempts.get())
-        assertEquals(AlphaOverlayBrokerProtocol.PROVIDER_ISSUE_MESSAGE, failed.message)
-        assertEquals(AlphaOverlayBrokerProtocol.ChatFailureAction.NONE, failed.action)
+    fun aDispatchedMessageCannotMoveToAnotherConversationOrLegacyChat() = runBlocking {
+        for (failure in listOf(404, 405, 500, 0, -1)) {
+            val frames = CopyOnWriteArrayList<AlphaOverlayBrokerProtocol.BrokerRequestFrame>()
+            val transport = FakeTransport(
+                onBind = { conn, _ -> conn.onServiceConnected(null, FakeBinder()); true },
+                onRequest = { _, frame, respond ->
+                    frames.add(frame)
+                    if (frame.method == "GET") {
+                        val id = if (frames.size == 1) "first" else "other"
+                        respond(AlphaOverlayAgentClient.BinderHttpResponse(200, """{"conversations":[{"id":"$id"}]}"""))
+                    } else when (failure) {
+                        -1 -> throw DeadObjectException("Core restarted during POST")
+                        0 -> Unit
+                        500 -> respond(AlphaOverlayAgentClient.BinderHttpResponse(500, "", "RouteRefused", "ROUTE_REFUSED"))
+                        else -> respond(AlphaOverlayAgentClient.BinderHttpResponse(failure, "{}"))
+                    }
+                    true
+                },
+            )
+            val client = AlphaOverlayAgentClient(null, transport, transientRetryBackoffMs = 0L)
+            assertTrue(client.bind())
+            assertUnconfirmed(client.sendChat("private", timeoutMs = 100L), failure.coerceAtLeast(0))
+            assertEquals(listOf("GET /api/conversations", "POST /api/conversations/first/messages"),
+                frames.map { it.method + " " + it.path })
+            if (failure == 0) assertEquals(listOf(frames.last().callId), transport.abortedCallIds)
+            if (failure == -1) assertEquals(2, transport.bindCalls.get()) else assertEquals("first", client.conversationId)
+        }
+    }
+
+    @Test
+    fun failedLookupsAndUnconfirmedCreatesDoNotSelectLegacyOrASecondRoom() = runBlocking {
+        for (result in listOf(
+            AlphaOverlayAgentClient.BinderHttpResponse(404, ""),
+            AlphaOverlayAgentClient.BinderHttpResponse(405, ""),
+            AlphaOverlayAgentClient.BinderHttpResponse(503, ""),
+            AlphaOverlayAgentClient.BinderHttpResponse(401, ""),
+            AlphaOverlayAgentClient.BinderHttpResponse(200, "{}"),
+            AlphaOverlayAgentClient.BinderHttpResponse(200, """{"conversations":[{"id":null},{"id":"other"}]}"""),
+            AlphaOverlayAgentClient.BinderHttpResponse(200, """{"conversations":[]}"""),
+        )) {
+            val paths = CopyOnWriteArrayList<String>()
+            val transport = FakeTransport(
+                onBind = { conn, _ -> conn.onServiceConnected(null, FakeBinder()); true },
+                onRequest = { _, frame, respond ->
+                    paths.add(frame.method + " " + frame.path)
+                    if (frame.method == "GET") respond(result) else throw DeadObjectException("Core died during create")
+                    true
+                },
+            )
+            val client = AlphaOverlayAgentClient(null, transport)
+            assertTrue(client.bind())
+            assertTrue(client.sendChat("private") is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable)
+            val expected = mutableListOf("GET /api/conversations")
+            if (result.bodyUtf8 == """{"conversations":[]}""") expected.add("POST /api/conversations")
+            assertEquals(expected, paths)
+        }
+    }
+
+    @Test
+    fun aValidEmptyListMayCreateOneNewRoomAndSendOnlyThere() = runBlocking {
+        for (valid in listOf(true, false)) {
+            val paths = CopyOnWriteArrayList<String>()
+            val transport = FakeTransport(
+                onBind = { conn, _ -> conn.onServiceConnected(null, FakeBinder()); true },
+                onRequest = { _, frame, respond ->
+                    paths.add(frame.method + " " + frame.path)
+                    val reply = when {
+                        frame.method == "GET" -> """{"conversations":[]}"""
+                        frame.path != AlphaOverlayBrokerProtocol.PATH_CONVERSATIONS -> """{"text":"Confirmed"}"""
+                        valid -> """{"conversation":{"id":"new"}}"""
+                        else -> """{"conversations":[{"id":"other"}]}"""
+                    }
+                    respond(AlphaOverlayAgentClient.BinderHttpResponse(200, reply))
+                    true
+                },
+            )
+            val client = AlphaOverlayAgentClient(null, transport)
+            assertTrue(client.bind())
+            val outcome = client.sendChat("private")
+            val expected = mutableListOf("GET /api/conversations", "POST /api/conversations")
+            if (valid) {
+                expected.add("POST /api/conversations/new/messages")
+                assertEquals("new", client.conversationId)
+                assertTrue(outcome is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success)
+            } else assertTrue(outcome is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable)
+            assertEquals(expected, paths)
+        }
+    }
+
+    @Test
+    fun changingThePinRetiresLookupAndRefusedPostsIncludingLegacy() = runBlocking {
+        for (scenario in listOf("lookup", "post", "legacy")) {
+            lateinit var client: AlphaOverlayAgentClient
+            val posts = AtomicInteger()
+            val transport = FakeTransport(
+                onBind = { conn, _ -> conn.onServiceConnected(null, FakeBinder()); true },
+                onRequest = { _, frame, respond ->
+                    if (frame.method == "GET") {
+                        if (scenario != "post") client.restoreConversation(null, "other", false)
+                        if (scenario == "legacy") respond(AlphaOverlayAgentClient.BinderHttpResponse(404, ""))
+                        else respond(AlphaOverlayAgentClient.BinderHttpResponse(200, """{"conversations":[{"id":"one"}]}"""))
+                    } else {
+                        posts.incrementAndGet()
+                        client.restoreConversation(null, "other", false)
+                        respond(notReady)
+                    }
+                    true
+                },
+            )
+            client = AlphaOverlayAgentClient(null, transport, transientRetryBackoffMs = 0L)
+            assertTrue(client.bind())
+            val outcome = client.sendChat("private")
+            assertEquals("other", client.conversationId)
+            assertEquals(if (scenario == "post") 1 else 0, posts.get())
+            if (scenario != "post") assertTrue(outcome is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable)
+            else assertUnconfirmed(outcome, 0)
+        }
     }
 
     @Test
@@ -552,6 +625,39 @@ class AlphaOverlayAgentClientTest {
         )
 
         val cases = listOf(
+            notReady.copy(status = 503),
+            notReady.copy(errorMessage = "Resident changed"),
+            notReady.copy(errorMessage = "FAILED"),
+            notReady.copy(errorMessage = null),
+            notReady.copy(bodyUtf8 = """{"receipts":[{"verified":true}]}"""),
+            notReady.copy(bodyUtf8 = """{"actionResults":[{"ok":true}]}"""),
+            AlphaOverlayAgentClient.BinderHttpResponse(200, """{"text":"","failureKind":"provider_issue","planAction":"retry"}"""),
+            AlphaOverlayAgentClient.BinderHttpResponse(200, """{"text":"","failureKind":"timeout"}"""),
+            AlphaOverlayAgentClient.BinderHttpResponse(200, """{"failureKind":"timeout","message":"private diagnostic"}"""),
+            AlphaOverlayAgentClient.BinderHttpResponse(200, """{"type":"error","fullText":"private diagnostic"}"""),
+            AlphaOverlayAgentClient.BinderHttpResponse(500, """{"code":"ECONNRESET","message":"socket hang up"}"""),
+            AlphaOverlayAgentClient.BinderHttpResponse(500, """{"code":"CloudNetwork","message":"fetch failed"}"""),
+        ).map { NonRetryCase(it, AlphaOverlayBrokerProtocol.ChatFailureAction.NONE) } + listOf(
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(
+                    200, """{"error":{"code":"insufficient_credits","message":"private diagnostic"},"text":"private diagnostic"}""",
+                ),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(
+                    200, """{"reply":{"text":"private diagnostic","failureKind":"credential_invalid"}}""",
+                ),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(500, """{"failureKind":"unauthorized","message":"private diagnostic"}"""),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(200, """{"error":"private diagnostic","reply":{"cloudCode":"allowance_exhausted"}}"""),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT,
+            ),
             NonRetryCase(
                 AlphaOverlayAgentClient.BinderHttpResponse(401, """{"error":"unauthorized"}"""),
                 AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT,
@@ -652,11 +758,13 @@ class AlphaOverlayAgentClientTest {
             val outcome = client.sendChat(prompt = "Prompt $index", timeoutMs = 1_000L)
             assertTrue("case $index", outcome is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed)
             assertEquals("case $index", 1, messageAttempts.get())
-            assertEquals(
-                "case $index",
-                item.expectedAction,
-                (outcome as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed).action,
-            )
+            val failed = outcome as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed
+            assertFalse("case $index", failed.canRetry)
+            assertEquals("case $index", item.expectedAction, failed.action)
+            assertFalse("case $index", failed.toString().contains("private diagnostic"))
+            if (item.expectedAction == AlphaOverlayBrokerProtocol.ChatFailureAction.NONE) {
+                assertUnconfirmed(failed, item.response.status)
+            }
         }
     }
 
@@ -680,7 +788,7 @@ class AlphaOverlayAgentClientTest {
                     )
                 } else {
                     messageAttempts.incrementAndGet()
-                    onResponse(AlphaOverlayAgentClient.BinderHttpResponse(status = 200, bodyUtf8 = """{"text":"","failureKind":"provider_issue","planAction":"retry"}"""))
+                    onResponse(notReady)
                     firstAttemptDone.countDown()
                 }
                 true
@@ -804,7 +912,7 @@ class AlphaOverlayAgentClientTest {
     }
 
     @Test
-    fun deadObjectExceptionDuringChatRecoversAndRetriesTransparently() = runBlocking {
+    fun deadObjectDuringLookupRecoversForTheNextExplicitTurn() = runBlocking {
         val bindCount = AtomicInteger(0)
         val broker1 = FakeBinder(alive = true)
         val broker2 = FakeBinder(alive = true)
@@ -842,8 +950,9 @@ class AlphaOverlayAgentClientTest {
             transientRetryBackoffMs = 5L,
         )
         assertTrue(client.bind())
-        val outcome = client.sendChat(prompt = "Check my inbox", timeoutMs = 1_000L)
+        assertTrue(client.sendChat("first") is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable)
         assertEquals(2, bindCount.get())
+        val outcome = client.sendChat(prompt = "Check my inbox", timeoutMs = 1_000L)
         assertTrue(outcome is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success)
         assertEquals(
             "Auto-recovered after DeadObjectException.",

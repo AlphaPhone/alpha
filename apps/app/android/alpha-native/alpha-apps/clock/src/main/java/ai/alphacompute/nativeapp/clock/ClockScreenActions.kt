@@ -44,9 +44,6 @@ internal val StopwatchState.toggleLabel: String
         else -> START_STOPWATCH_LABEL
     }
 
-internal val StopwatchState.canLap: Boolean
-    get() = isRunning && laps.size < ClockJsonCodec.MAX_STOPWATCH_LAPS
-
 internal val StopwatchLap.rowLabel: String get() = "Lap $number"
 
 internal enum class TimerDraftUnit(val label: String, val limit: Int, val step: Int = 1) {
