@@ -117,14 +117,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private static final String CONTROL_NAMED_PATH = "/api/alpha-control/named";
     private static final Pattern CONTROL_OPERATION = Pattern.compile("[a-z][a-z_]{0,47}");
     private static final int MAX_SCREEN_REQUEST_UNITS = 4_500;
-    private static final Pattern NAMED_SCREEN_REQUEST = Pattern.compile(
-        "(?i:please )?(?:(?i:press|tap|click) (\\S.{0,119})|(?i:fill) (\\S.{0,119}?) (?i:with) (\\S.*))"
-    );
     private static final String SCREEN_UNAVAILABLE = "I couldn’t see the active app screen. Reopen Ask Alpha and try again.";
     private static final Pattern HOME_APP_REQUEST = Pattern.compile("(?i:(?:open|show) (?:my )?([a-z]{1,80})[.!]?)");
     private static final Pattern AOSP_HOME_REQUEST = Pattern.compile("(?i:(?:press|tap|click) Apps list|fill Search apps with \\S.*)");
-    private static final Pattern SCREEN_REQUEST_BREAK = Pattern.compile("[\\p{Cc}\\p{Zl}\\p{Zp}]");
-    private static final Pattern CHAT_PHRASE_PREFIX = Pattern.compile("^(?i:(?:please )?(?:press release|tap into|fill me in))\\b");
     private static final Pattern CONTROL_NODE_ID = Pattern.compile("[A-Za-z0-9_.:-]{1,128}");
     private static final String NAMED_TARGET_UNAVAILABLE = "I couldn’t find that available control on the current app screen.";
     private static final String NAMED_ACTION_UNCONFIRMED = "I couldn’t confirm that action. Check the app before trying again.";
@@ -2636,8 +2631,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     static String unsupportedAospHomeReply(String prompt, boolean seeScreen) {
-        return seeScreen && prompt.length() <= MAX_SCREEN_REQUEST_UNITS && !SCREEN_REQUEST_BREAK.matcher(prompt).find()
-            && AOSP_HOME_REQUEST.matcher(prompt).matches() ? "Ask Alpha can’t use controls on this Launcher build." : null;
+        return seeScreen && prompt.length() <= MAX_SCREEN_REQUEST_UNITS && AOSP_HOME_REQUEST.matcher(prompt).matches()
+            && AlphaIpcContract.namedScreenRequest(prompt) != null ? "Ask Alpha can’t use controls on this Launcher build." : null;
     }
 
     private JSONObject buildDescriptionPayload(String prompt, JSONObject metadata, String quotedText, String forkContext) throws JSONException {
@@ -2732,16 +2727,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     static String missingOwnedScreenReply(String prompt, boolean ownedScreen, boolean seeScreen) {
-        if (!ownedScreen || prompt.length() > MAX_SCREEN_REQUEST_UNITS
-            || SCREEN_REQUEST_BREAK.matcher(prompt).find() || CHAT_PHRASE_PREFIX.matcher(prompt).find()
-            || !NAMED_SCREEN_REQUEST.matcher(prompt).matches()) return null;
+        if (!ownedScreen || prompt.length() > MAX_SCREEN_REQUEST_UNITS || AlphaIpcContract.namedScreenRequest(prompt) == null) return null;
         return seeScreen ? SCREEN_UNAVAILABLE : "Turn on See screen to use the app’s controls.";
     }
 
     static NamedPhoneUse namedPhoneUse(String prompt) {
-        if (SCREEN_REQUEST_BREAK.matcher(prompt).find() || CHAT_PHRASE_PREFIX.matcher(prompt).find()) return null;
-        var match = NAMED_SCREEN_REQUEST.matcher(prompt);
-        if (!match.matches()) return null;
+        var match = AlphaIpcContract.namedScreenRequest(prompt);
+        if (match == null) return null;
         if (match.group(1) != null) return new NamedPhoneUse("press", match.group(1).strip(), null);
         return new NamedPhoneUse("fill", match.group(2).strip(), match.group(3));
     }

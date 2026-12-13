@@ -219,6 +219,12 @@ pure def ask(s: Notices, signedIn: int, blocked: bool, by: O::Actor): Told =
 
 ### The newest excerpt puts the question up for review as the notice now is; a notice no longer there ends its tap and is reported, and an excerpt that could not be read keeps the tap waiting
 
+When the question starts in the notification shade, the phone checks
+the same unlocked owner, listing, row and preview consent before showing
+the excerpt and before using it in a draft. Locking the phone, changing
+owner or replacing that listing closes the review. A late excerpt for a
+previous tap cannot replace the question in front.
+
 ```quint
 pure def canExcerpted(s: Notices, ticket: int, by: O::Actor): bool = by == O::Phone and W::canAnswer(s.excerpt, ticket)
 

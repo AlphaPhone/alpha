@@ -59,6 +59,11 @@ data class MessageThread(
 ) {
     val latestBody: String
         get() = messages.lastOrNull()?.body.orEmpty()
+
+    internal val canLoadHistory: Boolean by lazy {
+        val shortCode = phoneNumber.count(Char::isDigit) in 3..6
+        canOpenReadConversation() && messages.none { it.unread || MessagesOrganizer.containsCredential(it.body, shortCode) }
+    }
 }
 
 data class NewChatDraft(
@@ -93,7 +98,10 @@ class MessageAttachmentVisit internal constructor(val threadId: String)
 class ReadConversationVisit internal constructor(
     val thread: MessageThread,
     val query: String,
-)
+) {
+    internal fun accepts(current: MessageThread) =
+        thread == current || current.includesEarlierHistoryOf(thread)
+}
 
 data class MessagesUiState(
     val threads: List<MessageThread> = emptyList(),
@@ -116,6 +124,7 @@ data class MessagesUiState(
     val unreadTotal: Int? = null,
     val noticeAnchor: MessageNotice? = null,
     val noticeMissing: Boolean = false,
+    internal val pageRevision: Long = 0L,
 ) {
     internal val handlesBack: Boolean
         get() = attachmentVisit == null && newChatDraft == null && (activeThreadId != null || searchQuery.isNotEmpty())
@@ -346,6 +355,7 @@ class MessagesStore(
      * results on a fresh device) and reports `PERMISSION_REQUIRED` when ungranted.
      */
     fun refreshFromSystemTelephony() {
+        providerRevision++
         val perms = smsProvider.permissionsSnapshot()
         val page = if (perms.readSms) smsProvider.readPage(pageLimit, _uiState.value.activeThreadId, null) else null
         applySnapshot(perms, page)
@@ -380,24 +390,69 @@ class MessagesStore(
         }
     }
 
-    internal fun loadEarlier() {
-        if (pageLimit < Int.MAX_VALUE - MESSAGE_PAGE_SIZE) pageLimit += MESSAGE_PAGE_SIZE
-        providerRevision++
+    internal fun canReadPage(state: MessagesUiState): Boolean =
+        state.dataSource == MessagesDataSource.SYSTEM_TELEPHONY && state.permissions.readSms &&
+            smsProvider.permissionsSnapshot() == state.permissions
+
+    internal fun canLoadEarlier(state: MessagesUiState, pane: EarlierPage): Boolean {
+        if (state.newChatDraft != null || state.attachmentVisit != null || !canReadPage(state) ||
+            pageLimit >= Int.MAX_VALUE - MESSAGE_PAGE_SIZE) return false
+        return when (pane) {
+            EarlierPage.CONVERSATIONS -> state.activeThreadId == null && state.moreThreads
+            EarlierPage.MESSAGES -> state.earlierMessages && state.noticeAnchor == null && state.activeThread?.let {
+                it.canLoadHistory && state.readConversationVisit?.accepts(it) != false
+            } == true
+        }
     }
+
+    // spec/app/messages/index.md, "A conversation can show a failed message, messages Alpha cannot show, earlier messages, and new ones being read"
+    internal suspend fun loadEarlier(
+        before: MessagesUiState,
+        requested: EarlierPage? = null,
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        current: () -> Boolean,
+    ): MessagesUiState? {
+        if (_uiState.value !== before || !current() || pageLimit >= Int.MAX_VALUE - MESSAGE_PAGE_SIZE) return null
+        if (requested != null && !canLoadEarlier(before, requested)) return null
+        val limit = pageLimit + MESSAGE_PAGE_SIZE
+        val loaded = readPage(dispatcher, limit, null) { page ->
+            if (_uiState.value !== before || !current()) return@readPage false
+            if (requested == null) return@readPage true
+            if (page == null || !canReadPage(before)) return@readPage false
+            when (requested) {
+                EarlierPage.CONVERSATIONS -> page.includesEarlierConversations(before.threads)
+                EarlierPage.MESSAGES -> before.activeThread?.let { thread ->
+                    page.threads.singleOrNull { it.id == thread.id }?.includesEarlierHistoryOf(thread)
+                } == true
+            }
+        }
+        if (!loaded || _uiState.value.dataSource != MessagesDataSource.SYSTEM_TELEPHONY) return null
+        pageLimit = limit
+        return _uiState.value
+    }
+
+    internal fun confirmsPage(state: MessagesUiState): Boolean =
+        providerRevision == state.pageRevision && canReadPage(state)
 
     internal suspend fun refreshOffMainThread(
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
         target: MessageNotice? = null,
+    ): Boolean = readPage(dispatcher, pageLimit, target) { true }
+
+    private suspend fun readPage(
+        dispatcher: CoroutineDispatcher,
+        limit: Int,
+        target: MessageNotice?,
+        accepts: (MessagePage?) -> Boolean,
     ): Boolean {
         val revision = ++providerRevision
         val before = _uiState.value
-        val limit = pageLimit
         val perms = smsProvider.permissionsSnapshot()
         val page = if (perms.readSms) withContext(dispatcher) {
             smsProvider.readPage(limit, before.activeThreadId, target ?: before.noticeAnchor)
         } else null
         if (perms != smsProvider.permissionsSnapshot() || revision != providerRevision ||
-            before.conversationVisit != _uiState.value.conversationVisit
+            before.conversationVisit != _uiState.value.conversationVisit || !accepts(page)
         ) {
             discardRevokedRows()
             return false
@@ -448,6 +503,7 @@ class MessagesStore(
                     threads = mergedThreads,
                     activeThreadId = nextActiveId,
                     dataSource = MessagesDataSource.SYSTEM_TELEPHONY,
+                    pageRevision = providerRevision,
                     moreThreads = page.more, earlierMessages = page.earlier, unreadTotal = page.unreadTotal,
                     noticeMissing = false,
                     readConversationVisit = state.readConversationVisit?.takeIf { it.thread.id == nextActiveId },
@@ -913,6 +969,24 @@ class MessagesStore(
 
 internal fun MessageThread.canOpenReadConversation(): Boolean =
     id.startsWith("sys-thread-") && unreadCount == 0 && !MessagesOrganizer.looksLikeSensitiveOtp(this)
+
+private fun MessagePage.includesEarlierConversations(before: List<MessageThread>): Boolean {
+    val next = threads.associateBy { it.id }
+    var expanded = next.size > before.size
+    for (thread in before) {
+        val current = next[thread.id] ?: return false
+        if (current.phoneNumber != thread.phoneNumber || current.transport != thread.transport ||
+            current.messages.takeLast(thread.messages.size) != thread.messages) return false
+        if (current.messages.size > thread.messages.size) expanded = true
+    }
+    return expanded
+}
+
+private fun MessageThread.includesEarlierHistoryOf(before: MessageThread): Boolean {
+    if (id != before.id || phoneNumber != before.phoneNumber || transport != before.transport ||
+        messages.size <= before.messages.size || !canLoadHistory) return false
+    return messages.takeLast(before.messages.size) == before.messages
+}
 
 object MessagesContextBuilder {
     private fun looksLikePhoneNumber(value: String): Boolean =

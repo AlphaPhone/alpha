@@ -8,6 +8,7 @@ import android.os.UserManager;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Shared IPC constants, authorities, actions, size limits, and signature verification for the Alpha NEXT app suite. */
@@ -149,6 +150,12 @@ public final class AlphaIpcContract {
             + "what else (?:is (?:visible )?on|can you see on) (?:(?:this|the|my) )?screen\\??"
     );
 
+    private static final Pattern NAMED_SCREEN_REQUEST = Pattern.compile(
+        "(?i:please )?(?:(?i:press|tap|click) (\\S.{0,119})|(?i:fill) (\\S.{0,119}?) (?i:with) (\\S.*))"
+    );
+    private static final Pattern SCREEN_REQUEST_BREAK = Pattern.compile("[\\p{Cc}\\p{Zl}\\p{Zp}]");
+    private static final Pattern CHAT_PHRASE_PREFIX = Pattern.compile("^(?i:(?:please )?(?:press release|tap into|fill me in))\\b");
+
     private AlphaIpcContract() {}
 
     public static boolean isInteractiveAndUnlocked(Context context) {
@@ -200,6 +207,17 @@ public final class AlphaIpcContract {
 
     public static boolean isExplicitScreenRead(String request) {
         return screenRead(request) != ScreenRead.NONE;
+    }
+
+    public static Matcher namedScreenRequest(String prompt) {
+        if (prompt == null || SCREEN_REQUEST_BREAK.matcher(prompt).find() || CHAT_PHRASE_PREFIX.matcher(prompt).find()) return null;
+        var match = NAMED_SCREEN_REQUEST.matcher(prompt);
+        return match.matches() ? match : null;
+    }
+
+    // spec/app/assistant/reply.md, "A recognized tool block outside a fence becomes its card; inside a fence every line stays code"
+    public static boolean isScreenCommandChoice(String value) {
+        return isExplicitScreenRead(value) || namedScreenRequest(value) != null;
     }
 
     /** Whether {@code key} is one of the writable shared cross-app preference keys. */

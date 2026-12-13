@@ -96,6 +96,12 @@ public final class NativeAppScreensTest {
             assertNull(AlphaNativeScreen.Offer.parse(component(view), actions, 1));
             String fieldName = "telegram-conversation".equals(layer) ? "Search messages in chat" : "Search Telegram";
             actions.add(action(view, layer, field(fieldName)));
+        } else if ("messages-thread".equals(layer) && button("Load earlier messages").equals(control)) {
+            assertNull(AlphaNativeScreen.Offer.parse(component(view), actions, 1));
+            actions.add(action(view, layer, button("Back")));
+        } else if ("maps-place-name".equals(layer)) {
+            assertNull(AlphaNativeScreen.Offer.parse(component(view), actions, 1));
+            actions.add(action(view, layer, field("Place name").equals(control) ? button("Cancel") : field("Place name")));
         } else if ("photos".equals(view) && field("Video position").equals(control)) {
             var photos = component(view);
             assertNull(AlphaNativeScreen.Offer.parse(photos, actions, 1));
