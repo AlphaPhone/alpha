@@ -7,6 +7,7 @@ import * as Access from "../gen/app__inbox__access.ts";
 import * as Drafts from "../gen/app__inbox__drafts.effect.vibe";
 import * as Letter from "../gen/app__inbox__letter.ts";
 import * as Marking from "../gen/app__inbox__marking.effect.vibe";
+import { mayClaimMailTap } from "../gen/app__inbox__notices.ts";
 import * as Sending from "../gen/app__inbox__sending.effect.vibe";
 import * as Shelf from "../gen/app__inbox__shelf.ts";
 import { waiting } from "../src/home/waiting.vibe";
@@ -107,6 +108,15 @@ async function composeAndKeepFreshDraft(
 }
 
 describe("Inbox story specifications", () => {
+  it('expires a native tap before it can cross a mailbox visit (spec/app/inbox/notices.md, "Story: Open my message from a notice")', () => {
+    expect(mayClaimMailTap(true, true, 0)).toBe(true);
+    expect(mayClaimMailTap(true, true, 29_999)).toBe(true);
+    expect(mayClaimMailTap(true, true, 30_000)).toBe(false);
+    expect(mayClaimMailTap(true, true, -1)).toBe(false);
+    expect(mayClaimMailTap(false, true, 1)).toBe(false);
+    expect(mayClaimMailTap(true, false, 1)).toBe(false);
+  });
+
   it('keeps an explicit unread choice before any automatic open (spec/app/inbox/marking.md, "Story: Mark mail read or unread")', async () => {
     const { runtime, wait, loaded, accountId, access, world } = await openLoadedInbox();
     const first = runtime.runSync(Mail).incoming(loaded)[0];

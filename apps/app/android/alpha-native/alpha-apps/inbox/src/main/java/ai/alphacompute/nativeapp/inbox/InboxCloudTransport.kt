@@ -63,9 +63,13 @@ data class CloudResponseFrame(
         get() = errorCode == null && status in 200..299
 
     val isReauthError: Boolean
-        get() = status == 401 || status == 403 ||
-            bodyJson.contains("google_reauth_required", ignoreCase = true) ||
-            errorCode?.contains("reauth", ignoreCase = true) == true
+        get() {
+            if (status == 401 || status == 403 || errorCode?.contains("reauth", ignoreCase = true) == true) return true
+            val denied = "google_reauth_required"
+            if (!bodyJson.contains(denied, ignoreCase = true)) return false
+            return !isSuccess || runCatching { JSONObject(bodyJson).optString("error").equals(denied, ignoreCase = true) }
+                .getOrDefault(false)
+        }
 }
 
 interface InboxCloudProbe {
