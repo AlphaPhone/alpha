@@ -212,7 +212,8 @@ export function keypadDigits(number: string): string {
 
 /** A number handed to Phone, judged as the keypad judges it; nothing for a number the keypad cannot hold. */
 export function prefilled(number: string): { readonly digits: string; readonly event: Event } | undefined {
-  const digits = keypadDigits(number)
+  const digits = number.replace(/[\s().–‑-]/g, "")
+  if (digits.length > Phone.maxDigits || /[^\d+*#]/.test(digits)) return undefined
   const typed: Typed = judge(digits)
   return digits === "" || typed === "Blank" ? undefined : { digits, event: { type: "prefill", digits: digits.length, typed } }
 }

@@ -562,6 +562,12 @@ left from the time the shell passes it, and opens itself at its timers or
 its alarms when one is pressed. Stopping a ringing timer stays in Clock's
 alert.
 
+On a Home screen with the native Clock widget, each refresh shows the
+first running or ringing timer in Clock's order. A ringing timer reads
+“Time's up”. The widget shows the next alarm only when no timer is running
+or ringing. Saving a timer from Clock refreshes the placed widget without
+waiting for the next regular update or rereading unrelated apps.
+
 ```quint
 type ClockNote = NoClockNote | ActiveTimer | NextAlarm
 

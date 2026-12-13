@@ -113,6 +113,8 @@ public final class AlphaVoiceNoiseGateTest {
             try {
                 if ("synthesizeLocal".equals(method)) {
                     resolve.accept(new JSONObject().put("playbackId", "play-loud-room"));
+                } else if ("stopPlayback".equals(method)) {
+                    resolve.accept(new JSONObject());
                 } else if ("startRecording".equals(method)) {
                     resolve.accept(new JSONObject().put("recordingId", "rec-barge"));
                 }

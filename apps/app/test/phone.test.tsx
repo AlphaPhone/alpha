@@ -346,7 +346,13 @@ describe("Phone on an Alpha image", () => {
   it(`Opens the reviewed keypad without dialing (spec/app/phone/index.md, "A number handed to Phone opens the keypad with it filled in, and never dials")`, async () => {
     const world = image();
     const alpha = await mountedImage(world);
-    const operation = { type: "phone_keypad", number: "+14155550100" } as const;
+    for (const number of ["1".repeat(41), "415-555-0100 ext 23", "415-555-0100%23"]) {
+      await act(async () => {
+        const receipt = await alpha.runtime.runPromise(phoneAction({ type: "phone_keypad", number }, () => Promise.resolve(true)));
+        expect(receipt).toMatchObject({ kind: "refused", result: { kind: "phone-keypad", status: "unavailable" } });
+      });
+    }
+    const operation = { type: "phone_keypad", number: "+1 (415) 555-0100" } as const;
     await act(async () => {
       expect(await alpha.runtime.runPromise(phoneAction(operation, () => Promise.resolve(true)))).toEqual({
         kind: "applied", result: { kind: "phone-keypad", status: "opened" },

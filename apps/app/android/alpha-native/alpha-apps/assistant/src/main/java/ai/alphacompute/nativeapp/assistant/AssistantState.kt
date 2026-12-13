@@ -971,9 +971,10 @@ class AssistantStore(
      */
     fun handOffVoice(onReplySpoken: () -> Unit): AssistantVoiceHandoff? {
         val state = _uiState.value
-        if (!state.isVoiceSheetOpen || state.isVoiceMicMuted || !voiceAllowed()) return null
+        if (!state.isVoiceSheetOpen || state.isVoiceMicMuted || !voiceAllowed() || !voiceBridge.hasMicPermission()) return null
         val replyPending = state.isSending || state.voicePhase == VoiceUiPhase.SPEAKING
-        if (!replyPending && state.voiceMode != VoiceCaptureMode.LISTENING_SPEECH_API) return null
+        val queued = state.voiceMode == VoiceCaptureMode.PREPARING && voiceBridge.hasPendingCapture
+        if (!replyPending && !queued && state.voiceMode != VoiceCaptureMode.LISTENING_SPEECH_API) return null
         val waiting = state.copy(voiceInput = null, voicePhase = VoiceUiPhase.IDLE, voiceRmsLevel = 0f, isVoiceMicMuted = false)
         if (currentScreenState() !== state || !_uiState.compareAndSet(state, waiting)) return null
         handedOffReply = if (replyPending) onReplySpoken else null

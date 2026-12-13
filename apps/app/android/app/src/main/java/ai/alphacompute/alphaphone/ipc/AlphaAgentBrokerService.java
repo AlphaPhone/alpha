@@ -3,6 +3,7 @@ package ai.alphacompute.alphaphone.ipc;
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaLocalPiiChoice;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
+import ai.alphacompute.alphaphone.headless.AlphaHeadlessWidgetSync;
 import ai.alphacompute.alphaphone.AlphaMapsNavigationRelay;
 import ai.alphacompute.alphaphone.linux.AlphaLinuxLoopbackBridge;
 import ai.alphacompute.alphaphone.overlay.AlphaBrokerTurnBridge;
@@ -776,7 +777,7 @@ public final class AlphaAgentBrokerService extends Service {
         UnaryOperator<byte[]> nativeList = unary != null && nativeSignalList(callingPkg, method, path)
             ? AlphaAgentService.prepareSignalChatList(handle.session) : null;
         AgentChannel.Listener listener = unary != null
-            ? requestListener(handle, unary, turn.clientId(), turnPrompt, signalWipe, brokerTurn, recordRooms, privacy, nativeList)
+            ? requestListener(handle, unary, turn.clientId(), turnPrompt, signalWipe, brokerTurn, recordRooms, privacy, nativeList, changesTimers(method, path))
             : streamListener(handle, stream, turn.clientId(), turnPrompt, brokerTurn);
         // spec/app/account/provider.md, "The agent answers with the owner's key, with Cloud while the plan allows, or not at all"
         return handle.dispatch(() -> {
@@ -828,6 +829,18 @@ public final class AlphaAgentBrokerService extends Service {
         return true;
     }
 
+    // spec/app/home/cards.md, "Story: See my running timer first"
+    static boolean changesTimers(String method, String path) {
+        if (!"PUT".equals(method) && !"POST".equals(method) && !"PATCH".equals(method) && !"DELETE".equals(method)) return false;
+        String route = AlphaSuitePolicy.normalizePath(path);
+        if (route == null) return false;
+        if (route.endsWith("/")) route = route.substring(0, route.length() - 1);
+        if ("PUT".equals(method)) return "/api/alpha/clock".equals(route);
+        String timers = "/api/alpha/clock/timers";
+        if ("POST".equals(method)) return timers.equals(route);
+        return route.startsWith(timers + "/") && route.indexOf('/', timers.length() + 1) < 0;
+    }
+
     private static boolean isConversationsCollectionRoute(String method, String path) {
         if (!"GET".equals(method) && !"POST".equals(method)) return false;
         String route = AlphaSuitePolicy.normalizePath(path);
@@ -838,7 +851,7 @@ public final class AlphaAgentBrokerService extends Service {
                                                   String turnPrompt, BooleanSupplier signalWipe,
                                                   AlphaBrokerTurnBridge.PreparedTurn brokerTurn, boolean recordRooms,
                                                   AlphaLocalPiiChoice.Receipt privacy,
-                                                  UnaryOperator<byte[]> nativeList) {
+                                                  UnaryOperator<byte[]> nativeList, boolean refreshClock) {
         return new AgentChannel.Listener() {
             @Override public void head(String id, long index, int status, Map<String, String> headers) {}
             @Override public void chunk(String id, long index, byte[] data) {}
@@ -868,6 +881,7 @@ public final class AlphaAgentBrokerService extends Service {
                             }
                             if (rejectUnconfirmedWipe(cb, id, outcome.status(), signalWipe)) return;
                             if (outcome.status() >= 200 && outcome.status() < 300) {
+                                if (refreshClock) AlphaHeadlessWidgetSync.onTimerChange();
                                 if (recordRooms && turnBridge != null) {
                                     turnBridge.recordConversationRooms(handle.turnScope(), replyBody);
                                 }

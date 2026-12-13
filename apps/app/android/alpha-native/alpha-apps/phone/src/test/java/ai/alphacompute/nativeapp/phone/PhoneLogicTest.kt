@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.phone
 
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
@@ -36,15 +37,19 @@ class PhoneLogicTest {
 
     @Test
     fun portraitKeypadCentersAboveAskAlphaAndReservesRoomForMatchesOnShortScreens() {
-        for (height in listOf(400, 540, 610, 660, 784, 900, 1200)) {
-            val pad = PortraitKeypad(320.dp, height.dp)
-            val buttons = pad.diameter * 4 + pad.gap * 4 + 72.dp
-            val above = pad.height - buttons - pad.bottom
-            assertTrue(pad.diameter in 48.dp..72.dp)
-            assertTrue(pad.bottom >= 112.dp)
-            assertTrue(above >= 132.dp + pad.gap)
-            if (height >= 784) assertEquals(above, pad.bottom - 112.dp)
-            if (height >= 540) assertEquals(height.dp, pad.height)
+        for (dock in listOf(112.dp, 126.dp)) {
+            for (height in listOf(400, 540, 610, 660, 676, 690, 700, 740, 784, 900, 1200)) {
+                val pad = PortraitKeypad(320.dp, height.dp, dock)
+                val buttons = pad.diameter * 4 + pad.gap * 4 + 72.dp
+                val above = pad.height - buttons - pad.bottom
+                val below = pad.bottom - dock
+                assertTrue(pad.diameter in 48.dp..72.dp)
+                assertTrue(pad.bottom >= dock)
+                assertTrue(above >= 132.dp + pad.gap)
+                if (height.dp >= dock + 564.dp) assertEquals(above, below)
+                else assertEquals(48.dp, pad.diameter)
+                if (height.dp >= dock + 426.dp) assertEquals(height.dp, pad.height)
+            }
         }
     }
 
@@ -748,12 +753,16 @@ class PhoneLogicTest {
         assertTrue(perform(requireNotNull(offer()).id("Backspace"), ScreenInput.Press))
         assertEquals("2*", store.uiState.value.dialInput)
 
-        store.prefillDialFromIntent("2025550102202555")
+        val prefix = "2".repeat(39)
+        assertTrue(store.prefillDialFromIntent(prefix))
+        assertTrue(perform(requireNotNull(offer()).id("#"), ScreenInput.Press))
+        assertEquals(prefix + "#", store.uiState.value.dialInput)
         val full = requireNotNull(offer())
         assertEquals(tabs + "Backspace", full.targets.map { it.label }.toSet())
         assertTrue(perform(full.id("Backspace"), ScreenInput.Press))
-        assertEquals("202555010220255", store.uiState.value.dialInput)
+        assertEquals(prefix, store.uiState.value.dialInput)
         val changed = requireNotNull(offer())
+        assertEquals(tabs + keys + "Backspace", changed.targets.map { it.label }.toSet())
         actions.invalidate()
         assertFalse(perform(changed.id("Recents"), ScreenInput.Press))
         store.clearDial()
@@ -1437,6 +1446,112 @@ class PhoneLogicTest {
         assertTrue(system.placedNumbers.isEmpty())
         assertFalse(store.prefillDialFromIntent("not a number"))
         assertEquals("12#7", store.uiState.value.dialInput)
+    }
+
+    // spec/app/phone/index.md, "The keypad holds at most forty dial characters, and is blank exactly when it holds none"
+    @Test
+    fun typedAndHandedNumbersNeverTruncateOrReuseAnEarlierCallTarget() {
+        val provider = FakePhoneSystemProvider()
+        val store = createStore(provider)
+        val dial = "android.intent.action.DIAL"
+        val number = "2".repeat(40)
+        store.selectTab(PhoneTab.KEYPAD)
+        repeat(40) { store.appendDialChar("2") }
+        store.appendDialChar("3")
+        assertEquals(number, store.uiState.value.dialInput)
+        store.backspaceDial()
+        store.appendDialChar("37")
+        store.appendDialChar("a")
+        assertEquals(number.dropLast(1), store.uiState.value.dialInput)
+        store.openDialIntent(dial, "tel", "2".repeat(39) + "%23")
+        assertEquals(number.dropLast(1) + "#", store.uiState.value.dialInput)
+        for (bad in listOf(number + "2", "123a45", "123%2523", "123%4Z")) {
+            store.openDialIntent(dial, "tel", number)
+            val before = store.uiState.value
+            assertTrue(store.canCallFromScreen(before, number, null))
+            store.openDialIntent(dial, "tel", bad)
+            val rejected = store.uiState.value
+            assertEquals("", rejected.dialInput)
+            assertNotNull(rejected.phoneStatusMessage)
+            assertFalse(store.canCallFromScreen(before, number, null))
+            assertFalse(store.canCallFromScreen(rejected, number, null))
+        }
+        store.openDialIntent(dial, "tel", "5550101")
+        store.openDialIntent(dial, null, null)
+        assertEquals("", store.uiState.value.dialInput)
+        assertNull(store.uiState.value.phoneStatusMessage)
+        store.openDialIntent("android.intent.action.VIEW", "tel", "5550101", hasFragment = true)
+        assertEquals("", store.uiState.value.dialInput)
+        assertNotNull(store.uiState.value.phoneStatusMessage)
+        assertTrue(provider.placedNumbers.isEmpty())
+    }
+
+    // spec/app/phone/index.md, "A number handed to Phone opens the keypad with it filled in, and never dials"
+    @Test
+    fun aPendingKeypadHandoffVerifiesOneDestinationAndCannotReplaceAnEditedNumber() {
+        val provider = FakePhoneSystemProvider()
+        val store = createStore(provider)
+        val pending = PendingPhoneOpen(store)
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+        fun handoff(route: String, payload: String? = null) = VerifiedAgentOpen(
+            uri = "alpha://phone/$route", claimId = "phone", ticket = 1, nonce = "trial", payload = payload,
+            replySink = AgentOpenReplySink { _, switched, _, error -> replies.add(switched to error) },
+        )
+        fun deliver(route: String, payload: String? = null) {
+            assertTrue(store.prefillDialFromIntent("5550101"))
+            val before = store.uiState.value
+            assertTrue(pending.waitForRead { handoff(route, payload) })
+            val ticket = store.beginProviderRead()
+            assertFalse(store.canCallFromScreen(before, "5550101", null))
+            assertFalse(store.canCallFromScreen(store.uiState.value, "5550101", null))
+            store.refreshFromSystemProviders(ticket)
+            pending.finish(ticket)
+            pending.finish(ticket)
+            assertFalse(store.uiState.value.checkingDialTarget)
+            assertFalse(store.canCallFromScreen(before, "5550101", null))
+        }
+        deliver("dial?number=%2B12%23", """{"number":"+12#"}""")
+        assertEquals("+12#", store.uiState.value.dialInput)
+        assertEquals(listOf(true to null), replies)
+        for (route in listOf(
+            "dial", "dial?number=", "dial?number=12%2523", "keypad?number=" + "4".repeat(41),
+            "dial/123/456", "dial?number=123&number=456", "dial?number=123#456",
+        )) {
+            deliver(route)
+            assertEquals(false to AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, replies.last())
+            assertEquals("", store.uiState.value.dialInput)
+        }
+        deliver("dial?number=123", """{"number":"124"}""")
+        assertEquals(false to AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, replies.last())
+        assertEquals("", store.uiState.value.dialInput)
+        deliver("keypad")
+        assertEquals(true to null, replies.last())
+        assertEquals("", store.uiState.value.dialInput)
+        assertEquals(10, replies.size)
+        for (duringClaim in listOf(false, true)) {
+            assertTrue(store.prefillDialFromIntent("5550101"))
+            fun edit() {
+                store.appendDialChar("2")
+                store.backspaceDial()
+            }
+            assertTrue(pending.waitForRead {
+                if (duringClaim) edit()
+                handoff("dial?number=5550102")
+            })
+            val ticket = store.beginProviderRead()
+            store.refreshFromSystemProviders(ticket)
+            if (!duringClaim) edit()
+            pending.finish(ticket)
+            assertEquals(false to AlphaAgentOpenContract.FAIL_NOT_READY, replies.last())
+            assertEquals("5550101", store.uiState.value.dialInput)
+            assertFalse(store.uiState.value.checkingDialTarget)
+        }
+        assertEquals(12, replies.size)
+        assertTrue(pending.waitForRead { null })
+        pending.finish(store.beginProviderRead())
+        assertFalse(store.uiState.value.checkingDialTarget)
+        assertEquals("5550101", store.uiState.value.dialInput)
+        assertTrue(provider.placedNumbers.isEmpty())
     }
 
     @Test

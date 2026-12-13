@@ -311,6 +311,24 @@ it('Distinguishes limited, denied and locked Photos from an empty library (spec/
   await phone.getByText("Recently deleted", { exact: true }).waitFor();
 });
 
+it('Phone accepts forty dial characters and reopens the keys after deletion (spec/app/phone/index.md, "The keypad holds at most forty dial characters, and is blank exactly when it holds none")', async () => {
+  const { phone, page, scenario } = await preview("index");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  await scenario("phone-no-voicemail");
+  await phone.getByRole("tab", { name: "Keypad" }).click();
+  const number = phone.getByRole("textbox", { name: "Phone number" });
+  const key = phone.locator('[data-proto-id="keypad-key-7"]');
+  const prefix = "2".repeat(39);
+  await number.fill(prefix);
+  expect(await number.inputValue()).toBe(prefix);
+  await key.click();
+  expect(await number.inputValue()).toBe(prefix + "7");
+  expect(await key.isDisabled()).toBe(true);
+  await phone.getByRole("button", { name: "Delete digit" }).click();
+  expect(await number.inputValue()).toBe(prefix);
+  expect(await key.isEnabled()).toBe(true);
+});
+
 it('Phone asks once, keeps denied history hidden, retries failed reads and respects carrier readiness (spec/app/phone/index.md, "Story: Give Alpha the call log"; spec/app/phone/index.md, "Story: See my recent calls")', async () => {
   const { action, phone, scenario, page } = await preview("index");
   await page.locator('[data-proto-id="proto-build"]').click();
@@ -720,13 +738,18 @@ it('Leaves search and starts a new draft (spec/app/inbox/index.md, "Story: See m
 });
 
 it('Opens Drive navigation and searches the suggested files (spec/app/drive/index.md, "Story: Browse my Google Drive")', async () => {
-  const { action, phone, page } = await preview("drive");
+  const { action, phone, page, scenario } = await preview("drive");
   await action("openDrawer").click();
   await phone.getByRole("navigation", { name: "Drive navigation" }).waitFor();
   await page.reload();
   await action("openSearch").click();
   await phone.getByRole("searchbox", { name: "Search in Drive" }).fill("Budget");
   await phone.locator('[data-proto-id="drive-search-results"]').getByText("Q4 Budget & Forecast", { exact: true }).waitFor();
+  await page.reload();
+  await scenario("offline");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Drive");
+  await phone.getByRole("button", { name: "View Offline files" }).waitFor();
+  expect(await action("openSearch").isDisabled()).toBe(true);
 });
 
 it.each(accountBuilds)('Limits Signal read marks to the filtered %s list (spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread")', async (build) => {
