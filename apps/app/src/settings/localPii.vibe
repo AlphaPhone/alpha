@@ -5,8 +5,8 @@ import { accountShelfSnapshot, accountShelfUpdates, authorityOf } from "../accou
 import { Agent, ask } from "../platform/index.vibe"
 import { From, type Job, type SentBy, answer, contained, reacting, run, started, together } from "../runtime/index.vibe"
 
-export const LOCAL_PII_PREFERENCE_KEY = "alpha.localPiiRedaction"
-export const LOCAL_PII_ROUTE = "/api/alpha/privacy/local-pii"
+const LOCAL_PII_PREFERENCE_KEY = "alpha.localPiiRedaction"
+const LOCAL_PII_ROUTE = "/api/alpha/privacy/local-pii"
 
 schema LocalPiiResponse {
   enabled: boolean
