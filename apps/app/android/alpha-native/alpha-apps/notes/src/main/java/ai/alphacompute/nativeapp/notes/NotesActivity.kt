@@ -14,9 +14,11 @@ import ai.alphacompute.nativeapp.common.screen.containsScreenRow
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import android.Manifest
+import android.media.AudioManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -58,14 +60,20 @@ internal class NotesTask : ViewModel() {
         val noteId: String,
         val publishesDetails: Boolean,
         val pendingAudio: PendingVoiceSave?,
+        val blank: NoteEntry?,
     )
 
     private var bookmark: Bookmark? = null
     var preferAccount: Boolean? = null
 
-    fun rememberEditor(editor: NotesEditor?, session: ResidentSession?, pendingAudio: PendingVoiceSave? = null) {
+    fun rememberEditor(
+        editor: NotesEditor?,
+        session: ResidentSession?,
+        pendingAudio: PendingVoiceSave? = null,
+        blank: NoteEntry? = null,
+    ) {
         if (session == null && editor == null && bookmark?.owner != null) return
-        bookmark = editor?.let { Bookmark(session?.ownerScope, session?.epoch, it.noteId, it.visit.publishesDetails, pendingAudio) }
+        bookmark = editor?.let { Bookmark(session?.ownerScope, session?.epoch, it.noteId, it.visit.publishesDetails, pendingAudio, blank) }
     }
 
     fun restoreEditor(store: NotesStore, session: ResidentSession?) {
@@ -73,6 +81,7 @@ internal class NotesTask : ViewModel() {
         if (session == null && pending.owner != null) return
         bookmark = null
         if (pending.owner != session?.ownerScope || pending.epoch != session?.epoch) return
+        pending.blank?.takeIf { it.id == pending.noteId }?.let(store::resumeBlank)
         store.reopenEditor(pending.noteId, pending.publishesDetails)
         pending.pendingAudio?.let(store::restoreVoiceSave)
     }
@@ -177,7 +186,10 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             persistence = SqliteNotesPersistence(database),
             voiceTranscriber = probe?.let { BinderNotesVoiceTranscriber(probe = it) } ?: NoOpNotesVoiceTranscriber,
             agentClient = probe?.let { NotesAgentClient(probe = it) },
-            onSyncEvent = if (probe == null) null else ::handleSyncEvent,
+            eraseDeviceClip = voiceRecorder::eraseDeleted,
+            onSyncEvent = if (probe == null) null else { event ->
+                if (session === activeSession && session === transport.ownerSession.value) handleSyncEvent(event)
+            },
         )
         activeSession = session
         task.restoreEditor(store, session)
@@ -186,6 +198,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     }
 
     private fun closeStorage() {
+        store.forgetDeferredDelete()
         stopActiveRecordingIfAny()
         pendingRecordVisit = null
         sessionScope.cancel()
@@ -217,6 +230,27 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 session != null && session === transport.ownerSession.value
             }
 
+            fun currentStore() = isActivityResumed && this@NotesActivity.store === store &&
+                (session == null || session === transport.ownerSession.value)
+
+            fun changeTrash(action: suspend (() -> Boolean) -> Boolean) {
+                val visit = foregroundVisit.value ?: return
+                fun atTrash() = foregroundVisit.value === visit && currentStore() &&
+                    store.uiState.value.listMode == NotesListMode.TRASH && AlphaCrossAppIntents.isUnlocked(this@NotesActivity)
+                sessionScope.launch {
+                    if (atTrash() && !action(::atTrash) && atTrash()) {
+                        Toast.makeText(this@NotesActivity, "Notes couldn’t confirm the change. Check Recently deleted.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+
+            LaunchedEffect(isActivityResumed, session) {
+                while (isActive && isActivityResumed && session == null) {
+                    store.maintainDeviceTrash()
+                    delay(15 * 60_000L)
+                }
+            }
+
             LaunchedEffect(isActivityResumed, uiState.agentLive) {
                 while (isActive && isActivityResumed && uiState.agentLive) {
                     delay(10_000L)
@@ -226,13 +260,23 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 }
             }
 
-            LaunchedEffect(uiState.voiceRecording?.isRecording) {
+            LaunchedEffect(uiState.voiceRecording?.take) {
+                var nextModeCheck = 0L
                 while (isActive && uiState.voiceRecording?.isRecording == true) {
-                    store.updateVoiceRecordingMeter(
-                        elapsedMs = voiceRecorder.elapsedMs(),
-                        normalizedLevel = voiceRecorder.readNormalizedAmplitude(),
-                    )
-                    delay(60L)
+                    val active = store.uiState.value.voiceRecording ?: break
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now >= nextModeCheck) {
+                        nextModeCheck = now + 250L
+                        val blocked = microphoneBusy()
+                        if (blocked && !active.paused) pauseRecording(active, blocked)
+                        else if (active.paused && blocked != active.resumeBlocked) {
+                            store.setRecordingPaused(active, true, blocked, voiceRecorder.elapsedMs())
+                        }
+                    }
+                    if (!active.paused && voiceRecorder.isRecording) {
+                        store.updateVoiceRecordingMeter(voiceRecorder.elapsedMs(), voiceRecorder.readNormalizedAmplitude())
+                    }
+                    delay(if (active.paused) 250L else 60L)
                 }
             }
 
@@ -246,7 +290,8 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             }
 
             BackHandler(enabled = uiState.editingNoteId != null) {
-                closeEditorSafely()
+                val recording = uiState.voiceRecording
+                if (recording?.discardReview != null) store.reviewVoiceDiscard(recording, false) else closeEditorSafely()
             }
 
             NotesScreen(
@@ -291,7 +336,12 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 onCoverControlPlaced = ::coverControlPlaced,
                 onUpdateTitle = store::updateNoteTitle,
                 onUpdateBody = store::updateNoteBody,
-                onTogglePin = store::togglePin,
+                onTogglePin = { id ->
+                    if (currentStore() && uiState.editingNoteId == id && uiState.editingNote == store.uiState.value.editingNote) {
+                        store.togglePin(id)
+                    }
+                },
+                onPrepareShare = { note -> if (currentStore()) store.prepareShare(note) else null },
                 onSetTint = store::setNoteTint,
                 onToggleChecklistItem = store::toggleChecklistItem,
                 onAddChecklistItem = { noteId -> store.addChecklistItem(noteId) },
@@ -299,17 +349,18 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 onRemoveChecklistItem = store::removeChecklistItem,
                 onClearCompletedChecklist = store::clearCompletedChecklistItems,
                 onAddToChecklist = store::addToChecklist,
-                onDeleteNote = ::deleteNoteSafely,
+                onDeleteNote = { id ->
+                    if (currentStore() && uiState.notes.firstOrNull { it.id == id } == store.uiState.value.notes.firstOrNull { it.id == id }) {
+                        deleteNoteSafely(id)
+                    }
+                },
                 onUndoDelete = store::undoDelete,
                 onDismissUndoDelete = store::dismissUndoDelete,
                 onRestoreTrashedNote = { noteId, deletedAtIso ->
-                    sessionScope.launch { store.restoreTrashedNote(noteId, deletedAtIso) }
+                    changeTrash { store.restoreTrashedNote(noteId, deletedAtIso) }
                 },
-                onEraseTrashedNote = { noteId, deletedAtIso ->
-                    sessionScope.launch { store.eraseTrashedNote(noteId, deletedAtIso) }
-                },
-                onEmptyTrash = {
-                    sessionScope.launch { store.emptyTrash() }
+                onConfirmErase = { review ->
+                    changeTrash { current -> store.eraseReviewed(review, current) }
                 },
                 onAskAlpha = { visit ->
                     sessionScope.launch { store.askAlphaAboutNote(visit) }
@@ -317,7 +368,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 onDismissAlphaAnalysis = { store.dismissAlphaAnalysis(it) },
                 onAppendAlphaAnalysis = store::appendAnalysisToNote,
                 onToggleVoiceRecording = ::toggleVoiceRecording,
-                onCancelVoiceRecording = ::cancelVoiceRecording,
+                onRecordingAction = ::handleRecordingAction,
                 onTogglePlayVoiceClip = ::togglePlayVoiceClip,
                 onSeekVoiceClip = ::seekVoiceClip,
                 onTranscribeVoiceClip = { noteId, clipId ->
@@ -365,6 +416,8 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
+        store.forgetDeferredDelete()
+        if (store.uiState.value.listMode == NotesListMode.TRASH) store.showListMode(NotesListMode.LIST)
         stopActiveRecordingIfAny()
         if (activeSession != null) flushPendingUpserts()
         if (store.uiState.value.voicePlayback.clipId != null) {
@@ -385,7 +438,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         if (isChangingConfigurations) {
             task.preferAccount = preferAccount
             if (activeSession == null || activeSession === transport.ownerSession.value) {
-                task.rememberEditor(store.uiState.value.editor, activeSession, store.pendingVoiceSave())
+                task.rememberEditor(store.uiState.value.editor, activeSession, store.pendingVoiceSave(), store.blankForRotation())
             } else {
                 task.forgetEditor()
             }
@@ -471,6 +524,10 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             (activeSession != null && activeSession !== transport.ownerSession.value)
         ) return
         val noteId = store.uiState.value.recordingTarget(visit) ?: return
+        if (microphoneBusy()) {
+            store.cancelVoiceRecording("Microphone is unavailable right now.")
+            return
+        }
         voicePlayer.stop()
         store.updateVoicePlayback(VoicePlaybackUiState())
         val clipId = "voice-${UUID.randomUUID()}"
@@ -501,10 +558,37 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         }
     }
 
-    private fun cancelVoiceRecording() {
-        voiceRecorder.cancelAndDelete()
-        activeRecordingClipId = null
-        store.cancelVoiceRecording("Voice recording discarded.")
+    private fun microphoneBusy(): Boolean = runCatching {
+        getSystemService(AudioManager::class.java).mode != AudioManager.MODE_NORMAL
+    }.getOrDefault(true)
+
+    // spec/app/notes/recording.md, "The owner pauses and goes on, from Notes or from the notification, and a call pauses the recording"
+    private fun pauseRecording(shown: VoiceRecordingUiState, blocked: Boolean) {
+        if (voiceRecorder.changePause(true)) store.setRecordingPaused(shown, true, blocked, voiceRecorder.elapsedMs())
+        else stopActiveRecordingIfAny()
+    }
+
+    // spec/app/notes/recording.md, "The owner reviews the current take before discarding it"
+    private fun handleRecordingAction(shown: VoiceRecordingUiState, action: RecordingAction) {
+        val state = store.uiState.value
+        val active = state.voiceRecording ?: return
+        if (!isActivityResumed || foregroundVisit.value == null || !AlphaCrossAppIntents.isUnlocked(this) ||
+            (activeSession != null && activeSession !== transport.ownerSession.value) ||
+            state.editingNoteId != active.noteId || active.take !== shown.take || !voiceRecorder.isRecording
+        ) return
+        when (action) {
+            RecordingAction.PAUSE -> if (!active.paused) pauseRecording(active, microphoneBusy())
+            RecordingAction.RESUME -> if (active.paused && !active.resumeBlocked && !microphoneBusy() && hasRecordAudioPermission()) {
+                if (voiceRecorder.changePause(false)) store.setRecordingPaused(active, false, false, voiceRecorder.elapsedMs())
+                else stopActiveRecordingIfAny()
+            }
+            RecordingAction.REVIEW -> store.reviewVoiceDiscard(shown, true)
+            RecordingAction.KEEP -> store.reviewVoiceDiscard(shown, false)
+            RecordingAction.DISCARD -> if (store.confirmVoiceDiscard(shown)) {
+                voiceRecorder.cancelAndDelete()
+                activeRecordingClipId = null
+            }
+        }
     }
 
     private fun togglePlayVoiceClip(clip: VoiceNoteClip) {
@@ -549,14 +633,15 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
 
     private fun deleteNoteSafely(noteId: String) {
         val activeNoteId = store.uiState.value.voiceRecording?.noteId
-        if (activeNoteId == noteId) {
-            voiceRecorder.cancelAndDelete()
-            activeRecordingClipId = null
-            store.cancelVoiceRecording()
-        }
+        if (activeNoteId == noteId) return
         voicePlayer.stop()
         store.updateVoicePlayback(VoicePlaybackUiState())
         store.deleteNote(noteId)
+        if (store.waitingToDelete(noteId)) {
+            Toast.makeText(this, "Waiting for this note to finish saving.", Toast.LENGTH_SHORT).show()
+        } else if (store.uiState.value.notes.any { it.id == noteId }) {
+            Toast.makeText(this, "Notes couldn’t move this note to Recently deleted.", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun LayoutCoordinates.visibleWindowBounds(): Rect? =

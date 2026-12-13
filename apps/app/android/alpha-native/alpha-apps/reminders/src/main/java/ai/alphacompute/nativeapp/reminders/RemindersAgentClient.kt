@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 
 object RemindersApiRoutes {
     const val BASE = "/api/alpha/reminders"
@@ -97,11 +98,13 @@ class RemindersAgentClient(
         return RemindersJsonCodec.parseItemResponse(resp.bodyJson).second
     }
 
+    internal data class BannerReceipt(val item: ReminderItem, val version: Int)
+
     internal suspend fun syncBanner(
         action: ReminderBannerAction,
         before: ReminderItem,
         after: ReminderItem,
-    ): ReminderItem? {
+    ): BannerReceipt? {
         if (!probe.isConnected) return null
         val attempt = "rem-banner-${UUID.randomUUID()}"
         val path = when (action) {
@@ -128,31 +131,65 @@ class RemindersAgentClient(
         if (!probe.isConnected || !response.isSuccess || response.callId != attempt) return null
         val (item, snapshot) = RemindersJsonCodec.parseItemResponse(response.bodyJson)
         if (item == null || item.id != after.id || item.revision < after.revision ||
-            snapshot?.items?.singleOrNull { it.id == item.id } != item
+            snapshot == null || snapshot.items.singleOrNull { it.id == item.id } != item
         ) return null
         return item.takeIf {
             when (action) {
-                ReminderBannerAction.COMPLETE -> it.completed ||
-                    (before.recurrence != ReminderRecurrence.NONE && before.dueDate != null &&
-                        it.dueDate != null && it.dueDate > before.dueDate)
+                ReminderBannerAction.COMPLETE -> if (after.completed) it.completed else
+                    !it.completed && after.dueDate != null && it.dueDate != null && it.dueDate >= after.dueDate &&
+                        it.snoozedUntilMs == null && it.notifiedAtMs == null
                 ReminderBannerAction.SNOOZE -> !it.completed && it.snoozedUntilMs == after.snoozedUntilMs
                 ReminderBannerAction.DISMISS -> !it.completed && it.notifiedAtMs == after.notifiedAtMs
             }
-        }
+        }?.let { BannerReceipt(it, snapshot.version) }
     }
 
-    suspend fun completeItem(itemId: String): RemindersSnapshot? {
-        if (!probe.isConnected) return null
-        val resp = probe.request(
-            BrokerRequestFrame(
-                callId = nextId("rem-done"),
-                method = "POST",
-                path = RemindersApiRoutes.complete(itemId),
-                bodyJson = "{}",
-            ),
-        ) ?: return null
-        if (!resp.isSuccess) return null
-        return RemindersJsonCodec.parseItemResponse(resp.bodyJson).second
+    internal sealed interface CompletionResult {
+        data object Unknown : CompletionResult
+        data object Refused : CompletionResult
+        data class Confirmed(val item: ReminderItem, val version: Int, val undo: String?) : CompletionResult
+    }
+
+    // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
+    internal suspend fun completeItem(itemId: String, expectedRevision: Int): CompletionResult =
+        completionChange(itemId, expectedRevision, RemindersApiRoutes.complete(itemId), """"offerUndo":true""")
+
+    internal suspend fun undoCompletion(itemId: String, expectedRevision: Int, key: String): CompletionResult {
+        if (!validKey(key)) return CompletionResult.Refused
+        return completionChange(itemId, expectedRevision, RemindersApiRoutes.restore(itemId), """"undoCompletion":"$key"""")
+    }
+
+    private fun validKey(value: String) = runCatching { UUID.fromString(value).toString() == value }.getOrDefault(false)
+
+    private suspend fun completionChange(id: String, revision: Int, path: String, field: String): CompletionResult {
+        if (!probe.isConnected) return CompletionResult.Refused
+        val frame = BrokerRequestFrame(
+            callId = nextId("rem-completion"), method = "POST", path = path,
+            bodyJson = """{"expectedRevision":$revision,$field}""",
+        )
+        val reply = try {
+            probe.request(frame)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        if (reply == null || reply.callId != frame.callId || !probe.isConnected) return CompletionResult.Unknown
+        val root = RemindersJsonParser.parse(reply.bodyJson) as? RJsonValue.Obj ?: return CompletionResult.Unknown
+        if (!reply.isSuccess) {
+            val error = (root.entries["error"] as? RJsonValue.Str)?.value
+            return if (reply.status in listOf(400, 404, 409) && error in setOf(
+                    "invalid_reminder_revision", "reminder_not_found", "reminder_revision_changed",
+                    "reminder_completion_changed", "invalid_reminder_undo", "scheduled_task_unavailable",
+                )
+            ) CompletionResult.Refused else CompletionResult.Unknown
+        }
+        val (item, snapshot) = RemindersJsonCodec.parseItemResponse(reply.bodyJson)
+        if (item == null || item.id != id || item.revision <= revision || snapshot == null ||
+            snapshot.items.singleOrNull { it.id == id } != item
+        ) return CompletionResult.Unknown
+        val key = (root.entries["undoCompletion"] as? RJsonValue.Str)?.value?.takeIf(::validKey)
+        return CompletionResult.Confirmed(item, snapshot.version, key)
     }
 
     suspend fun reopenItem(itemId: String): RemindersSnapshot? {

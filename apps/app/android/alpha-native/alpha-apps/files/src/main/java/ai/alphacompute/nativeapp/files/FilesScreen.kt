@@ -302,6 +302,19 @@ fun FilesScreen(
         }
     }
 
+    if (uiState.resolvingDocument) {
+        Surface(color = palette.background, modifier = Modifier.fillMaxSize()) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                CircularProgressIndicator(color = AlphaBlueFill)
+                TextButton(onClick = onClosePreview) { Text("Cancel") }
+            }
+        }
+        return
+    }
+
     val preview = uiState.previewState
     if (preview != null) {
         QuickPreviewScreen(

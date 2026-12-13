@@ -760,7 +760,34 @@ or a search carries none. What the model reads of a reminder gives its due
 day and time in the owner's time zone, named, and whether it is pending,
 overdue or completed.
 
+A dated creation succeeds only when the scheduler confirms this reminder
+at the requested time and the same reminder is still current. If that
+answer is missing, keep the owner’s entry without claiming it was
+scheduled. Retrying the same creation uses the same scheduler key. A
+caller cannot supply the scheduler link or replace a reminder by creating
+it again. An edit cannot start a second task while a previous one is
+unclaimed. A late reply cannot attach to a newer entry, remove it or
+start a second change. Dismiss a newly created task left unclaimed by a
+stale answer. Reading tasks must never turn an unlinked Alpha task into
+another reminder.
+
+A snooze requires a future time. For a linked task only the scheduler's
+acceptance of that snooze permits a saved change or a confirmation. A task
+already marked Scheduled may still have its old time. A late answer cannot
+change an intervening edit, and a refused edit counts as applied only when
+the task already has the requested time.
+
 ```quint
+type ReminderBinding = LinkReminder | RetireUnclaimed | IgnoreTaskReply
+pure def reminderBinding(taskMatches: bool, sameItem: bool, created: bool, claimed: bool): ReminderBinding =
+  if (not(taskMatches) or claimed) IgnoreTaskReply
+  else if (sameItem) LinkReminder
+  else if (created) RetireUnclaimed
+  else IgnoreTaskReply
+pure def lawOnlyCurrentRemindersCanLink(taskMatches: bool, sameItem: bool, created: bool, claimed: bool): bool =
+  (reminderBinding(taskMatches, sameItem, created, claimed) == LinkReminder) == (taskMatches and sameItem and not(claimed))
+pure def lawOnlyStaleUnclaimedCreationsRetire(taskMatches: bool, sameItem: bool, created: bool, claimed: bool): bool =
+  (reminderBinding(taskMatches, sameItem, created, claimed) == RetireUnclaimed) == (taskMatches and not(sameItem) and created and not(claimed))
 type TaskStep = MakeTask | DismissTask | CompleteTask | ReopenTask | MoveTask
 pure def taskSteps(kept: bool, dated: bool, completed: bool, wasCompleted: bool, retimed: bool, hasTask: bool): List[TaskStep] =
   if (not(hasTask)) (if (kept and dated and not(completed)) List(MakeTask) else List())
@@ -776,6 +803,39 @@ pure def lawAMovedOpenReminderFiresOnlyAtItsNewTime(wasCompleted: bool): bool =
     and not(taskSteps(true, true, false, wasCompleted, true, true).includes(MakeTask))
 pure def lawCompletingCompletesTheTask(retimed: bool): bool =
   taskSteps(true, true, true, false, retimed, true) == List(CompleteTask)
+```
+
+### Standalone Reminders can undo only its exact confirmed completion within five seconds
+
+When Standalone Reminders completes a reviewed revision with `offerUndo`,
+the resident can return a one-use `undoCompletion` identifier. The restore
+request pairs it with the resulting `expectedRevision`. The resident keeps
+one previous reminder and its history for this purpose. It accepts only
+the same item in the same store, still at the exact completed or advanced
+revision. Another change, restart, clock rollback or expiry ends this
+offer. A missing or mismatched binding never invokes ordinary item recovery.
+The restored reminder receives a new revision and its task follows it.
+
+Classic Reminders instead sends the prior row to undo a completion made
+without a revision guard. The same five-second, one-use limit applies.
+The id, prior revision and editable fields must match the resident's
+retained row. The resident restores its own copy, including its history
+and any pending snooze. Classic adopts the confirmed revision. It cannot
+consume a Standalone offer. Classic marks the request `completionOnly`
+so a late tap cannot recreate a deleted reminder. Earlier clients can
+recover a deleted reminder with a bare restore or its matching revision.
+Neither a deletion stash nor a caller-supplied replacement can
+overwrite a live row. Reusing an id still held by the resident advances
+its revision.
+
+```quint
+pure def canRestoreReminderCompletion(expectedRevision: int, currentRevision: int, sameCompletion: bool, elapsedMs: int): bool =
+  sameCompletion and expectedRevision > 0 and expectedRevision == currentRevision
+    and elapsedMs >= 0 and elapsedMs < 5000
+
+pure def lawOnlyTheReviewedCompletionCanBeUndone(expectedRevision: int, currentRevision: int, sameCompletion: bool, elapsedMs: int): bool =
+  canRestoreReminderCompletion(expectedRevision, currentRevision, sameCompletion, elapsedMs)
+    implies (sameCompletion and currentRevision == expectedRevision and elapsedMs >= 0 and elapsedMs < 5000)
 ```
 
 ### Asking what reminders are due today reads only reminders dated today

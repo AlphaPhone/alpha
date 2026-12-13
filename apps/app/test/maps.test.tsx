@@ -1596,6 +1596,14 @@ describe("Maps in a browser", () => {
     await until(cold.alpha, coldRuntime, Screen, (s) => s.trip.route !== 0 && s.question === "StartTrip" && s.trip.guidance === "Stopped");
     expect((await coldRuntime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).link.location).toEqual({ grant: "Granted", asked: false });
     expect(coldWorld.maps.asked.at(-1)?.body).toMatchObject({ from: start, to: harbour.coordinate, mode: "drive" });
+    const other = { ...cafe, providerPlaceId: gallery.id, name: gallery.name, coordinates: gallery.coordinate };
+    const preview = await coldRuntime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
+    expect(await askFrom(coldRuntime, { kind: "start", request: { destination: other, travelMode: "drive" } })).toMatchObject({
+      failed: { code: "MAPS_DEVICE_UNAVAILABLE" },
+    });
+    expect(await coldRuntime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).toMatchObject({
+      place: preview.place, trip: { route: preview.trip.route }, question: "StartTrip", review: preview.review,
+    });
     await cold.close();
 
     // spec/app/maps/index.md, "What Android reports about location is taken at once; guidance without it ends": re-entering Maps from Home after Android grants location observes it without prompting
@@ -1622,6 +1630,30 @@ describe("Maps in a browser", () => {
       status: { state: "awaiting-location", placeName: "Harbour Cafe" },
     });
     expect((await unaskedRuntime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).link.location).toEqual({ grant: "Unasked", asked: false });
+
+    // spec/app/maps/index.md, "Another account hides every route, place and search of the last one, and ends its guidance": a permission read cannot carry the agent's destination across accounts
+    const reading = Promise.withResolvers<void>();
+    const permission = Promise.withResolvers<void>();
+    onTestFinished(() => permission.resolve());
+    promptWorld.maps.allowed = "granted";
+    promptWorld.maps.permissionRead = () => {
+      reading.resolve();
+      return permission.promise;
+    };
+    const late = unaskedRuntime.runPromise(navigated({ kind: "start", request: { destination: other, travelMode: "drive" } }, true));
+    await reading.promise;
+    delete promptWorld.maps.permissionRead;
+    promptWorld.maps.allowed = "prompt";
+    promptWorld.signedIn = false;
+    await hardware("home");
+    await until(unasked.alpha, unasked.alpha.runtime, Shell, (s) => s.trail.length === 0);
+    await showMaps(unasked.alpha);
+    await until(unasked.alpha, unaskedRuntime, Screen, (s) => s.link.account === 0 && !s.trip.away);
+    permission.resolve();
+    expect(await late).toMatchObject({ failed: { code: "MAPS_DEVICE_UNAVAILABLE" } });
+    expect(await unaskedRuntime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).toMatchObject({
+      place: 0, question: "NoQuestion", link: { location: { grant: "Unasked" } },
+    });
     await unasked.close();
   });
 

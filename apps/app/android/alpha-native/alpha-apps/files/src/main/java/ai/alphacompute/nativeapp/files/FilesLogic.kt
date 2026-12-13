@@ -9,6 +9,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -201,6 +203,7 @@ data class FilesUiState(
     val categoryCounts: Map<FilesSection, Int> = emptyMap(),
     val trashCount: Int = 0,
     val recentFiles: List<FileEntry> = emptyList(),
+    val resolvingDocument: Boolean = false,
 ) {
     val isLoading: Boolean
         get() = listing == FilesListing.LOADING
@@ -233,7 +236,7 @@ data class FilesUiState(
 
     internal val canChooseFiles: Boolean
         get() = !needsPermissionGate && !isOpenDocumentMode && !hasOwnerDialog && selectedInfoEntry == null &&
-            previewState == null && section != FilesSection.TRASH && listing == FilesListing.READY
+            !resolvingDocument && previewState == null && section != FilesSection.TRASH && listing == FilesListing.READY
 
     internal val retainSelectionOnResume: Boolean
         get() = hasAllFilesAccess && listing == FilesListing.READY && !isOpenDocumentMode &&
@@ -865,6 +868,30 @@ class FilesStore(
         _uiState.update { it.copy(newFolderDraft = if (open) it.newFolderDraft ?: NewFolderDraft() else null, menu = null) }
     }
 
+    // spec/app/files/preview.md, "Story: Look at a file"
+    internal fun resolveDocument(
+        scope: CoroutineScope,
+        resolve: suspend () -> FileEntry,
+        show: (FileEntry) -> Unit,
+    ) {
+        closePreview()
+        _uiState.update {
+            it.copy(
+                resolvingDocument = true, selectedInfoEntry = null, selection = null, selectionOperation = null,
+                deleteTarget = null, trashMarked = emptySet(), reviewingErase = false,
+            )
+        }
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val entry = resolve()
+            ensureActive()
+            previewJob = null
+            _uiState.update { it.copy(resolvingDocument = false) }
+            show(entry)
+        }
+        previewJob = job
+        job.start()
+    }
+
     internal fun loadPreview(
         scope: CoroutineScope,
         entry: FileEntry,
@@ -884,14 +911,14 @@ class FilesStore(
     }
 
     internal fun setPreviewState(preview: QuickPreviewState) {
-        _uiState.update { it.copy(previewState = preview, selectedInfoEntry = null, menu = null, selection = null, selectionOperation = null) }
+        _uiState.update { it.copy(previewState = preview, resolvingDocument = false, selectedInfoEntry = null, menu = null, selection = null, selectionOperation = null) }
     }
 
     fun closePreview() {
         previewJob?.cancel()
         previewJob = null
         clearPreviewBitmap()
-        _uiState.update { it.copy(previewState = null, menu = null) }
+        _uiState.update { it.copy(previewState = null, resolvingDocument = false, menu = null) }
     }
 
     fun removeEntry(entryId: String) {
@@ -929,7 +956,7 @@ class FilesStore(
 object FilesContextBuilder {
     fun fromState(state: FilesUiState): ForegroundContextSnapshot {
         val screen = when {
-            !state.hasAllFilesAccess || state.isOpenDocumentMode || state.hasOwnerDialog -> "protected"
+            !state.hasAllFilesAccess || state.isOpenDocumentMode || state.hasOwnerDialog || state.resolvingDocument -> "protected"
             state.selectedInfoEntry != null -> "info"
             state.selection != null -> "selection"
             state.menu != null -> "tools"

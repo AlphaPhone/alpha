@@ -140,6 +140,77 @@ public final class AlphaHeadlessBridgeTest {
         assertEquals("A".repeat(AlphaWidgetTheme.MAX_DETAIL_CHARS), prefs.getString("clock_active_detail", null));
     }
 
+    // spec/app/home/cards.md, "Story: See my running timer first"
+    @Test
+    public void timerChangeRetiresAnEarlierReadEvenWhenTheNextReadFails() {
+        long epoch = AgentService.channel().policy().servingEpoch();
+        var duringRead = new AtomicReference<Runnable>();
+        var timers = new AtomicReference<>("""
+            {"timers":[{"status":"running","label":"Tea","remainingMs":3000}]}
+            """);
+        var sync = new AlphaHeadlessWidgetSync(app, (method, path, body, headers) -> {
+            if (!path.equals("/api/alpha/clock")) throw new AssertionError(path);
+            String snapshot = timers.get();
+            var change = duringRead.getAndSet(null);
+            if (change != null) change.run();
+            return snapshot == null ? CompletableFuture.completedFuture(new AlphaHeadlessWidgetSync.HttpReply(503, "")) : ok(snapshot);
+        }, () -> true, () -> 0, () -> 1000L);
+        var prefs = app.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
+        assertTrue(sync.syncOnce(p -> p == AlphaClockWidgetProvider.class).clockUpdated());
+        sync.timerChanged(epoch + 1);
+        assertEquals("Tea", prefs.getString("clock_active_detail", null));
+        duringRead.set(() -> {
+            timers.set(null);
+            sync.timerChanged(epoch);
+        });
+        assertFalse(sync.syncOnce(p -> p == AlphaClockWidgetProvider.class).clockUpdated());
+        assertFalse(prefs.contains("clock_active_detail"));
+        assertFalse(prefs.contains("clock_active_summary"));
+        assertTrue(sync.syncOnce(p -> p == AlphaClockWidgetProvider.class).clockUpdated());
+        assertEquals("Timers unavailable", prefs.getString("clock_active_summary", null));
+        assertFalse(prefs.contains("clock_active_detail"));
+        sync.localTimeChanged();
+        assertEquals("Timers unavailable", prefs.getString("clock_active_summary", null));
+        timers.set("{\"timers\":[]}");
+        duringRead.set(() -> sync.timerChanged(epoch));
+        assertFalse(sync.syncOnce(p -> p == AlphaClockWidgetProvider.class).clockUpdated());
+        assertEquals("Timers unavailable", prefs.getString("clock_active_summary", null));
+        assertFalse(prefs.contains("clock_active_detail"));
+        assertTrue(sync.syncOnce(p -> p == AlphaClockWidgetProvider.class).clockUpdated());
+        assertFalse(prefs.contains("clock_active_summary"));
+    }
+
+    // spec/app/home/cards.md, "Story: Open my day from a card"
+    @Test
+    public void localTimeChangeRetiresBothOldReadsWithoutClearingOtherSummaries() {
+        var duringRead = new AtomicReference<Runnable>();
+        var sync = new AlphaHeadlessWidgetSync(app, (method, path, body, headers) -> {
+            if (path.equals("/api/lifeops/calendar/feed")) return ok("{\"events\":[]}");
+            if (path.equals("/api/alpha/reminders")) return ok("{\"items\":[]}");
+            if (!path.equals("/api/alpha/clock")) throw new AssertionError(path);
+            var change = duringRead.getAndSet(null);
+            if (change != null) change.run();
+            return ok("{\"timers\":[{\"status\":\"ringing\",\"label\":\"Tea\"}]}");
+        }, () -> true, () -> 0, System::currentTimeMillis);
+        var prefs = app.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
+        AlphaCommsWidgetProvider.updateSummary(app, "Other", null);
+        AlphaDayWidgetProvider.updateSummary(app, "Previous", "Tomorrow");
+        AlphaClockWidgetProvider.updateSummary(app, "1m left", "Previous");
+        duringRead.set(sync::localTimeChanged);
+        var result = sync.syncOnce(p -> p == AlphaDayWidgetProvider.class || p == AlphaClockWidgetProvider.class);
+        assertFalse(result.dayUpdated());
+        assertFalse(result.clockUpdated());
+        assertFalse(prefs.contains("day_summary_title"));
+        assertFalse(prefs.contains("day_summary_subtitle"));
+        assertFalse(prefs.contains("clock_active_summary"));
+        assertFalse(prefs.contains("clock_active_detail"));
+        assertEquals("Other", prefs.getString("comms_summary_headline", null));
+        assertTrue(sync.syncOnce(p -> p == AlphaDayWidgetProvider.class).dayUpdated());
+        assertTrue(sync.syncOnce(p -> p == AlphaClockWidgetProvider.class).clockUpdated());
+        assertEquals("Clear schedule today", prefs.getString("day_summary_title", null));
+        assertEquals("Time's up", prefs.getString("clock_active_summary", null));
+    }
+
     @Test
     public void widgetsOnlyReadSourcesForPlacedProviders() {
         var requested = new ArrayList<String>();

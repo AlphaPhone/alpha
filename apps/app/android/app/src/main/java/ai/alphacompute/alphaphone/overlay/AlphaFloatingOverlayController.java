@@ -675,6 +675,7 @@ public final class AlphaFloatingOverlayController implements
         String progressCue = "";
         boolean hasReplyText;
         boolean isErrorNotice;
+        boolean calendarAnswered;
         LinearLayout cardsContainer;
         LinearLayout actionsBar;
         TextView readAloudAction;
@@ -1070,6 +1071,8 @@ public final class AlphaFloatingOverlayController implements
             var visit = coreAssistVisit;
             out.println("assistVisit=" + (visit != null) + " admitted=" + (visit != null && visit.hasAdmittedOwnedApp())
                 + " refreshing=" + (pendingScreenRefresh != null));
+            out.println("localAssistant=" + (visit != null && visit.open() && visit.localAssistant())
+                + " assistantDeferred=" + (visit != null && visit.deferredAssistantIdentity()));
             out.println("composerBusy=" + composerBusy() + " attachments=" + pendingAttachments.size()
                 + " attach=" + screenBounds(attachButton) + " capture=" + screenBounds(attachScreenshotTile)
                 + " captureEnabled=" + capturing + " screenshotChoice=" + screenshotChoiceBounds(active)
@@ -1081,6 +1084,35 @@ public final class AlphaFloatingOverlayController implements
                 ? talk : null) + " stop=" + screenBounds(isVoiceSessionActive() && !controlActive
                 ? (mode == Mode.SHEET ? sheetVoiceStopButton : pillCancelButton) : null));
         }
+    }
+
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    private record CalendarProbe(Object presentation, long visit, long epoch, long sampled, boolean current, boolean available) {}
+    private CompletableFuture<CalendarProbe> calendarProbe;
+
+    void dumpCalendarVisibility(PrintWriter out) {
+        Object presentation = sheetPresentation;
+        long visit = brokerForegroundVisit.get();
+        long epoch = ai.eliza.os.agent.AgentService.channel().policy().servingEpoch();
+        if (!BuildConfig.DEBUG || presentation == null || mode != Mode.SHEET || turnInFlight || epoch <= 0
+            || !"ai.alphacompute.native.calendar".equals(foregroundPackage) || isDeviceLocked() || isSensitiveHidden()) return;
+        out.println("calendarControlBlocked=" + AlphaControlPolicy.isBlockedTarget(foregroundPackage, foregroundActivity)
+            + " calendarNoSnapshot=" + (capturedScreen == null));
+        if (calendarProbe != null) {
+            if (!calendarProbe.isDone()) return;
+            var sample = calendarProbe.getNow(null);
+            if (sample != null && sample.presentation() == presentation && sample.visit() == visit && sample.epoch() == epoch
+                && SystemClock.elapsedRealtime() - sample.sampled() <= 5000L) {
+                out.println("calendarCurrent=" + sample.current() + " calendarAvailable=" + sample.available()
+                    + " calendarSample=" + sample.sampled());
+            }
+        }
+        calendarProbe = CompletableFuture.supplyAsync(() -> {
+            var source = captureCalendarRead();
+            boolean current = source != null && source.current().getAsBoolean();
+            boolean available = current && source.availability().getAsBoolean() && source.current().getAsBoolean();
+            return new CalendarProbe(presentation, visit, epoch, SystemClock.elapsedRealtime(), current, available);
+        }).exceptionally(unavailable -> null);
     }
 
     private String screenshotChoiceBounds(boolean active) {
@@ -1578,7 +1610,15 @@ public final class AlphaFloatingOverlayController implements
         if (presentation == null || mode != Mode.SHEET) return null;
         var service = AlphaAccessibilityService.live();
         String underlay = service == null ? null : service.currentForegroundPackage();
-        return calendarReadVisit(() -> visibleCalendarSheet(presentation), service, underlay);
+        var visit = calendarReadVisit(() -> visibleCalendarSheet(presentation), service, underlay);
+        if (visit == null || service == null) return visit;
+        var window = sameCalendarWindow(() -> service.clearResidentCalendarWindow(underlay));
+        BooleanSupplier available = () -> visit.availability().getAsBoolean() && window.getAsBoolean();
+        try {
+            if (available.getAsBoolean()) return new AlphaHeadlessDeviceActionClient.CalendarReadSource(visit.current(), available);
+        } catch (RuntimeException unavailable) {
+        }
+        return new AlphaHeadlessDeviceActionClient.CalendarReadSource(visit.current(), () -> false);
     }
 
     private boolean visibleCalendarSheet(Object presentation) {
@@ -1626,13 +1666,15 @@ public final class AlphaFloatingOverlayController implements
         BooleanSupplier current = () -> brokerForegroundVisit.get() == visit && foregroundConfirmed &&
             !isDeviceLocked() && !keyguardHidden && !isSensitiveHidden() && !protectedForeground && mode != Mode.SHEET;
         if (!current.getAsBoolean()) return () -> false;
+        var same = sameCalendarWindow(window);
+        return () -> current.getAsBoolean() && same.getAsBoolean() && current.getAsBoolean();
+    }
+
+    static BooleanSupplier sameCalendarWindow(IntSupplier window) {
         var selected = new AtomicInteger(-1);
         return () -> {
-            if (!current.getAsBoolean()) return false;
             int id = window.getAsInt();
-            if (id <= 0) return false;
-            selected.compareAndSet(-1, id);
-            return selected.get() == id && current.getAsBoolean();
+            return selected.updateAndGet(old -> id > 0 && (old == -1 || old == id) ? id : 0) > 0;
         };
     }
 
@@ -2294,10 +2336,10 @@ public final class AlphaFloatingOverlayController implements
                 brokerForegroundVisit.incrementAndGet();
             }
             if (mode == Mode.SHEET && (changed || blockedTarget || shouldHide || keyguardHidden)) {
-                boolean eligible = hasPackage && !shouldHide && !keyguardHidden && !assistantHidden && !recentsOrSysUi;
-                boolean repeated = eligible && blockedTarget && !changed && !cleanAct.isEmpty()
+                boolean visible = hasPackage && !shouldHide && !keyguardHidden && !recentsOrSysUi;
+                boolean repeated = visible && blockedTarget && !changed && !cleanAct.isEmpty()
                     && cleanAct.equals(previousActivity);
-                changeUnderlyingScreen(effectivePkg, blockedTarget, eligible, repeated);
+                changeUnderlyingScreen(effectivePkg, blockedTarget, visible && !assistantHidden, repeated);
             }
             if (recentsOrSysUi) {
                 cancelPendingPlacementSettle();
@@ -2375,10 +2417,12 @@ public final class AlphaFloatingOverlayController implements
     private boolean deferSignedControls(String pkg) {
         var visit = coreAssistVisit;
         Object presentation = sheetPresentation;
-        if (visit == null || presentation == null || !composerBusy()) return false;
+        if (visit == null || presentation == null) return false;
+        boolean assistant = sheetOverAssistant && visit.localAssistant() && isFullScreenAssistantSurface(pkg);
+        if (!assistant && !composerBusy()) return false;
         var component = new ComponentName(pkg, foregroundActivity);
         if (!AlphaNativeScreen.requiresAppControls(component)) return false;
-        boolean composing = !turnInFlight && ((inputField != null && inputField.length() > 0)
+        boolean composing = !turnInFlight && (assistant || (inputField != null && inputField.length() > 0)
             || voiceListening || voicePaused || voiceTranscribing);
         long generation = interactionGeneration.get();
         BooleanSupplier permitted = currentAssistConsent(visit);
@@ -2386,8 +2430,8 @@ public final class AlphaFloatingOverlayController implements
             && sheetPresentation == presentation && generation == interactionGeneration.get()
             && pkg.equals(foregroundPackage) && component.getClassName().equals(foregroundActivity)
             && isRootVisible() && !sheetDismissing && !keyguardHidden && !isDeviceLocked() && !isSensitiveHidden()
-            && !assistantForegroundHidden && !systemOverlayHidden && !controlActive
-            && !pickerHidden && !screenConsentHidden && pendingAttachments.isEmpty()
+            && (assistant ? sheetOverAssistant && assistantForegroundHidden : !assistantForegroundHidden)
+            && !systemOverlayHidden && !controlActive && !pickerHidden && !screenConsentHidden && pendingAttachments.isEmpty()
             && quotedMessageText.isEmpty() && editingMessageId.isEmpty() && pendingLease == null && pendingScreenReview == null);
     }
 
@@ -3284,6 +3328,40 @@ public final class AlphaFloatingOverlayController implements
         String safeApprove = approveLabel == null || approveLabel.isBlank() ? "Approve" : approveLabel.trim();
         String safeCancel = cancelLabel == null || cancelLabel.isBlank() ? "Cancel" : cancelLabel.trim();
         showReviewCard(null, title, detail, safeApprove, safeCancel, false, choose);
+    }
+
+    // spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit"
+    @Override public Consumer<String> captureCalendarAnswer(AlphaAgentService.Session owner, String conversation, String prompt) {
+        long offer = uiTurnEpoch.get();
+        long generation = interactionGeneration.get();
+        if (offer == 0 || owner == null || conversation.isBlank() || prompt.isBlank()) return null;
+        return text -> mainHandler.post(() -> {
+            if (generation != interactionGeneration.get() || messagesList == null || keyguardHidden || isDeviceLocked()
+                || isSensitiveHidden() || protectedForeground || text == null || text.isBlank()) return;
+            var binding = currentDraftBinding();
+            if (binding == null || !owner.equals(binding.owner()) || binding.route().epoch() != owner.epoch()
+                || !conversation.equals(binding.route().conversation())) return;
+            MessageEntry question = null;
+            MessageEntry anchor = null;
+            for (var entry : messageEntries) {
+                if (entry.turn != offer) continue;
+                if (entry.user) {
+                    if (question != null || entry.calendarAnswered || !prompt.equals(entry.text)) return;
+                    question = entry;
+                }
+                if (entry.isErrorNotice || entry.container.getParent() != messagesList) return;
+                anchor = entry;
+            }
+            if (question == null || anchor == null) return;
+            var answer = new TextView(messagesList.getContext());
+            answer.setText(text);
+            answer.setTextColor(activePalette.ink());
+            answer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+            answer.setPaddingRelative(dp(30), dp(6), dp(24), 0);
+            anchor.container.addView(answer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            question.calendarAnswered = true;
+        });
     }
 
     @Override public long reviewOfferTurn() {
@@ -8333,6 +8411,15 @@ public final class AlphaFloatingOverlayController implements
     private void cancelActiveTurnAndResetUi() {
         uiTurnEpoch.incrementAndGet();
         chatClient.cancelActiveTurn();
+        resetCancelledTurn(true);
+    }
+
+    @Override public void onSpokenTurnInterrupted() {
+        uiTurnEpoch.incrementAndGet();
+        resetCancelledTurn(false);
+    }
+
+    private void resetCancelledTurn(boolean showNotice) {
         turnInFlight = false;
         activeTurnDraft = null;
         finishCoreScreenReview();
@@ -8351,13 +8438,15 @@ public final class AlphaFloatingOverlayController implements
                 renderAssistantEntry(entry, shown, false);
             }
             clearStopNotice();
-            stopNotice = new TextView(messagesList.getContext());
-            stopNotice.setTextColor(activePalette.secondary());
-            stopNotice.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-            stopNotice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-            stopNotice.setPadding(0, 0, 0, dp(12));
-            messagesList.addView(stopNotice);
-            stopNotice.setText("Couldn’t confirm the reply stopped. Check this chat later.");
+            if (showNotice) {
+                stopNotice = new TextView(messagesList.getContext());
+                stopNotice.setTextColor(activePalette.secondary());
+                stopNotice.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+                stopNotice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+                stopNotice.setPadding(0, 0, 0, dp(12));
+                messagesList.addView(stopNotice);
+                stopNotice.setText("Couldn’t confirm the reply stopped. Check this chat later.");
+            }
             scrollToLatestMessage();
         }
         updateComposerActionButton();
@@ -8531,7 +8620,7 @@ public final class AlphaFloatingOverlayController implements
         var assist = coreAssistVisit;
         boolean localAssistant = assist != null && assist.localAssistant();
         boolean fill = command instanceof AlphaNativeScreen.AssistantFill;
-        if (!localAssistant && !command.appOnly()) return false;
+        if (!localAssistant && !sheetOverAssistant && !command.appOnly()) return false;
         var visit = new ComposerVisit(sheetPresentation, assist, sheetCard, inputField);
         if (!clearSheetCommand(visit, request)) return true;
         if (!fill) appendMessageBubble(true, request.trim());
@@ -8539,14 +8628,16 @@ public final class AlphaFloatingOverlayController implements
         if (!seeScreenEnabled) {
             showLocalAssistantReply(screenRead.reply("Turn on See screen to use the app’s controls."), speakReply);
         } else if (!localAssistant) {
-            showLocalAssistantReply(fill ? "Open the Assistant app and ask from there to fill its draft."
+            showLocalAssistantReply(sheetOverAssistant ? AlphaNativeScreen.ASSISTANT_UNSEEN
+                : fill ? "Open the Assistant app and ask from there to fill its draft."
                 : "Open the Assistant app and ask from there to use its controls.", speakReply);
         } else if (command instanceof AlphaNativeScreen.AssistantFill draft && !draft.valid()) {
             showLocalAssistantReply("Enter a draft between 1 and 4,000 characters.", speakReply);
         } else {
-            long revision = composerRevision;
+            ChatOrigin origin = chatOrigin();
+            BooleanSupplier consent = currentAssistConsent(assist);
             assist.localAssistantControl(command,
-                () -> currentComposer(visit) && seeScreenEnabled && revision == composerRevision,
+                () -> currentComposer(visit) && consent.getAsBoolean() && origin.equals(chatOrigin()),
                 text -> showLocalAssistantReply(screenRead.reply(text), speakReply));
         }
         return true;

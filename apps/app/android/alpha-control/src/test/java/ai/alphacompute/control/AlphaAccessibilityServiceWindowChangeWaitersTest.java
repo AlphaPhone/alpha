@@ -7,6 +7,22 @@ import org.junit.Test;
 
 public final class AlphaAccessibilityServiceWindowChangeWaitersTest {
 
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    @Test
+    public void identifyingTheSignedCalendarWindowNeverEnablesPhoneUse() {
+        String pkg = "ai.alphacompute.native.calendar";
+        String activity = "ai.alphacompute.nativeapp.calendar.CalendarActivity";
+        Assert.assertTrue(AlphaControlPolicy.isBlockedTarget(pkg, activity));
+        for (String name : new String[]{activity, ""}) {
+            Assert.assertTrue(AlphaAccessibilityService.visibleOwnerCalendar(pkg, name, false, () -> true));
+            Assert.assertFalse(AlphaAccessibilityService.visibleOwnerCalendar(pkg, name, false, () -> false));
+            Assert.assertFalse(AlphaAccessibilityService.visibleOwnerCalendar(pkg, name, true, () -> true));
+        }
+        Assert.assertFalse(AlphaAccessibilityService.visibleOwnerCalendar(pkg, "OtherActivity", false, () -> true));
+        Assert.assertFalse(AlphaAccessibilityService.visibleOwnerCalendar("ai.alphacompute.calendar", activity, false, () -> true));
+        Assert.assertFalse(AlphaAccessibilityService.visibleOwnerCalendar(pkg, activity, false, () -> { throw new SecurityException(); }));
+    }
+
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     public void screenshotCannotSurviveAnExcursionBetweenTheTwoObservationsOfTheSameWindow() {

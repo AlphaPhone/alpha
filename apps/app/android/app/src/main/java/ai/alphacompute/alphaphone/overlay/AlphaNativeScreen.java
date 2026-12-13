@@ -261,7 +261,7 @@ final class AlphaNativeScreen {
     private static final String ASSISTANT_THREADS = "assistant-threads";
     private static final String ASSISTANT_RUNTIME = "assistant-runtime";
     private static final String ASSISTANT_VOICE_FALLBACK = "assistant-voice-fallback";
-    private static final String ASSISTANT_UNSEEN = "I couldn’t see the Assistant app’s current controls.";
+    static final String ASSISTANT_UNSEEN = "I couldn’t see the Assistant app’s current controls.";
     private static final Pattern ASSISTANT_PANEL_QUERY = Pattern.compile(
         "(?i)(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?[?.!]?");
 
@@ -410,7 +410,7 @@ final class AlphaNativeScreen {
 
     /** These signed activities can offer their own controls, never a generic screen observation. */
     static boolean requiresAppControls(ComponentName target) {
-        return NATIVE_CALENDAR.equals(target) || NATIVE_WORKFLOWS.equals(target)
+        return NATIVE_ASSISTANT.equals(target) || NATIVE_CALENDAR.equals(target) || NATIVE_WORKFLOWS.equals(target)
             || NATIVE_WALLET.equals(target) || SETTINGS_HUB.equals(target);
     }
 

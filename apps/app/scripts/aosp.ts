@@ -85,8 +85,6 @@ const ALPHA_NEXT_DEFAULT_ROLES: Readonly<Record<string, string>> = {
 const ALPHA_NEXT_NATIVE_DEFAULT_ROLES: Readonly<Record<string, string>> = {
   BROWSER: "ai.alphacompute.native.browser",
   NOTES: "ai.alphacompute.native.notes",
-  DIALER: ALPHA_NATIVE_PHONE_PACKAGE,
-  SMS: ALPHA_NATIVE_MESSAGES_PACKAGE,
   SYSTEM_GALLERY: "ai.alphacompute.native.photos",
 };
 const NATIVE_SUITE_REPLACED_THIN_IDS = new Set([
@@ -2370,9 +2368,8 @@ function renderSuiteBlueprint(
 
 function writeAlphaNextRolesOverlay(
   outputDir: string,
-  withNativeUi = false,
-): { readonly files: readonly string[]; readonly roles: Readonly<Record<string, string>> } {
-  const effectiveRoles = withNativeUi ? ALPHA_NEXT_NATIVE_DEFAULT_ROLES : ALPHA_NEXT_DEFAULT_ROLES;
+  effectiveRoles: Readonly<Record<string, string>>,
+): void {
   const rolesDir = join(outputDir, "roles");
   const valuesDir = join(rolesDir, "res", "values");
   mkdirSync(valuesDir, { recursive: true });
@@ -2423,15 +2420,6 @@ function writeAlphaNextRolesOverlay(
   writeFileSync(manifestPath, manifestXml, { flag: "wx" });
   writeFileSync(configPath, configXml, { flag: "wx" });
   writeFileSync(jsonPath, `${JSON.stringify({ schemaVersion: 1, roles: effectiveRoles }, null, 2)}\n`, { flag: "wx" });
-  return {
-    files: [
-      "roles/Android.bp",
-      "roles/AndroidManifest.xml",
-      "roles/res/values/config.xml",
-      "roles/roles-overrides.json",
-    ],
-    roles: effectiveRoles,
-  };
 }
 
 /** Rewrites Launcher3 partner_default_layout.xml in place for native-suite images, replacing skipped thin icons and ensuring AlphaAssistant is placed on page 0. */
@@ -2735,6 +2723,9 @@ const stageSuiteLauncher = (options: {
     const launcherDir = join(options.output, SUITE_LAUNCHER_DIR);
     const policyDir = join(options.output, SUITE_LAUNCHER_POLICY_DIR);
     const nativeTelephony = core === "HeadlessCore" && options.withNativeUi;
+    const uiRoles = options.withNativeUi ? ALPHA_NEXT_NATIVE_DEFAULT_ROLES : ALPHA_NEXT_DEFAULT_ROLES;
+    const roleOverrides = nativeTelephony ? { ...uiRoles, DIALER: ALPHA_NATIVE_PHONE_PACKAGE, SMS: ALPHA_NATIVE_MESSAGES_PACKAGE } : uiRoles;
+    yield* attempt(() => writeAlphaNextRolesOverlay(options.output, roleOverrides));
     const writePolicy = Effect.gen(function* () {
       yield* attempt(() => { mkdirSync(policyDir); writeFileSync(join(policyDir, "product.mk"), "", { flag: "wx" }); });
       yield* writeLauncherPolicy(policyDir, options.packageName, yield* aaptManifestTree(join(launcherDir, "Launcher.apk"), { aapt: options.aapt }), { telephonyDefaults: !nativeTelephony });
@@ -2757,7 +2748,7 @@ const stageSuiteLauncher = (options: {
         return staged.evidence;
       });
     const report = yield* refuseUnheldLauncher(options.output, options.apk, options.aospSource, options.aapt, options.packageName, core, options.withNativeUi);
-    return { evidence, apkSha256: descriptor.apkSha256, headlessCore: core === "HeadlessCore", ...report };
+    return { launcher: { evidence, apkSha256: descriptor.apkSha256, headlessCore: core === "HeadlessCore", ...report }, roleOverrides };
   }), Effect.sync(() => rmSync(scratch, { recursive: true, force: true })));
 });
 
@@ -3041,13 +3032,11 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         if (permissionFiles.length > 0) stagedDirs.push("permissions");
         const overlayConfigFile = writeSuiteOverlayConfig(output, checked.modules);
         stagedDirs.push("overlay-config");
-        const roles = writeAlphaNextRolesOverlay(output, withNativeUi);
-        stagedDirs.push("roles");
         const productFiles = target === "Cuttlefish" ? writeCuttlefishProductFiles(output) : null;
-        return { roles, permissionFiles, overlayConfigFile, productFiles };
+        return { permissionFiles, overlayConfigFile, productFiles };
       });
-      const launcher = yield* stageSuiteLauncher({ output, apk: coreApk, aospSource, aapt, apksigner, target, moduleName: "AlphaPhone", packageName: checked.registry.corePackage, withLauncher3: checked.modules.launcher3.enabled, withNativeUi });
-      stagedDirs.push(SUITE_LAUNCHER_DIR, SUITE_LAUNCHER_POLICY_DIR);
+      const { launcher, roleOverrides } = yield* stageSuiteLauncher({ output, apk: coreApk, aospSource, aapt, apksigner, target, moduleName: "AlphaPhone", packageName: checked.registry.corePackage, withLauncher3: checked.modules.launcher3.enabled, withNativeUi });
+      stagedDirs.push("roles", SUITE_LAUNCHER_DIR, SUITE_LAUNCHER_POLICY_DIR);
       const effectiveStagedApps = effectiveSuiteApps(stagedApps, launcher.headlessCore, withNativeUi);
       const manifest = {
         schemaVersion: 1,
@@ -3060,7 +3049,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         stagedDirectories: stagedDirs,
         permissionFiles: stageOutputs.permissionFiles,
         overlayConfigFile: stageOutputs.overlayConfigFile,
-        roleOverrides: stageOutputs.roles.roles,
+        roleOverrides,
         launcher,
         nativeLibraries: stagedNativeLibraries,
         skippedThinAppIds,
