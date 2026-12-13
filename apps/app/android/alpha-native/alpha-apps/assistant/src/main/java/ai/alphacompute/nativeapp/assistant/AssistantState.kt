@@ -98,8 +98,10 @@ data class AssistantUiState(
 
     // spec/app/voice/index.md, "Starting asks for the microphone the first time, opens it once it is allowed, and holds the speech engine while talking"
     internal val voiceHoldsScreen: Boolean
-        get() = isVoiceSheetOpen && voicePhase != VoiceUiPhase.IDLE &&
-            voiceMode != VoiceCaptureMode.MANUAL_FALLBACK && voiceMode != VoiceCaptureMode.MANUAL_INPUT_ONLY
+        get() = isVoiceSheetOpen && voicePhase != VoiceUiPhase.IDLE && when (voiceMode) {
+            VoiceCaptureMode.IDLE, VoiceCaptureMode.PREPARING, VoiceCaptureMode.LISTENING_SPEECH_API -> true
+            VoiceCaptureMode.STOPPED, VoiceCaptureMode.MANUAL_FALLBACK, VoiceCaptureMode.MANUAL_INPUT_ONLY -> false
+        }
 
     val voiceTranscript: String
         get() = voiceInput?.transcript.orEmpty()
@@ -281,6 +283,7 @@ class AssistantStore(
     private var nextAttachmentRead = 0L
     private var epochClock = System.currentTimeMillis() / 1_000L
     private var voiceAutoSubmitCallback: ((Long, String) -> Unit)? = null
+    private var activeSend: Any? = null
     private var handedOffReply: (() -> Unit)? = null
     private var captureAttempt = 0L
 
@@ -317,6 +320,7 @@ class AssistantStore(
         keepDraft: Boolean = false,
     ) {
         activeSession = session
+        activeSend = null
         val previous = _uiState.value
         handedOffReply = null
         voiceAutoSubmitCallback = null
@@ -831,21 +835,19 @@ class AssistantStore(
         _uiState.update { it.copy(isRuntimeSheetOpen = open, selectedTurnId = null) }
     }
 
+    private fun AssistantUiState.stopSending() = copy(
+        isSending = false,
+        voiceInput = voiceInput?.copy(mode = VoiceCaptureMode.STOPPED),
+        voicePhase = if (isVoiceSheetOpen) VoiceUiPhase.MUTED else VoiceUiPhase.IDLE,
+        isVoiceMicMuted = isVoiceSheetOpen,
+        voiceRmsLevel = 0f,
+    )
+
     fun cancelSending() {
         if (!_uiState.value.isSending) return
+        activeSend = null
         handedOffReply = null
-        _uiState.update { state ->
-            if (!state.isSending) {
-                state
-            } else {
-                state.copy(
-                    isSending = false,
-                    voicePhase = if (state.isVoiceSheetOpen) VoiceUiPhase.MUTED else VoiceUiPhase.IDLE,
-                    isVoiceMicMuted = state.isVoiceSheetOpen,
-                    voiceRmsLevel = 0f,
-                )
-            }
-        }
+        _uiState.update { state -> if (state.isSending) state.stopSending() else state }
     }
 
     suspend fun retryLastPrompt() {
@@ -864,11 +866,14 @@ class AssistantStore(
         val sendingPersistence = persistence
         val sendingSession = activeSession
         if (sendingSession !== transport.ownerSession.value) return
-        fun isCurrent() = persistence === sendingPersistence && transport.ownerSession.value === sendingSession
         val pendingScreenshots = explicitAttachments
             ?: if (explicitPrompt == null) currentState.attachedScreenshots else emptyList()
         val rawPrompt = (explicitPrompt ?: currentState.composerText).trim()
         if (rawPrompt.isEmpty() && pendingScreenshots.isEmpty()) return
+        val send = Any()
+        activeSend = send
+        fun isCurrent() = activeSend === send && persistence === sendingPersistence &&
+            transport.ownerSession.value === sendingSession
         val prompt = rawPrompt.ifEmpty {
             AssistantScreenshotCodec.defaultPromptForAttachments(pendingScreenshots)
         }
@@ -1035,11 +1040,7 @@ class AssistantStore(
             }
             val message = t.message?.trim()?.takeIf { it.isNotEmpty() } ?: "Could not reach Alpha right now."
             _uiState.update { state ->
-                state.copy(
-                    isSending = false,
-                    voicePhase = if (state.isVoiceSheetOpen) VoiceUiPhase.MUTED else VoiceUiPhase.IDLE,
-                    isVoiceMicMuted = state.isVoiceSheetOpen,
-                    voiceRmsLevel = 0f,
+                state.stopSending().copy(
                     threads = if (attempted == null) state.threads else state.threads.map {
                         if (it.id == threadId) it.copy(conversationId = attempted) else it
                     },
@@ -1052,8 +1053,8 @@ class AssistantStore(
             return
         }
 
-        epochClock += 1L
         if (!isCurrent()) return
+        epochClock += 1L
         val assistantTurn = AssistantTurn(
             id = "a-${UUID.randomUUID()}",
             author = TurnAuthor.ASSISTANT,

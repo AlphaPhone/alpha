@@ -893,6 +893,52 @@ class AssistantStateTest {
     }
 
     @Test
+    fun stoppedOrFailedVoiceRequestsReleaseTheDisplayAndIgnoreLateReplies() = runTest {
+        val late = CompletableDeferred<Unit>()
+        val next = CompletableDeferred<Unit>()
+        var sends = 0
+        val probe = object : BinderBrokerProbe by CalendarBroker() {
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+                if (frame.path == AlphaBinderContract.PATH_CONVERSATIONS) {
+                    return BrokerResponseFrame(frame.callId, 200, """{"conversations":[{"id":"conv-shared","roomId":"room-shared"}]}""")
+                }
+                if (++sends == 1) {
+                    late.await()
+                    return BrokerResponseFrame(frame.callId, 200, """{"reply":"Stopped reply"}""")
+                }
+                next.await()
+                return BrokerResponseFrame(frame.callId, 400, """{"error":"Unavailable"}""")
+            }
+        }
+        val store = createStore(voiceBridge = FakeVoiceBridge(), probe = probe)
+        store.openVoiceSheet { _, _ -> }
+        val stopped = async(start = CoroutineStart.UNDISPATCHED) {
+            store.submitPrompt(explicitPrompt = "First turn", fromVoice = true)
+        }
+        assertTrue(store.uiState.value.voiceHoldsScreen)
+        store.cancelSending()
+        assertFalse(store.uiState.value.voiceHoldsScreen)
+        assertTrue(store.uiState.value.isVoiceMicMuted)
+        store.toggleVoiceMicMuted()
+        val active = async(start = CoroutineStart.UNDISPATCHED) {
+            store.submitPrompt(explicitPrompt = "Second turn", fromVoice = true)
+        }
+        late.complete(Unit)
+        stopped.await()
+        assertTrue(store.uiState.value.isSending)
+        assertTrue(store.uiState.value.voiceHoldsScreen)
+        assertFalse(store.uiState.value.activeThread!!.turns.any { it.text == "Stopped reply" })
+        next.complete(Unit)
+        active.await()
+        assertEquals("Second turn", store.uiState.value.retryablePrompt)
+        assertFalse(store.uiState.value.voiceHoldsScreen)
+        assertTrue(store.uiState.value.isVoiceMicMuted)
+        store.toggleVoiceMicMuted()
+        assertTrue(store.uiState.value.voiceHoldsScreen)
+        store.closeVoiceSheet()
+    }
+
+    @Test
     fun assistantActivityHandsOffActiveVoiceOnlyWhenBackgroundedAcrossApps() {
         assertTrue(AssistantActivity.shouldHandoffVoiceOnStop(true, false, false))
         assertFalse(AssistantActivity.shouldHandoffVoiceOnStop(false, false, false))
