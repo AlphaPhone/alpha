@@ -348,8 +348,9 @@ internal fun WalletScreen(
                     placements = placements,
                     onClose = onCloseSheet,
                     accounts = uiState.accounts,
-                    selectedFamily = uiState.selectedReceiveFamily,
-                    copiedAddress = uiState.copiedAddress,
+                    activeAccount = uiState.receiveAccount,
+                    copyStatus = uiState.copyStatus,
+                    canCopy = uiState.canReceive,
                     palette = palette,
                     onSelectFamily = onSelectReceiveFamily,
                     onCopyAddress = onCopyAddress,
@@ -438,7 +439,7 @@ internal fun WalletScreen(
                         onCoverChanged = onCoverChanged,
                         errorMessage = uiState.passErrorMessage,
                         brightnessBoosted = uiState.passBrightnessBoosted,
-                        copiedCode = uiState.copiedPassCode,
+                        copyStatus = uiState.copyStatus,
                         palette = palette,
                         onToggleBrightness = onTogglePassBrightness,
                         onCopyCode = onCopyPassCode,
@@ -1213,14 +1214,13 @@ private fun ReceiveSheetContent(
     placements: ScreenPlacements<WalletSheet>,
     onClose: () -> Unit,
     accounts: List<WalletAccount>,
-    selectedFamily: WalletFamily,
-    copiedAddress: String?,
+    activeAccount: WalletAccount?,
+    copyStatus: WalletCopy,
+    canCopy: Boolean,
     palette: WalletOgPalette,
     onSelectFamily: (WalletFamily) -> Unit,
     onCopyAddress: (String) -> Unit,
 ) {
-    val activeAccount = accounts.firstOrNull { it.family == selectedFamily } ?: accounts.firstOrNull()
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1311,9 +1311,10 @@ private fun ReceiveSheetContent(
                 }
             }
 
-            val isCopied = copiedAddress == activeAccount.address
+            val isCopied = copyStatus == WalletCopy.COPIED
             Button(
                 onClick = { onCopyAddress(activeAccount.address) },
+                enabled = canCopy,
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = WalletAlphaBlue,
@@ -1330,7 +1331,11 @@ private fun ReceiveSheetContent(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (isCopied) "Address copied" else "Copy address",
+                    text = when (copyStatus) {
+                        WalletCopy.READY -> "Copy address"
+                        WalletCopy.COPIED -> "Address copied"
+                        WalletCopy.FAILED -> "Couldn’t copy. Retry"
+                    },
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
