@@ -1173,6 +1173,61 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    // spec/app/voice/index.md, "The floating pill respects the sheet's draft and the active reading"
+    @Test
+    @Config(shadows = AlphaOverlayChatClientVoiceTest.FrameworkResultReceiver.class)
+    public void protectedForegroundDiscardsQueuedAndIncomingWordsWhileOrdinaryRefusalReturnsTheDraft() {
+        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        var host = Robolectric.buildActivity(Activity.class).setup();
+        var overlay = callConstructor(AlphaFloatingOverlayController.class, from(Context.class, host.get()));
+        var handler = shadowOf(Looper.getMainLooper());
+        var restored = new ArrayList<String>();
+        var releases = new java.util.concurrent.atomic.AtomicInteger();
+        var client = overlay.chatClientForTest();
+        var calls = new ArrayList<String>();
+        client.setSpeechDispatchForTest((plugin, method, id, options, resolve, reject) -> {
+            calls.add(method);
+            return true;
+        });
+        try {
+            overlay.onForegroundWindowChanged(AlphaFloatingOverlayController.NATIVE_OVERLAY_PACKAGE, "Sheet", false, false);
+            handler.idle();
+            var queued = new AlphaVoiceContinuation.Sender(releases::incrementAndGet, restored::add);
+            overlay.continueVoiceFromHandoff("alpha-overlay", "", "partial", false, queued.transport(), true,
+                () -> true, () -> true);
+            handler.idle();
+            assertNotNull(getField(overlay, "pendingVoiceHandoff"));
+            assertEquals(0, releases.get());
+            overlay.onForegroundWindowChanged("private.app", "Login", true, false);
+            handler.idle();
+            assertNull(getField(overlay, "pendingVoiceHandoff"));
+            assertEquals(1, releases.get());
+            queued.complete("late");
+
+            var incoming = new AlphaVoiceContinuation.Sender(releases::incrementAndGet, restored::add);
+            incoming.complete("private");
+            overlay.continueVoiceFromHandoff("alpha-overlay-draft", "", "part", false, incoming.transport(), true,
+                () -> true, () -> true);
+            handler.idle();
+            overlay.onForegroundWindowChanged("another.app", "Editor", false, false);
+            handler.idleFor(java.time.Duration.ofSeconds(6));
+            assertTrue(restored.isEmpty());
+            assertTrue(calls.isEmpty());
+            assertFalse(client.isSpeakerMuted());
+
+            var refused = new AlphaVoiceContinuation.Sender(releases::incrementAndGet, restored::add);
+            refused.complete("draft");
+            overlay.continueVoiceFromHandoff("alpha-overlay", "", "part", false, refused.transport(), false,
+                () -> false, () -> true);
+            handler.idle();
+            assertEquals(List.of("draft"), restored);
+            assertEquals(3, releases.get());
+        } finally {
+            client.close();
+            host.pause().stop().destroy();
+        }
+    }
+
     @Test public void splitVoiceTransferWaitsForNextWindowAndStopsAtDismissalOrOwnerChange() {
         org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         var host = Robolectric.buildActivity(Activity.class).setup();

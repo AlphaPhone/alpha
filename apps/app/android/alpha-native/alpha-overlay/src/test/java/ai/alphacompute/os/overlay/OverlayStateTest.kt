@@ -2047,6 +2047,37 @@ class OverlayStateTest {
         assertEquals("n-1", bounded.first().id)
     }
 
+    // spec/app/voice/index.md, "The floating pill respects the sheet's draft and the active reading"
+    @Test
+    fun unclaimedSheetVoiceCanOnlyAppendToTheUnchangedEditorOnce() {
+        val owner = draftSession()
+        val original = AssistSheetState(composerText = "unfinished", replyQuoteText = "private")
+        fun pending() = SheetVoiceFallback(owner, "chat", "partial").also { it.editor = original }
+        val fallback = pending()
+        val text = requireNotNull(fallback.take(original, owner, "chat", true, "final"))
+        assertEquals(OwnerComposerVisit.Submission.KeepDraft(original.copy(composerText = "unfinished final")),
+            OwnerComposerVisit().submitVoice(original, text) { false })
+        assertNull(fallback.take(original, owner, "chat", true, "late"))
+        assertEquals("partial", pending().take(original, owner, "chat", true, null))
+        assertNull(pending().take(original.copy(composerText = "new"), owner, "chat", true, "old"))
+        assertNull(pending().take(original.copy(), owner, "chat", true, "old"))
+        assertNull(pending().take(original.copy(sharedAttachments = listOf("file")), owner, "chat", true, "old"))
+        assertNull(pending().take(original, draftSession(), "chat", true, "old"))
+        assertNull(pending().take(original, owner, "other", true, "old"))
+        assertNull(pending().take(original, owner, "chat", false, "old"))
+    }
+
+    // spec/app/voice/index.md, "On-device Talk audio stays in the current owner's native capture and resident recognizer"
+    @Test
+    fun resumeRequiresTheSamePausedOwnerAndLiveVoiceAccess() {
+        val owner = draftSession()
+        val paused = AssistSheetState(voicePhase = OverlayVoiceUiPhase.PAUSED)
+        assertTrue(AlphaAssistSheetActivity.canResumeVoice(paused, owner, owner, true))
+        assertFalse(AlphaAssistSheetActivity.canResumeVoice(paused, owner, draftSession(), true))
+        assertFalse(AlphaAssistSheetActivity.canResumeVoice(paused, owner, owner, false))
+        assertFalse(AlphaAssistSheetActivity.canResumeVoice(AssistSheetState(), owner, owner, true))
+    }
+
     @Test
     fun assistSheetHandsOffActiveVoiceOnlyWhenBackgroundedAcrossApps() {
         assertTrue(AlphaAssistSheetActivity.shouldHandoffVoiceOnStop(true, false, false))

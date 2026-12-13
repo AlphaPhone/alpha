@@ -552,7 +552,7 @@ public final class AlphaFloatingOverlayController implements
                 interactionGeneration.incrementAndGet();
                 brokerForegroundVisit.incrementAndGet();
                 mainHandler.post(() -> {
-                    clearPendingVoiceHandoff();
+                    AlphaVoiceContinuation.abort(takePendingVoiceHandoff());
                     pickerHidden = false;
                     if (screenConsentHidden) AlphaScreenContextActivity.cancel();
                     AlphaOverlayAttachments.clearPickerSession();
@@ -988,7 +988,7 @@ public final class AlphaFloatingOverlayController implements
         keyguardHidden = isDeviceLocked();
         setupHidden = isCurrentSurfaceOnboarding(foregroundPackage, foregroundActivity);
         if (setupHidden) {
-            clearPendingVoiceHandoff();
+            AlphaVoiceContinuation.abort(takePendingVoiceHandoff());
             clearPendingExpand();
             stopVoiceForProtectedOrLockedState();
             if (mode == Mode.SHEET) collapseSheet();
@@ -1001,6 +1001,13 @@ public final class AlphaFloatingOverlayController implements
             applyVisibilityState();
         }
         flushPendingExpandIfAttached();
+    }
+
+    // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+    void onVoiceHostDestroyed(AlphaFloatingOverlayService service) {
+        AlphaVoiceContinuation.abort(takePendingVoiceHandoff());
+        stopVoiceForProtectedOrLockedState();
+        detachFallbackService(service);
     }
 
     /** Detaches {@link AlphaFloatingOverlayService} when the service stops. */
@@ -1861,7 +1868,7 @@ public final class AlphaFloatingOverlayController implements
         activeBackup = null;
         conversationDrafts.clear();
         AlphaAgentBrokerService.clearRecentNativeCaller();
-        clearPendingVoiceHandoff();
+        AlphaVoiceContinuation.abort(takePendingVoiceHandoff());
         AlphaAccessibilityService.clearAssistWebUri();
         stopVoiceForProtectedOrLockedState();
         cancelAssistEntry();
@@ -1902,7 +1909,11 @@ public final class AlphaFloatingOverlayController implements
 
     void continueVoiceFromHandoff(String source, String conversation, String heardBefore, boolean fresh,
         ResultReceiver finalWords, boolean muteSpeaker, BooleanSupplier current, BooleanSupplier sameOwner) {
-        if (!BuildConfig.ALPHA_CORE_HEADLESS || isDeviceLocked() || pendingVoiceHandoff != null || chatClient.isVoiceActivityActive()) {
+        if (voiceHandoffBlocked()) {
+            AlphaVoiceContinuation.abort(finalWords);
+            return;
+        }
+        if (!BuildConfig.ALPHA_CORE_HEADLESS || pendingVoiceHandoff != null || chatClient.isVoiceActivityActive()) {
             AlphaVoiceContinuation.decline(finalWords);
             return;
         }
@@ -1911,8 +1922,11 @@ public final class AlphaFloatingOverlayController implements
             boolean named = conversation != null && !conversation.isBlank();
             boolean replace = fresh || (named && !conversation.equals(chatClient.activeConversationId()));
             if (generation != interactionGeneration.get() || isDeviceLocked() || isSensitiveHidden()
-                || !AlphaFloatingOverlayService.isForegroundPrimaryUser(appContext) || !current.getAsBoolean()
-                || (mode != Mode.SHEET && externalImeVisible)
+                || !AlphaFloatingOverlayService.isForegroundPrimaryUser(appContext)) {
+                AlphaVoiceContinuation.abort(finalWords);
+                return;
+            }
+            if (!current.getAsBoolean() || (mode != Mode.SHEET && externalImeVisible)
                 || (fresh && named) || (replace && composerBusy()) || chatClient.isVoiceActivityActive()) {
                 AlphaVoiceContinuation.decline(finalWords);
                 return;
@@ -1933,23 +1947,33 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
-    private void clearPendingVoiceHandoff() {
-        AlphaVoiceContinuation.decline(pendingFinalWords);
+    // spec/app/voice/index.md, "The floating pill respects the sheet's draft and the active reading"
+    private boolean voiceHandoffBlocked() {
+        return isDeviceLocked() || protectedForeground || setupHidden
+            || (sensitiveHidden && !NATIVE_OVERLAY_PACKAGE.equals(foregroundPackage));
+    }
+
+    private ResultReceiver takePendingVoiceHandoff() {
+        ResultReceiver source = pendingFinalWords;
         pendingFinalWords = null;
         pendingVoiceHandoff = null;
         mainHandler.removeCallbacks(expireVoiceHandoff);
+        return source;
     }
 
-    private void resumeVoiceOnAppSwitch(boolean protectedWindow, boolean systemUi) {
+    private void clearPendingVoiceHandoff() {
+        AlphaVoiceContinuation.decline(takePendingVoiceHandoff());
+    }
+
+    private void resumeVoiceOnAppSwitch(boolean systemUi) {
         if (pendingVoiceHandoff == null) return;
-        if (protectedWindow || isDeviceLocked()) {
-            clearPendingVoiceHandoff();
+        if (voiceHandoffBlocked()) {
+            AlphaVoiceContinuation.abort(takePendingVoiceHandoff());
             return;
         }
         if (systemUi || NATIVE_OVERLAY_PACKAGE.equals(foregroundPackage) || foregroundPackage.isBlank()) return;
         Runnable resume = pendingVoiceHandoff;
-        pendingFinalWords = null;
-        clearPendingVoiceHandoff();
+        takePendingVoiceHandoff();
         resume.run();
     }
 
@@ -2253,7 +2277,7 @@ public final class AlphaFloatingOverlayController implements
                     applyVisibilityState();
                 }
             }
-            resumeVoiceOnAppSwitch(protectedWindow, recentsOrSysUi);
+            resumeVoiceOnAppSwitch(recentsOrSysUi);
         });
     }
 
