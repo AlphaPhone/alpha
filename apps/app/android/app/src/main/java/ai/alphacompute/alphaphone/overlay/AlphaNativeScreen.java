@@ -2079,6 +2079,19 @@ final class AlphaNativeScreen {
         return allowsForegroundObservation() && hasOwnerSignature(app.activity());
     }
 
+    AlphaScreenContextActivity.Access screenAccess() {
+        if (!unlockedOwner() || PasswordSurfaces.visible()) return AlphaScreenContextActivity.Access.HIDDEN;
+        if (Build.VERSION.SDK_INT >= 37) return AlphaScreenContextActivity.access(context);
+        try {
+            if ((session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) != 0) {
+                return AlphaScreenContextActivity.Access.BLOCKED;
+            }
+        } catch (RuntimeException unavailable) {
+            // Losing the session says nothing about the user's preference.
+        }
+        return AlphaScreenContextActivity.Access.HIDDEN;
+    }
+
     boolean allowsForegroundObservation() {
         return visibility != null && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0
             && unlockedOwner() && !PasswordSurfaces.visible();

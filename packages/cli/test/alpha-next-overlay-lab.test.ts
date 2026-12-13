@@ -420,48 +420,48 @@ test.each([
   expect(fixture.actions).not.toContain("35");
 });
 
-test("losing the resident at Take screenshot blocks the second tap", async () => {
+test("a Screen tap must attach directly without choosing an option or granting access", async () => {
   const fixture = lab(false, true, false, 1, "choice");
-  const read = fixture.adb;
-  fixture.adb = (...args) => {
-    const result = read(...args);
-    return result.includes("screenshotChoice=[") ? result.replace("residentServing=true", "residentServing=false") : result;
-  };
-  const stages = await rejectedScreen(fixture);
-  expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-handoff", status: "blocked" }));
-  expect(fixture.actions).toContain("30");
+  const stages = await rejectedRun(fixture);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-handoff", status: "failed" }));
+  expect(fixture.actions.filter(action => action === "30")).toHaveLength(1);
   expect(fixture.actions).not.toContain("35");
+  expect(fixture.actions).not.toContain("40");
 });
 
-test("the explicit screenshot choice is used only when the Screen tile needs a second step", async () => {
-  const fixture = lab(false, true, false, 1, "choice");
+test("one Screen tap stages one screenshot and removal is the next input", async () => {
+  const fixture = lab(false, true);
   const result = await exercise(fixture);
   expect(result.ok, JSON.stringify(result)).toBe(true);
   const start = fixture.actions.indexOf("30");
-  expect(fixture.actions.slice(start, start + 3)).toEqual(["30", "35", "40"]);
+  expect(fixture.actions.slice(start, start + 2)).toEqual(["30", "40"]);
+  expect(fixture.actions).not.toContain("35");
   expect(fixture.restored()).toBe(true);
 });
 
 test.each([
-  ["lost choice", "screenshotChoice=[30,10][40,20]", "screenshotChoice=none"],
-  ["another window", "Window{42", "Window{43"],
-  ["changed draft", "composerRevision=0", "composerRevision=1"],
-  ["lost source", "screenCurrent=true", "screenCurrent=false"],
-  ["control lease", "controlActive=false", "controlActive=true"],
-  ["other foreground", clock + "/.Activity", notes + "/.Activity"],
-])("a screenshot choice stops before input on %s", async (_scenario, before, after) => {
-  const fixture = lab(false, true, false, 1, "choice");
+  ["lost resident", "residentServing=true", "residentServing=false", "blocked"],
+  ["lost tile", "capture=[25,10][35,20]", "capture=none", "failed"],
+  ["another window", "Window{42", "Window{43", "failed"],
+  ["changed draft", "composerRevision=0", "composerRevision=1", "failed"],
+  ["lost source", "screenCurrent=true", "screenCurrent=false", "failed"],
+  ["control lease", "controlActive=false", "controlActive=true", "failed"],
+  ["other foreground", clock + "/.Activity", notes + "/.Activity", "failed"],
+])("the single screenshot tap stops before input on %s", async (_scenario, before, after, status) => {
+  const fixture = lab(false, true);
   const read = fixture.adb;
-  let shown = false;
+  let ready = false;
+  let settled = false;
   fixture.adb = (...args) => {
     const result = read(...args);
-    if (shown) return result.replace(before, after);
-    if (result.includes("screenshotChoice=[")) shown = true;
-    return result;
+    if (result.includes("capture=[") && result.includes("screenOwned=false") && result.includes("captureEnabled=true")) ready = true;
+    if (ready && result.includes("topResumedActivity=")) settled = true;
+    return settled ? result.replace(before, after) : result;
   };
-  const stages = await rejectedRun(fixture);
-  expect(shown).toBe(true);
-  expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-handoff", status: "failed" }));
+  const stages = status === "blocked" ? await rejectedScreen(fixture) : await rejectedRun(fixture);
+  expect(settled).toBe(true);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-handoff", status }));
+  expect(fixture.actions).not.toContain("30");
   expect(fixture.actions).not.toContain("35");
   expect(fixture.actions).not.toContain("40");
 });

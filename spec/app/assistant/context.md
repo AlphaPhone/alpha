@@ -1202,10 +1202,14 @@ current header, open panels and composer after the request clears. It reports
 the See screen setting. The owner changes that preference in Settings.
 On Android 17 the elected Assistant can also need Android’s permission
 to read screen context. With See screen on and a current owner, the
-attachment panel offers **Screen**. If Android needs a decision, tapping
-**Screen** reveals **Take screenshot** and **Let Alpha read the screen**.
-Only the latter with an idle composer opens the Android consent dialog.
-A screenshot is a separate one-time attachment. It never grants ongoing access.
+attachment panel offers **Screen**. Tapping **Screen** attaches one screenshot
+of the current eligible window to the draft. It never sends the draft or
+grants ongoing access. If Android needs a decision, holding **Screen** or
+using its **Screen access options** accessibility action reveals **Take
+screenshot** and **Let Alpha read the screen**. Only the latter with an idle
+composer opens the Android consent dialog. If Android blocks the request,
+the options show that restriction. A long press alone never captures or
+asks for permission.
 On Android 14 and later, the bubble stays visible while the selected app
 window is captured. The draft keeps its text. The owner can remove the
 thumbnail or send it. A retired window, chat or turn cannot add an image.
@@ -1225,6 +1229,17 @@ reopen the previous chat after a successful reset. An explicit choice from
 History or a conversation handed over by another Alpha app takes precedence.
 The reset applies to the first conversation only. Later restarts again
 follow the most recently updated conversation.
+
+When Android removes the bubble window, reopening an empty sheet can
+show the last completed typed question and reply again. The same owner,
+session, chat, room and turn must still be current. The unlocked sheet
+must be visible and idle, with no draft, attachment or review in progress.
+Only the two matching final rows from that chat can return, even when
+older pages exist. Only a plain streamed turn with both final message
+identifiers qualifies. Quotes, attachments, extra screen text and
+incomplete turns stay out.
+The bubble keeps no recovery copy of the text and never resends it.
+
 Appending **on the Ask
 Alpha sheet** to a named press distinguishes it from the same label in the
 app behind the sheet. **Fill Search messages on the Ask Alpha sheet with**

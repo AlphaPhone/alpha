@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
 import android.app.Application;
@@ -463,6 +464,62 @@ public final class AlphaOgCoreSheetParityTest {
             ShadowSettings.setCanDrawOverlays(false);
             ShadowChoreographer.reset();
         }
+    }
+
+    @Test
+    public void reopeningTalkShowsOnlyTheLatestUnsentWordsForThisScreenAndOwner() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        var serving = new java.util.concurrent.atomic.AtomicReference<>(new AlphaAgentService.Session(1L, "owner"));
+        var controller = new AlphaFloatingOverlayController(app, serving::get);
+        try {
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            controller.onVoiceState(true, "Listening...");
+            controller.onVoicePartialTranscript("first");
+            assertTalkPreview(controller, "first");
+            controller.onVoicePartialTranscript("newer");
+            assertTalkPreview(controller, "newer");
+            controller.onVoicePartialTranscript("");
+            assertTalkPreview(controller, null);
+            controller.onVoicePartialTranscript("different screen");
+            controller.onForegroundWindowChanged("com.example.notes", "Notes", false, false);
+            drainFrame();
+            assertTalkPreview(controller, null);
+            controller.onVoicePartialTranscript("different owner");
+            serving.set(new AlphaAgentService.Session(1L, "other"));
+            assertTalkPreview(controller, null);
+            controller.onVoicePartialTranscript("finished");
+            controller.onVoiceState(false, "Transcribing...");
+            assertTalkPreview(controller, null);
+        } finally {
+            controller.onVoiceState(false, "");
+            controller.collapseToPill();
+            controller.detachFallbackService(app);
+            drainFrame();
+            controller.chatClientForTest().close();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    private void assertTalkPreview(AlphaFloatingOverlayController controller, String expected) {
+        controller.expandFromAssist("launcher", "", false);
+        drainFrame();
+        assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+        View root = controller.debugRootView();
+        ViewGroup messages = (ViewGroup) ((ViewGroup) root.findViewById(R.id.alpha_overlay_messages)).getChildAt(0);
+        assertEquals(expected == null ? List.of() : List.of(expected),
+            collectTextViews(messages).stream().map(view -> view.getText().toString()).toList());
+        assertEquals("", ((EditText) root.findViewById(R.id.alpha_overlay_input)).getText().toString());
+        assertFalse(controller.isTurnInFlight());
+        controller.collapseSheet();
+        drainFrame();
+        assertFalse(controller.currentMode() == AlphaFloatingOverlayController.Mode.SHEET);
     }
 
     @Test
