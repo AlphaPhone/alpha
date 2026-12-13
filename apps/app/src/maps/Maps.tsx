@@ -27,6 +27,7 @@ import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts
 import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { Atlas, type AtlasStore, type Coverage, type Seen, type Spot, type Way } from "./atlas.vibe";
 import { degreesOf, normalizeLng, openingOf, pointIn } from "./geometry.ts";
+import { placeNumber } from "./handoff.ts";
 import googleMaps from "./google-maps-attribution.svg";
 import { liftOver } from "./lift.ts";
 import { coverageOf, settled, tile, tileAhead } from "./maps.vibe";
@@ -841,6 +842,7 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLa
   const applied = draft.name.trim() || (kept === undefined ? titleOf(spot, kept, state) : saveName);
   const apply = kept === undefined ? { type: "namePin", name: applied } as const : { type: "namePlace", name: applied } as const;
   const subtitle = subtitleOf(spot, kept !== undefined);
+  const number = placeNumber(spot.phone);
   const editingName = state.renaming && can(apply);
   const sharingPlace = sharing === state.place && shareTo.length > 0;
   const placeLayer = returnLayer === undefined || sharingPlace || (state.renaming && !editingName) ? undefined
@@ -880,8 +882,8 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLa
         <div data-screen-withheld="" className="mt-5 flex items-center gap-2.5 text-sm text-muted-foreground"><MapPin aria-hidden className="size-4.5 shrink-0" />{spot.address ?? "Selected location"}</div>
         {spot.phone !== undefined && (
           <div className="mt-1 flex min-h-12 items-center gap-2.5 text-sm text-muted-foreground">
-            <Phone aria-hidden className="size-4.5 shrink-0" /><span data-screen-withheld="" className="min-w-0 flex-1 text-foreground">{spot.phone}</span>
-            {can({ type: "handOn", kind: "Call" }) && <button type="button" aria-label={`Call ${spot.phone}`} data-screen-withheld="" className={cn(focusRing, "min-h-12 rounded-md px-3 font-semibold text-primary")} onClick={() => void send({ type: "handOn", kind: "Call" })}>Call</button>}
+            <Phone aria-hidden className="size-4.5 shrink-0" /><span data-screen-withheld="" className="min-w-0 flex-1 wrap-anywhere text-foreground">{spot.phone}</span>
+            {number !== undefined && can({ type: "handOn", kind: "Call" }) && <button type="button" aria-label={number.mainOnly ? `Call main number ${number.digits}` : `Call ${spot.phone}`} data-screen-withheld="" className={cn(focusRing, "min-h-12 rounded-md px-3 font-semibold text-primary")} onClick={() => void send({ type: "handOn", kind: "Call" })}>{number.mainOnly ? "Call main number" : "Call"}</button>}
             {can({ type: "handOn", kind: "CopyNumber" }) && <button type="button" aria-label="Copy phone number" data-consequence="outward" className={cn(focusRing, "min-h-12 rounded-md px-3 font-semibold text-primary")} onClick={() => void send({ type: "handOn", kind: "CopyNumber" })}>Copy</button>}
           </div>
         )}

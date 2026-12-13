@@ -182,6 +182,23 @@ describe("Phone on an Alpha image", () => {
     expect([world.telephony.dialed, world.telephony.placed]).toEqual([[], ["+14155550100"]]);
   });
 
+  it('Rejects a pasted extension or oversized destination as a whole (spec/app/phone/index.md, "Story: Type a number")', async () => {
+    const { world, alpha } = await enterKeypad();
+    await until(alpha, alpha.runtime, Phone, (s) => s.tab === "Keypad");
+    const field = () => document.querySelector<HTMLInputElement>("[data-alpha-phone-number]")!;
+    expect(field().hasAttribute("maxlength")).toBe(false);
+    for (const invalid of ["415-555-0100 ext. 23", "123+456", "1".repeat(41)]) {
+      await fill("Phone number", "+1 (415) 555-0100");
+      await until(alpha, alpha.runtime, Phone, (s) => s.digits === 12);
+      expect(field().value).toBe("+14155550100");
+      await fill("Phone number", invalid);
+      await until(alpha, alpha.runtime, Phone, (s) => s.digits === 0 && s.typed === "Blank");
+      expect(field().value).toBe("");
+      expect(button("Call")?.disabled).toBe(true);
+    }
+    expect([world.telephony.dialed, world.telephony.placed]).toEqual([[], []]);
+  });
+
   it("Type a number, and call it only when the phone can dial it (spec/app/phone/index.md, \"Story: Type a number\"; spec/app/phone/index.md, \"Story: Call a number\")", async () => {
     const { world, alpha } = await enterKeypad();
     await until(alpha, alpha.runtime, Phone, (s) => s.tab === "Keypad");
