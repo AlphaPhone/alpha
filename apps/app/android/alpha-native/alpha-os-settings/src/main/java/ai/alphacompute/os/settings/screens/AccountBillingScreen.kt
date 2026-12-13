@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Login
@@ -129,7 +130,17 @@ fun AccountBillingScreen(
     onUpdateGoogleConsent: (gmailChanges: Boolean, calendarEdits: Boolean, driveChanges: Boolean, reviewed: SignInAccountInfo) -> Unit,
     onReconnectResidentAgent: () -> Unit = {},
     onUpgradeGoogleMailLease: () -> Unit = {},
+    driveFocusRequest: Int? = null,
+    onDriveFocusHandled: (Int) -> Unit = {},
 ) {
+    val list = rememberLazyListState()
+    LaunchedEffect(driveFocusRequest, state.loaded, state.isSignedIn) {
+        val request = driveFocusRequest ?: return@LaunchedEffect
+        if (!state.loaded) return@LaunchedEffect
+        // Google accounts follows the profile. Never launch consent from a navigation request.
+        if (state.isSignedIn) list.scrollToItem(1)
+        onDriveFocusHandled(request)
+    }
     val anyBusy = state.loading || state.busyAction != null
     var showSignOutConfirm by remember(state.signIn, anyBusy) { mutableStateOf(false) }
     var showCancelSubConfirm by remember(state.signIn, state.plan, anyBusy) { mutableStateOf(false) }
@@ -228,6 +239,7 @@ fun AccountBillingScreen(
 
     AndroidSettingsScaffold(
         title = "Account & billing",
+        listState = list,
         onNavigateBack = onBack,
         actions = {
             IconButton(onClick = onRefresh, enabled = !anyBusy) {
@@ -598,7 +610,7 @@ fun AccountBillingScreen(
                         else -> {
                             item {
                                 SettingsActionRow(
-                                    title = "Connect Gmail & Calendar",
+                                    title = if (state.googleAccounts.isEmpty()) "Connect Gmail & Calendar" else "Gmail & Calendar",
                                     summary = "Read, manage and send mail. Read and edit events.",
                                     leadingIcon = Icons.Rounded.Mail, showChevron = true,
                                     enabled = state.canConnectGoogle,

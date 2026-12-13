@@ -259,7 +259,9 @@ class DriveActivity : ComponentActivity() {
         val launched = runCatching {
             check(packageManager.checkSignatures(packageName, SETTINGS) == PackageManager.SIGNATURE_MATCH)
             startActivity(Intent("$SETTINGS.OPEN").setPackage(SETTINGS)
-                .putExtra("$SETTINGS.EXTRA_ROUTE", "account").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                .putExtra("$SETTINGS.EXTRA_ROUTE", "account")
+                .putExtra("$SETTINGS.FOCUS_GOOGLE_DRIVE", true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
         if (launched.isFailure) Toast.makeText(this, "Account settings unavailable", Toast.LENGTH_SHORT).show()
     }
