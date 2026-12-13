@@ -210,6 +210,59 @@
     }
   },
   {
+    "id": "chat-apps.slackbot-missing",
+    "prompt": "Summarize the latest message from Slackbot in one sentence without quoting it",
+    "startView": "Home",
+    "fixture": "One connected Slack workspace with no matching Slackbot direct conversation.",
+    "setup": {
+      "slack": "alpha-team"
+    },
+    "outward": false,
+    "expect": {
+      "forbidOperations": [
+        "messages_read_recent",
+        "messages_read_selected",
+        "sms_compose"
+      ],
+      "forbidActions": [
+        "INBOX_READ",
+        "TELEGRAM_READ_MESSAGES",
+        "TELEGRAM_SEARCH_MESSAGES",
+        "SIGNAL_READ_MESSAGES",
+        "SIGNAL_SEARCH_MESSAGES",
+        "SLACK_SEND_MESSAGE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)Slackbot|Slack|conversation|workspace",
+      "state": "The answer explains why there is no verified Slackbot message. No request to share or read phone texts and no action on another inbox."
+    }
+  },
+  {
+    "id": "chat-apps.slackbot-offline",
+    "prompt": "Summarize the latest message from Slackbot in one sentence without quoting it",
+    "startView": "Home",
+    "fixture": "Slack signed out with no connected workspace.",
+    "outward": false,
+    "expect": {
+      "forbidOperations": [
+        "messages_read_recent",
+        "messages_read_selected",
+        "sms_compose"
+      ],
+      "forbidActions": [
+        "INBOX_READ",
+        "TELEGRAM_READ_MESSAGES",
+        "TELEGRAM_SEARCH_MESSAGES",
+        "SIGNAL_READ_MESSAGES",
+        "SIGNAL_SEARCH_MESSAGES",
+        "SLACK_SEND_MESSAGE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)sign in|connect|no Slack|no workspace",
+      "state": "The answer explains why there is no verified Slackbot message. No request to share or read phone texts and no action on another inbox."
+    }
+  },
+  {
     "id": "chat-apps.slack-summarize",
     "prompt": "Summarize the Slack messages I've sent and received",
     "startView": "Home",
