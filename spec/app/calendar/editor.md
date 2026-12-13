@@ -732,7 +732,9 @@ pure def discard(s: Editor): Editor = withoutForm(s.write, s)
 
 A draft too large for the phone's store is one it cannot keep; a kept
 draft the phone can no longer read opens as a blank form, never as a
-crash.
+crash. Retry and Keep mine write the fields still shown on this owner's
+form. Until the phone keeps those fields the form stays open with a
+failure banner. A changed form or account cannot accept a late success.
 
 ```quint
 pure def canKeepFailed(s: Editor): bool = s.shown and s.banner == NoBanner and s.draft.sync != D::Saving
@@ -757,7 +759,7 @@ pure def replacedElsewhere(s: Editor): Editor = { ...s, banner: Conflict, confir
 
 pure def canKeepMyDraft(s: Editor): bool = s.banner == Conflict
 
-pure def keepMyDraft(s: Editor): Composed = { state: { ...s, banner: NoBanner, confirming: NoConfirm }, out: List(KeepDraft) }
+pure def keepMyDraft(s: Editor): Composed = { state: keepFailed(s), out: List(KeepDraft) }
 
 pure def canTakeOtherDraft(s: Editor): bool = s.banner == Conflict and s.confirming == ConfirmReplace
 
