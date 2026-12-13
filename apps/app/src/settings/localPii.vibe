@@ -1,12 +1,13 @@
 // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"; spec/app/settings/localPii.md, "Toggling local PII redaction loads the model when enabled and unloads it when disabled"; spec/app/settings/localPii.md, "Disabled state never keeps the PII model loaded or scanning, and secret protection stays active"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
+import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as LocalPii from "../../gen/app__settings__localPii.effect.vibe"
-import { accountShelfSnapshot, accountShelfUpdates, authorityOf } from "../account/bridge.vibe"
+import { accountShelfSnapshot, authorityOf } from "../account/bridge.vibe"
 import { Agent, ask } from "../platform/index.vibe"
 import { From, type Job, type SentBy, answer, contained, reacting, run, started, together } from "../runtime/index.vibe"
 
-export const LOCAL_PII_PREFERENCE_KEY = "alpha.localPiiRedaction"
-export const LOCAL_PII_ROUTE = "/api/alpha/privacy/local-pii"
+const LOCAL_PII_PREFERENCE_KEY = "alpha.localPiiRedaction"
+const LOCAL_PII_ROUTE = "/api/alpha/privacy/local-pii"
 
 schema LocalPiiResponse {
   enabled: boolean
@@ -38,6 +39,16 @@ function currentOwner(): Owner {
   return { authority: identity ? authorityOf(identity) : "", key, pendingKey: key + ".pending" }
 }
 
+export function piiAuthority(session: Session.Session | undefined): string | undefined {
+  if (!session?.known || session.work !== "Resting" || session.store.status === "Loading") return undefined
+  return session.account === 0 ? "" : session.authority || undefined
+}
+
+effect function ownsChoice(authority: string): boolean!!Session.Machine {
+  const session = try (try Session.Machine).get()
+  return piiAuthority(session) === authority && currentOwner().authority === authority
+}
+
 service PiiVisit {
   readonly lock: Semaphore.Semaphore
   readonly active: Ref.Ref<{ authority: string; epoch: number }>
@@ -48,7 +59,7 @@ const visits = Layer.effect(PiiVisit, effect {
   return { active, lock: Semaphore.makeUnsafe(1) }
 })
 
-type Ports = PiiVisit | LocalPii.Machine | KeyValueStore.KeyValueStore | Agent
+type Ports = PiiVisit | Session.Machine | LocalPii.Machine | KeyValueStore.KeyValueStore | Agent
 
 effect function servingEpoch(): number!!Agent {
   const agent = try Agent
@@ -61,8 +72,9 @@ effect function synchronize(): void!!Ports {
   const model = try LocalPii.Machine
   const store = try KeyValueStore.KeyValueStore
   const { authority, key, pendingKey } = currentOwner()
-  const epoch = try servingEpoch()
-  if (authority !== currentOwner().authority) return
+  const identified = try ownsChoice(authority)
+  const epoch = identified ? try servingEpoch() : -1
+  if (identified && !(try ownsChoice(authority))) return
   const held = try Ref.get(active)
   const current = try model.get()
   if (current.available && authority === held.authority && epoch === held.epoch) return
@@ -71,6 +83,7 @@ effect function synchronize(): void!!Ports {
   }
   const visit = { authority, epoch }
   try Ref.set(active, visit)
+  if (!identified) return
   const before = try model.get()
   const pending = store.get(pendingKey) catch () => undefined
   const chosen = pending === "true" || pending === "false"
@@ -81,7 +94,7 @@ effect function synchronize(): void!!Ports {
   const on = chosen ? pending === "true" : remote !== undefined ? remote.enabled : try readPersistedPreference(key)
   if ((try servingEpoch()) !== epoch) return
   try lock.withPermits(1)(effect {
-    if ((try Ref.get(active)) !== visit || authority !== currentOwner().authority || (try model.get()).generation !== before.generation) return
+    if ((try Ref.get(active)) !== visit || !(try ownsChoice(authority)) || (try model.get()).generation !== before.generation) return
     if (LocalPii.canSyncAvailability(before, available, on, "Phone")) {
       try contained(model.send({ type: "syncAvailability", available, on }, From.phone), "sync local PII availability")
     }
@@ -93,7 +106,7 @@ effect function keepChoice(owner: Owner, generation: number, enabled: boolean): 
   const model = try LocalPii.Machine
   const store = try KeyValueStore.KeyValueStore
   return try lock.withPermits(1)(effect {
-    if ((try model.get()).generation !== generation) return false
+    if ((try model.get()).generation !== generation || !(try ownsChoice(owner.authority))) return false
     const stored = effect { try store.set(owner.pendingKey, enabled ? "true" : "false"); return true } catch () => false
     if (stored && currentOwner().authority === owner.authority) try persistLocalPiiPreference(owner.key, enabled)
     return stored
@@ -107,7 +120,7 @@ effect function requestToggle(owner: Owner, generation: number, enabled: boolean
   const visit = try Ref.get(active)
   if (chosen && !(try keepChoice(owner, generation, enabled))) return false
   const current = effect {
-    return visit.epoch >= 0 && visit.authority === owner.authority && owner.authority === currentOwner().authority
+    return visit.epoch >= 0 && visit.authority === owner.authority && (try ownsChoice(owner.authority))
       && (try Ref.get(active)) === visit && (try model.get()).generation === generation
   }
   if ((try servingEpoch()) !== visit.epoch || !(try current)) return false
@@ -153,9 +166,9 @@ function carry(fx: LocalPii.PiiEffect): Job<LocalPii.Event, Ports, SentBy<LocalP
 const tracking = started(effect {
   const agent = try Agent
   const updates = Stream.catch(agent.life.changes, () => Stream.empty)
-  const changes = Stream.merge(Stream.map(updates, () => undefined),
-    Stream.map(Stream.changes(Stream.map(accountShelfUpdates, (snap) => snap.identity ? authorityOf(snap.identity) : "")), () => undefined))
-  const checks = Stream.merge(Stream.succeed(undefined), changes)
+  const session = try Session.Machine
+  const owners = Stream.changes(Stream.map(session.changes, piiAuthority))
+  const checks = Stream.merge(Stream.as(updates, undefined), Stream.as(owners, undefined))
   try Stream.runDrain(Stream.switchMap(checks, () => Stream.fromEffectDrain(synchronize())))
 }, "local PII availability sync")
 

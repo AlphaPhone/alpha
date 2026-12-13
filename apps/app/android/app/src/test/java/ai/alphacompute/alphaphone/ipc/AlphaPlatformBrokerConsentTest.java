@@ -89,8 +89,7 @@ public final class AlphaPlatformBrokerConsentTest {
     }
 
     @Test
-    @Config(shadows = {UnavailableVoiceBundle.class, TestSlots.class},
-        instrumentedPackages = {"ai.eliza.voice", "ai.eliza.plugins.securestore.nativeonly"})
+    @Config(shadows = {UnavailableVoiceBundle.class, TestSlots.class}, instrumentedPackages = {"ai.eliza.voice", "ai.eliza.plugins.securestore.nativeonly"})
     public void brokerKeepGoogleConsentPersistsThroughAlphaAgentServiceInLocalMode() {
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
         AlphaAgentService.startAgent(app);
