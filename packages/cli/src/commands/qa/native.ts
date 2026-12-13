@@ -1430,6 +1430,13 @@ const restingReminders: Matches = (ui) => emptyReminders(ui) && ui.has("New list
   && ui.field.text === "" && ui.field.attrs.includes('focused="false"');
 const blankBrowser: Matches = ({ has, field }) => field?.text === "" && field.description === "Search Google or type a URL"
   && has("Menu") && !has("Back to page") && !has("Close menu");
+const singleBlankTab: Matches = (ui) => blankBrowser(ui) && ui.has("Edit address") && ui.has("Tabs, 1 open")
+  && !ui.has("No bookmarks") && !ui.has("No history");
+const emptyLibrary = (section: "Bookmarks" | "History"): Matches => ({ has }) =>
+  ["Back to page", "Bookmarks", "History", "Downloads"].every(has)
+  && has("No bookmarks") === (section === "Bookmarks") && has("No history") === (section === "History")
+  && has("Clear history") === (section === "History")
+  && !["Close menu", "Retry", "Review replacement", "Reset browser data", "Remove bookmark", "Remove from history"].some(has);
 const addressDraft = (value: string): Matches => ({ has, field }) => field?.text === value && (field.description === "Address" || has("Address"))
   && has("Cancel editing") && has("Clear address") === (value !== "") && !has("Back to page");
 const reminderOverview: Matches = ({ field, has, labels, deviceAlerts }) => field?.text === "" && deviceAlerts && has("New reminder")
@@ -1728,7 +1735,7 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   {
     id: "live-browser-address", app: "Browser", criterion: "Ask Alpha reads the Browser controls, fills and clears a local address draft and returns to the same empty tab without navigating",
-    initial: (ui) => blankBrowser(ui) && ui.has("Edit address") && ui.has("Tabs, 1 open"),
+    initial: singleBlankTab,
     steps: [
       { prompt: "What controls are visible", after: blankBrowser,
         reply: /^Browser home\s+Visible controls include (?=.*Edit address)(?=.*Search Google or type a URL)/u },
@@ -1743,12 +1750,18 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
-    id: "live-browser-library", app: "Browser", criterion: "Ask Alpha opens the browser menu and enters the empty Library",
-    initial: blankBrowser,
+    id: "live-browser-library", app: "Browser", criterion: "Ask Alpha reads Bookmarks and History, omits owner-only actions and returns to the blank tab",
+    initial: singleBlankTab,
     steps: [
       { prompt: "Press Menu", reply: /^Done\.$/, after: ({ has }) => has("Close menu") && has("Library") },
-      { prompt: "Press Library", reply: /^Done\.$/, after: ({ has }) =>
-        has("Back to page") && has("Bookmarks") && has("History") && has("Downloads") && has("No bookmarks") && !has("Close menu") },
+      { prompt: "Press Library", reply: /^Done\.$/, after: emptyLibrary("Bookmarks") },
+      { prompt: "What controls are visible", after: emptyLibrary("Bookmarks"),
+        reply: /^Bookmarks\s+Visible controls include Back to page, Bookmarks, History\.$/u },
+      { prompt: "Press History", reply: /^Done\.$/, after: emptyLibrary("History") },
+      { prompt: "What controls are available", after: emptyLibrary("History"),
+        reply: /^History\s+Visible controls include Back to page, Bookmarks, History\.$/u },
+      { prompt: "Press Bookmarks", reply: /^Done\.$/, after: emptyLibrary("Bookmarks") },
+      { prompt: "Press Back to page", reply: /^Done\.$/, after: singleBlankTab },
     ],
   },
   {
