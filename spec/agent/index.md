@@ -616,6 +616,10 @@ pure val inboxReplyCandidatesQuery: str = "in:inbox is:important"
 ### Only a complete, current mailbox read can declare the Inbox empty
 
 The Mail widget discards an answer from a previous account or agent.
+On confirmed disconnect, the phone immediately clears the subject,
+sender and badge for that mailbox even if the agent is offline. It
+preserves a different identified mailbox. A read started before the
+disconnect cannot restore the old summary.
 A send-only grant cannot authorize a read. Without a readable grant
 or a valid result the widget removes the previous subject, sender and
 badge. A page with unread mail and another page to fetch reports more
@@ -629,6 +633,8 @@ pure def mailWidgetResult(sameSession: bool, readable: bool, valid: bool, unread
   else if (not(readable and valid) or unread < 0 or (unread == 0 and more)) MailUnavailable
   else if (unread == 0) InboxClear
   else if (more) PartialMail else UnreadMail
+pure def lawDisconnectRetiresPendingMail(readable: bool, valid: bool, unread: int, more: bool): bool =
+  mailWidgetResult(false, readable, valid, unread, more) == DiscardMail
 pure def lawEmptyInboxNeedsCompleteRead(sameSession: bool, readable: bool, valid: bool, unread: int, more: bool): bool =
   (mailWidgetResult(sameSession, readable, valid, unread, more) == InboxClear) ==
     (sameSession and readable and valid and unread == 0 and not(more))
