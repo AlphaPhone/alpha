@@ -887,6 +887,17 @@ told afterwards, and only then is Google read for it, so an answer read for
 the owner before is refused. A list returned by the agent can name or connect
 calendars only while the requesting account is still signed in.
 
+Calendar checks the owner before refreshing on return, even when the
+shell remains on Calendar. A change of account in the account area or a
+new sign-in in a standalone Calendar also triggers a check. A change
+without a matching cloud confirmation isolates the new visit.
+
+A cloud timeout alone leaves the last confirmed owner in place. If the phone
+knows who signed in but cannot verify that account’s storage, it clears
+the previous owner’s rows and hidden choices. The phone calendar stays
+available. An isolated visit has no Google connection and saves no hidden
+choices. A later successful read restores the verified owner’s slot.
+
 ```quint
 pure def canOwnerChanged(s: Calendar, owner: int, hidden: Set[int]): bool = owner != s.owner and owner >= 0
 

@@ -1184,8 +1184,20 @@ test('live journeys distinguish missing Files access and the opposite map style 
   const aboveKeyboard = "Search reminders\n\nVisible controls include Search reminders, Open reminder in position 13, Open reminder in position 14, Open reminder in position 15.";
   expect(scrolled.reply.test(aboveKeyboard)).toBe(true);
   for (const hidden of [1, 12, 16, 17]) expect(scrolled.reply.test(aboveKeyboard + " Open reminder in position " + hidden)).toBe(false);
-  const saved = (notes: string) => liveUi("ai.alphacompute.native.reminders", liveNode("Edit reminder") + liveNode("Back")
-    + liveNode("Save") + liveField("Title", "Orchid bench 02") + liveField("Notes", notes));
+  const saved = (notes: string, rows = "", top = 804) => liveUi("ai.alphacompute.native.reminders", liveNode("Edit reminder") + liveNode("Back")
+    + liveNode("Save") + liveField("Title", "Orchid bench 02") + liveField("Notes", notes) + rows, undefined,
+    { window: { top, bottom: top + 100, left: 0, right: 540 }, density: 1.375 });
+  const priorityRow = '<node bounds="[22,735][518,815]" enabled="true" clickable="true">'
+    + '<node bounds="[22,735][518,815]" clickable="false" content-desc="Priority"/>'
+    + '<node bounds="[47,759][418,791]" clickable="false" text="Priority"/>'
+    + '<node bounds="[418,759][466,791]" clickable="false" text="None"/></node>';
+  const entered = liveStep("reminders-search", 2);
+  expect(entered.after(saved("Scratch note 02", priorityRow))).toBe(true);
+  expect(entered.after(saved("Scratch note 02", priorityRow, 803))).toBe(false);
+  expect(entered.after(saved("Scratch note 02", priorityRow + priorityRow))).toBe(false);
+  expect(entered.after(saved("Scratch note 02", priorityRow.replace('enabled="true"', 'enabled="false"')))).toBe(false);
+  expect(liveStep("reminders-search").after(saved("Scratch note 02", priorityRow.replace("None", "High") + liveNode("None")))).toBe(false);
+  expect(entered.after(saved("Scratch note 01", priorityRow))).toBe(false);
   expect(liveStep("reminders-search", 2).after(saved("Scratch note 01"))).toBe(false);
   const edit = liveStep("reminders-search", 3);
   const partial = "Edit reminder\n\nVisible controls include Date, Time, Title, Notes, Back, List";

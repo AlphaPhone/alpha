@@ -1249,6 +1249,10 @@ checks that the selected page, owner and See screen consent still match.
 If any changed, the request stops.
 When the signed standalone Assistant is in front and See screen is on, an
 explicit request can name its current public navigation controls locally.
+Minimizing Ask Alpha leaves no visible or touchable dock over Assistant.
+It ends the screen visit. Opening the same conversation again on that
+host shows the last reply above the keyboard and asks for a fresh visit
+before using any controls. Changing the resident clears the conversation.
 Asking which panel is open names **Chat**, **Threads**, **Runtime status**
 or **Voice input** and lists only the controls offered on that visit.
 The phone keeps conversation titles, message text and runtime details

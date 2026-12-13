@@ -21,7 +21,7 @@ import { useMachine as useChanges } from "../../gen/app__calendar__agent.react.t
 import * as Editor from "../../gen/app__calendar__editor.ts";
 import * as Link from "../../gen/app__calendar__link.ts";
 import { useMachine as useLink } from "../../gen/app__calendar__link.react.ts";
-import { LinkCache, chooseAndLink, setUp } from "./link.vibe";
+import { LinkCache, setUp, writableDestination } from "./link.vibe";
 import { isIOS } from "../platform/index.vibe";
 import { shallow, useStore, useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
@@ -46,9 +46,9 @@ import { Machine as CalendarMachine } from "../../gen/app__calendar.effect.vibe"
 import { Machine as EditorMachine } from "../../gen/app__calendar__editor.effect.vibe";
 import { type Calendared, openColumn } from "./calendar.vibe";
 import { confirmDelete } from "./deletions.vibe";
-import { type Fields, confirmCalendarReschedule, kept, readKept, rowFields, saveCalendarReminder, saveEvent, startForm, takeSaved, typed } from "./editor.vibe";
+import { type Fields, confirmCalendarReschedule, keepShownDraft, kept, readKept, rowFields, saveCalendarReminder, saveEvent, startForm, takeSaved, typed } from "./editor.vibe";
 import { type Row, type ShownStore, daysOf, onDay, searchText, searchWords } from "./shown.ts";
-import { Requests, Shown } from "./stores.vibe";
+import { Requests, Shown, isolatedOwner } from "./stores.vibe";
 import { type CalendarRow, calendarRowKey, datedReminders } from "./reminders.ts";
 import { RemindersShelf } from "../reminders/shelf.vibe";
 import { ReminderPage } from "./ReminderPage.tsx";
@@ -172,7 +172,7 @@ const selectLayout = (c: Canvas | undefined) => (c === undefined ? undefined : {
 
 /** What the days read of the editor: whether its form covers them, whether a change waits for approval, and whether a new event can start on `day`. */
 const coveringOn = (day: number) => (e: Editor.Editor | undefined) => (e === undefined ? undefined
-  : { shown: e.shown, filed: e.filed, starts: Editor.enabled(e, { type: "newEvent", day }) });
+  : { shown: e.shown, formKey: [e.owner, e.form, e.target].join("/"), filed: e.filed, starts: Editor.enabled(e, { type: "newEvent", day }) });
 
 /** Resetting a slot the phone cannot read, as this build may: only a development build resets it. */
 const slotReset = (): Editor.Event => ({ type: "resetSlot", development: testMocks() });
@@ -703,7 +703,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
       {open === undefined ? null : <EventPage runtime={runtime} row={open} today={s.today} inert={editor?.shown === true} />}
       {openedReminder && alpha ? <ReminderPage alpha={alpha} runtime={runtime} row={openedReminder}
         returnDay={s.front && s.overlay === "NoOverlay" && !s.review && !editor?.shown ? returnDay : undefined} /> : null}
-      {editor?.shown ? <Form runtime={runtime} day={s.anchor} today={s.today} connected={s.connected} viewOwner={s.owner} /> : null}
+      {editor?.shown ? <Form key={editor.formKey} runtime={runtime} day={s.anchor} today={s.today} connected={s.connected} viewOwner={s.owner} /> : null}
       <DeleteReview runtime={runtime} />
     </div>
   );
@@ -1350,20 +1350,21 @@ function Drafts({ runtime, day }: CalendarProps & { day: number }) {
 }
 
 /** Banners over the event form for storage failures, draft clashes, event conflicts, and doubtful creations. */
-function FormBanners({ e, editor, onReload, onTakeSaved, wallError, reminder }: {
+function FormBanners({ e, editor, onKeep, onReload, onTakeSaved, wallError, reminder }: {
+  onKeep: (choice: "retryKeeping" | "keepMyDraft") => void;
   e: Editor.Editor; editor: ReturnType<typeof useEditor>; onReload: () => void; onTakeSaved: () => void; wallError: string; reminder: boolean;
 }) {
   return (
     <>
       {wallError ? <CalendarNotice tone="caution" className="mx-6">{wallError}</CalendarNotice> : null}
       {e.banner === "Failed" ? (
-        <CalendarNotice tone="caution" className="mx-6" actions={editor.can({ type: "retryKeeping" }) ? <CalendarNoticeAction onClick={() => void editor.send({ type: "retryKeeping" })}><Undo2 aria-hidden />Retry</CalendarNoticeAction> : null}>
+        <CalendarNotice tone="caution" className="mx-6" actions={editor.can({ type: "retryKeeping" }) ? <CalendarNoticeAction onClick={() => onKeep("retryKeeping")}><Undo2 aria-hidden />Retry</CalendarNoticeAction> : null}>
           Not saved on this phone
         </CalendarNotice>
       ) : null}
       {e.banner === "Conflict" ? (
         <CalendarNotice className="mx-6" actions={<>
-          {editor.can({ type: "keepMyDraft" }) ? <CalendarNoticeAction onClick={() => void editor.send({ type: "keepMyDraft" })}>Keep mine</CalendarNoticeAction> : null}
+          {editor.can({ type: "keepMyDraft" }) ? <CalendarNoticeAction onClick={() => onKeep("keepMyDraft")}>Keep mine</CalendarNoticeAction> : null}
           {editor.can({ type: "askReplace" }) ? <CalendarNoticeAction onClick={() => void editor.send({ type: "askReplace" })}>Use the other</CalendarNoticeAction> : null}
           {editor.can({ type: "takeOtherDraft" }) ? <CalendarNoticeAction onClick={() => { onReload(); void editor.send({ type: "takeOtherDraft" }); }}>Replace mine</CalendarNoticeAction> : null}
           {editor.can({ type: "callOff" }) ? <CalendarNoticeAction onClick={() => void editor.send({ type: "callOff" })}>Cancel</CalendarNoticeAction> : null}
@@ -1764,17 +1765,34 @@ function buildCalendarLocalChoice({
   };
 }
 
+// spec/app/calendar/editor.md, "When the phone cannot keep the draft, a banner says so and Retry keeps it again"; spec/app/calendar/editor.md, "When another copy replaced the kept draft, the owner keeps theirs or takes the other"
+function useDraftFields(runtime: CalendarProps["runtime"], day: number, state: Editor.Editor | undefined, viewOwner: number) {
+  const [fields, setFields] = useState<Fields>(() => runtime.runSync(kept(day, state?.owner ?? 0)));
+  const formRef = useRef<HTMLDivElement>(null);
+  const revisionRef = useRef(0);
+  const replace = (next: Fields) => {
+    revisionRef.current += 1;
+    setFields(next);
+  };
+  const onKeep = (choice: "retryKeeping" | "keepMyDraft") => {
+    const form = formRef.current;
+    if (!form || state?.owner !== viewOwner) return;
+    const revision = revisionRef.current;
+    void runtime.runPromise(keepShownDraft(choice, fields, state, () => form.isConnected && formRef.current === form && revisionRef.current === revision));
+  };
+  return { fields, setFields: replace, formRef, onKeep };
+}
+
 // spec/app/calendar/editor.md, "Story: Write an event"; spec/app/calendar/editor.md, "Story: Hand Android Calendar what Alpha cannot write"; spec/app/calendar/editor.md, "Story: Never create an event twice"; spec/app/calendar/writing.md, "A missing or repeated wall time is refused, and nothing is saved"; spec/app/calendar/writing.md, "An existing event whose timing cannot be shown as a wall-clock span keeps its original time"
 function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { day: number; today: number; connected: boolean; viewOwner: number }) {
   const editor = useEditor(runtime);
   const shown = useShown(runtime);
   const view = useView(runtime);
   const standalone = useStandaloneAppSurface();
-  const [fields, setFields] = useState<Fields>(() => runtime.runSync(kept(day, editor.state?.owner ?? 0)));
+  const { fields, setFields, formRef: reminderFormRef, onKeep } = useDraftFields(runtime, day, editor.state, viewOwner);
   const [picking, setPicking] = useState<string | undefined>(undefined);
   const [wallError, setWallError] = useState("");
   const saveButtonRef = useRef<HTMLElement | null>(null);
-  const reminderFormRef = useRef<HTMLDivElement>(null);
   const reminder = fields.calendar === "Reminders";
   const chipDays = useMemo(() => dayChips(fields.begin, fields.end, fields.allDay && !reminder, today), [fields.begin, fields.end, fields.allDay, reminder, today]);
   const people = useMemo(() => fields.people.split(",").map((one) => one.trim()).filter((one) => one !== ""), [fields.people]);
@@ -1960,7 +1978,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
         <DiscardReminderDraft runtime={runtime} state={e} formRef={reminderFormRef} thin={reminderDraft}
           onDiscard={() => void editor.send({ type: "discard" })} onCancel={() => void editor.send({ type: "callOff" })} />
       </> : null}
-      <FormBanners e={e} editor={editor} onReload={reloadFromStore} onTakeSaved={handleTakeSaved} wallError={wallError} reminder={reminder} />
+      <FormBanners e={e} editor={editor} onKeep={onKeep} onReload={reloadFromStore} onTakeSaved={handleTakeSaved} wallError={wallError} reminder={reminder} />
       <CalendarFormTitle value={fields.title} data-alpha-thin-control={thinDraft ? "" : undefined} disabled={!editor.can({ type: "editTitle", blank: false })}
         onChange={(input) => change({ ...fields, title: input.target.value }, { type: "editTitle", blank: input.target.value.trim() === "" })} />
       {reminder && e.form === "NewEvent" ? <div aria-label="Selected event date" aria-live="polite" className="px-6 pt-2 text-sm text-muted-foreground">{fullDate.format(dateOf(startDay))}</div> : null}
@@ -2161,13 +2179,12 @@ function GoogleRow({ runtime }: CalendarProps) {
   const view = useView(runtime);
   const cache = useLinkCache(runtime);
   const l = link.state;
-  if (!l || !view.state || l.owner === 0) return null;
+  if (!l || !view.state || l.owner === 0 || isolatedOwner(l.owner) || l.owner !== view.state.owner) return null;
   const running = l.phase !== "Idle" && l.phase !== "Done";
   const row = Link.rowOf(l);
   const label = running ? "Checking…" : rowWords[row];
-  const writableEmails = new Set(cache.accounts.filter((account) => account.write && account.email !== "").map((account) => account.email));
   const pickable = l.said === "ChoosePrimary" && link.can({ type: "start" })
-    ? cache.candidates.filter((candidate) => candidate.accountEmail !== null && writableEmails.has(candidate.accountEmail.toLowerCase()))
+    ? cache.candidates.filter((candidate) => writableDestination(candidate, cache.accounts))
     : [];
   const connectedEmails = cache.accounts.map((account) => account.email).filter((email) => email !== "");
   return (
@@ -2186,13 +2203,8 @@ function GoogleRow({ runtime }: CalendarProps) {
             const email = candidate.accountEmail ?? "";
             const title = candidate.summary?.trim() || candidate.providerCalendarId;
             const key = `${candidate.connectorAccountId}:${candidate.grantId ?? ""}:${candidate.providerCalendarId}`;
-            const destination = {
-              connectorAccountId: candidate.connectorAccountId,
-              providerCalendarId: candidate.providerCalendarId,
-              ...(candidate.grantId ? { grantId: candidate.grantId } : {}),
-            };
             return (
-              <Button key={key} size="sm" variant="outline" onClick={() => void runtime.runPromise(chooseAndLink(destination))}>
+              <Button key={key} size="sm" variant="outline" onClick={() => void runtime.runPromise(setUp(l.owner, cache, candidate))}>
                 {email !== "" && !title.toLowerCase().includes(email.toLowerCase()) ? `Link ${title} (${email})` : `Link ${title}`}
               </Button>
             );
@@ -2200,7 +2212,7 @@ function GoogleRow({ runtime }: CalendarProps) {
         </div>
       ) : null}
       <div className="flex flex-wrap gap-2 p-2">
-        {link.can({ type: "start" }) ? <Button size="sm" variant={l.ending === "Synced" ? "secondary" : "primary"} onClick={() => void runtime.runPromise(setUp())}>{l.ending === "NoOutcome" ? "Link Google Calendar" : "Check again"}</Button> : null}
+        {link.can({ type: "start" }) ? <Button size="sm" variant={l.ending === "Synced" ? "secondary" : "primary"} onClick={() => void runtime.runPromise(setUp(l.owner, cache))}>{l.ending === "NoOutcome" ? "Link Google Calendar" : "Check again"}</Button> : null}
         {link.can({ type: "cancel" }) ? <Button size="sm" variant="secondary" onClick={() => void link.send({ type: "cancel" })}>Cancel</Button> : null}
         {link.can({ type: "pauseAsked" }) ? <Button size="sm" variant="secondary" onClick={() => void link.send({ type: "pauseAsked" })}>Pause sync</Button> : null}
       </div>

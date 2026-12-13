@@ -1016,6 +1016,16 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     const matches = controls.filter((node) => node.label === label || node.description === label);
     return !!bar && matches.length === 1 && matches.every((node) => node.bottom <= bar.top);
   };
+  const rowAboveDock = (label: string, value: string) => {
+    const matches = controls.filter((node) => node.description === label || node.text === label);
+    const description = matches.find((node) => node.description === label && !node.text);
+    if (!bar || !description || matches.length !== 2) return false;
+    const row = controls.find((node) => node.index === description.parentIndex);
+    if (!row || row.bottom > bar.top || !row.attrs.includes('enabled="true"') || !row.attrs.includes('clickable="true"')) return false;
+    const captions = controls.filter((node) => node.parentIndex === row.index && node.text);
+    return captions.length === 2 && captions[0]?.text === label && captions[1]?.text === value
+      && [description, ...captions].every((node) => node.top >= row.top && node.bottom <= row.bottom && node.attrs.includes('clickable="false"'));
+  };
   const forms = pkg === nativePackage("Contacts") ? controls.filter(({ attrs }) =>
     attrs.includes('class="android.widget.ScrollView"') && attrs.includes('scrollable="true"')) : [];
   const contactViewport = dock && forms.length === 1 && forms[0] && forms[0].bottom <= dock.window.top ? forms[0] : undefined;
@@ -1037,7 +1047,7 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
   const rowHeight = Math.max(0, ...folderRows.map((row) => row.height));
   const visibleFolders = folderRows.filter((row) => row.clear && row.height === rowHeight).map((row) => row.position);
   const overlapsFolder = folderRows.some((row) => row.behindBar);
-  return { visibleFolders, overlapsFolder, aboveDock, contactViewport, labels, has, showsReplyEnd, selected, disabled, buttonEnabled, dialReadout, exposes, button, field, fields, review, dates,
+  return { visibleFolders, overlapsFolder, aboveDock, rowAboveDock, contactViewport, labels, has, showsReplyEnd, selected, disabled, buttonEnabled, dialReadout, exposes, button, field, fields, review, dates,
     selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
 }
 
@@ -1394,7 +1404,7 @@ const savedReminder = (number: string): Matches => ({ fields, has }) => has("Edi
   && fields.length === 2 && fields[0]?.description === "Title" && fields[0].text === "Orchid bench " + number
   && fields[1]?.description === "Notes" && fields[1].text === "Scratch note " + number;
 const secondReminder = savedReminder("02");
-const reminderWithPriority: Matches = (ui) => secondReminder(ui) && ui.aboveDock("Priority") && ui.has("None");
+const reminderWithPriority: Matches = (ui) => secondReminder(ui) && ui.rowAboveDock("Priority", "None");
 const reminderPriority: Matches = ({ has, fields }) => fields.length === 0 && !has("Save")
   && ["Priority", "Back", "None", "Low", "Medium", "High"].every(has);
 const scrolledReminders: Matches = ({ field, has }) => field?.text === "Orchid" && has("Clear")

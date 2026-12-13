@@ -4155,7 +4155,7 @@ public final class AlphaFloatingOverlayController implements
             return;
         }
         Mode initialMode = restingMode();
-        if (!forceAttach && hidesAmbientPill(initialMode)) {
+        if (!forceAttach && shouldDetachDock(initialMode)) {
             return;
         }
         WindowManager wm = hostContext.getSystemService(WindowManager.class);
@@ -10008,11 +10008,11 @@ public final class AlphaFloatingOverlayController implements
         else if (isAssistantForeground()) collapseSheet();
     }
 
-    private boolean hidesAmbientPill(Mode candidate) {
+    private boolean shouldDetachDock(Mode candidate) {
         return shouldHideAmbientPillForSurface(
             isOverlayWindowReady() && !keyguardHidden,
             isSensitiveHidden(),
-            isAssistantSurfaceActive(),
+            isAssistantSurfaceActive() && messageEntries.isEmpty(),
             controlActive,
             isVoiceSessionActive(),
             candidate
@@ -10054,7 +10054,7 @@ public final class AlphaFloatingOverlayController implements
             mainHandler.removeCallbacks(keyguardPollTask);
             keyguardPollTask = null;
         }
-        if (hidesAmbientPill(mode) && mode != Mode.SHEET && !pendingTransientSurface && pendingExpand == null) {
+        if (shouldDetachDock(mode) && mode != Mode.SHEET && !pendingTransientSurface && pendingExpand == null) {
             detachWindow();
             return;
         }
