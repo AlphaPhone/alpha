@@ -589,8 +589,14 @@ public final class AlphaHeadlessDeviceActionClient {
         DeviceOperation operation,
         boolean workflow,
         String requestMessageId,
-        String installationId
+        String installationId,
+        ReadOrigin readOrigin
     ) {
+        public PendingDeviceProposal(String id, String digest, String enrollmentId, String expiresAt,
+                DeviceOperation operation, boolean workflow, String requestMessageId, String installationId) {
+            this(id, digest, enrollmentId, expiresAt, operation, workflow, requestMessageId, installationId, null);
+        }
+
         public PendingDeviceProposal(
             String id, String digest, String enrollmentId, String expiresAt, DeviceOperation operation, boolean workflow
         ) {
@@ -972,7 +978,13 @@ public final class AlphaHeadlessDeviceActionClient {
     }
 
     record FilesTurn(AlphaFilesReply reply, AlphaFilesReply.Mode mode, BooleanSupplier current,
-        BooleanSupplier directSource, AlphaFilesAction frame, Consumer<String> dismiss, boolean calendarDraftAllowed) {
+        BooleanSupplier directSource, AlphaFilesAction frame, Consumer<String> dismiss, boolean calendarDraftAllowed,
+        ReadTurn readTurn) {
+        FilesTurn(AlphaFilesReply reply, AlphaFilesReply.Mode mode, BooleanSupplier current,
+            BooleanSupplier directSource, AlphaFilesAction frame, Consumer<String> dismiss, boolean calendarDraftAllowed) {
+            this(reply, mode, current, directSource, frame, dismiss, calendarDraftAllowed, null);
+        }
+
         FilesTurn(AlphaFilesReply reply, AlphaFilesReply.Mode mode, BooleanSupplier current,
             BooleanSupplier directSource, AlphaFilesAction frame, Consumer<String> dismiss) {
             this(reply, mode, current, directSource, frame, dismiss, false);
@@ -1003,6 +1015,139 @@ public final class AlphaHeadlessDeviceActionClient {
             } catch (RuntimeException invalid) {
                 return false;
             }
+        }
+    }
+
+    private static final Pattern READ_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,255}");
+    static final String READ_UNCONFIRMED = "I couldn’t get an answer from your phone.";
+
+    // The origin appears on the pending proposal only. It disappears as soon as the owner decides.
+    record ReadOrigin(String requestId, String conversationId, String inReplyTo) {
+        static ReadOrigin parse(JSONObject value) {
+            if (value == null || !Integer.valueOf(1).equals(value.opt("version"))
+                || !(value.opt("requestId") instanceof String request) || request.isBlank() || request.length() > 128
+                || !(value.opt("conversationId") instanceof String chat) || !READ_ID.matcher(chat).matches()
+                || !(value.opt("inReplyTo") instanceof String parent) || !READ_ID.matcher(parent).matches()) return null;
+            return new ReadOrigin(request, chat, parent);
+        }
+
+        JSONObject hint(PendingDeviceProposal proposal, String attempt) throws JSONException {
+            return new JSONObject().put("version", 1).put("requestId", requestId)
+                .put("conversationId", conversationId).put("inReplyTo", inReplyTo)
+                .put("proposalId", proposal.id()).put("digest", proposal.digest()).put("attemptId", attempt);
+        }
+    }
+
+    private static String readCapability(DeviceOperation op) {
+        if (op instanceof CalendarReadDayOperation) return CAP_CALENDAR_DAY_READ_V1;
+        if (op instanceof CalendarReadNextOperation) return CAP_CALENDAR_NEXT_READ_V1;
+        if (op instanceof CallsReadRecentOperation) return CAP_CALLS_RECENT_READ_V1;
+        if (op instanceof MessagesReadRecentOperation) return CAP_MESSAGES_RECENT_READ_V1;
+        return null;
+    }
+
+    record ReadTurn(long epoch, ReadOrigin origin, BooleanSupplier current, Consumer<String> publish) {
+        boolean matches(PendingDeviceProposal proposal, EnrollmentState state, AlphaFilesReply terminal) {
+            var authority = terminal.actions().get(proposal.id());
+            return !proposal.workflow() && epoch == state.servingEpoch() && current.getAsBoolean()
+                && state.enrollmentId() != null && !state.enrollmentId().isBlank()
+                && state.enrollmentId().equals(proposal.enrollmentId()) && state.agentId().equals(proposal.installationId())
+                && state.capabilities().contains(readCapability(proposal.operation()))
+                && (authority == AlphaFilesReply.Authority.REVIEW || authority == AlphaFilesReply.Authority.DIRECT)
+                && origin.equals(proposal.readOrigin()) && origin.inReplyTo().equals(terminal.messageId())
+                && (proposal.requestMessageId().isEmpty() || proposal.requestMessageId().equals(origin.inReplyTo()));
+        }
+
+        void show(String text) {
+            if (current.getAsBoolean()) publish.accept(text);
+        }
+
+        private static JSONObject body(AgentChannel.Response response) {
+            if (response == null || response.status() != 200 || response.body() == null) return null;
+            try {
+                return new JSONObject(new String(response.body(), StandardCharsets.UTF_8));
+            } catch (JSONException invalid) {
+                return null;
+            }
+        }
+
+        private static JSONObject bound(AgentChannel.Response response, PendingDeviceProposal proposal, String phase) {
+            var result = body(response);
+            var row = result == null ? null : result.optJSONObject("proposal");
+            if (row == null || !proposal.digest().equals(result.opt("digest"))
+                || !proposal.id().equals(row.opt("id")) || !phase.equals(row.opt("state"))) {
+                throw new IllegalStateException("Unconfirmed read decision");
+            }
+            return row;
+        }
+
+        Rpc admission(Rpc rpc, PendingDeviceProposal proposal) {
+            String root = ROUTE_PROPOSALS + "/" + proposal.id();
+            return (method, path, bytes, headers) -> {
+                boolean deciding = path.equals(root + "/decision");
+                if (!current.getAsBoolean() || !"POST".equals(method) || (!deciding && !path.equals(root + "/claim"))) {
+                    throw new IllegalStateException("Read retired");
+                }
+                return rpc.request(method, path, bytes, headers).thenApply(response -> {
+                    var row = bound(response, proposal, deciding ? "approved" : "executing");
+                    if (!deciding) {
+                        var claim = row.optJSONObject("execution");
+                        if (claim == null || !proposal.id().equals(claim.opt("providerIdempotencyKey"))
+                            || !(claim.opt("attemptId") instanceof String id) || !READ_ID.matcher(id).matches()) {
+                            throw new IllegalStateException("Unconfirmed read claim");
+                        }
+                    }
+                    return response;
+                });
+            };
+        }
+
+        // Only the applied receipt from our current claim can start inference. Never resend the read.
+        Rpc receipt(Rpc rpc, PendingDeviceProposal proposal, String attempt) {
+            return (method, path, bytes, headers) -> {
+                if (!current.getAsBoolean() || !"POST".equals(method)
+                    || !path.equals(ROUTE_PROPOSALS + "/" + proposal.id() + "/receipt")) {
+                    throw new IllegalStateException("Read retired");
+                }
+                return rpc.request(method, path, bytes, headers).thenApply(response -> {
+                    var row = bound(response, proposal, "done");
+                    var claim = row.optJSONObject("execution");
+                    var provider = claim == null ? null : claim.optJSONObject("providerReceipt");
+                    if (provider == null || !proposal.id().equals(claim.opt("providerIdempotencyKey"))
+                        || !attempt.equals(claim.opt("attemptId"))
+                        || !"applied".equals(provider.opt("outcome"))
+                        || !proposal.id().equals(provider.opt("operationId"))) throw new IllegalStateException("Read receipt unconfirmed");
+                    return response;
+                });
+            };
+        }
+
+        void complete(Rpc rpc, EnrollmentState state, PendingDeviceProposal proposal, String attempt) throws JSONException {
+            if (!current.getAsBoolean()) return;
+            var hint = origin.hint(proposal, attempt);
+            var response = rpc.request("POST", ROUTE_PROPOSALS + "/" + proposal.id() + "/read-completion",
+                hint.toString().getBytes(StandardCharsets.UTF_8), state.headers());
+            // Completion may run a model. Do not hold the single device-action worker during inference.
+            CompletableFuture.runAsync(() -> {
+                String answer = READ_UNCONFIRMED;
+                try {
+                    var result = body(response.get(180, TimeUnit.SECONDS));
+                    var reply = result == null ? null : result.optJSONObject("reply");
+                    if (reply != null && reply.length() == 6 && origin.equals(ReadOrigin.parse(reply))
+                        && reply.opt("messageId") instanceof String id && READ_ID.matcher(id).matches()
+                        && !origin.inReplyTo().equals(id) && reply.opt("text") instanceof String text && !text.isBlank()) {
+                        answer = text;
+                    }
+                } catch (InterruptedException stopped) {
+                    response.cancel(true);
+                    Thread.currentThread().interrupt();
+                } catch (java.util.concurrent.TimeoutException timeout) {
+                    response.cancel(true);
+                } catch (java.util.concurrent.ExecutionException | java.util.concurrent.CancellationException unavailable) {
+                    // A lost response is not permission to repeat the read.
+                }
+                show(answer);
+            });
         }
     }
 
@@ -1143,7 +1288,7 @@ public final class AlphaHeadlessDeviceActionClient {
             return Map.of();
         }
         long epoch = channel.policy() == null ? 0L : channel.policy().servingEpoch();
-        EnrollmentState state = ensureEnrolled(rpcForChannel(channel), epoch);
+        EnrollmentState state = ensureEnrolled(rpcForChannel(channel, epoch), epoch);
         return state == null ? Map.of() : state.headers();
     }
 
@@ -1394,7 +1539,7 @@ public final class AlphaHeadlessDeviceActionClient {
             return;
         }
         long epoch = channel.policy() == null ? 0L : channel.policy().servingEpoch();
-        Rpc rpc = rpcForChannel(channel);
+        Rpc rpc = rpcForChannel(channel, epoch);
         try {
             executor.execute(() -> pollAndReviewPendingProposals(rpc, epoch, reviewer, turn));
         } catch (RejectedExecutionException ignored) {
@@ -1441,6 +1586,11 @@ public final class AlphaHeadlessDeviceActionClient {
             // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
             if (proposal.operation() instanceof ScreenPressOperation || proposal.operation() instanceof ScreenFillOperation) continue;
             if (isFilesOperation(proposal.operation()) && (turn == null || !turn.admits(proposal, state, actionExecutor.now()))) continue;
+            if (turn != null && turn.readTurn() != null && !proposal.workflow() && readCapability(proposal.operation()) != null
+                && !turn.readTurn().matches(proposal, state, turn.reply())) {
+                if (turn.reply().actions().containsKey(proposal.id())) turn.readTurn().show(READ_UNCONFIRMED);
+                continue;
+            }
             if (!handledProposalIds.add(proposal.id())) {
                 continue;
             }
@@ -1587,7 +1737,11 @@ public final class AlphaHeadlessDeviceActionClient {
             if (op instanceof CalendarCreateLocalOperation && (!exactEnvelope || !plainCalendarDraft(operation))) request = "";
             if ((op instanceof BrowserNavigateOperation || op instanceof BrowserSearchOperation)
                 && (!exactEnvelope || !plainBrowserOpen(operation))) request = "";
-            found.add(new PendingDeviceProposal(id, digest, enrollmentId, expiresAt, op, workflow, request, installation));
+            var origin = entry.optJSONObject("readReplyOrigin");
+            boolean exactRead = exactEnvelope && digest.equals(entry.opt("digest")) && !payload.has("calendarAgendaSource")
+                && (!payload.has("requestMessageId") || !request.isBlank()) && origin != null && origin.length() == 4;
+            found.add(new PendingDeviceProposal(id, digest, enrollmentId, expiresAt, op, workflow, request, installation,
+                exactRead ? ReadOrigin.parse(origin) : null));
         }
         return found;
     }
@@ -2159,11 +2313,18 @@ public final class AlphaHeadlessDeviceActionClient {
         }
         DeviceOperation op = proposal.operation();
         boolean files = isFilesOperation(op);
+        var read = turn != null && !proposal.workflow() && readCapability(op) != null ? turn.readTurn() : null;
         boolean display = op instanceof SystemTextSizeOperation || op instanceof SystemAppearanceOperation;
-        BooleanSupplier live = display
+        BooleanSupplier live = read != null ? () -> read.matches(proposal, state, turn.reply())
+            && !Instant.MAX.equals(parseProposalExpiryOrMax(proposal.expiresAt()))
+            && parseProposalExpiryOrMax(proposal.expiresAt()).isAfter(actionExecutor.now())
+            : display
             ? () -> displayCurrent(state, proposal, turn, actionExecutor.now())
             : () -> !files || (turn != null && turn.admits(proposal, state, actionExecutor.now()));
-        if (!live.getAsBoolean()) return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
+        if (!live.getAsBoolean()) {
+            if (read != null) read.show(READ_UNCONFIRMED);
+            return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
+        }
         boolean askFirst = askFirstSupplier == null || askFirstSupplier.getAsBoolean();
         boolean directOpen = !askFirst && admitsDirectOpen(proposal, state, turn);
         boolean direct = directOpen ||
@@ -2203,7 +2364,7 @@ public final class AlphaHeadlessDeviceActionClient {
                     }
                     try {
                         executor.execute(() -> settled.complete(live.getAsBoolean()
-                            ? settleOwnerDecision(rpc, state, proposal, null, false, null, null, live)
+                            ? settleOwnerDecision(rpc, state, proposal, null, false, null, null, live, null)
                             : ExecutionOutcome.UNREVIEWED));
                     } catch (RejectedExecutionException closed) {
                         settled.complete(ExecutionOutcome.ABORTED);
@@ -2229,7 +2390,7 @@ public final class AlphaHeadlessDeviceActionClient {
             try {
                 executor.execute(() -> {
                     ExecutionOutcome outcome = settleOwnerDecision(rpc, state, proposal, preResolved, true, fileAction,
-                        directOpen ? turn : null, directLive);
+                        directOpen ? turn : null, directLive, null);
                     settled.complete(outcome);
                 });
             } catch (RejectedExecutionException closed) {
@@ -2255,8 +2416,9 @@ public final class AlphaHeadlessDeviceActionClient {
                 try {
                     executor.execute(() -> {
                         ExecutionOutcome outcome = live.getAsBoolean()
-                            ? settleOwnerDecision(rpc, state, proposal, preResolved, approved, fileAction, null, live)
+                            ? settleOwnerDecision(rpc, state, proposal, preResolved, approved, fileAction, null, live, read)
                             : ExecutionOutcome.UNREVIEWED;
+                        if (read != null && approved && outcome != ExecutionOutcome.APPLIED) read.show(READ_UNCONFIRMED);
                         settled.complete(outcome);
                     });
                 } catch (RejectedExecutionException closed) {
@@ -2525,7 +2687,8 @@ public final class AlphaHeadlessDeviceActionClient {
         boolean approved,
         FilesAction files,
         FilesTurn directOpenTurn,
-        BooleanSupplier current
+        BooleanSupplier current,
+        ReadTurn read
     ) {
         try {
             if (!approved) {
@@ -2538,10 +2701,11 @@ public final class AlphaHeadlessDeviceActionClient {
                 handledProposalIds.remove(proposal.id());
                 return ExecutionOutcome.UNREVIEWED;
             }
-            if (!postDecision(rpc, state, proposal.id(), proposal.digest(), "approve")) {
+            Rpc admission = read == null ? rpc : read.admission(rpc, proposal);
+            if (!postDecision(admission, state, proposal.id(), proposal.digest(), "approve")) {
                 return ExecutionOutcome.ABORTED;
             }
-            String attemptId = postClaim(rpc, state, proposal.id(), proposal.digest());
+            String attemptId = postClaim(admission, state, proposal.id(), proposal.digest());
             if (attemptId == null || attemptId.isEmpty()) {
                 return ExecutionOutcome.ABORTED;
             }
@@ -2561,7 +2725,12 @@ public final class AlphaHeadlessDeviceActionClient {
                 return outcome;
             }
             try {
-                return executeApprovedOperation(rpc, state, proposal, attemptId, preResolved, current);
+                if (read == null) return executeApprovedOperation(rpc, state, proposal, attemptId, preResolved, current);
+                if (!READ_ID.matcher(attemptId).matches()) return ExecutionOutcome.ABORTED;
+                var outcome = executeApprovedOperation(read.receipt(rpc, proposal, attemptId),
+                    state, proposal, attemptId, preResolved, current);
+                if (outcome == ExecutionOutcome.APPLIED) read.complete(rpc, state, proposal, attemptId);
+                return outcome;
             } catch (AlphaDisplayRequest.Unconfirmed uncertain) {
                 postReceiptBody(rpc, state, proposal.id(), proposal.digest(), attemptId,
                     new JSONObject().put("outcome", "unknown").put("operationId", proposal.id()));
@@ -3566,11 +3735,17 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
-    private Rpc rpcForChannel(AgentChannel channel) {
+    private Rpc rpcForChannel(AgentChannel channel, long epoch) {
         return (method, path, body, headers) -> {
             CompletableFuture<AgentChannel.Response> future = new CompletableFuture<>();
             String reqId = UUID.randomUUID().toString();
             Map<String, Object> safeHeaders = headers == null ? Map.of() : headers;
+            if (AlphaAgentService.isInferenceTurn(method, path)) {
+                if (!AlphaAgentService.verifyInference(epoch, method, path)) {
+                    return CompletableFuture.completedFuture(null);
+                }
+                return AlphaAgentService.requestChecked(channel, epoch, CallerKind.RENDERER, method, path, body, safeHeaders);
+            }
             FailCode refused = channel.ask(
                 CallerKind.RENDERER,
                 channelOwner,
