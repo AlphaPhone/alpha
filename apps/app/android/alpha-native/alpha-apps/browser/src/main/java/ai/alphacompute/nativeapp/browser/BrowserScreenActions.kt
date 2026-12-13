@@ -76,11 +76,11 @@ internal class BrowserScreenFrames(
         return awaitDraw(state, null)
     }
 
-    suspend fun awaitSelection(state: BrowserUiState, card: TabCard): Boolean? {
-        if (state.activeTab !== card.tab || state.activeSheet != BrowserSheet.NONE ||
-            state.isEditingOmnibox || state.findState.active || retainedPage(card.tab) != card.page
+    suspend fun awaitSelection(state: BrowserUiState, tab: BrowserTab, page: RetainedPage): Boolean? {
+        if (state.activeTab !== tab || state.activeSheet != BrowserSheet.NONE ||
+            state.isEditingOmnibox || state.findState.active || retainedPage(tab) != page
         ) return null
-        return awaitDraw(state, card.page)?.takeIf { retainedPage(card.tab) == card.page }
+        return awaitDraw(state, page)?.takeIf { retainedPage(tab) == page }
     }
 
     private suspend fun awaitDraw(state: BrowserUiState, page: RetainedPage?): Boolean? {
@@ -306,7 +306,7 @@ internal fun BrowserStore.browserScreenSurface(
                     if (!current()) return@Button false
                     selectTab(card.tab.id)
                     val selected = uiState.value
-                    frames.awaitSelection(selected, card)?.takeIf { uiState.value === selected }
+                    frames.awaitSelection(selected, card.tab, card.page)?.takeIf { uiState.value === selected }
                 })
             }
         }

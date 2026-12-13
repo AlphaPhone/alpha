@@ -1936,6 +1936,143 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertFalse(searchReceipt.has("result"));
     }
 
+    // spec/app/browser/index.md, "Story: Let the agent open a page"
+    @Test public void browserTabProposalRequiresItsExactFormAndNeverNarrowsCloseAll() throws Exception {
+        var exec = new FakeDeviceActionExecutor();
+        var client = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, ignored -> null, exec, testExecutor, () -> false);
+        for (String type : List.of("browser_tab_new", "browser_tab_switch", "browser_tab_close")) {
+            var command = new JSONObject().put("type", type);
+            if (type.endsWith("_switch")) command.put("target", "example.org");
+            var parsed = AlphaHeadlessDeviceActionClient.parseDeviceOperation(command);
+            assertNotNull(type, parsed);
+            assertEquals(type, parsed.type());
+            assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(command.put("all", true)));
+            assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(command.put("all", false)));
+            command.remove("all");
+            assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(command.put("type", " " + type)));
+        }
+        for (Object target : List.of(1, true, JSONObject.NULL, " ", "x".repeat(129), "news\npage")) {
+            for (String type : List.of("browser_tab_switch", "browser_tab_close")) {
+                assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(
+                    new JSONObject().put("type", type).put("target", target)));
+            }
+        }
+        assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(new JSONObject().put("type", "browser_tab_switch")));
+        assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(
+            new JSONObject().put("type", "browser_tab_new").put("private", "true")));
+        assertEquals(List.of("browser.tabs.v1"), client.computeNegotiatedCapabilities(Set.of("browser.tabs.v1", "browser.tabs.close-all.v1")));
+        exec.installedApps.remove("browser");
+        assertTrue(client.computeNegotiatedCapabilities(Set.of("browser.tabs.v1")).isEmpty());
+    }
+
+    // spec/app/browser/index.md, "Story: Let the agent open a page"
+    @Test public void browserTabsStayInTheBoundVisitAndCloseAlwaysWaitsForReview() throws Exception {
+        for (String scenario : List.of("switch", "new", "private", "close", "decline", "stale-review", "ask", "spoken",
+            "missing-words", "changed-after-claim", "ask-after-claim", "other-owner", "different-message", "workflow",
+            "orphan", "wrong-installation", "multi", "unknown", "unavailable", "epoch")) {
+            var exec = new FakeDeviceActionExecutor();
+            var ask = new AtomicBoolean(scenario.equals("ask"));
+            var client = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, ignored -> null, exec, testExecutor, ask::get);
+            boolean closing = Set.of("close", "decline", "stale-review").contains(scenario);
+            String id = "tab-" + scenario;
+            var op = new JSONObject();
+            if (closing) op.put("type", "browser_tab_close");
+            else if (scenario.equals("private")) op.put("type", "browser_tab_new").put("private", true);
+            else if (scenario.equals("new")) op.put("type", "browser_tab_new");
+            else op.put("type", "browser_tab_switch").put("target", "example");
+            var row = proposalJson(id, TEST_DIGEST, TEST_ENROLLMENT_ID, "pending", "2026-12-09T19:00:00Z", op);
+            var payload = row.getJSONObject("payload").put("requestMessageId", "message");
+            switch (scenario) {
+                case "other-owner" -> payload.put("enrollmentId", "another");
+                case "different-message" -> payload.put("requestMessageId", "another");
+                case "wrong-installation" -> payload.put("installationId", "another");
+                case "workflow" -> payload.put("workflow", JSONObject.NULL);
+                case "ask" -> payload.remove("requestMessageId");
+            }
+            var trace = new ArrayList<RecordedRpc>();
+            var current = new AtomicBoolean(true);
+            String[] offered = scenario.equals("unavailable") ? new String[] { "browser.search.v1" }
+                : new String[] { "browser.tabs.v1", "browser.open-direct.v1", "browser.search.v1" };
+            var server = approveRpcWithCaps(trace, row, offered);
+            AlphaHeadlessDeviceActionClient.Rpc rpc = (method, path, body, headers) -> {
+                var result = server.request(method, path, body, headers);
+                if (path.endsWith("/claim")) {
+                    if (scenario.equals("changed-after-claim")) current.set(false);
+                    if (scenario.equals("ask-after-claim")) ask.set(true);
+                }
+                return result;
+            };
+            var actions = new LinkedHashMap<String, AlphaFilesReply.Authority>();
+            actions.put(id, ask.get() || closing && !scenario.equals("close")
+                ? AlphaFilesReply.Authority.REVIEW : AlphaFilesReply.Authority.DIRECT);
+            if (scenario.equals("multi")) actions.put("additional", AlphaFilesReply.Authority.DIRECT);
+            var reply = new AlphaFilesReply("message", actions);
+            var mode = scenario.equals("spoken") ? AlphaFilesReply.Mode.SPOKEN :
+                ask.get() ? AlphaFilesReply.Mode.REVIEW : AlphaFilesReply.Mode.TYPED;
+            String words = switch (scenario) {
+                case "new" -> "Open a new tab";
+                case "private" -> "Open a new private tab";
+                case "missing-words" -> "Switch to another site";
+                default -> "Switch to the Example tab";
+            };
+            var tabs = new AlphaHeadlessDeviceActionClient.BrowserTurn(scenario.equals("epoch") ? 2 : 1, mode, words, operation ->
+                new AlphaHeadlessDeviceActionClient.BoundAction() {
+                    public boolean current() { return current.get(); }
+                    public AlphaHeadlessDeviceActionClient.ExecutionOutcome execute() {
+                        exec.events.add(operation.type());
+                        return scenario.equals("unknown") ? AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNKNOWN
+                            : AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED;
+                    }
+                });
+            var frame = scenario.equals("orphan") ? null : tabs;
+            var turn = new AlphaHeadlessDeviceActionClient.FilesTurn(reply, AlphaFilesReply.Mode.NONE, () -> true,
+                () -> false, null, ignored -> {}, false, null, frame);
+            var plain = client.ensureEnrolled(rpc, 1L).headers();
+            String key = AlphaHeadlessDeviceActionClient.HEADER_DEVICE_CAPABILITIES;
+            assertFalse(plain.get(key).toString().contains("browser.tabs.v1"));
+            var scoped = client.browserTurnHeaders(plain, turn.mode(), frame);
+            assertEquals(scenario, frame != null && !scenario.equals("unavailable") && !scenario.equals("epoch"),
+                scoped.get(key).toString().contains("browser.tabs.v1"));
+            var reviewed = new AtomicBoolean();
+            var results = client.pollAndReviewPendingProposals(rpc, 1L,
+                (review, kind, title, detail, yes, no, choose) -> {
+                    assertTrue(exec.events.isEmpty());
+                    assertFalse(trace.stream().anyMatch(call -> call.path().endsWith("/claim")));
+                    reviewed.set(true);
+                    if (scenario.equals("stale-review")) current.set(false);
+                    choose.accept(!scenario.equals("decline"));
+                    choose.accept(true);
+                }, turn);
+            if (Set.of("other-owner", "different-message", "wrong-installation", "workflow", "orphan", "multi", "unavailable", "epoch").contains(scenario)) {
+                assertTrue(scenario, results.isEmpty() && !reviewed.get() && exec.events.isEmpty());
+                continue;
+            }
+            var outcome = results.get(0).get(5, TimeUnit.SECONDS);
+            assertEquals(scenario, closing || Set.of("ask", "spoken", "missing-words").contains(scenario), reviewed.get());
+            if (scenario.equals("decline") || scenario.equals("stale-review")) {
+                assertTrue(exec.events.isEmpty());
+                assertFalse(trace.stream().anyMatch(c -> c.path().endsWith("/claim")));
+                assertEquals(scenario, scenario.equals("decline") ? AlphaHeadlessDeviceActionClient.ExecutionOutcome.REJECTED_BY_OWNER
+                    : AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNREVIEWED, outcome);
+                continue;
+            }
+            assertEquals(1L, trace.stream().filter(c -> c.path().endsWith("/claim")).count());
+            assertEquals(1L, trace.stream().filter(c -> c.path().endsWith("/receipt")).count());
+            var receipt = lastReceipt(trace);
+            assertFalse(receipt.has("result"));
+            if (scenario.endsWith("-after-claim")) {
+                assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNAVAILABLE, outcome);
+                assertTrue(exec.events.isEmpty());
+                assertEquals("failed", receipt.getString("outcome"));
+            } else {
+                assertEquals(scenario, List.of(op.getString("type")), exec.events);
+                assertEquals(scenario, scenario.equals("unknown") ? "unknown" : "applied", receipt.getString("outcome"));
+                assertTrue(client.pollAndReviewPendingProposals(rpc, 1L,
+                    (review, kind, title, detail, yes, no, choose) -> { throw new AssertionError(); }, turn).isEmpty());
+            }
+        }
+    }
+
     @Test public void browserDirectAuthorityRequiresAnExactDeviceEnvelopeAndOperation() throws Exception {
         for (String scenario : List.of("search", "navigate", "action", "missing", "version", "workflow", "id", "enrollment",
             "extra", "extra-nav", "normalized")) {
