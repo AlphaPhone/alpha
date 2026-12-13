@@ -122,7 +122,10 @@ the phone's Clock by the kit's merge rules"). The shell keeps that stamp
 across restarts, gives it a new revision only when the owner changed the
 stopwatch since it was last sent or taken, and gives a stopwatch never
 sent or taken revision 0, so the agent's first stopwatch command is
-taken.
+taken. The separate Clock app keeps a local edit pending until the
+resident agent acknowledges that exact stopwatch. If a newer remote
+revision forces a retry, failure of the retry preserves the local edit
+across a restart.
 
 ```quint
 pure val syncedValues = Set(

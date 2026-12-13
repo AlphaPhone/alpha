@@ -1397,6 +1397,13 @@ twice as long each time, up to every thirty seconds, and at once each time
 it returns to the foreground; once they are, voice opens again and Talk is
 offered, with no restart.
 
+For native live capture the microphone and the transcription connection
+end separately. The pinned speech bridge returns a positive duration for
+the matching capture only after the recorder has stopped and released its
+resources. A zero duration with an unconfirmed close cannot establish
+release. A local release alone never authorizes using the transcript or
+starting a queued capture. Both require the matching server close.
+
 ```quint
 pure val releaseAgainMs = 2000
 

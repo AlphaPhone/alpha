@@ -891,7 +891,11 @@ kind of review. The owner sees the exact first and last name. An edit or a
 retired form ends that approval. The receipt comes from Contacts' pending
 write and the address book's answer to it.
 The Files naming cards can offer their name field and cancellation.
-Confirming a rename is consequential. A packaged Files tools menu can
+Confirming a rename is consequential. In native Files the **Search files**
+button opens a field of the same name. **Filter files** in Files tools
+reaches that field too. Only the open field accepts a fill. **Clear
+filter** empties it, and **Close filter** returns to the listing. These
+controls share no query or result names. The thin Files tools menu can
 open Filter files for the folder or category it shows. The resulting
 form offers the Filter field, Apply filter and Close filter controls. Its offer follows
 the same listing and draft, and carries no query, folder or result names.
@@ -1056,6 +1060,11 @@ group must still be in view and the control itself must be fully visible.
 Core can describe public selections such as the active Recents filter
 while keeping personal row contents and field values private.
 
+In native Files and Maps, **Search files** and **Search** keep their
+accessible names while empty, filled and cleared. The owner and Ask Alpha
+can identify the editable field even when the placeholder disappears.
+Typing into Ask Alpha leaves an idle Maps search unfocused. A search
+the owner had already focused keeps its focus when chat closes.
 Maps can edit Search, zoom, change map style,
 open a visible result by position and close results, directions, saved
 places or place details. The offer omits queries, places and coordinates.
@@ -1245,6 +1254,12 @@ An ordinary Core sheet can fill its own field even when the app behind it
 cannot supply an Assist description. A retired Assist visit cannot carry a
 fill into a newly opened sheet.
 These local sheet requests send no chat turn and read no app behind the sheet.
+An owner can start a local fill with **Please**. The sheet and the
+standalone Assistant keep the literal after the first separating space,
+including further spaces. A missing or invalid separator cannot send
+the draft to chat. In the native Browser, a fill addressed to a local
+field that fails the single-line command format stays on the phone.
+Neither the refusal nor later control descriptions repeat the draft.
 The split fallback sheet keeps the ambient Ask Alpha pill from covering its
 composer on Android 12 or later. The sheet accepts **Fill Message Alpha
 with** followed by a literal from an owner edit in its current unlocked,
@@ -1262,6 +1277,10 @@ automatic page context while preserving the owner’s draft and explicit
 shares. Before posting or retrying a request that needs the page, the sheet
 checks that the selected page, owner and See screen consent still match.
 If any changed, the request stops.
+Asking what else is on this screen uses the same current evidence as
+asking what is on it. If the question also asks to scroll up or down,
+the answer says that the screen has not scrolled. No gesture is issued.
+These questions grant no new access to a page or to another app.
 When the signed standalone Assistant is in front and See screen is on, an
 explicit request can name its current public navigation controls locally.
 Minimizing Ask Alpha leaves no visible or touchable dock over Assistant.

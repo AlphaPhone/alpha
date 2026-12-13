@@ -161,6 +161,12 @@ pure def create(s: Alarms, hour: int, minute: int, daysMask: int, snoozeMinutes:
 
 ### Editing an alarm replaces its wall settings, clears ringing or snooze state, and bumps its revision
 
+Editing keeps the alarm's on or off setting. Standalone Clock shows that an
+alarm which is off will stay off. Before Save or Delete, it checks that the
+alarm in the list and in local storage still matches the one the owner
+opened. If it changed, disappeared or cannot be written, Clock keeps the
+draft open, explains the problem and leaves the schedule alone.
+
 ```quint
 pure def canUpdate(s: Alarms, id: int, hour: int, minute: int, daysMask: int, snoozeMinutes: int, fireAt: int): bool =
   hasAlarm(s.items, id) and validWall(hour, minute, daysMask, snoozeMinutes) and fireAt >= 0
@@ -220,6 +226,12 @@ pure def stepUndoRestoresDeleted(before: Alarms, via: str, after: Alarms): bool 
 > snooze for its configured duration, disable a one-off alarm on dismiss while
 > advancing a repeating alarm, and surface missed alarms cleanly.
 
+A notification acts only on the named occurrence in the active owner's
+Clock. Snooze or Dismiss saves that decision and the pending sync together
+before stopping the alert. If saving fails, the alert stays available.
+An open Clock picks up the decision even offline, keeps an unfinished
+edit and ignores an older reply for the previous occurrence.
+
 ### An enabled alarm rings only once its scheduled or snoozed time has come
 
 ```quint
@@ -239,6 +251,12 @@ pure def stepTriggerOnlyAtOrAfterDue(before: Alarms, via: str, after: Alarms): b
 ```
 
 ### Snoozing a ringing alarm schedules it for its snooze duration in the future
+
+An Android request to snooze or dismiss must identify one eligible
+occurrence. The label and time, when supplied, must both match. A
+different alarm ringing does not substitute for the requested one.
+Only a ringing alarm can be snoozed. Dismiss also works while snoozed.
+Neither action consumes a future idle alarm.
 
 ```quint
 pure val weight_snooze = 3
@@ -352,7 +370,11 @@ pure def rezone(s: Alarms, id: int, fireAt: int, now: int): Alarms =
 ### Syncing from the resident agent admits only valid, unique, bounded alarm lists
 
 The phone waits to replace its alarm list from the resident agent while a
-deletion is held for Undo.
+deletion is held for Undo. A malformed live alarm invalidates the
+snapshot. Neither a read nor a write receipt may replace the owner's
+schedule or clear a pending edit with such a snapshot. When an older
+installation has no sync metadata, matching its saved alarms by their
+original IDs keeps their scheduled times on the first sync.
 
 ```quint
 pure def canApplySync(s: Alarms, synced: List[Alarm], nextIssued: int): bool =

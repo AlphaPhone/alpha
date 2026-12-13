@@ -50,11 +50,15 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -79,6 +83,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 val AlphaBrandBlue: Color = Color(0xFF0000FF)
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+@Composable
+fun Modifier.ownerSearchField(label: String): Modifier {
+    val window = LocalWindowInfo.current
+    var focused by remember { mutableStateOf(false) }
+    return focusProperties { canFocus = focused || window.isWindowFocused }
+        .onFocusChanged { focused = it.isFocused }
+        .semantics { contentDescription = label }
+}
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 @Composable
