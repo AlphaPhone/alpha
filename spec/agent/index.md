@@ -199,7 +199,11 @@ asks. Asked to check for updates, the model answered that the phone's app
 store handles them, so the prompt also tells the agent that Alpha updates
 itself from its own update channel, never through an app store, and that
 showing the Alpha updates view checks that channel at once and installs
-nothing. The prompt also grounds Alpha in its actual on-screen setup paths
+nothing. On Home or in Settings, a standalone request to check for Alpha
+updates selects only the offered updates view on the current owner's
+launcher. The last finding never answers a request to check again. A
+question about eligibility, installation instructions or an Android system
+update does not request that check. The prompt also grounds Alpha in its actual on-screen setup paths
 and capability boundaries: exact labels for connecting Gmail (`Inbox >
 Connect Gmail` or `Settings > Account > Google > Connect Google`, not a phone
 settings change or nonexistent providers), Calendar, Slack, Telegram,

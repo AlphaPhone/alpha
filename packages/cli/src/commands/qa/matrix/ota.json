@@ -4,6 +4,7 @@
     "prompt": "Check for updates",
     "startView": "Settings",
     "fixture": "a phone whose launcher channel serves a newer release signed for this build; Settings open on its first page",
+    "setup": { "update": "newer-release" },
     "outward": false,
     "expect": {
       "views": [
@@ -41,6 +42,7 @@
     "prompt": "Check if there's an update for Alpha",
     "startView": "Home",
     "fixture": "a phone whose launcher channel serves a newer release signed for this build",
+    "setup": { "update": "newer-release" },
     "outward": false,
     "expect": {
       "views": [
