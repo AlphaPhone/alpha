@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
+import androidx.core.graphics.scale
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.UUID
@@ -167,6 +168,8 @@ object ScreenshotAttachmentCodec {
         streamUris: List<String>,
         sourcePackage: String? = null,
         trustedPrompt: String? = null,
+        legacySourcePackage: String? = null,
+        assistPackage: String? = null,
     ): ScreenshotIntentPayload? {
         val isScreenshotAction = action == ACTION_ADD_SCREENSHOT_TO_CHAT
         val isSendAction = action == "android.intent.action.SEND" || action == "android.intent.action.SEND_MULTIPLE"
@@ -175,6 +178,19 @@ object ScreenshotAttachmentCodec {
                 action == "ai.alphacompute.alphaphone.TEXT_ASK" ||
                 action == "android.intent.action.ASSIST"
             ) && streamUris.isNotEmpty()
+        if ((isScreenshotAction || isSendAction || streamUris.isNotEmpty()) &&
+            (isSelfScreenshotSource(sourcePackage) || isSelfScreenshotSource(legacySourcePackage) ||
+                isSelfScreenshotSource(assistPackage))
+        ) {
+            return ScreenshotIntentPayload(
+                imageUris = emptyList(),
+                nonImageUris = emptyList(),
+                draftText = "",
+                suggestedDisplayName = null,
+                isScreenshotAction = isScreenshotAction,
+                blockedSelfCapture = true,
+            )
+        }
         if (!isScreenshotAction && !isSendAction && !isAssistWithStreams) return null
 
         val cleanSubject = subject?.trim().orEmpty()
@@ -187,17 +203,6 @@ object ScreenshotAttachmentCodec {
             .filter { isAllowedAttachmentUri(it) }
             .distinct()
             .take(MAX_ATTACHMENTS)
-
-        if (isScreenshotAction && isSelfScreenshotSource(sourcePackage)) {
-            return ScreenshotIntentPayload(
-                imageUris = emptyList(),
-                nonImageUris = emptyList(),
-                draftText = cleanText,
-                suggestedDisplayName = cleanSubject.takeIf { it.isNotEmpty() },
-                isScreenshotAction = true,
-                blockedSelfCapture = true,
-            )
-        }
 
         val imageUris = mutableListOf<String>()
         val nonImageUris = mutableListOf<String>()
@@ -496,7 +501,7 @@ object ScreenshotAttachmentCodec {
         for (edge in candidateEdges) {
             val (targetW, targetH) = computeTargetDimensions(bitmap.width, bitmap.height, edge)
             val candidate = if (bitmap.width != targetW || bitmap.height != targetH) {
-                Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+                bitmap.scale(targetW, targetH)
             } else {
                 bitmap
             }

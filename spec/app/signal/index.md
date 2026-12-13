@@ -28,6 +28,12 @@ pure def signalShowsChats(stage: str): bool = stage == "Authenticated"
 pure def lawSignalChatsNeedTheLink(stage: str): bool = signalShowsChats(stage) implies stage == "Authenticated"
 ```
 
+In standalone Signal, a screen reader's **Show message actions** opens the
+same menu as a long press on that message. A regular tap leaves the menu
+closed. Deleted messages offer neither action. In a chat search, tapping a
+match or choosing **Return to conversation** leaves the search. Only a
+long press on a match with text offers **Copy message**.
+
 ### The split composer requires message text even when sending attachments
 
 The native composer asks for a caption before sending an attachment.

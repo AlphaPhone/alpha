@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
+import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.IAlphaEventCallback;
 import ai.alphacompute.ipc.IAlphaRequestCallback;
 import ai.alphacompute.ipc.IAlphaStreamCallback;
@@ -11,8 +12,13 @@ import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentSocketClient;
 import ai.eliza.os.agent.ChannelPolicy;
 import android.os.ParcelFileDescriptor;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.Base64;
 import java.util.Map;
 import org.json.JSONObject;
 import java.util.concurrent.CompletableFuture;
@@ -136,6 +142,60 @@ public final class AlphaAgentBrokerAutoStartTest {
         } finally {
             service.onDestroy();
             channel.retire(7L);
+        }
+    }
+
+    // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+    @Test
+    public void aSingleStreamFrameCannotCrossAnAccountSwitchOrResidentRestartBetweenBinderSlices() throws Exception {
+        var original = new AlphaAgentService.Session(7L, "a".repeat(64));
+        assertSplitReply(original, original);
+        assertSplitReply(original, null);
+        assertSplitReply(original, new AlphaAgentService.Session(original.epoch(), "b".repeat(64)));
+        assertSplitReply(original, new AlphaAgentService.Session(8L, original.ownerScope()));
+    }
+
+    private void assertSplitReply(AlphaAgentService.Session original, AlphaAgentService.Session next) throws Exception {
+        String path = "/api/conversations/11111111-2222-4333-8444-555555555555/messages/stream";
+        var policy = new ChannelPolicy();
+        assertTrue(policy.loadRouteTable(ChannelPolicy.CallerKind.RENDERER,
+            "[{\"method\":\"POST\",\"path\":\"" + path + "\",\"stream\":true}]"));
+        int limit = AlphaIpcContract.MAX_STREAM_CHUNK_BYTES;
+        String body = Base64.getEncoder().encodeToString(new byte[limit + 1]);
+        String frames = "{\"id\":\"reply\",\"stream\":\"response\",\"status\":200}\n"
+            + "{\"id\":\"reply\",\"stream\":\"chunk\",\"dataBase64\":\"" + body + "\"}\n"
+            + "{\"id\":\"reply\",\"stream\":\"complete\"}\n";
+        var socket = new AgentSocketClient(ignored -> new AgentSocketClient.Link() {
+            @Override public InputStream input() { return new ByteArrayInputStream(frames.getBytes(StandardCharsets.UTF_8)); }
+            @Override public OutputStream output() { return OutputStream.nullOutputStream(); }
+            @Override public void close() {}
+        }, System::nanoTime);
+        var channel = new AgentChannel(policy, socket);
+        assertTrue(channel.open(original.epoch(), "local", Path.of("/tmp/broker.sock")));
+        var service = Robolectric.buildService(AlphaAgentBrokerService.class).get();
+        var live = new AtomicReference<>(original);
+        service.setChannelSupplierForTest(() -> channel);
+        service.setSessionSupplierForTest(live::get);
+        service.setMapsRelayOpenerForTest((c, id, headers) -> null);
+        var bytes = new AtomicInteger();
+        var end = new CompletableFuture<String>();
+        try {
+            service.executeStreamForTest("pkg:1", "reply", "POST", path, new byte[0], "{}",
+                new IAlphaStreamCallback.Stub() {
+                    @Override public void onHead(String id, long index, int status, String headers) {}
+                    @Override public void onChunk(String id, long index, byte[] data) {
+                        bytes.addAndGet(data.length);
+                        live.set(next);
+                    }
+                    @Override public void onEnd(String id, String kind, String code) { end.complete(kind + code); }
+                });
+            boolean unchanged = original.equals(next);
+            assertEquals(unchanged ? "end" : "failedNotReady", end.get(5, TimeUnit.SECONDS));
+            assertEquals(unchanged ? limit + 1 : limit, bytes.get());
+            assertTrue(policy.pending().isEmpty());
+        } finally {
+            service.onDestroy();
+            channel.retire(original.epoch());
         }
     }
 

@@ -301,7 +301,7 @@ class OverlayVoiceController(
     }
 
     private fun stopSystemRecognition() {
-        outgoing?.close()
+        outgoing?.discard()
         outgoing = null
         finalizer = null
         val active = recognizer ?: return

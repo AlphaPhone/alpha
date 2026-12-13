@@ -226,6 +226,10 @@ details** and can press its **Close pass** control. The app confirms the
 close after the same Passes & Cards deck returns. A replaced pass or sheet
 retires the offer. Pass details, barcodes, NFC, bank addresses, and the
 owner's other pass controls stay private.
+Copy code uses the barcode on the pass currently in front for the same
+owner. Wallet marks the clip sensitive and checks its fresh label before
+showing success. A failed copy clears the check mark and allows a retry.
+Closing or replacing the pass clears that feedback.
 
 ```quint
 pure def canSelectPass(s: Passes, id: str): bool =

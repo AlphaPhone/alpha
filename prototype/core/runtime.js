@@ -839,7 +839,10 @@ function bootPrototype(config = {}) {
       !(c.detail === "selected" && c.el.dataset.act === "clk-ed-snooze-pick"));
     const target = find(seen);
     if (!target) return "I couldn’t find that available control on this screen.";
-    const value = fill?.[2];
+    const videoPosition = seen.native && S.view === "Photos" && seen.title === "Video viewer" &&
+      target.field && target.el.dataset.input === "ph-video-seek" && target.label === "Video position";
+    if (videoPosition && !/^[0-9]+(?:\.[0-9])?$/.test(fill[2])) return "Use seconds to the nearest tenth.";
+    const value = videoPosition ? String(Number(fill[2])) : fill?.[2];
     if (seen.native && S.view === "Wallet" && fill && !P.acceptWalletFill?.(target.label, value)) {
       return "That value isn’t available for this pass field.";
     }
@@ -883,7 +886,7 @@ function bootPrototype(config = {}) {
       return sameLayer && fieldNow?.value === next ? "Filled “" + label + "”." : "I couldn’t confirm that edit.";
     };
     const { el, label } = target;
-    const unreviewedField = (S.view === "Notes" && seen.title === "Note editor") ||
+    const unreviewedField = videoPosition || (S.view === "Notes" && seen.title === "Note editor") ||
       ["Phone", "Messages", "Telegram", "Slack"].includes(S.view);
     const review = seen.native ? el.dataset.nativeReview === "true" || (fill && !unreviewedField && !/^(search|filter)\b/i.test(label))
       : fill ? el.value !== "" && !/search|filter/i.test(label) :

@@ -612,6 +612,17 @@ pure def telecomReported(s: Phone, telecom: Telecom, carrier: Carrier): Phone = 
 
 The strip returns to the phone's call screen. Other areas read this fact.
 
+When standalone Phone handles calls, the expanded call takes precedence
+over open sheets. Back minimizes only that call. A new call opens its own
+controls even if both callers use the same number. Returning to Phone
+keeps any unsaved contact draft.
+
+**Answer** and **Decline** stay reachable for incoming calls, **End** for
+ongoing calls and **Resume** for held calls. At large text sizes and in
+landscape, the caller details can scroll without moving those buttons
+behind Ask Alpha. Screen readers announce the Mute and Speaker states
+reported by Android. Notes is a separate action.
+
 ```quint
 pure def liveCall(s: Phone): bool = s.telecom == OrdinaryCall or s.telecom == MaybeEmergencyCall
 ```

@@ -29,6 +29,7 @@ internal data class DriveState(
     val busy: Boolean = false,
     val writing: Boolean = false,
     val message: String? = null,
+    val requestId: Long = 0L,
 ) {
     val canSelect get() = account?.writable == true && !location.drives && !location.searching &&
         location.section != DriveSection.STORAGE && selected == null
@@ -65,8 +66,9 @@ internal class DriveStore(
     private var work: Job? = null
     private var watch: Job? = null
     private var closed = false
+    private var sequence = 0L
 
-    private fun active() = !closed && isCurrent()
+    fun active() = !closed && isCurrent()
 
     fun close() {
         closed = true
@@ -110,7 +112,10 @@ internal class DriveStore(
         load: suspend () -> DriveState,
     ) {
         work?.cancel()
-        model.value = pending.copy(busy = true, writing = writing, review = null, undo = false, message = null)
+        val requestId = ++sequence
+        model.value = pending.copy(
+            busy = true, writing = writing, review = null, undo = false, message = null, requestId = requestId,
+        )
         val loading = model.value
         work = scope.launch {
             val next = try {
@@ -122,7 +127,7 @@ internal class DriveStore(
                 when {
                     failure?.lostAccess == true -> DriveState(
                         message = if (writing) "Change unconfirmed. Check your Drive account in Settings."
-                        else "Drive access changed. Check your account in Settings.",
+                        else "Drive access could not be verified. Refresh or check your account in Settings.",
                     )
                     writing && failure?.status != 412 -> DriveState(
                         message = "Change unconfirmed. Refresh and check Drive before trying again.",
@@ -137,7 +142,7 @@ internal class DriveStore(
             }
             ensureActive()
             if (active() && model.value === loading) {
-                model.value = next.copy(busy = false, writing = false, undo = false)
+                model.value = next.copy(busy = false, writing = false, undo = false, requestId = requestId)
             }
         }
     }
@@ -160,10 +165,10 @@ internal class DriveStore(
 
     fun choose(snapshot: DriveState, account: DriveAccount) {
         if (!accepts(snapshot) || account !in snapshot.accounts) return
-        val base = DriveState(accounts = snapshot.accounts, account = account)
-        run(base) {
+        val pending = DriveState(accounts = snapshot.accounts)
+        run(pending) {
             api.verify(account)
-            page(base)
+            page(pending.copy(account = account))
         }
     }
 

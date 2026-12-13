@@ -248,7 +248,9 @@ Access granted, here or in Settings while Alpha was away, starts the
 preview. Access taken away retires it at once. A photo the owner is taking
 is dropped without a banner. The agent's request fails because access was
 denied or, if its shutter already fired, is uncertain and keeps no photo. A
-recording under way is stopped and finished first.
+recording under way is interrupted and checked before reporting a save.
+This includes a recording still opening when access was lost, even if
+access comes back before the phone answers.
 
 ```quint
 pure def retiring(now: int, out: List[Effect], c: Camera): Done =
@@ -256,8 +258,9 @@ pure def retiring(now: int, out: List[Effect], c: Camera): Done =
     ...c, shot: 0, shotFor: 0, focus: 0, writing: 0, confirmed: 0, torch: extinguished(c.torch),
     agent: if (c.agent.stage == G::Shooting) G::lost(c.agent, Phone) else c.agent,
   }
-  if (c.film.stage == F::Running) emit(out.append(StopRecording), { ...released, film: F::stop(c.film, now) })
-  else if (recording(c)) emit(out, released)
+  if (recording(c)) emit(
+    if (c.film.stage == F::Running) out.append(StopRecording) else out,
+    { ...released, film: F::interrupted(c.film, now) })
   else if (c.phase == Ready) emit(out.append(StopPreview({ ticket: c.preview })), { ...released, phase: Off, preview: c.preview + 1 })
   else emit(out, { ...released, phase: Off, preview: c.preview + 1 })
 
@@ -676,6 +679,14 @@ pure def sometimesZoomed(s: Camera): bool = ready(s) and s.zoom > oneTime and s.
 
 ### A photo is taken in Photo mode over a ready preview, one shutter at a time
 
+In standalone Camera, both lenses use the phone's orientation when the
+shutter fires, after any countdown, even when the controls stay in portrait.
+A photo requested by another app or by Alpha follows the same rule. An
+inline thumbnail returned to the caller shows the photo upright.
+Camera reads orientation only while resumed with camera access. When the
+phone lies flat it keeps the last clear reading from this visit, falling
+back to the display rotation until it has one.
+
 ```quint
 pure def canShutter(s: Camera, by: Actor): bool = by == Owner and ready(s) and s.mode == Photo and free(s)
 
@@ -761,7 +772,7 @@ pure def canRecordingStarted(s: Camera, by: Actor): bool = by == Phone and F::ca
 
 pure def recordingStarted(s: Camera, ok: bool, now: int, by: Actor): Done =
   val begun = F::started(s.film, ok, now)
-  val held = if (begun.stage == F::Running and not(holds(s))) F::stop(begun, now) else begun
+  val held = if (begun.stage == F::Running and not(holds(s))) F::interrupted(begun, now) else begun
   filming(held, now, s)
 
 pure def canTick(s: Camera, now: int, by: Actor): bool = by == Phone and F::canTick(s.film, now)
@@ -812,7 +823,10 @@ pure def recordingTakesBack(s: Camera): bool = F::pending(s.film)
 ### Volume keys fire the available shutter while Camera is ready for the owner
 
 The hardware keys adjust volume while Camera is covered, asking about the
-microphone, or reviewing a capture request.
+microphone, or reviewing a capture request. In the native Camera app
+one physical press can fire only once. A repeat or release belongs to
+that press. Starting video silently requires the on-screen button.
+A volume key can still stop an active recording.
 
 ```quint
 pure def volumeShutter(s: Camera): bool =
@@ -826,6 +840,11 @@ pure def volumeShutter(s: Camera): bool =
 The last capture can open as soon as the phone saves it. While Camera shows
 that newly saved video, the tile can fill in its thumbnail from that same
 owned video. If the thumbnail is unavailable, the tile shows the video icon.
+The native Camera tile says **Open last video** or **Open last photo**
+according to the capture it opens. A thumbnail for an earlier item never
+fills it. On returning to Camera, consider only completed, nonempty
+items that Camera owns. For items added in the same second the newer
+library row wins.
 
 ```quint
 pure def savedVideoThumbnail(s: Camera): int =
@@ -968,6 +987,15 @@ is the owner's alone: it is left out of what Alpha is told of the screen
 the owner never answers its own request. The shutter is marked as a control
 with a consequence while a press would take a photo or start a recording,
 so such a press waits for the owner's review too.
+
+In standalone Camera, approving the proposal in Ask Alpha opens the
+viewfinder. Only **Take photo** on its live request card can fire the
+agent's shutter. **Decline** ends the request. The ordinary shutter and
+volume keys remain the owner's own actions. A missing requested lens, loss
+of camera access, a protected screen, leaving the viewfinder or losing the
+original Core session ends the request. The signed request expires fifteen
+seconds after dispatch. If the shutter already fired and its result can no
+longer be confirmed, Alpha receives an uncertain outcome without photo data.
 
 ```quint
 pure def canAgentShown(s: Camera, by: Actor): bool = G::canReshown(s.agent, by) and ready(s) and chosenLens(s) == s.lens

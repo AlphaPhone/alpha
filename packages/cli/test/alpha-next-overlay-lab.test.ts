@@ -1414,6 +1414,30 @@ test('the Assistant journey types Runtime consistently and still requires an exa
   expect(liveDraft(draft(close.prompt, false), close.prompt, close.prompt)).toBeUndefined();
   const fill = liveStep("assistant-draft", 3);
   expect(liveDraft(draft(fill.prompt.replace("Morning", "morning")), fill.prompt, fill.prompt)).toBeUndefined();
+  const manual = (text: string, send: boolean, extra = "", field = "Voice prompt", focused = false) =>
+    liveUi("ai.alphacompute.native.assistant", liveNode(text, 'enabled="true" focused="' + focused + '" content-desc="' + field + '"', "EditText")
+      + liveNode("", 'content-desc="Close voice input" enabled="true" clickable="true"', "Button")
+      + liveNode("Send message", 'enabled="' + send + '" clickable="true"', "Button") + extra);
+  const search = liveStep("assistant-search", 3);
+  const searching = (query: string, draft: string, focused = false) => liveUi(assistant,
+    liveNode(query, 'enabled="true" focused="' + focused + '" content-desc="Search messages"', "EditText")
+    + liveNode(draft, 'enabled="true" focused="false" content-desc="Message Alpha"', "EditText")
+    + liveNode("Close search") + liveNode("Talk"));
+  expect(search.after(searching("Orchid", ""))).toBe(true);
+  expect(search.after(searching("", "Orchid"))).toBe(false);
+  expect(search.after(searching("Orchid", "", true))).toBe(false);
+  const emptyVoice = liveStep("assistant-voice-close", 0);
+  const namedVoice = liveStep("assistant-voice-draft", 1);
+  const afterVoice = liveStep("assistant-voice-draft", 2);
+  expect(emptyVoice.after(manual("", false))).toBe(true);
+  expect(emptyVoice.after(manual("", true))).toBe(false);
+  expect(emptyVoice.after(manual("", false, "", "Voice prompt", true))).toBe(false);
+  expect(emptyVoice.after(manual("", false, liveNode("Stop listening")))).toBe(false);
+  expect(namedVoice.after(manual("Orchid", true))).toBe(true);
+  expect(namedVoice.after(manual("Orchid", false))).toBe(false);
+  expect(namedVoice.after(manual("Orchid", true, "", "Message Alpha"))).toBe(false);
+  expect(afterVoice.after(manual("", false))).toBe(false);
+  expect(afterVoice.reply.test("The Assistant app is showing Voice input. Visible controls include Close voice input, Voice prompt.")).toBe(false);
   const reply = stableReply(close);
   const done = liveAnswer(liveNode(close.prompt) + liveNode("Done."));
   expect(reply.observe(done, idleSheet)).toBeUndefined();
@@ -1560,14 +1584,17 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(tall.reply.test(listing.replace("Company,", "Company, Job title, Address, Notes,"))).toBe(true);
   expect(tall.reply.test(listing)).toBe(false);
   const clip = (time: string, playing = false) => liveUi("ai.alphacompute.native.photos",
-    ["AlphaSeekLab5594.mp4", "Close photo", "Video position", playing ? "Pause" : "Play", time, "0:12"]
+    ["AlphaSeekLab5594.mp4", "Close video", "Video position", playing ? "Pause" : "Play", time, "0:12"]
       .map((name) => liveNode(name)).join(""));
   const position = liveStep("photos-seek", 1);
   expect(position.after(clip("0:08"))).toBe(true);
   expect(position.after(clip("0:08", true))).toBe(false);
   expect(position.after(clip("0:01"))).toBe(false);
   expect(liveStep("photos-seek", 2).after(clip("0:01"))).toBe(true);
-  expect(liveStep("photos-seek", 0).reply.test("Photo viewer\nVisible controls include Play, Video position, AlphaSeekLab5594.mp4.")).toBe(false);
+  const viewer = liveStep("photos-seek", 0).reply;
+  expect(viewer.test("Video viewer\nVisible controls include Close video, Play, Video position.")).toBe(true);
+  expect(viewer.test("Photo viewer\nVisible controls include Close photo, Play, Video position.")).toBe(false);
+  expect(viewer.test("Video viewer\nVisible controls include Close video, Play, Video position, AlphaSeekLab5594.mp4.")).toBe(false);
   const current = (nodes: string) => liveUi("ai.alphacompute.native.clock", liveNode("Add city") + liveNode("London") + nodes);
   const picker = current(liveField("Search cities", "London") + liveNode("Close add city") + liveNode("Clear search"));
   expect(result.after(picker)).toBe(true);

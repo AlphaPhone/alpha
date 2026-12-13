@@ -36,6 +36,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
@@ -566,14 +567,14 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     }
 
     private fun openSafeHttpsUrl(url: String) {
-        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
+        val uri = runCatching { url.toUri() }.getOrNull() ?: return
         if (!"https".equals(uri.scheme, ignoreCase = true) || uri.host.isNullOrBlank()) return
         runCatching { startActivity(browsableViewIntent(uri)) }
     }
 
     private fun openMailLink(url: String) {
         val safeUrl = InboxRichBodyParser.sanitizeLinkHref(url) ?: return
-        val uri = runCatching { Uri.parse(safeUrl) }.getOrNull() ?: return
+        val uri = runCatching { safeUrl.toUri() }.getOrNull() ?: return
         try {
             startActivity(browsableViewIntent(uri).setPackage(NATIVE_BROWSER_PACKAGE))
         } catch (_: ActivityNotFoundException) {

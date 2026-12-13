@@ -35,6 +35,11 @@ then `check`).
 > when the agent needs me to sign in, when it is connected and when
 > it has verified my session. Losing that session clears the old status.
 
+Core can split a large reply fragment across several Binder calls. It
+checks the account and agent launch before each call. If the session
+disappears or changes, Core ends the stream as unavailable and withholds
+the remaining bytes.
+
 ### An unreadable credential store pauses startup and preserves the current account
 
 If the phone cannot read the credential journal or its active key, it
@@ -55,6 +60,39 @@ pure def lawResidentRetryBounded(previous: int): bool =
   residentRetrySeconds(previous) >= 2 and residentRetrySeconds(previous) <= 300
 pure def lawResidentRecoveryRespectsStop(readable: bool, unlockedOwner: bool, stopped: bool): bool =
   (not(readable) or not(unlockedOwner) or stopped) implies not(residentMayRecover(readable, unlockedOwner, stopped))
+```
+
+### Core checks the local launch before reporting it ready
+
+Core opens the local channel only after a successful health reply for
+the current launch. It requires the boolean `ready: true`, runtime `ok`,
+agent state `running` and an integer epoch equal to this launch's number.
+A quoted flag, quoted epoch or fractional epoch counts as a failed probe,
+including after startup. It cannot clear earlier failures or restore the
+restart budget.
+
+```quint
+type LocalHealth = { status: int, ready: bool, runtimeOk: bool, running: bool, epoch: int }
+type LocalReply = InvalidHealth | TypedHealth(LocalHealth)
+
+pure def localLaunchReady(reply: LocalReply, launch: int): bool =
+  match reply {
+    | InvalidHealth => false
+    | TypedHealth(body) => body.status >= 200 and body.status < 300 and
+        body.ready and body.runtimeOk and body.running and body.epoch == launch
+  }
+
+pure def lawLocalLaunchRejectsMalformed(launch: int): bool =
+  not(localLaunchReady(InvalidHealth, launch))
+pure def lawLocalLaunchRejectsStale(returned: int, launch: int): bool =
+  returned != launch implies not(localLaunchReady(TypedHealth({
+    status: 200, ready: true, runtimeOk: true, running: true, epoch: returned
+  }), launch))
+pure def lawLocalLaunchRejectsUnready(launch: int, ready: bool, ok: bool, running: bool): bool =
+  localLaunchReady(TypedHealth({ status: 200, ready: ready, runtimeOk: ok, running: running, epoch: launch }), launch)
+    implies (ready and ok and running)
+pure def lawLocalLaunchAcceptsReady(launch: int): bool =
+  localLaunchReady(TypedHealth({ status: 200, ready: true, runtimeOk: true, running: true, epoch: launch }), launch)
 ```
 
 ### Settings verifies the current resident session
@@ -616,6 +654,10 @@ pure val inboxReplyCandidatesQuery: str = "in:inbox is:important"
 ### Only a complete, current mailbox read can declare the Inbox empty
 
 The Mail widget discards an answer from a previous account or agent.
+On confirmed disconnect, the phone immediately clears the subject,
+sender and badge for that mailbox even if the agent is offline. It
+preserves a different identified mailbox. A read started before the
+disconnect cannot restore the old summary.
 A send-only grant cannot authorize a read. Without a readable grant
 or a valid result the widget removes the previous subject, sender and
 badge. A page with unread mail and another page to fetch reports more
@@ -629,6 +671,8 @@ pure def mailWidgetResult(sameSession: bool, readable: bool, valid: bool, unread
   else if (not(readable and valid) or unread < 0 or (unread == 0 and more)) MailUnavailable
   else if (unread == 0) InboxClear
   else if (more) PartialMail else UnreadMail
+pure def lawDisconnectRetiresPendingMail(readable: bool, valid: bool, unread: int, more: bool): bool =
+  mailWidgetResult(false, readable, valid, unread, more) == DiscardMail
 pure def lawEmptyInboxNeedsCompleteRead(sameSession: bool, readable: bool, valid: bool, unread: int, more: bool): bool =
   (mailWidgetResult(sameSession, readable, valid, unread, more) == InboxClear) ==
     (sameSession and readable and valid and unread == 0 and not(more))

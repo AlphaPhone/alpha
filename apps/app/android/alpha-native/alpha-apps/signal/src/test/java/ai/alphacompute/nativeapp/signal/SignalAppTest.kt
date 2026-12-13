@@ -1984,6 +1984,8 @@ class SignalAppTest {
             ),
         )
         assertTrue(SignalStore.isSensitiveThread("aci:maya", listOf(otpAttachmentMsg)))
+        val mixed = otpAttachmentMsg.copy(attachments = emptyList(), text = "Sign-in code A1B2C3")
+        assertTrue(SignalStore.isSensitiveThread("aci:maya", listOf(mixed)))
 
         val chunk = SignalStore.MAX_CACHED_ATTACHMENT_BYTES.toInt() / 3
         val capped = (1..4).fold(store.uiState.value.attachmentPayloads) { cached, n ->
