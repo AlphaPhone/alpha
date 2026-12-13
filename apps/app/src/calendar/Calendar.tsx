@@ -543,6 +543,17 @@ function timelineEventControl(
   };
 }
 
+function bindSearchReset(button: HTMLButtonElement | null) {
+  if (!button) return undefined;
+  return thinScreenDestination(button, () => {
+    const layer = button.closest("[data-alpha-thin-layer='calendar-search']");
+    const input = layer?.querySelector<HTMLInputElement>("[role='search'] input");
+    if (!layer || !input) return undefined;
+    return (arrived) => arrived === layer && !input.isConnected
+      && layer.querySelector<HTMLInputElement>("[role='search'] input")?.value === "";
+  });
+}
+
 function bindDrawnDay(element: HTMLButtonElement | null, { current, target, label }: {
   readonly current: string;
   readonly target: string;
@@ -670,7 +681,11 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
             </CalendarHeaderAction>
           ) : null}
           {!month && s.wide && (searching || view.can({ type: "openSearch" })) ? (
-            <CalendarHeaderAction aria-label="Search events" data-alpha-thin-control={searching ? undefined : "calendar-search"} onClick={() => { setSearchRound(searchRound + 1); if (!searching) void view.send({ type: "openSearch" }); }}><Search aria-hidden /></CalendarHeaderAction>
+            <CalendarHeaderAction aria-label={searching ? "Reset event search" : "Search events"} data-alpha-thin-control="calendar-search"
+              data-consequence={searching ? "none" : undefined}
+              ref={searching ? bindSearchReset : undefined} onClick={() => { setSearchRound(searchRound + 1); if (!searching) void view.send({ type: "openSearch" }); }}>
+              <Search aria-hidden />
+            </CalendarHeaderAction>
           ) : null}
           {!month && !s.wide && (s.owner > 0 || allows(s.access)) && (s.overlay === "CalendarsSheet" || view.can({ type: "openCalendars" })) ? (
             <CalendarHeaderAction key={calendarsKey} aria-label="Calendars" {...calendarsControl}><Layers aria-hidden /></CalendarHeaderAction>
@@ -1547,18 +1562,28 @@ function FormPeopleCard({ people, picking, canEdit, typedEmail, addable, thin, s
   );
 }
 
-/** The days the form offers to start on, today and three weeks around the event's own day, each with the start and end the event would move to there. */
-function dayChips(begin: number, end: number, wholeDays: boolean, today: number) {
+/** Preserve whole calendar days for all-day events and elapsed time for timed events. */
+function moveToDay(begin: number, end: number, wholeDays: boolean) {
   const startDay = civilDay(begin);
-  const inclusiveEndDay = Math.max(startDay, civilDay(Math.max(begin, end - 1)));
+  const spanDays = wholeDays ? Math.max(0, civilDay(Math.max(begin, end - 1)) - startDay) + 1 : 0;
+  return (target: number) => {
+    const moved = wholeDays ? undefined : shiftDays(begin, target - startDay);
+    const nextBegin = moved?.ms ?? dayStart(target);
+    const nextEnd = wholeDays ? dayStart(target + spanDays) : nextBegin + (end - begin);
+    const error = moved === undefined ? "" : civilDay(moved.ms) !== target ? wallMessage("WallMissing") : wallMessage(moved.kind);
+    return { nextBegin, nextEnd, error, valid: moved !== undefined && wallTimeSavable(moved.kind) && error === "" };
+  };
+}
+
+/** The days the form offers to start on, today and three weeks around the event's own day, each with the start and end the event would move to there. */
+function dayChips(startDay: number, move: ReturnType<typeof moveToDay>, today: number) {
   const off = startDay - today;
   const firstChip = off === 0 ? 1 : off > 0 ? Math.max(1, off - 3) : off - 3;
   return [0, ...Array.from({ length: 21 }, (_, at) => firstChip + at).filter((at) => at !== 0)].map((at) => {
     const target = today + at;
     const date = dateOf(target);
-    const nextBegin = wholeDays ? dayStart(target) : shiftDays(begin, target - startDay).ms;
-    const nextEnd = wholeDays ? dayStart(target + Math.max(0, inclusiveEndDay - startDay) + 1) : nextBegin + end - begin;
-    return { key: target, top: at === 0 ? "Today" : shortDay.format(date), date: date.getDate(), label: dayName(target, today), chosen: target === startDay, nextBegin, nextEnd };
+    const { nextBegin, nextEnd, valid } = move(target);
+    return { key: target, top: at === 0 ? "Today" : shortDay.format(date), date: date.getDate(), label: dayName(target, today), chosen: target === startDay, nextBegin, nextEnd, valid };
   });
 }
 
@@ -1620,9 +1645,10 @@ type TimingDraft = {
   readonly day: number;
   readonly ready: string;
   readonly fields: Pick<Fields, "begin" | "end">;
+  readonly targetDay?: number;
 };
 
-function bindTimingStep(button: HTMLButtonElement | null, { runtime, day, ready, fields }: TimingDraft, edit: TimingEdit) {
+function bindTimingStep(button: HTMLButtonElement | null, { runtime, day, ready, fields, targetDay }: TimingDraft, edit: TimingEdit) {
   if (!button) return undefined;
   const readEditor = () => runtime.runSync(Effect.flatMap(EditorMachine, (machine) => machine.get()));
   return thinScreenDestination(button, () => {
@@ -1632,6 +1658,10 @@ function bindTimingStep(button: HTMLButtonElement | null, { runtime, day, ready,
     if (!form || !drawn || form.getAttribute("data-alpha-thin-ready") !== ready || !drawn(fields)
       || editorReady(before) !== ready || before.day !== day || before.allDay || before.extras || before.unreadable
       || before.banner !== "NoBanner" || !Editor.enabled(before, edit)) return undefined;
+    if (targetDay !== undefined) {
+      const moved = shiftDays(fields.begin, targetDay - civilDay(fields.begin));
+      if (!wallTimeSavable(moved.kind) || moved.ms !== edit.start || civilDay(moved.ms) !== targetDay) return undefined;
+    }
     const expected = editorReady(Editor.setTiming(before, edit.start, edit.end));
     return (arrived) => {
       if (arrived !== form || form.getAttribute("data-alpha-thin-ready") !== expected || !drawn({ begin: edit.start, end: edit.end })) return false;
@@ -1639,7 +1669,7 @@ function bindTimingStep(button: HTMLButtonElement | null, { runtime, day, ready,
       return editorReady(after) === expected && after.day === before.day && after.kept
         && after.start === edit.start && after.end === edit.end;
     };
-  }, JSON.stringify([ready, fields.begin, fields.end]));
+  }, JSON.stringify([ready, fields.begin, fields.end, edit.start, edit.end, targetDay]));
 }
 
 function timingStep(edit: TimingEdit, press: () => void, draft?: TimingDraft): CalendarTimingStep {
@@ -1801,7 +1831,8 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const [wallError, setWallError] = useState("");
   const saveButtonRef = useRef<HTMLElement | null>(null);
   const reminder = fields.calendar === "Reminders";
-  const chipDays = useMemo(() => dayChips(fields.begin, fields.end, fields.allDay && !reminder, today), [fields.begin, fields.end, fields.allDay, reminder, today]);
+  const move = useMemo(() => moveToDay(fields.begin, fields.end, fields.allDay && !reminder), [fields.begin, fields.end, fields.allDay, reminder]);
+  const chipDays = useMemo(() => dayChips(civilDay(fields.begin), move, today), [fields.begin, move, today]);
   const people = useMemo(() => fields.people.split(",").map((one) => one.trim()).filter((one) => one !== ""), [fields.people]);
   const e = editor.state;
   if (!e) return null;
@@ -1846,14 +1877,9 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const inclusiveEndDay = Math.max(startDay, civilDay(Math.max(fields.begin, fields.end - 1)));
   const moveStartTo = (targetDay: number) => {
     if (locked || !canEdit || !Number.isFinite(targetDay)) return;
-    if (fields.allDay && !reminder) {
-      const spanDays = Math.max(0, inclusiveEndDay - startDay);
-      retime(dayStart(targetDay), dayStart(targetDay + spanDays + 1));
-      return;
-    }
-    const moved = shiftDays(fields.begin, targetDay - startDay);
-    if (!wallTimeSavable(moved.kind)) { setWallError(wallMessage(moved.kind)); return; }
-    retime(moved.ms, moved.ms + length);
+    const { nextBegin, nextEnd, error } = move(targetDay);
+    if (error) { setWallError(error); return; }
+    retime(nextBegin, nextEnd);
   };
   const setWall = (base: number, value: string, apply: (ms: number) => void) => {
     if (locked || !canEdit) return;
@@ -1881,9 +1907,14 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
     const changesEnd = dateValue(edit.end) !== dateValue(fields.end) || timeValue(edit.end) !== timeValue(fields.end);
     return timingStep(edit, () => retime(edit.start, edit.end), changesEnd ? timingDraft : undefined);
   };
-  const chips = chipDays.map(({ nextBegin, nextEnd, ...chip }) => ({
-    ...chip, onPick: !locked && canEdit && editor.can(timing(nextBegin, nextEnd)) ? () => moveStartTo(chip.key) : undefined,
-  }));
+  // spec/app/calendar/writing.md, "The duration is at least one minute, and an end at or before the start is refused"
+  const chips = chipDays.map(({ nextBegin, nextEnd, valid, ...chip }) => {
+    const edit = timing(nextBegin, nextEnd);
+    if (locked || !canEdit || !editor.can(edit)) return chip;
+    const draft = valid && !chip.chosen && timingDraft ? { ...timingDraft, targetDay: chip.key } : undefined;
+    const { press, thin } = timingStep(edit, () => moveStartTo(chip.key), draft);
+    return { ...chip, onPick: press, thin };
+  });
   const extrasEdit = (next: Fields, fallback: Editor.Event = plain): Editor.Event => {
     const extras = next.people.trim() !== "" || next.video === true || next.alert !== undefined;
     return extras === e.extras ? fallback : { type: "setExtras", extras };

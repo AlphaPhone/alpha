@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings.screens
 
+import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
 import ai.alphacompute.nativeui.components.SettingsActionRow
 import ai.alphacompute.nativeui.components.SettingsCardGroup
@@ -65,9 +66,10 @@ fun SystemUpdatesScreen(
     onRequestReboot: () -> Unit,
     onDismissReboot: () -> Unit,
     onConfirmReboot: () -> Unit,
+    refreshModifier: Modifier = Modifier,
 ) {
     val isChecking = state.checkStatus == UpdateCheckStatus.CHECKING
-    val anyBusy = state.loading || isChecking || state.installing || state.coordinatorState.pending
+    val anyBusy = state.busy
 
     if (state.rebootDialogVisible) {
         AlertDialog(
@@ -127,10 +129,10 @@ fun SystemUpdatesScreen(
         title = "System updates",
         onNavigateBack = onBack,
         actions = {
-            IconButton(onClick = onRefresh, enabled = !anyBusy) {
+            IconButton(onClick = onRefresh, enabled = !anyBusy, modifier = refreshModifier) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Refresh update status",
+                    contentDescription = NativeSettingsScreen.REFRESH_UPDATE_STATUS,
                 )
             }
         },

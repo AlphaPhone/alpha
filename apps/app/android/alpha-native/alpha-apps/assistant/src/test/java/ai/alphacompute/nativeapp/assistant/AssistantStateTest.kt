@@ -20,6 +20,7 @@ import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.ToolCallReceipt
 import ai.alphacompute.nativeapp.common.ipc.ToolReceiptCategory
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.ipc.VoiceFinalizer
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import kotlinx.coroutines.CompletableDeferred
@@ -70,6 +71,7 @@ class AssistantStateTest {
         var partialCallback: ((String) -> Unit)? = null
         var finalCallback: ((String) -> Unit)? = null
         var endedCallback: (() -> Unit)? = null
+        var unclaimed: ((String?) -> Unit)? = null
         var endCalls = 0
 
         override fun hasMicPermission(): Boolean = recognitionAvailable
@@ -88,6 +90,12 @@ class AssistantStateTest {
             return VoiceCaptureMode.LISTENING_SPEECH_API
         }
 
+        override fun finishForHandoff(onUnclaimed: (String?) -> Unit): VoiceFinalizer.Ticket? {
+            unclaimed = onUnclaimed
+            endCapture()
+            return null
+        }
+
         override fun endCapture() {
             endCalls += 1
         }
@@ -96,6 +104,11 @@ class AssistantStateTest {
     }
 
     private class CalendarBroker : BinderBrokerProbe {
+        val retired = mutableListOf<Pair<String, Boolean>>()
+        override fun retireChatTurn(callId: String, leavePage: Boolean) {
+            retired += callId to leavePage
+        }
+
         val capturedPaths = mutableListOf<String>()
         var creates = 0
         val frames = mutableListOf<BrokerRequestFrame>()
@@ -417,6 +430,7 @@ class AssistantStateTest {
         store.updateComposer("Private unsent fixture")
         val threadId = store.uiState.value.activeThreadId
         var panel = AssistantPanel.CHAT
+        var search: AssistantSearch? = null
         lateinit var actions: ScreenActions<Any, AssistantNavigationFrame>
         lateinit var navigation: AssistantScreenNavigation
         var rendered: AssistantNavigationFrame? = null
@@ -438,6 +452,12 @@ class AssistantStateTest {
             if (control == AssistantNavigationControl.OPEN_RUNTIME || control == AssistantNavigationControl.CLOSE_RUNTIME) {
                 store.setRuntimeSheetOpen(control == AssistantNavigationControl.OPEN_RUNTIME)
             }
+            if (control == AssistantNavigationControl.OPEN_ATTACH) store.setAttachSheetOpen(true)
+            if (control == AssistantNavigationControl.OPEN_SEARCH) {
+                store.setAttachSheetOpen(false)
+                search = AssistantSearch("")
+            }
+            if (control == AssistantNavigationControl.CLOSE_SEARCH) search = null
             val accepted = if (control == AssistantNavigationControl.CLOSE_VOICE_INPUT) {
                 val current = store.uiState.value
                 store.closeVoiceSheet(current.voiceVisit, current)
@@ -448,7 +468,10 @@ class AssistantStateTest {
             }
             accepted
         }
-        fun commit() = navigation.committed(store.uiState.value, { panel }, navigate)
+        fun commit() {
+            val drawn = search
+            navigation.committed(store.uiState.value, { panel.takeIf { search === drawn } }, drawn, { search = it }, navigate)
+        }
         navigation.placed(AssistantNavigationControl.OPEN_THREADS) { true }
         navigation.placed(AssistantNavigationControl.OPEN_RUNTIME) { true }
         navigation.placed(AssistantComposerControl) { true }
@@ -479,6 +502,51 @@ class AssistantStateTest {
         assertFalse(returnReceipt.isCompleted)
         navigation.removed(AssistantNavigationControl.CLOSE_RUNTIME)
         assertTrue(returnReceipt.await() == true)
+        assertEquals(threadId to "Private unsent fixture", store.uiState.value.let { it.activeThreadId to it.composerText })
+
+        navigation.placed(AssistantNavigationControl.OPEN_ATTACH) { true }
+        val attach = requireNotNull(offer()).targets.single { it.label == "Attach" }
+        val attachReceipt = async(start = CoroutineStart.UNDISPATCHED) { press(attach.id) }
+        panel = AssistantPanel.CHAT
+        commit()
+        assertNull(offer())
+        panel = AssistantPanel.ATTACH
+        navigation.placed(AssistantNavigationControl.OPEN_SEARCH) { true }
+        assertTrue(attachReceipt.await() == true)
+        val openSearch = requireNotNull(offer()).targets.single()
+        assertEquals("Search chat", openSearch.label)
+        val searchReceipt = async(start = CoroutineStart.UNDISPATCHED) { press(openSearch.id) }
+        navigation.placed(AssistantSearchControl) { true }
+        navigation.placed(AssistantNavigationControl.CLOSE_SEARCH) { true }
+        commit()
+        assertNull(offer())
+        navigation.removed(AssistantNavigationControl.OPEN_SEARCH)
+        assertTrue(searchReceipt.await() == true)
+        val inline = requireNotNull(offer())
+        assertEquals(listOf("Search messages", "Close search"), inline.targets.map { it.label })
+        val query = inline.targets.first().id
+        assertFalse(actions.perform(owner, navigation.current(), query, ScreenInput.Fill("line\nbreak")) == true)
+        val queryReceipt = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(owner, navigation.current(), query, ScreenInput.Fill("  Orchid"))
+        }
+        assertFalse(queryReceipt.isCompleted)
+        assertNull(offer())
+        commit()
+        assertTrue(queryReceipt.await() == true)
+        assertEquals("  Orchid", search?.query)
+        val edited = requireNotNull(offer()).targets.first().id
+        search = AssistantSearch("owner edit")
+        assertNull(offer())
+        commit()
+        assertFalse(actions.perform(owner, navigation.current(), edited, ScreenInput.Fill("stale")) == true)
+        val closeSearch = requireNotNull(offer()).targets.single { it.label == "Close search" }
+        val closeReceipt = async(start = CoroutineStart.UNDISPATCHED) { press(closeSearch.id) }
+        commit()
+        assertFalse(closeReceipt.isCompleted)
+        navigation.removed(AssistantNavigationControl.CLOSE_SEARCH)
+        navigation.removed(AssistantSearchControl)
+        assertTrue(closeReceipt.await() == true)
+        assertNull(search)
         assertEquals(threadId to "Private unsent fixture", store.uiState.value.let { it.activeThreadId to it.composerText })
 
         val literal = "  New unsent café draft\n"
@@ -1553,6 +1621,32 @@ class AssistantStateTest {
     }
 
     @Test
+    fun localThreadChangesAndOwnerReplacementRetireExactlyTheOriginatingCall() = runTest {
+        val probe = CalendarBroker()
+        val store = createStore(probe = probe)
+        store.submitPrompt("First")
+        val first = store.uiState.value.activeThreadId
+        val call = probe.frames.last().callId
+        store.selectThread(first)
+        store.selectThread("missing")
+        assertTrue(probe.retired.isEmpty())
+        store.startNewThread()
+        val second = store.uiState.value.activeThreadId
+        assertTrue(second != first)
+        assertEquals(listOf(call to true), probe.retired)
+        store.submitPrompt("Second")
+        val next = probe.frames.last().callId
+        store.selectThread(first)
+        store.selectThread(second)
+        assertEquals(listOf(call to true, next to true), probe.retired)
+        store.submitPrompt("Third")
+        val last = probe.frames.last().callId
+        store.replaceOwner(InMemoryAssistantPersistence())
+        assertEquals(listOf(call to true, next to true, last to true), probe.retired)
+        assertTrue(store.uiState.value.threads.isEmpty())
+    }
+
+    @Test
     fun replacingOwnerRetiresPendingVoiceAndLateRepliesWithoutMovingPrivateHistory() = runTest {
         val gate = CompletableDeferred<Unit>()
         val transport = object : AlphaAgentTransport by ResilientAlphaAgentTransport(probe = CalendarBroker()) {
@@ -1727,12 +1821,146 @@ class AssistantStateTest {
         store.closeVoiceSheet()
     }
 
+    // spec/app/voice/index.md, "Story: Go where the conversation takes me"
+    @Test
+    fun voiceControlsExpireOnPaneLossAndReopeningVoiceInTheSameEditor() {
+        val screen = AssistantScreenVisit {}
+        val voice = FakeVoiceBridge()
+        val store = createStore(voiceBridge = voice)
+        screen.resume()
+        screen.foreground(true)
+        val visit = requireNotNull(screen.token)
+        val idle = store.uiState.value
+        store.openVoiceSheet()
+        val first = store.uiState.value
+        voice.partialCallback?.invoke("live")
+        assertTrue(screen.currentVoice(visit, first, store.uiState.value))
+        assertFalse(screen.currentVoice(visit, idle, store.uiState.value))
+        store.closeVoiceSheet()
+        assertFalse(screen.currentVoice(visit, first, store.uiState.value))
+        assertFalse(screen.currentVoice(visit, idle, store.uiState.value))
+        store.openVoiceSheet()
+        val second = store.uiState.value
+        assertTrue(store.currentEditor(first))
+        assertFalse(screen.currentVoice(visit, first, second))
+        screen.foreground(false)
+        assertFalse(screen.currentVoice(visit, second, second))
+        screen.foreground(true)
+        assertFalse(screen.currentVoice(visit, second, second))
+        assertTrue(screen.currentVoice(screen.token, second, second))
+        store.closeVoiceSheet()
+    }
+
+    @Test
+    fun revokedMicrophonePermissionRejectsALateFinalBeforeItCanSubmit() {
+        val voice = FakeVoiceBridge()
+        val store = createStore(voiceBridge = voice)
+        store.openVoiceSheet { _, _ -> error("Revoked microphone sent words") }
+        voice.recognitionAvailable = false
+        requireNotNull(voice.finalCallback)("unavailable")
+        assertFalse(store.uiState.value.isVoiceSheetOpen)
+        assertEquals("", store.uiState.value.composerText)
+    }
+
     @Test
     fun assistantActivityHandsOffActiveVoiceOnlyWhenBackgroundedAcrossApps() {
         assertTrue(AssistantActivity.shouldHandoffVoiceOnStop(true, false, false))
         assertFalse(AssistantActivity.shouldHandoffVoiceOnStop(false, false, false))
         assertFalse(AssistantActivity.shouldHandoffVoiceOnStop(true, true, false))
         assertFalse(AssistantActivity.shouldHandoffVoiceOnStop(true, false, true))
+    }
+
+    // spec/app/voice/index.md, "Story: Go where the conversation takes me"
+    @Test
+    fun onlyUnclaimedSpeechReturnsAsAnUnsentDraftInTheSameEmptyEditor() {
+        for (result in listOf(" final words ", "", null)) {
+            val broker = CalendarBroker()
+            val owner = requireNotNull(ResidentSession.read(
+                """{"state":"running","ownerScope":"${"a".repeat(64)}","epoch":1,"assistantDraftVisit":"${"b".repeat(64)}"}""",
+            ))
+            val probe = object : BinderBrokerProbe by broker {
+                override val ownerSession = MutableStateFlow<ResidentSession?>(owner)
+            }
+            val voice = FakeVoiceBridge()
+            val chat = AssistantThread("saved", "Private", "Now", emptyList(), "resident")
+            val storage = InMemoryAssistantPersistence().apply { if (result != null) saveThreadHeader(chat, 1) }
+            val store = createStore(persistence = storage, voiceBridge = voice, probe = probe)
+            store.openVoiceSheet { _, _ -> error("A handoff must not submit locally") }
+            voice.partialCallback?.invoke("early words")
+            assertEquals("early words", store.leaveVoiceScreen(true) {}?.heard)
+            val stops = voice.endCalls
+            store.keepHandedOffReply()
+            assertNull(store.leaveVoiceScreen(false) { error("Duplicate handoff") })
+            assertEquals(stops, voice.endCalls)
+            voice.finalCallback?.invoke("stale recognizer")
+            assertEquals("", store.uiState.value.composerText)
+            val decline = requireNotNull(voice.unclaimed)
+            decline(result)
+            val restored = store.uiState.value
+            assertEquals(if (result.isNullOrBlank()) "early words" else "final words", restored.composerText)
+            assertFalse(restored.isVoiceSheetOpen)
+            assertFalse(restored.voiceHoldsScreen)
+            assertFalse(restored.isSending)
+            if (result == null) {
+                assertTrue(restored.conversationRoute is ConversationRoute.New)
+                assertTrue(restored.threads.isEmpty())
+            } else {
+                assertEquals(ConversationRoute.Existing("resident"), restored.conversationRoute)
+                assertEquals(listOf(chat), restored.threads)
+            }
+            assertNull(store.rotationDraft())
+            decline("duplicate")
+            assertTrue(restored === store.uiState.value)
+            probe.ownerSession.value = null
+            store.replaceOwner(InMemoryAssistantPersistence())
+            probe.ownerSession.value = owner
+            store.replaceOwner(storage)
+            assertEquals("", store.uiState.value.composerText)
+            assertTrue(broker.frames.isEmpty())
+        }
+    }
+
+    @Test
+    fun anUnclaimedTranscriptCannotFollowAChangedVisitOrOverwriteAnEditor() {
+        for (reason in listOf(
+            "locked", "permission", "owner", "rebind", "disconnect", "released", "stop",
+            "restart", "thread", "edited", "existing", "attachment", "empty",
+        )) {
+            val probe = object : BinderBrokerProbe by CalendarBroker() {
+                override val ownerSession = MutableStateFlow<ResidentSession?>(session('a', 1))
+            }
+            var unlocked = true
+            val voice = FakeVoiceBridge()
+            val store = AssistantStore(
+                ResilientAlphaAgentTransport(probe = probe), voiceBridge = voice, voiceAllowed = { unlocked },
+            )
+            if (reason == "existing") store.updateComposer("Already here")
+            store.openVoiceSheet { _, _ -> error("A late callback must not send") }
+            if (reason != "empty") voice.partialCallback?.invoke("Orchid")
+            requireNotNull(store.handOffVoice {})
+            val decline = requireNotNull(voice.unclaimed)
+            when (reason) {
+                "locked" -> unlocked = false
+                "permission" -> voice.recognitionAvailable = false
+                "owner" -> probe.ownerSession.value = session('b', 2)
+                "rebind" -> probe.ownerSession.value = session('a', 1)
+                "disconnect" -> probe.ownerSession.value = null
+                "released" -> store.release()
+                "stop" -> store.closeVoiceSheet()
+                "restart" -> store.openVoiceSheet()
+                "thread" -> store.startNewThread()
+                "edited" -> {
+                    store.updateComposer("New text")
+                    store.updateComposer("")
+                }
+                "attachment" -> requireNotNull(store.beginAttachmentRead())
+            }
+            val before = store.uiState.value
+            decline(null)
+            unlocked = true
+            decline("late words")
+            assertTrue(reason, before === store.uiState.value)
+        }
     }
 
     @Test

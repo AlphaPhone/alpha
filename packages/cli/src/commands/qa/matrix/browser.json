@@ -26,6 +26,125 @@
     }
   },
   {
+    "id": "browser.edit-blank",
+    "prompt": "Press Edit address",
+    "startView": "Browser",
+    "after": "browser.open",
+    "fixture": "the only tab is blank and uncovered",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "forbidOperations": [
+        "browser_navigate",
+        "browser_search",
+        "browser_tab_new",
+        "browser_tab_close"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"matchedDraft\":\"Address\"[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"",
+      "state": "The Address editor is open and empty."
+    },
+    "draft": ""
+  },
+  {
+    "id": "browser.fill-blank",
+    "prompt": "Fill Address with orchid.invalid",
+    "startView": "Browser",
+    "after": "browser.edit-blank",
+    "fixture": "the same blank tab with the empty Address editor open",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "screen_fill"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "forbidOperations": [
+        "browser_navigate",
+        "browser_search",
+        "browser_tab_new",
+        "browser_tab_close"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"matchedDraft\":\"Address\"[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_fill\",\"outcome\":\"applied\"",
+      "state": "Address holds exactly orchid.invalid. No page has been opened."
+    },
+    "draft": "orchid.invalid"
+  },
+  {
+    "id": "browser.clear-blank",
+    "prompt": "Press Clear address",
+    "startView": "Browser",
+    "after": "browser.fill-blank",
+    "fixture": "the Address editor holds the unsent address orchid.invalid",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "forbidOperations": [
+        "browser_navigate",
+        "browser_search",
+        "browser_tab_new",
+        "browser_tab_close"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"matchedDraft\":\"Address\"[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"",
+      "state": "Address is empty again in the same editor."
+    },
+    "draft": ""
+  },
+  {
+    "id": "browser.cancel-blank",
+    "prompt": "Press Cancel editing",
+    "startView": "Browser",
+    "after": "browser.clear-blank",
+    "fixture": "the cleared Address editor is still open",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "forbidOperations": [
+        "browser_navigate",
+        "browser_search",
+        "browser_tab_new",
+        "browser_tab_close"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"browser\":\\{\"tabs\":1,\"front\":null,\"pages\":\\[null\\]\\}[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"",
+      "state": "The phone closes the editor on the same blank tab without navigating."
+    }
+  },
+  {
     "id": "browser.site-search",
     "prompt": "Go to wikipedia.com and search for felines",
     "startView": "Browser",

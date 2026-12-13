@@ -44,6 +44,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.core.graphics.createBitmap
+import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import java.text.SimpleDateFormat
@@ -86,6 +88,10 @@ internal class AssistantScreenVisit(
     }
 
     fun current(expected: Any?) = expected != null && expected === token
+
+    // spec/app/voice/index.md, "Story: Go where the conversation takes me"
+    fun currentVoice(expected: Any?, shown: AssistantUiState, now: AssistantUiState) =
+        current(expected) && shown.voiceVisit == now.voiceVisit && shown.isVoiceSheetOpen == now.isVoiceSheetOpen
 
     private fun update() {
         val active = resumed && top
@@ -312,7 +318,10 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                 }
 
                 val pendingSend = store.pendingSend
+                val playback = store.playbackVisit
                 fun currentEditor() = session === owner && store.currentEditor(uiState)
+                fun currentVoice() = !isFinishing && !isDestroyed && currentEditor() &&
+                    screenVisit.currentVoice(visit, uiState, store.uiState.value)
 
                 AssistantScreen(
                     uiState = uiState,
@@ -329,13 +338,22 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                             uiState.attachmentRead == store.uiState.value.attachmentRead
                         ) stopActiveSend()
                     },
-                    onOpenVoice = { if (currentEditor()) handleVoiceMicTap() },
-                    onCloseVoice = { id, state -> currentEditor() && store.closeVoiceSheet(id, state) },
-                    onToggleVoiceMicMuted = { if (currentEditor()) store.toggleVoiceMicMuted() },
-                    onToggleSpeakerMuted = { if (currentEditor()) store.toggleSpeakerMuted() },
-                    onVoiceTranscriptChange = { visit, text -> store.updateVoiceTranscript(visit, text) },
-                    onSubmitVoiceTranscript = { visit, text ->
-                        submitActiveVoiceTranscript(visit, text)
+                    onOpenVoice = {
+                        if (currentVoice() && store.uiState.value.composerRightAction == ComposerRightAction.MIC) handleVoiceMicTap()
+                    },
+                    onCloseVoice = { id, state -> currentVoice() && store.closeVoiceSheet(id, state) },
+                    onToggleVoiceMicMuted = {
+                        if (currentVoice() && uiState.isVoiceMicMuted == store.uiState.value.isVoiceMicMuted) store.toggleVoiceMicMuted()
+                    },
+                    onToggleSpeakerMuted = {
+                        if (currentVoice() && uiState.isSpeakerMuted == store.uiState.value.isSpeakerMuted) store.toggleSpeakerMuted()
+                    },
+                    onVoiceTranscriptChange = { id, text ->
+                        if (currentVoice() && store.uiState.value.canFillVoicePrompt) store.updateVoiceTranscript(id, text)
+                    },
+                    onSubmitVoiceTranscript = { id, text ->
+                        val now = store.uiState.value
+                        if (currentVoice() && now.canFillVoicePrompt && now.voiceTranscript == text) submitActiveVoiceTranscript(id, text)
                     },
                     onAttachSheetOpenChange = { if (currentEditor()) store.setAttachSheetOpen(it) },
                     onPickPhotoLibrary = { if (currentEditor()) launchPhotoLibraryPicker() },
@@ -350,7 +368,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                     onEditTurn = { if (currentEditor()) store.startEditingTurn(it) },
                     onCancelEditing = { if (currentEditor()) store.cancelEditing() },
                     onForkFromTurn = { if (currentEditor()) store.forkConversationFromTurn(it) },
-                    onToggleReadAloud = { if (currentEditor()) store.toggleReadAloud(it) },
+                    onToggleReadAloud = { if (currentVoice() && playback === store.playbackVisit) store.toggleReadAloud(it) },
                     onSelectChoice = { value ->
                         if (currentEditor()) submitActivePrompt(explicitPrompt = value, fromVoice = false)
                     },
@@ -430,6 +448,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private fun leaveScreen() {
+        transport.retireChatTurn()
         store.retireWaitingDraft()
         store.retireReadReply()
         opening?.cancel()
@@ -463,14 +482,8 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             isFinishing = isFinishing,
             isChangingConfigurations = isChangingConfigurations,
         )
-        val handoff = if (shouldHandoffVoice) {
-            store.handOffVoice { handOffVoice("") }
-        } else {
-            null
-        }
-        if (handoff == null) {
-            store.closeVoiceSheet()
-        } else if (!handoff.replyPending) {
+        val handoff = store.leaveVoiceScreen(shouldHandoffVoice) { handOffVoice("") }
+        if (handoff != null && !handoff.replyPending) {
             handOffVoice(handoff.heard, handoff.finalWords)
         }
         contextPublisher.disconnect()
@@ -678,7 +691,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private suspend fun copyWindow(): Bitmap? {
         val decor = window.decorView
         if (decor.width <= 0 || decor.height <= 0) return null
-        val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
+        val bitmap = createBitmap(decor.width, decor.height)
         return suspendCancellableCoroutine { pending ->
             try {
                 PixelCopy.request(window, bitmap, { result ->
@@ -736,7 +749,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             putExtra(
                 DocumentsContract.EXTRA_INITIAL_URI,
-                Uri.parse("content://com.android.externalstorage.documents/document/primary%3APictures%2FScreenshots"),
+                "content://com.android.externalstorage.documents/document/primary%3APictures%2FScreenshots".toUri(),
             )
         }
         val launched = runCatching {
@@ -832,7 +845,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         val share = store.takeShare(SystemClock.elapsedRealtime(), AlphaCrossAppIntents.isUnlocked(this)) ?: return
         val files = share.imageUris + share.nonImageUris
         if (!share.blockedSelfCapture && files.isNotEmpty()) {
-            decodeAndAttachPickedUris(files.map { Uri.parse(it) }, share.suggestedDisplayName, visit)
+            decodeAndAttachPickedUris(files.map { it.toUri() }, share.suggestedDisplayName, visit)
         }
     }
 

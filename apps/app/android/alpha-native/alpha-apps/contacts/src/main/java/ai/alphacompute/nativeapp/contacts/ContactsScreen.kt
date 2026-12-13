@@ -698,7 +698,7 @@ internal fun ContactsDirectoryScreen(
                                 itemsIndexed(sectionContacts, key = { _, contact -> contact.id }) { index, contact ->
                                     ContactDirectoryRow(
                                         contact = contact,
-                                        rowModifier = Modifier.trackContactPlacement(
+                                        modifier = Modifier.trackContactPlacement(
                                             placements, ContactsPlacement.Row(contact.id, firstPosition + index),
                                         ) { listState.showsItem(contact.id, firstItem + index) },
                                         isPickerMode = uiState.isPickerMode,
@@ -787,7 +787,7 @@ private fun FavoritesQuickStrip(
 @Composable
 private fun ContactDirectoryRow(
     contact: ContactRecord,
-    rowModifier: Modifier,
+    modifier: Modifier,
     isPickerMode: Boolean,
     showPhoto: Boolean,
     onClick: () -> Unit,
@@ -797,7 +797,7 @@ private fun ContactDirectoryRow(
 ) {
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Row(
-            modifier = rowModifier
+            modifier = modifier
                 .weight(1f)
                 .clickable(onClickLabel = if (isPickerMode) "Pick contact" else "Open contact", onClick = onClick)
                 .heightIn(min = 64.dp)

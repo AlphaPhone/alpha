@@ -152,7 +152,7 @@ function makeInitialPhotosState() {
     viewerOcrOpen: false,
     videoPlaying: false,
     videoMuted: false,
-    videoPos: 12,
+    videoPos: 0,
     stillEdit: null, // null | { photoId, rotate, crop: "Free"|"Square"|"4:3"|"16:9", filter, replace }
     clipEdit: null, // null | { photoId, start, end, rotate, centerCrop, playing }
     albumDialog: null, // null | { mode: "new"|"rename"|"add", albumId?, nameDraft }
@@ -498,11 +498,38 @@ function renderPhotosGrid(Ph, items, isTrash) {
   ${items.length > Ph.pageLimit ? `<div class="screen-pad" style="padding-top:0.75rem">${ui.button({ label: "Show more", variant: "secondary", full: true, act: "ph-show-more", id: "photos-show-more" })}</div>` : ""}`;
 }
 
+function clipLength(item) {
+  if (item?.kind !== "video") return 0;
+  return item.length.split(":").reduce((seconds, part) => seconds * 60 + Number(part), 0);
+}
+
+function setVideoPosition(Ph, seconds) {
+  const end = clipLength(Ph.items.find(item => item.id === Ph.viewerId));
+  Ph.videoPos = Math.min(end, Math.max(0, seconds));
+  if (Ph.videoPos === end) Ph.videoPlaying = false;
+}
+
+function openMedia(Ph, id, fromCamera) {
+  if (P.nativeSuite) Ph.viewerVisit = ++mediaVisit;
+  Ph.viewerId = id;
+  Ph.viewerFromCamera = fromCamera;
+  Ph.viewerChrome = true;
+  Ph.viewerZoom = false;
+  Ph.viewerMenuOpen = false;
+  Ph.viewerInfoOpen = false;
+  Ph.viewerOcrOpen = false;
+  Ph.videoPlaying = false;
+  Ph.videoMuted = false;
+  Ph.videoPos = 0;
+  Ph.memory.detailId = null;
+}
+
 function renderPhotosViewer(S, ctx) {
   const Ph = S.photos;
   const item = Ph.items.find((i) => i.id === Ph.viewerId);
   if (!item) return "";
-  const list = visiblePhotosFor(Ph);
+  const preview = P.nativeSuite && Ph.viewerFromCamera;
+  const list = preview ? [item] : visiblePhotosFor(Ph);
   const idx = list.findIndex((i) => i.id === item.id);
   const prevItem = idx > 0 ? list[idx - 1] : null;
   const nextItem = idx >= 0 && idx < list.length - 1 ? list[idx + 1] : null;
@@ -583,7 +610,9 @@ function renderPhotosViewer(S, ctx) {
   const viewer = nativePhotosReady(Ph) && idx >= 0 && !item.trashed && Ph.viewerChrome &&
     !Ph.viewerMenuOpen && !Ph.viewerOcrOpen && !Ph.toolsOpen;
   const viewing = viewer && !Ph.viewerInfoOpen;
-  return `<div class="mw-full-overlay dark-surface" data-proto-id="photos-viewer"${viewing ? ' role="dialog" data-native-title="Photo viewer"' : ""}>
+  const mediaName = item.kind === "video" ? "Video" : "Photo";
+  const infoLabel = mediaName + " info";
+  return `<div class="mw-full-overlay dark-surface" data-proto-id="photos-viewer"${viewing ? ` role="dialog" data-native-title="${mediaName} viewer"` : ""}>
     ${Ph.viewerChrome ? `<div class="mw-viewer-bar" data-proto-id="photos-viewer-header">
       ${ui.button({
         label: Ph.viewerFromCamera ? "Back to Camera" : "Back",
@@ -591,41 +620,41 @@ function renderPhotosViewer(S, ctx) {
         size: "sm",
         icon: "chevronLeft",
         act: "ph-close-viewer",
-        attrs: ui.native(viewing && "Close photo"),
+        attrs: ui.native(viewing && "Close " + mediaName.toLowerCase()),
         id: "ph-viewer-back",
       })}
       <div style="text-align:center;flex:1;min-width:0">
         <div class="truncate" style="font-size:var(--text-sm);font-weight:var(--weight-semibold)">${esc(item.trashed ? `${item.daysLeft} days left` : item.dateStr)}</div>
       </div>
-      ${ui.iconBtn({ icon: "ellipsis", ariaLabel: "Photo actions", act: "ph-viewer-toggle-menu", id: "ph-viewer-menu-btn" })}
+      ${preview ? "" : ui.iconBtn({ icon: "ellipsis", ariaLabel: "Photo actions", act: "ph-viewer-toggle-menu", id: "ph-viewer-menu-btn" })}
     </div>` : ""}
 
     <div class="mw-viewer-stage" data-proto-id="photos-viewer-stage">
-      ${prevItem ? `<button type="button" class="mw-viewer-nav-btn prev" data-act="ph-open-viewer" data-id="${esc(prevItem.id)}" aria-label="Previous photo" data-proto-id="ph-viewer-prev"${viewing ? ` data-native-control="Previous photo" data-native-review="true" data-native-visit="${Ph.viewerVisit}"` : ""}>${icon("chevronLeft")}</button>` : ""}
+      ${prevItem ? `<button type="button" class="mw-viewer-nav-btn prev" data-act="ph-open-viewer" data-id="${esc(prevItem.id)}" aria-label="Previous item" data-proto-id="ph-viewer-prev"${viewing ? ` data-native-control="Previous item" data-native-review="true" data-native-visit="${Ph.viewerVisit}"` : ""}>${icon("chevronLeft")}</button>` : ""}
       <button type="button" class="mw-viewer-canvas" style="${Ph.viewerZoom ? "transform:scale(1.35)" : ""}" data-act="ph-viewer-tap" aria-label="Toggle viewer controls" data-proto-id="ph-viewer-canvas">
         ${renderPhotoScene(item.scene, "mw-scene")}
       </button>
-      ${nextItem ? `<button type="button" class="mw-viewer-nav-btn next" data-act="ph-open-viewer" data-id="${esc(nextItem.id)}" aria-label="Next photo" data-proto-id="ph-viewer-next"${viewing ? ` data-native-control="Next photo" data-native-review="true" data-native-visit="${Ph.viewerVisit}"` : ""}>${icon("chevronRight")}</button>` : ""}
+      ${nextItem ? `<button type="button" class="mw-viewer-nav-btn next" data-act="ph-open-viewer" data-id="${esc(nextItem.id)}" aria-label="Next item" data-proto-id="ph-viewer-next"${viewing ? ` data-native-control="Next item" data-native-review="true" data-native-visit="${Ph.viewerVisit}"` : ""}>${icon("chevronRight")}</button>` : ""}
     </div>
 
     ${item.kind === "video" && Ph.viewerChrome ? `<div style="padding:0.5rem 1rem;background:var(--mw-dark-elevated);display:flex;align-items:center;gap:0.625rem" data-proto-id="ph-video-controls">
       ${ui.iconBtn({ icon: Ph.videoPlaying ? "pause" : "play", ariaLabel: Ph.videoPlaying ? "Pause video" : "Play video", act: "ph-video-toggle-play", attrs: { ...ui.native(viewing && (Ph.videoPlaying ? "Pause" : "Play"), !Ph.videoPlaying), ...(viewing && { "data-native-visit": Ph.viewerVisit }) }, id: "ph-vid-play" })}
-      <input type="range" class="mw-range" min="0" max="34" value="${Ph.videoPos}" data-input="ph-video-seek" data-proto-id="ph-vid-scrubber" aria-label="Video position" />
+      <input type="range" class="mw-range" min="0" max="${clipLength(item)}" step="0.1" value="${Ph.videoPos}" data-input="ph-video-seek" data-proto-id="ph-vid-scrubber" aria-label="Video position"${viewing && !Ph.videoPlaying ? ' data-native-control="Video position"' : ""} />
       <span class="tabular" style="font-size:var(--text-xs)">${ui.fmtTime(Ph.videoPos)} / ${esc(item.length || "0:34")}</span>
       ${ui.iconBtn({ icon: Ph.videoMuted ? "volumeX" : "volume", ariaLabel: Ph.videoMuted ? "Unmute" : "Mute", act: "ph-video-toggle-mute", attrs: { ...ui.native(viewing && (Ph.videoMuted ? "Unmute" : "Mute"), Ph.videoMuted), ...(viewing && { "data-native-visit": Ph.viewerVisit }) }, id: "ph-vid-mute" })}
     </div>` : ""}
 
-    ${Ph.viewerChrome ? `<div class="mw-viewer-bottom" data-proto-id="photos-viewer-bottom">
+    ${Ph.viewerChrome && !preview ? `<div class="mw-viewer-bottom" data-proto-id="photos-viewer-bottom">
       ${item.trashed
         ? `${ui.button({ label: "Recover", variant: "primary", size: "sm", icon: "undo", act: "ph-viewer-recover", id: "ph-viewer-recover" })}
            ${ui.button({ label: "Delete forever", variant: "destructive", size: "sm", icon: "trash", act: "ph-viewer-delete-forever", id: "ph-viewer-del-forever" })}`
         : `<button type="button" class="mw-selection-tool" style="color:var(--mw-dark-fg)" data-act="ph-viewer-fav" data-proto-id="ph-viewer-fav">${heartIcon(item.favorite, "ico-sm")}<span>${item.favorite ? "Favorited" : "Favorite"}</span></button>
            <button type="button" class="mw-selection-tool" style="color:var(--mw-dark-fg)" data-act="ph-viewer-edit" data-proto-id="ph-viewer-edit">${icon("sliders", "ico-sm")}<span>${item.kind === "video" ? "Edit video" : "Edit photo"}</span></button>
            <button type="button" class="mw-selection-tool" style="color:var(--mw-dark-fg)" data-act="ph-viewer-zoom" data-proto-id="ph-viewer-zoom">${icon(Ph.viewerZoom ? "minimize" : "maximize", "ico-sm")}<span>${Ph.viewerZoom ? "1×" : "Zoom"}</span></button>
-           <button type="button" class="mw-selection-tool" style="color:var(--mw-dark-fg)" data-act="ph-viewer-info" data-proto-id="ph-viewer-info"${viewing ? ' data-native-control="Photo info"' : ""}>${icon("info", "ico-sm")}<span>${item.kind === "video" ? "Video info" : "Photo info"}</span></button>`}
+           <button type="button" class="mw-selection-tool" style="color:var(--mw-dark-fg)" data-act="ph-viewer-info" data-proto-id="ph-viewer-info"${viewing ? ` data-native-control="${infoLabel}"` : ""}>${icon("info", "ico-sm")}<span>${infoLabel}</span></button>`}
     </div>` : ""}
 
-    ${Ph.viewerMenuOpen ? `<div class="mw-popover-backdrop" data-act="ph-viewer-toggle-menu" data-proto-id="ph-viewer-menu-backdrop">
+    ${Ph.viewerMenuOpen && !preview ? `<div class="mw-popover-backdrop" data-act="ph-viewer-toggle-menu" data-proto-id="ph-viewer-menu-backdrop">
       <div class="mw-menu-panel" role="menu" aria-label="Photo actions" data-stop="1" data-proto-id="ph-viewer-menu">
         <button type="button" class="mw-menu-item" data-act="ph-viewer-ask" data-proto-id="ph-vm-ask">${icon("sparkles", "ico-sm")} Ask Alpha</button>
         <button type="button" class="mw-menu-item" data-act="ph-viewer-add-album" data-proto-id="ph-vm-album">${icon("folderPlus", "ico-sm")} Add to album</button>
@@ -637,12 +666,12 @@ function renderPhotosViewer(S, ctx) {
       </div>
     </div>` : ""}
 
-    ${Ph.viewerInfoOpen ? ui.sheet({
+    ${Ph.viewerInfoOpen && !preview ? ui.sheet({
       id: "photos-info-sheet",
-      title: item.kind === "video" ? "Video info" : "Photo info",
+      title: infoLabel,
       description: item.title,
       closeAct: "ph-viewer-info",
-      closeAttrs: { ...ui.native(viewer && "Close info"), ...(viewer && { "data-native-title": "Photo info" }) },
+      closeAttrs: { ...ui.native(viewer && "Close " + infoLabel.toLowerCase()), ...(viewer && { "data-native-title": infoLabel }) },
       scrimAct: "ph-viewer-info",
       aboveDock: false,
       body: `${ui.listGroup({
@@ -670,6 +699,11 @@ function renderPhotosViewer(S, ctx) {
 
 function renderPhotos(S, ctx) {
   const Ph = S.photos;
+  if (P.nativeSuite && Ph.viewerFromCamera && Ph.viewerId) {
+    return `<div class="view-layer" data-alpha-view="Photos" data-proto-id="view-photos" data-screen-withheld>
+      ${renderPhotosViewer(S, ctx)}
+    </div>`;
+  }
   const isTrash = Ph.activeAlbumId === "trash";
   const currentItems = visiblePhotosFor(Ph);
   const gallery = nativePhotosReady(Ph) && !Ph.viewerId;
@@ -1816,7 +1850,7 @@ P.registerDomain("camera-photos-files", {
       dirty = true;
     }
     if (S.photos && S.photos.videoPlaying && S.photos.viewerId) {
-      S.photos.videoPos = (S.photos.videoPos + 1) % 35;
+      setVideoPosition(S.photos, S.photos.videoPos + 1);
       dirty = true;
     }
     if (S.files && S.files.preview && S.files.preview.mediaPlaying) {
@@ -1963,7 +1997,7 @@ P.registerDomain("camera-photos-files", {
     "ph-search": (S, el) => { if (S.photos.searchOpen) S.photos.search = el.value; },
     "ph-mem-search": (S, el) => { S.photos.memory.query = el.value; },
     "ph-album-name-input": (S, el) => { if (S.photos.albumDialog) S.photos.albumDialog.nameDraft = el.value; },
-    "ph-video-seek": (S, el) => { S.photos.videoPos = Number(el.value) || 0; },
+    "ph-video-seek": (S, el) => { setVideoPosition(S.photos, Number(el.value) || 0); },
     "ph-clip-start": (S, el) => { if (S.photos.clipEdit) S.photos.clipEdit.start = Math.min(Number(el.value) || 0, S.photos.clipEdit.end - 2); },
     "ph-clip-end": (S, el) => { if (S.photos.clipEdit) S.photos.clipEdit.end = Math.max(Number(el.value) || 4, S.photos.clipEdit.start + 2); },
     "fl-filter-text": (S, el) => {
@@ -2067,9 +2101,7 @@ P.registerDomain("camera-photos-files", {
     },
     "cam-open-last": (S, _el, ctx) => {
       if (!S.camera.lastCaptureId) return;
-      S.photos.viewerId = S.camera.lastCaptureId;
-      S.photos.viewerFromCamera = true;
-      S.photos.viewerChrome = true;
+      openMedia(S.photos, S.camera.lastCaptureId, true);
       ctx.navTo("Photos");
     },
     "cam-grant": (S) => { S.camera.status = "ready"; },
@@ -2281,16 +2313,7 @@ P.registerDomain("camera-photos-files", {
         onConfirm: () => { ctx.showToast("Approved agent photo cleanup"); },
       });
     },
-    "ph-open-viewer": (S, el) => {
-      if (P.nativeSuite) S.photos.viewerVisit = ++mediaVisit;
-      S.photos.viewerId = el.dataset.id;
-      S.photos.viewerChrome = true;
-      S.photos.viewerZoom = false;
-      S.photos.viewerMenuOpen = false;
-      S.photos.viewerInfoOpen = false;
-      S.photos.videoPlaying = false;
-      S.photos.memory.detailId = null;
-    },
+    "ph-open-viewer": (S, el) => openMedia(S.photos, el.dataset.id, false),
     "ph-close-viewer": (S, _el, ctx) => {
       const fromCam = S.photos.viewerFromCamera;
       S.photos.viewerId = null;
@@ -2365,7 +2388,13 @@ P.registerDomain("camera-photos-files", {
         },
       });
     },
-    "ph-video-toggle-play": (S) => { S.photos.videoPlaying = !S.photos.videoPlaying; },
+    "ph-video-toggle-play": (S) => {
+      const Ph = S.photos;
+      const end = clipLength(Ph.items.find(item => item.id === Ph.viewerId));
+      if (!end) return;
+      if (Ph.videoPos === end) Ph.videoPos = 0;
+      Ph.videoPlaying = !Ph.videoPlaying;
+    },
     "ph-video-toggle-mute": (S) => { S.photos.videoMuted = !S.photos.videoMuted; },
     "ph-still-cancel": (S) => { S.photos.stillEdit = null; },
     "ph-still-rotate": (S) => { if (S.photos.stillEdit) S.photos.stillEdit.rotate = (S.photos.stillEdit.rotate + 90) % 360; },

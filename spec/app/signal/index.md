@@ -28,6 +28,12 @@ pure def signalShowsChats(stage: str): bool = stage == "Authenticated"
 pure def lawSignalChatsNeedTheLink(stage: str): bool = signalShowsChats(stage) implies stage == "Authenticated"
 ```
 
+In standalone Signal, a screen reader's **Show message actions** opens the
+same menu as a long press on that message. A regular tap leaves the menu
+closed. Deleted messages offer neither action. In a chat search, tapping a
+match or choosing **Return to conversation** leaves the search. Only a
+long press on a match with text offers **Copy message**.
+
 ### The split composer requires message text even when sending attachments
 
 The native composer asks for a caption before sending an attachment.
@@ -91,6 +97,42 @@ open chat again only when a newer message arrived.
 ```quint
 pure def signalChatBehind(listed: int, shown: int): bool = listed > shown
 pure def lawSignalReadsAgainOnlyForNewer(listed: int, shown: int): bool = signalChatBehind(listed, shown) implies listed > shown
+```
+
+### Marking through the displayed message leaves later arrivals unread
+
+**Mark listed chats read** acts on the unread, accepted chats in the
+current list. For each, use the positive message ID from that chat's
+displayed preview. Leave a chat without such a preview alone and tell
+the owner if any marks could not be made. After an account change,
+skip queued marks and discard the old result.
+
+The Android bridge marks incoming messages through the requested
+timestamp, inclusive. It accepts a positive timestamp or a list preview
+for that same chat. A missing, invalid or mismatched cutoff changes
+nothing. The reply identifies the chat and cutoff and counts both the messages
+newly marked and the unread messages left by that same update. Repeating
+a request without new arrivals marks nothing more. Sending a read
+receipt to the other person remains subject to the owner's privacy choice.
+
+```quint
+pure def signalMayMarkListed(sameChat: bool, message: int): bool =
+  sameChat and message > 0
+
+pure def lawSignalMarkNeedsMatchingPreview(sameChat: bool, message: int): bool =
+  (not(sameChat) or message <= 0) implies not(signalMayMarkListed(sameChat, message))
+
+pure def signalStillUnread(unread: bool, received: int, through: int): bool =
+  unread and (through <= 0 or received > through)
+
+pure def lawSignalReadKeepsLaterMessages(unread: bool, received: int, through: int): bool =
+  (through <= 0 or received > through) implies (signalStillUnread(unread, received, through) == unread)
+
+pure def lawSignalReadClearsThroughOnce(unread: bool, received: int, through: int): bool = {
+  val left = signalStillUnread(unread, received, through)
+  ((through > 0 and received <= through) implies not(left)) and
+    (signalStillUnread(left, received, through) == left)
+}
 ```
 
 ### A search goes to the agent once typing pauses, and clearing it shows the chats at once

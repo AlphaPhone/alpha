@@ -1,6 +1,10 @@
 // spec/app/inbox/notices.md, "Story: Open my message from a notice"
 package ai.alphacompute.nativeapp.inbox
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 internal data class InboxNotice(
@@ -33,5 +37,45 @@ internal data class InboxNotice(
                 result.opt("question") as? Boolean ?: return null,
             )
         }
+    }
+}
+
+// spec/app/inbox/notices.md, "Story: Open my message from a notice"
+internal class InboxNoticeOpening(
+    private val scope: CoroutineScope,
+    val receipt: String,
+    val reader: Long,
+    private val finished: (InboxNoticeOpening, Boolean) -> Unit,
+) {
+    private var closed = false
+    private var work: Job? = null
+    private val deadline = scope.launch {
+        delay(30_000L)
+        cancelOpening(unavailable = true)
+    }
+
+    fun start(open: suspend () -> Unit) {
+        if (closed || work != null) return
+        work = scope.launch {
+            try {
+                open()
+            } finally {
+                finish(false)
+            }
+        }
+    }
+
+    fun reject() = finish(true)
+
+    fun cancelOpening(unavailable: Boolean = false) {
+        finish(unavailable)
+        work?.cancel()
+    }
+
+    private fun finish(unavailable: Boolean) {
+        if (closed) return
+        closed = true
+        deadline.cancel()
+        finished(this, unavailable)
     }
 }

@@ -104,6 +104,7 @@ data class AssistantUiState(
     val noticePage: AssistantNoticePage? = null,
     internal val editorVisit: Long = 0,
     internal val recoveredBlank: Boolean = false,
+    internal val unclaimedVoiceDraft: Boolean = false,
 ) {
     internal val failedTurn: AssistantTurn?
         get() = failedTurnId?.let { id -> activeThread?.turns?.lastOrNull()?.takeIf { it.id == id && it.author == TurnAuthor.USER } }
@@ -176,6 +177,9 @@ data class AssistantUiState(
             composerText.isNotBlank() || attachedScreenshots.isNotEmpty() -> ComposerRightAction.SEND
             else -> ComposerRightAction.MIC
         }
+
+    internal val canOpenAttachments: Boolean
+        get() = !isSending && attachmentRead == null && remainingAttachmentSlots > 0
 
     val remainingAttachmentSlots: Int
         get() = (AssistantScreenshotCodec.MAX_ATTACHMENTS - attachedScreenshots.size).coerceAtLeast(0)
@@ -366,6 +370,7 @@ class AssistantStore(
     }
 
     private var playback: Playback = Playback.Idle
+    internal val playbackVisit: Any get() = playback
 
     private fun selectedThreadId(loaded: List<AssistantThread>): String {
         val selected = persistence.selectedThreadId
@@ -397,7 +402,7 @@ class AssistantStore(
     }
 
     private fun plainDraft(previous: AssistantUiState): PlainDraft? {
-        if (previous.composerText.isBlank() || previous.recalledTurnId != null ||
+        if (previous.composerText.isBlank() || previous.unclaimedVoiceDraft || previous.recalledTurnId != null ||
             !previous.copy(composerText = "").canStartEmptyThread
         ) return null
         return PlainDraft(
@@ -434,6 +439,7 @@ class AssistantStore(
         }
         discardShare()
         retireReadReply()
+        transport.retireChatTurn()
         activeSession = session
         activeSend = null
         handedOffReply = null
@@ -471,7 +477,7 @@ class AssistantStore(
 
     fun updateComposer(text: String) {
         retireWaitingDraft()
-        _uiState.update { it.copy(composerText = text, recalledTurnId = null, selectedTurnId = null) }
+        _uiState.update { it.copy(composerText = text, unclaimedVoiceDraft = false, recalledTurnId = null, selectedTurnId = null) }
     }
 
     // spec/app/assistant/composer.md, "Text another area hands to Ask Alpha goes only into an empty composer, as a draft the owner sends"
@@ -684,6 +690,7 @@ class AssistantStore(
         persistence.replaceThreadTurns(newThreadId, forkedTurns)
         retireReadReply()
         persistence.selectedThreadId = newThreadId
+        transport.retireChatTurn()
         _uiState.update { state ->
             state.copy(
                 threads = listOf(forkedThread) + state.threads,
@@ -794,6 +801,7 @@ class AssistantStore(
         }
         if (!current()) return false
         retireReadReply()
+        if (expected.activeThreadId != thread.id) transport.retireChatTurn()
         if (insertAt != null) epochClock = insertAt
         _uiState.value = expected.copy(
             threads = if (matches.isEmpty()) listOf(thread) + expected.threads else expected.threads,
@@ -809,6 +817,7 @@ class AssistantStore(
         if (_uiState.value.canChangeThread && _uiState.value.threads.any { it.id == threadId }) {
             if (threadId != _uiState.value.activeThreadId) retireReadReply()
             persistence.selectedThreadId = threadId
+            if (_uiState.value.activeThreadId != threadId) transport.retireChatTurn()
             stopReadAloud()
             _uiState.update {
                 it.copy(
@@ -846,6 +855,7 @@ class AssistantStore(
         )
         persistence.saveThreadHeader(fresh, epochClock)
         persistence.selectedThreadId = newId
+        transport.retireChatTurn()
         _uiState.update { state ->
             state.copy(
                 threads = listOf(fresh) + state.threads,
@@ -956,10 +966,21 @@ class AssistantStore(
             }
         }
         if (!before.current()) return false
+        captureAttempt++
         voiceAutoSubmitCallback = null
         voiceBridge.endCapture()
         if (before.voicePhase == VoiceUiPhase.SPEAKING) stopSpeech()
         return true
+    }
+
+    // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+    internal fun leaveVoiceScreen(allowHandoff: Boolean, onReplySpoken: () -> Unit): AssistantVoiceHandoff? {
+        if (!_uiState.value.isVoiceSheetOpen && activeSession === transport.ownerSession.value &&
+            voiceBridge.hasMicPermission()
+        ) return null
+        if (allowHandoff) handOffVoice(onReplySpoken)?.let { return it }
+        closeVoiceSheet()
+        return null
     }
 
     /**
@@ -968,21 +989,37 @@ class AssistantStore(
      */
     fun handOffVoice(onReplySpoken: () -> Unit): AssistantVoiceHandoff? {
         val state = _uiState.value
-        if (!state.isVoiceSheetOpen || state.isVoiceMicMuted || !voiceAllowed()) return null
+        if (!state.isVoiceSheetOpen || state.isVoiceMicMuted || !voiceAllowed() || !voiceBridge.hasMicPermission()) return null
         val replyPending = state.isSending || state.voicePhase == VoiceUiPhase.SPEAKING
-        if (!replyPending && state.voiceMode != VoiceCaptureMode.LISTENING_SPEECH_API) return null
+        val queued = state.voiceMode == VoiceCaptureMode.PREPARING && voiceBridge.hasPendingCapture
+        if (!replyPending && !queued && state.voiceMode != VoiceCaptureMode.LISTENING_SPEECH_API) return null
+        val waiting = state.copy(voiceInput = null, voicePhase = VoiceUiPhase.IDLE, voiceRmsLevel = 0f, isVoiceMicMuted = false)
+        if (currentScreenState() !== state || !_uiState.compareAndSet(state, waiting)) return null
         handedOffReply = if (replyPending) onReplySpoken else null
         if (!replyPending) voiceAutoSubmitCallback = null
-        _uiState.update {
-            it.copy(voiceInput = null, voicePhase = VoiceUiPhase.IDLE, voiceRmsLevel = 0f, isVoiceMicMuted = false)
-        }
+        val session = activeSession
+        val attempt = ++captureAttempt
+        val heard = state.voiceTranscript.trim()
         val finalWords = if (replyPending) {
             voiceBridge.endCapture()
             null
         } else {
-            voiceBridge.finishForHandoff()
+            // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+            voiceBridge.finishForHandoff { recognized ->
+                if (captureAttempt != attempt) return@finishForHandoff
+                captureAttempt++
+                val words = recognized?.trim()?.takeIf { it.isNotEmpty() } ?: heard
+                if (words.isEmpty() || session == null || session !== activeSession ||
+                    !waiting.canStartEmptyThread || waiting.isAttachSheetOpen ||
+                    !voiceAllowed() || !voiceBridge.hasMicPermission() || currentScreenState() !== waiting
+                ) return@finishForHandoff
+                _uiState.compareAndSet(
+                    waiting,
+                    waiting.copy(composerText = words, unclaimedVoiceDraft = true, recoveredBlank = waiting.threads.isEmpty()),
+                )
+            }
         }
-        return AssistantVoiceHandoff(state.voiceInput?.transcript.orEmpty().trim(), replyPending, finalWords)
+        return AssistantVoiceHandoff(heard, replyPending, finalWords)
     }
 
     /** The owner came back before a handed-off reply was spoken: it is still spoken here, and nothing is handed over. */
@@ -998,7 +1035,6 @@ class AssistantStore(
     }
 
     internal fun retireVoice() {
-        captureAttempt++
         handedOffReply = null
         closeVoiceSheet()
         _uiState.update { it.copy(voiceVisit = it.voiceVisit + 1, readingAloudTurnId = null) }
@@ -1048,6 +1084,7 @@ class AssistantStore(
 
     fun cancelSending() {
         if (!_uiState.value.isSending) return
+        transport.retireChatTurn()
         activeSend = null
         handedOffReply = null
         _uiState.update { state ->
@@ -1116,6 +1153,7 @@ class AssistantStore(
         }
 
         stopReadAloud()
+        captureAttempt++
         voiceBridge.endCapture()
         val existingThread = currentState.activeThread
         val editIndex = editingTurn?.let { edit -> currentState.visibleTurns.indexOfFirst { it.id == edit.id } } ?: -1
@@ -1135,6 +1173,7 @@ class AssistantStore(
             )
             persistence.saveThreadHeader(created, epochClock)
             persistence.selectedThreadId = createdId
+            transport.retireChatTurn()
             _uiState.update { state ->
                 state.copy(
                     threads = listOf(created) + state.threads,
@@ -1207,6 +1246,7 @@ class AssistantStore(
             state.copy(
                 threads = updatedThreads,
                 composerText = if (explicitPrompt == null) "" else state.composerText,
+                unclaimedVoiceDraft = explicitPrompt != null && state.unclaimedVoiceDraft,
                 attachedScreenshots = if (explicitPrompt == null) {
                     emptyList()
                 } else {
@@ -1430,6 +1470,10 @@ class AssistantStore(
             onPartial = { markListening(it) },
             onFinal = received@{ finalText ->
                 if (!admitted()) return@received
+                if (!voiceBridge.hasMicPermission()) {
+                    retireVoice()
+                    return@received
+                }
                 val accepted = changeRecognizingInput(
                     visit,
                     { it.copy(mode = VoiceCaptureMode.IDLE, transcript = finalText) },
@@ -1509,6 +1553,7 @@ class AssistantStore(
     }
 
     fun release() {
+        transport.retireChatTurn()
         released = true
         activeSend = null
         retireWaitingDraft()

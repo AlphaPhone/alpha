@@ -163,7 +163,11 @@ class DriveTest {
 
     @Test fun entryDistinguishesMissingCoreFromMissingReadAccessAndKeepsUnconfirmedChangesVisible() {
         assertEquals(DriveAccessPrompt("Connecting to Alpha…", true), driveAccessPrompt(null, true))
-        assertEquals(DriveAccessPrompt("Couldn’t reach Alpha.", false, "Try again", true), driveAccessPrompt(null, false))
+        val noSession = requireNotNull(driveAccessPrompt(null, false))
+        assertEquals("Account settings", noSession.action)
+        assertFalse(noSession.loading)
+        assertFalse(noSession.retryOnly)
+        assertEquals("Try again", driveAccessPrompt(DriveState(retryAccounts = true), false)?.action)
         assertEquals(DriveAccessPrompt("Checking Drive access…", true), driveAccessPrompt(DriveState(busy = true), false))
         val failure = "Change unconfirmed. Refresh and check Drive before trying again."
         assertEquals(DriveAccessPrompt(failure, false), driveAccessPrompt(DriveState(message = failure), false))

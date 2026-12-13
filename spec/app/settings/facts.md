@@ -547,11 +547,14 @@ pure def sometimesVaultEntriesAreListed(s: Facts): bool = s.vault.phase == Vault
 
 The native vault reveals inside Android and copies directly to Android's
 clipboard. The separate Settings app marks the copy sensitive, withholds
-the entry name and reports success only after the clipboard accepts the
-write. After 45 seconds it tries to clear its own copy. It checks the
-unique label again when the window regains focus if Android denied
-access. A newer copy is left alone. If Settings exits before cleanup,
-expiry depends on Android. Alpha receives only the outcome. A
+the entry name and reports success only when Android returns the new
+copy's unique label. It never reads the password back from the clipboard.
+A refused write leaves the earlier copy's expiry in place. If the label
+cannot be read, either copy may still be present. Settings checks the
+label before clearing and keeps each possible copy's original 45-second
+deadline. It checks again on regaining focus if Android denied access.
+A newer copy is left alone. If Settings exits before cleanup, expiry
+depends on Android. Alpha receives only the outcome. A
 delete sends the exact revision after a separate confirmation. Closing or
 locking the vault dismisses that confirmation.
 

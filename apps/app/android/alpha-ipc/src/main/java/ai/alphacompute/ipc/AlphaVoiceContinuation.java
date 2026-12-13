@@ -38,7 +38,7 @@ public final class AlphaVoiceContinuation {
         if (source != null) source.send(DECLINE, null);
     }
 
-    private static void cancel(ResultReceiver source) {
+    public static void abort(ResultReceiver source) {
         if (source != null) source.send(ABORT, null);
     }
 
@@ -132,7 +132,11 @@ public final class AlphaVoiceContinuation {
 
         @SuppressWarnings("deprecation")
         @Override protected void onReceiveResult(int code, Bundle data) {
-            if (code == ABORT || code == DECLINE && recipient == null) {
+            if (code == ABORT) {
+                discard();
+                return;
+            }
+            if (code == DECLINE && recipient == null) {
                 close();
                 return;
             }
@@ -140,7 +144,7 @@ public final class AlphaVoiceContinuation {
             Object callback = data.get(CALLBACK);
             if (!(callback instanceof ResultReceiver receiver)) return;
             if (recipient != null || !current()) {
-                cancel(receiver);
+                abort(receiver);
                 return;
             }
             unclaimed = null;
@@ -164,6 +168,12 @@ public final class AlphaVoiceContinuation {
             receiver.send(FINAL, bundle);
         }
 
+        // spec/app/voice/index.md, "The floating pill respects the sheet's draft and the active reading"
+        public void discard() {
+            unclaimed = null;
+            close();
+        }
+
         @Override public void close() {
             if (!retire()) return;
             Consumer<String> restore = unclaimed;
@@ -171,7 +181,7 @@ public final class AlphaVoiceContinuation {
             String words = finalText;
             finalText = null;
             releaseRecognizer();
-            cancel(recipient);
+            abort(recipient);
             recipient = null;
             if (restore != null) restore.accept(words);
         }
@@ -208,7 +218,7 @@ public final class AlphaVoiceContinuation {
         }
 
         @Override void expired() {
-            cancel(source);
+            abort(source);
             finish(null);
         }
 

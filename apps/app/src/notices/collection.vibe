@@ -65,7 +65,7 @@ export interface ShadeShelfService {
   setSourceRows(rows: ReadonlyArray<ShadeRow>): void
   setOwnRows(rows: ReadonlyArray<OwnShadeRow>): void
   setPendingActionRow(row: ShadeRow | undefined): void
-  setPendingOwnDismiss(id: number | undefined): void
+  setPendingOwnDismiss(id: number | undefined): boolean
   reset(): void
   performListing(ticket: number): { readonly ok: boolean; readonly rows: number; readonly secret: boolean; readonly at: number }!!
   performOpen(ticket: number): void!!
@@ -113,8 +113,10 @@ const shadeShelf = Layer.sync(ShadeShelf, () => {
     setPendingActionRow(row: ShadeRow | undefined): void {
       pendingRow = row
     },
-    setPendingOwnDismiss(id: number | undefined): void {
+    setPendingOwnDismiss(id: number | undefined): boolean {
+      if (id !== undefined && (pendingOwnId !== undefined || !ownRows.some((row) => row.id === id))) return false
       pendingOwnId = id
+      return true
     },
     reset(): void {
       sourceRows = []
@@ -179,7 +181,7 @@ const shadeShelf = Layer.sync(ShadeShelf, () => {
       try ignore((try SystemSettings).open("NotificationAccess", ""))
     },
     performDismissOwn: () => effect {
-      const targetId = pendingOwnId ?? ownRows[0]?.id
+      const targetId = pendingOwnId
       pendingOwnId = undefined
       if (targetId === undefined) return
       ownRows = ownRows.filter((row) => row.id !== targetId)
@@ -357,8 +359,11 @@ export effect function clearShadeHistory(by: Sender<"Owner"> = From.owner): bool
 export effect function dismissOwnRow(id: number, by: Sender<"Owner"> = From.owner): boolean!!(Collection.Machine | ShadeShelf) {
   const machine = try Collection.Machine
   if (!Collection.canDismissOwn(try machine.get(), by)) return false
-  ;(try ShadeShelf).setPendingOwnDismiss(id)
-  return try contained(machine.send({ type: "dismissOwn" }, by), "dismissing own notice")
+  const shelf = try ShadeShelf
+  if (!shelf.setPendingOwnDismiss(id)) return false
+  const sent = try contained(machine.send({ type: "dismissOwn" }, by), "dismissing own notice")
+  if (!sent) shelf.setPendingOwnDismiss(undefined)
+  return sent
 }
 
 // spec/app/notices/index.md, "Story: Ask Alpha about a notice"
