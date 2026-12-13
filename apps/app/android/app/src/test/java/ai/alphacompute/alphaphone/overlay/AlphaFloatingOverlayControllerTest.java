@@ -2316,6 +2316,18 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNull(paused.measured(AlphaNativeScreen.Operation.parse(seek.put("value", "1.23"))));
         assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(position), 7));
         assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(play, position, nativeAction("photos", "photos-viewer", "button", "Pause")), 7));
+        var video = "photos-video-viewer";
+        var closeVideo = nativeAction("photos", video, "button", "Close video");
+        var clip = AlphaNativeScreen.Offer.parse(photos, List.of(closeVideo,
+            nativeAction("photos", video, "button", "Play"), nativeAction("photos", video, "field", "Video position")), 8);
+        assertNotNull(clip);
+        assertTrue(clip.summary().startsWith("Video viewer"));
+        assertNull(clip.measured(AlphaNativeScreen.Operation.parse(seek.put("value", "1.23"))));
+        assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(closeVideo, nativeAction("photos", video, "button", "Photo info")), 8));
+        assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(closeVideo, nativeAction("photos", video, "button", "Share")), 8));
+        var info = AlphaNativeScreen.Offer.parse(photos, List.of(nativeAction("photos", "photos-video-info", "button", "Close video info")), 8);
+        assertNotNull(info);
+        assertTrue(info.summary().startsWith("Video info"));
         position.getExtras().putString("value", "1.2");
         assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(play, position), 8));
     }

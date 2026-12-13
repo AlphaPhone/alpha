@@ -1122,7 +1122,7 @@ function readFolders(prompt: string, ready: Matches) {
 }
 
 const pausedTestClip = (elapsed?: string): Matches => ({ has, labels }) => has("AlphaSeekLab5594.mp4")
-  && has("Play") && !has("Pause") && has("Close photo") && has("Video position") && has("0:12")
+  && has("Play") && !has("Pause") && has("Close video") && has("Video position") && has("0:12")
   && labels.filter((label) => /^0:\d\d$/u.test(label)).length === 2 && (elapsed === undefined || has(elapsed));
 const contactLabels = ["Name", "Phone", "Second phone (optional)", "Email", "Company", "Job title", "Address", "Notes"] as const;
 
@@ -2012,11 +2012,11 @@ export const liveJourneys: readonly LiveJourney[] = [
     criterion: "Ask Alpha names the controls without the filename, seeks the same paused clip twice and closes the viewer",
     steps: [
       { prompt: "What controls are visible", after: pausedTestClip(),
-        reply: /^Photo viewer\s+Visible controls include (?=.*Video position)(?=.*Play)(?![\s\S]*(?:AlphaSeekLab|0:\d\d|content:\/\/|Pause))/iu },
+        reply: /^Video viewer\s+Visible controls include (?=.*Close video)(?=.*Video position)(?=.*Play)(?![\s\S]*(?:AlphaSeekLab|0:\d\d|content:\/\/|Pause))/iu },
       { prompt: "Fill Video position with 8.2", after: pausedTestClip("0:08"), reply: /^Done\.$/u },
       { prompt: "Fill Video position with 1.2", after: pausedTestClip("0:01"), reply: /^Done\.$/u },
-      { prompt: "Press Close photo", reply: /^Done\.$/u,
-        after: ({ has }) => has("Library") && has("AlphaSeekLab5594.mp4") && !has("Video position") && !has("Close photo") },
+      { prompt: "Press Close video", reply: /^Done\.$/u,
+        after: ({ has }) => has("Library") && has("AlphaSeekLab5594.mp4") && !has("Video position") && !has("Close video") },
     ],
   },
   {

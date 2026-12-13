@@ -218,6 +218,8 @@ final class AlphaNativeScreen {
     private static final Set<Control> PHOTOS_SEARCH = Set.of(new Control("field", "Search photos and albums"), CLEAR_SEARCH,
         new Control("button", "Photos tools"));
     private static final Set<Control> PHOTOS_TABS = withButtons(PHOTOS_SEARCH, "Library", "Albums", "Videos");
+    private static final String PHOTOS_VIDEO_VIEWER = "photos-video-viewer";
+    private static final String PHOTOS_VIDEO_INFO = "photos-video-info";
     private static final Control VIDEO_POSITION = new Control("field", "Video position");
     private static final Pattern PHOTOS_ALBUM_POSITION = Pattern.compile("Open album in position " + ROW_ORDINAL);
     private static final Pattern PHOTOS_ITEM_POSITION = Pattern.compile("Open item in position " + ROW_ORDINAL);
@@ -554,9 +556,12 @@ final class AlphaNativeScreen {
             "photos-all", PHOTOS_TABS, "photos-videos", PHOTOS_TABS, "photos-albums", PHOTOS_TABS,
             "photos-album", withButtons(PHOTOS_SEARCH, "Back to albums"),
             "photos-tools", withButtons(Set.of(), "Search", "Hide search"),
-            "photos-viewer", withButtons(Set.of(VIDEO_POSITION), "Close photo", "Previous photo", "Next photo", "Photo info", "Info",
+            "photos-viewer", withButtons(Set.of(VIDEO_POSITION), "Close photo", "Previous photo", "Next photo", "Previous item", "Next item", "Photo info", "Info",
                 "Play", "Pause", "Mute", "Unmute"),
-            "photos-info", Set.of(new Control("button", "Close info")))),
+            "photos-info", withButtons(Set.of(), "Close info", "Close photo info"),
+            PHOTOS_VIDEO_VIEWER, withButtons(Set.of(VIDEO_POSITION), "Close video", "Previous item", "Next item", "Video info", "Info",
+                "Play", "Pause", "Mute", "Unmute"),
+            PHOTOS_VIDEO_INFO, Set.of(new Control("button", "Close video info")))),
         new App(NATIVE_SLACK, "Slack", Map.of(
             "slack-channels", withButtons(Set.of(new Control("field", "Search Slack"), CLEAR_SEARCH),
                 "New message", "More Slack options", "All", "Unread", "Mentions", "Channels", "Direct"),
@@ -714,7 +719,7 @@ final class AlphaNativeScreen {
         }
         if (NATIVE_PHOTOS.equals(app.activity())) {
             return PHOTOS_ITEM_POSITION.matcher(control.label()).matches()
-                || ("photos-viewer".equals(layer) && Set.of("Previous photo", "Next photo", "Play", "Unmute").contains(control.label()));
+                || Set.of("Previous photo", "Next photo", "Previous item", "Next item", "Play", "Unmute").contains(control.label());
         }
         if (NATIVE_SLACK.equals(app.activity())) return SLACK_MESSAGE.equals(control);
         if (NATIVE_INBOX.equals(app.activity())) {
@@ -813,7 +818,7 @@ final class AlphaNativeScreen {
 
         Map.Entry<Control, OfferedAction> measured(Operation operation) {
             String value = operation.value();
-            if (VIDEO_POSITION.equals(operation.control()) && "photos-viewer".equals(layer)
+            if (VIDEO_POSITION.equals(operation.control()) && ("photos-viewer".equals(layer) || PHOTOS_VIDEO_VIEWER.equals(layer))
                 && !ThinNotesObservation.isClipSeconds(value)) return null;
             if (value != null && (NATIVE_NOTES_FOLDER.equals(layer) || FILES_FOLDER_DRAFT.equals(layer))) {
                 if (value.length() > (NATIVE_NOTES_FOLDER.equals(layer) ? NOTES_FOLDER_INPUT_LIMIT : 255)
@@ -1083,6 +1088,8 @@ final class AlphaNativeScreen {
                 case "photos-tools" -> "Photos tools";
                 case "photos-viewer" -> "Photo viewer";
                 case "photos-info" -> "Photo info";
+                case PHOTOS_VIDEO_VIEWER -> "Video viewer";
+                case PHOTOS_VIDEO_INFO -> "Video info";
                 case "slack-channels" -> "Slack conversations";
                 case "slack-menu" -> "Slack options";
                 case "slack-new-dm" -> "New direct message";
