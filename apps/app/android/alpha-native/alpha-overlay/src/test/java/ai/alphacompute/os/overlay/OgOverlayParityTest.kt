@@ -15,6 +15,7 @@ import ai.alphacompute.os.overlay.ui.components.AlphaLucideIcons
 import ai.alphacompute.os.overlay.ui.components.AlphaOverlayMotion
 import ai.alphacompute.os.overlay.ui.components.ChatDragSample
 import ai.alphacompute.os.overlay.ui.components.ChatSheetDragPhysics
+import ai.alphacompute.os.overlay.ui.components.ChatSheetPosition
 import ai.alphacompute.os.overlay.ui.components.ChatSheetRelease
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -26,6 +27,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OgOverlayParityTest {
+
+    // spec/app/assistant/dock.md, "While the keyboard covers the composer, a sheet rests at least 300 points tall, and never taller than the full screen"
+    @Test
+    fun resizingKeepsTheOwnersSheetPositionAndKeyboardHeightIsTemporary() {
+        val portrait = ChatSheetDragPhysics.sheetBounds(900f)
+        val landscape = ChatSheetDragPhysics.sheetBounds(400f)
+        val cramped = ChatSheetDragPhysics.sheetBounds(230f)
+        val half = ChatSheetPosition()
+        assertEquals(540f, half.height(portrait, false))
+        assertEquals(240f, half.height(landscape, false))
+        assertEquals(300f, half.height(landscape, true))
+        assertEquals(230f, half.height(cramped, true))
+        assertEquals(240f, half.height(landscape, false))
+        val short = ChatSheetDragPhysics.sheetBounds(158f)
+        assertEquals(158f, half.height(short, true))
+        assertEquals(158f, half.height(short, false))
+        val kept = ChatSheetPosition(share = 0.7f)
+        val full = kept.copy(expanded = true)
+        assertEquals(400f, full.height(landscape, false))
+        assertEquals(900f, full.height(portrait, false))
+        assertEquals(630f, full.copy(expanded = false).height(portrait, false))
+    }
 
     @Test
     fun dragPhysicsMatchesOgBoundsFlickHoldAndRadiusMorph() {

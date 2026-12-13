@@ -37,6 +37,7 @@
         <!-- Pure native Android 16 Ask Alpha System Bottom Sheet -->
         <activity
             android:name=".AlphaAssistSheetActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
             android:excludeFromRecents="true"
             android:exported="true"
             android:label="@string/ask_alpha_label"

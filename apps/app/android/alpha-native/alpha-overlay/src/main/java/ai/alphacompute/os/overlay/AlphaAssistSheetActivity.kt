@@ -13,6 +13,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -464,6 +465,16 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         }
         pendingInitialPrompt = null
         submitAndPersist(prompt, SubmissionOrigin.Launch)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        ownerComposer.retire()
+        sheetState = AssistSheetReducer.leaveForeground(sheetState)
+        retireEmail()
+        keepLaunchDraft()
+        requestingMic = false
+        voiceEntry.retire()
     }
 
     override fun onPause() {

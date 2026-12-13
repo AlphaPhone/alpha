@@ -1,5 +1,6 @@
 package ai.alphacompute.os.overlay.ui.assist
 
+import ai.alphacompute.nativeapp.common.ui.ComposerInput
 import ai.alphacompute.nativeapp.common.ui.rememberComposerInput
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
@@ -14,6 +15,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -31,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -39,7 +43,6 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -104,6 +107,7 @@ import ai.alphacompute.os.overlay.ui.components.AlphaThinkingDots
 import ai.alphacompute.os.overlay.ui.components.AlphaVoiceWaveform
 import ai.alphacompute.os.overlay.ui.components.ChatDragSample
 import ai.alphacompute.os.overlay.ui.components.ChatSheetDragPhysics
+import ai.alphacompute.os.overlay.ui.components.ChatSheetPosition
 import ai.alphacompute.os.overlay.ui.components.ChatSheetRelease
 import ai.alphacompute.os.overlay.ui.components.ScreenshotAttachmentStrip
 import ai.alphacompute.os.overlay.ui.components.rememberReducedMotion
@@ -213,31 +217,23 @@ fun AssistSheetScreen(
         onDismissMessageActions()
     }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val viewportDp = maxHeight.value.coerceAtLeast(ChatSheetDragPhysics.SHEET_MIN_HEIGHT_DP)
+    val input = rememberComposerInput(state.composerText, onComposerChanged, editorVisit)
+    val keyboard = WindowInsets.ime.getBottom(density) > 0
+    BoxWithConstraints(modifier = modifier.fillMaxSize().imePadding()) {
+        val viewportDp = maxHeight.value
         val bounds = remember(viewportDp) { ChatSheetDragPhysics.sheetBounds(viewportDp) }
-        val sheetHeightAnim = remember { Animatable(bounds.halfDp) }
-        var keptShare by remember { mutableStateOf<Float?>(null) }
-        var isDragging by remember { mutableStateOf(false) }
-        var dismissed by remember { mutableStateOf(false) }
-        val dragSamples = remember { ArrayDeque<ChatDragSample>(ChatSheetDragPhysics.KEPT_SAMPLES) }
-        val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-
-        LaunchedEffect(bounds.fullDp, bounds.halfDp) {
-            if (!isDragging && !dismissed) {
-                val current = sheetHeightAnim.value
-                val wasFull = current >= bounds.fullDp - 20f
-                val target = if (wasFull) {
-                    bounds.fullDp
-                } else {
-                    ChatSheetDragPhysics.restingHeight(keptShare, bounds)
-                }
-                sheetHeightAnim.snapTo(target)
-            }
+        var position by remember { mutableStateOf(ChatSheetPosition()) }
+        val voiceActive = state.isVoiceSessionActive
+        val sheetHeightAnim = remember(constraints, bounds, keyboard, voiceActive) {
+            Animatable(position.height(bounds, keyboard))
         }
-
+        var dismissed by remember { mutableStateOf(false) }
+        val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val currentHeightDp = sheetHeightAnim.value
-        val isExpandedFull = currentHeightDp >= bounds.fullDp - 16f
+        val compact = currentHeightDp < 240f
+        val connectNotice = if (!state.brokerConnected && state.turns.isEmpty() && !showVoiceInterim) {
+            "Open Alpha Phone to connect."
+        } else null
         val topRadiusDp = ChatSheetDragPhysics.sheetTopRadiusDp(
             heightDp = currentHeightDp,
             fullDp = bounds.fullDp,
@@ -251,7 +247,9 @@ fun AssistSheetScreen(
         val scrimAlpha = (statusColors.scrim.alpha * riseProgress.value * (1f - collapse)).coerceIn(0f, 1f)
         val fullProgress = ChatSheetDragPhysics.clamp01(1f - topRadiusDp / tokens.chatSheetRadius.value.coerceAtLeast(1f))
 
-        fun animateSheetTo(targetHeightDp: Float, onFinished: (() -> Unit)? = null) {
+        fun settle(next: ChatSheetPosition) {
+            position = next
+            val targetHeightDp = next.height(bounds, keyboard)
             coroutineScope.launch {
                 val duration = AlphaOverlayMotion.resolveDurationMs(
                     AlphaOverlayMotion.DURATION_SHEET_SETTLE_MS,
@@ -268,7 +266,6 @@ fun AssistSheetScreen(
                         ),
                     )
                 }
-                onFinished?.invoke()
             }
         }
 
@@ -276,9 +273,9 @@ fun AssistSheetScreen(
         val currentOnDismissMessageActions by rememberUpdatedState(onDismissMessageActions)
         val currentOnAttachSheetOpenChange by rememberUpdatedState(onAttachSheetOpenChange)
 
-        var searchOpen by remember { mutableStateOf(false) }
-        var searchQuery by remember { mutableStateOf("") }
-        var searchMatchIndex by remember { mutableIntStateOf(0) }
+        var searchOpen by remember(editorVisit) { mutableStateOf(false) }
+        var searchQuery by remember(editorVisit) { mutableStateOf("") }
+        var searchMatchIndex by remember(editorVisit) { mutableIntStateOf(0) }
         val searchMatchTurnIndices = remember(state.turns, searchQuery) {
             val needle = searchQuery.trim()
             if (needle.isEmpty()) {
@@ -331,12 +328,12 @@ fun AssistSheetScreen(
             }
         }
 
-        val dragZoneModifier = Modifier.pointerInput(bounds, reducedMotion) {
+        val dragZoneModifier = if (voiceActive) Modifier else Modifier.pointerInput(sheetHeightAnim, reducedMotion) {
+            val dragSamples = ArrayDeque<ChatDragSample>(ChatSheetDragPhysics.KEPT_SAMPLES)
             var startHeightDp = bounds.halfDp
             var dragHeightDp = bounds.halfDp
             detectVerticalDragGestures(
                 onDragStart = {
-                    isDragging = true
                     startHeightDp = sheetHeightAnim.value
                     dragHeightDp = startHeightDp
                     dragSamples.clear()
@@ -364,7 +361,6 @@ fun AssistSheetScreen(
                     }
                 },
                 onDragEnd = {
-                    isDragging = false
                     val decision = ChatSheetDragPhysics.resolveRelease(
                         currentHeightDp = dragHeightDp,
                         startHeightDp = startHeightDp,
@@ -373,22 +369,13 @@ fun AssistSheetScreen(
                         releaseTimeMs = SystemClock.uptimeMillis(),
                     )
                     when (decision) {
-                        ChatSheetRelease.ExpandFull -> animateSheetTo(bounds.fullDp)
-                        is ChatSheetRelease.SettleSheet -> {
-                            keptShare = decision.keptShare
-                            animateSheetTo(decision.heightDp)
-                        }
+                        ChatSheetRelease.ExpandFull -> settle(position.copy(expanded = true))
+                        is ChatSheetRelease.SettleSheet -> settle(ChatSheetPosition(share = decision.keptShare))
                         ChatSheetRelease.Dismiss -> dismissSmoothly()
                     }
                 },
                 onDragCancel = {
-                    isDragging = false
-                    val fallback = if (dragHeightDp >= bounds.fullDp - ChatSheetDragPhysics.CHAT_SNAP_ZONE_DP) {
-                        bounds.fullDp
-                    } else {
-                        ChatSheetDragPhysics.restingHeight(keptShare, bounds)
-                    }
-                    animateSheetTo(fallback)
+                    coroutineScope.launch { sheetHeightAnim.snapTo(position.height(bounds, keyboard)) }
                 },
             )
         }
@@ -434,20 +421,15 @@ fun AssistSheetScreen(
                         .fillMaxSize()
                         .padding(top = statusBarTopDp * fullProgress)
                         .navigationBarsPadding()
-                        .imePadding()
                         .padding(horizontal = 16.dp),
                 ) {
                     OgChatHeader(
-                        isExpanded = isExpandedFull,
+                        isExpanded = position.expanded,
+                        compact = compact,
+                        notice = if (compact) connectNotice else null,
                         isSensitiveScreen = state.activeContext?.isSensitive == true,
                         onReturnToOriginal = onReturnToOriginal.takeIf { state.hasOriginal && state.canSwitchChat },
-                        onToggleExpand = {
-                            if (isExpandedFull) {
-                                animateSheetTo(ChatSheetDragPhysics.restingHeight(keptShare, bounds))
-                            } else {
-                                animateSheetTo(bounds.fullDp)
-                            }
-                        },
+                        onToggleExpand = { settle(position.copy(expanded = !position.expanded)) },
                         onMinimize = { dismissSmoothly() },
                         modifier = dragZoneModifier,
                     )
@@ -479,140 +461,144 @@ fun AssistSheetScreen(
                         )
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                    ) {
-                        if (state.turns.isEmpty() && !showVoiceInterim) {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (!state.brokerConnected) {
-                                    Text(
-                                        text = "Open Alpha Phone to connect.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = tokens.muted,
-                                    )
-                                }
-                            }
-                        } else {
-                            LazyColumn(
-                                state = listState,
-                                modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.spacedBy(16.dp),
-                                contentPadding = PaddingValues(top = 6.dp, bottom = 10.dp),
-                            ) {
-                                items(state.turns.indices.toList(), key = { idx -> state.turns[idx].id }) { idx ->
-                                    val turn = state.turns[idx]
-                                    val isSearchMatch = searchOpen && searchMatchTurnIndices.contains(idx)
-                                    val isActiveSearchMatch = searchOpen && activeSearchTurnIndex == idx
-                                    val matchMod = when {
-                                        isActiveSearchMatch -> Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(tokens.alphaBlue.copy(alpha = 0.14f))
-                                            .padding(6.dp)
-                                        isSearchMatch -> Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(tokens.composerSurface.copy(alpha = 0.7f))
-                                            .padding(6.dp)
-                                        else -> Modifier.fillMaxWidth()
-                                    }
-                                    Box(modifier = matchMod) {
-                                    AssistTurnSection(
-                                        turn = turn,
-                                        reducedMotion = reducedMotion,
-                                        selectedActionKey = state.selectedActionMessageKey,
-                                        readingAloudTurnId = state.readingAloudTurnId,
-                                        onToggleActions = onToggleMessageActions,
-                                        onQuote = onQuoteMessage,
-                                        onCopy = onCopyMessage,
-                                        onEdit = onEditMessage,
-                                        onReadAloud = onReadAloudTurn.takeIf { state.canReadAloud },
-                                        onFork = onForkFromTurn.takeIf { state.canSwitchChat && !turn.isError && !turn.isLocal && !turn.isPending },
-                                        onOpenCard = onOpenCard,
-                                        onSelectChoice = onSelectChoice,
-                                        onRetryTurn = onRetryTurn.takeIf {
-                                            state.canSwitchChat && !state.attachSheetOpen && state.voicePartialTranscript.isEmpty()
-                                        },
-                                        onOpenSettings = onOpenSettings,
-                                    )
+                    Column(Modifier.weight(1f)) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                        ) {
+                            if (state.turns.isEmpty() && !showVoiceInterim) {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (!compact && connectNotice != null) {
+                                        Text(
+                                            text = connectNotice,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = tokens.muted,
+                                        )
                                     }
                                 }
-                                if (showVoiceInterim) {
-                                    item(key = "og-voice-interim") {
-                                        OgVoiceInterimBubble(transcript = state.voicePartialTranscript)
+                            } else {
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                                    contentPadding = PaddingValues(top = 6.dp, bottom = 10.dp),
+                                ) {
+                                    items(state.turns.size, key = { idx -> state.turns[idx].id }) { idx ->
+                                        val turn = state.turns[idx]
+                                        val isSearchMatch = searchOpen && searchMatchTurnIndices.contains(idx)
+                                        val isActiveSearchMatch = searchOpen && activeSearchTurnIndex == idx
+                                        val matchMod = when {
+                                            isActiveSearchMatch -> Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(tokens.alphaBlue.copy(alpha = 0.14f))
+                                                .padding(6.dp)
+                                            isSearchMatch -> Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(tokens.composerSurface.copy(alpha = 0.7f))
+                                                .padding(6.dp)
+                                            else -> Modifier.fillMaxWidth()
+                                        }
+                                        Box(modifier = matchMod) {
+                                            AssistTurnSection(
+                                                turn = turn,
+                                                reducedMotion = reducedMotion,
+                                                selectedActionKey = state.selectedActionMessageKey,
+                                                readingAloudTurnId = state.readingAloudTurnId,
+                                                onToggleActions = onToggleMessageActions,
+                                                onQuote = onQuoteMessage,
+                                                onCopy = onCopyMessage,
+                                                onEdit = onEditMessage,
+                                                onReadAloud = onReadAloudTurn.takeIf { state.canReadAloud },
+                                                onFork = onForkFromTurn.takeIf { state.canSwitchChat && !turn.isError && !turn.isLocal && !turn.isPending },
+                                                onOpenCard = onOpenCard,
+                                                onSelectChoice = onSelectChoice,
+                                                onRetryTurn = onRetryTurn.takeIf {
+                                                    state.canSwitchChat && !state.attachSheetOpen && state.voicePartialTranscript.isEmpty()
+                                                },
+                                                onOpenSettings = onOpenSettings,
+                                            )
+                                        }
+                                    }
+                                    if (showVoiceInterim) {
+                                        item(key = "og-voice-interim") {
+                                            OgVoiceInterimBubble(transcript = state.voicePartialTranscript)
+                                        }
                                     }
                                 }
                             }
                         }
+
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            val approval = state.pendingApproval
+                            if (approval != null) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                InlineApprovalCard(
+                                    approval = approval,
+                                    onApprove = onApproveInline,
+                                    onDecline = onDeclineInline,
+                                )
+                            }
+
+                            if (!compact) Spacer(modifier = Modifier.height(10.dp))
+
+                            state.composerNotice?.let { notice ->
+                                Text(
+                                    text = notice,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.muted,
+                                    modifier = Modifier.padding(bottom = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                                )
+                            }
+
+                            val explicitPageContext = state.activeContext?.takeIf {
+                                !it.webUri.isNullOrBlank() && !it.isSensitive
+                            }
+                            if (explicitPageContext != null) {
+                                AttachedPageChip(
+                                    label = explicitPageContext.appName,
+                                    onDismiss = onClearPageContext,
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                            }
+
+                            if (state.attachedScreenshots.isNotEmpty()) {
+                                ScreenshotAttachmentStrip(
+                                    attachments = state.attachedScreenshots,
+                                    onRemove = onRemoveScreenshot,
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                            }
+
+                            val activeQuote = state.replyQuoteText
+                            val isEditing = state.editingTurnId != null
+                            if (!activeQuote.isNullOrBlank()) {
+                                OgComposerContextBar(
+                                    label = "Replying",
+                                    excerpt = activeQuote,
+                                    onClear = onClearReplyQuote,
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                            } else if (isEditing) {
+                                OgComposerContextBar(
+                                    label = "Editing",
+                                    excerpt = state.turns.firstOrNull { it.id == state.editingTurnId }?.userPrompt.orEmpty(),
+                                    onClear = onCancelEditing,
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                            }
+                        }
                     }
 
-                    val approval = state.pendingApproval
-                    if (approval != null) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        InlineApprovalCard(
-                            approval = approval,
-                            onApprove = onApproveInline,
-                            onDecline = onDeclineInline,
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    state.composerNotice?.let { notice ->
-                        Text(
-                            text = notice,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = tokens.muted,
-                            modifier = Modifier.padding(bottom = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                        )
-                    }
-
-                    val explicitPageContext = state.activeContext?.takeIf {
-                        !it.webUri.isNullOrBlank() && !it.isSensitive
-                    }
-                    if (explicitPageContext != null) {
-                        AttachedPageChip(
-                            label = explicitPageContext.appName,
-                            onDismiss = onClearPageContext,
-                            modifier = Modifier.padding(bottom = 8.dp),
-                        )
-                    }
-
-                    if (state.attachedScreenshots.isNotEmpty()) {
-                        ScreenshotAttachmentStrip(
-                            attachments = state.attachedScreenshots,
-                            onRemove = onRemoveScreenshot,
-                            modifier = Modifier.padding(bottom = 8.dp),
-                        )
-                    }
-
-                    val activeQuote = state.replyQuoteText
-                    val isEditing = state.editingTurnId != null
-                    if (!activeQuote.isNullOrBlank()) {
-                        OgComposerContextBar(
-                            label = "Replying",
-                            excerpt = activeQuote,
-                            onClear = onClearReplyQuote,
-                            modifier = Modifier.padding(bottom = 8.dp),
-                        )
-                    } else if (isEditing) {
-                        OgComposerContextBar(
-                            label = "Editing",
-                            excerpt = state.turns.firstOrNull { it.id == state.editingTurnId }?.userPrompt.orEmpty(),
-                            onClear = onCancelEditing,
-                            modifier = Modifier.padding(bottom = 8.dp),
-                        )
-                    }
-
-                    Box(
+                    if (!searchOpen || showVoiceStrip || currentHeightDp >= 300f) Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 12.dp)
+                            .padding(bottom = if (compact) 2.dp else 12.dp)
                             .then(
                                 if (reducedMotion) {
                                     Modifier
@@ -637,12 +623,10 @@ fun AssistSheetScreen(
                             )
                         } else {
                             OgComposerRow(
-                                editorVisit = editorVisit,
-                                value = state.composerText,
+                                input = input,
                                 hasAttachments = state.attachedScreenshots.isNotEmpty(),
                                 canAttachMore = state.canAttachMore,
                                 isSending = state.isSending,
-                                onValueChange = onComposerChanged,
                                 onSubmit = {
                                     dismissKeyboard()
                                     onSubmitPrompt()
@@ -700,6 +684,8 @@ fun AssistSheetScreen(
 @Composable
 private fun OgChatHeader(
     isExpanded: Boolean,
+    compact: Boolean,
+    notice: String?,
     isSensitiveScreen: Boolean,
     onReturnToOriginal: (() -> Unit)?,
     onToggleExpand: () -> Unit,
@@ -710,7 +696,7 @@ private fun OgChatHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = 10.dp, bottom = 8.dp),
+            .padding(vertical = if (compact) 0.dp else 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
@@ -724,6 +710,16 @@ private fun OgChatHeader(
                 }
             }
             AlphaStarburstBadge(size = 34.dp)
+            if (notice != null) {
+                Text(
+                    text = notice,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = tokens.muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
             if (isSensitiveScreen) {
                 Surface(
                     shape = CircleShape,
@@ -752,7 +748,7 @@ private fun OgChatHeader(
             }
         }
 
-        Box(
+        if (notice == null) Box(
             modifier = Modifier
                 .width(44.dp)
                 .height(36.dp),
@@ -767,13 +763,13 @@ private fun OgChatHeader(
         }
 
         Row(
-            modifier = Modifier.weight(1f),
+            modifier = if (notice == null) Modifier.weight(1f) else Modifier,
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
         ) {
             IconButton(
                 onClick = onToggleExpand,
-                modifier = Modifier.size(38.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = if (isExpanded) AlphaLucideIcons.Minimize2 else AlphaLucideIcons.Maximize2,
@@ -784,7 +780,7 @@ private fun OgChatHeader(
             }
             IconButton(
                 onClick = onMinimize,
-                modifier = Modifier.size(38.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = AlphaLucideIcons.ChevronDown,
@@ -1980,19 +1976,17 @@ internal fun OgVoiceDockRow(
 
 @Composable
 private fun OgComposerRow(
-    editorVisit: Any?,
-    value: String,
+    input: ComposerInput,
     hasAttachments: Boolean,
     canAttachMore: Boolean,
     isSending: Boolean,
-    onValueChange: (String) -> Unit,
     onSubmit: () -> Unit,
     onStopSending: () -> Unit,
     onToggleVoice: () -> Unit,
     onOpenAttach: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val input = rememberComposerInput(value, onValueChange, editorVisit)
+    val value = input.value.text
     val tokens = LocalAlphaOverlayDockTokens.current
     val canSend = (value.isNotBlank() || hasAttachments) && !isSending
 
