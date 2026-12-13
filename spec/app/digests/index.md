@@ -206,6 +206,13 @@ shows the last native preference for the same verified owner.
 Devices that can only sync in the foreground have no background switch.
 Reading the native preference cannot complete a change that is in hand.
 
+Signing out, reaching credential expiry or changing accounts retires the
+old scheduled activation and pending notice taps. The app waits for that
+cleanup before admitting another view, even when the same owner signs
+back in immediately. A routine credential renewal for the same account
+keeps the activation. The owner's confirmed preference and retained
+results stay available on the next verified visit.
+
 Digest notifications are offered separately when the native snapshot says
 they are disabled. Only the owner's action in the panel can ask Android
 for notification permission or channel settings. The request uses the

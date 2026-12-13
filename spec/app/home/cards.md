@@ -567,8 +567,11 @@ first running or ringing timer in Clock's order. The time left or
 “Time's up” comes before its name so a long name cannot hide the status.
 The widget shows the next alarm only when no timer is running or ringing.
 Saving a timer from Clock refreshes the placed widget without waiting for
-the next regular update or rereading unrelated apps. Tapping the native
-widget opens Clock normally, preserving its choice of tab and storage.
+the next regular update or rereading unrelated apps. A timer change
+retires the old countdown and any earlier read. An unavailable timer
+list says “Timers unavailable” until the next successful refresh.
+Tapping the native widget opens Clock normally, preserving its choice
+of tab and storage.
 
 ```quint
 type ClockNote = NoClockNote | ActiveTimer | NextAlarm
@@ -605,7 +608,9 @@ with the tap. A partial count stays marked partial. Mixing sources,
 showing a count without a name or losing the signed destination keeps
 the usual fallback to Messages, then Phone, then Ask Alpha if available.
 The next refresh replaces the destination along with the summary.
-The Day widget opens Calendar even when a reminder leads.
+The Day widget opens Calendar even when a reminder leads. When Android
+reports a change of date, time or time zone, the placed Day and Clock
+widgets drop stale times and refresh in the current zone.
 
 ```quint
 pure def opens(kind: Kind): S::View =

@@ -18,6 +18,7 @@ import android.media.AudioManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -178,6 +179,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             persistence = SqliteNotesPersistence(database),
             voiceTranscriber = probe?.let { BinderNotesVoiceTranscriber(probe = it) } ?: NoOpNotesVoiceTranscriber,
             agentClient = probe?.let { NotesAgentClient(probe = it) },
+            eraseDeviceClip = voiceRecorder::eraseDeleted,
             onSyncEvent = if (probe == null) null else ::handleSyncEvent,
         )
         activeSession = session
@@ -216,6 +218,27 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
 
             PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot) {
                 session != null && session === transport.ownerSession.value
+            }
+
+            fun currentStore() = isActivityResumed && this@NotesActivity.store === store &&
+                (session == null || session === transport.ownerSession.value)
+
+            fun changeTrash(action: suspend (() -> Boolean) -> Boolean) {
+                val visit = foregroundVisit.value ?: return
+                fun atTrash() = foregroundVisit.value === visit && currentStore() &&
+                    store.uiState.value.listMode == NotesListMode.TRASH && AlphaCrossAppIntents.isUnlocked(this@NotesActivity)
+                sessionScope.launch {
+                    if (atTrash() && !action(::atTrash) && atTrash()) {
+                        Toast.makeText(this@NotesActivity, "Notes couldn’t confirm the change. Check Recently deleted.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+
+            LaunchedEffect(isActivityResumed, session) {
+                while (isActive && isActivityResumed && session == null) {
+                    store.maintainDeviceTrash()
+                    delay(15 * 60_000L)
+                }
             }
 
             LaunchedEffect(isActivityResumed, uiState.agentLive) {
@@ -311,17 +334,18 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 onRemoveChecklistItem = store::removeChecklistItem,
                 onClearCompletedChecklist = store::clearCompletedChecklistItems,
                 onAddToChecklist = store::addToChecklist,
-                onDeleteNote = ::deleteNoteSafely,
+                onDeleteNote = { id ->
+                    if (currentStore() && uiState.notes.firstOrNull { it.id == id } == store.uiState.value.notes.firstOrNull { it.id == id }) {
+                        deleteNoteSafely(id)
+                    }
+                },
                 onUndoDelete = store::undoDelete,
                 onDismissUndoDelete = store::dismissUndoDelete,
                 onRestoreTrashedNote = { noteId, deletedAtIso ->
-                    sessionScope.launch { store.restoreTrashedNote(noteId, deletedAtIso) }
+                    changeTrash { store.restoreTrashedNote(noteId, deletedAtIso) }
                 },
-                onEraseTrashedNote = { noteId, deletedAtIso ->
-                    sessionScope.launch { store.eraseTrashedNote(noteId, deletedAtIso) }
-                },
-                onEmptyTrash = {
-                    sessionScope.launch { store.emptyTrash() }
+                onConfirmErase = { review ->
+                    changeTrash { current -> store.eraseReviewed(review, current) }
                 },
                 onAskAlpha = { visit ->
                     sessionScope.launch { store.askAlphaAboutNote(visit) }
@@ -377,6 +401,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
+        if (store.uiState.value.listMode == NotesListMode.TRASH) store.showListMode(NotesListMode.LIST)
         stopActiveRecordingIfAny()
         if (activeSession != null) flushPendingUpserts()
         if (store.uiState.value.voicePlayback.clipId != null) {
@@ -596,6 +621,9 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         voicePlayer.stop()
         store.updateVoicePlayback(VoicePlaybackUiState())
         store.deleteNote(noteId)
+        if (store.uiState.value.notes.any { it.id == noteId }) {
+            Toast.makeText(this, "Notes couldn’t move this note to Recently deleted.", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun LayoutCoordinates.visibleWindowBounds(): Rect? =

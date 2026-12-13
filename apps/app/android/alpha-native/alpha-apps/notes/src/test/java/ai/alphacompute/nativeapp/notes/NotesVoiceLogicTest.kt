@@ -163,6 +163,28 @@ class NotesVoiceLogicTest {
         }
     }
 
+    // spec/app/notes/trash.md, "A recording is erased only after its action ended, under that action's number, and only for an owner"
+    @Test
+    fun trashCleanupIsBoundToThisStorageDirectoryAndRecordingShape() {
+        val folder = Files.createTempDirectory("notes-trash").toFile()
+        try {
+            val device = File(folder, "voice_notes").apply { mkdir() }
+            val local = File(device, "voice_one.m4a").apply { writeText("local") }
+            val other = File(folder, "voice_one.m4a").apply { writeText("other") }
+            val retained = File(device, "other.txt").apply { writeText("keep") }
+            val recorder = NotesVoiceRecorder(device, { error("No recording") }, { 0L })
+            assertFalse(recorder.eraseDeleted(other.absolutePath))
+            assertFalse(recorder.eraseDeleted(retained.absolutePath))
+            assertTrue(recorder.eraseDeleted(local.absolutePath))
+            assertTrue(recorder.eraseDeleted(local.absolutePath))
+            assertFalse(local.exists())
+            assertTrue(retained.exists())
+            assertTrue(other.exists())
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
     @Test
     fun recorderOwnsOnlyItsNewFileAndReleasesExactlyOnceAcrossStartupAndStopFailures() {
         val folder = Files.createTempDirectory("notes-recording").toFile()

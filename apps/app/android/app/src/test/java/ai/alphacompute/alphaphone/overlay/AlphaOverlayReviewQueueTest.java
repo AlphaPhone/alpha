@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 import static org.robolectric.util.ReflectionHelpers.ClassParameter.from;
@@ -92,6 +93,78 @@ public final class AlphaOverlayReviewQueueTest {
                 assertEquals("one", client.activeConversationId());
             }
             client.close();
+        }
+    }
+
+    // spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit"
+    @Test public void residentCalendarAnswerStaysWithTheOldQuestionWithoutReopeningSpeakingOrReplacingADraft() {
+        for (String scenario : List.of("later", "collapsed", "detached", "empty", "other-owner", "session", "chat", "hidden", "locked", "changed")) {
+            try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+                var host = activity.get();
+                var users = shadowOf(host.getSystemService(android.os.UserManager.class));
+                users.setUserForeground(true);
+                users.setUserUnlocked(true);
+                users.setIsSystemUser(true);
+                shadowOf(host.getSystemService(android.os.PowerManager.class)).setIsInteractive(true);
+                var lock = shadowOf(host.getSystemService(android.app.KeyguardManager.class));
+                lock.setKeyguardLocked(false);
+                lock.setIsDeviceLocked(false);
+                var owner = new AlphaAgentService.Session(5, "owner");
+                var serving = new AtomicReference<>(owner);
+                var overlay = new AlphaFloatingOverlayController(host, serving::get);
+                reopenSheetOverlay(overlay, host);
+                AlphaOverlayChatClient client = getField(overlay, "chatClient");
+                try {
+                    client.activateConversation(chat("one", "room"), 5);
+                    java.util.concurrent.atomic.AtomicLong epoch = getField(overlay, "uiTurnEpoch");
+                    epoch.incrementAndGet();
+                    setField(overlay, "turnInFlight", true);
+                    callInstanceMethod(overlay, "appendMessageBubble", from(boolean.class, true), from(String.class, "Am I free?"));
+                    var receive = overlay.captureCalendarAnswer(owner, "one", scenario.equals("changed") ? "Different" : "Am I free?");
+                    assertNotNull(receive);
+                    overlay.onAssistantDone(scenario.equals("empty") ? "" : "Choose calendars", false);
+                    shadowOf(Looper.getMainLooper()).idle();
+                    ViewGroup rows = getField(overlay, "messagesList");
+                    View question = rows.getChildAt(rows.getChildCount() - 1);
+                    overlay.beginAssistantTurnForTest();
+                    overlay.onAssistantDone("Other answer", false);
+                    shadowOf(Looper.getMainLooper()).idle();
+                    EditText editor = getField(overlay, "inputField");
+                    editor.setText("Unsent draft");
+                    switch (scenario) {
+                        case "collapsed" -> {
+                            setField(overlay, "fallbackServiceHost", host);
+                            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true);
+                            overlay.collapseSheet();
+                            assertSame(rows, getField(overlay, "messagesList"));
+                        }
+                        case "detached" -> {
+                            overlay.collapseSheet();
+                            assertNull(getField(overlay, "messagesList"));
+                        }
+                        case "other-owner" -> serving.set(new AlphaAgentService.Session(5, "other"));
+                        case "session" -> serving.set(new AlphaAgentService.Session(6, "owner"));
+                        case "chat" -> client.activateConversation(chat("two", "other-room"), 5);
+                        case "hidden" -> setField(overlay, "protectedForeground", true);
+                        case "locked" -> lock.setKeyguardLocked(true);
+                    }
+                    var mode = overlay.currentMode();
+                    receive.accept("No conflicts");
+                    receive.accept("Duplicate");
+                    shadowOf(Looper.getMainLooper()).idle();
+                    boolean retained = List.of("later", "collapsed", "empty").contains(scenario);
+                    assertEquals(scenario, retained, findTextView(question, "No conflicts") != null);
+                    assertNull(findTextView(rows.getChildAt(rows.getChildCount() - 1), "No conflicts"));
+                    assertNull(findTextView(rows, "Duplicate"));
+                    assertEquals(mode, overlay.currentMode());
+                    assertEquals("Unsent draft", editor.getText().toString());
+                    assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+                } finally {
+                    org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false);
+                    lock.setKeyguardLocked(false);
+                    client.close();
+                }
+            }
         }
     }
 

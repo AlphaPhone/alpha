@@ -111,6 +111,24 @@ public final class AlphaFloatingOverlayControllerTest {
     }
 
     // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    @Test public void calendarWindowMustRemainPresentAndKeepItsIdForTheWholeReview() {
+        var id = new java.util.concurrent.atomic.AtomicInteger(41);
+        var current = AlphaFloatingOverlayController.sameCalendarWindow(id::get);
+        assertTrue(current.getAsBoolean());
+        assertTrue(current.getAsBoolean());
+        id.set(-1);
+        assertFalse(current.getAsBoolean());
+        assertFalse(AlphaFloatingOverlayController.sameCalendarWindow(id::get).getAsBoolean());
+        id.set(41);
+        assertFalse(current.getAsBoolean());
+        var replacement = AlphaFloatingOverlayController.sameCalendarWindow(id::get);
+        assertTrue(replacement.getAsBoolean());
+        id.set(42);
+        assertFalse(replacement.getAsBoolean());
+        assertTrue(AlphaFloatingOverlayController.sameCalendarWindow(id::get).getAsBoolean());
+    }
+
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
     @Test public void calendarReadsFollowTheSameSheetAndCannotInferAvailabilityFromAnUnconfirmedApp() {
         var app = org.robolectric.RuntimeEnvironment.getApplication();
         var users = shadowOf(app.getSystemService(android.os.UserManager.class));
