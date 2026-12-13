@@ -6486,6 +6486,7 @@ public final class AlphaFloatingOverlayController implements
         }
         updateComposerActionButton();
         updateSheetComposerMode();
+        if (target == null && activeComposerSource(inputField)) showSoftKeyboard(inputField);
         DraftBinding current = currentDraftBinding();
         if (origin == null || current == null || !origin.owner().equals(current.owner()) || current.slot() == null) return;
         Slot slot = current.slot();
