@@ -49,6 +49,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
+import java.util.function.UnaryOperator;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -861,6 +862,12 @@ public final class AlphaAgentBrokerService extends Service {
         }
     }
 
+    static boolean nativeSignalList(String caller, String method, String path) {
+        String list = "/api/signal/account/chats";
+        return SIGNAL_PACKAGE.equals(caller) && "GET".equals(method) && path != null &&
+            (path.equals(list) || path.startsWith(list + "?"));
+    }
+
     private FailCode dispatch(
         ActiveHandle handle, String callingPkg, String method, String path, byte[] inlineBody, String headersJson,
         IAlphaRequestCallback unary, IAlphaStreamCallback stream,
@@ -914,8 +921,10 @@ public final class AlphaAgentBrokerService extends Service {
         boolean localPii = ai.alphacompute.alphaphone.BuildConfig.ALPHA_CORE_HEADLESS && AlphaSuitePolicy.LOCAL_PII_PATH.equals(path);
         var privacy = localPii ? AlphaLocalPiiChoice.begin(this, handle.session, method, body) : null;
         if (localPii && privacy == null) return FailCode.NOT_READY;
+        UnaryOperator<byte[]> nativeList = unary != null && nativeSignalList(callingPkg, method, path)
+            ? AlphaAgentService.prepareSignalChatList(handle.session) : null;
         AgentChannel.Listener listener = unary != null
-            ? requestListener(handle, unary, turn.clientId(), turnPrompt, signalWipe, brokerTurn, recordRooms, privacy, changesTimers(method, path),
+            ? requestListener(handle, unary, turn.clientId(), turnPrompt, signalWipe, brokerTurn, recordRooms, privacy, nativeList, changesTimers(method, path),
                 changedComms(method, path))
             : streamListener(handle, stream, turn.clientId(), turnPrompt, brokerTurn);
         // spec/app/account/provider.md, "The agent answers with the owner's key, with Cloud while the plan allows, or not at all"
@@ -1015,7 +1024,8 @@ public final class AlphaAgentBrokerService extends Service {
     private AgentChannel.Listener requestListener(ActiveHandle handle, IAlphaRequestCallback cb, String clientId,
                                                   String turnPrompt, BooleanSupplier signalWipe,
                                                   AlphaBrokerTurnBridge.PreparedTurn brokerTurn, boolean recordRooms,
-                                                  AlphaLocalPiiChoice.Receipt privacy, boolean refreshClock, Source comms) {
+                                                  AlphaLocalPiiChoice.Receipt privacy,
+                                                  UnaryOperator<byte[]> nativeList, boolean refreshClock, Source comms) {
         return new AgentChannel.Listener() {
             @Override public void head(String id, long index, int status, Map<String, String> headers) {}
             @Override public void chunk(String id, long index, byte[] data) {}
@@ -1035,7 +1045,9 @@ public final class AlphaAgentBrokerService extends Service {
                             if (handle.finish(false)) notifyRequestError(cb, id, AlphaIpcContract.FAIL_NOT_READY, "Privacy choice changed");
                             return;
                         }
-                        try (PfdStreams.Payload packed = PfdStreams.pack(delivered, AlphaIpcContract.MAX_PFD_BODY_BYTES)) {
+                        byte[] appBody = privacy == null && nativeList != null && outcome.status() == 200 && handle.current()
+                            ? nativeList.apply(replyBody) : delivered;
+                        try (PfdStreams.Payload packed = PfdStreams.pack(appBody, AlphaIpcContract.MAX_PFD_BODY_BYTES)) {
                             if (!handle.finish(false)) return;
                             if (!handle.current()) {
                                 notifyRequestError(cb, id, AlphaIpcContract.FAIL_NOT_READY, "Resident changed");

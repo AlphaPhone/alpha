@@ -62,6 +62,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.UnaryOperator;
 import java.util.function.Supplier;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -373,6 +374,12 @@ public final class AlphaAgentService extends AgentService {
     AlphaAssistantDraftVisit.describe(result, context, serving, verifiedPackage);
     describeCalendarChange(result, serving, verifiedPackage);
     return result;
+  }
+
+  public static UnaryOperator<byte[]> prepareSignalChatList(Session serving) {
+    SignalLaunch launch = signalLaunch.get();
+    if (launch == null || !launch.session().equals(serving)) return null;
+    return AlphaSignalBridge.prepareNativeChatList(launch.current());
   }
 
   public static SignalDeviceSync.Request prepareSignalSync(Session serving) {

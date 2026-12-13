@@ -350,6 +350,11 @@ conversation's history loads or shows a verification thread, no controls are off
 Syncing from the phone, sending, approving a proposal, unlinking, choosing
 attachments and AI reply generation use Signal's own owner controls.
 
+When a new link loses its connection before the initial sync request,
+an empty account can retry on reconnect. The retry belongs to the same
+link, respects the 15-second limit and stops after confirmed dispatch
+or unlinking.
+
 **Sync from phone** is a manual request on a linked device. The broker
 requires the same active owner, session and connection. It limits requests
 to one attempt every 15 seconds. An accepted request confirms dispatch,
