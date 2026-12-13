@@ -1242,15 +1242,19 @@ test('live journeys distinguish missing Files access and the opposite map style 
   const cleared = liveStep("files-tools", -2);
   expect(cleared.after(files(liveNode("Search files") + liveField("") + liveNode("Close filter")))).toBe(false);
   expect(cleared.after(files(liveField("Search files") + liveNode("Close filter")))).toBe(true);
-  const map = (next: string, search = "") => liveUi("ai.alphacompute.native.maps",
-    liveField("Search", search) + liveNode("Zoom in") + liveNode("Zoom out") + liveNode(next));
+  const map = (next: string, search = "", { focused = false, named = true, clearable = false } = {}) =>
+    liveUi("ai.alphacompute.native.maps", liveNode(search, `content-desc="${named ? "Search" : ""}" enabled="true" focused="${focused}"`, "EditText")
+      + liveNode("Search") + liveNode("Zoom in") + liveNode("Zoom out") + liveNode(next) + (clearable ? liveNode("Clear search") : ""));
   expect(initialBlocker("Maps", map("Dark map"))).toContain("light style");
   expect(initialBlocker("Maps", map("Dark map", "Paris"))).toBeUndefined();
   expect(initialBlocker("Maps", map("Light map"))).toBeUndefined();
+  const readMap = liveStep("maps-style", 0);
+  expect(readMap.after(map("Light map"))).toBe(true);
+  expect(readMap.after(map("Light map", "", { focused: true }))).toBe(false);
+  expect(readMap.after(map("Light map", "", { named: false }))).toBe(false);
   const query = liveStep("maps-style", -2);
   expect(query.after(map("Light map", "Orchid"))).toBe(false);
-  expect(query.after(liveUi("ai.alphacompute.native.maps", liveField("Search", "Orchid")
-    + ["Light map", "Zoom in", "Zoom out", "Clear search"].map((name) => liveNode(name)).join("")))).toBe(true);
+  expect(query.after(map("Light map", "Orchid", { clearable: true }))).toBe(true);
 
   const hud = (pane: "phone" | "digest" | "collapsed", extra = "") => liveUi("ai.alphacompute.os.overlay",
     liveNode("Phone Use - Idle") + liveNode("No active Phone Use lease") + liveNode("Close HUD")

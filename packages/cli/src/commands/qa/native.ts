@@ -1511,7 +1511,8 @@ const readyPhoto: Matches = ({ has, buttonEnabled }) => buttonEnabled("Take phot
 const dualLensPhoto: Matches = (ui) => readyPhoto(ui) && ui.has("Switch camera");
 const photoTimer = (setting: string): Matches => (ui) => readyPhoto(ui) && ui.buttonEnabled("Timer: " + setting, setting) === true;
 const mapWith = (next: "Light map" | "Dark map", query = ""): Matches => ({ has, field }) =>
-  field?.description === "Search" && field.text === query && has("Clear search") === (query !== "")
+  field?.description === "Search" && field.attrs.includes('focused="false"')
+  && field.text === query && has("Clear search") === (query !== "")
   && has("Zoom in") && has("Zoom out") && has(next) && !has(next === "Dark map" ? "Light map" : "Dark map");
 
 const unlinked: Record<UnlinkedApp, Matches> = {

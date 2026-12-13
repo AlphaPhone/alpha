@@ -4,6 +4,7 @@ import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
 import ai.alphacompute.nativeapp.common.screen.showsItem
+import ai.alphacompute.nativeapp.common.ui.ownerSearchField
 import ai.alphacompute.nativeapp.common.ui.rememberOwnerIme
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.compose.foundation.BorderStroke
@@ -99,8 +100,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -652,7 +652,7 @@ private fun FloatingSearchBar(
             } else {
                 Icon(
                     imageVector = Icons.Rounded.Search,
-                    contentDescription = "Search",
+                    contentDescription = null,
                     tint = colors.onSurface,
                     modifier = Modifier.size(22.dp),
                 )
@@ -665,7 +665,7 @@ private fun FloatingSearchBar(
                 if (query.isEmpty()) {
                     Text(
                         text = MAPS_SEARCH_LABEL,
-                        modifier = Modifier.onGloballyPositioned {
+                        modifier = Modifier.clearAndSetSemantics {}.onGloballyPositioned {
                             placement.hint = it
                             reportPlacement(mount, true)
                         },
@@ -693,7 +693,7 @@ private fun FloatingSearchBar(
                         },
                     ),
                     modifier = Modifier.fillMaxWidth()
-                        .semantics { contentDescription = MAPS_SEARCH_LABEL }
+                        .ownerSearchField(MAPS_SEARCH_LABEL)
                         .onGloballyPositioned {
                             placement.field = it
                             reportPlacement(mount, true)

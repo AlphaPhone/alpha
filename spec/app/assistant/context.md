@@ -1063,6 +1063,8 @@ while keeping personal row contents and field values private.
 In native Files and Maps, **Search files** and **Search** keep their
 accessible names while empty, filled and cleared. The owner and Ask Alpha
 can identify the editable field even when the placeholder disappears.
+Typing into Ask Alpha leaves an idle Maps search unfocused. A search
+the owner had already focused keeps its focus when chat closes.
 Maps can edit Search, zoom, change map style,
 open a visible result by position and close results, directions, saved
 places or place details. The offer omits queries, places and coordinates.
