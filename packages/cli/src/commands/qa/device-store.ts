@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -61,7 +62,10 @@ async function openStore(rootDir: string, dataDir: string): Promise<Store> {
   if (typeof create !== "function") throw new Error("The eliza checkout's PGlite has no create(); run pnpm eliza.");
   const opened: unknown = await Reflect.apply(create, PGlite, [{ dataDir, extensions: { vector } }]);
   const { query, close } = record(opened);
-  if (typeof query !== "function" || typeof close !== "function") throw new Error("PGlite opened a store without query().");
+  if (typeof query !== "function" || typeof close !== "function") {
+    if (typeof close === "function") await Reflect.apply(close, opened, []);
+    throw new Error("PGlite opened a store without query() or close().");
+  }
   return {
     query: async (sql, params) => ({ rows: list(record(await Reflect.apply(query, opened, [sql, params])).rows) }),
     close: async () => {
@@ -111,15 +115,16 @@ export async function agentLogSince(adb: Adb, size: number): Promise<readonly st
 }
 
 /** Copies the agent's store off the phone as root and reads the turn that `prompt` began at or after `since`. */
-export async function readTurn(input: { readonly adb: Adb; readonly rootDir: string; readonly stateDir: string; readonly work: string; readonly prompt: string; readonly since: number }): Promise<StoreTurn | undefined> {
-  const { adb, rootDir, stateDir, work, prompt, since } = input;
-  fs.rmSync(work, { recursive: true, force: true });
-  fs.mkdirSync(work, { recursive: true });
-  const archive = path.join(work, "store.tar");
+export async function readTurn(input: { readonly adb: Pick<Adb, "capture">; readonly rootDir: string; readonly stateDir: string; readonly prompt: string; readonly since: number }): Promise<StoreTurn | undefined> {
+  const { adb, rootDir, stateDir, prompt, since } = input;
+  using scratch = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "alpha-qa-store-"));
+  const archive = path.join(scratch.path, "store.tar");
   await adb.capture(`su 0 tar -C ${shellWord(stateDir)} -cf - store-v4`, archive);
-  await run("tar", ["-C", work, "-xf", archive]);
-  fs.rmSync(path.join(work, "store-v4/postmaster.pid"), { force: true });
-  const store = await openStore(rootDir, path.join(work, "store-v4"));
+  await run("tar", ["-C", scratch.path, "-xf", archive, "store-v4"]);
+  const dataDir = path.join(scratch.path, "store-v4");
+  if (!fs.lstatSync(dataDir).isDirectory()) throw new Error("The captured store-v4 must be a directory.");
+  fs.rmSync(path.join(dataDir, "postmaster.pid"), { force: true });
+  const store = await openStore(rootDir, dataDir);
   try {
     const asked = record(record((await store.query(
       "select data from device_records where collection = 'memories' and data->'content'->>'text' = $1 and data->>'entityId' <> data->>'agentId' and created_at >= $2 order by created_at desc limit 1",
@@ -157,6 +162,5 @@ export async function readTurn(input: { readonly adb: Adb; readonly rootDir: str
     };
   } finally {
     await store.close();
-    fs.rmSync(work, { recursive: true, force: true });
   }
 }
