@@ -1759,6 +1759,7 @@ public final class AlphaHeadlessDeviceActionClient {
             boolean exactEnvelope = "device_action".equals(payload.opt("action")) && Integer.valueOf(1).equals(payload.opt("version"))
                 && id.equals(entry.opt("id")) && enrollmentId.equals(payload.opt("enrollmentId")) && !payload.has("workflow");
             if (isFilesOperation(op) && (!exactEnvelope || (payload.has("requestMessageId") && request.isBlank()))) continue;
+            if (!exactEnvelope && (op instanceof SystemAppearanceOperation || op instanceof SystemTextSizeOperation)) request = "";
             if (op instanceof CalendarCreateLocalOperation && (!exactEnvelope || !plainCalendarDraft(operation))) request = "";
             if ((op instanceof BrowserNavigateOperation || op instanceof BrowserSearchOperation)
                 && (!exactEnvelope || !plainBrowserOpen(operation))) request = "";
@@ -2295,6 +2296,14 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
+    /** Display requests carry the owner's message independently of the negotiated Files mode. */
+    private static boolean directlyRequestedDisplay(EnrollmentState state, PendingDeviceProposal proposal, FilesTurn turn) {
+        if (turn == null || !state.agentId().equals(proposal.installationId())) return false;
+        var reply = turn.reply();
+        return !reply.messageId().isBlank() && reply.messageId().equals(proposal.requestMessageId())
+            && reply.actions().size() == 1 && reply.actions().get(proposal.id()) == AlphaFilesReply.Authority.DIRECT;
+    }
+
     static boolean canExecuteDirectlyWithoutReview(PendingDeviceProposal proposal) {
         if (proposal == null || proposal.workflow() || proposal.operation() == null) {
             return false;
@@ -2354,7 +2363,8 @@ public final class AlphaHeadlessDeviceActionClient {
         boolean askFirst = askFirstSupplier == null || askFirstSupplier.getAsBoolean();
         boolean directOpen = !askFirst && admitsDirectOpen(proposal, state, turn);
         boolean direct = directOpen ||
-            (!askFirst && canExecuteDirectlyWithoutReview(proposal) && (!files || turn.requestedDirectly(proposal)));
+            (!askFirst && canExecuteDirectlyWithoutReview(proposal) && (!files || turn.requestedDirectly(proposal))
+                && (!display || directlyRequestedDisplay(state, proposal, turn)));
         if (files && !direct && turn.mode() == AlphaFilesReply.Mode.SPOKEN) {
             return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
         }

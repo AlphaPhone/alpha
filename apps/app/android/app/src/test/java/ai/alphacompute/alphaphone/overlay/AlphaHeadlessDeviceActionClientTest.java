@@ -588,7 +588,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
     }
 
     @Test public void directDisplayExecutionBlocksApproveAndClaimWhenStaleOrAskFirstChangesBeforeDecision() throws Exception {
-        for (String scenario : List.of("expired", "askFirstEnabled", "live")) {
+        for (String scenario : List.of("expired", "askFirstEnabled", "left", "live")) {
             var exec = new FakeDeviceActionExecutor();
             exec.display = true;
             var askFirst = new AtomicBoolean(false);
@@ -617,15 +617,22 @@ public final class AlphaHeadlessDeviceActionClientTest {
                 "2026-12-09T19:00:00Z",
                 new JSONObject().put("type", "system_text_size").put("percent", 115)
             );
+            pending.getJSONObject("payload").put("requestMessageId", "display-message");
+            var reply = new AlphaFilesReply("display-message", Map.of(pending.getString("id"), AlphaFilesReply.Authority.DIRECT));
+            var visible = new AtomicBoolean(true);
+            var turn = new AlphaHeadlessDeviceActionClient.FilesTurn(reply, AlphaFilesReply.Mode.TYPED,
+                visible::get, () -> true, null, ignored -> {});
             var rpc = approveRpcWithCaps(calls, pending, new String[] {"system.controls.v1"});
-            var deferred = client.pollAndReviewPendingProposals(rpc, 5L, (title, detail, approve, cancel, choose) -> {
+            var deferred = client.pollAndReviewPendingProposals(rpc, 5L, (id, kind, title, detail, approve, cancel, choose) -> {
                 throw new AssertionError("Direct execution should not prompt reviewer");
-            });
+            }, turn);
             assertEquals(1, queued.size());
             if ("expired".equals(scenario)) {
                 exec.fixedNow = Instant.parse("2026-12-09T19:00:01Z");
             } else if ("askFirstEnabled".equals(scenario)) {
                 askFirst.set(true);
+            } else if ("left".equals(scenario)) {
+                visible.set(false);
             }
             queued.remove(0).run();
             var outcome = deferred.get(0).get(5, TimeUnit.SECONDS);
