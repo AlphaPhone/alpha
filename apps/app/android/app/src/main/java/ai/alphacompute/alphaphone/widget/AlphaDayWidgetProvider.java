@@ -26,10 +26,7 @@ public final class AlphaDayWidgetProvider extends AppWidgetProvider {
     private static final String KEY_VISIBLE_META = "day_visible_meta";
 
     @Override public void onUpdate(Context context, AppWidgetManager manager, int[] appWidgetIds) {
-        var views = buildViews(context);
-        for (int widgetId : appWidgetIds) {
-            manager.updateAppWidget(widgetId, views);
-        }
+        AlphaWidgetTheme.publish(context, appWidgetIds, AlphaDayWidgetProvider::buildViews, manager::updateAppWidget);
         AlphaHeadlessWidgetSync.onWidgetUpdate(context);
     }
 

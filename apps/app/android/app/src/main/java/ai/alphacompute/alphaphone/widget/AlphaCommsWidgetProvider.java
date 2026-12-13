@@ -3,6 +3,7 @@ package ai.alphacompute.alphaphone.widget;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
 import ai.alphacompute.alphaphone.headless.AlphaHeadlessWidgetSync;
+import android.Manifest;
 import android.app.PendingIntent;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProvider;
@@ -13,6 +14,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.view.View;
 import android.widget.RemoteViews;
+import androidx.core.content.ContextCompat;
 import java.util.function.Predicate;
 
 /** Native Alpha Comms widget summarizing Messages, Calls, Telegram, Slack, and Signal. */
@@ -24,6 +26,7 @@ public final class AlphaCommsWidgetProvider extends AppWidgetProvider {
     private static final String KEY_DETAIL = "comms_summary_detail";
     private static final String KEY_STATUS = "comms_summary_status";
     private static final String KEY_UNREAD_COUNT = "comms_unread_count";
+    private static final String KEY_MESSAGES = "comms_includes_messages";
     private static final String KEY_SOURCE = "comms_unread_source";
 
     // spec/app/home/cards.md, "Story: Open my day from a card"
@@ -40,10 +43,7 @@ public final class AlphaCommsWidgetProvider extends AppWidgetProvider {
     }
 
     @Override public void onUpdate(Context context, AppWidgetManager manager, int[] appWidgetIds) {
-        var views = buildViews(context);
-        for (int widgetId : appWidgetIds) {
-            manager.updateAppWidget(widgetId, views);
-        }
+        AlphaWidgetTheme.publish(context, appWidgetIds, AlphaCommsWidgetProvider::buildViews, manager::updateAppWidget);
         AlphaHeadlessWidgetSync.onWidgetUpdate(context);
     }
 
@@ -54,6 +54,7 @@ public final class AlphaCommsWidgetProvider extends AppWidgetProvider {
         if (ACTION_REFRESH.equals(action)) {
             refreshAll(context);
         } else if (ACTION_OPEN_COMMS.equals(action)) {
+            retireRevokedMessages(context);
             AlphaWidgetTheme.LaunchTarget target = resolveTarget(context);
             AlphaWidgetTheme.launchOrFallbackOverlay(context, target, "comms-widget", false);
         }
@@ -78,18 +79,56 @@ public final class AlphaCommsWidgetProvider extends AppWidgetProvider {
     public static void updateSummary(
         Context context, String headline, String detail, int unreadCount, String channelStatus, Source source
     ) {
+        updateSummary(context, headline, detail, unreadCount, channelStatus, source, false);
+    }
+
+    // spec/agent/index.md, "Day, Brief and Comms show only current results and distinguish incomplete reads from an empty list"
+    public static void updateSummary(
+        Context context, String headline, String detail, int unreadCount, String channelStatus, Source source, boolean includesMessages
+    ) {
         if (context == null) return;
+        synchronized (AlphaWidgetTheme.PUBLICATION) {
+            if (includesMessages && !canReadMessages(context)) {
+                store(context, null, null, 0, "Unavailable", null, false);
+            } else {
+                store(context, headline, detail, unreadCount, channelStatus, source, includesMessages);
+            }
+            refreshAll(context);
+        }
+    }
+
+    private static void store(
+        Context context, String headline, String detail, int unreadCount, String channelStatus, Source source, boolean includesMessages
+    ) {
         SharedPreferences.Editor editor = context
             .getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE)
             .edit();
         AlphaWidgetTheme.writeBoundedPref(editor, KEY_HEADLINE, headline, AlphaWidgetTheme.MAX_HEADLINE_CHARS);
         AlphaWidgetTheme.writeBoundedPref(editor, KEY_DETAIL, detail, AlphaWidgetTheme.MAX_DETAIL_CHARS);
         AlphaWidgetTheme.writeBoundedPref(editor, KEY_STATUS, channelStatus, AlphaWidgetTheme.MAX_STATUS_CHARS);
+        editor.putBoolean(KEY_MESSAGES, includesMessages);
         editor.putInt(KEY_UNREAD_COUNT, Math.max(0, unreadCount));
         editor.putString(KEY_SOURCE, source != null && unreadCount > 0 && headline != null && !headline.isBlank()
             ? source.name() : null);
         editor.apply();
-        refreshAll(context);
+    }
+
+    public static boolean canReadMessages(Context context) {
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    public static void retireRevokedMessages(Context context) {
+        synchronized (AlphaWidgetTheme.PUBLICATION) {
+            if (clearRevoked(context)) refreshAll(context);
+        }
+    }
+
+    private static boolean clearRevoked(Context context) {
+        var cache = context.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
+        boolean legacy = BuildConfig.ALPHA_CORE_HEADLESS && cache.contains(KEY_UNREAD_COUNT);
+        if (!cache.getBoolean(KEY_MESSAGES, legacy) || canReadMessages(context)) return false;
+        store(context, null, null, 0, "Unavailable", null, false);
+        return true;
     }
 
     /** Re-renders all placed instances of {@link AlphaCommsWidgetProvider}. */
@@ -135,6 +174,7 @@ public final class AlphaCommsWidgetProvider extends AppWidgetProvider {
         views.setTextColor(R.id.alpha_comms_headline, palette.foregroundColor());
         views.setTextColor(R.id.alpha_comms_detail, palette.mutedColor());
 
+        clearRevoked(context);
         SharedPreferences cache = context.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
         int unreadCount = cache.getInt(KEY_UNREAD_COUNT, 0);
         String status = cache.getString(KEY_STATUS, null);

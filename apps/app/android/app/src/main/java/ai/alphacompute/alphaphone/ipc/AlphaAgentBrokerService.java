@@ -4,6 +4,7 @@ import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaLocalPiiChoice;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.headless.AlphaHeadlessWidgetSync;
+import ai.alphacompute.alphaphone.headless.AlphaHeadlessWidgetSync.Agenda;
 import ai.alphacompute.alphaphone.AlphaMapsNavigationRelay;
 import ai.alphacompute.alphaphone.linux.AlphaLinuxLoopbackBridge;
 import ai.alphacompute.alphaphone.overlay.AlphaBrokerTurnBridge;
@@ -51,6 +52,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.UnaryOperator;
 import java.util.function.Function;
+import java.util.function.LongConsumer;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -924,8 +926,8 @@ public final class AlphaAgentBrokerService extends Service {
         UnaryOperator<byte[]> nativeList = unary != null && nativeSignalList(callingPkg, method, path)
             ? AlphaAgentService.prepareSignalChatList(handle.session) : null;
         AgentChannel.Listener listener = unary != null
-            ? requestListener(handle, unary, turn.clientId(), turnPrompt, signalWipe, brokerTurn, recordRooms, privacy, nativeList, changesTimers(method, path),
-                changedComms(method, path))
+            ? requestListener(handle, unary, turn.clientId(), turnPrompt, signalWipe, brokerTurn, recordRooms, privacy, nativeList,
+                widgetRefresh(method, path))
             : streamListener(handle, stream, turn.clientId(), turnPrompt, brokerTurn);
         // spec/app/account/provider.md, "The agent answers with the owner's key, with Cloud while the plan allows, or not at all"
         return handle.dispatch(() -> {
@@ -1015,6 +1017,32 @@ public final class AlphaAgentBrokerService extends Service {
         return route.startsWith(timers + "/") && route.indexOf('/', timers.length() + 1) < 0;
     }
 
+    // spec/agent/index.md, "Day, Brief and Comms show only current results and distinguish incomplete reads from an empty list"
+    static Agenda changedAgenda(String method, String path) {
+        if (!"POST".equals(method) && !"PATCH".equals(method) && !"DELETE".equals(method)) return null;
+        String route = decodedRoute(path);
+        if (route == null) return null;
+        if ("POST".equals(method)) {
+            if (route.equals("/api/notes/interact")) return Agenda.BRIEF;
+            if (route.equals("/api/lifeops/calendar/events")) return Agenda.DAY;
+            if (route.equals("/api/alpha/calendar/reopen-reminder") || route.equals("/api/alpha/reminders/items")
+                || route.matches("/api/alpha/reminders/items/[^/]+/(complete|reopen|restore|snooze)")) return Agenda.BOTH;
+        } else {
+            if (route.matches("/api/lifeops/calendar/events/[^/]+")) return Agenda.DAY;
+            if (route.matches("/api/alpha/reminders/items/[^/]+")
+                || "DELETE".equals(method) && route.matches("/api/alpha/reminders/lists/[^/]+")) return Agenda.BOTH;
+        }
+        return null;
+    }
+
+    private static LongConsumer widgetRefresh(String method, String path) {
+        if (changesTimers(method, path)) return AlphaHeadlessWidgetSync::onTimerChange;
+        Source comms = changedComms(method, path);
+        if (comms != null) return epoch -> AlphaHeadlessWidgetSync.onCommsChange(comms, epoch);
+        Agenda agenda = changedAgenda(method, path);
+        return agenda == null ? null : epoch -> AlphaHeadlessWidgetSync.onAgendaChange(agenda, epoch);
+    }
+
     private static boolean isConversationsCollectionRoute(String method, String path) {
         if (!"GET".equals(method) && !"POST".equals(method)) return false;
         String route = AlphaSuitePolicy.normalizePath(path);
@@ -1025,7 +1053,7 @@ public final class AlphaAgentBrokerService extends Service {
                                                   String turnPrompt, BooleanSupplier signalWipe,
                                                   AlphaBrokerTurnBridge.PreparedTurn brokerTurn, boolean recordRooms,
                                                   AlphaLocalPiiChoice.Receipt privacy,
-                                                  UnaryOperator<byte[]> nativeList, boolean refreshClock, Source comms) {
+                                                  UnaryOperator<byte[]> nativeList, LongConsumer refreshWidgets) {
         return new AgentChannel.Listener() {
             @Override public void head(String id, long index, int status, Map<String, String> headers) {}
             @Override public void chunk(String id, long index, byte[] data) {}
@@ -1055,8 +1083,7 @@ public final class AlphaAgentBrokerService extends Service {
                             }
                             if (rejectUnconfirmedWipe(cb, id, outcome.status(), signalWipe)) return;
                             if (outcome.status() >= 200 && outcome.status() < 300) {
-                                if (refreshClock) AlphaHeadlessWidgetSync.onTimerChange(handle.session.epoch());
-                                if (comms != null) AlphaHeadlessWidgetSync.onCommsChange(comms, handle.session.epoch());
+                                if (refreshWidgets != null) refreshWidgets.accept(handle.session.epoch());
                                 if (recordRooms && turnBridge != null) {
                                     turnBridge.recordConversationRooms(handle.turnScope(), replyBody);
                                 }

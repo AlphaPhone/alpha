@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
+import ai.alphacompute.alphaphone.headless.AlphaHeadlessWidgetSync.Agenda;
 import ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider.Source;
 import ai.alphacompute.ipc.IAlphaRequestCallback;
 import ai.eliza.os.agent.ChannelPolicy;
@@ -57,6 +58,31 @@ public final class AlphaAgentBrokerHeadersTest {
 
     private static final String VALID_ENROLLMENT_KEY =
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    // spec/agent/index.md, "Day, Brief and Comms show only current results and distinguish incomplete reads from an empty list"
+    @Test
+    public void agendaRefreshTargetsOnlyTheAffectedWidgetsAfterWrites() {
+        String events = "/api/lifeops/calendar/events";
+        String item = "/api/alpha/reminders/items";
+        assertEquals(Agenda.DAY, AlphaAgentBrokerService.changedAgenda("POST", events));
+        assertEquals(Agenda.DAY, AlphaAgentBrokerService.changedAgenda("PATCH", events + "/e1/"));
+        assertEquals(Agenda.DAY, AlphaAgentBrokerService.changedAgenda("DELETE", events + "/e1?version=v1"));
+        assertEquals(Agenda.BRIEF, AlphaAgentBrokerService.changedAgenda("POST", "/api/notes/interact"));
+        assertEquals(Agenda.BOTH, AlphaAgentBrokerService.changedAgenda("POST", item));
+        assertEquals(Agenda.BOTH, AlphaAgentBrokerService.changedAgenda("PATCH", item + "/r1"));
+        assertEquals(Agenda.BOTH, AlphaAgentBrokerService.changedAgenda("DELETE", item + "/r1?idempotencyKey=a"));
+        assertEquals(Agenda.BOTH, AlphaAgentBrokerService.changedAgenda("DELETE", "/api/alpha/reminders/lists/l1?mode=cascade"));
+        assertEquals(Agenda.BOTH, AlphaAgentBrokerService.changedAgenda("POST", "/api/alpha/calendar/reopen-reminder"));
+        for (String action : List.of("complete", "reopen", "restore", "snooze")) {
+            assertEquals(Agenda.BOTH, AlphaAgentBrokerService.changedAgenda("POST", item + "/r%3A1/" + action));
+        }
+        assertEquals(null, AlphaAgentBrokerService.changedAgenda("GET", "/api/alpha/reminders"));
+        assertEquals(null, AlphaAgentBrokerService.changedAgenda("GET", "/api/notes/state"));
+        assertEquals(null, AlphaAgentBrokerService.changedAgenda("POST", "/api/notes/trash/erase"));
+        assertEquals(null, AlphaAgentBrokerService.changedAgenda("DELETE", events + "/e1/other"));
+        assertEquals(null, AlphaAgentBrokerService.changedAgenda("POST", item + "/r1/complete/extra"));
+        assertEquals(null, AlphaAgentBrokerService.changedAgenda("PATCH", item + "/r1/complete"));
+    }
 
     // spec/app/home/cards.md, "Story: Open my day from a card"
     @Test

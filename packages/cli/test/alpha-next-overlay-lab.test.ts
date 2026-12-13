@@ -672,6 +672,8 @@ function liveStep(id: string, index = -1, ui?: ReturnType<typeof liveUi>) {
 }
 
 const liveField = (label: string, text = "") => liveNode(text, `content-desc="${label}" enabled="true"`, "EditText");
+const fieldCaption = (name: string) => `<node class="android.view.View" bounds="[2,4][12,16]" text="" content-desc="${name}" enabled="true" clickable="false"/>`;
+const nestedField = (content: string, value = "") => liveField("", value).replace("/>", ">" + content + "</node>");
 const liveAnswer = (messages: string) => liveUi(core, liveNode("Ask Alpha sheet") + liveNode("Talk")
   + liveNode("Ask Alpha messages") + messages + liveNode("Add attachment") + liveField("Message Alpha")
   + liveNode("", `content-desc="Minimize chat" enabled="true" clickable="true" resource-id="${core}:id/alpha_overlay_minimize"`, "ImageButton"));
@@ -1068,8 +1070,8 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
     + liveField(firstLabel, number) + liveField("Recipient", recipient) + liveField("Message (optional)"));
   const before = liveStep("messages-draft", 0);
   expect(before.after(compact("", ""))).toBe(true);
-  const child = (name: string) => `<node class="android.view.View" bounds="[2,4][12,16]" text="" content-desc="${name}" enabled="true" clickable="false"/>`;
-  const editor = (content: string, value = "") => liveField("", value).replace("/>", ">" + content + "</node>");
+  const child = fieldCaption;
+  const editor = nestedField;
   const newConversation = (recipient: string) => liveUi("ai.alphacompute.native.messages",
     liveNode("New conversation") + liveNode("Cancel") + compose + editor(child("Phone number"))
       + recipient + editor(child("Message (optional)")));
@@ -1544,7 +1546,7 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(increment.after(timer("00:06:00", "Existing label"))).toBe(false);
   expect(liveStep("clock-timer", 4).after(timer("00:05:00"))).toBe(true);
   const editor = (time: string, label: string) => liveUi("ai.alphacompute.native.clock",
-    ["Edit alarm", "Cancel", ...time.split(":"), "AM"].map((text) => liveNode(text)).join("") + liveField("Alarm label", label));
+    ["Edit alarm", "Cancel", "This alarm will stay off.", ...time.split(":"), "AM"].map((text) => liveNode(text)).join("") + liveField("Alarm label", label));
   const openAlarm = liveStep("clock-edit", 1);
   expect(openAlarm.after(editor("8:30", "Orchard"))).toBe(false);
   expect(openAlarm.after(editor("9:45", "Meadow"))).toBe(true);
@@ -1552,6 +1554,8 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(changeLabel.after(editor("8:30", "Brook"))).toBe(false);
   expect(changeLabel.after(editor("9:45", "Brook"))).toBe(true);
   expect(changeLabel.after(editor("9:45", "Meadow"))).toBe(false);
+  const edited = ["Edit alarm", "Cancel", "This alarm will stay off.", "9", "45", "AM"].map((text) => liveNode(text)).join("");
+  expect(changeLabel.after(liveUi("ai.alphacompute.native.clock", edited + nestedField(fieldCaption("Alarm label"), "Brook")))).toBe(true);
   const monday = liveStep("clock-weekday", 2);
   expect(monday.after(repeat(["Monday"]))).toBe(true);
   expect(monday.after(repeat(["Monday", "Tuesday"]))).toBe(false);
@@ -1632,6 +1636,14 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(changeName.after(rename("Row 01"))).toBe(false);
   expect(changeName.after(rename("Orchard", "Folder name"))).toBe(false);
   expect(changeName.after(rename("Orchard"))).toBe(true);
+  const name = fieldCaption("Name");
+  const dialogWith = (field: string) => liveUi(pkg, liveNode("Rename") + liveNode("Cancel") + field);
+  expect(readRename.after(dialogWith(nestedField(name, "Row 01")))).toBe(true);
+  expect(changeName.after(dialogWith(nestedField(name, "Orchard")))).toBe(true);
+  for (const field of [nestedField(name + name, "Orchard"), nestedField(fieldCaption("Folder name"), "Orchard"),
+    liveField("", "Orchard") + name, nestedField(name.replace("12,16", "11,16"), "Orchard")]) {
+    expect(changeName.after(dialogWith(field))).toBe(false);
+  }
   expect(liveStep("files-rename").after(folderList(1, 3, 0, 109))).toBe(true);
   const callIcon = '<node class="android.view.View" bounds="[2,4][12,16]" content-desc="Place call" enabled="true" clickable="false"/>';
   const call = (enabled: string, caption = callIcon) =>

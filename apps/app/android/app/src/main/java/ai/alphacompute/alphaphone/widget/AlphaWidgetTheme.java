@@ -17,6 +17,7 @@ import android.os.Bundle;
 import android.widget.RemoteViews;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -26,6 +27,8 @@ import java.util.function.Predicate;
  * and provides shared bounded cache and refresh helpers across all native Home widgets.
  */
 public final class AlphaWidgetTheme {
+    // spec/agent/index.md, "Day, Brief and Comms show only current results and distinguish incomplete reads from an empty list"
+    public static final Object PUBLICATION = new Object();
     public static final String CACHE_PREFS = "alpha-widget-cache";
     public static final int MAX_HEADLINE_CHARS = 120;
     public static final int MAX_DETAIL_CHARS = 160;
@@ -442,10 +445,15 @@ public final class AlphaWidgetTheme {
         AppWidgetManager manager = AppWidgetManager.getInstance(context);
         if (manager == null) return;
         int[] ids = manager.getAppWidgetIds(new ComponentName(context, providerClass));
+        publish(context, ids, viewBuilder, manager::updateAppWidget);
+    }
+
+    static void publish(
+        Context context, int[] ids, Function<Context, RemoteViews> viewBuilder, BiConsumer<int[], RemoteViews> host
+    ) {
         if (ids == null || ids.length == 0) return;
-        RemoteViews views = viewBuilder.apply(context);
-        for (int widgetId : ids) {
-            manager.updateAppWidget(widgetId, views);
+        synchronized (PUBLICATION) {
+            host.accept(ids, viewBuilder.apply(context));
         }
     }
 

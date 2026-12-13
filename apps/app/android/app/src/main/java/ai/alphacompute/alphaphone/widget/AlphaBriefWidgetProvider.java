@@ -22,10 +22,7 @@ public final class AlphaBriefWidgetProvider extends AppWidgetProvider {
     private static final String KEY_STATUS = "brief_summary_status";
 
     @Override public void onUpdate(Context context, AppWidgetManager manager, int[] appWidgetIds) {
-        var views = buildViews(context);
-        for (int widgetId : appWidgetIds) {
-            manager.updateAppWidget(widgetId, views);
-        }
+        AlphaWidgetTheme.publish(context, appWidgetIds, AlphaBriefWidgetProvider::buildViews, manager::updateAppWidget);
         AlphaHeadlessWidgetSync.onWidgetUpdate(context);
     }
 
