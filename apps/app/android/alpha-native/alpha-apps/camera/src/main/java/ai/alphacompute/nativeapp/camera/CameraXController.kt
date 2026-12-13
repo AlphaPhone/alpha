@@ -75,6 +75,7 @@ internal class CameraRecording(
     private val onError: (String, Boolean) -> Unit,
 ) {
     private var stage = RecordingStage.OPENING
+    private var verificationRequired = false
     private var deadline: Job? = null
     private var checking: Job? = null
 
@@ -94,7 +95,7 @@ internal class CameraRecording(
 
     fun started() {
         when (stage) {
-            RecordingStage.OPENING -> enter(RecordingStage.RUNNING, VIDEO_SECONDS * 1_000, ::stop)
+            RecordingStage.OPENING -> enter(RecordingStage.RUNNING, VIDEO_SECONDS * 1_000, ::stopAndVerify)
             RecordingStage.STOP_WHEN_OPENED -> stopOpened()
             else -> Unit
         }
@@ -108,10 +109,15 @@ internal class CameraRecording(
         }
     }
 
+    fun stopAndVerify() {
+        verificationRequired = true
+        stop()
+    }
+
     fun status(tenths: Long, bytes: Long, onProgress: (Long, Long) -> Unit) {
-        if (stage != RecordingStage.RUNNING) return
-        onProgress(tenths, bytes)
-        if (tenths >= VIDEO_SECONDS * 10 || bytes >= VIDEO_BYTES) stop()
+        if (stage != RecordingStage.RUNNING && stage != RecordingStage.STOPPING) return
+        if (stage == RecordingStage.RUNNING) onProgress(tenths, bytes)
+        if (tenths >= VIDEO_SECONDS * 10 || bytes >= VIDEO_BYTES) stopAndVerify()
     }
 
     private fun stopOpened() {
@@ -124,6 +130,7 @@ internal class CameraRecording(
     fun finish(
         error: Int,
         bytes: Long,
+        durationNanos: Long,
         hasOutput: Boolean,
         verify: suspend () -> Boolean,
         saved: () -> Unit,
@@ -134,18 +141,22 @@ internal class CameraRecording(
             !hasOutput || bytes !in 1L..VIDEO_BYTES
         ) return fail("Could not confirm the recorded video.")
         when (error) {
-            VideoRecordEvent.Finalize.ERROR_NONE -> if (retire()) saved()
+            VideoRecordEvent.Finalize.ERROR_NONE -> if (!verificationRequired && bytes < VIDEO_BYTES &&
+                durationNanos < TimeUnit.SECONDS.toNanos(VIDEO_SECONDS)
+            ) {
+                if (retire()) saved()
+                return
+            }
             VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED,
             VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED,
-            VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE -> {
-                enter(RecordingStage.CHECKING, STOP_GRACE_MS) { fail("Could not verify the recorded video.") }
-                checking = scope.launch {
-                    if (verify()) {
-                        if (retire()) saved()
-                    } else fail("Could not verify the recorded video.")
-                }
-            }
-            else -> fail("Unable to save the recording.")
+            VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE -> Unit
+            else -> return fail("Unable to save the recording.")
+        }
+        enter(RecordingStage.CHECKING, STOP_GRACE_MS) { fail("Could not verify the recorded video.") }
+        checking = scope.launch {
+            if (verify()) {
+                if (retire()) saved()
+            } else fail("Could not verify the recorded video.")
         }
     }
 
@@ -593,7 +604,8 @@ class CameraXController(
                     is VideoRecordEvent.Finalize -> {
                         val uri = externalOutputUri ?: event.outputResults.outputUri
                         attempt.finish(
-                            event.error, event.recordingStats.numBytesRecorded, closeOutput() && uri != Uri.EMPTY,
+                            event.error, event.recordingStats.numBytesRecorded, event.recordingStats.recordedDurationNanos,
+                            hasOutput = closeOutput() && uri != Uri.EMPTY,
                             verify = { verifyVideo(uri, externalOutputUri != null) }, saved = { onFinished(uri) },
                         )
                     }
@@ -627,6 +639,10 @@ class CameraXController(
 
     fun stopVideoRecording() {
         activeRecording?.stop()
+    }
+
+    fun interruptVideoRecording() {
+        activeRecording?.stopAndVerify()
     }
 
     fun release() {

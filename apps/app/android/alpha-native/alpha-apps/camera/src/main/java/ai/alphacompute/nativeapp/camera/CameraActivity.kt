@@ -392,7 +392,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         }
         publishPreview()
         cancelCountdown()
-        cameraController.stopVideoRecording()
+        cameraController.interruptVideoRecording()
         contextPublisher.clear()
         super.onPause()
     }
@@ -548,7 +548,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
             this,
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
-        if (!hasCamera || (!hasAudio && store.uiState.value.hasAudioPermission)) cameraController.stopVideoRecording()
+        if (!hasCamera || (!hasAudio && store.uiState.value.hasAudioPermission)) cameraController.interruptVideoRecording()
         store.updatePermissions(
             hasCamera = hasCamera,
             hasAudio = hasAudio,

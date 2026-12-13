@@ -13,10 +13,11 @@ its microphone and its owner allow one.
 ### A recording and its limits
 
 A recording is idle, opening, waiting to stop as soon as it opens, running,
-stopping, being checked after the size limit cut it, or ended as saved, empty
+stopping, being checked after a limit or interruption, or ended as saved, empty
 or broken, and may have been interrupted. It runs with sound or without, from the moment the phone said it started, and stops by itself at
 five minutes or 100 MB. A stop the phone has not finished within ten seconds
-breaks it.
+breaks it. A stop at or after five minutes counts as reaching the limit even
+when it arrives before the timer's last tick.
 
 ```quint
 type Stage = Idle | Opening | StopWhenOpened | Running | Stopping | Checking | Saved | Empty | Broken
@@ -44,7 +45,10 @@ pure def pending(f: Film): bool = recording(f) or f.stage == Checking
 
 pure def finished(f: Film): bool = f.stage == Saved or f.stage == Empty or f.stage == Broken
 
-pure def stopping(now: int, f: Film): Film = { ...f, stage: Stopping, deadline: now + stopGrace }
+pure def stopping(now: int, f: Film): Film = {
+  ...f, stage: Stopping, deadline: now + stopGrace,
+  elapsed: if (now >= f.since + maxSeconds * second) maxSeconds else f.elapsed,
+}
 ```
 
 ### What the simulator tries
@@ -123,10 +127,15 @@ pure def stop(f: Film, now: int): Film =
 
 ### A recording interrupted by a call or another app taking the camera is stopped, and keeps what was recorded
 
-```quint
-pure def canInterrupted(f: Film): bool = f.stage == Running
+If a stop is already under way, remember the interruption without
+restarting the ten seconds allowed to finish.
 
-pure def interrupted(f: Film, now: int): Film = stopping(now, { ...f, preempted: true })
+```quint
+pure def canInterrupted(f: Film): bool = f.stage == Running or (f.stage == Stopping and not(f.preempted))
+
+pure def interrupted(f: Film, now: int): Film =
+  val cut = { ...f, preempted: true }
+  if (f.stage == Running) stopping(now, cut) else cut
 ```
 
 ### A recording whose recorder fails while it runs or stops is broken
@@ -152,13 +161,20 @@ pure def timedOut(f: Film, now: int): Film = { ...f, stage: Broken }
 
 ### A stopped recording ends as the phone finished it: empty when it holds nothing, checked first when the limit cut it
 
+Reaching either limit exactly, losing the camera source or leaving
+out a piece that did not fit requires a check even if the recorder
+reports a normal stop.
+
 ```quint
 pure def canEnded(f: Film): bool = f.stage == Stopping
+
+pure def needsCheck(f: Film): bool =
+  f.truncated or f.preempted or f.bytes >= maxBytes or f.elapsed >= maxSeconds
 
 pure def ended(f: Film, ok: bool, video: int): Film =
   if (f.bytes == 0) { ...f, stage: Empty }
   else if (not(ok) or video <= 0) { ...f, stage: Broken }
-  else if (f.truncated) { ...f, stage: Checking, video: video }
+  else if (needsCheck(f)) { ...f, stage: Checking, video: video }
   else { ...f, stage: Saved, video: video }
 ```
 
@@ -178,8 +194,8 @@ pure def verified(f: Film, ok: bool): Film =
   if (ok) { ...f, stage: Saved, checked: true } else { ...f, stage: Broken, video: 0 }
 
 pure def alwaysSavedIsWhole(f: Film): bool =
-  (f.stage == Saved implies (f.video > 0 and f.bytes > 0 and (f.truncated implies f.checked)))
-    and (f.stage == Checking implies (f.truncated and f.video > 0 and f.bytes > 0))
+  (f.stage == Saved implies (f.video > 0 and f.bytes > 0 and (needsCheck(f) implies f.checked)))
+    and (f.stage == Checking implies (needsCheck(f) and f.video > 0 and f.bytes > 0))
 ```
 
 ### A recording runs within five minutes and 100 MB, and one opening holds nothing yet

@@ -136,9 +136,10 @@ class CameraLogicTest {
             result: Int = Finalize.ERROR_NONE,
             bytes: Long = 100L,
             hasOutput: Boolean = true,
+            durationNanos: Long = 1_000_000_000L,
             verify: suspend () -> Boolean = { error("Unexpected verification") },
         ) {
-            session.finish(result, bytes, hasOutput, verify) {
+            session.finish(result, bytes, durationNanos, hasOutput, verify) {
                 saved++
                 store.markVideoRecordingStopped("content://media/video/7")
             }
@@ -209,7 +210,10 @@ class CameraLogicTest {
         advanceTimeBy(300_000)
         runCurrent()
         assertEquals(1, video.stops)
-        video.finish()
+        video.finish { true }
+        assertEquals(RecordingStage.CHECKING, video.state.recordingStage)
+        assertEquals(0, video.saved)
+        runCurrent()
         assertEquals(1, video.saved)
     }
 
@@ -235,6 +239,29 @@ class CameraLogicTest {
                 assertEquals(playable, video.state.lastCapturedMedia != null)
                 assertEquals(1, video.releases)
             }
+        }
+        for (complete in listOf<Video.() -> Unit>(
+            { finish(bytes = 104_857_600L) { false } },
+            { finish(durationNanos = 300_000_000_000L) { false } },
+            { finish(Finalize.ERROR_SOURCE_INACTIVE) { false } },
+            {
+                session.stopAndVerify()
+                finish { false }
+            },
+            {
+                session.status(50, 104_857_600L, store::updateRecordingProgress)
+                finish { false }
+            },
+        )) {
+            val stopped = Video(this)
+            stopped.session.started()
+            stopped.session.stop()
+            stopped.complete()
+            assertEquals(1, stopped.stops)
+            assertEquals(RecordingStage.CHECKING, stopped.state.recordingStage)
+            runCurrent()
+            assertEquals(0, stopped.saved)
+            assertNotNull(stopped.state.errorMessage)
         }
         val held = CompletableDeferred<Boolean>()
         val video = Video(this)
