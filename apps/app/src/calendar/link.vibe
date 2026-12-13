@@ -78,6 +78,7 @@ export service LinkCache {
   generation(): number
   google(): GoogleInfo!unknown!(Cloud | Time)
   destinations(): Destinations!unknown!(Agent | Time)
+  mayWrite(issued: number, picked: Candidate): boolean!unknown!(Cloud | Agent | Time)
   snapshot(): LinkUiSnapshot
   subscribe(listener: () => void): () => void
   chooseDestination(destination: Candidate | null): void
@@ -116,10 +117,10 @@ const linkCache = Layer.effect(LinkCache, effect {
   }))
 
   const read = {
-    google: (issued: number) => googleLock.withPermits(1)(effect {
+    google: (issued: number, fresh = false) => googleLock.withPermits(1)(effect {
       const now = try (try Time).now()
       if (issued !== generation) throw new LinkInvalidated()
-      if (googleEntry !== undefined && now - googleEntry.at < cacheTtlMs) return googleEntry.value
+      if (!fresh && googleEntry !== undefined && now - googleEntry.at < cacheTtlMs) return googleEntry.value
       const { client } = try Cloud
       const entries = ask(Cloud, HttpClientRequest.get("/api/v1/eliza/google/accounts"), GoogleAccountsList) catch effect (cause) => {
         if (cause instanceof Refused && cause.status === 404) {
@@ -155,10 +156,10 @@ const linkCache = Layer.effect(LinkCache, effect {
       notify()
       return value
     }),
-    destinations: (issued: number) => destLock.withPermits(1)(effect {
+    destinations: (issued: number, fresh = false) => destLock.withPermits(1)(effect {
       const now = try (try Time).now()
       if (issued !== generation) throw new LinkInvalidated()
-      if (destEntry !== undefined && now - destEntry.at < cacheTtlMs) return destEntry.value
+      if (!fresh && destEntry !== undefined && now - destEntry.at < cacheTtlMs) return destEntry.value
       const value = try ask(Agent, HttpClientRequest.get(`${base}/sync-control/destinations`), Destinations)
       if (issued !== generation) throw new LinkInvalidated()
       destEntry = { value, at: now }
@@ -171,6 +172,12 @@ const linkCache = Layer.effect(LinkCache, effect {
     generation: () => generation,
     google: () => read.google(generation),
     destinations: () => read.destinations(generation),
+    mayWrite: (issued: number, picked: Candidate) => effect {
+      const listed = try read.destinations(issued, true)
+      const { accounts } = try read.google(issued, true)
+      const actual = selectedDestination(listed.candidates, picked)
+      return actual !== undefined && writableDestination(actual, accounts)
+    },
     snapshot: () => uiSnapshot,
     subscribe(listener: () => void) {
       listeners.add(listener)
@@ -289,21 +296,17 @@ effect function write(ticket: number, planned: Planned, revision: number): Event
     if (!Link.canWriteFailed(before, ticket) || isolatedOwner(before.owner)) return { type: "writeFailed", ticket } as Event
     const idempotencyKey = `alpha.calendar.link:${planned}:${revision}`
     const picked = cache.chosenDestination()
-    if (!picked) return { type: "writeFailed", ticket } as Event
-    const listed = try cache.destinations()
-    const { accounts } = try googleNow()
-    const chosen = selectedDestination(listed.candidates, picked)
-    if (chosen === undefined || !writableDestination(chosen, accounts)) return { type: "writeFailed", ticket } as Event
+    if (!picked || !(try cache.mayWrite(issued, picked))) return { type: "writeFailed", ticket } as Event
     const destination: Destination = {
-      connectorAccountId: chosen.connectorAccountId,
-      providerCalendarId: chosen.providerCalendarId,
-      ...(chosen.grantId === undefined || chosen.grantId === "" ? {} : { grantId: chosen.grantId }),
+      connectorAccountId: picked.connectorAccountId,
+      providerCalendarId: picked.providerCalendarId,
+      ...(picked.grantId === undefined || picked.grantId === "" ? {} : { grantId: picked.grantId }),
     }
     const body = planned === "SelectDestination"
       ? { operation: "select", destination, expectedRevision: revision, idempotencyKey }
       : { operation: "resume", expectedRevision: revision, idempotencyKey }
     const current = try link.get()
-    if (issued !== cache.generation() || !Link.canWriteFailed(current, ticket)
+    if (issued !== cache.generation() || cache.chosenDestination() !== picked || !Link.canWriteFailed(current, ticket)
       || current.cancelled || current.seen !== revision || isolatedOwner(current.owner)) return { type: "writeFailed", ticket } as Event
     const answered = try ask(Agent, HttpClientRequest.post(`${base}/sync-control`) |> HttpClientRequest.bodyJsonUnsafe(%, body), Control)
     return { type: "written", ticket, revision: answered.revision } as Event
@@ -417,6 +420,16 @@ export effect function setUp(owner: number, shown: LinkUiSnapshot, picked?: Cand
   cache.chooseDestination(picked ?? null)
   if (!(try accountRead())) return
   try contained(link.send({ type: "start" }, (state) => state.owner === owner && issued === cache.generation()), "starting Google Calendar link setup")
+}
+
+// spec/app/calendar/link.md, "A result shows only for the owner it ran for; another owner signing in ends setup and refuses its late answers"
+export effect function pauseShown(review: Pick<Link.Link, "owner" | "ticket" | "seen">, shown: LinkUiSnapshot): void!!(Link.Machine | LinkCache) {
+  if (review.owner === 0 || isolatedOwner(review.owner)) return
+  const cache = try LinkCache
+  const link = try Link.Machine
+  try contained(link.send({ type: "pauseAsked" }, (current) =>
+    current.owner === review.owner && current.ticket === review.ticket && current.seen === review.seen && cache.snapshot() === shown),
+    "pausing the reviewed Calendar sync")
 }
 
 /** The link: in memory, a run at a time, its answers refused once another owner signs in. */

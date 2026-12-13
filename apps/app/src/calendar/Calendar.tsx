@@ -21,7 +21,7 @@ import { useMachine as useChanges } from "../../gen/app__calendar__agent.react.t
 import * as Editor from "../../gen/app__calendar__editor.ts";
 import * as Link from "../../gen/app__calendar__link.ts";
 import { useMachine as useLink } from "../../gen/app__calendar__link.react.ts";
-import { LinkCache, setUp, writableDestination } from "./link.vibe";
+import { LinkCache, pauseShown, setUp, writableDestination } from "./link.vibe";
 import { isIOS } from "../platform/index.vibe";
 import { shallow, useStore, useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
@@ -2227,7 +2227,7 @@ function GoogleRow({ runtime }: CalendarProps) {
       <div className="flex flex-wrap gap-2 p-2">
         {link.can({ type: "start" }) ? <Button size="sm" variant={l.ending === "Synced" ? "secondary" : "primary"} onClick={() => void runtime.runPromise(setUp(l.owner, cache))}>{l.ending === "NoOutcome" ? "Link Google Calendar" : "Check again"}</Button> : null}
         {link.can({ type: "cancel" }) ? <Button size="sm" variant="secondary" onClick={() => void link.send({ type: "cancel" })}>Cancel</Button> : null}
-        {link.can({ type: "pauseAsked" }) ? <Button size="sm" variant="secondary" onClick={() => void link.send({ type: "pauseAsked" })}>Pause sync</Button> : null}
+        {link.can({ type: "pauseAsked" }) ? <Button size="sm" variant="secondary" onClick={() => void runtime.runPromise(pauseShown(l, cache))}>Pause sync</Button> : null}
       </div>
       {l.pause === "PauseConfirmed" ? <p className="px-4 text-sm text-muted-foreground">Paused</p> : l.pause === "PauseUnknown" ? <p className="px-4 text-sm text-muted-foreground">Pause unconfirmed</p> : null}
     </ListGroup>

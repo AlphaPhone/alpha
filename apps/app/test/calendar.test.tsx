@@ -24,7 +24,7 @@ import calendar from "../src/calendar/index.tsx";
 import { relistRequests } from "../src/calendar/agent.vibe";
 import { mapsHandoffKey } from "../src/calendar/calendar.vibe";
 import { agentFields, blank, checkSlot, fromNote, keepShownDraft, readKept } from "../src/calendar/editor.vibe";
-import { LinkCache, setUp, writableDestination } from "../src/calendar/link.vibe";
+import { LinkCache, pauseShown, setUp, writableDestination } from "../src/calendar/link.vibe";
 import { Agent, Cloud, PhoneCalendar } from "../src/platform/index.vibe";
 import { complete, createRequestsStore, decodeRequest } from "../src/calendar/requests.ts";
 import { subjectNow } from "../src/calendar/selection.ts";
@@ -1438,7 +1438,12 @@ describe("on a phone", () => {
   });
 
   // spec/app/calendar/link.md, "Each control review is checked against the revision this setup wrote, and its destination against the owner's writable calendars"
-  it.each(["saved calendar changes", "selection is invalidated"])("never substitutes another primary after the owner picks a calendar when the %s", async (change) => {
+  it.each([
+    ["saved calendar changes", "DestinationUnapproved"],
+    ["selection is invalidated", "UnsentReview"],
+    ["grant loses write access", "UnconfirmedWrite"],
+    ["destination is removed", "UnconfirmedWrite"],
+  ])("never substitutes another primary after the owner picks a calendar when the %s", async (change, expected) => {
     const world = morning(true);
     world.calendar.granted = true;
     world.inbox.googleAccounts = [
@@ -1464,17 +1469,31 @@ describe("on a phone", () => {
       world.calendar.control.destination = personal;
       world.calendar.control.revision++;
       await runtime.runPromise(setUp(owner, shown, picked));
-    } else {
+    } else if (change === "selection is invalidated") {
       await runtime.runPromise(Link.use((m) => m.send({ type: "calendarChanged", ready: true, busy: true })));
       await runtime.runPromise(setUp(owner, shown, picked));
       await until(alpha, runtime, Link, (state) => state.phase === "WaitReview");
       cache.invalidate();
       world.calendar.control.candidates = [{ ...personal, primary: true, accountEmail: "personal@alpha.test" }];
       await runtime.runPromise(Link.use((m) => m.send({ type: "calendarChanged", ready: true, busy: false })));
+    } else {
+      const candidates = world.calendar.control.candidates;
+      const grants = world.inbox.googleAccounts;
+      let reviewed = false;
+      Object.defineProperty(world.calendar.control, "candidates", { get() {
+        if (reviewed && change === "destination is removed") return candidates.filter((candidate) => candidate.grantId !== work.grantId);
+        reviewed = true;
+        if (change === "grant loses write access") {
+          world.inbox.googleAccounts = grants.map((grant) => grant.connection === work.grantId
+            ? { ...grant, capabilities: ["google.calendar.read"] } : grant);
+        }
+        return candidates;
+      } });
+      await runtime.runPromise(setUp(owner, shown, picked));
     }
     await until(alpha, runtime, Link, (state) => state.phase === "Done");
     const finished = await runtime.runPromise(Link.use((m) => m.get()));
-    expect(finished.said).toBe(change === "saved calendar changes" ? "DestinationUnapproved" : "UnsentReview");
+    expect(finished.said).toBe(expected);
     expect(world.calendar.writes).toEqual([]);
     expect(world.calendar.control.paused).toBe(true);
   });
@@ -1539,6 +1558,16 @@ describe("on a phone", () => {
     expect(world.calendar.control.destination).toEqual({ connectorAccountId: "google-owner", providerCalendarId: "primary" });
 
     // spec/app/calendar/link.md, "A linked, unpaused destination is paused first at the revision just reviewed; the revoke never waits on it"; spec/app/calendar/link.md, "A pause is confirmed only when the control answered paused at a revision past the one reviewed"
+    const cache = runtime.runSync(LinkCache);
+    const shown = cache.snapshot();
+    const reviewed = await runtime.runPromise(Effect.flatMap(Link, (m) => m.get()));
+    await press("Check again");
+    await until(alpha, runtime, Link, (l) => l.ending === "Synced" && l.ticket > reviewed.ticket);
+    const current = await runtime.runPromise(Effect.flatMap(Link, (m) => m.get()));
+    await runtime.runPromise(pauseShown(reviewed, cache.snapshot()));
+    await runtime.runPromise(pauseShown(current, shown));
+    expect(world.calendar.control.paused).toBe(false);
+    expect(world.calendar.writes).toEqual(["sync select"]);
     await press("Pause sync");
     await until(alpha, runtime, Link, (l) => l.pause === "PauseConfirmed");
     expect(world.calendar.control.paused).toBe(true);
