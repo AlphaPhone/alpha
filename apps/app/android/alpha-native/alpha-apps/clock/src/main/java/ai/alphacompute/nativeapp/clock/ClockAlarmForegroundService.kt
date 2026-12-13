@@ -159,7 +159,8 @@ object ClockAlarmNotificationFactory {
         val notice = if (AlertAddress.parse(request.id)?.ownerScope == null) request else request.copy(subtitle = "")
         val notification = build(context, notice, channelId)
         runCatching {
-            nm.notify(AndroidClockAlertScheduler.prepareNotificationId(context, request.id, request.kind), notification)
+            val id = AndroidClockAlertScheduler.prepareNotificationId(context, request.id, request.kind)
+            nm.notify(AndroidClockAlertScheduler.fallbackTag(request.id, request.kind), id, notification)
         }
     }
 }
@@ -299,11 +300,15 @@ class ClockAlarmForegroundService : Service() {
             } else if (wasActive) showPending()
             return
         }
+        val notificationId = AndroidClockAlertScheduler.prepareNotificationId(this, next.id, next.kind)
         ServiceCompat.startForeground(
             this,
-            AndroidClockAlertScheduler.prepareNotificationId(this, next.id, next.kind),
+            notificationId,
             ClockAlarmNotificationFactory.build(this, next, ClockAlertContract.CHANNEL_ALARM_RINGING),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+        )
+        getSystemService(NotificationManager::class.java)?.cancel(
+            AndroidClockAlertScheduler.fallbackTag(next.id, next.kind), notificationId,
         )
         next.silenceAfter(System.currentTimeMillis())?.let { remaining ->
             silenceAlarm = scope.launch {

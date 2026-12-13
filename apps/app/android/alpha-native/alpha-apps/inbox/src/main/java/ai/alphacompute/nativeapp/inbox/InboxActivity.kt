@@ -93,13 +93,14 @@ internal class InboxTask(application: Application) : AndroidViewModel(applicatio
 class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     private val task by viewModels<InboxTask>()
     private val agentTransport get() = task.transport
-    private lateinit var cloudProbe: AndroidPlatformCloudProbe
+    private var boundMailbox: InboxTask.Mailbox? = null
+    private val cloudProbe get() = checkNotNull(boundMailbox).cloud
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var remoteImageLoader: InboxRemoteImageLoader
     private lateinit var avatarLoader: InboxSenderAvatarLoader
-    private lateinit var store: InboxStore
+    private val store get() = checkNotNull(boundMailbox).store
     private var activeSession by mutableStateOf<ResidentSession?>(null)
-    private lateinit var sessionScope: CoroutineScope
+    private val sessionScope get() = checkNotNull(boundMailbox).scope
     private var pendingIntent: Intent? = null
     private var isActivityResumed by mutableStateOf(false)
     private var displayedState: InboxUiState? = null
@@ -129,9 +130,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                 if (activeSession === mailbox?.owner) return@collect
                 closeSession()
                 if (mailbox == null || mailbox.owner !== agentTransport.ownerSession.value) return@collect
-                sessionScope = mailbox.scope
-                cloudProbe = mailbox.cloud
-                store = mailbox.store
+                boundMailbox = mailbox
                 activeSession = mailbox.owner
                 pendingIntent?.let { queued ->
                     pendingIntent = null
@@ -240,7 +239,13 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                     onOpenReply = { summary, all -> store.openReply(summary, replyAll = all) },
                     onOpenForward = { summary -> store.openForward(summary) },
                     onUpdateDraft = store::updateComposeDraft,
-                    onSendDraft = { sessionScope.launch { store.sendCurrentDraft() } },
+                    onSendDraft = { againAfter ->
+                        sessionScope.launch {
+                            if (isActivityResumed && !covered && activeSession === session &&
+                                session === agentTransport.ownerSession.value && AlphaCrossAppIntents.isUnlocked(this@InboxActivity)
+                            ) store.sendCurrentDraft(uiState, againAfter)
+                        }
+                    },
                     onCloseCompose = store::closeCompose,
                     onConfirmReplaceDraft = {
                         if (isActivityResumed && session === agentTransport.ownerSession.value) {
@@ -407,6 +412,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
         currentScreen()
         contextPublisher.clear()
         cloudProbe.disconnect()
+        boundMailbox = null
         avatarLoader.clearAll()
         remoteImageLoader.clear()
     }

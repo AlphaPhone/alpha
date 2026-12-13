@@ -100,6 +100,7 @@ internal class FilesScreenHandlers(
     val closePreview: () -> Unit,
     val stepPage: (Int) -> Boolean,
     val scanDocument: () -> Boolean,
+    val reviewDelete: suspend (FileEntry) -> Unit,
     val newFolder: () -> Unit,
 )
 
@@ -109,7 +110,7 @@ internal fun FilesStore.filesScreenSurface(
     confirm: suspend ((FilesScreenFrame) -> Boolean) -> Boolean?,
 ): ScreenSurface? {
     val state = frame.state
-    if (!state.hasAllFilesAccess || state.isOpenDocumentMode || state.renameTarget != null || state.deleteTarget != null) return null
+    if (!state.hasAllFilesAccess || state.isOpenDocumentMode || state.renameTarget != null || state.deleteTarget != null || state.reviewingErase) return null
     if (state.isLoading && state.previewState == null && state.selectedInfoEntry == null) return null
 
     val controls = mutableListOf<ScreenControl>()
@@ -135,8 +136,10 @@ internal fun FilesStore.filesScreenSurface(
         change(FILES_RENAME_LABEL, { openRenameDialog(entry) }) {
             it.state.renameTarget === entry && FILES_RENAME_LABEL in it.visible
         }
-        change(FILES_DELETE_LABEL, { openDeleteDialog(entry) }) {
-            it.state.deleteTarget === entry && FILES_DELETE_LABEL in it.visible
+        button(FILES_DELETE_LABEL) {
+            handlers.reviewDelete(entry)
+            if (uiState.value.deleteTarget !== entry) false
+            else confirm { it.state.deleteTarget === entry && FILES_DELETE_LABEL in it.visible }
         }
     }
 

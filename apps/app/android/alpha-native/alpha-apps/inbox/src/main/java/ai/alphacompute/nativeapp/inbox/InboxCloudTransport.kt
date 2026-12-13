@@ -37,10 +37,12 @@ object AlphaCloudBrokerContract {
     const val PATH_GMAIL_DRAFT = "/api/v1/eliza/google/gmail/inbox-v1/draft"
     const val PATH_GMAIL_OPERATIONS = "/api/v1/eliza/google/gmail/inbox-v1/operations"
 
-    fun dispatchOperationPath(requestId: String): String {
+    fun operationPath(requestId: String): String {
         val encoded = URLEncoder.encode(requestId, StandardCharsets.UTF_8.name()).replace("+", "%20")
-        return "$PATH_GMAIL_OPERATIONS/$encoded/dispatch"
+        return "$PATH_GMAIL_OPERATIONS/$encoded"
     }
+
+    fun dispatchOperationPath(requestId: String): String = "${operationPath(requestId)}/dispatch"
 }
 
 data class CloudRequestFrame(
@@ -319,7 +321,10 @@ class InboxCloudClient(
             if (threadResp.isReauthError) return CloudCallResult.ReauthRequired
             if (threadResp.isSuccess) {
                 val parsed = InboxJsonCodec.parseThreadMessages(threadResp.bodyJson)
-                if (parsed.any { it.summary.id == messageId && it.summary.threadId == threadId }) {
+                if (parsed.any { it.summary.threadId != threadId } || parsed.distinctBy { it.summary.id }.size != parsed.size) {
+                    return CloudCallResult.Failed("Gmail returned inconsistent thread details")
+                }
+                if (parsed.any { it.summary.id == messageId }) {
                     return CloudCallResult.Ok(parsed)
                 }
             }
@@ -339,6 +344,9 @@ class InboxCloudClient(
         if (!readResp.isSuccess) return CloudCallResult.Failed(readResp.errorMessage ?: "Read failed (${readResp.status})")
         val message = InboxJsonCodec.parseSingleMessage(readResp.bodyJson)
             ?: return CloudCallResult.Failed("Malformed message response")
+        if (message.summary.id != messageId || message.summary.threadId != threadId) {
+            return CloudCallResult.Failed("Gmail returned a different message")
+        }
         return CloudCallResult.Ok(listOf(message))
     }
 
@@ -426,7 +434,7 @@ class InboxCloudClient(
         isCurrent: () -> Boolean,
     ): CloudCallResult<Boolean> {
         if (!probe.isConnected) return CloudCallResult.Offline("Offline")
-        val requestId = nextId("op-$kind")
+        val requestId = UUID.randomUUID().toString()
         val prepResp = probe.cloudRequest(
             CloudRequestFrame(
                 callId = nextId("gm-prep"),
@@ -456,7 +464,6 @@ class InboxCloudClient(
                 path = AlphaCloudBrokerContract.dispatchOperationPath(requestId),
                 bodyJson = InboxJsonCodec.encodeRelabelDispatchBody(
                     grantId = grantId,
-                    requestId = requestId,
                     reviewDigest = prepared.reviewDigest,
                     kind = kind,
                     messageId = messageId,
@@ -489,10 +496,12 @@ class InboxCloudClient(
         draftId: String? = null,
         expectedDigest: String? = null,
         forwardAttachments: ForwardAttachments? = null,
+        onDispatch: (String) -> Unit = {},
         isCurrent: () -> Boolean,
     ): CloudCallResult<Boolean> {
         if (!probe.isConnected) return CloudCallResult.Offline("Offline")
-        val requestId = nextId("op-send")
+        if (draftId != null || expectedDigest != null) return CloudCallResult.Failed(SAVED_DRAFT_NOTICE)
+        val requestId = UUID.randomUUID().toString()
         val proposalJson = InboxJsonCodec.encodeSendProposal(
             mode = mode,
             to = to,
@@ -524,12 +533,13 @@ class InboxCloudClient(
             return CloudCallResult.Failed("Review changed before dispatch")
         }
         if (prepared.state == "succeeded") return CloudCallResult.Ok(true)
-        if (prepared.state != "prepared") return CloudCallResult.Failed("Send ${prepared.state}")
+        if (prepared.state != "prepared") return CloudCallResult.Failed("Gmail did not prepare this send")
         val carried = forwardAttachments?.attachments.orEmpty()
         if (carried.isNotEmpty() && InboxJsonCodec.parseForwardedAttachmentsReview(prepResp.bodyJson) != carried) {
             return CloudCallResult.Failed("Forwarded attachments changed; open the message and forward it again")
         }
 
+        onDispatch(requestId)
         val dispResp = probe.cloudRequest(
             CloudRequestFrame(
                 callId = nextId("gm-sdisp"),
@@ -537,21 +547,39 @@ class InboxCloudClient(
                 path = AlphaCloudBrokerContract.dispatchOperationPath(requestId),
                 bodyJson = InboxJsonCodec.encodeOperationDispatchEnvelope(
                     grantId = grantId,
-                    requestId = requestId,
                     reviewDigest = prepared.reviewDigest,
                     proposalJson = proposalJson,
                 ),
             ),
-        ) ?: return CloudCallResult.Offline("Offline during send")
-        if (dispResp.isReauthError) return CloudCallResult.ReauthRequired
-        if (!dispResp.isSuccess) return CloudCallResult.Failed("Send failed (${dispResp.status})")
-        val ended = InboxJsonCodec.parseOperationReceipt(dispResp.bodyJson)
-        return if (ended?.state == "succeeded" && ended.requestId == requestId &&
-            ended.kind == prepared.kind && ended.reviewDigest == prepared.reviewDigest) {
-            CloudCallResult.Ok(true)
-        } else {
-            CloudCallResult.Failed("Send ${ended?.state ?: "unconfirmed"}")
+        )
+        fun confirmed(response: CloudResponseFrame?): CloudCallResult<Boolean>? {
+            if (response == null) return null
+            if (response.isReauthError) return CloudCallResult.ReauthRequired
+            if (!response.isSuccess) return null
+            val ended = InboxJsonCodec.parseOperationReceipt(response.bodyJson) ?: return null
+            if (ended.requestId != requestId || ended.kind != prepared.kind ||
+                ended.reviewDigest != prepared.reviewDigest
+            ) return null
+            return when (ended.state) {
+                "succeeded" -> CloudCallResult.Ok(true)
+                "rejected" -> CloudCallResult.Failed("Gmail refused this send")
+                else -> null
+            }
         }
+        confirmed(dispResp)?.let { return it }
+        // spec/app/inbox/drafts.md, "Story: Find out whether a send went"
+        if (isCurrent() && probe.isConnected) {
+            val check = probe.cloudRequest(
+                CloudRequestFrame(
+                    callId = nextId("gm-receipt"),
+                    method = "GET",
+                    path = AlphaCloudBrokerContract.operationPath(requestId),
+                    queryParams = mapOf("grantId" to grantId),
+                ),
+            )
+            confirmed(check)?.let { return it }
+        }
+        return CloudCallResult.Failed(UNCONFIRMED_SEND_NOTICE, unconfirmed = true)
     }
 
     private fun nextId(prefix: String): String = "$prefix-${UUID.randomUUID()}"

@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
+internal const val UNCONFIRMED_SEND_NOTICE = "Gmail couldn’t confirm this send. Check Sent before sending again."
+internal const val SAVED_DRAFT_NOTICE = "Send the original draft in Gmail. Changes here are not saved to Gmail."
 private const val UNCONFIRMED_MARK_NOTICE = "Gmail didn't confirm this change. Refresh Inbox before trying again."
 
 class InboxStore(
@@ -152,6 +154,7 @@ class InboxStore(
                 draft.forwardAttachments == null && (unassigned || refreshing && missingSender))
         _uiState.value = next.copy(
             composeDraft = draft.takeIf { retain },
+            unconfirmedSend = previous.unconfirmedSend.takeIf { retain },
             pendingComposeDraft = previous.pendingComposeDraft.takeIf { retain },
             composeSender = when {
                 !retain -> null
@@ -981,7 +984,9 @@ class InboxStore(
 
     internal fun acceptsExternalNavigation(): Boolean {
         val state = _uiState.value
-        if (!state.isSending && (state.composeDraft == null || state.composeDraft == ComposeDraft())) return true
+        if (!state.isSending && state.unconfirmedSend == null &&
+            (state.composeDraft == null || state.composeDraft == ComposeDraft())
+        ) return true
         _uiState.update { it.copy(statusNotice = "Finish or discard your current email before opening a link.") }
         return false
     }
@@ -994,7 +999,7 @@ class InboxStore(
         _uiState.update { state ->
             val current = state.composeDraft
             if (state.isSending || state.pendingComposeDraft != null) return@update state
-            if (current == null || !current.hasUnsavedContent) {
+            if (current == null || !current.hasUnsavedContent && state.unconfirmedSend == null) {
                 opened = true
                 state.copy(composeDraft = initial, composeSender = state.activeAccount, pendingComposeDraft = null, menuOpen = false)
             } else if (current == initial) {
@@ -1026,6 +1031,7 @@ class InboxStore(
         if (state.composeSender != null && state.composeAccount == null) return false
         val replaced = _uiState.compareAndSet(state, state.copy(
             composeDraft = expected,
+            unconfirmedSend = null,
             pendingComposeDraft = null,
             statusNotice = null,
         ))
@@ -1037,11 +1043,20 @@ class InboxStore(
         _uiState.update { if (it.pendingComposeDraft == null) it else it.copy(pendingComposeDraft = null, statusNotice = null) }
     }
 
+    private fun reading(message: MailSummary): Boolean {
+        val state = _uiState.value
+        return !state.isSending && state.composeDraft == null && state.activeAccount != null &&
+            state.selectedMessageId != null && state.activeSummary === message && !state.isLoadingThread
+    }
+
     fun openReply(message: MailSummary, replyAll: Boolean = false) {
-        if (_uiState.value.isSending || this.message(message.id) != message) return
+        if (!reading(message)) return
+        val senderEmail = message.replyAddress ?: run {
+            _uiState.update { it.copy(statusNotice = "This message has no verified reply address") }
+            return
+        }
         sendAttempt++
         val myEmail = _uiState.value.activeAccount?.email?.lowercase().orEmpty()
-        val senderEmail = MailTextUtils.extractEmailAddress(message.from) ?: message.from
         val replySubject = if (message.subject.startsWith("Re:", ignoreCase = true)) {
             message.subject
         } else {
@@ -1071,13 +1086,11 @@ class InboxStore(
         }
     }
 
-    fun openForward(message: MailSummary, bodyText: String? = null) {
-        if (_uiState.value.isSending) return
+    fun openForward(message: MailSummary) {
+        if (!reading(message)) return
         sendAttempt++
-        val original = _uiState.value.threadMessages.firstOrNull { it.summary.id == message.id }
-        val resolvedBody = bodyText?.takeIf { it.isNotBlank() }
-            ?: original?.bodyText
-            ?: message.snippet
+        val original = _uiState.value.threadMessages.singleOrNull { it.summary === message }
+        val resolvedBody = original?.bodyText ?: message.snippet
         val historyId = message.historyId ?: original?.summary?.historyId
         val attachments = original?.attachments.orEmpty()
         val carried = if (historyId != null && attachments.isNotEmpty()) {
@@ -1118,11 +1131,13 @@ class InboxStore(
     fun closeCompose() {
         if (_uiState.value.isSending) return
         sendAttempt++
-        _uiState.update { it.copy(composeDraft = null, composeSender = null, pendingComposeDraft = null) }
+        _uiState.update { it.copy(composeDraft = null, composeSender = null, pendingComposeDraft = null, unconfirmedSend = null) }
     }
 
-    suspend fun sendCurrentDraft(): Boolean {
+    // spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
+    suspend fun sendCurrentDraft(reviewed: InboxUiState = _uiState.value, againAfter: String? = null): Boolean {
         val state = _uiState.value
+        if (reviewed !== state || againAfter != state.unconfirmedSend) return false
         val draft = state.composeDraft ?: return false
         if (state.isSending || state.pendingComposeDraft != null) return false
         val account = state.composeAccount
@@ -1139,6 +1154,7 @@ class InboxStore(
         }
         if (!_uiState.compareAndSet(state, state.copy(isSending = true))) return false
         val attempt = ++sendAttempt
+        var dispatched: String? = null
         val res = try {
             cloudClient.sendMessage(
                 grantId = account.connectionId,
@@ -1152,9 +1168,17 @@ class InboxStore(
                 draftId = draft.draftId,
                 expectedDigest = draft.expectedDigest,
                 forwardAttachments = draft.forwardAttachments,
+                onDispatch = { dispatched = it },
             ) { attempt == sendAttempt && _uiState.value.composeDraft === draft && _uiState.value.composeAccount == account }
         } catch (error: Throwable) {
-            if (attempt == sendAttempt) _uiState.update { it.copy(isSending = false) }
+            if (attempt == sendAttempt) _uiState.update {
+                it.copy(
+                    isSending = false,
+                    unconfirmedSend = dispatched ?: it.unconfirmedSend,
+                    statusNotice = if (dispatched != null) UNCONFIRMED_SEND_NOTICE else it.statusNotice,
+                )
+            }
+            if (dispatched != null && error is Exception && error !is CancellationException) return false
             throw error
         }
         if (attempt != sendAttempt) return res is CloudCallResult.Ok
@@ -1165,27 +1189,24 @@ class InboxStore(
         }
         return when (res) {
             is CloudCallResult.Ok -> {
-                _uiState.update { cur ->
-                    val updatedMessages = if (!draft.draftId.isNullOrBlank() && cur.folder == MailFolder.DRAFTS) {
-                        cur.messages.filterNot { it.draftId == draft.draftId }
-                    } else {
-                        cur.messages
-                    }
-                    cur.copy(
-                        messages = updatedMessages,
+                _uiState.update {
+                    it.copy(
                         composeDraft = null,
                         composeSender = null,
                         isSending = false,
+                        unconfirmedSend = null,
                         statusNotice = "Message sent",
                     )
-                }
-                if (!draft.draftId.isNullOrBlank()) {
-                    persistCurrentFolderCache()
                 }
                 true
             }
             else -> {
-                _uiState.update { it.copy(isSending = false) }
+                _uiState.update {
+                    it.copy(
+                        isSending = false,
+                        unconfirmedSend = if (res is CloudCallResult.Failed && res.unconfirmed) dispatched else it.unconfirmedSend,
+                    )
+                }
                 handleOperationFailure(res)
                 false
             }
