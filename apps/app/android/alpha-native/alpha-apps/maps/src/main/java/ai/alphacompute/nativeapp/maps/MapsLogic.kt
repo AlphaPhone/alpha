@@ -334,7 +334,7 @@ class MapsStore(
         _uiState.update {
             it.copy(
                 savedPlaces = refreshed,
-                statusMessage = "Saved as ${slot.label}.",
+                statusMessage = if (slot == SavedPlaceSlot.FAVORITE) null else "Saved as ${slot.label}.",
             )
         }
         return entry
