@@ -1240,6 +1240,21 @@ test('live journeys distinguish missing Files access and the opposite map style 
   expect(initialBlocker("Maps", map("Dark map", "Paris"))).toBeUndefined();
   expect(initialBlocker("Maps", map("Light map"))).toBeUndefined();
 
+  const hud = (pane: "phone" | "digest" | "collapsed", extra = "") => liveUi("ai.alphacompute.os.overlay",
+    liveNode("Phone Use - Idle") + liveNode("No active Phone Use lease") + liveNode("Close HUD")
+      + liveNode("", `content-desc="${pane === "collapsed" ? "Expand" : "Collapse"} HUD sheet" enabled="true" clickable="true"`, "Button")
+      + (pane === "collapsed" ? "" : liveNode("Phone Use", `enabled="true" clickable="${pane === "digest"}"`, "Button")
+        + liveNode("Digest", `enabled="true" clickable="${pane === "phone"}"`, "Button")
+        + (pane === "phone" ? liveNode("No active Phone Use session") : liveNode("Notification digest") + liveNode("Local filtering")))
+      + extra);
+  const digest = liveStep("hud-navigation", 2);
+  expect(digest.after(hud("digest", liveNode("Private note")))).toBe(true);
+  expect(digest.after(hud("digest", liveNode("Loading notifications")))).toBe(false);
+  expect(digest.after(hud("digest", liveNode("Stop")))).toBe(false);
+  expect(digest.after(hud("phone"))).toBe(false);
+  expect(digest.reply.test("Digest\n\nVisible controls include Phone Use, Collapse HUD sheet.\nPrivate note")).toBe(false);
+  expect(liveStep("hud-navigation", 3).after(hud("collapsed", liveNode("Digest")))).toBe(false);
+
   const searchReminders = liveJourneys.find((entry) => entry.id === "live-reminders-search");
   const overview = (source: string) => liveUi("ai.alphacompute.native.reminders", liveField("Search reminders") + source
     + ["New reminder", "Today", "Scheduled", "All", "Reminders", "17", "17"].map((label) => liveNode(label)).join(""));
