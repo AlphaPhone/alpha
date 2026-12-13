@@ -295,7 +295,7 @@ internal fun SmsPersistenceRecord.toContentValues(): ContentValues = ContentValu
 }
 
 private const val SMS_REPO_LOG_TAG = "AlphaSmsRepository"
-private val providerWrites = Dispatchers.IO.limitedParallelism(1)
+internal val providerWrites = Dispatchers.IO.limitedParallelism(1)
 
 internal fun BroadcastReceiver.persistAsync(block: () -> Unit) {
     val pending = goAsync()
