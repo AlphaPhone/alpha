@@ -1,6 +1,7 @@
 // spec/app/platform/index.md, "Story: Reach the phone's native capabilities"; spec/app/platform/index.md, "A tap opens what its notice is about only when the phone showed that notice for the account signed in now"; spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it"; spec/app/startup/instance.md, "Story: Stay one Home"
 package ai.alphacompute.alphaphone;
 
+import ai.alphacompute.ipc.AlphaIpcContract;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.ActivityOptions;
@@ -101,26 +102,24 @@ public class MainActivity extends BridgeActivity {
  }
 
  static void notifyBillingReturn() {
-  MainActivity live = livePage.get();
-  if (live == null || live.isFinishing() || live.isDestroyed()) return;
-  live.runOnUiThread(() -> {
-   if (live.getBridge() == null) return;
-   WebView billingView = live.getBridge().getWebView();
-   if (billingView != null) {
-    billingView.evaluateJavascript("window.dispatchEvent(new Event('alpha-billing-return'))", null);
-   }
-  });
+  notifyPage("window.dispatchEvent(new Event('alpha-billing-return'))");
+ }
+
+ static void notifyCredentialRetired() {
+  notifyPage(AlphaIpcContract.CREDENTIAL_RETIRED_SCRIPT);
  }
 
  static void notifyScreenshotIntake() {
-  MainActivity live = livePage.get();
-  if (live == null || live.isFinishing() || live.isDestroyed()) return;
-  live.runOnUiThread(() -> {
-   if (live.getBridge() == null) return;
-   WebView page = live.getBridge().getWebView();
-   if (page != null) {
-    page.evaluateJavascript("window.dispatchEvent(new Event('alpha-screenshot-intake'))", null);
-   }
+  notifyPage("window.dispatchEvent(new Event('alpha-screenshot-intake'))");
+ }
+
+ private static void notifyPage(String script) {
+  MainActivity target = live();
+  if (target == null) return;
+  target.runOnUiThread(() -> {
+   if (target != live() || target.getBridge() == null) return;
+   WebView page = target.getBridge().getWebView();
+   if (page != null) page.evaluateJavascript(script, null);
   });
  }
 

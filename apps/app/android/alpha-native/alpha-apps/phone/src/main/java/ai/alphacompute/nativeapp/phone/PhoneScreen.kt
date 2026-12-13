@@ -1116,6 +1116,18 @@ private fun <Source : Any, Mount : Any> Modifier.mountedPhoneRow(
     }
 }
 
+internal class PortraitKeypad(width: Dp, available: Dp) {
+    private val dock = 112.dp
+    private val readoutAndMatch = 132.dp
+    private val call = 72.dp
+    val gap = ((available - dock - call - 72.dp * 4 - readoutAndMatch * 2) / 6).coerceIn(6.dp, 12.dp)
+    private val reserved = dock + readoutAndMatch + call + gap * 5
+    val height = available.coerceAtLeast(reserved + 48.dp * 4)
+    val diameter = minOf((height - reserved) / 4, width / 3, 72.dp).coerceAtLeast(48.dp)
+    private val free = height - dock - call - diameter * 4 - gap * 4
+    val bottom = dock + minOf(free / 2, free - readoutAndMatch - gap)
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun KeypadTab(
@@ -1355,10 +1367,10 @@ private fun KeypadTab(
 
     BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = 20.dp).navigationBarsPadding()) {
         val wide = maxWidth >= 480.dp && maxHeight < 540.dp
-        val height = maxOf(maxHeight, if (wide) 228.dp else 436.dp)
-        val panel = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).height(height)
+        val panel = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
         if (wide) {
-            Row(panel, verticalAlignment = Alignment.CenterVertically) {
+            val height = maxOf(maxHeight, 228.dp)
+            Row(panel.height(height), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(bottom = 12.dp)) {
                     details()
                     Spacer(Modifier.height(8.dp))
@@ -1369,15 +1381,14 @@ private fun KeypadTab(
                 }
             }
         } else {
-            val gap = if (height < 580.dp) 6.dp else 12.dp
-            val diameter = minOf((height - 232.dp) / 4, maxWidth / 3, 72.dp).coerceAtLeast(48.dp)
-            Column(panel, verticalArrangement = Arrangement.Bottom) {
+            val pad = PortraitKeypad(maxWidth, maxHeight)
+            Column(panel.height(pad.height)) {
                 details()
-                Spacer(Modifier.height(gap))
-                keys(diameter, gap)
-                Spacer(Modifier.height(gap))
+                Spacer(Modifier.height(pad.gap))
+                keys(pad.diameter, pad.gap)
+                Spacer(Modifier.height(pad.gap))
                 placeCall()
-                Spacer(Modifier.height((height - 534.dp).coerceIn(8.dp, 148.dp)))
+                Spacer(Modifier.height(pad.bottom))
             }
         }
     }

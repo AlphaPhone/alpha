@@ -2044,6 +2044,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return voiceCapture != null || speaking.get() || voicePaused.get() || spokenTurn.get() != 0L;
     }
 
+    boolean isVoicePlaybackActive() {
+        return speaking.get();
+    }
+
     long voiceGeneration() {
         return voiceGeneration;
     }
