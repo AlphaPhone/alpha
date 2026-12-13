@@ -1035,6 +1035,54 @@ function calendarReopenRoute(store: AlphaAppsStore, runtime: AgentRuntimeLike | 
   };
 }
 
+// spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
+function restoreReminderRoute(store: AlphaAppsStore, runtime: AgentRuntimeLike | undefined, timeZone: string): AgentRoute {
+  const finishRestore = async (before: ReminderItemRecord | undefined, restored: ReminderItemRecord) => {
+    const until = restored.snoozedUntilMs;
+    return taskAnswer(store, await followTask(store, runtime, before, restored, timeZone, true,
+      until !== null && until > store.now() ? until : undefined));
+  };
+  return {
+    method: "POST",
+    path: "/api/alpha/reminders/items/{id}/restore",
+    handler: async (input) => {
+      const id = input.parameters.get("id") ?? "";
+      const body = asRecord(input.body);
+      if (body.undoCompletion !== undefined || body.expectedRevision !== undefined) {
+        const expected = expectedRevisionOf(body);
+        if (expected === undefined || expected === null || typeof body.expectedRevision !== "number" || typeof body.undoCompletion !== "string" ||
+          body.undoCompletion.length !== 36 || Object.keys(body).length !== 2) {
+          return { status: 400, body: { error: "invalid_reminder_undo" } };
+        }
+        const before = itemNamed(store, id);
+        if (before?.agentTaskId && scheduledTasksOf(runtime) === undefined) {
+          return { status: 409, body: { error: "scheduled_task_unavailable" } };
+        }
+        const restored = store.restoreCompletion(id, expected, body.undoCompletion);
+        if (restored === undefined) return { status: 409, body: { error: "reminder_completion_changed" } };
+        return finishRestore(before, restored);
+      }
+      const rawItem = asRecord(body.item);
+      if (rawItem.id !== undefined && (typeof rawItem.id !== "string" || rawItem.id.trim() !== id)) {
+        return { status: 400, body: { error: "invalid_reminder_item" } };
+      }
+      const before = itemNamed(store, id);
+      if (before?.agentTaskId && scheduledTasksOf(runtime) === undefined) {
+        return { status: 409, body: { error: "scheduled_task_unavailable" } };
+      }
+      if (body.completionOnly !== undefined) {
+        if (body.completionOnly !== true || rawItem.id !== id) return { status: 400, body: { error: "invalid_reminder_undo" } };
+        if (before === undefined) return { status: 409, body: { error: "reminder_completion_changed" } };
+      }
+      const restored = store.restoreItem(id, body.item);
+      if (restored === undefined) return before === undefined
+        ? { status: 404, body: { error: "reminder_not_found" } }
+        : { status: 409, body: { error: "reminder_completion_changed" } };
+      return finishRestore(before, restored);
+    },
+  };
+}
+
 /** HTTP routes under `/api/alpha/reminders` for bidirectional sync between Alpha Reminders UI and the resident agent. */
 export function remindersRoutes(store: AlphaAppsStore, runtime: AgentRuntimeLike | undefined, timeZone: string): AgentRoute[] {
   const deleteAttempt = { key: "idempotencyKey", accepts: { kind: "pattern", pattern: reminderAttemptPattern } } as const;
@@ -1259,48 +1307,6 @@ export function remindersRoutes(store: AlphaAppsStore, runtime: AgentRuntimeLike
         return { status: 200, body: { item, snapshot: store.getReminders() } };
       },
     },
-    {
-      method: "POST",
-      path: "/api/alpha/reminders/items/{id}/restore",
-      handler: async (input) => {
-        const id = input.parameters.get("id") ?? "";
-        const body = asRecord(input.body);
-        if (body.undoCompletion !== undefined || body.expectedRevision !== undefined) {
-          const expected = expectedRevisionOf(body);
-          if (expected === undefined || expected === null || typeof body.expectedRevision !== "number" || typeof body.undoCompletion !== "string" ||
-            body.undoCompletion.length !== 36 || Object.keys(body).length !== 2) {
-            return { status: 400, body: { error: "invalid_reminder_undo" } };
-          }
-          const before = itemNamed(store, id);
-          if (before?.agentTaskId && scheduledTasksOf(runtime) === undefined) {
-            return { status: 409, body: { error: "scheduled_task_unavailable" } };
-          }
-          const restored = store.restoreCompletion(id, expected, body.undoCompletion);
-          if (restored === undefined) return { status: 409, body: { error: "reminder_completion_changed" } };
-          const until = restored.snoozedUntilMs;
-          return taskAnswer(store, await followTask(store, runtime, before, restored, timeZone, true,
-            until !== null && until > store.now() ? until : undefined));
-        }
-        const rawItem = asRecord(body.item);
-        if (rawItem.id !== undefined && (typeof rawItem.id !== "string" || rawItem.id.trim() !== id)) {
-          return { status: 400, body: { error: "invalid_reminder_item" } };
-        }
-        const before = itemNamed(store, id);
-        if (before?.agentTaskId && scheduledTasksOf(runtime) === undefined) {
-          return { status: 409, body: { error: "scheduled_task_unavailable" } };
-        }
-        if (body.completionOnly !== undefined) {
-          if (body.completionOnly !== true || rawItem.id !== id) return { status: 400, body: { error: "invalid_reminder_undo" } };
-          if (before === undefined) return { status: 409, body: { error: "reminder_completion_changed" } };
-        }
-        const restored = store.restoreItem(id, body.item);
-        if (restored === undefined) return before === undefined
-          ? { status: 404, body: { error: "reminder_not_found" } }
-          : { status: 409, body: { error: "reminder_completion_changed" } };
-        const until = restored.snoozedUntilMs;
-        return taskAnswer(store, await followTask(store, runtime, before, restored, timeZone, true,
-          until !== null && until > store.now() ? until : undefined));
-      },
-    },
+    restoreReminderRoute(store, runtime, timeZone),
   ];
 }

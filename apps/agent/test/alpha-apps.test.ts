@@ -972,8 +972,8 @@ describe("Alpha product plugin: Reminders actions, provider, recurrence, and rou
     }
   });
 
-function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<typeof makeFakeRuntime>[0]) {
-  const store = new AlphaAppsStore({ now: () => nowMs });
+function createRemindersTestHarness(nowMs: number | (() => number), initialTasks?: Parameters<typeof makeFakeRuntime>[0]) {
+  const store = new AlphaAppsStore({ now: typeof nowMs === "number" ? () => nowMs : nowMs });
   const fake = makeFakeRuntime(initialTasks);
   const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime: fake.runtime });
   return { store, plugin, ...fake, action: plugin.actions!.find((a) => a.name === "REMINDERS_MANAGE")!, routes: plugin.routes! };
@@ -1270,17 +1270,19 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     expect(store.getReminders().items.find((item) => item.id === other.id)).toEqual(other);
   });
 
+  async function dailyReminder(now: () => number, dueMinute: number) {
+    const harness = createRemindersTestHarness(now);
+    const creation = await callRoute(harness.routes, "POST", "/api/alpha/reminders/items", {
+      body: { title: "Stretch", dueDate: "2026-11-24", dueMinute, alertMinutes: 0, recurrence: "daily" },
+    });
+    const item = creation.body.item as ReminderItemRecord;
+    return { ...harness, item, params: { id: item.id } };
+  }
+
   // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
   it("binds a single Undo to the confirmed recurring reminder and restores its task and prior history", async () => {
     let now = Date.UTC(2026, 10, 24, 15);
-    const store = new AlphaAppsStore({ now: () => now });
-    const { runtime, tasks } = makeFakeRuntime();
-    const routes = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime }).plugin.routes!;
-    const creation = await callRoute(routes, "POST", "/api/alpha/reminders/items", {
-      body: { title: "Stretch", dueDate: "2026-11-24", dueMinute: 14 * 60, alertMinutes: 0, recurrence: "daily" },
-    });
-    const before = creation.body.item as ReminderItemRecord;
-    const params = { id: before.id };
+    const { store, tasks, routes, item: before, params } = await dailyReminder(() => now, 14 * 60);
     const complete = (body: unknown) => callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/complete", { params, body });
     expect((await complete({ offerUndo: true })).status).toBe(400);
     const result = await complete({ offerUndo: true, expectedRevision: before.revision });
@@ -1337,13 +1339,7 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
   // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
   it("accepts the classic prior row once, retaining the real snooze, history and task across repeat Undo", async () => {
     let now = Date.UTC(2026, 10, 24, 8);
-    const store = new AlphaAppsStore({ now: () => now });
-    const { runtime, tasks } = makeFakeRuntime();
-    const routes = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime }).plugin.routes!;
-    const creation = await callRoute(routes, "POST", "/api/alpha/reminders/items", {
-      body: { title: "Stretch", dueDate: "2026-11-24", dueMinute: 570, alertMinutes: 0, recurrence: "daily" },
-    });
-    const params = { id: (creation.body.item as ReminderItemRecord).id };
+    const { store, tasks, routes, params } = await dailyReminder(() => now, 570);
     const until = now + 2 * 60 * 60_000;
     const before = store.updateItem(params.id, { snoozedUntilMs: until })!;
     const complete = (prior: ReminderItemRecord) => callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/complete", {
@@ -1376,14 +1372,7 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
   it("never replaces a live reminder from a stale classic completion or deletion stash", async () => {
     for (const change of ["edited", "during scheduling", "recreated", "expired", "rollback"]) {
       let now = Date.UTC(2026, 10, 24, 8);
-      const store = new AlphaAppsStore({ now: () => now });
-      const { runtime, tasks, replies } = makeFakeRuntime();
-      const routes = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime }).plugin.routes!;
-      const creation = await callRoute(routes, "POST", "/api/alpha/reminders/items", {
-        body: { title: "Stretch", dueDate: "2026-11-24", dueMinute: 570, alertMinutes: 0, recurrence: "daily" },
-      });
-      const item = creation.body.item as ReminderItemRecord;
-      const params = { id: item.id };
+      const { store, tasks, replies, routes, item, params } = await dailyReminder(() => now, 570);
       if (change === "during scheduling") replies.beforeAnswer = () => { store.createItem({ title: "Other" }); };
       expect((await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/complete", { params })).status).toBe(200);
       if (change === "edited") store.updateItem(item.id, { notes: "Keep this" });
