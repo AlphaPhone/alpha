@@ -2610,12 +2610,17 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(JSON.stringify(followUp)).not.toContain("Unlisted");
         expect(await ask("What else is on this screen?", sharedPrivacy)).toEqual(await ask("What is on this screen?", sharedPrivacy));
         for (const change of [{ expired: true }, { expired: true, signed: false }, { staleReadback: true }]) {
-          expect(await ask(more, { ...sharedPrivacy, ...change })).toEqual(unavailable);
+          expect(await ask(more, { ...sharedPrivacy, ...change })).toEqual({
+            ...unavailable, text: "[answer] I haven’t scrolled. The current screen description is unavailable.",
+          });
           expect(await ask("What else is on this screen?", { ...sharedPrivacy, ...change })).toEqual(unavailable);
         }
         expect(await ask(question, { ...menu, expired: true })).toEqual(unavailable);
-        expect(await ask(more, { ...sharedPrivacy, hosted: true, expired: true })).toHaveProperty("messages.0.content", expect.stringContaining("unavailable"));
-        expect(await ask(more, { ...sharedPrivacy, hosted: true, sensitive: true })).toHaveProperty("messages.0.content", expect.stringContaining("unavailable"));
+        for (const change of [{ expired: true }, { sensitive: true }]) {
+          const refusal = await ask(more, { ...sharedPrivacy, hosted: true, ...change });
+          expect(refusal).toHaveProperty("messages.0.content", expect.stringContaining("I haven’t scrolled. The current screen description is unavailable."));
+          expect(refusal).toMatchObject({ toolChoice: "none", tools: [] });
+        }
         expect(await ask(more + " Then press Permissions", { ...sharedPrivacy, hosted: true })).toMatchObject({ toolChoice: "auto" });
         expect(await ask("Press Privacy", { view: "settings", displayed: [{ role: "button", label: "Privacy" }] })).toMatchObject(
           proposal({ type: "screen_press", label: "Privacy" }),

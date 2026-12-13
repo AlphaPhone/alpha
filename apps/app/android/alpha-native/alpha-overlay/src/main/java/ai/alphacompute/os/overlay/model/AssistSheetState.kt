@@ -585,7 +585,7 @@ object AssistSheetReducer {
                 id = localNextId,
                 userPrompt = trimmed,
                 receipts = emptyList(),
-                answer = "I couldn’t see the active app screen from this Ask Alpha sheet.",
+                answer = AlphaIpcContract.screenRead(rawPrompt).reply("I couldn’t see the active app screen from this Ask Alpha sheet."),
                 isLocal = true,
             )
             val fromOwner = origin == SubmissionOrigin.Owner
