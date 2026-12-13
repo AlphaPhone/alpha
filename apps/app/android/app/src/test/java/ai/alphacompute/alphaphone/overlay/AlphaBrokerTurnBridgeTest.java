@@ -3,6 +3,8 @@ package ai.alphacompute.alphaphone.overlay;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
@@ -53,8 +55,8 @@ import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowChoreographer;
 import org.robolectric.shadows.ShadowKeyguardManager;
-import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowSettings;
+import org.robolectric.util.ReflectionHelpers;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
@@ -473,12 +475,18 @@ public final class AlphaBrokerTurnBridgeTest {
     @Test
     public void standaloneReviewCardDismissesOnProtectedSurfaceLockScreenAndHostDisconnect() throws Exception {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
         Application app = RuntimeEnvironment.getApplication();
         ShadowKeyguardManager keyguard = Shadows.shadowOf(app.getSystemService(KeyguardManager.class));
         Shadows.shadowOf(app.getSystemService(PowerManager.class)).setIsInteractive(true);
+        AlphaAccessibilityService.setOverlayLifecycleListener(null);
         ServiceController<AlphaAccessibilityService> serviceController =
             Robolectric.buildService(AlphaAccessibilityService.class).create();
         AlphaAccessibilityService accessibilityService = serviceController.get();
+        ReflectionHelpers.callInstanceMethod(accessibilityService, "onServiceConnected");
+        assertSame(accessibilityService, AlphaAccessibilityService.live());
+        boolean serviceDestroyed = false;
         Constructor<AlphaFloatingOverlayController> ctor =
             AlphaFloatingOverlayController.class.getDeclaredConstructor(Context.class);
         ctor.setAccessible(true);
@@ -486,9 +494,13 @@ public final class AlphaBrokerTurnBridgeTest {
         try {
             keyguard.setIsDeviceLocked(false);
             keyguard.setKeyguardLocked(false);
-            overlay.onAccessibilityConnected(accessibilityService);
+            ExecutorService envExec = ReflectionHelpers.getField(accessibilityService, "overlayEnvExecutor");
+            if (envExec != null) {
+                envExec.submit(() -> {}).get(2, TimeUnit.SECONDS);
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
             overlay.onForegroundWindowChanged("ai.alphacompute.native.assistant", "AssistantActivity", false, false);
-            ShadowLooper.idleMainLooper();
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
 
             AlphaHeadlessReviewCoordinator.ReviewPresenter presenter = overlay.externalReviewPresenter();
 
@@ -502,17 +514,17 @@ public final class AlphaBrokerTurnBridgeTest {
                 "Cancel",
                 sensitiveOutcome::add
             );
-            ShadowLooper.idleMainLooper();
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
             assertTrue(overlay.hasStandaloneReviewWindowForTest());
 
             overlay.onForegroundWindowChanged("ai.alphacompute.native.wallet", "WalletActivity", true, false);
-            ShadowLooper.idleMainLooper();
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
             assertFalse(overlay.hasStandaloneReviewWindowForTest());
             assertEquals(1, sensitiveOutcome.size());
             assertEquals(null, sensitiveOutcome.get(0));
 
             overlay.onForegroundWindowChanged("ai.alphacompute.native.assistant", "AssistantActivity", false, false);
-            ShadowLooper.idleMainLooper();
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
 
             List<Boolean> lockOutcome = new ArrayList<>();
             presenter.showReview(
@@ -524,12 +536,12 @@ public final class AlphaBrokerTurnBridgeTest {
                 "Cancel",
                 lockOutcome::add
             );
-            ShadowLooper.idleMainLooper();
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
             assertTrue(overlay.hasStandaloneReviewWindowForTest());
 
             keyguard.setKeyguardLocked(true);
             overlay.applyVisibilityState();
-            ShadowLooper.idleMainLooper();
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
             assertFalse(overlay.hasStandaloneReviewWindowForTest());
             assertEquals(1, lockOutcome.size());
             assertEquals(null, lockOutcome.get(0));
@@ -544,14 +556,14 @@ public final class AlphaBrokerTurnBridgeTest {
                 "Cancel",
                 blockedWhileLocked::add
             );
-            ShadowLooper.idleMainLooper();
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
             assertFalse(overlay.hasStandaloneReviewWindowForTest());
             assertEquals(1, blockedWhileLocked.size());
             assertEquals(null, blockedWhileLocked.get(0));
 
             keyguard.setKeyguardLocked(false);
             overlay.applyVisibilityState();
-            ShadowLooper.idleMainLooper();
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
 
             List<Boolean> disconnectOutcome = new ArrayList<>();
             presenter.showReview(
@@ -563,21 +575,27 @@ public final class AlphaBrokerTurnBridgeTest {
                 "Cancel",
                 disconnectOutcome::add
             );
-            ShadowLooper.idleMainLooper();
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
             assertTrue(overlay.hasStandaloneReviewWindowForTest());
+            assertSame(accessibilityService, AlphaAccessibilityService.live());
 
-            overlay.onAccessibilityDisconnected();
-            ShadowLooper.idleMainLooper();
+            serviceController.destroy();
+            serviceDestroyed = true;
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
+            assertNull(AlphaAccessibilityService.live());
             assertFalse(overlay.hasStandaloneReviewWindowForTest());
             assertEquals(1, disconnectOutcome.size());
             assertEquals(null, disconnectOutcome.get(0));
         } finally {
             keyguard.setIsDeviceLocked(false);
             keyguard.setKeyguardLocked(false);
-            overlay.onAccessibilityDisconnected();
-            ShadowLooper.idleMainLooper();
+            if (!serviceDestroyed) {
+                serviceController.destroy();
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
+            AlphaAccessibilityService.setOverlayLifecycleListener(null);
             overlay.chatClientForTest().close();
-            serviceController.destroy();
+            ShadowChoreographer.reset();
         }
     }
 
