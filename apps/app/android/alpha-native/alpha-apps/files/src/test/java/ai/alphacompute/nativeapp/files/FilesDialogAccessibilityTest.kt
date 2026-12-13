@@ -214,8 +214,9 @@ class FilesDialogAccessibilityTest {
         store.openInfo(entry)
         store.openRenameDialog(entry)
         store.updateDraftName("Private plans")
-        val draft = requireNotNull(store.uiState.value.nameDraft)
-        dialog({ FileDialogs(store.uiState.value) }) { root ->
+        val shown = store.uiState.value
+        val draft = requireNotNull(shown.nameDraft)
+        dialog({ FileDialogs(shown) }) { root ->
             val visible = placements.visible(draft.group)
             assertTrue(FILES_NAME_LABEL in visible)
             assertFalse(draft.name in visible || entry.name in visible)

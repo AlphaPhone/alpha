@@ -2581,13 +2581,13 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNull(AlphaNativeScreen.Offer.parse(files, List.of(
             nativeAction("files", "files-home", "button", "Open breadcrumb in position 2")), 8));
         for (String draft : List.of("files-folder-draft", "files-rename-draft")) {
-            boolean rename = draft.equals("files-rename-draft");
-            String name = rename ? "Name" : "Folder name";
+            boolean renameDraft = draft.equals("files-rename-draft");
+            String name = renameDraft ? "Name" : "Folder name";
             var field = nativeAction("files", draft, "field", name);
             var cancel = nativeAction("files", draft, "button", "Cancel");
             var dialog = AlphaNativeScreen.Offer.parse(files, List.of(field, cancel), 9);
             assertNotNull(dialog);
-            assertEquals((rename ? "Rename" : "New folder") + "\n\nVisible controls include " + name + ", Cancel.", dialog.summary());
+            assertEquals((renameDraft ? "Rename" : "New folder") + "\n\nVisible controls include " + name + ", Cancel.", dialog.summary());
             metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, dialog));
             controls = metadata.getJSONObject("screen").getJSONArray("controls");
             assertEquals(2, controls.length());
@@ -2602,12 +2602,12 @@ public final class AlphaFloatingOverlayControllerTest {
             assertTrue(fill.draftReviewDetail("files", draft).contains("Projects"));
             assertTrue(fill.draftReviewDetail("files", draft).contains("draft only"));
             assertNotNull(dialog.measured(AlphaNativeScreen.Operation.parse(input.put("value", ""))));
-            assertNull(AlphaNativeScreen.Offer.parse(files, List.of(nativeAction("files", draft, "field", rename ? "Folder name" : "Name")), 9));
+            assertNull(AlphaNativeScreen.Offer.parse(files, List.of(nativeAction("files", draft, "field", renameDraft ? "Folder name" : "Name")), 9));
             assertNull(AlphaNativeScreen.Offer.parse(files, List.of(nativeAction("files", draft, "button", name)), 9));
             for (String invalid : List.of("one/two", "..", "   ", "one\ntwo", "a".repeat(256))) {
                 assertNull(dialog.measured(AlphaNativeScreen.Operation.parse(input.put("value", invalid))));
             }
-            assertNull(AlphaNativeScreen.Offer.parse(files, List.of(field, cancel, nativeAction("files", draft, "button", rename ? "Rename" : "Create")), 9));
+            assertNull(AlphaNativeScreen.Offer.parse(files, List.of(field, cancel, nativeAction("files", draft, "button", renameDraft ? "Rename" : "Create")), 9));
             for (String extra : List.of("value", "path")) {
                 field.getExtras().putString(extra, "private");
                 assertNull(AlphaNativeScreen.Offer.parse(files, List.of(field, cancel), 9));
