@@ -268,6 +268,44 @@ describe('Cuttlefish Alpha NEXT E2E runner helpers (spec/app/image/index.md, "St
     expect(components.get("ai.alphacompute.notes")).toBe("ai.alphacompute.notes/ai.alphacompute.thinapp.ThinAppActivity");
   });
 
+  const cleanControlLog = [
+    "AlphaAccessibilityService: event=observe pkg=org.mozilla.firefox nodes=18",
+    "AlphaControlPolicy: event=refuse pkg=com.android.settings",
+    "AlphaAccessibilityService: event=observe pkg=com.android.settings nodes=0",
+  ].join("\n");
+
+  it("fails Stage 6 when any Settings nodes leak, even if a later poll reports a clean refusal", () => {
+    const leak = "AlphaAccessibilityService: event=observe pkg=com.android.settings nodes=1";
+    const first = parseControlTelemetry(cleanControlLog, "org.mozilla.firefox");
+    expect(first.failures).toEqual([]);
+    expect(parseControlTelemetry("", "org.mozilla.firefox", first).passed).toBe(false);
+    const mixed = parseControlTelemetry(cleanControlLog + "\n" + leak, "org.mozilla.firefox", first);
+    expect(mixed.passed).toBe(false);
+    expect(mixed.failures).toEqual(["AlphaAccessibilityService exposed nodes for com.android.settings"]);
+    const rotated = parseControlTelemetry(cleanControlLog, "org.mozilla.firefox", mixed);
+    expect(rotated.passed).toBe(false);
+    expect(rotated.failures).toEqual(mixed.failures);
+  });
+
+  it("matches whole telemetry package names and keeps self observations out of Stage 6", () => {
+    const adjacent = [
+      "AlphaAccessibilityService: event=observe pkg=org.mozilla.firefox.beta nodes=8",
+      "AlphaControlPolicy: event=refuse pkg=com.android.settings.extra",
+      "AlphaAccessibilityService: event=observe pkg=com.android.settings.extra nodes=0",
+      "AlphaAccessibilityService: event=observe pkg=com.android.settings.extra nodes=1",
+      "AlphaAccessibilityService: event=observe pkg=ai.alphacompute.alphaphone.extra nodes=3",
+    ].join("\n");
+    const control = parseControlTelemetry(adjacent, "org.mozilla.firefox");
+    expect(control).toMatchObject({
+      observedNodes: 0, refusedSettings: false, settingsObservedZeroNodes: false,
+      settingsLeakedNodes: false, selfOverlayCounted: false, passed: false,
+    });
+    const self = parseControlTelemetry(cleanControlLog + "\nAlphaAccessibilityService: event=observe pkg=ai.alphacompute.alphaphone nodes=1", "org.mozilla.firefox");
+    expect(self.selfOverlayCounted).toBe(true);
+    expect(self.failures).toHaveLength(1);
+    expect(parseControlTelemetry(cleanControlLog, "org.mozilla.firefox", self).passed).toBe(false);
+  });
+
   it("verifies thin-app Binder IPC telemetry, UI dump nodes, accessibility control refusal, self-test JSON, and crash audit", () => {
     const ipc = parseThinAppLaunchLog(
       "AlphaThinApp: event=launch app=notes view=Notes surface=app coreSignatureMatch=true prefsConnected=true prefsKeys=4 agentBrokerBound=true",
