@@ -88,7 +88,8 @@ public final class AlphaCommsWidgetProvider extends AppWidgetProvider {
         SharedPreferences cache = context.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
         int unreadCount = cache.getInt(KEY_UNREAD_COUNT, 0);
         String status = cache.getString(KEY_STATUS, null);
-        if (status != null && !status.isBlank()) {
+        boolean syncStatus = "Partial".equals(status) || "Unavailable".equals(status) || "Live".equals(status);
+        if (!syncStatus && status != null && !status.isBlank()) {
             views.setTextViewText(R.id.alpha_comms_status, status);
             views.setViewVisibility(R.id.alpha_comms_status, View.VISIBLE);
         } else {
@@ -107,14 +108,14 @@ public final class AlphaCommsWidgetProvider extends AppWidgetProvider {
         );
         views.setViewVisibility(R.id.alpha_comms_eyebrow, View.GONE);
         String detail = cache.getString(KEY_DETAIL, null);
-        if (detail != null && !detail.isBlank()) {
+        if (!syncStatus && detail != null && !detail.isBlank()) {
             views.setTextViewText(R.id.alpha_comms_detail, detail);
             views.setViewVisibility(R.id.alpha_comms_detail, View.VISIBLE);
         } else {
             views.setViewVisibility(R.id.alpha_comms_detail, View.GONE);
         }
 
-        String badge = AlphaWidgetTheme.formatUnreadBadge(unreadCount);
+        String badge = AlphaWidgetTheme.formatUnreadBadge(unreadCount, "Partial".equals(status));
         if (badge.isEmpty()) {
             views.setViewVisibility(R.id.alpha_comms_badge, View.GONE);
         } else {
