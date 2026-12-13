@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
+import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
@@ -1299,11 +1300,79 @@ final class AlphaNativeScreen {
             .put("revision", offer.revision()).put("controls", controls);
     }
 
+    private static final Pattern SELECTED_OBJECT_KIND = Pattern.compile("^[a-z][a-z0-9-]{0,63}$");
+    private static final Pattern SELECTED_OBJECT_ID = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:@=+-]{0,511}$");
+    private static final Pattern SELECTED_OBJECT_TOKEN = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:@=+-]{0,127}$");
+    private static final Set<String> PROTECTED_SELECTED_VIEWS = Set.of("drive", "wallet", "assistant", "vault", HUD_VIEW);
+
     private static JSONObject metadata(Offer offer) throws JSONException {
+        return metadata(offer, null, null, 0L);
+    }
+
+    static JSONObject metadata(Offer offer, String expectedPackage, String activeContextJson, long nowMs) throws JSONException {
         JSONObject observation = new JSONObject().put("view", offer.view()).put("revision", offer.revision()).put("sensitive", false);
+        JSONObject selectedObject = selectedObjectFromActiveContext(expectedPackage, offer.view(), activeContextJson, nowMs);
+        if (selectedObject != null) {
+            observation.put("selectedObject", selectedObject);
+        }
         return new JSONObject().put("observation", observation)
             .put("screen", described(offer).put("text", offer.text()).put("truncated",
                 offer.actions().isEmpty() && "notes".equals(offer.view()) && !NATIVE_NOTES_TRASH.equals(offer.layer())));
+    }
+
+    static JSONObject selectedObjectFromActiveContext(
+        String expectedPackage, String expectedView, String activeContextJson, long nowMs
+    ) {
+        if (expectedPackage == null || expectedPackage.isBlank()
+            || expectedView == null || expectedView.isBlank()
+            || activeContextJson == null || activeContextJson.isBlank()) {
+            return null;
+        }
+        String normalizedView = expectedView.trim().toLowerCase(Locale.ROOT);
+        if (PROTECTED_SELECTED_VIEWS.contains(normalizedView)
+            || NATIVE_WALLET.getPackageName().equals(expectedPackage)
+            || NATIVE_ASSISTANT.getPackageName().equals(expectedPackage)
+            || PHONE_USE_HUD.getPackageName().equals(expectedPackage)) {
+            return null;
+        }
+        try {
+            JSONObject ctx = new JSONObject(activeContextJson);
+            if (ctx.optBoolean("sensitive", true)) {
+                return null;
+            }
+            if (!expectedPackage.equals(ctx.optString("packageName", ""))
+                || !expectedView.equals(ctx.optString("view", ""))) {
+                return null;
+            }
+            long updatedAt = ctx.optLong("updatedAt", -1L);
+            long expiresAt = ctx.optLong("expiresAt", -1L);
+            if (updatedAt <= 0L || expiresAt <= updatedAt || nowMs < updatedAt || nowMs >= expiresAt) {
+                return null;
+            }
+            JSONObject snapshot = ctx.optJSONObject("snapshot");
+            JSONObject candidate = snapshot == null ? null : snapshot.optJSONObject("selectedObject");
+            if (candidate == null) {
+                return null;
+            }
+            String kind = candidate.optString("kind", "").trim();
+            String id = candidate.optString("id", "").trim();
+            if (!SELECTED_OBJECT_KIND.matcher(kind).matches() || !SELECTED_OBJECT_ID.matcher(id).matches()) {
+                return null;
+            }
+            JSONObject clean = new JSONObject().put("kind", kind).put("id", id);
+            for (String optionalKey : List.of("revision", "accountId", "sourceRevision", "occurrenceId")) {
+                if (candidate.isNull(optionalKey)) continue;
+                Object rawValue = candidate.opt(optionalKey);
+                if (!(rawValue instanceof String str)) continue;
+                String trimmed = str.trim();
+                if (!trimmed.isEmpty() && SELECTED_OBJECT_TOKEN.matcher(trimmed).matches()) {
+                    clean.put(optionalKey, trimmed);
+                }
+            }
+            return clean;
+        } catch (JSONException invalid) {
+            return null;
+        }
     }
 
     record Operation(String lease, Control control, String value) {
@@ -1663,9 +1732,15 @@ final class AlphaNativeScreen {
                     lease = newLease(target, offer, expires);
                     prefetched = lease;
                 }
-                reply.accept(new Description(metadata(offer), offer.summary(), () -> generation == foregroundGeneration
-                    && SystemClock.elapsedRealtime() < expires && unlockedOwner() && !PasswordSurfaces.visible()
-                    && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0));
+                boolean shareContext = unlockedOwner() && !PasswordSurfaces.visible()
+                    && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0;
+                String activeContextJson = shareContext ? AlphaContextRegistryService.currentActiveContextJson() : null;
+                reply.accept(new Description(
+                    metadata(offer, target.app().activity().getPackageName(), activeContextJson, System.currentTimeMillis()),
+                    offer.summary(),
+                    () -> generation == foregroundGeneration
+                        && SystemClock.elapsedRealtime() < expires && unlockedOwner() && !PasswordSurfaces.visible()
+                        && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0));
             } catch (JSONException impossible) {
                 throw new IllegalStateException(impossible);
             }

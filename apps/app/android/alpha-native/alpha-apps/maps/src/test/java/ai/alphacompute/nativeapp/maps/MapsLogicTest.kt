@@ -1407,4 +1407,32 @@ class MapsLogicTest {
         assertRefused("search?q=coffee&lat=abc&lng=def")
         assertEquals(listOf(austinIndoorFix), observedNear)
     }
+
+    @Test
+    fun contextPublishesOpaqueSelectedObjectForPlaceDetailAndNavigationOnly() {
+        val place = MapPlace(
+            id = "place-42",
+            providerId = "osm-node-42",
+            name = "Blue Bottle",
+            address = "66 Mint St",
+            point = GeoPoint(37.7825, -122.4079),
+        )
+        val detailCtx = MapsContextBuilder.fromState(
+            MapsUiState(selectedPlace = place, activeSheet = MapsSheet.PLACE_DETAIL),
+        )
+        assertEquals("map-place", detailCtx.selectedObject?.kind)
+        assertEquals("osm-node-42", detailCtx.selectedObject?.id)
+        assertFalse(detailCtx.toBoundedSnapshotJson().contains("Blue Bottle"))
+
+        val navCtx = MapsContextBuilder.fromState(
+            MapsUiState(selectedPlace = place, activeSheet = MapsSheet.DIRECTIONS, isNavigating = true),
+        )
+        assertEquals("map-route", navCtx.selectedObject?.kind)
+        assertEquals("osm-node-42", navCtx.selectedObject?.id)
+
+        val mapCtx = MapsContextBuilder.fromState(
+            MapsUiState(selectedPlace = place, activeSheet = MapsSheet.NONE, isNavigating = false),
+        )
+        assertNull(mapCtx.selectedObject)
+    }
 }

@@ -2,7 +2,7 @@
 import { type AgentPlugin, type ModuleContext, type ModuleFactory, turnNotes } from "@elizaos/agent-host";
 import { Effect } from "effect";
 import {
-  ALPHA_APP_GUIDE_SECTIONS, ALPHA_DEFERRED_PROVIDER_NAMES, ALPHA_DIRECT_DEVICE_OPS,
+  ALPHA_APP_GUIDE_SECTIONS, ALPHA_DIRECT_DEVICE_OPS,
   ALPHA_LAYER0_CORE_TOOLS, ALPHA_LAYER0_DOMAIN_TOOLS, ALPHA_LAYER0_META_TOOLS,
   ALPHA_MACOS_LAYER0_DOMAIN_TOOLS, type AlphaAppGuideSection, type AlphaPlannerProfile,
   registerAlphaHybridConfig, searchAlphaAppGuide, selectAlphaCoreTools,
@@ -36,6 +36,7 @@ export function createAlphaAppsPlugin(options: {
   readonly localLlm?: AlphaLocalLlmController;
   readonly localPii?: AlphaLocalPiiController;
   readonly memoryGraph?: AlphaMemoryGraphCoordinator;
+  readonly enableMemoryGraph?: boolean;
   readonly contacts?: ContactsBackend;
   readonly weather?: WeatherBackend;
   readonly launchBackend?: string;
@@ -59,6 +60,7 @@ export function createAlphaAppsPlugin(options: {
 } {
   const store = options.store ?? new AlphaAppsStore({ stateDirectory: options.stateDirectory });
   const control = options.control ?? new AlphaControlCoordinator();
+  const memoryGraphEnabled = options.enableMemoryGraph ?? (options.memoryGraph !== undefined || process.platform !== "android");
   const memoryGraph = options.memoryGraph ?? new AlphaMemoryGraphCoordinator();
   const localLlm = options.localLlm ?? new AlphaLocalLlmController({
     stateDirectory: options.stateDirectory,
@@ -152,7 +154,7 @@ export function createAlphaAppsPlugin(options: {
       ...clockActions(store, timeZone, askFirst),
       reminders,
       ...controlActions(control, () => Date.now(), options.controlWaitTimeoutMs),
-      ...memoryGraphActions(memoryGraph),
+      ...(memoryGraphEnabled ? memoryGraphActions(memoryGraph) : []),
       decidePendingReviewAction(),
       ...contactsActions(contacts),
       ...weatherActions(weather),
@@ -161,7 +163,7 @@ export function createAlphaAppsPlugin(options: {
       clockProvider(store, timeZone),
       remindersProvider(store, timeZone),
       controlProvider(control),
-      memoryGraphProvider(memoryGraph),
+      ...(memoryGraphEnabled ? [memoryGraphProvider(memoryGraph)] : []),
       pendingReviewsProvider(),
       recentVoiceTurnsProvider(),
     ],
@@ -172,7 +174,7 @@ export function createAlphaAppsPlugin(options: {
       ...controlRoutes(control),
       ...localLlmRoutes(localLlm),
       ...localPiiRoutes(localPii),
-      ...memoryGraphRoutes(memoryGraph),
+      ...(memoryGraphEnabled ? memoryGraphRoutes(memoryGraph) : []),
     ],
   };
   return { plugin, store, control, localLlm, localPii, memoryGraph };
@@ -277,7 +279,6 @@ export { DestructiveActionGate, askBeforeActingOf, withNotesAskFirst } from "./a
 /** @public Path E Layer-0 core tool manifest, direct device ops, and searchable Alpha App Guide. */
 export {
   ALPHA_APP_GUIDE_SECTIONS,
-  ALPHA_DEFERRED_PROVIDER_NAMES,
   ALPHA_DIRECT_DEVICE_OPS,
   ALPHA_LAYER0_CORE_TOOLS,
   ALPHA_LAYER0_DOMAIN_TOOLS,

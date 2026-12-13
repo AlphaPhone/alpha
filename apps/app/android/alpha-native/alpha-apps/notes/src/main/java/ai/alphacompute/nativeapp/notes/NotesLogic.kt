@@ -6,6 +6,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.NoteAgentAnalysis
+import ai.alphacompute.nativeapp.common.ipc.SelectedObjectContext
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.text.Normalizer
@@ -2149,6 +2150,11 @@ object NotesContextBuilder {
                 summary = editing.title.ifBlank { "Untitled note" },
                 sensitive = false,
                 metadata = meta,
+                selectedObject = SelectedObjectContext(
+                    kind = "canonical-note",
+                    id = editing.id,
+                    revision = editing.updatedEpochSec.takeIf { it > 0L }?.toString(),
+                ),
             )
         } else {
             val activeFolder = state.selectedFolder

@@ -33,6 +33,31 @@ object AlphaContextContract {
     const val DEFAULT_LEASE_MS: Long = 120_000L
     const val MAX_LEASE_MS: Long = 300_000L
 
+    private val SELECTED_OBJECT_KIND_PATTERN = Regex("^[a-z][a-z0-9-]{0,63}$")
+    private val SELECTED_OBJECT_ID_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9._:@=+-]{0,511}$")
+    private val SELECTED_OBJECT_TOKEN_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9._:@=+-]{0,127}$")
+
+    fun sanitizeSelectedObject(candidate: SelectedObjectContext?): SelectedObjectContext? {
+        if (candidate == null) return null
+        val kind = candidate.kind.trim()
+        val id = candidate.id.trim()
+        if (!SELECTED_OBJECT_KIND_PATTERN.matches(kind) || !SELECTED_OBJECT_ID_PATTERN.matches(id)) {
+            return null
+        }
+        fun cleanToken(raw: String?): String? {
+            val trimmed = raw?.trim().orEmpty()
+            return trimmed.takeIf { it.isNotEmpty() && SELECTED_OBJECT_TOKEN_PATTERN.matches(it) }
+        }
+        return SelectedObjectContext(
+            kind = kind,
+            id = id,
+            revision = cleanToken(candidate.revision),
+            accountId = cleanToken(candidate.accountId),
+            sourceRevision = cleanToken(candidate.sourceRevision),
+            occurrenceId = cleanToken(candidate.occurrenceId),
+        )
+    }
+
     fun clampLeaseMs(requestedMs: Long): Long =
         requestedMs.coerceIn(MIN_LEASE_MS, MAX_LEASE_MS)
 
@@ -165,6 +190,15 @@ object AlphaContextContract {
     }
 }
 
+data class SelectedObjectContext(
+    val kind: String,
+    val id: String,
+    val revision: String? = null,
+    val accountId: String? = null,
+    val sourceRevision: String? = null,
+    val occurrenceId: String? = null,
+)
+
 data class BrowserPageContext(
     val tabId: String,
     val revision: String = "1",
@@ -190,6 +224,7 @@ data class ForegroundContextSnapshot(
     val leaseMs: Long = AlphaContextContract.DEFAULT_LEASE_MS,
     val metadata: Map<String, String> = emptyMap(),
     val browserPage: BrowserPageContext? = null,
+    val selectedObject: SelectedObjectContext? = null,
 ) {
     fun toBoundedSnapshotJson(): String {
         val cleanScreen = AlphaContextContract.sanitizeSummary(screen, 48)
@@ -199,8 +234,9 @@ data class ForegroundContextSnapshot(
             ?.takeIf { it.isNotEmpty() }
 
         val safeBrowserPage = if (sensitive) null else sanitizeBrowserPage(browserPage)
+        val safeSelectedObject = if (sensitive) null else AlphaContextContract.sanitizeSelectedObject(selectedObject)
 
-        val full = encodeSnapshotJson(cleanScreen, cleanEntityId, cleanSummary, safeBrowserPage)
+        val full = encodeSnapshotJson(cleanScreen, cleanEntityId, cleanSummary, safeBrowserPage, safeSelectedObject)
         if (full.toByteArray(StandardCharsets.UTF_8).size <= AlphaContextContract.MAX_SNAPSHOT_BYTES) {
             return full
         }
@@ -211,11 +247,12 @@ data class ForegroundContextSnapshot(
                 cleanEntityId,
                 cleanSummary,
                 safeBrowserPage.copy(text = reducedText, truncated = true),
+                safeSelectedObject,
             )
             if (shrunk.toByteArray(StandardCharsets.UTF_8).size <= AlphaContextContract.MAX_SNAPSHOT_BYTES) {
                 return shrunk
             }
-            val withoutPage = encodeSnapshotJson(cleanScreen, cleanEntityId, cleanSummary, null)
+            val withoutPage = encodeSnapshotJson(cleanScreen, cleanEntityId, cleanSummary, null, safeSelectedObject)
             if (withoutPage.toByteArray(StandardCharsets.UTF_8).size <= AlphaContextContract.MAX_SNAPSHOT_BYTES) {
                 return withoutPage
             }
@@ -252,6 +289,7 @@ data class ForegroundContextSnapshot(
         cleanEntityId: String?,
         cleanSummary: String,
         safeBrowserPage: BrowserPageContext?,
+        safeSelectedObject: SelectedObjectContext?,
     ): String {
         return buildString {
             append("""{"source":"native","screen":"""")
@@ -281,6 +319,34 @@ data class ForegroundContextSnapshot(
                     append(BinderJsonCodec.escape(value))
                     append('"')
                     first = false
+                }
+                append('}')
+            }
+            if (safeSelectedObject != null) {
+                append(""","selectedObject":{"kind":"""")
+                append(BinderJsonCodec.escape(safeSelectedObject.kind))
+                append("""","id":"""")
+                append(BinderJsonCodec.escape(safeSelectedObject.id))
+                append('"')
+                if (safeSelectedObject.revision != null) {
+                    append(""","revision":"""")
+                    append(BinderJsonCodec.escape(safeSelectedObject.revision))
+                    append('"')
+                }
+                if (safeSelectedObject.accountId != null) {
+                    append(""","accountId":"""")
+                    append(BinderJsonCodec.escape(safeSelectedObject.accountId))
+                    append('"')
+                }
+                if (safeSelectedObject.sourceRevision != null) {
+                    append(""","sourceRevision":"""")
+                    append(BinderJsonCodec.escape(safeSelectedObject.sourceRevision))
+                    append('"')
+                }
+                if (safeSelectedObject.occurrenceId != null) {
+                    append(""","occurrenceId":"""")
+                    append(BinderJsonCodec.escape(safeSelectedObject.occurrenceId))
+                    append('"')
                 }
                 append('}')
             }

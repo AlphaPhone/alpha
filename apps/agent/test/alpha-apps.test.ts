@@ -2727,6 +2727,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly signed?: boolean;
             readonly sensitive?: boolean;
             readonly maxTokens?: number;
+            readonly system?: string;
             readonly view?: "home" | "launcher" | "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows" | "clock"
               | "reminders" | "messages" | "drive" | "calendar";
             readonly reading?: { readonly layer: string; readonly text: string; readonly tab?: string; readonly revisionOffset?: number; readonly truncated?: boolean };
@@ -2776,6 +2777,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             if (options.retryCue) messages.push({ role: "user", content: options.retryCue });
             const turn = {
               messages, tools: options.tools ?? [proposalTool], maxTokens: options.maxTokens,
+              ...(options.system === undefined ? {} : { system: options.system }),
               ...(options.tools?.length === 0 && options.toolChoice === undefined ? {} : { toolChoice: options.toolChoice ?? "auto" }),
               providerOptions: { eliza: { onToolCalls: (_text: string, calls: readonly unknown[]) => { emitted.push(...calls); } } },
             };
@@ -3158,9 +3160,15 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           hostScreen: 'view: clock\nin front of the view: Add city\n- field "Search cities" (value "London")\nPress Unlisted',
         } as const;
         const readOnly = await ask(cityQuestion, picker);
-        expect(readOnly).toMatchObject({ toolChoice: "none", tools: [] });
+        expect(readOnly).toMatchObject({ toolChoice: "none", tools: [], maxTokens: 256 });
         expect(JSON.stringify(readOnly)).toMatch(/Add city.*Search cities/u);
         expect(JSON.stringify(readOnly)).not.toMatch(/London|New York|Unlisted|Close add city/u);
+        const slimmed = await ask(cityQuestion, { ...picker, system: "You are Alpha. " + "x".repeat(4000), maxTokens: 4096 });
+        expect(slimmed).toMatchObject({ toolChoice: "none", tools: [], maxTokens: 256 });
+        expect(String((slimmed as { system?: string }).system ?? "").length).toBeLessThan(200);
+        const contactSystem = "You are Alpha. " + "x".repeat(400) + "\n\nContact references beginning __ELIZA_CONTACT_ must stay opaque.";
+        const keptContactSystem = await ask(cityQuestion, { ...picker, system: contactSystem, maxTokens: 4096 });
+        expect((keptContactSystem as { system?: string }).system).toBe(contactSystem);
         const homeWithSheet = {
           view: "home", hosted: true, renderer: true,
           displayed: [{ role: "button", label: "Phone, 4 waiting", disabled: true },
