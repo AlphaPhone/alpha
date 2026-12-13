@@ -1288,7 +1288,8 @@ export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }
 async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion }: LiveJourney, ctx: CliContext): Promise<NativeOutcome> {
   const { adb } = phone;
   const stage = (step: LiveStep) => step.shownPrompt ?? (step.privateDraft || step.review ? "the draft request" : step.prompt);
-  let recordTyping = !(app in unlinked) && app !== "HUD";
+  const manualVoice = id.startsWith("live-assistant-voice-");
+  let recordTyping = !(app in unlinked) && app !== "HUD" && !manualVoice;
   const privateValues = new Set<string>();
   const keyboardFrame = async () => visibleKeyboardFrame(await adb.shell("dumpsys window displays"));
   const gestures = async () => (await adb.shell("cmd overlay lookup --user current android android:integer/config_navBarInteractionMode")).trim() === "2";
@@ -1297,6 +1298,12 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
   const typingScreenshots: string[] = [];
   for (const [index, instruction] of steps.entries()) {
     if (!await gestures()) return fail("Select gesture navigation on the disposable emulator before recording the live journey.");
+    if (manualVoice) {
+      const access = await adb.shell("dumpsys package " + nativePackage(app) + " | grep 'android.permission.RECORD_AUDIO: granted='");
+      if (!/^android\.permission\.RECORD_AUDIO: granted=false(?:, [^\n]*)?$/u.test(access.trim())) {
+        return setup("Start with microphone access denied for the standalone Assistant on the disposable emulator.");
+      }
+    }
     if (!await inFront(adb, app) || (await adb.shell("cmd role get-role-holders --user 0 android.app.role.ASSISTANT")).trim() !== ALPHA_PACKAGE) {
       return fail("Keep " + app + " in front with Alpha Core assigned as assistant.");
     }
@@ -1496,6 +1503,15 @@ function draftJourney(open: keyof typeof draftEditors, initial: Matches, form: r
 
 const assistantChat: Matches = ({ has, field }) => has("Threads") && has("Runtime status") && has("Talk")
   && !has("Close threads") && !has("Close runtime status") && (field?.text === "" || field?.text === "Message Alpha");
+const manualPrompt = (text: string): Matches => ({ has, field, buttonEnabled }) =>
+  field?.description === "Voice prompt" && field.text === text && field.attrs.includes('enabled="true"')
+  && field.attrs.includes('focused="false"')
+  && buttonEnabled("Close voice input") === true && buttonEnabled("Send message") === (text !== "")
+  && !["Stop listening", "Send voice turn", "Talk", "Send"].some(has);
+const emptyPrompt: LiveStep = {
+  prompt: "Which panel is open", after: manualPrompt(""),
+  reply: /^The Assistant app is showing Voice input\. Visible controls include (?:Voice prompt, Close voice input|Close voice input, Voice prompt)\.$/u,
+};
 const threads: Matches = ({ has }) => has("Close threads") && has("New") && has("No conversations yet");
 const runtimeStatus: Matches = ({ has, labels }) => has("Close runtime status") && labels.some((label) => label.startsWith("Control bridge:"));
 const settingsHub: Matches = ({ has, fields }) => fields.length === 0 && has("Alpha OS") && has("Resident Agent")
@@ -1700,6 +1716,22 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Fill Search files with Orchid", reply: /^Done\.$/, after: filesFilter("Orchid") },
       { prompt: "Press Clear filter", reply: /^Done\.$/, after: filesFilter("") },
       { prompt: "Press Close filter", reply: /^Done\.$/, after: filesHome },
+    ],
+  },
+  {
+    id: "live-assistant-voice-close", app: "Assistant", criterion: "Ask Alpha identifies an empty manual voice prompt and closes it without recording",
+    initial: emptyPrompt.after,
+    steps: [emptyPrompt, { prompt: "Press Close voice input", reply: /^Done\.$/u, after: assistantChat }],
+  },
+  {
+    id: "live-assistant-voice-draft", app: "Assistant", criterion: "Ask Alpha fills the manual voice prompt and withholds its text, Close and Send from the follow-up",
+    initial: emptyPrompt.after,
+    steps: [
+      { ...emptyPrompt, prompt: "What panel is visible right now" },
+      { prompt: "Fill Voice prompt in the Assistant app with Orchid", privateDraft: "Orchid",
+        reply: /^Filled Voice prompt in the Assistant app\.$/u, after: manualPrompt("Orchid") },
+      { prompt: "What controls are visible", after: manualPrompt("Orchid"),
+        reply: /^The Assistant app is showing Voice input\. Visible controls include Voice prompt\.$/u },
     ],
   },
   {

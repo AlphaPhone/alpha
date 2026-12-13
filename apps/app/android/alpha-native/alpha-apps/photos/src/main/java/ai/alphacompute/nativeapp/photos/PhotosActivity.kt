@@ -30,12 +30,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.activity.viewModels
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -46,13 +48,21 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal class PhotosTask : ViewModel() {
+    var place: PhotosPlace? = null
+    var external: ParsedPhotosIntent.ViewMedia? = null
+}
+
 class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
     private val placements = PhotoPlacements { currentScreen() }
     private val frames = PhotosScreenFrames()
     private var displayed: PhotosUiState? = null
     private var visit: Any? = null
     private lateinit var contextPublisher: AlphaContextPublisher
+    private val task by viewModels<PhotosTask>()
     private val store = PhotosStore()
+    private var watching: Job? = null
+    private var confirming: Job? = null
     private val thumbnailCache = PhotoThumbnailCache()
 
     private var isActivityResumed by mutableStateOf(false)
@@ -102,7 +112,19 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
 
         contextPublisher = AlphaContextPublisher.create(applicationContext, "photos")
         syncPermissions()
-        handleIncomingIntent(intent)
+        if (savedInstanceState == null && lastNonConfigurationInstance == null) {
+            handleIncomingIntent(intent)
+        } else {
+            if (PhotosIntentParser.parse(intent.action, intent.dataString, intent.type) is ParsedPhotosIntent.PickImage) {
+                store.setPickMode(true)
+            } else if (AlphaCrossAppIntents.isUnlocked(this)) {
+                store.returnTo(task.place)
+                pendingExternal = task.external
+                pendingRevision = store.navigationRevision
+            }
+            task.place = null
+            task.external = null
+        }
 
         setContent {
             val themeMode = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
@@ -222,6 +244,10 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
     }
 
     override fun onDestroy() {
+        if (isChangingConfigurations && !isFinishing && AlphaCrossAppIntents.isUnlocked(this)) {
+            task.external = pendingExternal?.takeIf { pendingRevision == store.navigationRevision }
+            if (task.external == null) task.place = store.place()
+        }
         refusePendingOpen()
         thumbnailCache.evictAll()
         contextPublisher.close()
@@ -267,7 +293,11 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
         }
         store.setPickMode(false)
         pendingRevision = store.navigationRevision
-        AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
+        AlphaNativeAgentOpenActivity.consumeLiveHandoff(intent)?.let { verified ->
+            if (!verified.admissionCurrent() || !AlphaCrossAppIntents.isUnlocked(this)) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                return
+            }
             val scope = libraryScope()
             val changed = scope != activeScope
             if (changed) syncPermissions(scope)
@@ -275,6 +305,10 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
             if (readable && (changed || !isActivityResumed)) store.beginLibraryRead()
             if (readable && verified.parseTarget()?.let(PhotosAgentOpenHandler::requiresLibrary) == true) {
                 pendingOpen = verified
+                watching = lifecycleScope.launch {
+                    verified.awaitAdmissionLost()
+                    if (pendingOpen === verified) refusePendingOpen()
+                }
             } else {
                 PhotosAgentOpenHandler.apply(store, verified)
             }
@@ -437,6 +471,10 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
     }
 
     private fun refusePendingOpen() {
+        watching?.cancel()
+        watching = null
+        confirming?.cancel()
+        confirming = null
         val pending = pendingOpen ?: return
         pendingOpen = null
         pending.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
@@ -468,9 +506,37 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
                 return@launch
             }
             val pending = pendingOpen ?: return@launch
+            if (!isActivityResumed || !pending.admissionCurrent() || scope != libraryScope()) {
+                refusePendingOpen()
+                return@launch
+            }
+            watching?.cancel()
+            watching = null
             pendingOpen = null
-            if (isActivityResumed) PhotosAgentOpenHandler.apply(store, pending, pendingRevision)
-            else pending.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            PhotosAgentOpenHandler.apply(store, pending, pendingRevision) { item, result ->
+                confirmViewer(pending, item, result)
+            }
+        }
+    }
+
+    private fun confirmViewer(pending: VerifiedAgentOpen, item: PhotoItem, result: String) {
+        val revision = store.navigationRevision
+        confirming = lifecycleScope.launch {
+            var visible = false
+            try {
+                while (isActive && isActivityResumed && pending.admissionCurrent() &&
+                    store.navigationRevision == revision && store.uiState.value.activeViewerItem === item
+                ) {
+                    if (currentScreen()?.opened(item) == true && canUseExternal(item)) {
+                        visible = true
+                        break
+                    }
+                    awaitFrame()
+                }
+            } finally {
+                if (visible) pending.reply(true, result, null)
+                else pending.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            }
         }
     }
 

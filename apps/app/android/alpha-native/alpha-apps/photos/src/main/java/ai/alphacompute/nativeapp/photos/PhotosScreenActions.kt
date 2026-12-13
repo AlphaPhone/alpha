@@ -32,6 +32,8 @@ internal sealed interface PhotoTarget {
     data class Field(val text: String) : PhotoTarget
     data class Item(val position: Int, val uri: String) : PhotoTarget
     data class Album(val position: Int, val id: String) : PhotoTarget
+    data class Decoded(val item: PhotoItem, val player: VideoSeeks? = null) : PhotoTarget
+    data class Playback(val player: VideoSeeks, val label: String) : PhotoTarget
     data class Position(val player: VideoSeeks, val visit: Any, val shownMs: Int) : PhotoTarget
 }
 
@@ -49,6 +51,8 @@ internal class VideoSeeks(
     fun retire() { visit = Any() }
 
     fun target(shownMs: Int) = if (pending || durationMs <= 0) null else PhotoTarget.Position(this, visit, shownMs)
+
+    fun paused(): Boolean = !pending && durationMs > 0 && pausedPosition()?.let { it in 0..durationMs } == true
 
     fun current(target: PhotoTarget.Position): Boolean =
         target.player === this && target.visit === visit && !pending &&
@@ -132,6 +136,21 @@ class PhotosScreenFrame internal constructor(
 ) {
     internal fun shows(label: String) = PhotoTarget.Button(label) in mounted
     internal fun showsField() = PhotoTarget.Field(state.searchQuery) in mounted
+
+    internal fun decoded(item: PhotoItem): PhotoTarget.Decoded? {
+        if (state.activeViewerItem != item || state.isInfoSheetOpen || !shows(PHOTOS_CLOSE_VIEWER_LABEL)) return null
+        return mounted.keys.filterIsInstance<PhotoTarget.Decoded>().singleOrNull()?.takeIf {
+            it.item == item && (if (item.kind == MediaKind.IMAGE) it.player == null else it.player?.uri == item.uriString)
+        }
+    }
+
+    // spec/app/photos/viewer.md, "Story: Look at a photo or video"
+    internal fun opened(item: PhotoItem): Boolean {
+        val shown = decoded(item) ?: return false
+        val player = shown.player ?: return true
+        return player.paused() && PhotoTarget.Playback(player, "Play") in mounted &&
+            PhotoTarget.Playback(player, "Pause") !in mounted
+    }
 }
 
 internal class PhotosScreenFrames {
@@ -149,10 +168,11 @@ internal class PhotosScreenFrames {
     }
 }
 
-private fun PhotosScreenFrame.pausedPosition(uri: String): PhotoTarget.Position? {
-    if (state.activeViewerUri != uri || state.isInfoSheetOpen || !shows("Play") || shows("Pause")) return null
+private fun PhotosScreenFrame.pausedPosition(item: PhotoItem): PhotoTarget.Position? {
+    if (!opened(item)) return null
+    val player = decoded(item)?.player ?: return null
     return mounted.keys.filterIsInstance<PhotoTarget.Position>().singleOrNull()
-        ?.takeIf { it.player.uri == uri && it.player.current(it) }
+        ?.takeIf { it.player === player && player.current(it) }
 }
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -170,11 +190,10 @@ internal fun PhotosStore.photosScreenSurface(
         })
     }
     fun gallery(after: PhotosScreenFrame) = after.shows(PHOTOS_TOOLS_LABEL) && !after.state.toolsOpen
-    fun viewer(after: PhotosScreenFrame) = after.shows(PHOTOS_CLOSE_VIEWER_LABEL) && !after.state.isInfoSheetOpen
     val item = state.activeViewerItem
     val layer = when {
         item != null && state.isInfoSheetOpen -> {
-            button(PHOTOS_CLOSE_INFO_LABEL, { setInfoSheetOpen(false) }, ::viewer)
+            button(PHOTOS_CLOSE_INFO_LABEL, { setInfoSheetOpen(false) }) { it.decoded(item) != null }
             "photos-info"
         }
         item != null -> {
@@ -184,29 +203,30 @@ internal fun PhotosStore.photosScreenSurface(
             if (index >= 0) {
                 for ((label, delta) in listOf(PHOTOS_PREVIOUS_LABEL to -1, PHOTOS_NEXT_LABEL to 1)) {
                     val next = list.getOrNull(index + delta) ?: continue
-                    button(label, { stepViewer(delta) }) { viewer(it) && it.state.activeViewerUri == next.uriString }
+                    button(label, { stepViewer(delta) }) { it.opened(next) }
                 }
             }
-            for (label in listOf(PHOTOS_INFO_LABEL, "Info")) {
-                button(label, { openInfo(item) }) { it.shows(PHOTOS_CLOSE_INFO_LABEL) && it.state.activeViewerUri == item.uriString }
+            val decoded = frame.decoded(item)
+            if (decoded != null) for (label in listOf(PHOTOS_INFO_LABEL, "Info")) {
+                button(label, { openInfo(item) }) { it.shows(PHOTOS_CLOSE_INFO_LABEL) && it.state.activeViewerItem == item }
             }
-            if (item.kind == MediaKind.VIDEO) {
-                frame.pausedPosition(item.uriString)?.let { thumb ->
+            decoded?.player?.let { player ->
+                frame.pausedPosition(item)?.let { thumb ->
                     controls.add(ScreenControl.Field(PHOTOS_POSITION_LABEL) { text ->
                         val ms = thumb.player.milliseconds(text) ?: return@Field false
                         if (uiState.value !== state || !thumb.player.current(thumb)) return@Field false
                         val receipt = thumb.player.seek(ms) ?: return@Field null
                         confirm(state) { after ->
-                            val drawn = after.pausedPosition(item.uriString)
+                            val drawn = after.pausedPosition(item)
                             drawn != null && drawn.player === thumb.player && drawn.visit === receipt && abs(drawn.shownMs - ms) < 50
                         }
                     })
                 }
                 for ((label, next) in listOf("Play" to "Pause", "Pause" to "Play", "Mute" to "Unmute", "Unmute" to "Mute")) {
-                    val press = frame.mounted[PhotoTarget.Button(label)]?.playback ?: continue
+                    val press = frame.mounted[PhotoTarget.Playback(player, label)]?.playback ?: continue
                     controls.add(ScreenControl.Button(label) {
                         if (!press()) false else confirm(state) {
-                            it.shows(next) && it.state.activeViewerUri == item.uriString
+                            it.decoded(item)?.player === player && PhotoTarget.Playback(player, next) in it.mounted
                         }
                     })
                 }
@@ -253,10 +273,11 @@ internal fun PhotosStore.photosScreenSurface(
             } else {
                 val items = state.visibleItems
                 for (row in frame.mounted.keys.filterIsInstance<PhotoTarget.Item>().sortedBy { it.position }.take(16 - controls.size)) {
-                    if (row.position !in screenRowPositions || items.getOrNull(row.position - 1)?.uriString != row.uri) continue
+                    val target = items.getOrNull(row.position - 1) ?: continue
+                    if (row.position !in screenRowPositions || target.uriString != row.uri) continue
                     controls.add(ScreenControl.Button("Open item in position ${row.position}") {
                         openViewer(row.uri)
-                        confirm(uiState.value) { viewer(it) && it.state.activeViewerUri == row.uri }
+                        confirm(uiState.value) { it.opened(target) }
                     })
                 }
             }

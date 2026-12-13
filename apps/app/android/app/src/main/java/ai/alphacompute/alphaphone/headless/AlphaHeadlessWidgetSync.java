@@ -111,6 +111,8 @@ public final class AlphaHeadlessWidgetSync {
     private final AtomicBoolean syncQueued = new AtomicBoolean(false);
     private final Object publication = new Object();
     private volatile long revision;
+    private volatile long mailRevision;
+    private String displayedMailGrant;
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(task -> {
         Thread thread = new Thread(task, "AlphaHeadlessWidgetSync");
         thread.setDaemon(true);
@@ -198,6 +200,8 @@ public final class AlphaHeadlessWidgetSync {
     public void custodyChanged() {
         synchronized (publication) {
             revision++;
+            mailRevision++;
+            displayedMailGrant = null;
             var cache = appContext.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
             cache.edit().clear().apply();
             try {
@@ -207,6 +211,20 @@ public final class AlphaHeadlessWidgetSync {
             }
         }
         triggerSyncAsync();
+    }
+
+    // spec/agent/index.md, "Only a complete, current mailbox read can declare the Inbox empty"
+    public void mailDisconnected(String grantId) {
+        synchronized (publication) {
+            mailRevision++;
+            if (displayedMailGrant != null && !displayedMailGrant.equals(grantId)) return;
+            displayedMailGrant = null;
+            try {
+                AlphaMailWidgetProvider.showUnavailable(appContext);
+            } catch (RuntimeException unavailable) {
+                Log.w(TAG, "Widget host unavailable while retiring mail");
+            }
+        }
     }
 
     public void stop() {
@@ -283,8 +301,9 @@ public final class AlphaHeadlessWidgetSync {
         ChannelSummary slackSummary = comms ? fetchSlackSummary(getJson("/api/slack/accounts")) : null;
         JSONObject telegramJson = comms ? getJson("/api/telegram/account/chats?limit=20") : null;
         JSONObject signalJson = comms ? getJson("/api/signal/account/chats?limit=20") : null;
+        long requestedMail = mailRevision;
         CloudRequester mailbox = mail && revision == requested ? bindMailbox() : null;
-        MailSummary cloudMail = mailbox == null ? null : fetchCloudMailSummary(mailbox, requested);
+        MailSummary cloudMail = mailbox == null ? null : fetchCloudMailSummary(mailbox, requested, requestedMail);
 
         Integer smsUnread = comms ? unreadSmsCounter.get() : null;
         ItemSummary reminders = day || brief ? parseItems(remindersJson, true) : null;
@@ -301,7 +320,7 @@ public final class AlphaHeadlessWidgetSync {
                 day && updateDayWidget(calendarJson, reminders),
                 brief && updateBriefWidget(notesJson, reminders),
                 comms && updateCommsWidget(slackSummary, telegramJson, signalJson, smsUnread),
-                mail && updateMailWidget(cloudMail),
+                mail && requestedMail == mailRevision && updateMailWidget(cloudMail),
                 clock && updateClockWidget(clockJson)
             );
         }
@@ -389,6 +408,7 @@ public final class AlphaHeadlessWidgetSync {
     }
 
     private boolean updateMailWidget(MailSummary cloudMail) {
+        displayedMailGrant = null;
         if (cloudMail == null) {
             AlphaMailWidgetProvider.showUnavailable(appContext);
         } else if (cloudMail.unreadCount() == 0) {
@@ -402,6 +422,7 @@ public final class AlphaHeadlessWidgetSync {
                 cloudMail.more() ? "More results" : "Synced"
             );
         }
+        displayedMailGrant = cloudMail == null ? null : cloudMail.grantId();
         return true;
     }
 
@@ -558,7 +579,7 @@ public final class AlphaHeadlessWidgetSync {
         static final ChannelSummary UNAVAILABLE = new ChannelSummary(false, 0, "", false);
     }
 
-    private record MailSummary(int unreadCount, String latestSubject, String latestSender, boolean more) {}
+    private record MailSummary(String grantId, int unreadCount, String latestSubject, String latestSender, boolean more) {}
 
     private ChannelSummary fetchSlackSummary(JSONObject slackAccountsJson) {
         JSONArray accounts = extractArray(slackAccountsJson, "accounts", "workspaces");
@@ -604,28 +625,27 @@ public final class AlphaHeadlessWidgetSync {
         }
     }
 
-    private MailSummary fetchCloudMailSummary(CloudRequester mailbox, long requested) {
+    private MailSummary fetchCloudMailSummary(CloudRequester mailbox, long requested, long requestedMail) {
         try {
+            if (revision != requested || mailRevision != requestedMail || !mailbox.current()) return null;
             HttpReply accountsReply = mailbox.get(CLOUD_ACCOUNTS_PATH);
             if (accountsReply == null || accountsReply.status() < 200 || accountsReply.status() >= 300
                 || accountsReply.body() == null || accountsReply.body().isBlank()) {
                 return null;
             }
             String grantId = findMailGrantId(accountsReply.body());
-            if (grantId == null) {
-                return null;
-            }
+            if (grantId == null) return null;
             String searchPath = CLOUD_GMAIL_SEARCH_PATH
                 + "?grantId=" + encodeQueryValue(grantId)
                 + "&query=" + encodeQueryValue("in:inbox is:unread")
                 + "&maxResults=10";
-            if (revision != requested || !mailbox.current()) return null;
+            if (revision != requested || mailRevision != requestedMail || !mailbox.current()) return null;
             HttpReply searchReply = mailbox.get(searchPath);
             if (searchReply == null || searchReply.status() < 200 || searchReply.status() >= 300
                 || searchReply.body() == null || searchReply.body().isBlank()) {
                 return null;
             }
-            return parseCloudMailSearch(searchReply.body());
+            return parseCloudMailSearch(grantId, searchReply.body());
         } catch (RuntimeException unavailable) {
             return null;
         }
@@ -670,7 +690,7 @@ public final class AlphaHeadlessWidgetSync {
         return null;
     }
 
-    static MailSummary parseCloudMailSearch(String rawSearchJson) {
+    private static MailSummary parseCloudMailSearch(String grantId, String rawSearchJson) {
         if (rawSearchJson == null || rawSearchJson.isBlank()) return null;
         try {
             JSONObject root = new JSONObject(rawSearchJson.trim());
@@ -697,7 +717,7 @@ public final class AlphaHeadlessWidgetSync {
                 }
             }
             if (unreadCount == 0 && more) return null;
-            return new MailSummary(unreadCount, latestSubject, latestSender, more);
+            return new MailSummary(grantId, unreadCount, latestSubject, latestSender, more);
         } catch (JSONException malformed) {
             return null;
         }

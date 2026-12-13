@@ -27,6 +27,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    testOptions { unitTests.isIncludeAndroidResources = true }
+
     buildFeatures {
         compose = true
     }
@@ -42,8 +44,6 @@ dependencies {
     implementation(project(":alpha-apps:common"))
     implementation(project(":alpha-ipc"))
 
-    implementation("androidx.exifinterface:exifinterface:1.4.2")
-
     val cameraXVersion = "1.5.3"
     implementation("androidx.camera:camera-core:$cameraXVersion")
     implementation("androidx.camera:camera-camera2:$cameraXVersion")
@@ -53,6 +53,8 @@ dependencies {
     implementation("androidx.concurrent:concurrent-futures-ktx:1.2.0")
     implementation("com.google.zxing:core:3.5.3")
 
+    testImplementation("androidx.exifinterface:exifinterface:1.4.2")
+    testImplementation("org.robolectric:robolectric:4.16.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
 }

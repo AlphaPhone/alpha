@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.ActionOpenReceipt;
 import ai.eliza.os.agent.AgentChannel;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -43,8 +44,8 @@ public final class AlphaHeadlessOgParityActionsTest {
         ));
         boolean systemControls = true;
         final List<String> calls = new ArrayList<>();
-        AlphaHeadlessDeviceActionClient.CameraCaptureResult cameraResult =
-            new AlphaHeadlessDeviceActionClient.CameraCaptureResult(true, "media-42", 1920, 1080);
+        ActionOpenReceipt cameraResult = new ActionOpenReceipt(true,
+            "{\"mediaId\":\"media-42\",\"width\":1920,\"height\":1080,\"mime\":\"image/jpeg\"}", null);
         AlphaHeadlessDeviceActionClient.PhotosFilterResult photosFilterResult =
             new AlphaHeadlessDeviceActionClient.PhotosFilterResult(true, 7, false);
         boolean allowFiles = true;
@@ -65,8 +66,8 @@ public final class AlphaHeadlessOgParityActionsTest {
             return systemControls;
         }
 
-        @Override public AlphaHeadlessDeviceActionClient.CameraCaptureResult capturePhoto(String lens) {
-            calls.add("camera_capture:" + lens);
+        @Override public ActionOpenReceipt capturePhoto(String lens, long servingEpoch) {
+            calls.add("camera_capture:" + lens + ":" + servingEpoch);
             return cameraResult;
         }
 
@@ -333,7 +334,7 @@ public final class AlphaHeadlessOgParityActionsTest {
         assertEquals(2, futures.size());
         assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED, futures.get(0).get(5, TimeUnit.SECONDS));
         assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED, futures.get(1).get(5, TimeUnit.SECONDS));
-        assertEquals(List.of("camera_capture:front", "camera_capture:back"), exec.calls);
+        assertEquals(List.of("camera_capture:front:1", "camera_capture:back:1"), exec.calls);
         assertEquals(2, reviewCount.get());
 
         JSONObject receipt = findReceiptBody(recorded, "prop-cam-1");
@@ -347,6 +348,40 @@ public final class AlphaHeadlessOgParityActionsTest {
         assertEquals(1920, result.getInt("width"));
         assertEquals(1080, result.getInt("height"));
         assertEquals("image/jpeg", result.getString("mime"));
+    }
+
+    // spec/app/camera/index.md, "Alpha's agent is told once how each request ended, why, and the photo taken"
+    @Test public void cameraDeclineAndMissingResultsDoNotClaimSuccessfulOrRepeatableShots() throws Exception {
+        var exec = new ParityExecutor();
+        var client = newClient(exec, false);
+        for (String code : List.of("Declined", "PermissionDenied", "NotReady", "Timeout", "Stale", "Unconfirmed", "Malformed")) {
+            exec.cameraResult = "Malformed".equals(code)
+                ? new ActionOpenReceipt(true, "{\"mediaId\":\"incomplete\"}", null)
+                : new ActionOpenReceipt(false, null, code);
+            var recorded = new ArrayList<RecordedRpc>();
+            String id = "prop-camera-" + code;
+            var proposals = new JSONArray().put(proposal(id, new JSONObject().put("type", "camera_capture_photo")));
+            var outcomes = client.pollAndReviewPendingProposals(createRpc(recorded, proposals), 17L,
+                (title, detail, approve, cancel, choose) -> {
+                    assertEquals("Open Camera", approve);
+                    choose.accept(true);
+                    choose.accept(true);
+                });
+            var outcome = outcomes.get(0).get(5, TimeUnit.SECONDS);
+            var receipt = findReceiptBody(recorded, id);
+            if (Set.of("Declined", "PermissionDenied", "NotReady").contains(code)) {
+                assertEquals("Declined".equals(code) ? AlphaHeadlessDeviceActionClient.ExecutionOutcome.REJECTED_BY_OWNER
+                    : AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNAVAILABLE, outcome);
+                assertEquals(AlphaHeadlessDeviceActionClient.NOT_DISPATCHED_CODE, receipt.getString("code"));
+            } else {
+                assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNKNOWN, outcome);
+                assertEquals("unknown", receipt.getString("outcome"));
+                assertFalse(receipt.has("code"));
+            }
+            assertFalse(receipt.has("result"));
+            assertEquals(List.of("camera_capture:null:17"), exec.calls);
+            exec.calls.clear();
+        }
     }
 
     @Test public void filesPhotosNotesAndSystemOperationsExecuteAndPostExpectedReceipts() throws Exception {
