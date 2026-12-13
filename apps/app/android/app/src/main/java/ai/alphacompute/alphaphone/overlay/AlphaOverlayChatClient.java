@@ -2293,29 +2293,30 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         Supplier<Runnable> reveal
     ) {
         if (!turnCurrent.getAsBoolean()) return;
+        var screenRead = AlphaIpcContract.screenRead(prompt);
         try {
             boolean hasUserAttachments = userAttachments != null && !userAttachments.isEmpty();
-            boolean readingScreen = AlphaIpcContract.isExplicitScreenRead(prompt);
+            boolean readingScreen = screenRead != AlphaIpcContract.ScreenRead.NONE;
             boolean nativePage = seeScreen && screen != null && screen.canShare() && NATIVE_BROWSER_PACKAGE.equals(screen.packageName);
             if (readingScreen && !seeScreen) {
-                finishLocal("Turn on See screen to describe the active app screen.", speakReply, turnCurrent);
+                finishLocal(screenRead.reply("Turn on See screen to describe the active app screen."), speakReply, turnCurrent);
                 return;
             }
             if (readingScreen && notes == null && !hasUserAttachments && (screen == null || !screen.canShare())) {
-                finishLocal(SCREEN_UNAVAILABLE, speakReply, turnCurrent);
+                finishLocal(screenRead.reply(SCREEN_UNAVAILABLE), speakReply, turnCurrent);
                 return;
             }
             String unsupported = coreScreen != null && coreScreen.current().getAsBoolean()
                 && coreScreen.unsupportedAospHome().getAsBoolean() ? unsupportedAospHomeReply(prompt, seeScreen) : null;
             if (unsupported != null) {
-                finishLocal(unsupported, speakReply, turnCurrent);
+                finishLocal(screenRead.reply(unsupported), speakReply, turnCurrent);
                 return;
             }
             if (readingScreen && !hasUserAttachments && screen != null && screen.canShare()
                 && (nativePage || (!screen.ownedDirectActionApp
                     && (coreScreen == null || !coreScreen.admittedOwnedApp().getAsBoolean())))) {
                 String observed = readExternalScreen(screen, leaseSourceCurrent, reveal);
-                if (turnCurrent.getAsBoolean()) finishLocal(observed, speakReply, turnCurrent);
+                if (turnCurrent.getAsBoolean()) finishLocal(screenRead.reply(observed), speakReply, turnCurrent);
                 return;
             }
             if (readingScreen && !hasUserAttachments && notes != null) {
@@ -2325,7 +2326,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 if (!closed.get() && turnCurrent.getAsBoolean()) {
                     boolean visible = shown != null && current.getAsBoolean()
                         && shown.current().getAsBoolean() && !shown.summary().isBlank();
-                    finishLocal(visible ? shown.summary() : SCREEN_UNAVAILABLE, speakReply, turnCurrent);
+                    finishLocal(screenRead.reply(visible ? shown.summary() : SCREEN_UNAVAILABLE), speakReply, turnCurrent);
                 }
                 return;
             }
@@ -2389,11 +2390,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             String unavailable = missingOwnedScreenReply(prompt, ownedScreen, seeScreen);
             if (unavailable != null) {
                 if (!turnCurrent.getAsBoolean()) return;
-                finishLocal(unavailable, speakReply, turnCurrent);
+                finishLocal(screenRead.reply(unavailable), speakReply, turnCurrent);
                 return;
             }
             if (nativePage && shouldAttachScreenVisual(prompt, screen) && !hasUserAttachments && !pageQuestion) {
-                finishLocal(SCREEN_UNAVAILABLE, speakReply, turnCurrent);
+                finishLocal(screenRead.reply(SCREEN_UNAVAILABLE), speakReply, turnCurrent);
                 return;
             }
             NamedPhoneUse named = namedPhoneUse(prompt);
@@ -2431,7 +2432,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             }
             if (!turnCurrent.getAsBoolean()) return;
             if (payload == null) {
-                finishLocal(SCREEN_UNAVAILABLE, speakReply, turnCurrent);
+                finishLocal(screenRead.reply(SCREEN_UNAVAILABLE), speakReply, turnCurrent);
                 return;
             }
             AlphaHeadlessViewOpenHandler.enrichTurnPayload(appContext, payload, headlessViewClientId);
@@ -2517,7 +2518,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 notifyAssistantError(new TurnError("Couldn’t open this chat. Choose a chat or start a new one.", false, ErrorAction.NONE));
             }
         } catch (ScreenChanged stale) {
-            if (turnCurrent.getAsBoolean()) finishLocal(SCREEN_UNAVAILABLE, speakReply, turnCurrent);
+            if (turnCurrent.getAsBoolean()) finishLocal(screenRead.reply(SCREEN_UNAVAILABLE), speakReply, turnCurrent);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             if (turnCurrent.getAsBoolean()) {
@@ -4071,8 +4072,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (!discard) listener.onVoiceState(false, "Transcribing...");
         Consumer<JSONObject> ended = reply -> onVoiceThread(() -> {
             if (drainingCapture != capture) return;
-            boolean closedCleanly = reply != null && id.equals(reply.opt("captureId"))
-                && Boolean.TRUE.equals(reply.opt("serverClosed"));
+            boolean matched = reply != null && id.equals(reply.opt("captureId"));
+            boolean closedCleanly = matched && Boolean.TRUE.equals(reply.opt("serverClosed"));
+            // spec/app/voice/index.md, "A stop that could not be confirmed keeps voice closed until the microphone and speech are confirmed off"
+            if (matched && Boolean.FALSE.equals(reply.opt("serverClosed"))) {
+                Object duration = reply.opt("durationMs");
+                if ((duration instanceof Long || duration instanceof Integer) && ((Number) duration).longValue() > 0) {
+                    recordingReleased(id);
+                }
+            }
             recorderDrained(capture, closedCleanly);
             if (!currentVoiceCapture(capture)) return;
             String words = !discard && closedCleanly && voiceOwnerCurrent(capture) ? capture.liveFinal : null;

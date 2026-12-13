@@ -12,6 +12,7 @@ import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.CallAgentInsight
 import ai.alphacompute.nativeapp.common.ipc.ChatImageAttachment
 import ai.alphacompute.nativeapp.common.ipc.NoteAgentAnalysis
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -287,8 +288,13 @@ class AssistantScreenshotPromptTest {
         assertNull(state.retryablePrompt)
     }
 
-    private fun attachmentStore(): AssistantStore = AssistantStore(
+    private fun resident(): ResidentSession = requireNotNull(
+        ResidentSession.read("""{"state":"running","ownerScope":"${"a".repeat(64)}","epoch":1}"""),
+    )
+
+    private fun attachmentStore(owner: MutableStateFlow<ResidentSession?> = MutableStateFlow(null)): AssistantStore = AssistantStore(
         ResilientAlphaAgentTransport(object : BinderBrokerProbe {
+            override val ownerSession = owner
             override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit) = false
             override fun unbind() = Unit
         }),
@@ -334,17 +340,102 @@ class AssistantScreenshotPromptTest {
         assertTrue(store.uiState.value.canStartEmptyThread)
     }
 
+    // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
     @Test
-    fun firstConnectionCanFinishAnIncomingShareButAnInterruptedReadCannotLockTheNextDraft() {
-        val store = attachmentStore()
+    fun firstVerifiedSessionCannotInheritLocalTextAttachmentsOrAReadTicket() {
+        val owner = MutableStateFlow<ResidentSession?>(null)
+        val store = attachmentStore(owner)
+        store.updateComposer("Local scratch")
+        store.attachScreenshots(listOf(sampleShot("private")))
         val ticket = requireNotNull(store.beginAttachmentRead())
-        store.replaceOwner(InMemoryAssistantPersistence(), keepDraft = true)
-        store.finishAttachmentRead(ticket, listOf(sampleShot("share")))
-        assertEquals("share", store.uiState.value.attachedScreenshots.single().id)
+        val conversation = AssistantThread("saved", "Private", "Now", emptyList(), "resident")
+        owner.value = resident()
+        store.replaceOwner(InMemoryAssistantPersistence().apply { saveThreadHeader(conversation, 1) })
+        val current = store.uiState.value
+        assertEquals(conversation, current.activeThread)
+        assertEquals("", current.composerText)
+        assertTrue(current.attachedScreenshots.isEmpty())
+        assertNull(current.attachmentRead)
         val next = requireNotNull(store.beginAttachmentRead())
+        store.finishAttachmentRead(ticket, listOf(sampleShot("obsolete")))
+        assertEquals(next, store.uiState.value.attachmentRead)
+        assertTrue(store.uiState.value.attachedScreenshots.isEmpty())
         store.finishAttachmentRead(next, emptyList(), "read failed")
         assertEquals("read failed", store.uiState.value.attachmentNotice)
         assertNotNull(store.beginAttachmentRead())
+    }
+
+    // spec/app/assistant/composer.md, "Text another area hands to Ask Alpha goes only into an empty composer, as a draft the owner sends"
+    @Test
+    fun incomingShareWaitsForOneVerifiedUntouchedEditorAndNeverSends() {
+        val share = requireNotNull(AssistantShareIntentParser.extractSharePayload(
+            "android.intent.action.SEND", "image/png", null, "Review", listOf("content://media/external/images/media/99"),
+        ))
+        for (case in listOf("ready", "expired", "late", "locked", "left", "edited", "typed", "thread", "rebound", "replaced")) {
+            val owner = MutableStateFlow<ResidentSession?>(null)
+            val store = attachmentStore(owner)
+            assertTrue(store.stageShare(share, 10L, coldStart = true))
+            assertNull(store.takeShare(11L, unlocked = true))
+            assertEquals("", store.uiState.value.composerText)
+            assertNull(store.uiState.value.attachmentRead)
+            when (case) {
+                "expired" -> {
+                    store.expireShare(10L + ASSISTANT_SHARE_WAIT_MS)
+                    assertEquals("Reconnect to Alpha, then share again.", store.uiState.value.attachmentNotice)
+                }
+                "edited" -> {
+                    store.updateComposer("Scratch")
+                    store.updateComposer("")
+                }
+                "left" -> store.retireWaitingDraft()
+                "replaced" -> store.discardShare()
+            }
+            owner.value = resident()
+            store.replaceOwner(InMemoryAssistantPersistence())
+            when (case) {
+                "typed" -> store.updateComposer("My words")
+                "thread" -> store.startNewThread()
+                "rebound" -> owner.value = resident()
+            }
+            val now = if (case == "late" || case == "expired") 10L + ASSISTANT_SHARE_WAIT_MS else 12L
+            val received = store.takeShare(now, unlocked = case != "locked")
+            assertNull(store.takeShare(now, unlocked = true))
+            if (case == "ready") {
+                assertEquals(share, received)
+                val ticket = requireNotNull(store.beginAttachmentRead())
+                store.finishAttachmentRead(ticket, listOf(sampleShot("share")))
+                assertEquals("share", store.uiState.value.attachedScreenshots.single().id)
+                assertEquals("Review", store.uiState.value.composerText)
+                assertTrue(store.uiState.value.canSendPrompt)
+            } else {
+                assertNull(case, received)
+                assertEquals(case, if (case == "typed") "My words" else "", store.uiState.value.composerText)
+                assertTrue(store.uiState.value.attachedScreenshots.isEmpty())
+            }
+            assertFalse(store.uiState.value.isSending)
+            assertTrue(store.uiState.value.visibleTurns.isEmpty())
+        }
+    }
+
+    // spec/app/assistant/composer.md, "Text another area hands to Ask Alpha goes only into an empty composer, as a draft the owner sends"
+    @Test
+    fun aWarmShareRequiresTheCurrentSessionAndAnEmptyDestination() {
+        val owner = MutableStateFlow<ResidentSession?>(null)
+        val store = attachmentStore(owner)
+        val share = requireNotNull(AssistantShareIntentParser.extractSharePayload(
+            "android.intent.action.SEND", "text/plain", null, "For review", emptyList(),
+        ))
+        assertFalse(store.stageShare(share, 10L, coldStart = false))
+        assertNotNull(store.uiState.value.attachmentNotice)
+        owner.value = resident()
+        store.replaceOwner(InMemoryAssistantPersistence())
+        assertNull(store.takeShare(11L, unlocked = true))
+        assertTrue(store.stageShare(share, 12L, coldStart = false))
+        assertEquals(share, store.takeShare(13L, unlocked = true))
+        assertEquals("For review", store.uiState.value.composerText)
+        assertFalse(store.stageShare(share.copy(draftText = "Other"), 14L, coldStart = false))
+        assertEquals("For review", store.uiState.value.composerText)
+        assertTrue(store.uiState.value.visibleTurns.isEmpty())
     }
 
     @Test

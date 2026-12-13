@@ -29,6 +29,14 @@ defaults to Alarms when none is saved. A request for a specific tab
 opens that tab. Clock keeps device-only data separate from the active
 account. The initial state below describes the renderer.
 
+Returning from Home or rotating the phone keeps the unfinished alarm,
+snooze choice, timer setup or Add city search in the same native Clock
+task. A ringtone choice applies only to the alarm draft that opened the
+picker. Changing storage or losing the selected account session ends
+these visits. After the process ends, Clock restores saved records and
+the selected tab for the storage it opens. Unfinished work stays in
+memory only.
+
 Ask Alpha names the current native tab or editor. **New alarm** opens a
 draft even when the list is empty. The owner opens an existing alarm for
 editing. Before filling **Alarm label** or **Timer label**, Ask Alpha
@@ -80,6 +88,11 @@ pure val timerIdValues = Set(0, 1, 2)
 A completed Ask Alpha view for a Clock tab selects it under this rule.
 When the Android system overlay opens the standalone Clock, the signed
 handoff names the tab and Clock acknowledges opening it after selecting it.
+Clock refuses an unknown route or a request while the alarm editor,
+timer creator or city picker is open. It makes that decision before
+switching from device storage to the account. The handoff must still
+belong to the verified session when the account opens. Ringing alarms
+and timers keep their own delivery path.
 
 ```quint
 pure def canSelectTab(s: ClockView, tab: Tab): bool = s.sheet == NoSheet and tab != s.tab
@@ -138,7 +151,12 @@ when the resident agent is stopped.
 
 Android keeps the next enabled alarm and each running timer while Clock is closed.
 Pausing, editing, deleting and dismissing update those native deadlines. Tapping a
-posted notification opens its Clock tab and selects the matching ringing alert within its kind. If an alarm has priority, a tapped timer opens after the alarm settles. Clock shows when Android notification
+posted notification selects the matching ringing alert within its kind.
+It opens that tab unless an editor or picker is already open in the same
+store. Back cannot cancel an editor or picker hidden by a ring. It
+returns on its original tab when the alerts settle.
+If an alarm has priority, a tapped timer opens after the alarm settles.
+Clock shows when Android notification
 or exact alarm access limits delivery. Standalone Clock refreshes its exact alarm
 access indicator on opening and returning from settings. Timer ticks and agent
 reads keep that indicator without asking Android again. The scheduler checks
