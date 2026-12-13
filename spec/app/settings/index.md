@@ -156,6 +156,9 @@ data. The titles stay the same as the readings change. Each press takes the
 same route as a tap, including the handoff to Android for those three rows.
 Carrier identifiers stay private.
 
+The native Settings header draws its actions with the same foreground
+color as Back so that Refresh is visible in light and dark themes.
+
 On the standalone phone, Ask Alpha can use the Privacy row in Settings and
 the Permissions row in Privacy. In Privacy it can describe the fixed page
 title and use Back to Settings. Each press reports the page actually shown,
